@@ -45,6 +45,7 @@ import { UiaStep, useUia } from '../../../components/uia';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { BreakWord } from '../../../styles/Text.css';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { useKeptRead } from '../../../hooks/useKeptRead';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useSetting, useTimeZone } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
@@ -57,7 +58,7 @@ import {
   useStreamStatus,
   useStreamValue,
 } from '../../../../backend/hooks';
-import { AccountManagement, Device } from '../../../../backend/protocol.gen';
+import { Device } from '../../../../backend/protocol.gen';
 import { BackendError } from '../../../../backend/client';
 import { openExternalUrl, openExternalUrlOnceKnown } from '../../../utils/desktop';
 import {
@@ -576,58 +577,49 @@ function VerificationOptions({ recoveryOpen, onPick }: VerificationOptionsProps)
   );
 }
 
+/** A homeserver that could not be reached for the provider's pages. */
+class ManagementUnreachable extends Error {}
+
 /**
- * The last known provider pages stay visible while the device IDs change.
- * Signing out waits for the lookup for the current set of IDs.
+ * The last known provider pages stay visible while the device IDs change,
+ * and when a lookup fails (`useKeptRead`). Signing out waits for the lookup
+ * for the current set of IDs.
  */
 function useAccountManagement(deviceIds: string[], listReady: boolean) {
   const command = useCommand();
-  const [attempt, setAttempt] = useState(0);
-  const key = JSON.stringify([attempt, listReady, deviceIds.slice().sort()]);
-  const [request, setRequest] = useState({ key, generation: 0 });
-  if (request.key !== key) {
-    setRequest({ key, generation: request.generation + 1 });
+  const account = useAccount();
+  const signIn = useSignIn();
+  const ids = useMemo(() => deviceIds.slice().sort(), [deviceIds]);
+  const idsKey = JSON.stringify(ids);
+  // Each new set of IDs is a new lookup; the sign-out bar starts over with it.
+  const [request, setRequest] = useState({ key: idsKey, generation: 0 });
+  if (request.key !== idsKey) {
+    setRequest({ key: idsKey, generation: request.generation + 1 });
   }
   const { generation } = request;
-  const [answer, setAnswer] = useState<{
-    command: typeof command;
-    generation: number;
-    management?: AccountManagement;
-    failed: boolean;
-  }>();
-  useEffect(() => {
-    let current = true;
-    const [, ready, ids] = JSON.parse(key) as [number, boolean, string[]];
-    if (!ready) return undefined;
-    const failed = () => {
-      if (current) {
-        setAnswer((last) => ({
-          command,
-          generation,
-          management: last?.command === command ? last.management : undefined,
-          failed: true,
-        }));
-      }
-    };
-    command('devices.accountManagement', { deviceIds: ids }).then((management) => {
-      if (management.unreachable) failed();
-      else if (current) setAnswer({ command, generation, management, failed: false });
-    }, failed);
-    return () => {
-      current = false;
-    };
-  }, [command, generation, key]);
+  const read = useCallback(async () => {
+    const management = await command('devices.accountManagement', { deviceIds: ids });
+    if (management.unreachable) throw new ManagementUnreachable();
+    return management;
+  }, [command, ids]);
+  // The page opened again shows no provider page or link until the
+  // homeserver answers it: each opening is a view of its own.
+  const [opening] = useState(() => Math.random().toString(36).slice(2));
+  const { data, current, refreshing, error, refetch } = useKeptRead({
+    view: [account, signIn ?? null, 'devices.accountManagement', opening],
+    revision: ids,
+    read,
+    enabled: listReady,
+  });
   const retry = useCallback(() => {
-    setAttempt((count) => count + 1);
-  }, []);
-  const last = answer?.command === command ? answer : undefined;
-  const current =
-    request.key === key && last?.generation === generation && listReady ? last : undefined;
+    refetch().catch(() => undefined);
+  }, [refetch]);
+  const failed = !!error;
   return {
     generation,
-    management: last?.management,
-    signOutHeld: !current || current.failed,
-    failed: current?.failed ?? false,
+    management: data,
+    signOutHeld: !listReady || !current || refreshing || failed,
+    failed,
     retry,
   };
 }

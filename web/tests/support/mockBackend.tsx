@@ -5,7 +5,8 @@
 // generated protocol types, so one that drifts from the protocol fails the
 // type check (`npm run typecheck`).
 
-import React, { ReactNode } from 'react';
+import React, { ReactNode, useState } from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   BackendClient,
   BackendError,
@@ -49,7 +50,7 @@ type Result<M extends CommandName> = Commands[M]['result'];
 export type CommandHandler<M extends CommandName> = (
   params: Params<M>,
   account: string | undefined,
-  requestId: number
+  requestId: number,
 ) => Result<M> | Promise<Result<M>>;
 
 /** A command the page ran, as the backend received it. */
@@ -80,7 +81,7 @@ export const deferred = <T,>(): Deferred<T> => {
 export const backendError = (
   code: BackendErrorData['code'],
   message: string,
-  matrix?: BackendErrorData['matrix']
+  matrix?: BackendErrorData['matrix'],
 ): BackendError => new BackendError({ code, message, matrix });
 
 const toErrorData = (error: unknown): BackendErrorData => {
@@ -260,10 +261,10 @@ type AnyFixture = Fixture;
 export type FixtureOf<S extends StreamName> = S extends ValueStream
   ? ValueFixture<S>
   : S extends KeyedStream
-  ? KeyedFixture<S>
-  : S extends ListStream
-  ? ListFixture<S>
-  : never;
+    ? KeyedFixture<S>
+    : S extends ListStream
+      ? ListFixture<S>
+      : never;
 
 const shapeOf = (fixture: AnyFixture): 'value' | 'keyed' | 'list' => {
   if (fixture instanceof ValueFixture) return 'value';
@@ -351,7 +352,7 @@ export class MockBackend {
       'accounts',
       {},
       undefined,
-      undefined
+      undefined,
     ) as KeyedStore<AccountSummary>;
     this.replica.retain(accounts);
     this.app = {
@@ -394,11 +395,11 @@ export class MockBackend {
     stream: StreamName,
     params: unknown,
     account: string | null | undefined,
-    fixture: F
+    fixture: F,
   ): F {
     this.fixtures.set(
       this.key(stream, params, this.accountOf(account)),
-      this.checked(stream, fixture)
+      this.checked(stream, fixture),
     );
     return fixture;
   }
@@ -416,7 +417,7 @@ export class MockBackend {
     stream: S,
     params: Streams[S]['params'],
     value: Streams[S]['snapshot'],
-    account?: string | null
+    account?: string | null,
   ): ValueFixture<S> {
     return this.add(stream, params, account, new ValueFixture<S>(this, value));
   }
@@ -425,7 +426,7 @@ export class MockBackend {
     stream: S,
     params: Streams[S]['params'],
     items: ReadonlyArray<ItemOf<S>>,
-    account?: string | null
+    account?: string | null,
   ): KeyedFixture<S> {
     const meta = STREAMS[stream] as { key: string };
     return this.add(stream, params, account, new KeyedFixture<S>(this, meta.key, items));
@@ -435,7 +436,7 @@ export class MockBackend {
     stream: S,
     params: Streams[S]['params'],
     items: ReadonlyArray<ItemOf<S>>,
-    account?: string | null
+    account?: string | null,
   ): ListFixture<S> {
     return this.add(stream, params, account, new ListFixture<S>(this, items));
   }
@@ -449,11 +450,11 @@ export class MockBackend {
     factory: (
       params: Streams[S]['params'],
       account: string | undefined,
-      backend: MockBackend
-    ) => FixtureOf<S> | undefined
+      backend: MockBackend,
+    ) => FixtureOf<S> | undefined,
   ): this {
     this.factories.set(stream, (params, account) =>
-      factory(params as Streams[S]['params'], account, this)
+      factory(params as Streams[S]['params'], account, this),
     );
     return this;
   }
@@ -462,7 +463,7 @@ export class MockBackend {
   fixture<S extends StreamName>(
     stream: S,
     params: Streams[S]['params'],
-    account?: string | null
+    account?: string | null,
   ): FixtureOf<S> | undefined {
     return this.lookup(stream, params, account) as FixtureOf<S> | undefined;
   }
@@ -470,7 +471,7 @@ export class MockBackend {
   private lookup(
     stream: StreamName,
     params: unknown,
-    account: string | null | undefined
+    account: string | null | undefined,
   ): AnyFixture | undefined {
     const resolved = this.accountOf(account);
     const key = this.key(stream, params, resolved);
@@ -561,7 +562,7 @@ export class MockBackend {
       .then(() => handler(params as never, account, id))
       .then(
         (result) => this.deliver({ t: 'res', id, ok: true, result }),
-        (error) => this.deliver({ t: 'res', id, ok: false, error: toErrorData(error) })
+        (error) => this.deliver({ t: 'res', id, ok: false, error: toErrorData(error) }),
       );
   }
 }
@@ -572,7 +573,7 @@ export class MockBackend {
  */
 export const fixtureMediaClient = (
   userId: string,
-  picture = '/tests/fixtures/pack-media/small.png'
+  picture = '/tests/fixtures/pack-media/small.png',
 ): MediaClient => ({
   getHomeserverUrl: () => 'https://matrix.example.org',
   getUserId: () => userId,
@@ -588,7 +589,7 @@ function KeepRoomsOpen({ account, children }: { account: string; children: React
 
 /**
  * Gives everything inside the mock backend, as the app gives its own: the
- * backend, the account, the `rooms` stream kept open when there is a fixture
+ * backend, the account, a query cache, the `rooms` stream kept open when there is a fixture
  * for it, and a media client when one is given.
  */
 export function MockBackendProvider({
@@ -605,10 +606,15 @@ export function MockBackendProvider({
   if (backend.fixture('rooms', {})) {
     content = <KeepRoomsOpen account={backend.account}>{content}</KeepRoomsOpen>;
   }
+  // The app's query cache, which reads that keep their answer use; a harness
+  // may still give its own inside.
+  const [queries] = useState(() => new QueryClient());
   return (
     <AppBackendProvider value={backend.app}>
       <BackendProvider replica={backend.replica}>
-        <AccountProvider account={backend.account}>{content}</AccountProvider>
+        <QueryClientProvider client={queries}>
+          <AccountProvider account={backend.account}>{content}</AccountProvider>
+        </QueryClientProvider>
       </BackendProvider>
     </AppBackendProvider>
   );
