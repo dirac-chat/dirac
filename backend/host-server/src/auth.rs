@@ -4,8 +4,12 @@
 //! The secret is 256 random bits, made at first start into a file only its
 //! owner can read. A browser that gives it gets a session: a cookie of 256
 //! random bits, of which the server keeps only a hash, on disk, so that a
-//! restart signs nobody out. A session lasts [`IDLE`] from its last use.
-//! Replacing the secret ends every session.
+//! restart or an update signs nobody out. A session has no time limit: it
+//! ends only when its browser signs out, or when the owner replaces the
+//! secret, which ends every session. The cookie asks the browser to keep it
+//! for [`COOKIE_LIFETIME`], the longest browsers accept, and is given again
+//! at least every [`REFRESH_EVERY`] of use, so a browser in use never
+//! reaches that cap.
 
 use std::{
     collections::HashMap,
@@ -19,10 +23,12 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// How long a session lasts after it was last used.
-pub const IDLE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-/// A session's last use is written to disk at most this often.
-const TOUCH_EVERY: u64 = 60 * 60;
+/// How long the browser is asked to keep the cookie: 400 days, the most
+/// browsers keep any cookie. The session itself never ends by time.
+pub const COOKIE_LIFETIME: Duration = Duration::from_secs(400 * 24 * 60 * 60);
+/// A session in use gets its cookie again, and its last use written to
+/// disk, at most this often.
+pub const REFRESH_EVERY: u64 = 24 * 60 * 60;
 /// Wrong guesses from one address before it is locked out.
 const FREE_FAILURES: u32 = 5;
 /// The first lockout, doubled at every further wrong guess, up to [`MOST_LOCKOUT`].
@@ -125,7 +131,11 @@ pub(crate) fn write_private(path: &Path, text: &str, new: bool) -> std::io::Resu
 #[derive(Clone, Serialize, Deserialize)]
 struct Stored {
     created: u64,
+    /// For the owner's information only: nothing ends by it.
     last_used: u64,
+    /// When the browser was last given the cookie.
+    #[serde(default)]
+    refreshed: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -142,6 +152,12 @@ struct Guesses {
     by_address: HashMap<IpAddr, (u32, Option<Instant>)>,
     /// When each recent wrong guess came, from anyone.
     recent: Vec<Instant>,
+}
+
+/// A live session, and whether its browser is due to get the cookie again.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Live {
+    pub refresh: bool,
 }
 
 /// Why a guess was not taken.
@@ -174,21 +190,22 @@ impl Auth {
                     HashMap::new()
                 }
                 Err(error) => {
-                    tracing::warn!(%error, "could not read the sessions; every browser signs in again");
+                    // Kept aside rather than overwritten by the next save.
+                    let aside = file.with_extension("unreadable");
+                    let _ = std::fs::rename(&file, &aside);
+                    tracing::warn!(%error, aside = %aside.display(), "could not read the sessions; every browser signs in again");
                     HashMap::new()
                 }
             },
             Err(_) => HashMap::new(),
         };
-        let auth = Self {
+        Self {
             secret,
             secret_tag,
             file,
             sessions: Mutex::new(sessions),
             guesses: Mutex::new(Guesses::default()),
-        };
-        auth.drop_expired();
-        auth
+        }
     }
 
     fn save(&self, sessions: &HashMap<String, Stored>) {
@@ -202,16 +219,6 @@ impl Auth {
             write_private(&temp, &text, false).and_then(|()| std::fs::rename(&temp, &self.file));
         if let Err(error) = written {
             tracing::warn!(%error, "could not keep the sessions");
-        }
-    }
-
-    fn drop_expired(&self) {
-        let mut sessions = self.sessions.lock().unwrap();
-        let oldest = now().saturating_sub(IDLE.as_secs());
-        let before = sessions.len();
-        sessions.retain(|_, s| s.last_used >= oldest);
-        if sessions.len() != before {
-            self.save(&sessions);
         }
     }
 
@@ -257,6 +264,7 @@ impl Auth {
             Stored {
                 created: time,
                 last_used: time,
+                refreshed: time,
             },
         );
         self.save(&sessions);
@@ -264,27 +272,39 @@ impl Auth {
         Ok(token)
     }
 
-    /// Whether a cookie value is a live session; its use is noted.
+    /// Whether a cookie value is a live session.
     pub fn check(&self, token: &str) -> bool {
+        self.live(token).is_some()
+    }
+
+    /// A cookie value's live session, if it is one; its use is noted.
+    /// However long ago it was last used, a session stands.
+    pub fn live(&self, token: &str) -> Option<Live> {
+        self.live_at(token, now())
+    }
+
+    fn live_at(&self, token: &str, time: u64) -> Option<Live> {
         if token.is_empty() || token.len() > 128 {
-            return false;
+            return None;
         }
         let key = hex(&hash(token));
         let mut sessions = self.sessions.lock().unwrap();
-        let time = now();
-        let Some(session) = sessions.get_mut(&key) else {
-            return false;
-        };
-        if session.last_used + IDLE.as_secs() < time {
-            sessions.remove(&key);
-            self.save(&sessions);
-            return false;
-        }
-        if time >= session.last_used + TOUCH_EVERY {
+        let session = sessions.get_mut(&key)?;
+        let refresh = time >= session.refreshed.saturating_add(REFRESH_EVERY);
+        if time >= session.last_used.saturating_add(REFRESH_EVERY) {
             session.last_used = time;
             self.save(&sessions);
         }
-        true
+        Some(Live { refresh })
+    }
+
+    /// Notes that a session's browser was given its cookie again.
+    pub fn refreshed(&self, token: &str) {
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(session) = sessions.get_mut(&hex(&hash(token))) {
+            session.refreshed = now();
+            self.save(&sessions);
+        }
     }
 
     /// Ends the session of a cookie value.
@@ -316,7 +336,7 @@ pub fn set_cookie(token: Option<&str>, secure: bool) -> String {
     match token {
         Some(token) => format!(
             "{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}{flags}",
-            IDLE.as_secs()
+            COOKIE_LIFETIME.as_secs()
         ),
         None => format!("{name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0{flags}"),
     }
@@ -368,6 +388,62 @@ mod tests {
     }
 
     #[test]
+    fn a_session_unused_for_a_year_still_stands() {
+        let dir = dir();
+        let file = dir.join("sessions.json");
+        let ip: IpAddr = "192.0.2.3".parse().unwrap();
+        let auth = Auth::new("a secret, long enough here", file.clone());
+        let token = auth.sign_in(ip, "a secret, long enough here").unwrap();
+        // A fresh session needs no new cookie yet.
+        assert_eq!(auth.live(&token), Some(Live { refresh: false }));
+        // Set its last use and cookie two years back, on disk, then start
+        // again as after a restart or an update.
+        let mut stored: SessionsFile =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let long_ago = now() - 2 * 365 * 24 * 60 * 60;
+        for session in stored.sessions.values_mut() {
+            session.created = long_ago;
+            session.last_used = long_ago;
+            session.refreshed = long_ago;
+        }
+        std::fs::write(&file, serde_json::to_string(&stored).unwrap()).unwrap();
+        let restarted = Auth::new("a secret, long enough here", file.clone());
+        assert_eq!(restarted.live(&token), Some(Live { refresh: true }));
+        restarted.refreshed(&token);
+        assert_eq!(restarted.live(&token), Some(Live { refresh: false }));
+        // A year later still, with no use in between.
+        let year = 365 * 24 * 60 * 60;
+        assert_eq!(
+            restarted.live_at(&token, now() + year),
+            Some(Live { refresh: true })
+        );
+        // A sessions file from before `refreshed` existed is read too.
+        let old = format!(
+            r#"{{"secret":"{}","sessions":{{"{}":{{"created":1,"last_used":1}}}}}}"#,
+            restarted.secret_tag,
+            Auth::session_key(&token)
+        );
+        std::fs::write(&file, old).unwrap();
+        let older = Auth::new("a secret, long enough here", file);
+        assert!(older.check(&token));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_sessions_file_is_kept_aside() {
+        let dir = dir();
+        let file = dir.join("sessions.json");
+        std::fs::write(&file, "not json").unwrap();
+        let auth = Auth::new("a secret, long enough here", file.clone());
+        assert!(!auth.check("anything"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sessions.unreadable")).unwrap(),
+            "not json"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn wrong_guesses_lock_an_address_out() {
         let dir = dir();
         let auth = Auth::new("the right secret here", dir.join("s.json"));
@@ -412,5 +488,6 @@ mod tests {
         assert_eq!(cookie_value("other=1"), None);
         assert!(set_cookie(Some("t"), true).starts_with("__Host-dirac-server=t; Path=/; HttpOnly"));
         assert!(set_cookie(None, false).contains("Max-Age=0"));
+        assert!(set_cookie(Some("t"), false).contains("Max-Age=34560000"));
     }
 }

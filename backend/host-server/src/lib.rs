@@ -202,13 +202,18 @@ impl Server {
 
     /// The session cookie's value, if it names a live session.
     pub fn session(&self, headers: &http::HeaderMap) -> Option<String> {
+        self.live_session(headers).map(|(token, _)| token)
+    }
+
+    /// The live session a request carries, and whether its browser is due
+    /// to get the cookie again.
+    fn live_session(&self, headers: &http::HeaderMap) -> Option<(String, auth::Live)> {
         headers
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok())
             .filter_map(auth::cookie_value)
-            .find(|token| self.auth.check(token))
-            .map(str::to_owned)
+            .find_map(|token| Some((token.to_owned(), self.auth.live(token)?)))
     }
 
     /// Stops every account's sync, before the process exits.
@@ -272,7 +277,7 @@ async fn guard(
         .extensions()
         .get::<Reached>()
         .expect("the transport layer runs first");
-    let Some(session) = server.session(request.headers()) else {
+    let Some((session, live)) = server.live_session(request.headers()) else {
         let wants_page = request.method() == Method::GET
             && !request.uri().path().starts_with("/_dirac/")
             && request
@@ -301,8 +306,20 @@ async fn guard(
             "this request does not come from this server's page",
         );
     }
-    request.extensions_mut().insert(Session(session));
-    next.run(request).await
+    request.extensions_mut().insert(Session(session.clone()));
+    let mut response = next.run(request).await;
+    // A browser in use gets its cookie again now and then, so that the
+    // browser's own cap on a cookie's life is never reached. Not on a
+    // socket's handshake, nor where the route set the cookie itself.
+    if live.refresh
+        && response.status() != StatusCode::SWITCHING_PROTOCOLS
+        && !response.headers().contains_key(header::SET_COOKIE)
+        && let Ok(value) = auth::set_cookie(Some(&session), reached.https).parse()
+    {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+        server.auth.refreshed(&session);
+    }
+    response
 }
 
 /// The session of a signed-in request.

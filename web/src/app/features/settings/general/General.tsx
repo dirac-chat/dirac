@@ -54,6 +54,7 @@ import { stopPropagation } from '../../../utils/keyboard';
 import { useDateFormatItems } from '../../../hooks/useDateFormat';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { PopOut } from '../../../components/popout';
+import { SERVER_BASE, serverHostAvailable } from '../../../../backend/serverHost';
 
 type ThemeSelectorProps = {
   themeNames: Record<string, string>;
@@ -759,6 +760,31 @@ function PresenceSetting() {
   );
 }
 
+/**
+ * On a Dirac server, this browser's sign-in to the server itself. It has no
+ * time limit, so this is how it ends.
+ */
+function ServerSignOut() {
+  return (
+    <Box direction="Column" gap="100">
+      <Text size="L400">Dirac Server</Text>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Sign Out of This Server"
+          description="This browser stays signed in to the Dirac server until you sign it out here. Your accounts stay signed in on the server, and other browsers are not affected."
+          after={
+            <form method="post" action={`${SERVER_BASE}/signout`}>
+              <Button type="submit" size="300" variant="Critical" fill="Soft" outlined radii="300">
+                <Text size="B300">Sign Out</Text>
+              </Button>
+            </form>
+          }
+        />
+      </SequenceCard>
+    </Box>
+  );
+}
+
 type GeneralProps = {
   requestClose: () => void;
 };
@@ -785,6 +811,7 @@ export function General({ requestClose }: GeneralProps) {
               <DateAndTime />
               <Editor />
               <PresenceSetting />
+              {serverHostAvailable() && <ServerSignOut />}
             </Box>
           </PageContent>
         </Scroll>

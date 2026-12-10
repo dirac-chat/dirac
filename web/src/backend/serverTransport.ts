@@ -23,6 +23,13 @@ export { SERVER_BASE, serverHostAvailable };
 const PING_EVERY_MS = 15_000;
 /** How long an answer to it may take before the socket counts as dead. */
 const PONG_WITHIN_MS = 10_000;
+/**
+ * How often an open page asks after its session. A sign-in never ends by
+ * time; the answer gives the browser the cookie again when it is due, so
+ * that a tab left open never reaches the browser's own cap on a cookie's
+ * life (about 400 days).
+ */
+const KEEP_SESSION_EVERY_MS = 6 * 60 * 60 * 1000;
 /** The waits between attempts to open the socket again, the last repeated. */
 const RETRY_MS = [250, 1_000, 2_000, 4_000, 8_000];
 
@@ -40,11 +47,13 @@ export type ServerTransportOptions = {
   /** Stands in for the browser's socket and timers (tests). */
   WebSocketImpl?: typeof WebSocket;
   fetchImpl?: typeof fetch;
+  keepSessionEveryMs?: number;
 };
 
 const LOST: Down['t'] = 'res';
 
 export class ServerTransport implements Transport {
+  // eslint-disable-next-line class-methods-use-this
   onMessage: (down: Down) => void = () => undefined;
 
   onReattached?: () => void;
@@ -69,10 +78,15 @@ export class ServerTransport implements Transport {
 
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
+  private keepTimer: ReturnType<typeof setInterval> | undefined;
+
   private readonly options: ServerTransportOptions;
 
   constructor(options: ServerTransportOptions = {}) {
     this.options = options;
+    this.keepTimer = setInterval(() => {
+      this.checkSignedIn();
+    }, options.keepSessionEveryMs ?? KEEP_SESSION_EVERY_MS);
     this.connect();
   }
 
@@ -249,6 +263,7 @@ export class ServerTransport implements Transport {
   close(): void {
     this.closed = true;
     clearTimeout(this.retryTimer);
+    clearInterval(this.keepTimer);
     this.stopPinging();
     const { socket } = this;
     this.socket = undefined;

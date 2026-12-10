@@ -6,6 +6,7 @@ import type { Down } from './protocol.gen';
 
 /** Stands in for the browser's socket, keeping what it is sent. */
 class FakeSocket {
+  // eslint-disable-next-line no-use-before-define
   static made: FakeSocket[] = [];
 
   readyState = 0;
@@ -161,4 +162,31 @@ test('a browser the server no longer knows goes to sign in', async () => {
   assert.equal(signedOut, 1);
   assert.equal(FakeSocket.made.length, 1, 'no new socket is opened');
   t.close();
+});
+
+test('an open page asks after its session now and then, so its cookie is renewed', async () => {
+  FakeSocket.made = [];
+  const asked: string[] = [];
+  let signedOut = 0;
+  const t = new ServerTransport({
+    url: 'ws://server.example/_dirac/ws',
+    WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
+    fetchImpl: (async (url: string) => {
+      asked.push(url);
+      return { status: 204 };
+    }) as unknown as typeof fetch,
+    keepSessionEveryMs: 20,
+    onSignedOut: () => {
+      signedOut += 1;
+    },
+  });
+  FakeSocket.made[0].open();
+  await tick(70);
+  assert.ok(asked.length >= 2, `asked ${asked.length} times`);
+  assert.ok(asked.every((url) => url.endsWith('/session')));
+  assert.equal(signedOut, 0);
+  t.close();
+  const after = asked.length;
+  await tick(50);
+  assert.equal(asked.length, after, 'a closed transport stops asking');
 });

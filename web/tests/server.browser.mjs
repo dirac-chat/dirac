@@ -93,6 +93,12 @@ const run = async () => {
   await first.getByRole('button', { name: 'Sign in' }).click();
   await first.waitForURL(/#\/login\//, PATIENCE);
 
+  // The sign-in has no time limit: the browser is asked to keep its cookie
+  // for 400 days, the most browsers keep one.
+  const [session] = (await context.cookies(base)).filter((c) => c.name.endsWith('dirac-server'));
+  const days = (session.expires - Date.now() / 1000) / 86_400;
+  assert.ok(days > 399 && days <= 400, `the cookie lasts ${days} days`);
+
   // Signing in to a Matrix account happens in the server's backend.
   await first.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
   await first.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
@@ -170,15 +176,19 @@ const run = async () => {
     PATIENCE
   );
 
-  // Signing out of the server ends the session of every tab of it.
-  const response = await again.evaluate(
-    async () => (await fetch('/_dirac/signout', { method: 'POST' })).status
-  );
-  assert.ok(response === 200 || response === 303, `sign-out answered ${response}`);
+  // The restart kept the sign-in: no tab was sent to sign in again.
+  assert.equal(new URL(again.url()).pathname, '/');
+
+  // Sign Out in the General settings ends the session of every tab of this
+  // browser.
+  await again.getByTestId('account-tab').click();
+  await again.getByRole('button', { name: 'General', exact: true }).click(PATIENCE);
+  await again.getByText('Sign Out of This Server', { exact: true }).waitFor(PATIENCE);
+  await again.getByRole('button', { name: 'Sign Out', exact: true }).click();
+  await again.waitForURL(onSignIn, PATIENCE);
   const signedOut = await tab(context, 'signed out');
   await signedOut.goto(`${base}/`);
   await signedOut.waitForURL(onSignIn, PATIENCE);
-  await again.waitForURL(onSignIn, PATIENCE);
 
   // Another browser has no session at all.
   const stranger = await browser.newContext();
