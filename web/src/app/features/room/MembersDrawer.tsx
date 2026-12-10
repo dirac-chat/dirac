@@ -343,9 +343,13 @@ function MemberList({
           <Box ref={scrollTopAnchorRef} className={css.DrawerGroup} direction="Column" gap="200">
             {countLabel !== undefined && !findingMember ? (
               // The column's heading: the controls below it are smaller.
-              <Box alignItems="Center" gap="200" style={{ minHeight: toRem(36) }}>
+              <Box
+                alignItems="Center"
+                gap="200"
+                style={{ minHeight: toRem(36), paddingLeft: config.space.S200 }}
+              >
                 <Box grow="Yes">
-                  <Text size="H6" truncate>
+                  <Text size="H5" truncate>
                     {countLabel}
                   </Text>
                 </Box>
