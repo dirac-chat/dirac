@@ -22,6 +22,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An account whose homeserver refused its sign-in once while renewing it reconnects by itself instead of staying disconnected.
 - On Android, reopening Dirac while it renews a sign-in waits for the renewal to be saved, so the sign-in is not lost.
 - Dirac waits longer for a slow homeserver to answer a sign-in renewal, instead of giving up on an answer that would have kept the sign-in.
+- A sign-in the homeserver refused while it was failing comes back by itself once the homeserver accepts it again, checked again and again and whenever you return to Dirac.
 - Submitting the login, registration, or password reset form twice before it finishes no longer sends a duplicate request or discards a completed sign-in.
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
 - Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.

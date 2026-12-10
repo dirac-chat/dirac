@@ -588,6 +588,54 @@ const REFRESH_RECHECK_PATIENCE: std::time::Duration = std::time::Duration::from_
 #[cfg(test)]
 const REFRESH_RECHECK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// After a refusal of the session, how long until it is asked about again:
+/// the first time, the first time for a pair refused already when the app
+/// started, and at most, as the pause grows threefold.
+#[cfg(not(test))]
+const ENDED_RECHECK_FIRST: std::time::Duration = std::time::Duration::from_secs(2);
+#[cfg(test)]
+const ENDED_RECHECK_FIRST: std::time::Duration = std::time::Duration::from_millis(200);
+#[cfg(not(test))]
+const ENDED_RECHECK_LATER: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(test)]
+const ENDED_RECHECK_LATER: std::time::Duration = std::time::Duration::from_millis(600);
+#[cfg(not(test))]
+const ENDED_RECHECK_LONGEST: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+#[cfg(test)]
+const ENDED_RECHECK_LONGEST: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether the homeserver takes the session of `client` again: with a
+/// refresh token, by renewing it once more (whose success the session's
+/// watcher hears of as new tokens, stored first); without one, by asking
+/// who the access token belongs to. Neither ends anything: a refusal or no
+/// answer leaves the session as it is.
+async fn session_taken_again(client: &Client) -> bool {
+    let renews = client
+        .session_tokens()
+        .is_some_and(|tokens| tokens.refresh_token.is_some());
+    if renews {
+        let renewed = matrix_sdk::timeout::timeout(
+            client.matrix_auth().retry_rejected_refresh(),
+            REFRESH_RECHECK_PATIENCE,
+        )
+        .await;
+        return matches!(renewed, Ok(Ok(())));
+    }
+    let Some(user_id) = client.user_id().map(ToOwned::to_owned) else {
+        return false;
+    };
+    let asked = matrix_sdk::timeout::timeout(
+        std::future::IntoFuture::into_future(
+            client
+                .send(matrix_sdk::ruma::api::client::account::whoami::v3::Request::new())
+                .with_request_config(at_once()),
+        ),
+        REFRESH_RECHECK_PATIENCE,
+    )
+    .await;
+    matches!(asked, Ok(Ok(answer)) if answer.user_id == user_id)
+}
+
 /// Stores the new pair before the SDK uses it. Its renewal keeps the gate
 /// open while this runs: a homeserver can already have spent the old pair,
 /// and handing the session over before the write lands can lose it.
@@ -3241,8 +3289,10 @@ impl Inner {
         active.keep(spawn(active.clone().leave_recorded()));
 
         // Refreshed tokens must outlive this run (they are stored before the
-        // client takes them up, `prepare_client`); a token the server no
-        // longer knows means the user has to log in again.
+        // client takes them up, `prepare_client`). A session the homeserver
+        // refuses is shown as ended, and keeps everything on the device: it
+        // comes back by itself once the homeserver takes it again, or the
+        // user logs in again.
         let this = self.clone();
         let session_client = client.clone();
         let sync = active.sync.clone();
@@ -3250,8 +3300,8 @@ impl Inner {
         let search = active.search.clone();
         let background = self.background.subscribe();
         active.keep(spawn(async move {
-            // Restoring a pair that the homeserver already refused lets it
-            // ask the server once. A newly refused pair gets one recheck.
+            // A pair the homeserver refused already when the app started is
+            // asked about again later than a newly refused one.
             let mut may_recheck = this
                 .host
                 .load(&refused_refresh_key(&this.slot))
@@ -3279,26 +3329,62 @@ impl Inner {
                     this.publish_media_session(&sign_in, &session_client).await;
                 }
             };
+            // The session comes back as soon as the homeserver takes its
+            // tokens again.
+            let recover = async || {
+                let recovered = matches!(
+                    this.summary.get().attention,
+                    Some(Attention::SoftLogout | Attention::LoggedOut)
+                );
+                if recovered {
+                    ended.set(false);
+                    this.update_summary(|summary| {
+                        summary.attention = None;
+                        summary.why_ended = None;
+                    });
+                    if !*background.borrow() {
+                        sync.start().await;
+                    }
+                }
+            };
+            // While the session is shown as ended: when it is asked about
+            // again, and the pause after that.
+            let mut recheck: Option<std::time::Duration> = None;
+            let mut front = this.background.subscribe();
             loop {
-                match changes.recv().await {
-                    Ok(SessionChange::TokensRefreshed) => {
-                        may_recheck = true;
-                        store().await;
-                        let recovered = matches!(
-                            this.summary.get().attention,
-                            Some(Attention::SoftLogout | Attention::LoggedOut)
-                        );
-                        if recovered {
-                            ended.set(false);
-                            this.update_summary(|summary| {
-                                summary.attention = None;
-                                summary.why_ended = None;
-                            });
-                            if !*background.borrow() {
-                                sync.start().await;
-                            }
+                let change = match recheck {
+                    Some(pause) if ended.get() => {
+                        tokio::select! {
+                            change = changes.recv() => Some(change),
+                            () = matrix_sdk::sleep::sleep(pause) => None,
+                            // The app came to the front or went away: asked
+                            // at once.
+                            Ok(()) = front.changed() => None,
                         }
                     }
+                    _ => Some(changes.recv().await),
+                };
+                let Some(change) = change else {
+                    if this.closing() {
+                        break;
+                    }
+                    if session_taken_again(&session_client).await {
+                        recover().await;
+                    }
+                    recheck = recheck.map(|pause| (pause * 3).min(ENDED_RECHECK_LONGEST));
+                    continue;
+                };
+                match change {
+                    Ok(SessionChange::TokensRefreshed) => {
+                        may_recheck = true;
+                        recheck = None;
+                        store().await;
+                        recover().await;
+                    }
+                    // Told again while it is shown as ended (each request
+                    // the SDK still had under way, and each recheck that
+                    // the homeserver refuses, says so): noted once.
+                    Ok(SessionChange::UnknownToken(data)) if !data.soft_logout && ended.get() => {}
                     Ok(SessionChange::UnknownToken(data)) => {
                         let attention = if data.soft_logout {
                             Attention::SoftLogout
@@ -3365,20 +3451,19 @@ impl Inner {
                             // index's stamp moves on with it.
                             search.narrowed();
                         }
-                        // A gateway or a homeserver restart can refuse one
-                        // refresh and accept the very same session afterward.
-                        // Try once after the first rejection, even if sync
-                        // has stopped. A success must have stored its tokens
-                        // before the SDK reports TokensRefreshed above.
-                        if definitive && may_recheck {
+                        // A homeserver or its auth service that is failing
+                        // can refuse a session it takes again afterward: the
+                        // session is asked about again and again, soon at
+                        // first, then less often, and when the app comes to
+                        // the front. A pair refused already when the app
+                        // started is asked about later.
+                        if !data.soft_logout {
+                            recheck = Some(if !definitive || may_recheck {
+                                ENDED_RECHECK_FIRST
+                            } else {
+                                ENDED_RECHECK_LATER
+                            });
                             may_recheck = false;
-                            let pause = std::time::Duration::from_secs(2);
-                            matrix_sdk::sleep::sleep(pause).await;
-                            let _ = matrix_sdk::timeout::timeout(
-                                session_client.matrix_auth().retry_rejected_refresh(),
-                                REFRESH_RECHECK_PATIENCE,
-                            )
-                            .await;
                         }
                     }
                     // The channel holds a single change, and several requests
@@ -5548,6 +5633,152 @@ pub(super) mod tests {
                 Some("refresh-refreshed".to_owned())
             )
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The homeserver answering every request with the session refused,
+    /// while `refusing`, as one whose auth service fails may; a renewal is
+    /// refused as well. Otherwise it renews, and says who the token is of.
+    fn refusing_homeserver(
+        refusing: Arc<std::sync::atomic::AtomicBool>,
+    ) -> impl Fn(&fake::Received) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static {
+        move |received| {
+            use std::sync::atomic::Ordering::SeqCst;
+            let refused = (
+                401,
+                json!({
+                    "errcode": "M_UNKNOWN_TOKEN",
+                    "error": "Token is not active",
+                    "soft_logout": false,
+                }),
+            );
+            match received.path.as_str() {
+                _ if refusing.load(SeqCst) => Some(refused),
+                "/_matrix/client/v3/refresh" => Some((
+                    200,
+                    json!({
+                        "access_token": "token-renewed",
+                        "refresh_token": "refresh-renewed",
+                        "expires_in_ms": 300000,
+                    }),
+                )),
+                "/_matrix/client/v3/account/whoami" => Some((
+                    200,
+                    json!({ "user_id": "@me:example.org", "device_id": "DEVICE" }),
+                )),
+                _ => None,
+            }
+        }
+    }
+
+    /// Waits until the account shows `ended` or not.
+    async fn shown_ended(account: &AccountBackend, ended: bool) {
+        tokio::time::timeout(WAIT, async {
+            loop {
+                let attention = account.inner.summary.get().attention;
+                if (attention == Some(Attention::LoggedOut)) == ended {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the account never showed ended = {ended}"));
+    }
+
+    /// A session the homeserver refused while it was failing comes back by
+    /// itself once the homeserver takes its access token again, without a
+    /// renewal (a sign-in without a refresh token never renews) and without
+    /// the user doing anything.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_session_refused_while_the_homeserver_fails_comes_back_by_itself() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (account, active, dir, _) =
+            signed_in_asking(|_| None, refusing_homeserver(refusing.clone())).await;
+        refusing.store(true, SeqCst);
+        let _ = active.client.whoami().await;
+        shown_ended(&account, true).await;
+        // Shown ended first, and stopped once its sync has stopped.
+        tokio::time::timeout(WAIT, async {
+            while !active.ended.get() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the session shows as stopped");
+        // Still refused at the first rechecks: it stays ended, with
+        // everything kept.
+        tokio::time::sleep(ENDED_RECHECK_FIRST * 4).await;
+        assert_eq!(
+            account.inner.summary.get().attention,
+            Some(Attention::LoggedOut)
+        );
+        refusing.store(false, SeqCst);
+        shown_ended(&account, false).await;
+        assert!(!active.ended.get(), "the session runs again");
+        assert!(account.inner.summary.get().why_ended.is_none());
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same for a session that renews: its refused renewal is tried
+    /// again, not once but until the homeserver takes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_renewal_refused_while_the_homeserver_fails_is_tried_until_it_is_taken() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (account, active, dir, log) = signed_in_asking(
+            |received| {
+                (received.method == "POST" && received.path == "/_matrix/client/v3/login").then(
+                    || {
+                        (
+                            200,
+                            json!({
+                                "user_id": "@me:example.org",
+                                "access_token": "token",
+                                "refresh_token": "refresh-first",
+                                "expires_in_ms": 300000,
+                                "device_id": "DEVICE",
+                            }),
+                        )
+                    },
+                )
+            },
+            refusing_homeserver(refusing.clone()),
+        )
+        .await;
+        refusing.store(true, SeqCst);
+        let _ = active.client.whoami().await;
+        shown_ended(&account, true).await;
+        let renewals = || {
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.contains("/refresh"))
+                .count()
+        };
+        // More than the one recheck there once was.
+        tokio::time::timeout(WAIT, async {
+            while renewals() < 3 {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the renewal is tried again and again");
+        assert_eq!(
+            account.inner.summary.get().attention,
+            Some(Attention::LoggedOut)
+        );
+        refusing.store(false, SeqCst);
+        shown_ended(&account, false).await;
+        assert_eq!(
+            active.client.access_token().as_deref(),
+            Some("token-renewed")
+        );
+        drop(active);
+        account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
