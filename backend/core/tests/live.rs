@@ -16677,6 +16677,155 @@ async fn a_refreshed_session_is_stored_before_its_new_token_is_used() {
     backend.shutdown().await;
 }
 
+/// A sign-in that renews renews as rarely as it can: only once the
+/// homeserver has refused the access token in use, never ahead of that, and
+/// once for each refusal, however many requests were refused with it. Each
+/// renewal spends a refresh token that some homeservers never take again,
+/// so each one is a chance to lose the sign-in. The access token runs out
+/// after its lifetime on the homeserver (Matrix Authentication Service), or
+/// after a lifetime the proxy gives it where the homeserver's is longer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewing_session_renews_once_for_each_expiry_and_never_before() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    use std::{collections::HashMap, time::Instant};
+    #[derive(Clone, PartialEq)]
+    enum Event {
+        Used(String),
+        Refused(String),
+        Renewal,
+        Renewed(u16),
+    }
+    const LIFETIME: std::time::Duration = std::time::Duration::from_secs(40);
+    let events = Arc::new(std::sync::Mutex::new(Vec::<Event>::new()));
+    let first_used = Arc::new(std::sync::Mutex::new(HashMap::<String, Instant>::new()));
+    let proxy = Proxy::start(&homeserver, {
+        let (events, first_used) = (events.clone(), first_used.clone());
+        move |seen| {
+            // A sign-in made by an earlier build, which asked for a refresh
+            // token.
+            if seen.method == "POST" && seen.path.ends_with("/login") {
+                return Verdict::Send(with_refresh_token(&seen.body));
+            }
+            if seen.path.ends_with("/refresh") {
+                events.lock().unwrap().push(Event::Renewal);
+                let events = events.clone();
+                return Verdict::Edit(Box::new(move |status, body| {
+                    events.lock().unwrap().push(Event::Renewed(status));
+                    (status, body)
+                }));
+            }
+            let Some(token) = seen.token.map(str::to_owned) else {
+                return Verdict::Forward;
+            };
+            let since = *first_used
+                .lock()
+                .unwrap()
+                .entry(token.clone())
+                .or_insert_with(|| {
+                    events.lock().unwrap().push(Event::Used(token.clone()));
+                    Instant::now()
+                });
+            if since.elapsed() > LIFETIME {
+                events.lock().unwrap().push(Event::Refused(token));
+                return Verdict::Answer(
+                    401,
+                    json!({
+                        "errcode": "M_UNKNOWN_TOKEN",
+                        "error": "Access token has expired",
+                        "soft_logout": true,
+                    }),
+                );
+            }
+            // Every answer is looked at (one that is not JSON passes as it
+            // came): any refusal can start a renewal.
+            let events = events.clone();
+            Verdict::Edit(Box::new(move |status, body| {
+                if status == 401 && body["errcode"] == "M_UNKNOWN_TOKEN" {
+                    events.lock().unwrap().push(Event::Refused(token));
+                }
+                (status, body)
+            }))
+        }
+    })
+    .await;
+    let dir = data_dir("renew-once-per-expiry");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let mxid = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account to be ready", |r| {
+        (r.keyed.get(&mxid).is_some_and(|s| s["phase"] == "ready")).then_some(())
+    })
+    .await;
+    if !stored_session(&dir).contains("\"refresh_token\":\"") {
+        eprintln!("skipped: the homeserver hands out no refresh token");
+        drop(ui);
+        backend.shutdown().await;
+        return;
+    }
+    let renewals = || {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| **event == Event::Renewal)
+            .count()
+    };
+    tokio::time::timeout(LIFETIME * 4, async {
+        while renewals() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("two lifetimes of the access token run out");
+    // Time for a second renewal of the same expiry to show.
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+    let summary = ui.replica(accounts_sub).keyed[&mxid].clone();
+    drop(ui);
+    backend.shutdown().await;
+
+    // Compared, never printed: a failure shows no token.
+    let events = events.lock().unwrap().clone();
+    let tokens: Vec<&String> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Used(token) => Some(token),
+            _ => None,
+        })
+        .collect();
+    let mut renewal = 0;
+    for (at, event) in events.iter().enumerate() {
+        match event {
+            Event::Renewal => {
+                let replaced = tokens
+                    .get(renewal)
+                    .unwrap_or_else(|| panic!("renewal {renewal} renews no token in use"));
+                assert!(
+                    events[..at]
+                        .iter()
+                        .any(|seen| *seen == Event::Refused((*replaced).clone())),
+                    "renewal {renewal} came before the homeserver refused the access token it replaces"
+                );
+                renewal += 1;
+            }
+            Event::Renewed(status) => {
+                assert_eq!(*status, 200, "a renewal was refused");
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        renewal + 1 == tokens.len() || renewal == tokens.len(),
+        "{renewal} renewals for {} access tokens",
+        tokens.len()
+    );
+    assert!(summary["attention"].is_null(), "{summary}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A renewal of the sign-in that the homeserver carried out but whose
 /// answer never came back, as in an outage (a gateway that gave up after
 /// the auth service had answered, a connection cut), never ends the
