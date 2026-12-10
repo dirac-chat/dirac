@@ -2654,7 +2654,7 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
                 && walk.token == lost.token
                 && walk.origin == lost.path =>
         {
-            Some(walk)
+            Some(through_history(walk))
         }
         Ok(_) => None,
         Err(error) => {
@@ -2833,6 +2833,22 @@ fn start_walk(lost: &targets::LostPage, walk: Option<targets::Rescan>) -> target
     }
 }
 
+/// A walk through the room's history kept by an earlier version, which
+/// ended it on the first event sent before a time, or on its first page
+/// (`need` 1): it goes on from where it got to, to the room's first event
+/// (`start_walk`), as an event with an old time, or a page of events,
+/// tells nothing of where the lost page's deletions are.
+fn through_history(walk: targets::Rescan) -> targets::Rescan {
+    if walk.endpoint.is_none() && walk.need == 1 {
+        return targets::Rescan {
+            before: 0,
+            need: u32::MAX,
+            seen: 0,
+            ..walk
+        };
+    }
+    walk
+}
 
 /// The lost page asked for again as it was: what it says was redacted, or
 /// why it could not be asked for (`None` while the account is not in the
@@ -5882,7 +5898,8 @@ mod tests {
     /// a page whose token the homeserver refuses for good, the walk going on
     /// from where it got to after another stop; where the index keeps
     /// nothing of the room, to its first event all the same (the device may
-    /// keep a copy of a deleted event).
+    /// keep a copy of a deleted event); and a walk an earlier version kept,
+    /// which ended on an old time, to the room's first event too.
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_lost_page_is_found_again_past_what_it_held() {
@@ -5890,6 +5907,7 @@ mod tests {
         lost_page_found_again(Lost::OldTime).await;
         lost_page_found_again(Lost::Refused).await;
         lost_page_found_again(Lost::Empty).await;
+        lost_page_found_again(Lost::OldWalk).await;
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -5903,6 +5921,9 @@ mod tests {
         Refused,
         /// As `Refused`, in a room the index keeps nothing of.
         Empty,
+        /// From a token the homeserver refuses, its walk kept as an earlier
+        /// version did: on its first page, ending on an old time.
+        OldWalk,
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -5934,11 +5955,14 @@ mod tests {
         let refusals = Arc::new(AtomicUsize::new(0));
         let hold_walk = Arc::new(AtomicBool::new(case == Lost::Refused));
         let held_walk = Arc::new(AtomicBool::new(false));
+        let hold_dead = Arc::new(AtomicBool::new(case == Lost::OldWalk));
+        let held_dead = Arc::new(AtomicBool::new(false));
         let froms = Arc::new(Mutex::new(Vec::<String>::new()));
         let (account, active, dir, _) = crate::account::auth::tests::signed_in({
             let (restarted, refusals) = (restarted.clone(), refusals.clone());
             let (hold_walk, held_walk, froms) =
                 (hold_walk.clone(), held_walk.clone(), froms.clone());
+            let (hold_dead, held_dead) = (hold_dead.clone(), held_dead.clone());
             move |received| {
                 let path = received.path.as_str();
                 if received.method == "POST" && path.contains("/join") {
@@ -5962,7 +5986,13 @@ mod tests {
                 froms.lock().unwrap().push(from.clone());
                 let empty = json!({ "chunk": [], "start": from });
                 Some(match (case, from.as_str()) {
-                    (Lost::Refused | Lost::Empty, "t-dead") => {
+                    (Lost::Refused | Lost::Empty | Lost::OldWalk, "t-dead") => {
+                        if hold_dead.load(Ordering::SeqCst) {
+                            held_dead.store(true, Ordering::SeqCst);
+                            while hold_dead.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                        }
                         refusals.fetch_add(1, Ordering::SeqCst);
                         (
                             400,
@@ -5970,14 +6000,14 @@ mod tests {
                         )
                     }
                     // Sent since, with the oldest of times: it ends nothing.
-                    (Lost::Refused | Lost::Empty, "") => (
+                    (Lost::Refused | Lost::Empty | Lost::OldWalk, "") => (
                         200,
                         json!({
                             "chunk": [event("$new", now), event("$forged", 0)],
                             "start": "w0", "end": "w1",
                         }),
                     ),
-                    (Lost::Refused | Lost::Empty, "w1") => {
+                    (Lost::Refused | Lost::Empty | Lost::OldWalk, "w1") => {
                         if hold_walk.load(Ordering::SeqCst) {
                             held_walk.store(true, Ordering::SeqCst);
                             while hold_walk.load(Ordering::SeqCst) {
@@ -6044,7 +6074,7 @@ mod tests {
                     )
                     .await
         );
-        let refused = matches!(case, Lost::Refused | Lost::Empty);
+        let refused = matches!(case, Lost::Refused | Lost::Empty | Lost::OldWalk);
         let job = Job::Back {
             room_id: HALL.to_owned(),
             token: refused.then(|| "t-dead".to_owned()),
@@ -6077,6 +6107,46 @@ mod tests {
         let (mut account, mut active) = crate::account::auth::tests::restarted(account, &dir).await;
         active.search.known_for_tests().await;
         assert!(held(&active), "{what}: not held at the start");
+        if case == Lost::OldWalk {
+            // The page asked for again is on its way when the app stops,
+            // with where an earlier version's walk got to kept: past
+            // nothing yet, ending on the first event sent before the
+            // oldest kept.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+            while !held_dead.load(Ordering::SeqCst) {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{what}: not asked again"
+                );
+                sleep(Duration::from_millis(25)).await;
+            }
+            let lost = active.search.targets.lost_pages().await.unwrap();
+            let lost = lost
+                .iter()
+                .find(|lost| lost.room_id == HALL)
+                .expect("the page is lost");
+            let old = targets::Rescan {
+                room_id: HALL.to_owned(),
+                token: lost.token.clone(),
+                origin: lost.path.clone(),
+                endpoint: None,
+                from: None,
+                before: now,
+                need: 1,
+                seen: 0,
+            };
+            active
+                .search
+                .targets
+                .set_rescan(lost.seq, Some(&old))
+                .await
+                .unwrap();
+            froms.lock().unwrap().clear();
+            (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+            active.search.known_for_tests().await;
+            assert!(held(&active), "{what}: not held after the second stop");
+            hold_dead.store(false, Ordering::SeqCst);
+        }
         if case == Lost::Refused {
             // Refused a few times, then walked from the newest event; the
             // app stops with the walk's second page on its way.
@@ -6135,6 +6205,12 @@ mod tests {
             Lost::Empty => {
                 assert!(froms.iter().any(|from| from == "w1"), "{froms:?}");
                 assert_eq!(refusals.load(Ordering::SeqCst), RECOVER_REFUSALS as usize);
+            }
+            Lost::OldWalk => {
+                // The kept walk went on: the refused page was never asked
+                // for again.
+                assert!(froms.iter().any(|from| from == "w1"), "{froms:?}");
+                assert!(!froms.iter().any(|from| from == "t-dead"), "{froms:?}");
             }
         }
         account.shutdown().await;
