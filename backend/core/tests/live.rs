@@ -13067,12 +13067,18 @@ async fn recent_mentions_are_found_in_the_history() {
         return;
     };
     // Accounts whose other tests count neither devices nor notifications:
-    // this one adds a device to each, and notifications to both.
-    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    // this one adds a device to each, and notifications to both. Ivan is no
+    // other test's: Grace (the seventh account) right after this test met
+    // a homeserver failing her encryption sync (Continuwuity), which lost
+    // the answer the membership test holds for her.
+    assert!(
+        accounts.len() >= 17,
+        "this test needs a seventeenth account"
+    );
     let dir = data_dir("mentions");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let ivan = login(&mut ui, &homeserver, &accounts[6]).await;
+    let ivan = login(&mut ui, &homeserver, &accounts[16]).await;
     let judy = login(&mut ui, &homeserver, &accounts[9]).await;
     let judy_local = judy
         .trim_start_matches('@')
