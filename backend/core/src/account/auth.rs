@@ -1141,11 +1141,24 @@ async fn save_retired_logins(host: &dyn Host, slot: &str, logins: &RetiredLogins
 /// they are another user's. The account's search index stays where it is.
 /// What cannot be deleted now is tried again at the next start.
 async fn settle_retired(host: &dyn Host, slot: &str, stored: &StoredSession) -> Result<()> {
+    settle_retired_with(host, slot, stored, false).await
+}
+
+/// `settle_retired`; with `only_expired`, only what is no longer kept goes,
+/// and the stores of a login just replaced are left whole until the next
+/// start, as its client may still hold them.
+async fn settle_retired_with(
+    host: &dyn Host,
+    slot: &str,
+    stored: &StoredSession,
+    only_expired: bool,
+) -> Result<()> {
     let StoredAuth::Matrix(session) = &stored.auth;
     let user_id = session.meta.user_id.as_str();
     let Some(mut retired) = retired_logins(host, slot, Some(user_id)).await? else {
         return Ok(());
     };
+    let before = retired.clone();
     let search = stored
         .recovered_search
         .as_ref()
@@ -1170,6 +1183,7 @@ async fn settle_retired(host: &dyn Host, slot: &str, stored: &StoredSession) -> 
         let keeps = match login.keeps {
             RetiredKeeps::Search => RetiredKeeps::Search,
             _ if expired => RetiredKeeps::Search,
+            keeps if only_expired => keeps,
             _ => RetiredKeeps::Keys,
         };
         // Only a name a login makes is used to delete: a damaged record
@@ -1204,6 +1218,13 @@ async fn settle_retired(host: &dyn Host, slot: &str, stored: &StoredSession) -> 
         }
     }
     retired.logins = settled;
+    if only_expired && failed.is_none() && retired.logins.len() == before.logins.len() {
+        let mut unchanged = before.logins.clone();
+        unchanged.sort_by_key(|login| std::cmp::Reverse(login.retired_at));
+        if unchanged == retired.logins {
+            return Ok(());
+        }
+    }
     if retired.logins.is_empty() {
         host.remove(&retained_stores_key(slot))
             .await
@@ -1216,6 +1237,61 @@ async fn settle_retired(host: &dyn Host, slot: &str, stored: &StoredSession) -> 
             "deleting what a replaced login left: {error}"
         ))),
         None => Ok(()),
+    }
+}
+
+/// How long the task that keeps the bound on replaced logins sleeps at most
+/// before it looks at their record again.
+const RETIRED_RECHECK: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+/// How long it waits before it tries again a deletion that failed.
+const RETIRED_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Keeps `RETIRED_KEYS_KEPT` while the account runs as `sign_in`: the keys
+/// of a replaced login go when their time is up, not at the next start.
+pub(super) async fn retired_expiry_task(host: Arc<dyn Host>, slot: String, sign_in: String) {
+    let kept_for = u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap_or(u64::MAX);
+    loop {
+        let (next, soonest) = {
+            let writer = session_writer(host.as_ref(), &slot);
+            let _writing = writer.lock().await;
+            let stored = match host.load(&format!("session/{slot}")).await {
+                Ok(Some(json)) => serde_json::from_str::<StoredSession>(&json).ok(),
+                Ok(None) => None,
+                Err(error) => {
+                    tracing::warn!(%error, "could not read the session to settle replaced logins");
+                    None
+                }
+            };
+            let Some(stored) = stored.filter(|stored| {
+                !stored.staged && stored.sign_in.as_deref() == Some(sign_in.as_str())
+            }) else {
+                return;
+            };
+            let settled = settle_retired_with(host.as_ref(), &slot, &stored, true).await;
+            if let Err(error) = &settled {
+                tracing::warn!(%error, "could not delete what replaced logins no longer keep");
+            }
+            let soonest = if settled.is_ok() {
+                std::time::Duration::from_secs(1)
+            } else {
+                RETIRED_RETRY
+            };
+            let next = match retired_logins(host.as_ref(), &slot, None).await {
+                Ok(retired) => retired
+                    .into_iter()
+                    .flat_map(|retired| retired.logins)
+                    .filter(|login| login.keeps != RetiredKeeps::Search)
+                    .map(|login| login.retired_at.saturating_add(kept_for))
+                    .min(),
+                Err(_) => None,
+            };
+            (next, soonest)
+        };
+        let wait = next.map_or(RETIRED_RECHECK, |at| {
+            std::time::Duration::from_millis(at.saturating_sub(now_ms()))
+                .clamp(soonest, RETIRED_RECHECK)
+        });
+        matrix_sdk::sleep::sleep(wait).await;
     }
 }
 
@@ -3486,6 +3562,11 @@ impl Inner {
         )));
         active.keep(spawn(super::reconcile::reconcile_task(active.clone())));
         active.keep(spawn(super::reconcile::doubt_task(active.clone())));
+        active.keep(spawn(retired_expiry_task(
+            self.host.clone(),
+            self.slot.clone(),
+            active.sign_in.clone(),
+        )));
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
         // Subscribed to here, before the queue can send anything.
@@ -7449,6 +7530,50 @@ pub(super) mod tests {
             .unwrap();
         assert_eq!(recorded(host.as_ref(), "slot").await, Some(kept));
         assert_eq!(files_in(&old), ["search.sqlite3", "search.sqlite3-wal"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The bound holds while the account runs: a replaced login's keys go
+    /// when their time is up, not at the next start.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replaced_keys_go_when_their_time_is_up_while_the_account_runs() {
+        let homeserver = counting_homeserver().await;
+        let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
+        let host: Arc<dyn Host> = Arc::new(DirHost::new(&dir, "Dirac test"));
+        let old_name = Stores::name_for(&random_id());
+        let old = login_files(host.as_ref(), "slot", Some(&old_name));
+        let mut login = retired(&old_name, "@me:example.org", 0);
+        login.keeps = RetiredKeeps::Keys;
+        login.retired_at = now_ms() - u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap() + 5_000;
+        save_retired_logins(
+            host.as_ref(),
+            "slot",
+            &RetiredLogins {
+                logins: vec![login],
+            },
+        )
+        .await
+        .unwrap();
+        let (account, _claims) = account_on(&homeserver.url, host.clone()).await;
+        account
+            .inner
+            .login_password(password(&homeserver.url))
+            .await
+            .expect("signed in");
+        assert!(
+            old.join("matrix-sdk-crypto.sqlite3").exists(),
+            "kept until the time is up"
+        );
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+        while old.join("matrix-sdk-crypto.sqlite3").exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the keys outlived their time while the account ran"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(recorded(host.as_ref(), "slot").await, None);
+        account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
