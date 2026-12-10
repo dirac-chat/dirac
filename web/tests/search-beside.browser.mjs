@@ -481,7 +481,10 @@ const run = async () => {
   const fire = JSON.stringify([
     { reactions: [{ canonicalKey: 'u:🔥', reactionKind: 'unicode', reactionUnicode: '🔥' }] },
   ]);
-  /** Each filter, as the address holds it, and what it finds in the rooms given. */
+  /**
+   * Each filter, as the address holds it, and what it finds in the rooms given.
+   * @type {Array<[string, Record<string, string>, (rooms: string[]) => string[]]>}
+   */
   const FILTERS = [
     ['from a person', { senders: friend.userId }, (r) => all(r, KINDS.slice(1))],
     ['mentions a person', { mentions: me.userId }, (r) => all(r, ['toMe'])],
@@ -535,6 +538,7 @@ const run = async () => {
       throw new Error(`${what}: ${JSON.stringify(seen)} instead of ${JSON.stringify(want)}`);
     });
   };
+  /** @type {Array<[string, Record<string, string>, string[]]>} */
   const SCOPES = [
     ['whole space', {}, [deck, cabin]],
     ['room not encrypted', { rooms: deck }, [deck]],
