@@ -303,22 +303,35 @@ class Restart : ComponentActivity() {
     // already have spent the refresh token the renewal carries.
     private const val RENEWAL_BUDGET_MS = 130_000L
 
-    // Called in the old process before \`activity\` runs anything; it waits
-    // there for Restart to end it, and ends itself if that takes too long.
-    // Its renewals are closed on a thread of their own, which leaves a file
-    // for Restart once they are: the old process has no window, and nothing
-    // in it waits on its main thread meanwhile.
+    // Set once the process is being ended (\`over\`): an activity of the
+    // app created in it after that finishes at once (MainActivity).
+    @Volatile
+    var leaving = false
+      private set
+
+    // Called in the old process before \`activity\` runs anything. The
+    // activity is left with an empty intent and finishes at once
+    // (\`leaving\`); Restart carries its intent to the new process. Its
+    // renewals are closed on a thread of their own, which leaves a file for
+    // Restart once they are, and ends the process itself if Restart has not
+    // a few seconds later. Nothing waits on the main thread: the process
+    // keeps answering Android (a push, a broadcast) until it is ended.
+    // Another activity created meanwhile starts over the same way.
     fun over(activity: Activity) {
       val ready = File(activity.cacheDir, "restart-ready-" + Process.myPid())
-      ready.delete()
-      val closing = Thread {
-        DiracBackend.closeRenewals(RENEWAL_BUDGET_MS)
-        try {
-          ready.createNewFile()
-        } catch (_: Exception) {
-        }
+      if (!leaving) {
+        leaving = true
+        ready.delete()
+        Thread {
+          DiracBackend.closeRenewals(RENEWAL_BUDGET_MS)
+          try {
+            ready.createNewFile()
+          } catch (_: Exception) {
+          }
+          SystemClock.sleep(4000)
+          Process.killProcess(Process.myPid())
+        }.start()
       }
-      closing.start()
       val next = Intent(activity.intent)
         .setComponent(activity.componentName)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -328,10 +341,10 @@ class Restart : ComponentActivity() {
         .putExtra(PID, Process.myPid())
         .putExtra(READY, ready.absolutePath)
       granting(next, restart)
+      // Nothing of the intent (a shared file, a tapped notification) reaches
+      // this process: Tauri reads it in the activity's onCreate.
+      activity.intent = Intent()
       activity.startActivity(restart)
-      closing.join(RENEWAL_BUDGET_MS)
-      SystemClock.sleep(4000)
-      Process.killProcess(Process.myPid())
     }
 
     // Gives \`to\` the read and write grants \`from\` carries, on the same

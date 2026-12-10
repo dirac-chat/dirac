@@ -90,7 +90,12 @@ test('MainActivity takes its appearance before the activity starts and when the 
   prepareAndroid(f.root, 'activity');
   const activity = readFileSync(f.activity, 'utf8');
   assert.match(activity, /import chat\.dirac\.appearance\.Appearance/);
-  assert.match(activity, /override fun onCreate[^{]*\{\n\s+Appearance\.start\(this\)[\s\S]*?super\.onCreate/);
+  // Before the activity starts (an activity in a process being ended,
+  // which finishes at once, takes none).
+  assert.match(
+    activity,
+    /override fun onCreate[^{]*\{[\s\S]*?\n\s+Appearance\.start\(this\)[^}]*?super\.onCreate\(savedInstanceState\)/
+  );
   assert.doesNotMatch(activity, /enableEdgeToEdge\(\)/);
   assert.match(activity, /this\.webView = webView\n\s+Appearance\.attach\(this, webView, insetOrigins\)/);
   assert.ok(readFileSync(join(f.main, 'java/chat/dirac/appearance/Appearance.kt'), 'utf8') === APPEARANCE);

@@ -25,7 +25,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, the notification for an edit of a deleted message is taken down even when the deletion becomes known only after Dirac was offline for a long time.
 - A homeserver that is down or slow can no longer sign you out: Dirac signs in without a session that has to be renewed, as v1.9.x did.
 - An account whose homeserver refused its sign-in once while renewing it reconnects by itself instead of staying disconnected.
-- On Android, reopening Dirac while it renews a sign-in waits for the renewal to be saved, however long the homeserver takes to answer, so the sign-in is not lost.
+- On Android, reopening Dirac while it renews a sign-in waits for the renewal to be saved, however long the homeserver takes to answer, so the sign-in is not lost; notifications that arrive meanwhile are still shown, and Android does not report Dirac as not responding.
 - On the desktop, quitting Dirac while it renews a sign-in waits for the renewal to be saved, so the sign-in is not lost.
 - In a browser, closing the last Dirac tab while it renews a sign-in asks you to stay until the renewal is saved: closing it then could lose the sign-in.
 - Dirac waits longer for a slow homeserver to answer a sign-in renewal, instead of giving up on an answer that would have kept the sign-in.

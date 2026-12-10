@@ -9,7 +9,8 @@
 //   picture shared to it arrives, the sessions are intact, and from the
 //   launcher on no frame leaves the theme the page shows (system dark and
 //   light, a theme chosen against the system's); a change of the font's
-//   size, which recreates the activity, does the same;
+//   size, which recreates the activity, does the same; the old process
+//   keeps answering Android (a push) until it is ended;
 // - the activity's cold start and a push's start at the same moment, five
 //   times: one backend, set up once;
 // - the shell starts the process without any activity, as a push does: the
@@ -75,6 +76,44 @@ const until = async (what, check, timeout = PATIENCE) => {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     // eslint-disable-next-line no-await-in-loop
     await sleep(250);
+  }
+};
+/**
+ * Runs `script` in a root shell, then returns adb to an ordinary one, and
+ * returns what it printed. adbd restarts both times and forgets reversed
+ * ports, so they are put back; the device's pages are let go first.
+ */
+const asRoot = async (script) => {
+  const reversed = adb('reverse', '--list')
+    .split('\n')
+    .map((line) => line.trim().split(/\s+/).slice(-2))
+    .filter((pair) => pair.length === 2 && pair.every((end) => end.startsWith('tcp:')));
+  const become = async (command, root) => {
+    try {
+      adb(command);
+    } catch {
+      // The connection closes under the restart: the shell it comes back
+      // with is what counts.
+    }
+    await until(
+      root ? 'a root shell' : 'an ordinary shell',
+      () => {
+        try {
+          return (adb('shell', 'id', '-u').trim() === '0') === root;
+        } catch {
+          return false;
+        }
+      },
+      30_000
+    );
+  };
+  try {
+    await become('root', true);
+    return adb('shell', script);
+  } finally {
+    // An ordinary shell after, whatever happened: the emulators are shared.
+    await become('unroot', false);
+    reversed.forEach(([onDevice, host]) => adb('reverse', onDevice, host));
   }
 };
 /** The app's own lines in the system log since it was last cleared. */
@@ -345,6 +384,50 @@ const run = async () => {
   } finally {
     shell(`rm -f ${sharedPath}`);
     shell(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${sharedPath}`);
+  }
+
+  // While it is being ended, the old process keeps answering Android: a
+  // push arriving then (here the start a push makes, from the shell) is
+  // handled at once, not left to time out, which Android punishes with "not
+  // responding" or by ending the process. Restart, which ends the old
+  // process as soon as its window is drawn, is held still meanwhile; the
+  // old process ends itself a few seconds later if Restart has not.
+  {
+    const leaving = pid();
+    adb('logcat', '-c');
+    await detach();
+    const probe = await asRoot(
+      `am start -n ${pkg}/.MainActivity -f 0x10008000 >/dev/null; ` +
+        `until r=$(pidof ${pkg}:restart); do :; done; kill -STOP $r; ` +
+        `from=$(cut -d' ' -f1 /proc/uptime); ` +
+        `answer=$(am broadcast -n ${pkg}/chat.dirac.backend.StartReceiver | tail -n 1); ` +
+        `to=$(cut -d' ' -f1 /proc/uptime); now=$(pidof ${pkg}); kill -CONT $r; ` +
+        `echo "now=$now from=$from to=$to answer=$answer"`
+    );
+    // adbd has just restarted twice: for a moment the device can refuse
+    // the connection Playwright opens to it.
+    phone = await until(
+      'the device after adbd restarted',
+      () => devices().catch(() => undefined),
+      30_000
+    );
+    const [, answering, from, to, answer] =
+      /now=(\d*) from=([\d.]+) to=([\d.]+) answer=(.*)/.exec(probe) ?? [];
+    const took = Math.round((Number(to) - Number(from)) * 1000);
+    assert.equal(answering, leaving, `the old process was gone before it answered: ${probe}`);
+    assert.match(answer ?? '', /result=1/, `the old process's answer: ${probe}`);
+    assert.ok(took < 2000, `the old process answered after ${took} ms`);
+    await until('a new process', () => {
+      const now = pid();
+      return now && now !== leaving && now;
+    });
+    page = await attach();
+    await sessionsIntact(page, users);
+    assert.doesNotMatch(
+      adb('logcat', '-d', '-b', 'events', '-s', 'am_anr'),
+      new RegExp(pkg.replaceAll('.', '\\.'))
+    );
+    console.log(`being ended: the old process answered in ${took} ms, then a new process`);
   }
 
   // A tap on one of the app's notifications opens its account at the room

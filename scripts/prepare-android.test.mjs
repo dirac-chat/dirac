@@ -391,7 +391,9 @@ test('MainActivity: Back at the root moves the app to the background', (t) => {
   // Where the system would close the activity, the app goes to the
   // background instead.
   assert.match(activity, /moveTaskToBack\(true\)/);
-  assert.ok(!activity.includes('finish'));
+  const back = activity.match(/private val back = object : OnBackPressedCallback\(true\) \{[\s\S]*?\n  \}\n/)?.[0];
+  assert.ok(back, 'the Back handler');
+  assert.ok(!back.includes('finish'));
 });
 
 test('MainActivity: resolves Back when pressed, ahead of the system default', (t) => {
@@ -401,7 +403,7 @@ test('MainActivity: resolves Back when pressed, ahead of the system default', (t
   assert.match(activity, /val back = object : OnBackPressedCallback\(true\)/);
   assert.match(activity, /handleOnBackPressed\(\)[\s\S]*?evaluateJavascript\("window\.__diracHandleBack/);
   const added = activity.indexOf('addCallback(this, back)');
-  const created = activity.indexOf('super.onCreate(');
+  const created = activity.indexOf('super.onCreate(savedInstanceState)');
   assert.ok(added >= 0 && created >= 0 && added < created);
   assert.match(
     activity,
@@ -530,8 +532,23 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.match(RESTART, /RENEWAL_BUDGET_MS = 130_000L/);
   // ...on a thread of its own, and Restart ends the old process only once
   // that is done (or the old process is gone, or the budget is spent).
-  assert.match(RESTART, /val closing = Thread \{\s*DiracBackend\.closeRenewals[\s\S]*ready\.createNewFile\(\)/);
+  assert.match(RESTART, /Thread \{\s*DiracBackend\.closeRenewals[\s\S]*ready\.createNewFile\(\)/);
   assert.match(RESTART, /!ready\.exists\(\)[\s\S]*Process\.killProcess\(old\)/);
+  // Nothing of it waits on the old process's main thread, which must keep
+  // answering a push: the thread ends the process if Restart does not.
+  const over = RESTART.slice(RESTART.indexOf('fun over('), RESTART.indexOf('private fun granting('));
+  const closing = over.match(/Thread \{[\s\S]*?\n {8}\}\.start\(\)/)?.[0];
+  assert.ok(closing, 'the closing thread');
+  assert.match(closing, /ready\.createNewFile\(\)[\s\S]*SystemClock\.sleep\(4000\)\s*Process\.killProcess\(Process\.myPid\(\)\)/);
+  assert.doesNotMatch(over.replace(closing, ''), /\.join\(|sleep\(|killProcess|closeRenewals/);
+  // The activity it was called for does nothing in the old process: its
+  // intent goes to the new one, and it finishes before Tauri sees it.
+  assert.match(over, /val next = Intent\(activity\.intent\)[\s\S]*activity\.intent = Intent\(\)/);
+  const created = readFileSync(f.activity, 'utf8');
+  assert.match(
+    created,
+    /override fun onCreate\(savedInstanceState: Bundle\?\) \{[^}]*?if \(Restart\.leaving\) \{\s*super\.onCreate\(null\)\s*finish\(\)\s*return\s*\}\s*Appearance\.start\(this\)/
+  );
   // A push's completion is called once, whatever goes wrong.
   assert.match(DIRAC_BACKEND, /val once = done\?\.let \{ OncePushDone\(it\) \}/);
   // R8 keeps what Rust calls by name.

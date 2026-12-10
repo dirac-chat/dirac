@@ -297,6 +297,7 @@ import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import chat.dirac.appearance.Appearance
+import chat.dirac.backend.Restart
 import chat.dirac.capture.CaptureGate
 import chat.dirac.capture.CapturePermissions
 import chat.dirac.capture.CaptureQueue
@@ -327,6 +328,14 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
+    // In a process that is being ended (Restart.over), which has carried
+    // its intent to a new one: nothing of it runs here. Without the state
+    // Tauri would give it the window an activity before it had.
+    if (Restart.leaving) {
+      super.onCreate(null)
+      finish()
+      return
+    }
     Appearance.start(this)
     onBackPressedDispatcher.addCallback(this, back)
     super.onCreate(savedInstanceState)
