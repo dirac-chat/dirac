@@ -85,8 +85,8 @@ try {
   assert.equal(await loading.getByTestId('teardown-unfinished').count(), 0);
 
   // A session the homeserver ended says so and waits for the user: nothing
-  // is signed out of this device until they press. When that fails, it can
-  // be pressed again.
+  // is signed out of this device until they press "Remove from This
+  // Device". When that fails, it says so, and it can be pressed again.
   const ended = await open('ended');
   const endedScreen = ended.getByTestId('session-ended');
   await shown(
@@ -103,15 +103,40 @@ try {
       () => window.mockBackend.calls().filter((call) => call.method === 'accounts.remove').length
     );
   assert.equal(await removals(), 0, 'signed out without being asked');
-  await endedScreen.getByRole('button', { name: 'Log in again' }).click();
+  const removeHere = endedScreen.getByRole('button', { name: 'Remove from This Device' });
+  await removeHere.click();
   await shown(
     ended,
-    endedScreen.getByText(/^Couldn't sign it out of this device: /).waitFor(PATIENCE)
+    endedScreen
+      .getByText("Couldn't sign it out of this device: the account registry did not answer", {
+        exact: true,
+      })
+      .waitFor(PATIENCE)
   );
-  await endedScreen.getByRole('button', { name: 'Log in again' }).click();
+  assert.equal(await removals(), 1);
+  // Still the same account, still waiting for the user.
+  await endedScreen
+    .getByText('The session of @someone:example.org has ended. Log in again to continue.', {
+      exact: true,
+    })
+    .waitFor(PATIENCE);
+  await removeHere.click();
   await ended.waitForFunction(
     () =>
       window.mockBackend.calls().filter((call) => call.method === 'accounts.remove').length === 2
+  );
+
+  // "Log in again" keeps the account's data on this device: it signs
+  // nothing out.
+  const relogin = await open('ended');
+  await relogin.getByTestId('session-ended').getByRole('button', { name: 'Log in again' }).click();
+  await relogin.waitForTimeout(1500);
+  assert.equal(
+    (await relogin.evaluate(() => window.mockBackend.calls())).filter(
+      (call) => call.method === 'accounts.remove'
+    ).length,
+    0,
+    'logging in again signed the account out of this device'
   );
 
   // A session that expired says so and waits for the user.
