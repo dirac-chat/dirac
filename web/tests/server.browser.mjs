@@ -6,6 +6,8 @@
 // the README.
 
 import assert from 'node:assert/strict';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { SERVER_SECRET, diracServer, onServerSignIn } from './support/diracServer.mjs';
@@ -136,6 +138,95 @@ const run = async () => {
     ),
     0
   );
+
+  // An encrypted file the browser downloads through the server: whole when
+  // its hash matches. When the hash differs, which shows only once every
+  // byte came, the download fails and the browser never has the whole file:
+  // the server holds the last part back until the hash matched.
+  {
+    const plaintext = randomBytes(3 * 1024 * 1024);
+    const key = randomBytes(32);
+    const iv = Buffer.concat([randomBytes(8), Buffer.alloc(8)]);
+    const cipher = createCipheriv('aes-256-ctr', key, iv);
+    const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
+    const mxc = await me.upload(ciphertext, 'application/octet-stream');
+    const [mediaServer, mediaId] = mxc.slice('mxc://'.length).split('/');
+    const meId = (await me.get('/account/whoami')).user_id;
+    const unpadded = (bytes) => bytes.toString('base64').replace(/=+$/, '');
+    const sealed = (hash) => ({
+      v: 'v2',
+      url: mxc,
+      key: {
+        kty: 'oct',
+        alg: 'A256CTR',
+        ext: true,
+        key_ops: ['encrypt', 'decrypt'],
+        k: key.toString('base64url'),
+      },
+      iv: unpadded(iv),
+      hashes: { sha256: unpadded(hash) },
+    });
+    const address = (file, name) =>
+      `${base}/_dirac/media/${encodeURIComponent(
+        meId
+      )}/encrypted/${mediaServer}/${mediaId}?${new URLSearchParams({
+        file: Buffer.from(JSON.stringify(file)).toString('base64url'),
+        download: name,
+      })}`;
+    const save = async (href) => {
+      const started = first.waitForEvent('download', PATIENCE);
+      await first.evaluate((link) => {
+        const anchor = document.createElement('a');
+        anchor.href = link;
+        anchor.download = '';
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+      }, href);
+      const download = await started;
+      const failure = await download.failure();
+      return { failure, path: failure ? undefined : await download.path() };
+    };
+    /** What a page reading the same address gets: bytes, and how it ends. */
+    const read = (href) =>
+      first.evaluate(async (link) => {
+        const response = await fetch(link);
+        const length = Number(response.headers.get('content-length'));
+        const reader = response.body.getReader();
+        let bytes = 0;
+        try {
+          for (;;) {
+            // eslint-disable-next-line no-await-in-loop
+            const { done, value } = await reader.read();
+            if (done) return { bytes, length, failed: false };
+            bytes += value.length;
+          }
+        } catch {
+          return { bytes, length, failed: true };
+        }
+      }, href);
+
+    const right = address(sealed(createHash('sha256').update(ciphertext).digest()), 'whole.bin');
+    const whole = await save(right);
+    assert.equal(whole.failure, null);
+    assert.ok((await readFile(whole.path)).equals(plaintext), 'the downloaded file differs');
+    assert.deepEqual(await read(right), {
+      bytes: plaintext.length,
+      length: plaintext.length,
+      failed: false,
+    });
+
+    const wrong = address(sealed(createHash('sha256').update('other').digest()), 'damaged.bin');
+    const damaged = await save(wrong);
+    assert.ok(damaged.failure, 'a file whose hash differs was saved');
+    const cut = await read(wrong);
+    assert.ok(cut.failed, 'the damaged file read as complete');
+    assert.equal(cut.length, plaintext.length);
+    assert.ok(cut.bytes < plaintext.length, `all ${cut.bytes} bytes of the damaged file came`);
+    console.log(
+      `damaged download: the browser says ${damaged.failure}; a page got ${cut.bytes} of ${plaintext.length} bytes`
+    );
+  }
 
   // A second tab is the same backend: it needs no sign-in, and what one tab
   // sends the other shows.

@@ -12,7 +12,10 @@
 //! token. Answers honor `Range`. With `download=<name>`, the whole file is
 //! streamed from the homeserver as an attachment named so, a part at a time,
 //! decrypted and its hash checked as it comes, so that a large file is never
-//! held whole. Only pictures, sound and video are named by their type, and
+//! held whole. Each part is sent once the next has come, and the last once
+//! the file is complete and its hash matched: a file that fails its check
+//! at the end stops one part short of its length, and the browser calls the
+//! download failed. Only pictures, sound and video are named by their type, and
 //! every answer forbids running anything, so that no file can act as a page
 //! of the server's origin.
 
@@ -471,34 +474,98 @@ async fn download(backend: &Backend, media: &MediaUrl, name: &str, head: bool) -
     if head {
         return response.body(Body::empty()).unwrap();
     }
-    if let Some(total) = file
-        .total()
-        .filter(|_| !matches!(media.request.source, MediaSource::Encrypted(_)))
-    {
-        response = response.header(header::CONTENT_LENGTH, total);
+    // Only the homeserver's size, which the file is held to: never the
+    // event's, which the sender wrote. A decrypted file is as long as its
+    // ciphertext.
+    if let Some(length) = file.length() {
+        response = response.header(header::CONTENT_LENGTH, length);
     }
-    let stream = futures_util::stream::unfold(Some(file), |file| async move {
+    let parts = futures_util::stream::unfold(Some(file), |file| async move {
         let mut file = file?;
         match file.next_part().await {
-            Ok(Some(part)) => Some((
-                Ok::<_, std::io::Error>(bytes::Bytes::from(part)),
-                Some(file),
-            )),
+            Ok(Some(part)) => Some((Ok(part), Some(file))),
             Ok(None) => None,
-            Err(error) => {
-                tracing::warn!(%error, "a download stopped");
-                // Failing the body makes the browser call the download failed.
-                Some((Err(std::io::Error::other(error.message)), None))
-            }
+            Err(error) => Some((Err(error.message), None)),
         }
     });
-    response.body(Body::from_stream(stream)).unwrap()
+    response.body(Body::from_stream(held_back(parts))).unwrap()
+}
+
+/// The parts of a download as the browser gets them: each one once the
+/// next has come, the last once `parts` ended without failing, which a
+/// download does only complete and, encrypted, with its hash matched. A
+/// failure fails the body, which makes the browser call the download
+/// failed; the part held then is never sent, so the browser never has the
+/// whole file of a failed download.
+fn held_back<S>(parts: S) -> impl futures_util::Stream<Item = std::io::Result<bytes::Bytes>>
+where
+    S: futures_util::Stream<Item = Result<Vec<u8>, String>> + Send + 'static,
+{
+    use futures_util::StreamExt;
+    futures_util::stream::unfold(Some((parts.boxed(), None::<Vec<u8>>)), |state| async move {
+        let (mut parts, mut held) = state?;
+        loop {
+            match parts.next().await {
+                Some(Ok(part)) => {
+                    if let Some(earlier) = held.replace(part) {
+                        return Some((Ok(bytes::Bytes::from(earlier)), Some((parts, held))));
+                    }
+                }
+                Some(Err(error)) => {
+                    tracing::warn!(%error, "a download stopped");
+                    return Some((Err(std::io::Error::other(error)), None));
+                }
+                None => return held.map(|last| (Ok(bytes::Bytes::from(last)), None)),
+            }
+        }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::http::StatusCode;
+
+    async fn sent(parts: Vec<Result<&str, &str>>) -> (String, Option<String>) {
+        use futures_util::StreamExt;
+        let parts = parts
+            .into_iter()
+            .map(|part| part.map(|p| p.as_bytes().to_vec()).map_err(str::to_owned))
+            .collect::<Vec<_>>();
+        let mut body = std::pin::pin!(held_back(futures_util::stream::iter(parts)));
+        let mut got = String::new();
+        while let Some(part) = body.next().await {
+            match part {
+                Ok(bytes) => got.push_str(std::str::from_utf8(&bytes).unwrap()),
+                Err(error) => return (got, Some(error.to_string())),
+            }
+        }
+        (got, None)
+    }
+
+    #[tokio::test]
+    async fn a_download_that_fails_at_the_end_never_arrives_whole() {
+        assert_eq!(
+            sent(vec![Ok("one "), Ok("two "), Ok("three")]).await,
+            ("one two three".to_owned(), None)
+        );
+        // The hash is checked once the last part came: that part is held.
+        assert_eq!(
+            sent(vec![
+                Ok("one "),
+                Ok("two "),
+                Ok("three"),
+                Err("the hash differs")
+            ])
+            .await,
+            ("one two ".to_owned(), Some("the hash differs".to_owned()))
+        );
+        assert_eq!(
+            sent(vec![Ok("only"), Err("the hash differs")]).await,
+            (String::new(), Some("the hash differs".to_owned()))
+        );
+        assert_eq!(sent(vec![]).await, (String::new(), None));
+    }
 
     #[test]
     fn addresses_read_as_the_apps_do() {

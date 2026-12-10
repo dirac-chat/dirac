@@ -36,7 +36,7 @@ The web package's module ships without the names of its functions, which would b
 
 - the built web client, with a `<meta name="dirac-host" content="server">` in its page, by which the client talks to the server instead of starting its WebAssembly backend, and a `<meta name="dirac-calls">` saying whether calls are allowed; no service worker is registered. Every answer carries, beside the web client's own Content Security Policy, the server's: pages, frames and workers load from and connect to the server only (and, while calls are off, use no WebRTC), so the browser contacts no other host; only Element Call's frame may connect elsewhere, and only when calls are `direct`;
 - `/_dirac/ws`: the protocol, one `Up` as JSON per text frame from the tab and a JSON array of `Down` per frame to it. A tab that loses the socket connects again, opens its streams anew and fails its unanswered commands as lost;
-- `/_dirac/media/...`: media in the same address form as `dirac-media` in the apps (`host-tauri/src/media.rs`), and `?download=<name>` on a whole file streams it as an attachment;
+- `/_dirac/media/...`: media in the same address form as `dirac-media` in the apps (`host-tauri/src/media.rs`), and `?download=<name>` on a whole file streams it as an attachment, with the homeserver's length, each part sent once the next has come and the last once the file is complete and its hash matched, so that a damaged file reaches the browser as a failed download, never whole;
 - `/_dirac/stage`: files the page stages for uploads, in parts;
 - `/_dirac/signin`, `/_dirac/signout`, `/_dirac/session`: signing in to the server itself, and `/_dirac/health`, the only address that needs no session.
 

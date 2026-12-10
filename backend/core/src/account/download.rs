@@ -336,6 +336,13 @@ impl MediaDownload {
         })
     }
 
+    /// The size the homeserver gave, which the file is held to: a file
+    /// that ends sooner or goes on longer fails. The size of a decrypted
+    /// file too, which is as long as its ciphertext.
+    pub fn length(&self) -> Option<u64> {
+        self.length
+    }
+
     /// The size of the file, for progress: what the homeserver says, else
     /// what the event says, which is only a hint.
     pub fn total(&self) -> Option<u64> {
