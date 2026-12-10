@@ -57,7 +57,7 @@ Without a store key, whoever can read the data directory can read every account'
 | `DIRAC_SERVER_PROXY` | none | A proxy for the homeservers. |
 | `DIRAC_SERVER_STORE_KEY_FILE` | none | The store key; without it nothing is encrypted. |
 
-`host-server/Dockerfile` builds an image of the server and the web client from the repository root; `host-server/compose.yaml` runs it behind Caddy (`host-server/Caddyfile`), with a certificate of Caddy's own. `dirac-server health` asks the server its environment describes whether it is up, for a container's health check. The live tests (`cargo test -p dirac-host-server --test live`, with the variables of "Live tests") drive the server over its socket and HTTP; the `server` browser suite runs the web client against it.
+How to run it, in Docker, with TLS and a store key: `host-server/README.md`. `host-server/Dockerfile` builds an image of the server and the web client from the repository root; `host-server/compose.yaml` runs it behind Caddy (`host-server/Caddyfile`), with a certificate of Caddy's own. `dirac-server health` asks the server its environment describes whether it is up, for a container's health check. The live tests (`cargo test -p dirac-host-server --test live`, with the variables of "Live tests") drive the server over its socket and HTTP; the `server` browser suite runs the web client against it.
 
 ## Search index
 
