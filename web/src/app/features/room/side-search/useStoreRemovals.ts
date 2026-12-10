@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import { BackendError } from '../../../../backend/client';
 import { useCommand, useStreamValuesOfMany } from '../../../../backend/hooks';
 import type { Rooms } from '../../../state/rooms';
 import { changesSince, resultChanged } from '../../message-search/usePublicSearchChanges';
+import { readAsDeleted, roomsLeft } from './removals';
 import type { ResultStore, StoredRow } from './resultStore';
 
 /** How many messages are read at once to see whether they were deleted. */
@@ -13,10 +13,11 @@ const CHECKS_AT_ONCE = 4;
  * its message deleted, and its room left.
  *
  * A change to the events of a room with rows is looked into: each row it may
- * touch is read afresh, and a row goes only when its message is read as
- * deleted (or no longer exists). Any other change, an edit, is left to the
- * searches, read again (`refresh`), whose answers update the rows where they
- * stand. A row is never taken out because a search did not return it.
+ * touch is read afresh from the homeserver, and a row goes only when that
+ * read says its message is redacted (`readAsDeleted`). An edit updates the
+ * row where it stands, and the searches are read again (`refresh`). A room
+ * goes only when its membership says it was left (`roomsLeft`). A row is
+ * never taken out because a search, a read or a list did not have it.
  */
 export const useStoreRemovals = (
   account: string,
@@ -32,23 +33,25 @@ export const useStoreRemovals = (
     account
   );
 
-  // A room of the rows gone from the account's rooms, or no longer joined,
-  // was left. A room not known yet (the list of rooms still coming in) is
-  // not taken for one left.
+  // A room of the rows is left once its membership says so: in the list
+  // of rooms, or, where the list no longer has it (a leave takes it out,
+  // but so may the list being read again), in the room's own stream.
+  const unlisted = rooms.filter((roomId) => roomStore.get(roomId)?.membership !== 'joined');
+  const own = useStreamValuesOfMany(
+    'room',
+    unlisted.map((roomId) => ({ roomId })),
+    account
+  );
   useLayoutEffect(() => {
     rooms.forEach((roomId) => {
       const room = roomStore.get(roomId);
-      if (room && room.membership === 'joined') {
-        store.knowRoom(room);
-        return;
-      }
-      if (
-        store.roomOf(roomId) &&
-        (!room || room.membership === 'left' || room.membership === 'banned')
-      ) {
-        store.leaveRoom(roomId);
-      }
+      if (room) store.knowRoom(room);
     });
+    roomsLeft(
+      rooms,
+      (roomId) => roomStore.get(roomId)?.membership,
+      (roomId) => own[unlisted.indexOf(roomId)]?.summary.membership
+    ).forEach((roomId) => store.leaveRoom(roomId));
   });
 
   const refreshRef = useRef(refresh);
@@ -71,8 +74,9 @@ export const useStoreRemovals = (
       });
     });
     if (toCheck.length === 0) return;
-    // Deleted, or what the message says now (its latest edit), or nothing
-    // known (a read that failed keeps the row as it is).
+    // Deleted (the homeserver's copy, read now, is redacted), or what the
+    // message says now (its latest edit), or nothing known: a read that
+    // failed, or found nothing, keeps the row as it is.
     const reread = async (row: StoredRow): Promise<'deleted' | StoredRow | undefined> => {
       try {
         const message = await command('event.item', {
@@ -80,7 +84,7 @@ export const useStoreRemovals = (
           eventId: row.key,
           fresh: true,
         });
-        if (message.body.t === 'redacted') return 'deleted';
+        if (readAsDeleted(message)) return 'deleted';
         if (message.body.t !== 'message') return undefined;
         const was = row.item.event.content as Record<string, unknown>;
         const now = message.body.content as Record<string, unknown>;
@@ -90,10 +94,8 @@ export const useStoreRemovals = (
           content['m.relates_to'] = was['m.relates_to'];
         }
         return { ...row, item: { ...row.item, event: { ...row.item.event, content } } };
-      } catch (error) {
-        return error instanceof BackendError && error.matrix?.status === 404
-          ? 'deleted'
-          : undefined;
+      } catch {
+        return undefined;
       }
     };
     (async () => {
