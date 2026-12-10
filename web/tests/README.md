@@ -12,6 +12,7 @@ Live browser suites open the real app and its WebAssembly backend against a home
 `room-settings`, `search`, `search-back`, `search-encrypted`, `search-portraits`, `search-reload`, `senders`, `session-ended`,
 `notifications`, `packs`, `people`, `private-storage`, `read-guards`, `read-position`, `recovery`, `room`,
 `room-settings`, `search`, `search-back`, `search-beside`, `search-encrypted`, `search-portraits`, `search-reload`, `senders`, `session-ended`,
+`room-settings`, `search`, `search-back`, `search-encrypted`, `search-portraits`, `search-reload`, `senders`, `server`, `session-ended`,
 `settings`, `spaces`, `switch-details`, `switch-no-flash`, `timeline-details`, `timeline-portraits`,
 `unread`, `uploads`,
 and `verification`
@@ -62,6 +63,8 @@ A suite exits with a non-zero code on the first failed assertion and prints a su
 ## Suites
 
 The `call` suite needs a LiveKit SFU and its JWT service, and runs in Chromium with its fake camera and microphone. Its JWT service is the one the homeserver offers, or the one `DIRAC_TEST_RTC_FOCUS` names: a proxy in front of the homeserver then offers that one instead. With `DIRAC_TEST_RTC_FOCUS` the proxy also stands in front of that JWT service and turns down the first two token requests, so that the call starts only on a retry with a new Element Call. Without either it checks only that a call cannot be started.
+
+The `server` suite runs the web client as a Dirac server serves it (`backend/host-server`) and starts that server itself, needing no dev server: `DIRAC_SERVER_BIN` is the built `dirac-server` (`cargo build -p dirac-host-server` in `backend/`) and `DIRAC_SERVER_WEB` a production build of the web client (`npx vite build`; by default `dist`). It covers the server's sign-in page, two tabs on one backend, every tab closed while messages arrive, and a restart of the server under an open tab.
 
 The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the LiveKit it gives tokens for, with that LiveKit's API key and secret, for the older call service it plays itself. `CALL_TEST_NO_SCRIPT=1` runs it as the negative control, with Element Call's frame left as Element Call ships it.
 
@@ -150,6 +153,7 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 | search-reload | `node tests/search-reload.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `SEARCH_RELOAD_MESSAGES` |
 | search-settings | `node tests/search-settings.browser.mjs` | 8095 | `SEARCH_SETTINGS_TEST_URL` | `SEARCH_SETTINGS_TEST_BROWSER` |
 | senders | `node tests/senders.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four), `ROOM_TEST_SCREENSHOT` |
+| server | `node tests/server.browser.mjs` | 8097 (the server it starts) | | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (two), `DIRAC_SERVER_BIN`, `DIRAC_SERVER_WEB`, `SERVER_TEST_PORT` |
 | settings | `node tests/settings.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
 | settings-navigation | `node tests/settings-navigation.browser.mjs` | 8086 | `SETTINGS_NAV_TEST_URL` | `SETTINGS_NAV_TEST_BROWSER` |
 | spaces | `node tests/spaces.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
