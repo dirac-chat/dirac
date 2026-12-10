@@ -121,6 +121,9 @@ pub enum Put {
     Had,
     /// Larger than a sixteenth of its pool (`evict::admits`).
     TooLarge,
+    /// Made of an entry that is no longer kept for its event
+    /// (`put_derived`): not stored.
+    Orphaned,
 }
 
 /// How much one pool holds.
@@ -233,6 +236,31 @@ impl Store {
     /// Stores `body` as `meta` says, then cleans its pool if that took it
     /// over its budget. `now` is in milliseconds.
     pub fn put(&self, meta: &Meta, body: &[u8], now: u64) -> Result<Put, String> {
+        self.put_made_of(meta, body, now, None)
+    }
+
+    /// `put` of an entry made of another (a thumbnail made here of the
+    /// file, `mxc` in `format`): stored only while that one is still kept
+    /// for the same event, checked under the same lock as the insert, so a
+    /// deletion of the event meanwhile leaves nothing of it.
+    pub fn put_derived(
+        &self,
+        meta: &Meta,
+        body: &[u8],
+        now: u64,
+        mxc: &str,
+        format: &Format,
+    ) -> Result<Put, String> {
+        self.put_made_of(meta, body, now, Some((mxc, format)))
+    }
+
+    fn put_made_of(
+        &self,
+        meta: &Meta,
+        body: &[u8],
+        now: u64,
+        parent: Option<(&str, &Format)>,
+    ) -> Result<Put, String> {
         let (method, width, height) = meta.format.columns();
         {
             let inner = self.inner.lock().unwrap();
@@ -258,6 +286,23 @@ impl Store {
         if find_exact(&inner.db, &meta.account, &meta.mxc, &meta.format)?.is_some() {
             let _ = std::fs::remove_file(&path);
             return Ok(Put::Had);
+        }
+        if let Some((mxc, format)) = parent {
+            let kept = match find_exact(&inner.db, &meta.account, mxc, format)? {
+                Some(id) => inner
+                    .db
+                    .query_row("SELECT event_id FROM entry WHERE id = ?1", [id], |r| {
+                        r.get::<_, String>(0)
+                    })
+                    .optional()
+                    .map_err(sql)?
+                    .is_some_and(|event_id| event_id == meta.event_id),
+                None => false,
+            };
+            if !kept {
+                let _ = std::fs::remove_file(&path);
+                return Ok(Put::Orphaned);
+            }
         }
         let inserted = inner.db.execute(
             "INSERT INTO entry (file, pool, account, room_id, event_id, sender, mxc, method,
@@ -329,6 +374,61 @@ impl Store {
         };
         let body = self.key.open_media(&file, &sealed)?;
         Ok(Some(Cached { body, encrypted }))
+    }
+
+    /// What is known of the entry kept of `mxc` in exactly `format` for
+    /// `account`, and its size: for an entry made of it that goes when it
+    /// goes.
+    pub fn meta(
+        &self,
+        account: &str,
+        mxc: &str,
+        format: &Format,
+    ) -> Result<Option<(Meta, u64)>, String> {
+        let inner = self.inner.lock().unwrap();
+        let Some(id) = find_exact(&inner.db, account, mxc, format)? else {
+            return Ok(None);
+        };
+        inner
+            .db
+            .query_row(
+                "SELECT pool, room_id, event_id, sender, encrypted, event_ts, weight, bytes
+                   FROM entry WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, bool>(4)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(6)?,
+                        r.get::<_, i64>(7)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(sql)
+            .map(|row| {
+                row.and_then(
+                    |(pool, room_id, event_id, sender, encrypted, ts, weight, bytes)| {
+                        let meta = Meta {
+                            pool: Pool::from_i64(pool)?,
+                            account: account.to_owned(),
+                            room_id,
+                            event_id,
+                            sender,
+                            mxc: mxc.to_owned(),
+                            format: format.clone(),
+                            encrypted,
+                            event_ts: ts as u64,
+                            weight: weight as u32,
+                        };
+                        Some((meta, bytes as u64))
+                    },
+                )
+            })
     }
 
     /// Whether an entry answers `mxc` in `format` for `account`.
@@ -910,6 +1010,112 @@ mod tests {
         assert_eq!(store.clear().unwrap(), 2);
         assert_eq!(files(), 0);
         assert_eq!(store.usage()[Pool::Full as usize], PoolUsage::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A thumbnail made here of `mxc`'s file, for `event`, under
+    /// `address`.
+    fn made(room: &str, event: &str, sender: &str, address: &str) -> Meta {
+        let mut m = meta(Pool::Generated, room, event, address, 1);
+        m.sender = sender.into();
+        m.format = Format::Thumbnail {
+            crop: false,
+            width: 600,
+            height: 800,
+        };
+        m
+    }
+
+    #[test]
+    fn what_is_made_of_a_file_goes_with_its_event_room_and_sender() {
+        let dir = dir();
+        let key = StoreKey::generate().unwrap();
+        let store = Store::open_for_tests(&dir, &key, Budgets::new(1000 * MB, 0)).unwrap();
+        let me = "@me:example.org";
+        let put = |n: u64, room: &str, event: &str, sender: &str, body: &[u8]| {
+            let mxc = format!("mxc://example.org/{n}");
+            let mut file = meta(Pool::Full, room, event, &mxc, n);
+            file.sender = sender.into();
+            file.encrypted = true;
+            assert_eq!(store.put(&file, b"sealed", n).unwrap(), Put::Stored);
+            let thumbnail = made(room, event, sender, &format!("{mxc}#key{n}"));
+            assert_eq!(
+                store
+                    .put_derived(&thumbnail, body, n, &mxc, &Format::File)
+                    .unwrap(),
+                Put::Stored
+            );
+        };
+        // A thumbnail, and an empty one: no thumbnail can be made of it.
+        put(1, "!a:x", "$1", "@b:x", b"thumbnail");
+        put(2, "!b:x", "$2", "@c:x", b"");
+        put(3, "!c:x", "$3", "@d:x", b"thumbnail");
+        let kept = |n: u64| {
+            store
+                .has(
+                    me,
+                    &format!("mxc://example.org/{n}#key{n}"),
+                    &made("", "", "", "").format,
+                )
+                .unwrap()
+        };
+        assert!(kept(1) && kept(2) && kept(3));
+        let generated = || store.usage()[Pool::Generated as usize].entries;
+        assert_eq!(generated(), 3);
+        assert_eq!(store.remove_event(me, "$1").unwrap(), 2);
+        assert!(!kept(1));
+        assert_eq!(store.remove_room(me, "!b:x").unwrap(), 2);
+        assert!(!kept(2));
+        assert_eq!(store.remove_sender(me, "@d:x").unwrap(), 2);
+        assert!(!kept(3));
+        assert_eq!(generated(), 0);
+        assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_made_of_a_file_no_longer_kept_for_its_event() {
+        let dir = dir();
+        let key = StoreKey::generate().unwrap();
+        let store = Store::open_for_tests(&dir, &key, Budgets::new(1000 * MB, 0)).unwrap();
+        let me = "@me:example.org";
+        let mxc = "mxc://example.org/file";
+        let file = meta(Pool::Full, "!a:x", "$1", mxc, 1);
+        let thumbnail = made(
+            "!a:x",
+            "$1",
+            "@them:example.org",
+            "mxc://example.org/file#k",
+        );
+        // Not kept at all.
+        assert_eq!(
+            store
+                .put_derived(&thumbnail, b"t", 1, mxc, &Format::File)
+                .unwrap(),
+            Put::Orphaned
+        );
+        // Kept, then deleted with its event while the thumbnail was made.
+        store.put(&file, b"f", 1).unwrap();
+        store.remove_event(me, "$1").unwrap();
+        assert_eq!(
+            store
+                .put_derived(&thumbnail, b"t", 1, mxc, &Format::File)
+                .unwrap(),
+            Put::Orphaned
+        );
+        // Kept for another event: the same file posted again.
+        store
+            .put(&meta(Pool::Full, "!a:x", "$2", mxc, 2), b"f", 2)
+            .unwrap();
+        assert_eq!(
+            store
+                .put_derived(&thumbnail, b"t", 1, mxc, &Format::File)
+                .unwrap(),
+            Put::Orphaned
+        );
+        assert_eq!(store.usage()[Pool::Generated as usize].entries, 0);
+        // Only the file is on disk.
+        assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

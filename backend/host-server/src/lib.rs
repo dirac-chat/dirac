@@ -194,6 +194,14 @@ impl Server {
         }
         let host = Arc::new(host);
         host.take_root_lock(ROOT_LOCK_PATIENCE)?;
+        // The worker shuts itself in on Linux only
+        // (`dirac_core::prefetch::thumbnail`): elsewhere none is started.
+        // Started as this very program, which an upgrade of the file on
+        // disk does not change.
+        #[cfg(target_os = "linux")]
+        if let Some(prefetch) = dirac_core::host::Host::prefetch(host.as_ref()) {
+            prefetch.set_thumbnail_worker("/proc/self/exe", ["thumbnail-worker"]);
+        }
         let backend = Backend::start(host.clone())
             .await
             .map_err(|e| format!("the backend did not start: {e}"))?;

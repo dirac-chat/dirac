@@ -10,11 +10,13 @@ import {
   fetchedByBackendOnFailure,
   nativeDecryptingSrc,
   mediaShownFor,
+  nativeDecryptingThumbnailSrc,
   nativeMediaSrc,
   nativePlayableSrc,
   nativeWithin,
   readWithin,
   resumeNativePlayer,
+  servedType,
 } from './mediaClient';
 
 type Internals = { convertFileSrc: (path: string, protocol: string) => string };
@@ -110,6 +112,45 @@ test('thumbnails, other addresses and other files stay as they are', () => {
     const other = nativeMediaSrc(mx, 'mxc://example.org/another') as string;
     assert.equal(nativeDecryptingSrc(other, file), undefined, 'the key belongs to another file');
   });
+});
+
+test('a thumbnail address of an encrypted picture asks the backend for one made of it', () => {
+  assert.equal(
+    nativeDecryptingThumbnailSrc(
+      'https://matrix.example.org/_matrix/client/v1/media/thumbnail/example.org/sealed?width=600',
+      file
+    ),
+    undefined,
+    'not in a browser'
+  );
+  inApp('SCHEME://localhost/', () => {
+    const thumbnail =
+      'dirac-media://localhost/%40ann%3Aexample.org/thumbnail/example.org/sealed?width=600&height=800&method=scale';
+    const src = nativeDecryptingThumbnailSrc(thumbnail, file);
+    assert.ok(src, 'asked natively');
+    const asked = new URL(src);
+    assert.ok(asked.pathname.includes('/encrypted/example.org/sealed'), src);
+    assert.equal(asked.searchParams.get('width'), '600');
+    assert.equal(asked.searchParams.get('height'), '800');
+    assert.deepEqual(fileOf(src), file);
+    // A download address is not a thumbnail's, and a key is its own file's.
+    const download = nativeMediaSrc(mx, file.url) as string;
+    assert.equal(nativeDecryptingThumbnailSrc(download, file), undefined);
+    const another =
+      'dirac-media://localhost/%40ann%3Aexample.org/thumbnail/example.org/another?width=600&height=800';
+    assert.equal(nativeDecryptingThumbnailSrc(another, file), undefined);
+  });
+});
+
+test('a made thumbnail is labeled with the type it was answered with', () => {
+  assert.equal(servedType('image/heic', 'image/jpeg', true), 'image/jpeg');
+  assert.equal(servedType('image/webp', 'image/png', true), 'image/png');
+  // The whole picture answered for it, as the server read it.
+  assert.equal(servedType('image/png', 'image/png', true), 'image/png');
+  assert.equal(servedType('image/png', 'application/octet-stream', true), 'image/png');
+  assert.equal(servedType('image/png', '', true), 'image/png');
+  // A file keeps what its event says.
+  assert.equal(servedType('image/heic', 'image/jpeg', false), 'image/heic');
 });
 
 /** Runs `body` with `fetch` answering from `answers`, in order. */

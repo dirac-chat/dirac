@@ -7,6 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { BackendProvider } from '../../backend/hooks';
+import type { Capability } from '../../backend/protocol.gen';
 import {
   AppBackend,
   BackendStartError,
@@ -29,6 +30,16 @@ export const useAppBackend = (): AppBackend => {
   if (!backend) throw new Error('The backend is not loaded');
   return backend;
 };
+
+/** The app's backend, or null where none is loaded (the harness pages). */
+export const useOptionalAppBackend = (): AppBackend | null => useContext(AppBackendContext);
+
+/**
+ * Whether the host offers `capability`; false where no backend is loaded
+ * (the harness pages that render parts of the app alone).
+ */
+export const useHostCapability = (capability: Capability): boolean =>
+  useContext(AppBackendContext)?.capabilities.includes(capability) ?? false;
 
 type BackendLoaderProps = {
   /** Shown while the backend starts, with why it waits if it does. */

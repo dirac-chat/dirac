@@ -654,3 +654,282 @@ async fn a_homeserver_that_does_not_answer_is_not_pressed() {
     .await;
     drop(backend);
 }
+
+/// A stand-in thumbnail worker in `dir`: it notes each run in `runs`,
+/// refuses the picture while `refuse` exists, takes its time while `slow`
+/// exists, and otherwise answers `thumb.png`.
+fn stand_in_worker(service: &Service, dir: &std::path::Path) {
+    let d = dir.display();
+    let script = format!(
+        "echo run >> '{d}/runs'; /bin/cat > /dev/null; \
+         if [ -e '{d}/refuse' ]; then exit 3; fi; \
+         if [ -e '{d}/slow' ]; then /bin/sleep 6; fi; \
+         printf 'image/png\\n'; /bin/cat '{d}/thumb.png'"
+    );
+    service.set_thumbnail_worker("/bin/sh", ["-c".to_owned(), script]);
+}
+
+fn runs(dir: &std::path::Path) -> usize {
+    std::fs::read_to_string(dir.join("runs"))
+        .map(|runs| runs.lines().count())
+        .unwrap_or(0)
+}
+
+fn made_here(service: &Service) -> u64 {
+    service.store().usage()[Pool::Generated as usize].entries
+}
+
+/// Sends `bytes` as an encrypted picture without a thumbnail; its `file`
+/// and timeline item.
+async fn send_secret(
+    ui: &mut Ui,
+    host: &DirHost,
+    (account, room_id): (&str, &str),
+    timeline: u32,
+    name: &str,
+    bytes: Vec<u8>,
+) -> (Value, String) {
+    host.put_file(name, bytes);
+    ui.request::<p::TimelineSendAttachment>(
+        Some(account),
+        SendAttachmentParams {
+            room_id: room_id.to_owned(),
+            focus: Focus::Live,
+            show_hidden: false,
+            file: FileRef {
+                id: name.to_owned(),
+            },
+            filename: format!("{name}.png"),
+            mime_type: "image/png".to_owned(),
+            content: json!({ "info": { "w": 400, "h": 300 } }),
+            thumbnail: None,
+            reply_to: None,
+            txn_id: None,
+            direct: None,
+        },
+    )
+    .await;
+    let body = format!("{name}.png");
+    ui.wait(timeline, "the encrypted picture sent", |r| {
+        let item = r.list.iter().find(|item| {
+            item["body"]["content"]["body"] == body.as_str() && item["eventId"].is_string()
+        })?;
+        Some((
+            item["body"]["content"]["file"].clone(),
+            item["id"].as_str()?.to_owned(),
+        ))
+    })
+    .await
+}
+
+fn asked(file: &Value, format: MediaFormat) -> MediaRequestParameters {
+    MediaRequestParameters {
+        source: MediaSource::Encrypted(Box::new(serde_json::from_value(file.clone()).unwrap())),
+        format,
+    }
+}
+
+fn timeline_thumbnail() -> MediaFormat {
+    MediaFormat::Thumbnail(matrix_sdk::media::MediaThumbnailSettings::new(
+        600u32.into(),
+        800u32.into(),
+    ))
+}
+
+/// Thumbnails made here of encrypted pictures sent without one: made of
+/// the file kept, on the page's request, once; a picture of which none can
+/// be made is remembered so, and shown whole; a thumbnail goes with its
+/// event, also one being made when the event is deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn thumbnails_are_made_here_of_encrypted_pictures_once() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= PREFETCH_ACCOUNTS.end,
+        "this test needs accounts {PREFETCH_ACCOUNTS:?}"
+    );
+    // Accounts the other pre-fetch tests only send from: what an account
+    // sends is never pre-fetched for it, so they do not meet.
+    let sender_dir = data_dir("made-sender");
+    let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender = login(
+        &mut sender_ui,
+        &homeserver,
+        &accounts[PREFETCH_ACCOUNTS.start + 3],
+    )
+    .await;
+    let dir = data_dir("made");
+    let (backend, _host, service) = start_prefetching(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[PREFETCH_ACCOUNTS.start + 1]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let worker_dir = data_dir("made-worker");
+    let thumbnail = png(40, 30, 9);
+    std::fs::write(worker_dir.join("thumb.png"), &thumbnail).unwrap();
+
+    let room = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({
+            "name": "Darkroom",
+            "initial_state": [{
+                "type": "m.room.encryption", "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    let timeline = sender_ui
+        .subscribe::<p::Timeline>(Some(&sender), live_timeline(&room))
+        .await;
+    // The room's key reaches the account before the pictures do, so that
+    // each is fetched as it arrives and the counts below are its own.
+    let my_timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room))
+        .await;
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(&room, json!({ "msgtype": "m.text", "body": "developing" })),
+        )
+        .await;
+    ui.wait(my_timeline, "the first message, read", |r| {
+        r.list
+            .iter()
+            .any(|item| item["body"]["content"]["body"] == "developing")
+            .then_some(())
+    })
+    .await;
+    // Uncompressed, 360 KB: more than is shown as it is.
+    let first = png(400, 300, 11);
+
+    // Pre-fetched while the host had no worker: only the file is kept.
+    let (file, first_item) = send_secret(
+        &mut sender_ui,
+        &sender_host,
+        (&sender, &room),
+        timeline,
+        "first",
+        first.clone(),
+    )
+    .await;
+    let url = file["url"].as_str().unwrap().to_owned();
+    until_stored("the first picture", || {
+        stored(&service, &me, &url, &Format::File)
+    })
+    .await;
+    assert_eq!(made_here(&service), 0);
+
+    // Asked for by the page, one is made of the file kept, and kept.
+    stand_in_worker(&service, &worker_dir);
+    let answer = backend
+        .media_content(&me, &asked(&file, timeline_thumbnail()))
+        .await
+        .unwrap();
+    assert_eq!(answer, thumbnail, "made of the file kept");
+    assert_eq!(runs(&worker_dir), 1);
+    assert_eq!(made_here(&service), 1);
+    let again = backend
+        .media_content(&me, &asked(&file, timeline_thumbnail()))
+        .await
+        .unwrap();
+    assert_eq!(again, thumbnail);
+    assert_eq!(runs(&worker_dir), 1, "made once");
+    // The file itself is the file.
+    let whole = backend
+        .media_content(&me, &asked(&file, MediaFormat::File))
+        .await
+        .unwrap();
+    assert_eq!(whole, first);
+
+    // A picture of which none can be made: tried once, when it is
+    // pre-fetched, and shown whole whenever it is asked for.
+    std::fs::write(worker_dir.join("refuse"), b"").unwrap();
+    let second = png(400, 300, 12);
+    let (refused, _) = send_secret(
+        &mut sender_ui,
+        &sender_host,
+        (&sender, &room),
+        timeline,
+        "second",
+        second.clone(),
+    )
+    .await;
+    until_stored("the refusal of the second picture", || {
+        made_here(&service) == 2
+    })
+    .await;
+    assert_eq!(runs(&worker_dir), 2);
+    std::fs::remove_file(worker_dir.join("refuse")).unwrap();
+    for _ in 0..3 {
+        let answer = backend
+            .media_content(&me, &asked(&refused, timeline_thumbnail()))
+            .await
+            .unwrap();
+        assert_eq!(answer, second, "the picture itself");
+    }
+    assert_eq!(runs(&worker_dir), 2, "not tried again");
+
+    // Deleted while its thumbnail is being made: nothing is kept of it.
+    std::fs::write(worker_dir.join("slow"), b"").unwrap();
+    let (slow, slow_item) = send_secret(
+        &mut sender_ui,
+        &sender_host,
+        (&sender, &room),
+        timeline,
+        "third",
+        png(400, 300, 13),
+    )
+    .await;
+    let slow_url = slow["url"].as_str().unwrap().to_owned();
+    until_stored("the third picture's worker to start", || {
+        runs(&worker_dir) == 3
+    })
+    .await;
+    sender_ui
+        .request::<p::TimelineRedact>(
+            Some(&sender),
+            RedactParams {
+                room_id: room.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id: slow_item,
+                reason: None,
+            },
+        )
+        .await;
+    until_stored("the third picture to be gone", || {
+        !stored(&service, &me, &slow_url, &Format::File)
+    })
+    .await;
+    // The worker answers after the deletion.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    assert_eq!(
+        made_here(&service),
+        2,
+        "nothing kept of the deleted picture"
+    );
+
+    // A thumbnail made here goes with its event.
+    sender_ui
+        .request::<p::TimelineRedact>(
+            Some(&sender),
+            RedactParams {
+                room_id: room.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id: first_item,
+                reason: None,
+            },
+        )
+        .await;
+    until_stored("the first picture's thumbnail to be gone", || {
+        made_here(&service) == 1 && !stored(&service, &me, &url, &Format::File)
+    })
+    .await;
+}

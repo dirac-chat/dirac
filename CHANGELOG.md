@@ -15,6 +15,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [v2.0.0-alpha.5] - 2026-12-10
 
+- On a Dirac server that pre-fetches, an encrypted picture sent without a thumbnail gets one made on the server, so the timeline loads a small picture instead of the whole file. It is made in a separate process with no access to files or the network, kept encrypted like the rest, deleted with its message, and never sent to the homeserver. A picture that cannot be made smaller is shown as it is and not tried again.
+- On a Dirac server that pre-fetches, a picture in an encrypted room that arrives before the key to read it is now fetched once the key comes, instead of not at all.
 - Messages from someone you ignore no longer show in a thread you open later, or in the pinned messages list. The pin itself stays, and the message comes back in its place if you stop ignoring them.
 - A browser without Web Locks is told that Dirac cannot run there, instead of letting an older and a newer version of Dirac in two tabs use the same account at once.
 - The pinned messages list changes in place when a message is pinned or unpinned, instead of emptying and loading again.

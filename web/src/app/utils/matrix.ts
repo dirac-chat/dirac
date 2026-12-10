@@ -10,7 +10,9 @@ import {
   fetchNative,
   isNativeMediaSrc,
   nativeDecryptingSrc,
+  nativeDecryptingThumbnailSrc,
   nativeWithin,
+  servedType,
   readWithin,
 } from './media/mediaClient';
 import { IImageInfo, IThumbnailContent, IVideoInfo } from '../../types/matrix/common';
@@ -198,10 +200,12 @@ export const downloadDecryptedMedia = async (
   accessToken?: string | null,
   maxBytes?: number
 ): Promise<Blob> => {
-  const native = nativeDecryptingSrc(src, encInfo);
+  const file = nativeDecryptingSrc(src, encInfo);
+  const thumbnail = file ? undefined : nativeDecryptingThumbnailSrc(src, encInfo);
+  const native = file ?? thumbnail;
   if (native) {
     const decrypted = await downloadMedia(native, undefined, undefined, maxBytes);
-    return decrypted.slice(0, decrypted.size, type);
+    return decrypted.slice(0, decrypted.size, servedType(type, decrypted.type, !!thumbnail));
   }
   return downloadEncryptedMedia(
     src,
@@ -317,10 +321,7 @@ export const rateLimitedActions = async <T, R = void>(
 
     // A homeserver may ask for any wait at all: past the cap the batch goes
     // on and, if still limited, counts it as a failed try.
-    const waitMS = Math.min(
-      backendLimit.retryAfterMs ?? 3000,
-      MAX_RATE_LIMIT_WAIT_MS
-    );
+    const waitMS = Math.min(backendLimit.retryAfterMs ?? 3000, MAX_RATE_LIMIT_WAIT_MS);
     actionInterval = Math.min(waitMS * 1.5, MAX_RATE_LIMIT_WAIT_MS);
     await sleepForMs(waitMS);
     return performAction(dataItem, index, retryCount + 1);

@@ -78,6 +78,11 @@ impl Active {
             return Ok(self.local_media(media_id).await?.0);
         }
         #[cfg(not(target_family = "wasm"))]
+        if let Some(thumbnail) = self.made_thumbnail(request).await {
+            return Ok(thumbnail);
+        }
+        let request = &as_served(request);
+        #[cfg(not(target_family = "wasm"))]
         if let Some(body) = self.prefetched(request).await? {
             return Ok(body);
         }
@@ -146,9 +151,62 @@ pub(crate) fn local_media_id(uri: &str) -> Option<&str> {
         .filter(|id| !id.is_empty() && !id.contains('/'))
 }
 
+/// The request as it is answered: a thumbnail of an encrypted file, which
+/// its homeserver cannot make, is the file itself, so it is asked for as the
+/// file, fetched once and cached once for the timeline, the viewer and a
+/// download alike.
+pub(super) fn as_served(request: &MediaRequestParameters) -> MediaRequestParameters {
+    match (&request.source, &request.format) {
+        (MediaSource::Encrypted(_), MediaFormat::Thumbnail(_)) => MediaRequestParameters {
+            source: request.source.clone(),
+            format: MediaFormat::File,
+        },
+        _ => request.clone(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thumbnail_of_an_encrypted_file_is_asked_for_as_the_file() {
+        use matrix_sdk::{
+            media::MediaThumbnailSettings,
+            ruma::{events::room::EncryptedFile, mxc_uri, uint},
+        };
+        let thumbnail =
+            || MediaFormat::Thumbnail(MediaThumbnailSettings::new(uint!(600), uint!(800)));
+        let plain = MediaRequestParameters {
+            source: MediaSource::Plain(mxc_uri!("mxc://example.org/plain").to_owned()),
+            format: thumbnail(),
+        };
+        assert!(matches!(
+            as_served(&plain).format,
+            MediaFormat::Thumbnail(_)
+        ));
+        let file: EncryptedFile = serde_json::from_value(serde_json::json!({
+            "url": "mxc://example.org/sealed",
+            "key": {
+                "kty": "oct", "key_ops": ["encrypt", "decrypt"], "alg": "A256CTR",
+                "k": "qcHVMSgYg-71CauWBezXI5qkaRb0LuIy-Wx5kIaHMIA", "ext": true
+            },
+            "iv": "X85+XgHN+HEAAAAAAAAAAA",
+            "hashes": { "sha256": "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU" },
+            "v": "v2"
+        }))
+        .unwrap();
+        let encrypted = MediaRequestParameters {
+            source: MediaSource::Encrypted(Box::new(file)),
+            format: thumbnail(),
+        };
+        let served = as_served(&encrypted);
+        assert!(matches!(served.format, MediaFormat::File));
+        assert!(
+            matches!(&served.source, MediaSource::Encrypted(f) if f.url.as_str() == "mxc://example.org/sealed")
+        );
+        assert!(matches!(as_served(&served).format, MediaFormat::File));
+    }
 
     #[test]
     fn only_the_send_queue_s_addresses_are_local() {

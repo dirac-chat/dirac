@@ -77,7 +77,18 @@ pub struct Service {
     /// The fetches under way, by `flight_key`: a request of the page for
     /// one waits for it instead of asking the homeserver again.
     flying: Mutex<HashMap<String, watch::Receiver<bool>>>,
+    /// The program and arguments that start a thumbnail worker
+    /// (`thumbnail::worker_main`), where the host has one.
+    worker: std::sync::OnceLock<(std::path::PathBuf, Vec<std::ffi::OsString>)>,
+    /// A worker could not run here (`Refusal::Unavailable`): none is
+    /// started again until the host restarts.
+    worker_unavailable: std::sync::atomic::AtomicBool,
+    /// Thumbnails being made at once: each is a process of its own.
+    pub(crate) making: Semaphore,
 }
+
+/// Thumbnail workers running at once, for the whole host.
+const WORKERS_AT_ONCE: usize = 2;
 
 /// A fetch under way, until it is dropped (`Service::fly`).
 pub struct Flight {
@@ -145,11 +156,54 @@ impl Service {
             homeservers: Mutex::new(HashMap::new()),
             hours: Mutex::new(hours),
             flying: Mutex::new(HashMap::new()),
+            worker: std::sync::OnceLock::new(),
+            worker_unavailable: std::sync::atomic::AtomicBool::new(false),
+            making: Semaphore::new(WORKERS_AT_ONCE),
         }))
     }
 
     pub fn store(&self) -> &Arc<Store> {
         &self.store
+    }
+
+    /// Lets thumbnails be made, by starting `program` with `args` as the
+    /// thumbnail worker. Without it none is made.
+    pub fn set_thumbnail_worker(
+        &self,
+        program: impl Into<std::path::PathBuf>,
+        args: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
+    ) {
+        let _ = self
+            .worker
+            .set((program.into(), args.into_iter().map(Into::into).collect()));
+    }
+
+    /// A command that starts a thumbnail worker, with nothing of this
+    /// process's environment: None where the host has none.
+    pub fn thumbnail_worker(&self) -> Option<tokio::process::Command> {
+        if self
+            .worker_unavailable
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return None;
+        }
+        let (program, args) = self.worker.get()?;
+        let mut command = tokio::process::Command::new(program);
+        command.args(args).env_clear();
+        Some(command)
+    }
+
+    /// No thumbnail worker can run here: none is started again.
+    pub fn thumbnail_worker_unavailable(&self, why: &str) {
+        if !self
+            .worker_unavailable
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            tracing::warn!(
+                why,
+                "thumbnails cannot be made here: the worker cannot run confined"
+            );
+        }
     }
 
     pub fn settings(&self) -> Settings {
@@ -208,6 +262,21 @@ impl Service {
             key,
             done,
         }
+    }
+
+    /// `fly`, unless `key` is under way already: then None.
+    pub fn try_fly(self: &Arc<Self>, key: String) -> Option<Flight> {
+        let mut flying = self.flying.lock().unwrap();
+        if flying.contains_key(&key) {
+            return None;
+        }
+        let (done, landed) = watch::channel(false);
+        flying.insert(key.clone(), landed);
+        Some(Flight {
+            service: self.clone(),
+            key,
+            done,
+        })
     }
 
     /// Waits up to `patience` for a fetch under way of `key` to end; at once
@@ -433,6 +502,37 @@ mod tests {
         service.count_received(1);
         let wait = service.over_limit().expect("paused");
         assert!(wait <= Duration::from_secs(3600), "{wait:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn one_flight_of_a_key_at_a_time() {
+        let dir = dir();
+        let key = StoreKey::generate().unwrap();
+        let service = Service::open_for_tests(&dir, &key).unwrap();
+        let first = service.try_fly("made".into()).expect("none under way");
+        assert!(service.try_fly("made".into()).is_none());
+        assert!(service.try_fly("other".into()).is_some());
+        drop(first);
+        assert!(service.try_fly("made".into()).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_worker_is_given_nothing_of_the_environment() {
+        let dir = dir();
+        let key = StoreKey::generate().unwrap();
+        let service = Service::open_for_tests(&dir, &key).unwrap();
+        assert!(service.thumbnail_worker().is_none(), "none unless set");
+        service.set_thumbnail_worker("/usr/bin/env", Vec::<String>::new());
+        // This process has an environment (cargo's, at least).
+        assert!(std::env::vars_os().next().is_some());
+        let printed = service.thumbnail_worker().unwrap().output().await.unwrap();
+        assert!(printed.status.success());
+        assert_eq!(String::from_utf8_lossy(&printed.stdout), "");
+        service.thumbnail_worker_unavailable("no seccomp here");
+        assert!(service.thumbnail_worker().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

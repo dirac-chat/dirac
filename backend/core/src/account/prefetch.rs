@@ -21,8 +21,10 @@ use matrix_sdk::{
     ruma::{
         OwnedEventId, OwnedRoomId, OwnedUserId, UInt,
         events::{
+            AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             room::{
                 EncryptedFileHash, EncryptedFileHashAlgorithm, MediaSource,
+                encrypted::OriginalSyncRoomEncryptedEvent,
                 member::{MembershipState, SyncRoomMemberEvent},
                 message::{MessageType, OriginalSyncRoomMessageEvent},
                 redaction::SyncRoomRedactionEvent,
@@ -30,6 +32,7 @@ use matrix_sdk::{
             sticker::OriginalSyncStickerEvent,
         },
         media::Method,
+        serde::Raw,
     },
 };
 use matrix_sdk_ui::sync_service::State;
@@ -74,6 +77,9 @@ struct Job {
     /// The most it may hold.
     limit: u64,
     attempts: u8,
+    /// An encrypted picture sent without a thumbnail: one is made here once
+    /// it is stored (`prefetch::thumbnail`).
+    generate: bool,
 }
 
 impl Job {
@@ -440,6 +446,18 @@ async fn finish(
             if put == Some(Put::TooLarge) {
                 tracing::debug!(event = %job.event_id, "too large for its pool");
             }
+            // Its thumbnail is made once the file is kept and its flight
+            // over, so a request of the page for the file is not held up by
+            // it.
+            if job.generate
+                && matches!(put, Some(Put::Stored | Put::Had))
+                && let MediaSource::Encrypted(file) = &job.source
+            {
+                let (service, account, file) = (service.clone(), account.to_owned(), file.clone());
+                tokio::spawn(async move {
+                    make_thumbnail(&service, &account, &file, None).await;
+                });
+            }
         }
         Fetched::TooLarge | Fetched::Refused => {
             service.record(homeserver, Outcome::Answered);
@@ -457,6 +475,124 @@ async fn finish(
             }
         }
     }
+}
+
+/// How long an event that came before its room's key waits for it: a
+/// picture is pre-fetched as it arrives, or not at all.
+const KEY_PATIENCE: Duration = Duration::from_secs(600);
+/// Events waiting for their key at once, at most.
+const KEY_WAITERS: usize = 256;
+
+/// A place among the events waiting for their key, given back when dropped.
+struct Held(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Held {
+    fn new(waiting: Arc<std::sync::atomic::AtomicUsize>) -> Option<Self> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if waiting.fetch_add(1, SeqCst) >= KEY_WAITERS {
+            waiting.fetch_sub(1, SeqCst);
+            return None;
+        }
+        Some(Self(waiting))
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// The fetches a message someone else posted asks for.
+async fn message_heard(
+    event: &OriginalSyncRoomMessageEvent,
+    room: &Room,
+    service: &Service,
+    account: &str,
+    me: Option<&OwnedUserId>,
+    heard: &mpsc::UnboundedSender<Heard>,
+) {
+    let settings = service.settings();
+    if !settings.enabled || Some(&event.sender) == me {
+        return;
+    }
+    let Some(weight) = eligible(room, &event.sender, service, account, &settings).await else {
+        return;
+    };
+    let base = Base {
+        room_id: room.room_id().to_owned(),
+        event_id: event.event_id.clone(),
+        sender: event.sender.clone(),
+        event_ts: u64::from(event.origin_server_ts.get()),
+        weight,
+    };
+    let jobs = match &event.content.msgtype {
+        MessageType::Image(image) => {
+            let info = image.info.as_deref();
+            picture_jobs(
+                &base,
+                &image.source,
+                info.and_then(|i| i.thumbnail_source.clone()),
+                info.and_then(|i| i.size).map(u64::from),
+                &settings,
+            )
+        }
+        MessageType::Video(video) => {
+            let info = video.info.as_deref();
+            let mut jobs = Vec::new();
+            if let Some(poster) = info.and_then(|i| i.thumbnail_source.clone()) {
+                jobs.push(base.job(Pool::Thumb, poster, None, None, THUMBNAIL_LIMIT));
+            }
+            if settings.videos {
+                jobs.push(base.job(
+                    Pool::Video,
+                    video.source.clone(),
+                    None,
+                    info.and_then(|i| i.size).map(u64::from),
+                    settings.video_limit,
+                ));
+            }
+            jobs
+        }
+        _ => Vec::new(),
+    };
+    if !jobs.is_empty() {
+        let _ = heard.send(Heard::Jobs(jobs));
+    }
+}
+
+/// The fetch a sticker someone else posted asks for.
+async fn sticker_heard(
+    event: &OriginalSyncStickerEvent,
+    room: &Room,
+    service: &Service,
+    account: &str,
+    me: Option<&OwnedUserId>,
+    heard: &mpsc::UnboundedSender<Heard>,
+) {
+    let settings = service.settings();
+    if !settings.enabled || Some(&event.sender) == me {
+        return;
+    }
+    let Some(weight) = eligible(room, &event.sender, service, account, &settings).await else {
+        return;
+    };
+    let base = Base {
+        room_id: room.room_id().to_owned(),
+        event_id: event.event_id.clone(),
+        sender: event.sender.clone(),
+        event_ts: u64::from(event.origin_server_ts.get()),
+        weight,
+    };
+    let limit = settings.picture_limit.unwrap_or(u64::MAX);
+    let job = base.job(
+        Pool::Full,
+        event.content.source.clone().into(),
+        None,
+        event.content.info.size.map(u64::from),
+        limit,
+    );
+    let _ = heard.send(Heard::Jobs(vec![job]));
 }
 
 /// Listens to sync for the media to fetch, and for what deletes it.
@@ -477,57 +613,7 @@ fn listen(
         client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, room: Room| {
             let (heard, service, account, me) =
                 (heard.clone(), service.clone(), account.clone(), me.clone());
-            async move {
-                let settings = service.settings();
-                if !settings.enabled || Some(&event.sender) == me.as_ref() {
-                    return;
-                }
-                let Some(weight) =
-                    eligible(&room, &event.sender, &service, &account, &settings).await
-                else {
-                    return;
-                };
-                let base = Base {
-                    room_id: room.room_id().to_owned(),
-                    event_id: event.event_id.clone(),
-                    sender: event.sender.clone(),
-                    event_ts: u64::from(event.origin_server_ts.get()),
-                    weight,
-                };
-                let jobs = match &event.content.msgtype {
-                    MessageType::Image(image) => {
-                        let info = image.info.as_deref();
-                        picture_jobs(
-                            &base,
-                            &image.source,
-                            info.and_then(|i| i.thumbnail_source.clone()),
-                            info.and_then(|i| i.size).map(u64::from),
-                            &settings,
-                        )
-                    }
-                    MessageType::Video(video) => {
-                        let info = video.info.as_deref();
-                        let mut jobs = Vec::new();
-                        if let Some(poster) = info.and_then(|i| i.thumbnail_source.clone()) {
-                            jobs.push(base.job(Pool::Thumb, poster, None, None, THUMBNAIL_LIMIT));
-                        }
-                        if settings.videos {
-                            jobs.push(base.job(
-                                Pool::Video,
-                                video.source.clone(),
-                                None,
-                                info.and_then(|i| i.size).map(u64::from),
-                                settings.video_limit,
-                            ));
-                        }
-                        jobs
-                    }
-                    _ => Vec::new(),
-                };
-                if !jobs.is_empty() {
-                    let _ = heard.send(Heard::Jobs(jobs));
-                }
-            }
+            async move { message_heard(&event, &room, &service, &account, me.as_ref(), &heard).await }
         })
     };
     let stickers = {
@@ -540,34 +626,94 @@ fn listen(
         client.add_event_handler(move |event: OriginalSyncStickerEvent, room: Room| {
             let (heard, service, account, me) =
                 (heard.clone(), service.clone(), account.clone(), me.clone());
-            async move {
-                let settings = service.settings();
-                if !settings.enabled || Some(&event.sender) == me.as_ref() {
-                    return;
-                }
-                let Some(weight) =
-                    eligible(&room, &event.sender, &service, &account, &settings).await
-                else {
-                    return;
-                };
-                let base = Base {
-                    room_id: room.room_id().to_owned(),
-                    event_id: event.event_id.clone(),
-                    sender: event.sender.clone(),
-                    event_ts: u64::from(event.origin_server_ts.get()),
-                    weight,
-                };
-                let limit = settings.picture_limit.unwrap_or(u64::MAX);
-                let job = base.job(
-                    Pool::Full,
-                    event.content.source.clone().into(),
-                    None,
-                    event.content.info.size.map(u64::from),
-                    limit,
-                );
-                let _ = heard.send(Heard::Jobs(vec![job]));
-            }
+            async move { sticker_heard(&event, &room, &service, &account, me.as_ref(), &heard).await }
         })
+    };
+    // An event that came before its room's key: read once the key comes.
+    let undecrypted = {
+        let (heard, service, account, me) = (
+            heard.clone(),
+            service.clone(),
+            account.to_owned(),
+            me.clone(),
+        );
+        let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let client = client.clone();
+        client.clone().add_event_handler(
+            move |event: Raw<OriginalSyncRoomEncryptedEvent>, room: Room| {
+                let (heard, service, account, me, waiting, client) = (
+                    heard.clone(),
+                    service.clone(),
+                    account.clone(),
+                    me.clone(),
+                    waiting.clone(),
+                    client.clone(),
+                );
+                async move {
+                    if !service.settings().enabled {
+                        return;
+                    }
+                    let held = Held::new(waiting.clone());
+                    if held.is_none() {
+                        return;
+                    }
+                    tokio::spawn(async move {
+                        let _held = held;
+                        let Some(keys) = client.encryption().room_keys_received_stream().await
+                        else {
+                            return;
+                        };
+                        let mut keys = std::pin::pin!(keys);
+                        let _ = tokio::time::timeout(KEY_PATIENCE, async {
+                            loop {
+                                if let Ok(decrypted) = room.decrypt_event(&event, None).await
+                                    && let Ok(read) = decrypted.raw().deserialize()
+                                {
+                                    match read {
+                                        AnySyncTimelineEvent::MessageLike(
+                                            AnySyncMessageLikeEvent::RoomMessage(
+                                                SyncMessageLikeEvent::Original(message),
+                                            ),
+                                        ) => {
+                                            message_heard(
+                                                &message,
+                                                &room,
+                                                &service,
+                                                &account,
+                                                me.as_ref(),
+                                                &heard,
+                                            )
+                                            .await;
+                                        }
+                                        AnySyncTimelineEvent::MessageLike(
+                                            AnySyncMessageLikeEvent::Sticker(
+                                                SyncMessageLikeEvent::Original(sticker),
+                                            ),
+                                        ) => {
+                                            sticker_heard(
+                                                &sticker,
+                                                &room,
+                                                &service,
+                                                &account,
+                                                me.as_ref(),
+                                                &heard,
+                                            )
+                                            .await;
+                                        }
+                                        _ => {}
+                                    }
+                                    return;
+                                }
+                                if keys.next().await.is_none() {
+                                    return;
+                                }
+                            }
+                        })
+                        .await;
+                    });
+                }
+            },
+        )
     };
     let redactions = {
         let heard = heard.clone();
@@ -594,7 +740,7 @@ fn listen(
             }
         }
     });
-    vec![messages, stickers, redactions, membership]
+    vec![messages, stickers, undecrypted, redactions, membership]
 }
 
 /// What every job of one event shares.
@@ -627,6 +773,7 @@ impl Base {
             declared,
             limit,
             attempts: 0,
+            generate: false,
         }
     }
 }
@@ -641,6 +788,7 @@ fn picture_jobs(
     settings: &Settings,
 ) -> Vec<Job> {
     let mut jobs = Vec::new();
+    let thumbnail_missing = thumbnail.is_none() && matches!(source, MediaSource::Encrypted(_));
     match (thumbnail, source) {
         (Some(thumbnail), _) => {
             jobs.push(base.job(Pool::Thumb, thumbnail, None, None, THUMBNAIL_LIMIT));
@@ -656,16 +804,18 @@ fn picture_jobs(
             settings.picture_limit.unwrap_or(u64::MAX),
         )),
         // An encrypted picture without a thumbnail: the homeserver cannot
-        // make one.
+        // make one; it is made here of the file.
         (None, MediaSource::Encrypted(_)) => {}
     }
-    jobs.push(base.job(
+    let mut file = base.job(
         Pool::Full,
         source.clone(),
         None,
         declared,
         settings.picture_limit.unwrap_or(u64::MAX),
-    ));
+    );
+    file.generate = thumbnail_missing;
+    jobs.push(file);
     jobs
 }
 
@@ -717,6 +867,147 @@ pub(crate) fn stored_format(format: &MediaFormat) -> Format {
     }
 }
 
+/// The size thumbnails are made at here: the timeline's.
+const GENERATED_FORMAT: Format = Format::Thumbnail {
+    crop: false,
+    width: TIMELINE_THUMBNAIL.0,
+    height: TIMELINE_THUMBNAIL.1,
+};
+
+/// What a thumbnail made of an encrypted file is kept under: its address
+/// and a hash of its key and IV, so that only a request that has the key
+/// finds it (what is kept of it is the picture, not ciphertext).
+fn generated_address(file: &matrix_sdk::ruma::events::room::EncryptedFile) -> String {
+    let key = Sha256::digest(serde_json::to_vec(&file.info).unwrap_or_default());
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}#{hex}", file.url)
+}
+
+/// How long a request of the page waits for a thumbnail worker to be free
+/// before it is answered with the file instead.
+const WORKER_PATIENCE: Duration = Duration::from_secs(2);
+
+/// What is kept under a thumbnail's address: the thumbnail, or an empty
+/// entry where none can be made of the picture (`Refusal::of_the_picture`).
+/// None where nothing is kept yet.
+async fn kept_thumbnail(
+    service: &Service,
+    account: &str,
+    address: &str,
+) -> Option<Option<Vec<u8>>> {
+    let store = service.store().clone();
+    let (account, address) = (account.to_owned(), address.to_owned());
+    let kept = blocking(move || store.get(&account, &address, &GENERATED_FORMAT, now_ms()))
+        .await
+        .flatten()?;
+    Some((!kept.encrypted && !kept.body.is_empty()).then(|| kept.body.to_vec()))
+}
+
+/// A thumbnail of the encrypted picture `file`, which its homeserver
+/// cannot make, made by a worker of the file the store keeps, and kept with
+/// it: it goes when the file's event, room or sender goes. None where the
+/// file is not kept, is small enough to show as it is, or no thumbnail can
+/// be made of it, which is kept too so that no worker is started for it
+/// again; also where no worker is free within `patience`.
+async fn make_thumbnail(
+    service: &Arc<Service>,
+    account: &str,
+    file: &matrix_sdk::ruma::events::room::EncryptedFile,
+    patience: Option<Duration>,
+) -> Option<Vec<u8>> {
+    use crate::prefetch::thumbnail::{GENERATE_FROM, MAX_INPUT, in_worker};
+    let address = generated_address(file);
+    if let Some(kept) = kept_thumbnail(service, account, &address).await {
+        return kept;
+    }
+    let worker = service.thumbnail_worker()?;
+    let url = file.url.to_string();
+    let store = service.store().clone();
+    let (a, u) = (account.to_owned(), url.clone());
+    let (meta, size) = blocking(move || store.meta(&a, &u, &Format::File))
+        .await
+        .flatten()?;
+    if !meta.encrypted || size < GENERATE_FROM {
+        return None;
+    }
+    let made = Meta {
+        pool: Pool::Generated,
+        mxc: address.clone(),
+        format: GENERATED_FORMAT,
+        encrypted: false,
+        ..meta
+    };
+    let keep = |body: Vec<u8>| {
+        let (store, made, url) = (service.store().clone(), made.clone(), url.clone());
+        async move {
+            blocking(move || store.put_derived(&made, &body, now_ms(), &url, &Format::File)).await
+        }
+    };
+    if size > MAX_INPUT as u64 {
+        keep(Vec::new()).await;
+        return None;
+    }
+    // One at a time per picture: another request or job for it waits for
+    // that one and reads what it kept.
+    let key = format!("{account}\nmade\n{address}");
+    let Some(_making) = service.try_fly(key.clone()) else {
+        let patience = patience.unwrap_or(crate::prefetch::thumbnail::WALL_TIME * 2);
+        service.landed(&key, patience).await;
+        return kept_thumbnail(service, account, &address).await.flatten();
+    };
+    // Nothing is read or decrypted before a worker is free: what waits
+    // holds no copy of the picture.
+    let _turn = match patience {
+        Some(patience) => tokio::time::timeout(patience, service.making.acquire())
+            .await
+            .ok()?
+            .ok()?,
+        None => service.making.acquire().await.ok()?,
+    };
+    // Made meanwhile, by the pre-fetch or another request.
+    if let Some(kept) = kept_thumbnail(service, account, &address).await {
+        return kept;
+    }
+    let store = service.store().clone();
+    let (a, u, f) = (account.to_owned(), url.clone(), file.clone());
+    let plain = tokio::task::spawn_blocking(move || {
+        let kept = store.get(&a, &u, &Format::File, now_ms()).ok()??;
+        if !kept.encrypted {
+            return None;
+        }
+        // Decrypted where it lies, so no other copy is made.
+        let mut plain = kept.body;
+        let mut decrypt = super::download::Decrypt::new(f.into()).ok()?;
+        decrypt.part(&mut plain);
+        decrypt.finish().ok()?;
+        Some(plain)
+    })
+    .await
+    .ok()??;
+    let worker_made = in_worker(worker, &plain, TIMELINE_THUMBNAIL.0, TIMELINE_THUMBNAIL.1).await;
+    drop(plain);
+    match worker_made {
+        Ok((thumbnail, _)) => match keep(thumbnail.clone()).await {
+            Some(Put::Stored | Put::Had) => Some(thumbnail),
+            // Its event was deleted meanwhile: neither kept nor shown.
+            _ => None,
+        },
+        Err(refusal) if refusal.of_the_picture() => {
+            tracing::debug!(%refusal, "no thumbnail made");
+            keep(Vec::new()).await;
+            None
+        }
+        Err(crate::prefetch::thumbnail::Refusal::Unconfined(why)) => {
+            service.thumbnail_worker_unavailable(&why);
+            None
+        }
+        Err(refusal) => {
+            tracing::debug!(%refusal, "no thumbnail made this time");
+            None
+        }
+    }
+}
+
 /// How long a request of the page waits for a pre-fetch of the same item
 /// under way before it asks the homeserver itself.
 const FLIGHT_PATIENCE: Duration = Duration::from_secs(15);
@@ -760,6 +1051,40 @@ impl Active {
             (_, None) => Some(cached.body.to_vec()),
             (false, Some(_)) => None,
         })
+    }
+
+    /// A thumbnail of an encrypted picture, which its homeserver cannot
+    /// make, for a request of the page: the one made here, or one made now
+    /// of the file the pre-fetch keeps (waiting a while for a fetch of the
+    /// file under way, and for a worker). None where there is none: the
+    /// request is then answered with the whole file.
+    pub(super) async fn made_thumbnail(
+        &self,
+        request: &matrix_sdk::media::MediaRequestParameters,
+    ) -> Option<Vec<u8>> {
+        let (MediaSource::Encrypted(file), MediaFormat::Thumbnail(_)) =
+            (&request.source, &request.format)
+        else {
+            return None;
+        };
+        let service = self.prefetch.clone()?;
+        // Only what the one made here answers: a scale thumbnail no larger.
+        match stored_format(&request.format) {
+            Format::Thumbnail {
+                crop: false,
+                width,
+                height,
+            } if width <= TIMELINE_THUMBNAIL.0 && height <= TIMELINE_THUMBNAIL.1 => {}
+            _ => return None,
+        }
+        let account = self.user_id.to_string();
+        service
+            .landed(
+                &flight_key(&account, file.url.as_str(), false),
+                FLIGHT_PATIENCE,
+            )
+            .await;
+        make_thumbnail(&service, &account, file, Some(WORKER_PATIENCE)).await
     }
 
     /// Deletes what was pre-fetched of a room the account is no longer in,

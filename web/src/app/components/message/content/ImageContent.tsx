@@ -62,6 +62,8 @@ import { validBlurHash } from '../../../utils/blurHash';
 import { hiddenMediaKey, revealedMediaKey } from '../../../state/hiddenMedia';
 import { useMediaVisibility } from '../../../state/hooks/hiddenMedia';
 import { mediaHideActionTooltip } from '../../../state/mediaVisibility';
+import { usePrefetchMakesThumbnails, useSettled } from '../../../hooks/usePrefetchMakesThumbnails';
+import { asksForMadeThumbnail } from '../../../utils/media/madeThumbnail';
 
 type RenderViewerProps = {
   src: string;
@@ -201,6 +203,14 @@ export const ImageContent = as<'div', ImageContentProps>(
     // A thumbnail the homeserver could not make (Synapse makes none of a HEIC
     // picture, for one) gives way to the picture itself.
     const [generatedThumbnailFailed, setGeneratedThumbnailFailed] = useState(false);
+    // A host with the media pre-fetch switched on makes thumbnails of
+    // encrypted pictures sent without one, which no homeserver can. Settled
+    // once known, so the picture is asked for in one form only.
+    const thumbnailsMadeHere = useSettled(usePrefetchMakesThumbnails());
+    const awaitingForm =
+      thumbnailsMadeHere === undefined &&
+      !!encInfo &&
+      typeof (info?.thumbnail_file?.url ?? info?.thumbnail_url) !== 'string';
     const preferredSource = useMemo<ImageContentSource>(() => {
       const thumbnailUrl = info?.thumbnail_file?.url ?? info?.thumbnail_url;
       const hasExplicitThumbnail = typeof thumbnailUrl === 'string';
@@ -238,6 +248,23 @@ export const ImageContent = as<'div', ImageContentProps>(
             height: thumbnailPreference.height,
             resizeMethod: thumbnailPreference.resizeMethod,
           };
+        } else if (
+          asksForMadeThumbnail({
+            encrypted: !!encInfo,
+            madeHere: thumbnailsMadeHere === true,
+            showOriginal: shouldUseOriginalInsteadOfGeneratedThumbnail,
+            failed: generatedThumbnailFailed,
+          })
+        ) {
+          return {
+            kind: 'thumbnail',
+            url,
+            mimeType,
+            encInfo,
+            width: thumbnailPreference.width,
+            height: thumbnailPreference.height,
+            resizeMethod: thumbnailPreference.resizeMethod,
+          };
         }
       }
       return {
@@ -255,6 +282,7 @@ export const ImageContent = as<'div', ImageContentProps>(
       thumbnailPreference,
       url,
       generatedThumbnailFailed,
+      thumbnailsMadeHere,
     ]);
     const generatedThumbnail =
       preferredSource.kind === 'thumbnail' && preferredSource.width !== undefined;
@@ -394,10 +422,12 @@ export const ImageContent = as<'div', ImageContentProps>(
 
     useEffect(() => {
       if (!autoPlay || cachedPack) return;
+      // Which form to ask for is known in a moment: asked once, in it.
+      if (awaitingForm) return;
       if (autoLoadedKey === requestKey) return;
       setAutoLoadedKey(requestKey);
       loadCurrentSrc();
-    }, [autoPlay, autoLoadedKey, requestKey, loadCurrentSrc, cachedPack]);
+    }, [autoPlay, autoLoadedKey, requestKey, loadCurrentSrc, cachedPack, awaitingForm]);
 
     // Auto-load flipped off mid-session (the per-room switch arriving via
     // account-data sync, or the user toggling the setting): re-gate content

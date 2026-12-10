@@ -230,9 +230,20 @@ pub fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String> {
             if file.url != mxc {
                 return Err("the file belongs to another address".to_owned());
             }
+            // With a size, a thumbnail: the one the pre-fetch made of the
+            // picture, else the whole picture (no homeserver can make one).
+            let format = if params.contains_key("width") || params.contains_key("height") {
+                MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
+                    ResizeMethod::Scale,
+                    dimension(params.get("width"))?,
+                    dimension(params.get("height"))?,
+                ))
+            } else {
+                MediaFormat::File
+            };
             MediaRequestParameters {
                 source: MediaSource::Encrypted(Box::new(file)),
-                format: MediaFormat::File,
+                format,
             }
         }
         other => return Err(format!("unknown kind of media {other}")),

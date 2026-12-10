@@ -447,6 +447,42 @@ export const nativeDecryptingSrc = (src: string, encrypted: object): string | un
 };
 
 /**
+ * The address at which a backend with the media pre-fetch serves a thumbnail
+ * of the encrypted picture whose thumbnail address `src` is: one it made of
+ * the picture, or else the whole picture, decrypted. Undefined for anything
+ * but one of its thumbnail addresses.
+ */
+export const nativeDecryptingThumbnailSrc = (
+  src: string,
+  encrypted: object
+): string | undefined => {
+  const base = nativeMediaBase();
+  if (!base || !src.startsWith(base)) return undefined;
+  let url: URL;
+  try {
+    url = new URL(src);
+  } catch {
+    return undefined;
+  }
+  const [account, kind, server, mediaId] = nativeSegments(url, base);
+  if (kind !== 'thumbnail' || !account || !server || !mediaId) return undefined;
+  const mxcUrl = `mxc://${decodeURIComponent(server)}/${decodeURIComponent(mediaId)}`;
+  const { url: keyFor } = encrypted as { url?: unknown };
+  if (keyFor !== undefined && keyFor !== mxcUrl) return undefined;
+  url.pathname = url.pathname.replace(/\/thumbnail\//, '/encrypted/');
+  url.searchParams.set('file', base64Url(JSON.stringify({ ...encrypted, url: mxcUrl })));
+  return url.href;
+};
+
+/**
+ * The type a decrypted file is labeled with: the one its event declares, but
+ * for a thumbnail made by the backend, which is a JPEG or a PNG whatever the
+ * picture was, the one the backend read of the bytes it answered.
+ */
+export const servedType = (declared: string, answered: string, madeThumbnail: boolean): string =>
+  madeThumbnail && answered.startsWith('image/') ? answered : declared;
+
+/**
  * What a `<video>` or `<audio>` element plays a file from in the desktop and
  * mobile apps; undefined in a browser. Where the webview serves the backend's
  * scheme over http (Windows, Android) the player streams from it, with the

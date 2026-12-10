@@ -41,7 +41,7 @@ sha2 = "0.11.1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 matrix-sdk = { workspace = true, features = ["bundled-sqlite", "rustls-aws-lc-rs", "socks"] }
-tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "time", "rt", "rt-multi-thread"] }
+tokio = { version = "1", default-features = false, features = ["fs", "net", "io-util", "process", "time", "rt", "rt-multi-thread"] }
 getrandom = "0.4"
 dirac-index = { workspace = true, features = ["bundled"] }
 matrix-sdk-ui = { workspace = true, features = ["rustls-aws-lc-rs"] }
@@ -62,6 +62,9 @@ rusqlite = { version = "0.41", default-features = false }
 # The pre-fetch's network limit counts by the machine's local calendar
 # (`prefetch::meter`): the version the SDK's dependencies already bring.
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+# Thumbnails made here (`prefetch::thumbnail`), of the four formats it
+# decodes only: the version the desktop app's clipboard already brings.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 
 # Where a thread's stack is (`runtime.rs`).
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]

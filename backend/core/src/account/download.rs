@@ -646,6 +646,15 @@ impl Active {
         budget: Option<&Budget>,
     ) -> Result<Within> {
         let _waiting = self.waiting_for_media();
+        if let Some(thumbnail) = self.made_thumbnail(request).await {
+            let size = thumbnail.len() as u64;
+            return Ok(if size > limit {
+                Within::TooLarge(Some(size))
+            } else {
+                Within::Body(thumbnail)
+            });
+        }
+        let request = &super::media::as_served(request);
         if let Some(body) = self.prefetched(request).await? {
             let size = body.len() as u64;
             return Ok(if size > limit {

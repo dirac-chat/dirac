@@ -1427,3 +1427,184 @@ async fn an_account_no_tab_shows_stays_idle_not_offline() {
     reader.logout().await;
     running.stop().await;
 }
+
+/// An encrypted picture sent without a thumbnail: the server makes one of
+/// the pre-fetched file in its thumbnail worker, keeps it sealed in the
+/// pool of made thumbnails, and serves it for the event's key at the
+/// timeline's size; the homeserver is sent nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_makes_thumbnails_of_encrypted_pictures() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("prefetch-made");
+    let key = dir.join("store-key");
+    dirac_host_server::store_key::make(&key).unwrap();
+    let running = Running::start_keyed(&dir, Some(&key)).await;
+    let cookie = sign_in(&running).await;
+    let mut tab = Tab::open(&running, &cookie).await;
+    let mut settings = prefetch_state(&mut tab).await["settings"].clone();
+    settings["enabled"] = json!(true);
+    tab.request(None, "prefetch.setSettings", settings).await;
+
+    let me = login(&mut tab, &homeserver, &accounts[28]).await;
+    let sender = login(&mut tab, &homeserver, &accounts[29]).await;
+    let accounts_sub = tab
+        .subscribe(None, "accounts", json!({}), Some("account"))
+        .await;
+    tab.wait(accounts_sub, "both accounts ready", |s| {
+        (s.keyed.get(&me)?["phase"] == "ready" && s.keyed.get(&sender)?["phase"] == "ready")
+            .then_some(())
+    })
+    .await;
+    let rooms = tab
+        .subscribe(Some(&me), "rooms", json!({}), Some("roomId"))
+        .await;
+    let room_id = tab
+        .request(
+            Some(&sender),
+            "room.create",
+            json!({ "request": { "name": "Made here", "invite": [me],
+                    "initial_state": [{ "type": "m.room.encryption", "state_key": "",
+                                        "content": { "algorithm": "m.megolm.v1.aes-sha2" } }] } }),
+        )
+        .await["roomId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tab.wait(rooms, "the invitation", |s| {
+        s.keyed.contains_key(&room_id).then_some(())
+    })
+    .await;
+    tab.request(
+        Some(&me),
+        "room.join",
+        json!({ "idOrAlias": room_id, "via": [] }),
+    )
+    .await;
+    tab.wait(rooms, "the room joined", |s| {
+        (s.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    // A picture larger than the timeline's thumbnail, with no thumbnail.
+    let picture = png(1200, 900, 0x33);
+    let client = http();
+    let staged = client
+        .post(running.url("/_dirac/stage"))
+        .header("cookie", &cookie)
+        .header("origin", running.origin())
+        .body(picture.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(staged.status(), 200);
+    let staged = staged.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let timeline = tab
+        .subscribe(Some(&sender), "timeline", live_timeline(&room_id), None)
+        .await;
+    tab.request(
+        Some(&sender),
+        "timeline.sendAttachment",
+        json!({ "roomId": room_id, "focus": { "t": "live" }, "showHidden": false,
+                "file": { "id": staged }, "filename": "made.png", "mimeType": "image/png",
+                "content": { "info": { "w": 1200, "h": 900 } } }),
+    )
+    .await;
+    let file = tab
+        .wait(timeline, "the encrypted picture sent", |s| {
+            let item = s.list.iter().find(|item| {
+                item["body"]["content"]["body"] == "made.png" && item["eventId"].is_string()
+            })?;
+            let content = &item["body"]["content"];
+            assert!(content["info"]["thumbnail_file"].is_null(), "{content}");
+            content["file"]["url"]
+                .is_string()
+                .then(|| content["file"].clone())
+        })
+        .await;
+
+    // Fetched for the receiver, and a thumbnail made of it.
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let state = loop {
+        let state = prefetch_state(&mut tab).await;
+        if state["pictures"]["items"] == 1 && state["generated"]["items"] == 1 {
+            break state;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no thumbnail made: {state}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    };
+    assert_eq!(state["thumbnails"]["items"], 0, "{state}");
+    let made = state["generated"]["bytes"].as_u64().unwrap();
+    assert!(made > 0 && made < 200 * 1024, "{state}");
+
+    // Served at the timeline's size, for the event's key.
+    let mxc = file["url"].as_str().unwrap();
+    let (server_name, media_id) = mxc.trim_start_matches("mxc://").split_once('/').unwrap();
+    let account = percent_encoding::utf8_percent_encode(&me, percent_encoding::NON_ALPHANUMERIC);
+    let encoded = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        serde_json::to_vec(&file).unwrap(),
+    );
+    let started = std::time::Instant::now();
+    let served = client
+        .get(running.url(&format!(
+            "/_dirac/media/{account}/encrypted/{server_name}/{media_id}?file={encoded}&width=600&height=800"
+        )))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(served.status(), 200);
+    let body = served.bytes().await.unwrap();
+    eprintln!(
+        "a thumbnail made here served in {:?}, {} bytes of a {}-byte picture",
+        started.elapsed(),
+        body.len(),
+        picture.len()
+    );
+    let small = image::load_from_memory(&body).unwrap();
+    assert_eq!((small.width(), small.height()), (600, 450));
+    // The whole picture is still served without a size.
+    let whole = client
+        .get(running.url(&format!(
+            "/_dirac/media/{account}/encrypted/{server_name}/{media_id}?file={encoded}"
+        )))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(whole.bytes().await.unwrap().to_vec(), picture);
+    // Another key opens nothing made of it.
+    let mut wrong = file.clone();
+    wrong["key"]["k"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    let wrong = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        serde_json::to_vec(&wrong).unwrap(),
+    );
+    let refused = client
+        .get(running.url(&format!(
+            "/_dirac/media/{account}/encrypted/{server_name}/{media_id}?file={wrong}&width=600&height=800"
+        )))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    if refused.status() == 200 {
+        let body = refused.bytes().await.unwrap();
+        assert!(
+            image::load_from_memory(&body).is_err(),
+            "opened with another key"
+        );
+    }
+    drop(tab);
+    running.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

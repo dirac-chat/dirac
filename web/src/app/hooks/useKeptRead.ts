@@ -31,6 +31,11 @@ export type KeptReadOptions<T> = {
   enabled?: boolean;
   /** Retries of a failed read before its error shows (none by default). */
   retry?: boolean | number;
+  /**
+   * How long an answer is fresh, in milliseconds: a view mounted again
+   * within it reads nothing (by default every mount reads again).
+   */
+  fresh?: number;
 };
 
 export type KeptRead<T> = {
@@ -86,12 +91,13 @@ export const keptReadKey = (view: readonly unknown[], revision: unknown): QueryK
 /** The query options of a kept read, for `useQuery` or a `QueryObserver`. */
 export const keptReadOptions = <T>(
   client: QueryClient,
-  { view, revision, read, enabled = true, retry = false }: KeptReadOptions<T>
+  { view, revision, read, enabled = true, retry = false, fresh }: KeptReadOptions<T>
 ): QueryObserverOptions<T, Error, T, T, QueryKey> => ({
   queryKey: keptReadKey(view, revision),
   queryFn: read,
   enabled,
   retry,
+  ...(fresh !== undefined ? { staleTime: fresh } : {}),
   // What makes an answer old is its revision, not the window's focus.
   refetchOnWindowFocus: false,
   refetchOnReconnect: false,
