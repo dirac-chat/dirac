@@ -76,6 +76,8 @@ extern "C" {
     fn wait_for_lock(name: &str, granted: &js_sys::Function) -> JsValue;
     #[wasm_bindgen(js_name = tryLock)]
     async fn try_lock(name: &str) -> JsValue;
+    #[wasm_bindgen(js_name = databaseExists, catch)]
+    async fn database_exists(name: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = storedSlots, catch)]
     async fn stored_slots() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_name = deletesSettled)]
@@ -387,6 +389,14 @@ impl Host for WebHost {
             Vec::new()
         };
         self.write(delete_databases(&location, kept, true)).await
+    }
+
+    async fn holds_crypto_store(&self, slot: &str, stores: Stores<'_>) -> Result<bool, String> {
+        let location = self.store_location(slot, stores);
+        database_exists(&format!("{location}::matrix-sdk-crypto"))
+            .await
+            .map(|held| held.as_bool() == Some(true))
+            .map_err(js_error)
     }
 
     fn runs_slots_alone(&self) -> bool {

@@ -20,6 +20,8 @@ matrix-sdk = { path = "sdk/crates/matrix-sdk", default-features = false, feature
 matrix-sdk-ui = { path = "sdk/crates/matrix-sdk-ui", default-features = false }
 # Only for tests that need the SDK's crypto primitives directly.
 matrix-sdk-base = { path = "sdk/crates/matrix-sdk-base", default-features = false, features = ["e2e-encryption"] }
+# The crypto store of a replaced login, opened on its own in the browser.
+matrix-sdk-indexeddb = { path = "sdk/crates/matrix-sdk-indexeddb", default-features = false, features = ["e2e-encryption"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 futures-util = "0.3"

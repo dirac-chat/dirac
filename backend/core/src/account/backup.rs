@@ -341,7 +341,7 @@ struct Run {
 
 /// What a look at the key backup by the automatic restore came to.
 #[derive(Debug, PartialEq, Eq)]
-enum AutoRestore {
+pub(super) enum AutoRestore {
     /// Nothing to restore now.
     Idle,
     /// A restore ran: the backup is looked at again at once.
@@ -751,7 +751,7 @@ impl Active {
     /// unless this device restored that version before: only one this
     /// device can use, whose key it holds and whose signature it trusts.
     /// The SDK checks the version it restores again, as it downloads it.
-    async fn restore_new_backup(&self) -> AutoRestore {
+    pub(super) async fn restore_new_backup(&self) -> AutoRestore {
         let backups = self.client.encryption().backups();
         if backups.state() != BackupState::Enabled {
             return AutoRestore::Idle;

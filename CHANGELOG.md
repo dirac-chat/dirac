@@ -58,6 +58,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the browser, Dirac reconnects within seconds after your homeserver comes back from an outage, and the Connection Lost banner stays steady while it is away.
 - Images load without pressing Retry when your session is renewed or your homeserver briefly refuses or drops a request.
 - The Connection Lost banner no longer flashes when your homeserver is slow, refuses a request, or renews your session: it shows after a few seconds without a connection.
+- After you log in again and verify the new sign-in with your recovery key or another device, messages that only the replaced device could read become readable: its message keys are copied into the new sign-in only when it is verified under the same identity as the replaced device, and are deleted once the new sign-in holds every one of them. Keys that another member shared with the replaced device as room history, keys that do not match the ones the new sign-in already has, and keys that cannot be read are not copied; while any of them is missing, the replaced device's keys stay, are checked again each time the app starts, and are deleted 30 days after you logged in again.
 
 ## [v2.0.0-alpha.4] - 2026-12-08
 

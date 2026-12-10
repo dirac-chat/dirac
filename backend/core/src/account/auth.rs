@@ -577,7 +577,7 @@ pub async fn purge_unsafe_notes(host: &dyn Host) {
 
 /// Now, in milliseconds since 1970: the browser's clock, as `SystemTime`
 /// panics in a wasm worker.
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get())
 }
 
@@ -1078,6 +1078,9 @@ pub(crate) struct Retired {
     /// When it was replaced, in milliseconds since the Unix epoch.
     pub retired_at: u64,
     pub keeps: RetiredKeeps,
+    /// Where the carry of its keys to the new device is (`carry`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry: Option<super::carry::Journal>,
 }
 
 /// The replaced logins of a slot whose stores are still on this device,
@@ -1121,6 +1124,7 @@ async fn retired_logins(
                         homeserver: None,
                         retired_at,
                         keeps: RetiredKeeps::All,
+                        carry: None,
                     })
                     .collect()
             })
@@ -1133,6 +1137,178 @@ async fn save_retired_logins(host: &dyn Host, slot: &str, logins: &RetiredLogins
     host.save(&retained_stores_key(slot), &json)
         .await
         .context("recording the replaced logins")
+}
+
+/// The replaced logins of `slot` whose keys this device keeps for the exact
+/// user `user_id` signed in on `homeserver`, latest first: those a carry may
+/// take keys from (`carry`). Never the stores `current` the session runs on,
+/// and never a login whose keys' time is up.
+pub(crate) async fn retired_keys(
+    host: &dyn Host,
+    slot: &str,
+    user_id: &str,
+    homeserver: &str,
+    current: Option<&str>,
+) -> Result<Vec<Retired>> {
+    let Some(retired) = retired_logins(host, slot, None).await? else {
+        return Ok(Vec::new());
+    };
+    let now = now_ms();
+    let kept_for = u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap_or(u64::MAX);
+    let mut logins: Vec<Retired> = retired
+        .logins
+        .into_iter()
+        .filter(|login| {
+            login.user_id == user_id
+                && login.homeserver.as_deref() == Some(homeserver)
+                && login.keeps == RetiredKeeps::Keys
+                && login.stores.as_deref().is_none_or(Stores::is_name)
+                && login.stores.as_deref() != current
+                && now.saturating_sub(login.retired_at) < kept_for
+        })
+        .collect();
+    logins.sort_by_key(|login| std::cmp::Reverse(login.retired_at));
+    Ok(logins)
+}
+
+/// The homeserver and the stores of the session stored for `slot`, when it
+/// is the sign-in `sign_in`'s.
+pub(crate) async fn stored_login(
+    host: &dyn Host,
+    slot: &str,
+    sign_in: &str,
+) -> Result<Option<(String, Option<String>)>> {
+    Ok(host
+        .load(&format!("session/{slot}"))
+        .await
+        .context("reading the stored session")?
+        .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
+        .filter(|stored| stored.sign_in.as_deref() == Some(sign_in) && !stored.staged)
+        .map(|stored| (stored.homeserver, stored.stores)))
+}
+
+/// Records where the carry of the keys of the replaced login `stores` of
+/// `slot` is.
+pub(crate) async fn save_carry(
+    host: &dyn Host,
+    slot: &str,
+    stores: Option<&str>,
+    journal: super::carry::Journal,
+) -> Result<()> {
+    // The record is the slot's: a takeover adds to it meanwhile.
+    let writer = session_writer(host, slot);
+    let _writing = writer.lock().await;
+    let Some(mut retired) = retired_logins(host, slot, None).await? else {
+        return Err(BackendError::not_found("the replaced login is gone"));
+    };
+    let login = retired
+        .logins
+        .iter_mut()
+        .find(|login| login.stores.as_deref() == stores && login.keeps == RetiredKeeps::Keys)
+        .ok_or_else(|| BackendError::not_found("the replaced login is gone"))?;
+    login.carry = Some(journal);
+    save_retired_logins(host, slot, &retired).await
+}
+
+/// Deletes the keys of the replaced login `stores` of `slot`, once they were
+/// carried: the account's search index, if it is there, and the login's
+/// listing for a removal to find it, stay. Nothing, when the login is no
+/// longer listed with its keys.
+pub(crate) async fn forget_retired_keys(
+    host: &dyn Host,
+    slot: &str,
+    stores: Option<&str>,
+) -> Result<()> {
+    let writer = session_writer(host, slot);
+    let holds_search = {
+        let _writing = writer.lock().await;
+        let listed = retired_logins(host, slot, None)
+            .await?
+            .is_some_and(|retired| {
+                retired.logins.iter().any(|login| {
+                    login.stores.as_deref() == stores && login.keeps == RetiredKeeps::Keys
+                })
+            });
+        if !listed {
+            return Ok(());
+        }
+        host.load(&format!("session/{slot}"))
+            .await
+            .context("reading the stored session")?
+            .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
+            .is_some_and(|stored| {
+                let search = stored
+                    .recovered_search
+                    .as_ref()
+                    .map_or(&stored.stores, |binding| &binding.stores);
+                search.as_deref() == stores
+            })
+    };
+    // Not under the writer: a deletion can wait for a browser a while.
+    let location = Stores::named(stores);
+    if holds_search {
+        within_limit(host.trim_login_stores(slot, location, false)).await
+    } else {
+        within_limit(host.delete_login_stores(slot, location)).await
+    }
+    .map_err(|error| BackendError::internal(format!("deleting the replaced keys: {error}")))?;
+    let _writing = writer.lock().await;
+    let Some(mut retired) = retired_logins(host, slot, None).await? else {
+        return Ok(());
+    };
+    if holds_search {
+        for login in &mut retired.logins {
+            if login.stores.as_deref() == stores {
+                login.keeps = RetiredKeeps::Search;
+            }
+        }
+    } else {
+        retired
+            .logins
+            .retain(|login| login.stores.as_deref() != stores);
+    }
+    if retired.logins.is_empty() {
+        host.remove(&retained_stores_key(slot))
+            .await
+            .context("forgetting the replaced logins")
+    } else {
+        save_retired_logins(host, slot, &retired).await
+    }
+}
+
+/// Opens the crypto store of the replaced login `stores` of `slot`, which
+/// nothing else opens: its device's client is gone. None when the store is
+/// gone: it is not made anew.
+pub(crate) async fn open_retired_keys(
+    host: &dyn Host,
+    slot: &str,
+    stores: Option<&str>,
+) -> Result<Option<std::sync::Arc<matrix_sdk_base::crypto::store::DynCryptoStore>>> {
+    use matrix_sdk_base::crypto::store::IntoCryptoStore as _;
+    let named = Stores::named(stores);
+    if !host
+        .holds_crypto_store(slot, named)
+        .await
+        .map_err(|error| {
+            BackendError::internal(format!("looking for the replaced keys: {error}"))
+        })?
+    {
+        return Ok(None);
+    }
+    let location = host.store_location(slot, named);
+    #[cfg(not(target_family = "wasm"))]
+    let store = matrix_sdk::SqliteCryptoStore::open(&location, None)
+        .await
+        .map(|store| store.into_crypto_store())
+        .map_err(|error| error.to_string());
+    #[cfg(target_family = "wasm")]
+    let store = matrix_sdk_indexeddb::IndexeddbCryptoStore::open_with_name(&location)
+        .await
+        .map(|store| store.into_crypto_store())
+        .map_err(|error| error.to_string());
+    store
+        .map(Some)
+        .map_err(|error| BackendError::internal(format!("opening the replaced keys: {error}")))
 }
 
 /// Deletes what is no longer kept of the replaced logins of `slot`, whose
@@ -1382,6 +1558,7 @@ pub(crate) async fn install_takeover(
                     homeserver: Some(current.homeserver.clone()),
                     retired_at: now_ms(),
                     keeps: RetiredKeeps::All,
+                    carry: None,
                 })
             }
             None => takeover
@@ -1394,6 +1571,7 @@ pub(crate) async fn install_takeover(
                     homeserver: None,
                     retired_at: now_ms(),
                     keeps: RetiredKeeps::All,
+                    carry: None,
                 }),
         };
         let mut logins = retired_logins(host, slot, Some(&takeover.user_id))
@@ -3605,6 +3783,11 @@ impl Inner {
         active.keep(spawn(super::backup::auto_restore_task(active.clone())));
         active.keep(spawn(super::backup::upload_watch_task(active.clone())));
         active.keep(spawn(super::backup::backup_status_task(active.clone())));
+        active.keep(spawn(super::carry::carry_task(
+            active.clone(),
+            self.host.clone(),
+            self.slot.clone(),
+        )));
         active.verifications.attach(&active);
 
         // Published under the lock shutdown takes to say it is closing, so
@@ -7642,6 +7825,7 @@ pub(super) mod tests {
             homeserver: Some("https://example.org".to_owned()),
             retired_at: now_ms() - days_ago * 24 * 60 * 60 * 1000,
             keeps: RetiredKeeps::All,
+            carry: None,
         }
     }
 
@@ -7758,6 +7942,174 @@ pub(super) mod tests {
         }
         assert_eq!(recorded(host.as_ref(), "slot").await, None);
         account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A carry takes keys only from a replaced login of this exact user on
+    /// this homeserver that keeps its keys, in time, never from the stores
+    /// the session runs on, and the latest first.
+    #[tokio::test]
+    async fn a_carry_takes_keys_only_from_the_users_replaced_logins_in_time() {
+        let (host, dir) = native_host();
+        let me = "@me:example.org";
+        let name = || Stores::name_for(&random_id());
+        let keeping = |stores: &str, user_id: &str, days_ago: u64| Retired {
+            keeps: RetiredKeeps::Keys,
+            ..retired(stores, user_id, days_ago)
+        };
+        let (latest, older, current) = (name(), name(), name());
+        let mut elsewhere = keeping(&name(), me, 1);
+        elsewhere.homeserver = Some("https://other.example.org".to_owned());
+        let mut unnamed = keeping(&name(), me, 1);
+        unnamed.stores = Some("../elsewhere".to_owned());
+        let logins = RetiredLogins {
+            logins: vec![
+                keeping(&older, me, 4),
+                keeping(&name(), "@me:other.example.org", 1),
+                elsewhere,
+                retired(&name(), me, 1),
+                Retired {
+                    keeps: RetiredKeeps::Search,
+                    ..retired(&name(), me, 1)
+                },
+                keeping(&current, me, 1),
+                keeping(&name(), me, 31),
+                unnamed,
+                keeping(&latest, me, 2),
+            ],
+        };
+        save_retired_logins(host.as_ref(), "slot", &logins)
+            .await
+            .unwrap();
+        let found = retired_keys(
+            host.as_ref(),
+            "slot",
+            me,
+            "https://example.org",
+            Some(&current),
+        )
+        .await
+        .unwrap();
+        let found: Vec<_> = found.iter().map(|login| login.stores.clone()).collect();
+        assert_eq!(found, [Some(latest), Some(older)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The login a carry runs for is the stored session's only while it is
+    /// that sign-in's and has started.
+    #[tokio::test]
+    async fn a_carry_runs_only_for_the_stored_sign_in() {
+        let (host, dir) = native_host();
+        let sign_in = random_id();
+        let stored = session_of("https://example.org", &sign_in, false);
+        let stores = stored.stores.clone();
+        host.save("session/slot", &serde_json::to_string(&stored).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_login(host.as_ref(), "slot", &sign_in).await.unwrap(),
+            Some(("https://example.org".to_owned(), stores))
+        );
+        assert_eq!(
+            stored_login(host.as_ref(), "slot", &random_id())
+                .await
+                .unwrap(),
+            None
+        );
+        let staged = session_of("https://example.org", &sign_in, true);
+        host.save("session/slot", &serde_json::to_string(&staged).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_login(host.as_ref(), "slot", &sign_in).await.unwrap(),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a carry records goes through the slot's one writer, as a
+    /// takeover's record does, and only to a login that keeps its keys; one
+    /// whose keys are gone is not deleted again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_carry_writes_the_record_through_the_slots_writer() {
+        let (host, dir) = native_host();
+        let me = "@me:example.org";
+        let (kept, gone) = (
+            Stores::name_for(&random_id()),
+            Stores::name_for(&random_id()),
+        );
+        let gone_files = login_files(host.as_ref(), "slot", Some(&gone));
+        let kept_files = login_files(host.as_ref(), "slot", Some(&kept));
+        let logins = RetiredLogins {
+            logins: vec![
+                Retired {
+                    keeps: RetiredKeeps::Keys,
+                    ..retired(&kept, me, 1)
+                },
+                Retired {
+                    keeps: RetiredKeeps::Search,
+                    ..retired(&gone, me, 1)
+                },
+            ],
+        };
+        save_retired_logins(host.as_ref(), "slot", &logins)
+            .await
+            .unwrap();
+        let journal = crate::account::carry::Journal {
+            sign_in: "new".to_owned(),
+            passes: 1,
+            ..Default::default()
+        };
+
+        let writer = session_writer(host.as_ref(), "slot");
+        let held = writer.lock().await;
+        let saving = tokio::spawn({
+            let (host, kept, journal) = (host.clone(), kept.clone(), journal.clone());
+            async move { save_carry(host.as_ref(), "slot", Some(&kept), journal).await }
+        });
+        let forgetting = tokio::spawn({
+            let (host, kept) = (host.clone(), kept.clone());
+            async move { forget_retired_keys(host.as_ref(), "slot", Some(&kept)).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!saving.is_finished(), "the carry wrote past the writer");
+        assert!(
+            kept_files.join("matrix-sdk-crypto.sqlite3").exists(),
+            "the carry deleted keys past the writer"
+        );
+        assert!(
+            !forgetting.is_finished(),
+            "the carry deleted past the writer"
+        );
+        drop(held);
+        saving.await.unwrap().unwrap();
+        forgetting.await.unwrap().unwrap();
+        assert!(!kept_files.join("matrix-sdk-crypto.sqlite3").exists());
+
+        save_carry(host.as_ref(), "slot", Some(&gone), journal)
+            .await
+            .expect_err("its keys are gone");
+        forget_retired_keys(host.as_ref(), "slot", Some(&gone))
+            .await
+            .unwrap();
+        assert!(gone_files.join("matrix-sdk-crypto.sqlite3").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Replaced keys that are no longer on the device are not opened: that
+    /// would make an empty store in their place.
+    #[tokio::test]
+    async fn replaced_keys_that_are_gone_are_not_made_anew() {
+        let (host, dir) = native_host();
+        let name = Stores::name_for(&random_id());
+        let location = std::path::PathBuf::from(host.store_location("slot", Stores::Login(&name)));
+        assert!(
+            open_retired_keys(host.as_ref(), "slot", Some(&name))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(!location.join("matrix-sdk-crypto.sqlite3").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

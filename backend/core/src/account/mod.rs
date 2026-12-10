@@ -9,6 +9,7 @@ mod call;
 mod call_bridge;
 mod call_members;
 mod call_scope;
+mod carry;
 mod catch_up;
 mod classic_sync;
 mod crypto;

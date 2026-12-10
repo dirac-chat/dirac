@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
+import { device, eventually, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
 import { tokenGate } from './support/tokenGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -532,6 +532,101 @@ const cases = {
     );
   },
 
+  /**
+   * Log in again carries the room keys of the replaced device into the new
+   * one, once the new one is verified under the identity the replaced one
+   * trusted: a message whose key was in no backup is readable then, and the
+   * replaced device's keys are deleted.
+   */
+  reloginCarriesKeys: async ({ page, account, who, room }) => {
+    await keepLinkPreviewsOff(page);
+    await who.setState(room, 'm.room.encryption', '', { algorithm: 'm.megolm.v1.aes-sha2' });
+    await signIn(page, account);
+    await page.locator('[data-testid="recovery-tab"][data-need="setup"]').waitFor(PATIENCE);
+    await page.getByTestId('recovery-tab').click();
+    const setup = page.getByTestId('recovery-dialog');
+    await setup.getByRole('button', { name: 'Continue' }).click();
+    await setup.getByText('Show', { exact: true }).click(PATIENCE);
+    const recoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
+    await setup.getByRole('button', { name: 'Download', exact: true }).click();
+    await setup.getByRole('button', { name: 'I Have Saved It' }).click();
+    await setup.waitFor({ state: 'detached', ...PATIENCE });
+    const roomRow = page.locator(`[data-room-id="${room}"]:not([data-testid])`);
+    await roomRow.click(PATIENCE);
+    const timeline = page.getByTestId('timeline');
+    await say(page, 'Lantern oil for the night shift');
+    await timeline.getByText('Lantern oil for the night shift', { exact: true }).waitFor(PATIENCE);
+    await eventually(async () => {
+      const version = await who.get('/room_keys/version').catch(() => undefined);
+      return version && version.count > 0;
+    }, PATIENCE);
+    const before = await kept(page, who.userId);
+    const retiredAt = `dirac-${before.slot}:${JSON.parse(before.session).stores}`;
+    const token = JSON.parse(before.session).auth.access_token;
+    const revoked = await fetch(`${homeserver}/_matrix/client/v3/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.ok(revoked.ok, `the fixture could not end the app device: ${revoked.status}`);
+    // Every backup goes: the message's key is on the replaced device alone.
+    for (let i = 0; i < 10; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const version = await who.get('/room_keys/version').catch(() => undefined);
+      if (!version) break;
+      // eslint-disable-next-line no-await-in-loop
+      await who.del(`/room_keys/version/${version.version}`);
+    }
+
+    await page
+      .getByTestId('session-ended')
+      .getByRole('button', { name: 'Log in again', exact: true })
+      .click(PATIENCE);
+    const dialog = page.getByTestId('add-account');
+    await dialog.locator('input[name="usernameInput"]').fill(account.user, PATIENCE);
+    await dialog.locator('input[name="passwordInput"]').fill(account.password);
+    await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+    await dialog.waitFor({ state: 'detached', ...PATIENCE });
+    const keysOf = async () =>
+      (await kept(page, who.userId)).stores.filter((name) => name.startsWith(`${retiredAt}::`));
+
+    // Unverified, the new device is given nothing, and the keys stay.
+    const keyInput = page.getByTestId('recovery-dialog').locator('input[name="keyInput"]');
+    const verifyTab = page.locator('[data-testid="recovery-tab"][data-need="verify"]');
+    await keyInput.or(verifyTab).first().waitFor(PATIENCE);
+    await sleep(10_000);
+    assert.deepEqual(
+      (await keysOf()).filter((name) => name !== `${retiredAt}::matrix-sdk-crypto-meta`),
+      [`${retiredAt}::matrix-sdk-crypto`],
+      'the replaced keys are kept while the new device is not verified'
+    );
+
+    if (!(await keyInput.isVisible())) await verifyTab.click(PATIENCE);
+    await keyInput.fill(recoveryKey, PATIENCE);
+    await page
+      .getByTestId('recovery-dialog')
+      .getByRole('button', { name: 'Verify', exact: true })
+      .click();
+    const completed = page.locator('[data-testid="recovery-dialog"][data-phase="done"]');
+    await completed.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
+    await completed.getByRole('button', { name: 'Done', exact: true }).click();
+    await roomRow.click(PATIENCE);
+    await timeline
+      .getByText('Lantern oil for the night shift', { exact: true })
+      .waitFor({ timeout: 120_000 });
+    /** @type {string[]} */
+    let left = [];
+    await eventually(
+      async () => {
+        left = await keysOf();
+        return left.length === 0;
+      },
+      { timeout: 60_000 }
+    ).catch(() => {
+      throw new Error(`the carried keys were not deleted: ${JSON.stringify(left)}`);
+    });
+  },
+
   /** The stored session cannot be read when the app starts. */
   restoreFails: async ({ context, page, gate, account, who, room }) => {
     await signIn(page, account);
@@ -665,6 +760,10 @@ const failures = [];
 try {
   for (const [name, runCase] of Object.entries(cases)) {
     if (only && !only.includes(name)) continue;
+    if (name === 'reloginCarriesKeys' && accounts.length < 3) {
+      console.log('skipped: reloginCarriesKeys requires three disposable accounts');
+      continue;
+    }
     if (name === 'reloginKeepsAccount' && accounts.length < 2) {
       console.log('skipped: reloginKeepsAccount requires two disposable accounts');
       continue;
@@ -679,7 +778,8 @@ try {
     // eslint-disable-next-line no-await-in-loop
     const { context, page } = await newContext(gate.url, lines);
     try {
-      const account = accounts[0];
+      // Recovery set up on an account changes every later sign-in of it.
+      const account = name === 'reloginCarriesKeys' ? accounts[2] : accounts[0];
       const who = await device(homeserver, account);
       const room = await who.createRoom({ name: `Waits ${name}`, preset: 'public_chat' });
       const devicesBefore = await deviceIds(who);

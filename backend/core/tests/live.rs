@@ -2647,6 +2647,12 @@ fn r_str<'a>(value: &'a Value, key: &str) -> &'a str {
 /// Makes an encrypted room, writes "dear diary" in it and waits until the
 /// key of the message is in the backup. Returns the room's ID.
 async fn diary(ui: &mut Ui, account: &str) -> String {
+    note(ui, account, "dear diary").await
+}
+
+/// Makes an encrypted room, writes `body` in it and waits a few syncs for
+/// the key of the message to reach the backup. Returns the room's ID.
+async fn note(ui: &mut Ui, account: &str, body: &str) -> String {
     let room_id = ui
         .request::<p::RoomCreate>(
             Some(account),
@@ -2680,7 +2686,7 @@ async fn diary(ui: &mut Ui, account: &str) -> String {
             room_id: room_id.clone(),
             focus: Focus::Live,
             show_hidden: false,
-            content: json!({ "msgtype": "m.text", "body": "dear diary" }),
+            content: json!({ "msgtype": "m.text", "body": body }),
             event_type: None,
             reply_to: None,
             txn_id: None,
@@ -2690,7 +2696,7 @@ async fn diary(ui: &mut Ui, account: &str) -> String {
     ui.wait(timeline, "the message to be sent", |r| {
         messages(&r.list)
             .iter()
-            .find(|(item, body)| *body == "dear diary" && item["eventId"].is_string())
+            .find(|(item, sent)| *sent == body && item["eventId"].is_string())
             .map(|_| ())
     })
     .await;
@@ -2701,6 +2707,11 @@ async fn diary(ui: &mut Ui, account: &str) -> String {
 
 /// Pages back until the diary's message can be read.
 async fn read_diary(ui: &mut Ui, account: &str, room_id: &str) {
+    read_note(ui, account, room_id, "dear diary").await;
+}
+
+/// Pages back until the message `body` in `room_id` can be read.
+async fn read_note(ui: &mut Ui, account: &str, room_id: &str, body: &str) {
     let timeline = ui
         .subscribe::<p::Timeline>(Some(account), live_timeline(room_id))
         .await;
@@ -2720,7 +2731,7 @@ async fn read_diary(ui: &mut Ui, account: &str, room_id: &str) {
     ui.wait(timeline, "the old message to be readable", |r| {
         messages(&r.list)
             .iter()
-            .any(|(_, body)| *body == "dear diary")
+            .any(|(_, read)| *read == body)
             .then_some(())
     })
     .await;
@@ -3260,6 +3271,7 @@ async fn each_key_backup_is_restored_once_by_itself() {
     let account = accounts
         .get(17)
         .expect("the eighteenth account is reserved for the backup restore test");
+    let _turn = BACKUP_ACCOUNT.lock().await;
 
     // The first device holds the identity and recovery and writes in an
     // encrypted room; then it stops, so that no device can hand the room's
@@ -3716,6 +3728,265 @@ async fn a_backup_whose_signature_does_not_show_is_signed_a_few_times_only() {
     second_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&first_dir);
     let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// The backup restore test and the test of keys carried across a "Log in
+/// again" share the eighteenth account, one at a time: each deletes the
+/// account's key backups.
+static BACKUP_ACCOUNT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Whether the backup `version` holds a key of `room_id`.
+async fn in_backup(ui: &mut Ui, account: &str, version: &str, room_id: &str) -> bool {
+    let held = ui
+        .try_request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v3/room_keys/keys/{room_id}"),
+                query: Some(vec![("version".to_owned(), version.to_owned())]),
+                body: None,
+            },
+        )
+        .await
+        .unwrap_or_else(|_| json!({}));
+    held["sessions"].as_object().is_some_and(|s| !s.is_empty())
+}
+
+/// After "Log in again", the keys of the device that was replaced are
+/// carried to the new one, but only once the new device is verified under
+/// the identity the replaced one trusted. The backup is restored first: a
+/// message whose key is in the backup is read from it, and its key is not
+/// taken from the replaced device; a message whose key is in no backup
+/// stays unreadable on the new device until it recovers, and can be read
+/// then. The replaced device's keys are deleted once carried.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_device_gets_the_keys_of_the_one_it_replaced() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = accounts
+        .get(17)
+        .expect("the eighteenth account is shared with the backup restore test");
+    let _turn = BACKUP_ACCOUNT.lock().await;
+    // While `withheld`, an upload of keys to the backup is answered as if it
+    // landed, and lands nowhere; afterwards each upload's rooms are listed.
+    let withheld = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let uploaded = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let proxy = Proxy::start(&homeserver, {
+        let (withheld, uploaded) = (withheld.clone(), uploaded.clone());
+        move |request| {
+            if request.method != "PUT"
+                || !request
+                    .path
+                    .starts_with("/_matrix/client/v3/room_keys/keys")
+            {
+                return Verdict::Forward;
+            }
+            if withheld.load(std::sync::atomic::Ordering::SeqCst) {
+                return Verdict::Answer(200, json!({ "etag": "withheld", "count": 1 }));
+            }
+            if let Some(rooms) = request.body["rooms"].as_object() {
+                uploaded.lock().unwrap().extend(rooms.keys().cloned());
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+    let server = proxy.url.clone();
+
+    // The first device holds the identity and recovery and writes in two
+    // encrypted rooms: the key of the first message reaches the backup, the
+    // key of the second stays on this device alone.
+    let dir = data_dir("carry");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &server, account).await;
+    delete_every_backup(&mut ui, &me).await;
+    let recovery_key = hold_recovery(&mut ui, &me, &account.password).await;
+    // The backup is made again once this device holds the identity, so that
+    // the identity signs it: a backup made during a reset carries this
+    // device's signature alone, which no new sign-in trusts once this device
+    // is gone, and which nothing restores by itself.
+    replace_backup(&mut ui, &me, &recovery_key).await;
+    let backed_up = diary(&mut ui, &me).await;
+    every_key_backed_up(&mut ui, &me).await;
+    withheld.store(true, std::sync::atomic::Ordering::SeqCst);
+    let device_only = note(&mut ui, &me, "kept on the device").await;
+    let version = backup_and_recovery(&mut ui, &me).await.0;
+    let version = version.as_str().expect("the backup").to_owned();
+    assert!(
+        in_backup(&mut ui, &me, &version, &backed_up).await,
+        "the first key is in the backup"
+    );
+    assert!(
+        !in_backup(&mut ui, &me, &version, &device_only).await,
+        "the second key is in no backup"
+    );
+
+    // The homeserver ends the device's session.
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.request::<p::RawRequest>(
+        Some(&me),
+        RawRequestParams {
+            method: "POST".to_owned(),
+            path: "/_matrix/client/v3/logout".to_owned(),
+            query: None,
+            body: Some(json!({})),
+        },
+    )
+    .await;
+    let (slot, old_sign_in) = ui
+        .wait(accounts_sub, "the session to end", |r| {
+            let summary = r.keyed.get(&me)?;
+            summary["attention"].as_str()?;
+            Some((
+                summary["slot"].as_str()?.to_owned(),
+                summary["signIn"].as_str()?.to_owned(),
+            ))
+        })
+        .await;
+    let old_location = dir.join("stores").join(&slot);
+    let old_stores = std::fs::read_dir(&old_location)
+        .expect("the account's stores")
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.join("matrix-sdk-crypto.sqlite3").exists())
+        .expect("the replaced device's crypto store");
+    // From here on, what the new device uploads.
+    uploaded.lock().unwrap().clear();
+    withheld.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    // Log in again, as the session-ended screen does.
+    let attempt = dirac_core::util::random_id();
+    let pending = ui
+        .request::<p::AccountsBeginLogin>(
+            None,
+            p::accounts::BeginLoginParams {
+                attempt: Some(attempt.clone()),
+                resume: Some(p::accounts::ResumeLogin {
+                    slot: slot.clone(),
+                    sign_in: Some(old_sign_in.clone()),
+                }),
+            },
+        )
+        .await
+        .account;
+    ui.discover(&pending, &server).await;
+    let logged_in = ui
+        .request::<p::AuthLoginPassword>(
+            Some(&pending),
+            LoginPasswordParams {
+                server: server.clone(),
+                user: account.user.clone(),
+                password: account.password.clone(),
+                device_name: None,
+            },
+        )
+        .await;
+    assert!(logged_in.recovery.is_some(), "a login of the same user");
+    ui.request::<p::AccountsConfirmRecovery>(
+        None,
+        p::accounts::ConfirmRecoveryParams { pending, attempt },
+    )
+    .await;
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+
+    // Not verified, the new device reads neither message.
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "both rooms in the new device's room list", |r| {
+        [&backed_up, &device_only]
+            .iter()
+            .all(|room_id| {
+                r.keyed
+                    .get(*room_id)
+                    .is_some_and(|room| room["membership"] == "joined")
+            })
+            .then_some(())
+    })
+    .await;
+    ui.unsubscribe(rooms);
+    let mut timelines = Vec::new();
+    for room_id in [&backed_up, &device_only] {
+        timelines.push(
+            ui.subscribe::<p::Timeline>(Some(&me), live_timeline(room_id))
+                .await,
+        );
+        ui.request::<p::TimelinePaginate>(
+            Some(&me),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+    for timeline in timelines {
+        assert!(
+            !messages(&ui.replica(timeline).list)
+                .iter()
+                .any(|(_, body)| *body == "dear diary" || *body == "kept on the device"),
+            "an unverified device read a key it was never sent"
+        );
+        ui.unsubscribe(timeline);
+    }
+    assert!(
+        old_stores.join("matrix-sdk-crypto.sqlite3").exists(),
+        "the replaced keys are kept while the new device is not verified"
+    );
+
+    // Recovered, it is verified under the same identity, and both messages
+    // can be read: the first from the backup, the second carried.
+    let _ = ui
+        .try_request::<p::CryptoRecover>(
+            Some(&me),
+            RecoverParams {
+                key: recovery_key.clone(),
+            },
+        )
+        .await;
+    ui.wait(session, "the new device to be verified", |r| {
+        (r.value["verified"] == true).then_some(())
+    })
+    .await;
+    read_diary(&mut ui, &me, &backed_up).await;
+    read_note(&mut ui, &me, &device_only, "kept on the device").await;
+
+    // Carried, the replaced keys go.
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while old_stores.join("matrix-sdk-crypto.sqlite3").exists() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the replaced keys are deleted once carried"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(
+        !old_stores.join("matrix-sdk-state.sqlite3").exists(),
+        "nothing but the keys of the replaced device was kept"
+    );
+    // The carried key, new to this device, goes into the backup; the key
+    // the backup had was restored before the keys were compared, and was
+    // not taken from the replaced device, which would have sent it again.
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !uploaded.lock().unwrap().contains(&device_only) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the carried key to reach the backup"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(
+        !uploaded.lock().unwrap().contains(&backed_up),
+        "the key the backup held was carried from the replaced device"
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The crypto store can take a replacement identity before the SDK's

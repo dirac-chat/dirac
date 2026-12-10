@@ -583,6 +583,12 @@ function withDeadline(promise, ms, what) {
   ]).finally(() => clearTimeout(timer));
 }
 
+// Whether a database of this name is in this browser.
+export async function databaseExists(name) {
+  const databases = await indexedDB.databases();
+  return databases.some((database) => database.name === name);
+}
+
 // The slots something is stored under in this browser by the names Dirac
 // gives them: databases `dirac-<slot>` and `dirac-<slot>:...`, search index
 // directories `.dirac-search/<slot>`, media sessions. A slot is 16 lower

@@ -67,6 +67,7 @@ libc = "0.2.191"
 [target.'cfg(target_family = "wasm")'.dependencies]
 matrix-sdk = { workspace = true, features = ["js", "indexeddb"] }
 matrix-sdk-ui = { workspace = true, features = ["js"] }
+matrix-sdk-indexeddb.workspace = true
 
 [features]
 # Pause points that tests hold a stream at, to make something happen in a

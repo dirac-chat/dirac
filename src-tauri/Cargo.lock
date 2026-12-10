@@ -1366,6 +1366,7 @@ dependencies = [
  "libc",
  "matrix-sdk",
  "matrix-sdk-base",
+ "matrix-sdk-indexeddb",
  "matrix-sdk-ui",
  "mime",
  "percent-encoding",
