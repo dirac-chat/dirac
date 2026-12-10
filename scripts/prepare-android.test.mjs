@@ -489,7 +489,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.equal(readFileSync(join(f.root, 'app/proguard-dirac-backend.pro'), 'utf8'), DIRAC_BACKEND_RULES);
   const natives = readFileSync(new URL('../backend/host-tauri/src/android.rs', import.meta.url), 'utf8');
   const externals = [...kotlin.matchAll(/external fun (\w+)\(/g)].map((m) => m[1]);
-  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativePush', 'nativeCatchUp', 'nativeSetPushToken']);
+  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativeCloseRenewals', 'nativePush', 'nativeCatchUp', 'nativeSetPushToken']);
   for (const name of externals) {
     assert.match(natives, new RegExp(`fn Java_chat_dirac_backend_DiracBackend_${name}<`), name);
   }
@@ -525,6 +525,8 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   // In the app's theme: its window covers the restart in the app's colors.
   assert.doesNotMatch(restart, /android:theme=/);
   assert.match(DIRAC_APPLICATION, /override fun onActivityPreCreated[\s\S]*Restart\.over\(activity\)/);
+  // The old process stores a session renewal under way before it is ended.
+  assert.match(RESTART, /DiracBackend\.closeRenewals\(RENEWAL_BUDGET_MS\)\s*activity\.startActivity\(restart\)/);
   // A push's completion is called once, whatever goes wrong.
   assert.match(DIRAC_BACKEND, /val once = done\?\.let \{ OncePushDone\(it\) \}/);
   // R8 keeps what Rust calls by name.

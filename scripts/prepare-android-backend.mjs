@@ -167,9 +167,24 @@ object DiracBackend {
     }
   }
 
+  // The process is about to be ended from outside (Restart): a session
+  // renewal under way is stored first, for at most \`budgetMs\`, and none
+  // starts after it. One the homeserver carried out but this process never
+  // stored would leave the session with tokens the homeserver refuses.
+  @JvmStatic
+  internal fun closeRenewals(budgetMs: Long) {
+    try {
+      if (load()) nativeCloseRenewals(budgetMs)
+    } catch (error: Throwable) {
+      Log.e(TAG, "the backend could not finish its session renewals", error)
+    }
+  }
+
   @JvmStatic private external fun nativeStart(context: Context, dataDir: String): Boolean
 
   @JvmStatic private external fun nativeOnScreen(on: Boolean)
+
+  @JvmStatic private external fun nativeCloseRenewals(budgetMs: Long)
 
   @JvmStatic private external fun nativePush(
     tag: String,
@@ -280,6 +295,10 @@ class Restart : ComponentActivity() {
     private const val NEXT = "chat.dirac.restart.NEXT"
     private const val PID = "chat.dirac.restart.PID"
 
+    // How long the old process waits for a session renewal under way before
+    // it is ended; it waits on the main thread, so briefly.
+    private const val RENEWAL_BUDGET_MS = 2000L
+
     // Called in the old process before \`activity\` runs anything; it waits
     // there for Restart to end it, and ends itself if that takes too long.
     fun over(activity: Activity) {
@@ -291,6 +310,7 @@ class Restart : ComponentActivity() {
         .putExtra(NEXT, next)
         .putExtra(PID, Process.myPid())
       granting(next, restart)
+      DiracBackend.closeRenewals(RENEWAL_BUDGET_MS)
       activity.startActivity(restart)
       SystemClock.sleep(4000)
       Process.killProcess(Process.myPid())

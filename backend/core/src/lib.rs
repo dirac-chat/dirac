@@ -469,6 +469,21 @@ impl Backend {
         (accounts.len(), ready)
     }
 
+    /// Waits for every account's session renewal under way to be stored,
+    /// and lets none start after it, before the process is ended without a
+    /// shutdown (`AccountBackend::close_renewals`).
+    pub async fn close_renewals(&self) {
+        let accounts: Vec<_> = self
+            .inner
+            .accounts
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        futures_util::future::join_all(accounts.iter().map(AccountBackend::close_renewals)).await;
+    }
+
     /// Stops every account's sync, before the process exits.
     pub async fn shutdown(&self) {
         let accounts: Vec<_> = self

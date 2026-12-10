@@ -1385,6 +1385,15 @@ impl AccountBackend {
         self.inner.refresh_gate.in_flight()
     }
 
+    /// Waits for a renewal of the session under way to be stored, and lets
+    /// none start after it: the process is about to be ended without a
+    /// shutdown. A renewal the homeserver carried out whose answer was never
+    /// stored would leave the session with tokens the homeserver no longer
+    /// takes.
+    pub async fn close_renewals(&self) {
+        self.inner.refresh_gate.close().await;
+    }
+
     pub async fn shutdown(&self) {
         self.inner.close(Closing::ShutDown);
         self.inner.refresh_gate.close().await;

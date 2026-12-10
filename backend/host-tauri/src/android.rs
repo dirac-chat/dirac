@@ -374,6 +374,36 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeSetPushToken<'
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// `DiracBackend.nativeCloseRenewals(budgetMs)`: the process is about to be
+/// ended from outside (`Restart`). Waits up to `budget_ms` for every
+/// account's session renewal under way to be stored, and lets none start
+/// after it (`Backend::close_renewals`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeCloseRenewals<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    budget_ms: jlong,
+) {
+    env.with_env(|_env| -> Result<(), jni::errors::Error> {
+        let Some(backend) = process::current().and_then(|process| process.started().cloned())
+        else {
+            return Ok(());
+        };
+        let budget = std::time::Duration::from_millis(u64::try_from(budget_ms).unwrap_or(0));
+        // On a worker; past the budget it goes on there, still holding off
+        // any new renewal, until the process ends.
+        let mut closing =
+            tauri::async_runtime::spawn(async move { backend.close_renewals().await });
+        tauri::async_runtime::block_on(async {
+            if tokio::time::timeout(budget, &mut closing).await.is_err() {
+                tracing::warn!("a session renewal was still under way as the process ended");
+            }
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// `DiracBackend.nativeOnScreen(on)`: whether an activity of the app is on
 /// screen now, as the activity's own resume and pause say.
 #[unsafe(no_mangle)]

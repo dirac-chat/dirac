@@ -5621,6 +5621,95 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Before the process is ended from outside (Android's restart), a
+    /// renewal under way is stored, and no other renewal goes out after it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn closing_renewals_stores_the_one_under_way_and_starts_none() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let started = Arc::new(tokio::sync::Notify::new());
+        let received = started.clone();
+        let renewals = Arc::new(AtomicUsize::new(0));
+        let counted = renewals.clone();
+        let (answer, hold) = std::sync::mpsc::channel();
+        let hold = Mutex::new(hold);
+        let (account, active, dir, _) = signed_in_asking(
+            |request| {
+                (request.method == "POST" && request.path == "/_matrix/client/v3/login").then(
+                    || {
+                        (
+                            200,
+                            json!({
+                                "user_id": "@me:example.org",
+                                "device_id": "DEVICE",
+                                "access_token": "access-first",
+                                "refresh_token": "refresh-first",
+                            }),
+                        )
+                    },
+                )
+            },
+            move |request| {
+                if request.path != "/_matrix/client/v3/refresh" {
+                    return None;
+                }
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    received.notify_one();
+                    hold.lock().unwrap().recv_timeout(WAIT).unwrap();
+                }
+                Some((
+                    200,
+                    json!({
+                        "access_token": "access-renewed",
+                        "refresh_token": "refresh-renewed",
+                    }),
+                ))
+            },
+        )
+        .await;
+        let host = account.inner.host.clone();
+        let client = active.client.clone();
+        let refreshing = tokio::spawn(async move { client.refresh_access_token().await });
+        tokio::time::timeout(WAIT, started.notified())
+            .await
+            .expect("the homeserver is renewing the session");
+
+        let closer = account.clone();
+        let mut closing = tokio::spawn(async move { closer.close_renewals().await });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut closing)
+                .await
+                .is_err(),
+            "closing has to wait for the homeserver's answer"
+        );
+        answer.send(()).unwrap();
+        tokio::time::timeout(WAIT, closing)
+            .await
+            .expect("closing ends once the renewal is stored")
+            .unwrap();
+        refreshing
+            .await
+            .unwrap()
+            .expect("the renewal under way went through");
+        let stored: StoredSession =
+            serde_json::from_str(&host.load("session/slot").await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            tokens_of(&stored),
+            (
+                "access-renewed".to_owned(),
+                Some("refresh-renewed".to_owned())
+            )
+        );
+
+        active
+            .client
+            .refresh_access_token()
+            .await
+            .expect_err("no renewal starts once they are closed");
+        assert_eq!(renewals.load(Ordering::SeqCst), 1);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A session of `device` on `homeserver`, as this device stores one.
     fn stored_session(homeserver: &str, device: &str) -> StoredSession {
         StoredSession {
