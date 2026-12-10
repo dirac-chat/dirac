@@ -1,6 +1,7 @@
 import React from 'react';
 import { Box, Button, Chip, Input, Scroll, Switch, Text } from 'folds';
 
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -134,6 +135,7 @@ function CategoryRow({ category }: { category: CompressionCategory }) {
 }
 
 function CompressionSettings() {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const [compression, setCompression] = useSetting(settingsAtom, 'imageCompression');
   const resetCompression = useSetSetting(settingsAtom, 'imageCompression');
 
@@ -158,6 +160,7 @@ function CompressionSettings() {
         <>
           <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
             <SettingTile
+              stackActions={phone}
               title="Quality"
               description="Applies to every category."
               after={<QualityPreset />}

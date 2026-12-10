@@ -4,6 +4,7 @@ import { Badge, Box, Button, Chip, config, Icon, Icons, Menu, Spinner, Text } fr
 import { produce } from 'immer';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { SettingTile } from '../../../components/setting-tile';
 import {
   applyPermissionPower,
@@ -36,6 +37,7 @@ export function PermissionGroups({
   permissionGroups,
   canEdit,
 }: PermissionGroupsProps) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const command = useCommand();
   const { roomId } = useSettingsRoom();
   const alive = useAlive();
@@ -134,6 +136,7 @@ export function PermissionGroups({
           gap="400"
         >
           <SettingTile
+            stackActions={phone}
             title="Default Power"
             description="Default power level for all users."
             after={
@@ -198,6 +201,7 @@ export function PermissionGroups({
                 gap="400"
               >
                 <SettingTile
+                  stackActions={phone}
                   title={item.name}
                   description={item.description}
                   after={

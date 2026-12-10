@@ -21,6 +21,7 @@ import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SettingTile } from '../../../components/setting-tile';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useMessageLayoutItems } from '../../../hooks/useMessageLayout';
 import { useMessageSpacingItems } from '../../../hooks/useMessageSpacing';
 import { useSetting, useSetSetting } from '../../../state/hooks/settings';
@@ -476,6 +477,7 @@ function MediaAutoLoadTile() {
 }
 
 function MediaAndPreviews() {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const [urlPreview, setUrlPreview] = useSetting(settingsAtom, 'urlPreview');
   // Toggling here is an explicit choice, which also answers the question.
   const [{ show: encUrlPreview }, chooseEncUrlPreview] = useEncUrlPreview();
@@ -508,6 +510,7 @@ function MediaAndPreviews() {
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
+          stackActions={phone}
           title="Unique Download Filenames"
           description="Add a short code before the extension (e.g. image-a3f9.png) so downloads never collide. Defaults to all files on Android, where the system file picker otherwise corrupts the extension on a name clash."
           after={<SelectDownloadFilenameSuffix />}

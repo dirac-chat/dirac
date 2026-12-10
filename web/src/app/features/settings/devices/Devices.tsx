@@ -638,6 +638,7 @@ type DevicesProps = {
 const EMPTY_DEVICES: Device[] = [];
 
 function DevicesForSignIn({ requestClose }: DevicesProps) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const account = useAccount();
   const command = useCommand();
   const session = useSessionVerification(account);
@@ -775,6 +776,7 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
                   gap="400"
                 >
                   <SettingTile
+                    stackActions={phone}
                     title="Device Verification"
                     description={
                       verificationErrors ||
@@ -789,7 +791,7 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
                         : verificationCheckDescription())
                     }
                     after={
-                      <Box gap="200" alignItems="Center">
+                      <Box gap="200" alignItems="Center" wrap={phone ? 'Wrap' : undefined}>
                         <Badge
                           variant={verified === undefined ? 'Secondary' : knownTrustVariant}
                           fill="Soft"

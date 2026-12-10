@@ -22,6 +22,7 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useAlive } from '../../../hooks/useAlive';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useAccount, useCommand, useStreamValue, useSessionVerification } from '../../../../backend/hooks';
@@ -103,6 +104,7 @@ function RestoreReport({ restored }: { restored: RestoredBackup }) {
  * holds.
  */
 export function KeyBackupTile() {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const account = useAccount();
   const command = useCommand();
   const alive = useAlive();
@@ -183,8 +185,15 @@ export function KeyBackupTile() {
     <InfoCard
       variant="Surface"
       title="Encryption Backup"
+      stackActions={phone}
       after={
-        <Box alignItems="Center" gap="200" data-testid="key-backup" data-state={backup?.state}>
+        <Box
+          alignItems="Center"
+          gap="200"
+          wrap={phone ? 'Wrap' : undefined}
+          data-testid="key-backup"
+          data-state={backup?.state}
+        >
           {waiting === 0 ? <BackupStatus enabled={enabled} /> : <BackupSyncing count={waiting} />}
           <IconButton
             aria-pressed={!!menuCords}

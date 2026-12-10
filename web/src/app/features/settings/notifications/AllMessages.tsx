@@ -1,5 +1,6 @@
 import React from 'react';
 import { Box, Text } from 'folds';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { NotificationModeSwitcher } from './NotificationModeSwitcher';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
@@ -23,11 +24,13 @@ type RegularTileProps = {
   target: NotificationTarget;
 };
 function RegularTile({ title, target }: RegularTileProps) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const notificationSettings = useGlobalNotificationSettings();
   const setNotificationSettings = useSetNotificationSettings();
 
   return (
     <SettingTile
+      stackActions={phone}
       title={title}
       after={
         <NotificationModeSwitcher
