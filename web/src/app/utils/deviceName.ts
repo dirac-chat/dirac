@@ -1,6 +1,6 @@
 import { ua, isAndroid } from './user-agent';
 import { isDesktopApp, isTauriApp } from './desktop';
-import { serverHostAvailable } from '../../backend/serverHost';
+import { desktopTabHost, serverHostAvailable } from '../../backend/serverHost';
 
 // Two small wordlists combined into a "brave-otter" style id. ~70×70 ≈ 4900
 // combinations — more than enough to keep a handful of same-platform instances
@@ -161,6 +161,9 @@ const platformDescriptor = (): string => {
 
   // Tauri desktop shell.
   if (isDesktopApp()) return osName ? `Desktop (${osName})` : 'Desktop';
+
+  // A browser tab of the desktop app: the session lives in the app.
+  if (desktopTabHost()) return osName ? `Desktop (${osName})` : 'Desktop';
 
   // A Dirac server: the session lives on the server, whatever browser shows it.
   if (serverHostAvailable()) return 'Server';

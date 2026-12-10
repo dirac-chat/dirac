@@ -43,6 +43,7 @@ import { isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
 import { userIdName } from '../../hooks/useMembers';
 import { androidNotifications } from '../../utils/androidNotifications';
 import { AndroidNotifier } from './AndroidNotifier';
+import { desktopTabHost } from '../../../backend/serverHost';
 
 function PageZoomFeature() {
   const [pageZoom] = useSetting(settingsAtom, 'pageZoom');
@@ -461,7 +462,8 @@ export function AccountNotifications({
   accounts: readonly AccountSummary[];
   shown?: string;
 }) {
-  if (androidNotifications()) return null;
+  // A browser tab of the desktop app leaves notifying to the app.
+  if (androidNotifications() || desktopTabHost()) return null;
   return accounts.filter(showableAccount).map(({ account, signIn, slot }) => (
     <AccountProvider key={signIn ?? slot} account={account} signIn={signIn}>
       <InviteNotifications />

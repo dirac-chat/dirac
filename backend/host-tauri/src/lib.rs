@@ -30,6 +30,8 @@
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(desktop)]
+pub mod browser;
 #[cfg(target_os = "android")]
 mod documents;
 mod media;
@@ -917,6 +919,15 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             let state = HostState::new(process, downloads, shares);
             state.saves.clean();
             app.manage(state);
+            // The app in browser tabs: listening again only if it was used
+            // and not turned off (`browser.rs`).
+            #[cfg(desktop)]
+            {
+                app.manage(browser::Browser::new(
+                    app.path().app_data_dir()?.join("browser"),
+                ));
+                browser::resume(app);
+            }
             // Writes a document the Save dialog picked (`save.rs`).
             #[cfg(target_os = "android")]
             app.manage(documents::Documents::register(&_api)?);

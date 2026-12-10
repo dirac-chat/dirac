@@ -5,6 +5,7 @@ import { useAccount, useStreamValue } from '../../../backend/hooks';
 import { Session } from '../../../backend/protocol.gen';
 import { unreachableText } from './unreachable';
 import { useServerLost } from '../../state/serverConnection';
+import { desktopTabHost } from '../../../backend/serverHost';
 
 /**
  * How long the sync must have been stopped before the banner says so. A
@@ -67,7 +68,9 @@ export function SyncStatus() {
           justifyContent="Center"
         >
           <Text size="L400" align="Center">
-            Connection to the Dirac server lost! Reconnecting...
+            {desktopTabHost()
+              ? 'Dirac is not running. This tab connects again when Dirac starts.'
+              : 'Connection to the Dirac server lost! Reconnecting...'}
           </Text>
         </Box>
         <Line variant="Warning" size="300" />

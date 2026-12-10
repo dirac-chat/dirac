@@ -29,6 +29,10 @@ infer = { version = "0.22", default-features = false }
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 # Writes the user's access token to the desktop clipboard from Rust.
 tauri-plugin-clipboard-manager = "2.5"
+# The app in browser tabs (`browser.rs`): the Dirac server's tabs, on this
+# app's own backend, without SQLCipher.
+dirac-host-server = { path = "../host-server", default-features = false }
+tokio = { version = "1", default-features = false, features = ["net"] }
 
 [target.'cfg(unix)'.dependencies]
 # Opens the backend's folder without following a link, to make it private

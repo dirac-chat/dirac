@@ -17,6 +17,10 @@
 //!
 //! The server speaks plain HTTP and expects a reverse proxy in front of it
 //! for TLS (see [`guard`]).
+//!
+//! The desktop app serves its own backend to browser tabs the same way
+//! ([`Server::for_tabs`], [`tabs`]): on loopback alone, with a one-time
+//! token from the app in place of the secret.
 
 pub mod auth;
 pub mod config;
@@ -26,6 +30,7 @@ pub mod relay;
 mod socket;
 pub mod stage;
 pub mod store_key;
+pub mod tabs;
 pub mod turn;
 pub mod web;
 
@@ -53,11 +58,23 @@ pub use config::Config;
 /// data folder.
 const ROOT_LOCK_PATIENCE: Duration = Duration::from_secs(10);
 
+/// Who the server serves.
+pub enum Mode {
+    /// A server of one's own: browsers sign in with its secret.
+    Server,
+    /// The desktop app's browser tabs: loopback alone, let in by a
+    /// one-time token from the app.
+    Tabs(tabs::Tabs),
+}
+
 pub struct Server {
     pub backend: Backend,
     pub host: Arc<DirHost>,
     pub auth: auth::Auth,
     pub config: Config,
+    pub mode: Mode,
+    /// The app's mark, for the server's own pages.
+    mark: String,
     web: web::Web,
     media: media::Cache,
     pub stage: stage::Staging,
@@ -158,19 +175,123 @@ impl Server {
             .await
             .map_err(|e| format!("the backend did not start: {e}"))?;
         Ok(Arc::new(Self {
+            relay,
+            turn,
+            call_frame,
+            ..Self::make(backend, host, auth, config, Mode::Server, web, stage)
+        }))
+    }
+
+    /// A server without calls of its own: what `start` and `for_tabs` set
+    /// up their calls on.
+    fn make(
+        backend: Backend,
+        host: Arc<DirHost>,
+        auth: auth::Auth,
+        config: Config,
+        mode: Mode,
+        web: web::Web,
+        stage: stage::Staging,
+    ) -> Self {
+        let mark = page::mark(&web);
+        Self {
             backend,
             host,
             auth,
             config,
+            mode,
+            mark,
             web,
             media: media::Cache::default(),
             stage,
             closing: tokio::sync::watch::Sender::new(false),
             signed_out: tokio::sync::broadcast::Sender::new(16),
-            relay,
-            turn,
-            call_frame,
+            relay: None,
+            turn: None,
+            call_frame: web::CallFrame::Off,
+        }
+    }
+
+    /// The desktop app's browser tabs, on the app's own `backend` and
+    /// `host`, listening on `port` of loopback: their sessions and staged
+    /// files are kept in `dir`, the web client comes from `assets`.
+    pub fn for_tabs(
+        backend: Backend,
+        host: Arc<DirHost>,
+        dir: &std::path::Path,
+        port: u16,
+        assets: web::Assets,
+    ) -> Result<Arc<Self>, String> {
+        prepare_private(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
+        // The secret is never asked for: it only ties the sessions to this
+        // folder, and a new one (turning the tabs off and on) ends them.
+        let secret_file = dir.join("secret");
+        let secret = auth::load_or_make_secret(&secret_file)?;
+        let auth = auth::Auth::new(&secret, dir.join("sessions.json"));
+        let stage = stage::Staging::new(dir.join("staging"))?;
+        // Element Call's requests and signaling go through the app, as on a
+        // server with calls `direct`: the call service and the SFU never see
+        // the tabs' page, whose address is the tabs' secret name. Its media
+        // goes from this computer to the SFU, as the app's window sends it.
+        let calls = config::Calls::Direct;
+        let web = web::Web::from_assets(assets, calls)?;
+        let relay = relay::Relay::new(false)?;
+        let config = Config {
+            listen: SocketAddr::from(([127, 0, 0, 1], port)),
+            data_dir: dir.to_owned(),
+            web_dir: dir.to_owned(),
+            secret_file,
+            origin: None,
+            trusted_proxies: Vec::new(),
+            allow_http: false,
+            device_name: String::new(),
+            proxy: None,
+            store_key_file: None,
+            calls,
+            turn_listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+            turn_host: None,
+            turn_relay_ip: None,
+            relay_private: false,
+        };
+        Ok(Arc::new(Self {
+            relay: Some(relay),
+            call_frame: web::CallFrame::Relayed,
+            ..Self::make(
+                backend,
+                host,
+                auth,
+                config,
+                Mode::Tabs(tabs::Tabs::new(port)),
+                web,
+                stage,
+            )
         }))
+    }
+
+    /// The `Set-Cookie` value that keeps a session, or with `None` ends it.
+    /// The desktop app's tabs have a cookie of their own port: cookies are
+    /// kept by host name alone, shared by every port of 127.0.0.1, and
+    /// another Dirac there (a server, a second app) must not take this one.
+    pub fn set_cookie(&self, token: Option<&str>, https: bool) -> String {
+        match self.tabs() {
+            Some(tabs) => auth::set_named_cookie(&tabs.cookie_name(), token, false),
+            None => auth::set_cookie(token, https),
+        }
+    }
+
+    fn cookie_value<'a>(&self, header: &'a str) -> Option<&'a str> {
+        match self.tabs() {
+            Some(tabs) => auth::named_cookie_value(header, &[&tabs.cookie_name()]),
+            None => auth::cookie_value(header),
+        }
+    }
+
+    /// The browser tabs' state, when this serves the desktop app's tabs.
+    pub fn tabs(&self) -> Option<&tabs::Tabs> {
+        match &self.mode {
+            Mode::Tabs(tabs) => Some(tabs),
+            Mode::Server => None,
+        }
     }
 
     /// The routes.
@@ -194,6 +315,7 @@ impl Server {
                 "/_dirac/signin",
                 get(page::sign_in_page).post(page::sign_in),
             )
+            .route("/_dirac/open", get(page::open))
             .merge(guarded)
             .layer(middleware::from_fn_with_state(self.clone(), transport))
             .with_state(self.clone())
@@ -235,6 +357,9 @@ impl Server {
     /// The origin pages of this server have: the one configured, or the
     /// one the request names, over the scheme it came by.
     pub fn origin(&self, reached: &Reached, headers: &http::HeaderMap) -> Option<String> {
+        if let Some(tabs) = self.tabs() {
+            return tabs.origin_of(headers.get(header::HOST)?.to_str().ok()?);
+        }
         if let Some(origin) = &self.config.origin {
             return Some(origin.clone());
         }
@@ -265,7 +390,7 @@ impl Server {
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok())
-            .filter_map(auth::cookie_value)
+            .filter_map(|header| self.cookie_value(header))
             .find_map(|token| Some((token.to_owned(), self.auth.live(token)?)))
     }
 
@@ -303,6 +428,13 @@ async fn transport(
     next: Next,
 ) -> Response<Body> {
     let reached = server.reached(peer, request.headers());
+    // The desktop app's tabs: this machine alone, naming this listener by a
+    // loopback name (a name of another site rebound to 127.0.0.1 is not).
+    if server.tabs().is_some()
+        && !(reached.loopback && server.origin(&reached, request.headers()).is_some())
+    {
+        return web::status(StatusCode::MISDIRECTED_REQUEST, "not Dirac's address");
+    }
     let health = request.uri().path() == "/_dirac/health";
     if !(reached.https || reached.loopback || server.config.allow_http || health) {
         return web::status(
@@ -381,7 +513,7 @@ async fn guard(
     if live.refresh
         && response.status() != StatusCode::SWITCHING_PROTOCOLS
         && !response.headers().contains_key(header::SET_COOKIE)
-        && let Ok(value) = auth::set_cookie(Some(&session), reached.https).parse()
+        && let Ok(value) = server.set_cookie(Some(&session), reached.https).parse()
     {
         response.headers_mut().insert(header::SET_COOKIE, value);
         server.auth.refreshed(&session);
@@ -462,4 +594,24 @@ pub async fn serve(
         .await;
     server.shutdown().await;
     served
+}
+
+/// Serves the desktop app's browser tabs on `listener` until `stop`, when
+/// every tab's socket closes. The backend is the app's and goes on.
+pub async fn serve_tabs(
+    server: Arc<Server>,
+    listener: tokio::net::TcpListener,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let app = server
+        .router()
+        .into_make_service_with_connect_info::<SocketAddr>();
+    let closing = server.closing.clone();
+    let stop = async move {
+        stop.await;
+        closing.send_replace(true);
+    };
+    axum::serve(listener, app)
+        .with_graceful_shutdown(stop)
+        .await
 }

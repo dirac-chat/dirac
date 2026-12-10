@@ -56,7 +56,7 @@ import { inZone, isKnownTimeZone } from '../../../utils/time';
 import { matchesTimeZone, systemTimeZone, timeZoneOptions } from '../../../utils/timeZones';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { PopOut } from '../../../components/popout';
-import { SERVER_BASE, serverHostAvailable } from '../../../../backend/serverHost';
+import { SERVER_BASE, desktopTabHost, serverHostAvailable } from '../../../../backend/serverHost';
 
 type ThemeSelectorProps = {
   themeNames: Record<string, string>;
@@ -901,17 +901,22 @@ function PresenceSetting() {
  * time limit, so this is how it ends.
  */
 function ServerSignOut() {
+  const tab = desktopTabHost();
   return (
     <Box direction="Column" gap="100">
-      <Text size="L400">Dirac Server</Text>
+      <Text size="L400">{tab ? 'This Browser' : 'Dirac Server'}</Text>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
-          title="Sign Out of This Server"
-          description="This browser stays signed in to the Dirac server until you sign it out here. Your accounts stay signed in on the server, and other browsers are not affected."
+          title={tab ? 'Disconnect This Browser' : 'Sign Out of This Server'}
+          description={
+            tab
+              ? 'This browser stays connected to the Dirac app on this computer until you disconnect it here, or turn browser tabs off in the app. Your accounts stay signed in in the app.'
+              : 'This browser stays signed in to the Dirac server until you sign it out here. Your accounts stay signed in on the server, and other browsers are not affected.'
+          }
           after={
             <form method="post" action={`${SERVER_BASE}/signout`}>
               <Button type="submit" size="300" variant="Critical" fill="Soft" outlined radii="300">
-                <Text size="B300">Sign Out</Text>
+                <Text size="B300">{tab ? 'Disconnect' : 'Sign Out'}</Text>
               </Button>
             </form>
           }

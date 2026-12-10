@@ -1,0 +1,432 @@
+// Drives the desktop app in browser tabs (backend/host-tauri/src/browser.rs):
+// nothing listens before Open in Browser is used; Open in Browser in
+// Settings lets one browser in through a one-time token, refused when it is
+// used again or missing; a page of another site or a name rebound to
+// 127.0.0.1 is refused; two tabs and the window show the same account and
+// each other's messages; the tabs say Dirac is not running while the app is
+// quit and connect again by themselves when it starts; turning the tabs off
+// stops the listener and forgets every browser.
+//
+// It runs as the desktop suite does (desktop.webdriver.mjs: tauri-driver,
+// the app built for the test homeservers, fresh app data), with what the
+// app opens written to `DIRAC_TEST_OPENED_URLS` (a debug build's stand-in
+// for the browser) and a Playwright browser server at `PW_WS` for the tabs.
+// `DESKTOP_TEST_SCREENSHOTS` gets the Settings row in light and dark.
+
+import assert from 'node:assert/strict';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { request } from 'node:http';
+import { join } from 'node:path';
+import { chromium } from 'playwright-core';
+import { elementId, eventually, webdriver } from './support/webdriver.mjs';
+import { device, say } from './support/homeserver.mjs';
+
+const app = process.env.DIRAC_APP;
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+const opened = process.env.DIRAC_TEST_OPENED_URLS;
+const pw = process.env.PW_WS;
+const shots = process.env.DESKTOP_TEST_SCREENSHOTS;
+const data = process.env.XDG_DATA_HOME;
+if (!app || !homeserver || accounts.length < 1 || !opened || !pw || !data) {
+  console.log(
+    'skipped: DIRAC_APP, DIRAC_TEST_HOMESERVER, DIRAC_TEST_ACCOUNTS, DIRAC_TEST_OPENED_URLS, PW_WS and XDG_DATA_HOME are not all set'
+  );
+  process.exit(0);
+}
+const PATIENCE = { timeout: 60_000 };
+const wd = webdriver(process.env.WEBDRIVER_URL ?? 'http://127.0.0.1:4444');
+const browserDir = join(data, 'chat.dirac.dev', 'browser');
+
+const me = await device(homeserver, accounts[0]);
+const roomName = `Tabs ${Date.now().toString(36)}`;
+const roomId = await me.createRoom({ name: roomName, preset: 'public_chat' });
+
+/** GTK's dark preference, which the app takes as the system's theme. */
+const setSystemTheme = (theme) => {
+  const config = process.env.XDG_CONFIG_HOME;
+  const file = join(config, 'gtk-3.0', 'settings.ini');
+  if (theme === 'dark') {
+    mkdirSync(join(config, 'gtk-3.0'), { recursive: true });
+    writeFileSync(file, '[Settings]\ngtk-application-prefer-dark-theme=1\n');
+  } else {
+    rmSync(file, { force: true });
+  }
+};
+
+/** The app's own process (not WebKit's), if it runs. */
+const appPid = () => {
+  const pids = readdirSync('/proc').filter((name) => /^\d+$/.test(name));
+  return pids.find((pid) => {
+    try {
+      return readlinkSync(`/proc/${pid}/exe`) === app;
+    } catch {
+      return false;
+    }
+  });
+};
+
+/**
+ * The TCP sockets `pid` listens on, as `address:port`, from /proc: the
+ * listening rows of /proc/net/tcp and tcp6 whose socket the process holds.
+ */
+const listening = (pid) => {
+  const inodes = new Set();
+  for (const fd of readdirSync(`/proc/${pid}/fd`)) {
+    try {
+      const target = readlinkSync(`/proc/${pid}/fd/${fd}`);
+      const inode = /^socket:\[(\d+)\]$/.exec(target)?.[1];
+      if (inode) inodes.add(inode);
+    } catch {
+      // Closed meanwhile.
+    }
+  }
+  const found = [];
+  for (const table of ['tcp', 'tcp6']) {
+    const rows = readFileSync(`/proc/${pid}/net/${table}`, 'utf8').trim().split('\n').slice(1);
+    for (const row of rows) {
+      const fields = row.trim().split(/\s+/);
+      const [address, port] = fields[1].split(':');
+      if (fields[3] === '0A' && inodes.has(fields[9])) {
+        found.push(`${table === 'tcp' ? address : address.toLowerCase()}:${parseInt(port, 16)}`);
+      }
+    }
+  }
+  return found;
+};
+/**
+ * What the app listens on besides WebKit's remote inspector, which WebDriver
+ * has it open (`WEBKIT_INSPECTOR_SERVER` in its environment): that one is
+ * the test's, never there in use.
+ */
+const appListening = (pid) => {
+  const environ = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0');
+  const inspector = environ
+    .filter((entry) => /^WEBKIT_INSPECTOR(_HTTP)?_SERVER=/.test(entry))
+    .map((entry) => Number(entry.split(':').pop()));
+  return listening(pid).filter(
+    (listener) => !inspector.includes(Number(listener.split(':').pop()))
+  );
+};
+const LOOPBACK_V4 = '0100007F';
+const LOOPBACK_V6 = '00000000000000000000000001000000';
+
+/** The addresses the app has "opened in the browser" so far. */
+const openedUrls = () =>
+  existsSync(opened) ? readFileSync(opened, 'utf8').trim().split('\n').filter(Boolean) : [];
+
+/** A request of our own making, with any `Host` header. */
+const get = (url, headers = {}) =>
+  new Promise((resolve, reject) => {
+    const req = request(url, { headers }, (response) => {
+      let body = '';
+      response.on('data', (chunk) => {
+        body += chunk;
+      });
+      response.on('end', () =>
+        resolve({ status: response.statusCode, headers: response.headers, body })
+      );
+    });
+    req.on('error', reject);
+    req.end();
+  });
+
+/** Opens a socket as a page would, and says how the server answered. */
+const socketAnswer = (port, headers) =>
+  new Promise((resolve, reject) => {
+    const req = request(`http://127.0.0.1:${port}/_dirac/ws`, {
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+        ...headers,
+      },
+    });
+    req.on('upgrade', (response, socket) => {
+      socket.destroy();
+      resolve(response.statusCode);
+    });
+    req.on('response', (response) => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    req.on('error', reject);
+    req.end();
+  });
+
+const startSession = () =>
+  wd.session({ browserName: 'wry', 'tauri:options': { application: app } });
+
+let session;
+const js = (script, ...args) => session.execute(script, ...args);
+const exists = (css) => js('return !!document.querySelector(arguments[0])', css);
+const waitFor = (css) => eventually(() => exists(css), { ...PATIENCE, what: css });
+const click = (css) =>
+  eventually(
+    async () => {
+      const [element] = await session.find(css);
+      if (!element) return undefined;
+      try {
+        await session.click(element);
+      } catch (error) {
+        if (String(error.message).includes('stale element reference')) return undefined;
+        throw error;
+      }
+      return true;
+    },
+    { ...PATIENCE, what: css }
+  );
+const clickText = async (css, text) => {
+  const element = await eventually(
+    () =>
+      js(
+        `return Array.from(document.querySelectorAll(arguments[0]))
+           .find((el) => (el.innerText ?? "").trim() === arguments[1]) ?? null`,
+        css,
+        text
+      ),
+    { ...PATIENCE, what: `${css} showing ${text}` }
+  );
+  await session.click(elementId(element));
+};
+const typeInto = async (css, text) => {
+  const [element] = await session.find(css);
+  await session.type(element, text);
+};
+
+const quit = async () => {
+  await session.end();
+  await eventually(() => (appPid() ? undefined : true), { ...PATIENCE, what: 'the app to quit' });
+};
+
+/** Opens Settings, Desktop, and waits for the Browser section. */
+const openDesktopSettings = async () => {
+  await click('[data-testid="account-tab"]');
+  await clickText('button', 'Desktop');
+  await eventually(() => js(`return document.body.innerText.includes('Open in Browser') || null`), {
+    ...PATIENCE,
+    what: 'the Browser section',
+  });
+};
+
+/** Captures the Browser section of Settings, Desktop. */
+const captureSettings = async (name) => {
+  if (!shots) return;
+  await js(`
+    const title = Array.from(document.querySelectorAll('*'))
+      .find((el) => el.children.length === 0 && el.textContent.trim() === 'Browser');
+    title?.scrollIntoView({ block: 'start' });`);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 500);
+  });
+  writeFileSync(join(shots, `${name}.png`), await session.screenshot());
+};
+
+const pressOpenInBrowser = async () => {
+  const before = openedUrls().length;
+  await clickText('button', 'Open in Browser');
+  return eventually(() => openedUrls()[before], { ...PATIENCE, what: 'the opening address' });
+};
+
+const notRunning = (page) =>
+  page.getByText('Dirac is not running. This tab connects again when Dirac starts.');
+
+const run = async () => {
+  setSystemTheme('light');
+  session = await startSession();
+  const pid = await eventually(appPid, { what: "the app's process" });
+
+  // Never used: no listener, no port, nothing kept.
+  await eventually(() => exists('input[name="usernameInput"]'), {
+    ...PATIENCE,
+    what: 'the login page',
+  });
+  assert.deepEqual(appListening(pid), [], 'the app listens before Open in Browser was used');
+  assert.equal(existsSync(browserDir), false, 'the browser tabs folder exists before use');
+  console.log('PASS nothing listens before Open in Browser');
+
+  // The window signs in.
+  await js('location.hash = arguments[0]', `#/login/${encodeURIComponent(homeserver)}/`);
+  await eventually(
+    () =>
+      js(
+        `return !!document.querySelector('input[name="usernameInput"]') &&
+           Array.from(document.querySelectorAll('input')).some((i) => i.value === arguments[0]) &&
+           !document.body.innerText.includes('Looking for homeserver') || null`,
+        homeserver
+      ),
+    { ...PATIENCE, what: "the homeserver's login form" }
+  );
+  await typeInto('input[name="usernameInput"]', accounts[0].user);
+  await typeInto('input[name="passwordInput"]', accounts[0].password);
+  await click('button[type="submit"]');
+  await waitFor(`[data-room-id="${roomId}"]`);
+  assert.deepEqual(appListening(pid), [], 'signing in started a listener');
+
+  // Open in Browser from Settings: a listener on loopback alone.
+  await openDesktopSettings();
+  await captureSettings('settings-browser-light-off');
+  const first = await pressOpenInBrowser();
+  const { port } = new URL(first);
+  const listeners = appListening(pid);
+  assert.ok(listeners.length >= 1, 'no listener after Open in Browser');
+  for (const listener of listeners) {
+    const [address, at] = listener.split(':');
+    assert.equal(Number(at), Number(port), `a listener on another port: ${listener}`);
+    assert.ok(
+      [LOOPBACK_V4, LOOPBACK_V6].includes(address),
+      `a listener beyond loopback: ${listener}`
+    );
+  }
+  assert.equal(
+    JSON.parse(readFileSync(join(browserDir, 'browser.json'), 'utf8')).port,
+    Number(port)
+  );
+  await captureSettings('settings-browser-light-on');
+  console.log(`PASS Open in Browser listens on loopback port ${port}: ${listeners.join(', ')}`);
+
+  // The token: once, and never missing.
+  const base = `http://127.0.0.1:${port}`;
+  const missing = await get(`${base}/_dirac/open`);
+  assert.equal(missing.status, 403);
+  assert.equal(missing.headers['set-cookie'], undefined);
+  const forged = await get(`${base}/_dirac/open?token=not-the-token`);
+  assert.equal(forged.status, 403);
+  const letIn = await get(first);
+  assert.equal(letIn.status, 303);
+  const cookie = letIn.headers['set-cookie'][0].split(';')[0];
+  assert.ok(cookie.startsWith(`dirac-desktop-${port}=`), cookie);
+  const reused = await get(first);
+  assert.equal(reused.status, 403, 'a used token let a browser in');
+  assert.equal(reused.headers['set-cookie'], undefined);
+  console.log('PASS the token is refused when missing, forged or used again');
+
+  // Another site: its page's socket and a name rebound to 127.0.0.1.
+  assert.equal(await socketAnswer(port, { Origin: base, Cookie: cookie }), 101);
+  assert.equal(await socketAnswer(port, { Origin: 'http://evil.example', Cookie: cookie }), 403);
+  assert.equal(await socketAnswer(port, { Origin: base }), 401);
+  const rebound = await get(`${base}/`, { Host: `evil.example:${port}`, Cookie: cookie });
+  assert.equal(rebound.status, 421);
+  console.log('PASS a foreign Origin, a rebound name and a missing cookie are refused');
+
+  // Two tabs and the window.
+  const browser = await chromium.connect(pw);
+  const context = await browser.newContext();
+  const one = await context.newPage();
+  await one.goto(await pressOpenInBrowser());
+  await one.waitForURL(`${base}/#/**`, PATIENCE);
+  assert.equal(
+    await one.evaluate(() => window.location.search),
+    '',
+    'the token stayed in the address'
+  );
+  const two = await context.newPage();
+  await two.goto(`${base}/#/home/`);
+  for (const page of [one, two]) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.locator(`[data-room-id="${roomId}"]`).getByText(roomName).click(PATIENCE);
+  }
+  await one.getByTestId('room-title').getByText(roomName).waitFor(PATIENCE);
+  await two.getByTestId('room-title').getByText(roomName).waitFor(PATIENCE);
+  await say(one, 'sent from the first tab');
+  await two.getByText('sent from the first tab').waitFor(PATIENCE);
+  await js(`location.hash = '#/home/' + encodeURIComponent(arguments[0]) + '/'`, roomId);
+  await eventually(
+    () => js(`return document.body.innerText.includes('sent from the first tab') || null`),
+    { ...PATIENCE, what: "the window to show the first tab's message" }
+  );
+  await me.send(roomId, 'sent from elsewhere');
+  await one.getByText('sent from elsewhere').waitFor(PATIENCE);
+  await two.getByText('sent from elsewhere').waitFor(PATIENCE);
+  console.log('PASS two tabs and the window show the same account and each other');
+
+  // The app quits: the tabs say so, and nothing listens.
+  await quit();
+  await notRunning(one).waitFor(PATIENCE);
+  await notRunning(two).waitFor(PATIENCE);
+  assert.ok((await get(`${base}/_dirac/session`).catch(() => 'refused')) === 'refused');
+  console.log('PASS the tabs say Dirac is not running after it quits');
+
+  // It starts again, now dark: the tabs connect by themselves, nothing pressed.
+  setSystemTheme('dark');
+  session = await startSession();
+  const again = await eventually(appPid, { what: "the app's process" });
+  await eventually(() => (appListening(again).length ? true : undefined), {
+    ...PATIENCE,
+    what: 'the listener to start with the app',
+  });
+  await notRunning(one).waitFor({ state: 'detached', ...PATIENCE });
+  await notRunning(two).waitFor({ state: 'detached', ...PATIENCE });
+  await say(two, 'sent after the restart');
+  await one.getByText('sent after the restart').waitFor(PATIENCE);
+  await eventually(
+    async () =>
+      (
+        await me.latest(roomId, 5)
+      ).some((event) => event.content?.body === 'sent after the restart') || undefined,
+    { ...PATIENCE, what: 'the message after the restart on the homeserver' }
+  );
+  await waitFor(`[data-room-id="${roomId}"]`);
+  console.log('PASS the tabs connect again by themselves when Dirac starts');
+
+  // Turning the tabs off: no listener, no folder, every browser forgotten.
+  await openDesktopSettings();
+  await captureSettings('settings-browser-dark-on');
+  const toggle = await eventually(
+    () =>
+      js(`
+        const title = Array.from(document.querySelectorAll('*'))
+          .find((el) => el.children.length === 0 && el.textContent.trim() === 'Browser Tabs');
+        let box = title;
+        while (box && !box.querySelector('[role="switch"], input[type="checkbox"]')) box = box.parentElement;
+        return box?.querySelector('[role="switch"], input[type="checkbox"]') ?? null;`),
+    { ...PATIENCE, what: 'the Browser Tabs switch' }
+  );
+  await session.click(elementId(toggle));
+  await eventually(() => (appListening(again).length ? undefined : true), {
+    ...PATIENCE,
+    what: 'the listener to stop',
+  });
+  assert.equal(existsSync(browserDir), false, 'the browser tabs folder is kept after turning off');
+  await notRunning(one).waitFor(PATIENCE);
+  await captureSettings('settings-browser-dark-off');
+  console.log('PASS turning the tabs off stops the listener and forgets the browsers');
+
+  // Off stays off across a start.
+  await quit();
+  session = await startSession();
+  const third = await eventually(appPid, { what: "the app's process" });
+  await waitFor(`[data-room-id="${roomId}"]`);
+  assert.deepEqual(appListening(third), [], 'the app listens after the tabs were turned off');
+  console.log('PASS a start after turning off listens on nothing');
+
+  await browser.close();
+  await quit();
+};
+
+try {
+  await run();
+  console.log('desktop-tabs: all cases passed');
+} catch (error) {
+  console.error(error);
+  if (session && shots) {
+    try {
+      writeFileSync(join(shots, 'failure.png'), await session.screenshot());
+    } catch {
+      // The app may be gone.
+    }
+  }
+  const left = appPid();
+  if (left) process.kill(Number(left));
+  process.exitCode = 1;
+}

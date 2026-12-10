@@ -1,12 +1,14 @@
 //! The server's own sign-in page: one field for the secret, in the app's
-//! look, light or dark as the system is.
+//! look, light or dark as the system is. For the desktop app's browser
+//! tabs, the address the app opens instead, and what a browser it has not
+//! let in sees.
 
 use std::sync::Arc;
 
 use axum::{
     Form,
     body::Body,
-    extract::{FromRequest, Request, State},
+    extract::{FromRequest, Query, Request, State},
     http::{HeaderMap, Response, StatusCode, header},
 };
 use serde::Deserialize;
@@ -46,11 +48,41 @@ fn page(status: StatusCode, mark: &str, error: Option<&str>) -> Response<Body> {
     let error = error
         .map(|e| format!("<p class=\"error\" role=\"alert\">{}</p>", escape(e)))
         .unwrap_or_default();
+    let body = format!(
+        "<p>Enter the server's sign-in secret. It is in the secret file on the server.</p><form method=\"post\" action=\"/_dirac/signin\"><label for=\"secret\">Sign-in secret</label><input id=\"secret\" name=\"secret\" type=\"password\" autocomplete=\"current-password\" autofocus required /><button type=\"submit\">Sign in</button></form>{error}"
+    );
+    document(
+        status,
+        mark,
+        "Sign in to the Dirac server",
+        "Dirac server",
+        &body,
+    )
+}
+
+/// What a browser the desktop app has not let in sees.
+fn tabs_page(status: StatusCode, mark: &str, error: Option<&str>) -> Response<Body> {
+    let error = error
+        .map(|e| format!("<p class=\"error\" role=\"alert\">{}</p>", escape(e)))
+        .unwrap_or_default();
+    let body = format!(
+        "<p>This browser is not connected to Dirac. To use Dirac here, choose Open in Browser in Dirac: in the menu of its tray icon, or in Settings, Desktop.</p>{error}"
+    );
+    document(status, mark, "Dirac", "Dirac", &body)
+}
+
+fn document(
+    status: StatusCode,
+    mark: &str,
+    title: &str,
+    heading: &str,
+    body: &str,
+) -> Response<Body> {
     // The mark as the tab's icon too: a browser that finds none asks for
     // `/favicon.ico`, which a browser not signed in may not have.
     let icon = percent_encoding::utf8_percent_encode(mark, percent_encoding::NON_ALPHANUMERIC);
     let html = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /><link rel=\"icon\" href=\"data:image/svg+xml,{icon}\" /><title>Sign in to the Dirac server</title><style>{STYLE}</style></head><body><main><header>{mark}<h1>Dirac server</h1></header><p>Enter the server's sign-in secret. It is in the secret file on the server.</p><form method=\"post\" action=\"/_dirac/signin\"><label for=\"secret\">Sign-in secret</label><input id=\"secret\" name=\"secret\" type=\"password\" autocomplete=\"current-password\" autofocus required /><button type=\"submit\">Sign in</button></form>{error}</main></body></html>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" /><link rel=\"icon\" href=\"data:image/svg+xml,{icon}\" /><title>{title}</title><style>{STYLE}</style></head><body><main><header>{mark}<h1>{heading}</h1></header>{body}</main></body></html>"
     );
     Response::builder()
         .status(status)
@@ -65,9 +97,9 @@ fn page(status: StatusCode, mark: &str, error: Option<&str>) -> Response<Body> {
 
 /// The app's mark, from the web client, put into the page itself: nothing
 /// of the web client is served before signing in.
-pub(crate) fn mark(server: &Server) -> String {
-    std::fs::read_to_string(server.config.web_dir.join("res/svg/dirac.svg"))
-        .ok()
+pub(crate) fn mark(web: &crate::web::Web) -> String {
+    web.file("res/svg/dirac.svg")
+        .and_then(|bytes| String::from_utf8(bytes).ok())
         .filter(|svg| svg.trim_start().starts_with("<svg") && !svg.contains("<script"))
         .map(|svg| svg.replacen("<svg", "<svg aria-hidden=\"true\"", 1))
         .unwrap_or_default()
@@ -87,7 +119,10 @@ pub(crate) async fn sign_in_page(
     if server.session(&headers).is_some() {
         return see_other("/").body(Body::empty()).unwrap();
     }
-    page(StatusCode::OK, &mark(&server), None)
+    if server.tabs().is_some() {
+        return tabs_page(StatusCode::OK, &server.mark, None);
+    }
+    page(StatusCode::OK, &server.mark, None)
 }
 
 #[derive(Deserialize)]
@@ -101,6 +136,10 @@ pub(crate) async fn sign_in(State(server): State<Arc<Server>>, request: Request)
         .get::<Reached>()
         .expect("the transport layer runs first");
     let headers = request.headers().clone();
+    // The desktop app's tabs have no secret to give.
+    if server.tabs().is_some() {
+        return crate::web::status(StatusCode::NOT_FOUND, "not found");
+    }
     if !server.same_origin(&reached, &headers) {
         return crate::web::status(
             StatusCode::FORBIDDEN,
@@ -110,7 +149,7 @@ pub(crate) async fn sign_in(State(server): State<Arc<Server>>, request: Request)
     let Ok(Form(form)) = <Form<SignIn> as FromRequest<()>>::from_request(request, &()).await else {
         return page(
             StatusCode::BAD_REQUEST,
-            &mark(&server),
+            &server.mark,
             Some("Enter the secret."),
         );
     };
@@ -118,13 +157,13 @@ pub(crate) async fn sign_in(State(server): State<Arc<Server>>, request: Request)
         Ok(token) => see_other("/")
             .header(
                 header::SET_COOKIE,
-                auth::set_cookie(Some(&token), reached.https),
+                server.set_cookie(Some(&token), reached.https),
             )
             .body(Body::empty())
             .unwrap(),
         Err(auth::Refusal::Wrong) => page(
             StatusCode::UNAUTHORIZED,
-            &mark(&server),
+            &server.mark,
             Some("That is not the secret."),
         ),
         Err(auth::Refusal::Locked(wait)) => {
@@ -133,11 +172,7 @@ pub(crate) async fn sign_in(State(server): State<Arc<Server>>, request: Request)
                 "Too many wrong tries. Try again in {minutes} minute{}.",
                 if minutes == 1 { "" } else { "s" }
             );
-            page(
-                StatusCode::TOO_MANY_REQUESTS,
-                &mark(&server),
-                Some(&message),
-            )
+            page(StatusCode::TOO_MANY_REQUESTS, &server.mark, Some(&message))
         }
     }
 }
@@ -160,7 +195,46 @@ pub(crate) async fn sign_out(
         tracing::info!(sockets = told, "a browser signed out");
     }
     see_other("/_dirac/signin")
-        .header(header::SET_COOKIE, auth::set_cookie(None, https))
+        .header(header::SET_COOKIE, server.set_cookie(None, https))
+        .body(Body::empty())
+        .unwrap()
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Opening {
+    #[serde(default)]
+    token: String,
+}
+
+/// The address the desktop app opens in the browser: its one-time token
+/// lets this browser in for good (until it signs out, or the tabs are
+/// turned off), and the page it leads to has the token no more.
+pub(crate) async fn open(
+    State(server): State<Arc<Server>>,
+    Query(opening): Query<Opening>,
+    request: Request,
+) -> Response<Body> {
+    let Some(tabs) = server.tabs() else {
+        return crate::web::status(StatusCode::NOT_FOUND, "not found");
+    };
+    let https = request
+        .extensions()
+        .get::<Reached>()
+        .is_some_and(|r| r.https);
+    if !tabs.redeem(&opening.token) {
+        tracing::warn!("an opening address was refused: its token was missing, used or old");
+        return tabs_page(
+            StatusCode::FORBIDDEN,
+            &server.mark,
+            Some(
+                "This address was used already, or has expired. Choose Open in Browser in Dirac again.",
+            ),
+        );
+    }
+    let token = server.auth.new_session();
+    tracing::info!("a browser was let in to Dirac's tabs");
+    see_other("/")
+        .header(header::SET_COOKIE, server.set_cookie(Some(&token), https))
         .body(Body::empty())
         .unwrap()
 }

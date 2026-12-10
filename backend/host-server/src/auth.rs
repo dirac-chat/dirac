@@ -59,7 +59,7 @@ pub fn random_token() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn hash(text: &str) -> [u8; 32] {
+pub(crate) fn hash(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
 }
 
@@ -68,7 +68,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// Compares two hashes in time that does not depend on where they differ.
-fn same(a: &[u8; 32], b: &[u8; 32]) -> bool {
+pub(crate) fn same(a: &[u8; 32], b: &[u8; 32]) -> bool {
     a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -106,7 +106,7 @@ pub fn load_or_make_secret(path: &Path) -> Result<String, String> {
 
 /// Writes a file that only its owner can read. With `new`, an existing
 /// file is never replaced.
-pub(crate) fn write_private(path: &Path, text: &str, new: bool) -> std::io::Result<()> {
+pub fn write_private(path: &Path, text: &str, new: bool) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -256,6 +256,12 @@ impl Auth {
             }
             guesses.by_address.remove(&from);
         }
+        tracing::info!(%from, "a browser signed in");
+        Ok(self.new_session())
+    }
+
+    /// A new session, for a browser the caller has let in: its cookie value.
+    pub fn new_session(&self) -> String {
         let token = random_token();
         let mut sessions = self.sessions.lock().unwrap();
         let time = now();
@@ -268,8 +274,14 @@ impl Auth {
             },
         );
         self.save(&sessions);
-        tracing::info!(%from, "a browser signed in");
-        Ok(token)
+        token
+    }
+
+    /// Ends every session.
+    pub fn sign_out_all(&self) {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.clear();
+        self.save(&sessions);
     }
 
     /// Whether a cookie value is a live session.
@@ -323,15 +335,25 @@ impl Auth {
 
 /// The session cookie's value in a `Cookie` header, by either name.
 pub fn cookie_value(header: &str) -> Option<&str> {
+    named_cookie_value(header, &[SECURE_COOKIE, PLAIN_COOKIE])
+}
+
+/// The value of the first cookie in a `Cookie` header with one of `names`.
+pub fn named_cookie_value<'a>(header: &'a str, names: &[&str]) -> Option<&'a str> {
     header.split(';').map(str::trim).find_map(|pair| {
         let (name, value) = pair.split_once('=')?;
-        (name == SECURE_COOKIE || name == PLAIN_COOKIE).then_some(value)
+        names.contains(&name).then_some(value)
     })
 }
 
 /// The `Set-Cookie` value that keeps a session, or with `None` ends it.
 pub fn set_cookie(token: Option<&str>, secure: bool) -> String {
     let name = if secure { SECURE_COOKIE } else { PLAIN_COOKIE };
+    set_named_cookie(name, token, secure)
+}
+
+/// [`set_cookie`] for a cookie named `name`.
+pub fn set_named_cookie(name: &str, token: Option<&str>, secure: bool) -> String {
     let flags = if secure { "; Secure" } else { "" };
     match token {
         Some(token) => format!(

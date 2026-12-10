@@ -11,10 +11,17 @@ publish.workspace = true
 [[bin]]
 name = "dirac-server"
 path = "src/main.rs"
+required-features = ["sqlcipher"]
+
+[features]
+default = ["sqlcipher"]
+# The search index on SQLCipher, so that it is encrypted with the store key.
+# The desktop app, which serves its own backend to browser tabs with this
+# crate, leaves it out.
+sqlcipher = ["dirac-core/sqlcipher"]
 
 [dependencies]
-# The search index on SQLCipher, so that it is encrypted with the store key.
-dirac-core = { path = "../core", features = ["sqlcipher"] }
+dirac-core = { path = "../core" }
 dirac-protocol.workspace = true
 matrix-sdk.workspace = true
 serde.workspace = true

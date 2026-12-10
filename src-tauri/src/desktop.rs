@@ -43,6 +43,7 @@ pub fn let_go_as_the_app_ends(app: &AppHandle) {
     let _ = app.remove_tray_by_id(TRAY_ID);
 }
 const TRAY_DISABLE_PROXY_ID: &str = "tray-disable-proxy";
+const TRAY_OPEN_IN_BROWSER_ID: &str = "tray-open-in-browser";
 const TRAY_QUIT_ID: &str = "tray-quit";
 /// The Quit of the app menu on macOS: ours, so that it asks as the tray's
 /// Quit does.
@@ -367,6 +368,24 @@ fn from_main_window(webview: &tauri::Webview) -> Result<(), String> {
     } else {
         Err("only Dirac's own window asks for notifications".to_owned())
     }
+}
+
+/// The app in browser tabs (`dirac_host_tauri::browser`), for Settings.
+#[tauri::command]
+pub fn browser_tabs_status(app: AppHandle) -> dirac_host_tauri::browser::BrowserTabsStatus {
+    dirac_host_tauri::browser::status(&app)
+}
+
+/// Open in Browser, from Settings.
+#[tauri::command]
+pub async fn browser_tabs_open(app: AppHandle) -> Result<(), String> {
+    dirac_host_tauri::browser::open(&app).await
+}
+
+/// Turns the browser tabs on or off (off signs every browser out).
+#[tauri::command]
+pub async fn browser_tabs_set_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+    dirac_host_tauri::browser::set_enabled(&app, enabled).await
 }
 
 #[tauri::command]
@@ -748,6 +767,16 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         if let Err(err) = set_close_to_tray_enabled_inner(app, &state, checked) {
             eprintln!("failed to update close-to-tray setting from tray menu: {err}");
         }
+        return;
+    }
+
+    if event.id() == TRAY_OPEN_IN_BROWSER_ID {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = dirac_host_tauri::browser::open(&app).await {
+                eprintln!("failed to open Dirac in the browser from the tray: {err}");
+            }
+        });
         return;
     }
 
@@ -1829,6 +1858,8 @@ fn build_tray(
         CheckMenuItemBuilder::with_id(TRAY_CLOSE_TO_TRAY_ID, "Keep running when window is closed")
             .checked(close_to_tray_enabled)
             .build(app)?;
+    let open_in_browser_item =
+        MenuItemBuilder::with_id(TRAY_OPEN_IN_BROWSER_ID, "Open in Browser").build(app)?;
     let quit_item = MenuItemBuilder::with_id(TRAY_QUIT_ID, "Quit").build(app)?;
     let separator = PredefinedMenuItem::separator(app)?;
 
@@ -1845,7 +1876,7 @@ fn build_tray(
     };
 
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
-        vec![&toggle_visibility_item, &close_to_tray_item];
+        vec![&toggle_visibility_item, &open_in_browser_item, &close_to_tray_item];
     if let Some(item) = &disable_proxy_item {
         items.push(item);
     }

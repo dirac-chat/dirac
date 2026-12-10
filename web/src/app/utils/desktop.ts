@@ -281,6 +281,45 @@ export const setCallsDisabled = async (disabled: boolean): Promise<DesktopSettin
 
 export const restartApp = async (): Promise<void> => invoke('restart_app');
 
+/** The app in browser tabs, as the desktop app reports it. */
+export type BrowserTabsStatus = {
+  /** Used, and not turned off since: Dirac listens whenever it runs. */
+  enabled: boolean;
+  port: number | null;
+  listening: boolean;
+  /** Why it does not listen while it should. */
+  problem: string | null;
+};
+
+export const browserTabsChangedEvent = 'browser-tabs-changed';
+
+export const getBrowserTabsStatus = (): Promise<BrowserTabsStatus> =>
+  invoke<BrowserTabsStatus>('browser_tabs_status');
+
+/** Opens Dirac in the default browser, listening first if it does not yet. */
+export const openInBrowser = (): Promise<void> => invoke<void>('browser_tabs_open');
+
+/** Turns the browser tabs on, or off, which signs every browser out. */
+export const setBrowserTabsEnabled = (enabled: boolean): Promise<void> =>
+  invoke<void>('browser_tabs_set_enabled', { enabled });
+
+/** Follows the browser tabs' state; the returned function stops. */
+export const followBrowserTabs = (onChange: (status: BrowserTabsStatus) => void): (() => void) => {
+  let stopped = false;
+  const unlisten = listen<BrowserTabsStatus>(browserTabsChangedEvent, ({ payload }) => {
+    if (!stopped) onChange(payload);
+  });
+  getBrowserTabsStatus()
+    .then((status) => {
+      if (!stopped) onChange(status);
+    })
+    .catch((err) => console.error('failed to read the browser tabs state:', err));
+  return () => {
+    stopped = true;
+    unlisten.then((stop) => stop()).catch(() => undefined);
+  };
+};
+
 /**
  * Single sign-on in a window of the desktop app, which uses the app's proxy:
  * opens `url` and resolves to the login token once the homeserver sends the

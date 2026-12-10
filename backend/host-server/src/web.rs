@@ -3,7 +3,10 @@
 //! assets kept forever, and every other address answered with the app's
 //! page, whose router reads it.
 
-use std::path::{Component, Path, PathBuf};
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+};
 
 use axum::{
     body::Body,
@@ -14,6 +17,20 @@ use crate::config::Calls;
 
 /// What tells the page it is served by this server.
 pub const HOST_META: &str = r#"<meta name="dirac-host" content="server" />"#;
+/// What tells the page it is a browser tab of the desktop app.
+pub const DESKTOP_META: &str = r#"<meta name="dirac-host" content="desktop" />"#;
+
+/// Element Call's page, from the root of the web client.
+const CALL_PAGE: &str = "public/element-call/index.html";
+
+/// The files of a web client held elsewhere than in a folder (the desktop
+/// app's own, built into it): the bytes of a path relative to its root.
+pub type Assets = Arc<dyn Fn(&str) -> Option<Vec<u8>> + Send + Sync>;
+
+enum Source {
+    Folder(PathBuf),
+    Assets(Assets),
+}
 
 /// One rule of a `_headers` file.
 struct Rule {
@@ -132,17 +149,17 @@ pub fn own_origin_policy(origin: Option<&str>, path: &str, frame: CallFrame) -> 
 }
 
 pub struct Web {
-    root: PathBuf,
+    source: Source,
     rules: Vec<Rule>,
-    /// The app's page, with [`HOST_META`] in it.
+    /// The app's page, with [`HOST_META`] or [`DESKTOP_META`] in it.
     index: Vec<u8>,
     /// Element Call's page, where it is.
     call_page: Option<PathBuf>,
 }
 
 impl Web {
-    /// The web client at `root`, its page saying who serves it and what
-    /// calls may do (`calls`).
+    /// The web client built into the folder `root` (`web/dist`), its page
+    /// saying who serves it and what calls may do (`calls`).
     pub fn load(root: &Path, calls: Calls) -> Result<Self, String> {
         let root = root
             .canonicalize()
@@ -153,17 +170,38 @@ impl Web {
                 root.display()
             )
         })?;
+        let headers = std::fs::read_to_string(root.join("_headers")).unwrap_or_default();
+        Self::make(Source::Folder(root), &page, &headers, HOST_META, calls)
+    }
+
+    /// The web client in `assets`, for the desktop app's browser tabs.
+    pub fn from_assets(assets: Assets, calls: Calls) -> Result<Self, String> {
+        let page = assets("index.html")
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .ok_or_else(|| "the app has no index.html".to_owned())?;
+        let headers = assets("_headers")
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .unwrap_or_default();
+        Self::make(Source::Assets(assets), &page, &headers, DESKTOP_META, calls)
+    }
+
+    fn make(
+        source: Source,
+        page: &str,
+        headers: &str,
+        meta: &str,
+        calls: Calls,
+    ) -> Result<Self, String> {
         let index = match page.find("</head>") {
             Some(at) => format!(
-                "{}{HOST_META}\n<meta name=\"dirac-calls\" content=\"{}\" />\n{}",
+                "{}{meta}\n<meta name=\"dirac-calls\" content=\"{}\" />\n{}",
                 &page[..at],
                 calls.name(),
                 &page[at..]
             ),
             None => return Err("the web client's index.html has no </head>".to_owned()),
         };
-        let mut rules =
-            parse_headers(&std::fs::read_to_string(root.join("_headers")).unwrap_or_default());
+        let mut rules = parse_headers(headers);
         // What the web deployment adds to the file for its assets, whose
         // names change with their content.
         rules.push(Rule {
@@ -174,16 +212,27 @@ impl Web {
                 HeaderValue::from_static("public, max-age=31536000, immutable"),
             )],
         });
-        let call_page = root
-            .join("public/element-call/index.html")
-            .canonicalize()
-            .ok();
+        // Element Call's page, as `read` names it: the file itself in a
+        // folder, so that no other path to it is served without what the
+        // server puts first in it.
+        let call_page = match &source {
+            Source::Folder(root) => root.join(CALL_PAGE).canonicalize().ok(),
+            Source::Assets(assets) => assets(CALL_PAGE).map(|_| PathBuf::from(CALL_PAGE)),
+        };
         Ok(Self {
-            root,
+            source,
             rules,
             index: index.into_bytes(),
             call_page,
         })
+    }
+
+    /// The bytes of a file of the web client, by its path from the root.
+    pub fn file(&self, relative: &str) -> Option<Vec<u8>> {
+        match &self.source {
+            Source::Folder(root) => std::fs::read(root.join(relative)).ok(),
+            Source::Assets(assets) => assets(relative),
+        }
     }
 
     /// The headers the rules give `path`.
@@ -200,21 +249,45 @@ impl Web {
         headers
     }
 
-    /// The file under the root that `path` names, if any: never one outside
-    /// it, whatever the path holds.
-    fn file_for(&self, path: &str) -> Option<PathBuf> {
+    /// The path under the root that `path` names, if it can name one:
+    /// never one outside it, whatever the path holds.
+    fn relative(path: &str) -> Option<PathBuf> {
         let decoded = percent_encoding::percent_decode_str(path)
             .decode_utf8()
             .ok()?;
-        let relative = Path::new(decoded.trim_start_matches('/'));
-        if relative
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
+        let relative = PathBuf::from(decoded.trim_start_matches('/'));
+        if relative.as_os_str().is_empty()
+            || relative
+                .components()
+                .any(|c| !matches!(c, Component::Normal(_)))
         {
             return None;
         }
-        let candidate = self.root.join(relative).canonicalize().ok()?;
-        (candidate.starts_with(&self.root) && candidate.is_file()).then_some(candidate)
+        Some(relative)
+    }
+
+    /// The file under the root that `path` names, if any, and its name: the
+    /// file itself in a folder, its path among the assets.
+    async fn read(&self, path: &str) -> Option<Result<(Vec<u8>, PathBuf), ()>> {
+        let relative = Self::relative(path)?;
+        match &self.source {
+            Source::Folder(root) => {
+                let candidate = root.join(&relative).canonicalize().ok()?;
+                if !(candidate.starts_with(root) && candidate.is_file()) {
+                    return None;
+                }
+                Some(
+                    tokio::fs::read(&candidate)
+                        .await
+                        .map(|b| (b, candidate))
+                        .map_err(|_| ()),
+                )
+            }
+            Source::Assets(assets) => {
+                let name = relative.to_str()?.replace('\\', "/");
+                assets(&name).map(|bytes| Ok((bytes, relative)))
+            }
+        }
     }
 
     fn page(&self) -> Response<Body> {
@@ -232,8 +305,8 @@ impl Web {
 
     /// Element Call's page with `head` first in its `<head>`, or an error:
     /// never the page without it.
-    async fn call_page(&self, file: &Path, path: &str, head: &str) -> Response<Body> {
-        let Ok(page) = tokio::fs::read_to_string(file).await else {
+    fn call_page(&self, bytes: Vec<u8>, path: &str, head: &str) -> Response<Body> {
+        let Ok(page) = String::from_utf8(bytes) else {
             return status(StatusCode::INTERNAL_SERVER_ERROR, "could not read the file");
         };
         let Some(at) = page.find("<head>").map(|at| at + "<head>".len()) else {
@@ -261,13 +334,12 @@ impl Web {
         if path == "/" || path == "/index.html" {
             return self.page();
         }
-        match self.file_for(path) {
-            Some(file) if call_head.is_some() && self.call_page.as_ref() == Some(&file) => {
-                self.call_page(&file, path, call_head.unwrap_or_default())
-                    .await
-            }
-            Some(file) => match tokio::fs::read(&file).await {
-                Ok(bytes) => {
+        match self.read(path).await {
+            Some(Ok((bytes, file))) => match call_head {
+                Some(head) if self.call_page.as_ref() == Some(&file) => {
+                    self.call_page(bytes, path, head)
+                }
+                _ => {
                     let mut response = Response::new(Body::from(bytes));
                     *response.headers_mut() = self.headers_for(path);
                     response.headers_mut().insert(
@@ -276,8 +348,8 @@ impl Web {
                     );
                     response
                 }
-                Err(_) => status(StatusCode::INTERNAL_SERVER_ERROR, "could not read the file"),
             },
+            Some(Err(())) => status(StatusCode::INTERNAL_SERVER_ERROR, "could not read the file"),
             // An address of the app's router, which has no extension. A
             // missing file is a 404, as on the deployed client.
             None if !last_segment(path).contains('.') => self.page(),

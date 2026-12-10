@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Box, Scroll, Spinner, Switch, Text } from 'folds';
+import React, { useEffect, useState } from 'react';
+import { Box, Button, Scroll, Spinner, Switch, Text, color } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -7,7 +7,14 @@ import { SettingTile } from '../../../components/setting-tile';
 import { SettingsPageContent, SequenceCardStyle } from '../styles.css';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
-import { DesktopSettings, setCloseToTrayEnabled } from '../../../utils/desktop';
+import {
+  BrowserTabsStatus,
+  DesktopSettings,
+  followBrowserTabs,
+  openInBrowser,
+  setBrowserTabsEnabled,
+  setCloseToTrayEnabled,
+} from '../../../utils/desktop';
 import { ProxyUrlForm, PROXY_UNSUPPORTED_MESSAGE } from '../../../components/ProxyUrlForm';
 import { DisableCallsSetting } from '../../../components/DisableCallsSetting';
 import { useDesktopSettings } from '../../../hooks/useDesktopSettings';
@@ -28,6 +35,98 @@ function ProxySetting({ settings }: ProxySettingProps) {
     >
       <ProxyUrlForm settings={settings} />
     </SettingTile>
+  );
+}
+
+/**
+ * The app in browser tabs: Open in Browser, and whether Dirac listens for
+ * those tabs whenever it runs (turning it off signs every browser out).
+ */
+function BrowserTabsSetting() {
+  const [status, setStatus] = useState<BrowserTabsStatus>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+
+  useEffect(() => followBrowserTabs(setStatus), []);
+
+  const act = async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await action();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const problem = error ?? status?.problem ?? undefined;
+  const listening = status?.enabled
+    ? `Dirac listens for them on this computer only (port ${status.port}) whenever it runs, so open tabs connect again by themselves after Dirac restarts. Turning this off signs every browser out.`
+    : 'Off: nothing listens. Open in Browser turns it on.';
+
+  return (
+    <Box direction="Column" gap="100">
+      <Text size="L400">Browser</Text>
+      <SequenceCard
+        className={SequenceCardStyle}
+        variant="SurfaceVariant"
+        direction="Column"
+        gap="400"
+      >
+        <SettingTile
+          title="Open in Browser"
+          description="Use Dirac in tabs of your web browser beside this window, with the same accounts. Also in the tray menu."
+          after={
+            <Button
+              size="300"
+              variant="Secondary"
+              fill="Soft"
+              outlined
+              radii="300"
+              disabled={busy}
+              onClick={() => act(openInBrowser)}
+            >
+              <Text size="B300">Open in Browser</Text>
+            </Button>
+          }
+        />
+      </SequenceCard>
+      <SequenceCard
+        className={SequenceCardStyle}
+        variant="SurfaceVariant"
+        direction="Column"
+        gap="400"
+      >
+        <SettingTile
+          title="Browser Tabs"
+          description={
+            <>
+              {listening}
+              {problem && (
+                <>
+                  {' '}
+                  <span style={{ color: color.Critical.Main }}>{problem}</span>
+                </>
+              )}
+            </>
+          }
+          after={
+            status ? (
+              <Switch
+                disabled={busy}
+                variant="Primary"
+                value={status.enabled}
+                onChange={(enabled: boolean) => act(() => setBrowserTabsEnabled(enabled))}
+              />
+            ) : (
+              <Spinner variant="Secondary" />
+            )
+          }
+        />
+      </SequenceCard>
+    </Box>
   );
 }
 
@@ -115,6 +214,7 @@ export function Desktop({ requestClose }: DesktopProps) {
                   />
                 </SequenceCard>
               </Box>
+              <BrowserTabsSetting />
               <Box direction="Column" gap="100">
                 <Text size="L400">Links</Text>
                 <SequenceCard

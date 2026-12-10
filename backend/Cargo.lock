@@ -1426,6 +1426,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "dirac-core",
+ "dirac-host-server",
  "dirac-protocol",
  "infer",
  "jni 0.22.4",
