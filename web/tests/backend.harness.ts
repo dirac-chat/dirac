@@ -30,9 +30,9 @@ const harness = () => {
         onUpdated: () => {
           versions.updated = true;
         },
-        onBlocked: (call) => {
+        onBlocked: (why) => {
           versions.blocked = true;
-          versions.blockedForCall = call;
+          versions.blockedForCall = why === 'call';
         },
       })
     );

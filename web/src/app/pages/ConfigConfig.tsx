@@ -4,12 +4,15 @@ import { SplashScreen } from '../components/splash-screen';
 import { DiracMark } from '../components/dirac-mark';
 import { BackendStartError, StartWait } from '../state/backend';
 import { carryOverAndReload } from '../state/updateCarry';
+import { askOtherTabsToUpdate } from '../state/webUpdate';
 
 const WAITING: Record<StartWait, string> = {
   callElsewhere:
     'Dirac was updated. A call is going on in another Dirac tab; this tab opens when the call ends.',
+  sendingElsewhere:
+    'Dirac was updated. A message or file is still being sent in another Dirac tab; this tab opens once it is through.',
   olderVersion:
-    'An older version of Dirac is open in another tab. This tab opens once that tab is closed or reloaded.',
+    'An older version of Dirac is open in another tab. This tab opens once that tab is updated, closed or reloaded; updating it keeps what is open and typed there.',
 };
 
 type ConfigConfigLoadingProps = {
@@ -27,6 +30,18 @@ export function ConfigConfigLoading({ wait }: ConfigConfigLoadingProps) {
           <Text size="T300" align="Center" data-testid="backend-start-wait">
             {WAITING[wait]}
           </Text>
+        )}
+        {wait === 'olderVersion' && (
+          <Button
+            size="300"
+            variant="Primary"
+            fill="Soft"
+            radii="300"
+            onClick={askOtherTabsToUpdate}
+            before={<Icon size="100" src={Icons.Download} />}
+          >
+            <Text size="B300">Update the Other Tab</Text>
+          </Button>
         )}
       </Box>
     </SplashScreen>

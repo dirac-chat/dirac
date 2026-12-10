@@ -5,15 +5,24 @@
 // deployment, one after. Each build's workers are workers of their own
 // (their script differs), so a worker takes a Web Lock named after what it
 // runs before it starts, and only one worker of each name runs across
-// builds. The older build yields: its workers stop, let go of their stores
-// and their locks, and tell their tabs, which offer to reload.
+// builds. When the two builds speak the same protocol to their tabs, the
+// older build yields: its workers stop, let go of their stores and their
+// locks, and tell their tabs the newer build's script, which the tabs move
+// to and go on working with. When they speak different ones, the older
+// build keeps running for its tabs, and the newer build waits until they
+// reload (`KEEPS_RUNNING`).
 
 import init, { Worker as Backend, attachIndex, detachIndex, failIndex } from 'dirac-host-web';
 import {
   BUILD,
+  KEEPS_RUNNING,
+  SENDING_LOCK,
   WAITS_FOR_CALL,
+  WAITS_FOR_SENDS,
+  WORKER_PROTOCOL,
   isNewer,
   versionMessage,
+  type VersionMessage,
   type WorkerControl,
 } from './workerControl';
 
@@ -47,6 +56,18 @@ const early: Array<() => void> = [];
 const ports = new Set<TabPort>();
 /** The tab whose port to an index worker the account uses. */
 let indexTab: TabPort | undefined;
+/** The build of each tab: tabs of an older build may have moved here. */
+const tabBuilds = new Map<TabPort, number>();
+/**
+ * This build's index worker script, as a tab of this build ran it: tabs of
+ * an older build that moved here run it when they come to hold the index.
+ */
+let indexScript: string | undefined;
+const tellIndexScript = (port: TabPort) => {
+  if (indexScript && tabBuilds.get(port) !== BUILD) {
+    port.postMessage({ t: 'index-script', script: indexScript } satisfies WorkerControl);
+  }
+};
 
 const tellTabs = (control: WorkerControl) => ports.forEach((port) => port.postMessage(control));
 
@@ -126,12 +147,14 @@ let supersedeWaits = false;
 
 /** An older worker keeps running until a call in one of its tabs ends. */
 let olderInCall = false;
+/** An older worker keeps running until a message in hand in its tabs is through. */
+let olderSending = false;
 /** The tabs were told that this worker waits for an older one. */
 let toldBlocked = false;
 const tellBlocked = () => {
   if (failure !== undefined || backend) return;
   toldBlocked = true;
-  tellTabs({ t: 'blocked', call: olderInCall });
+  tellTabs({ t: 'blocked', call: olderInCall, sends: olderSending });
 };
 
 // The builds of every worker that runs this name meet here. A worker
@@ -142,21 +165,14 @@ const versions =
     ? undefined
     : new BroadcastChannel(`dirac-worker-version:${scope.name}`);
 
-/**
- * A newer build of the app runs, or is about to: this worker stops for it,
- * and its tabs are told to reload. Unless `now`, it waits while a tab is in
- * a call.
- */
-function supersede(now = false) {
-  if (failure?.t === 'updated') return;
-  if (!now && holds.size > 0) {
-    supersedeWaits = true;
-    // The newer build's tabs say why they wait.
-    versions?.postMessage({ [WAITS_FOR_CALL]: true });
-    return;
-  }
-  stop({ t: 'updated' });
-}
+/** This worker's own script, which tabs of older builds may move to. */
+const ownScript = (globalThis as { location?: { href?: string } }).location?.href;
+
+/** The worker waits for the tabs' messages in hand before it stops. */
+let awaitingSends = false;
+
+/** The script of the newer build that this worker stops for, once known. */
+let newerScript: string | undefined;
 
 function stop(reason: WorkerControl) {
   if (failure !== undefined) return;
@@ -185,6 +201,45 @@ function stop(reason: WorkerControl) {
   early.splice(0).forEach((start) => start());
 }
 
+/**
+ * A newer build of the app runs, or is about to: this worker stops for it,
+ * and its tabs move to the newer build's workers, or, where its script is
+ * not known, cannot go on with this backend. Unless `now`, it waits while a
+ * tab is in a call.
+ */
+function supersede(now = false) {
+  if (failure?.t === 'updated') return;
+  if (!now && holds.size > 0) {
+    supersedeWaits = true;
+    // The newer build's tabs say why they wait.
+    versions?.postMessage({ [WAITS_FOR_CALL]: true });
+    return;
+  }
+  const { locks } = scope.navigator;
+  if (now || !locks) {
+    stop({ t: 'updated', script: newerScript });
+    return;
+  }
+  // Not while a tab has a message or an upload in hand: it would be cut
+  // off. The tab moves with the rest once it is through.
+  if (awaitingSends) return;
+  awaitingSends = true;
+  // Said only if it has to wait: the lock comes at once when nothing is in hand.
+  const told = setTimeout(() => versions?.postMessage({ [WAITS_FOR_SENDS]: true }), 1_000);
+  locks
+    .request(SENDING_LOCK, () => {
+      clearTimeout(told);
+      awaitingSends = false;
+      if (holds.size > 0) supersede();
+      else stop({ t: 'updated', script: newerScript });
+    })
+    .catch(() => {
+      clearTimeout(told);
+      awaitingSends = false;
+      stop({ t: 'updated', script: newerScript });
+    });
+}
+
 /** A tab left its call, or is gone. */
 const release = (port: TabPort) => {
   holds.delete(port);
@@ -200,7 +255,7 @@ const attach = (port: TabPort) => {
   ports.add(port);
   if (renewing) tellRenewing();
   // A tab that comes while this worker waits hears why.
-  if (toldBlocked) port.postMessage({ t: 'blocked', call: olderInCall });
+  if (toldBlocked) port.postMessage({ t: 'blocked', call: olderInCall, sends: olderSending });
   let connected = false;
   /** The tab's key exports under way, for `faults`. */
   const exports = new Set<number>();
@@ -265,8 +320,11 @@ const attach = (port: TabPort) => {
     if (message?.t === 'attach') {
       // The tab holds this lock for as long as it lives. Getting it means
       // the tab is gone.
+      if (typeof message.build === 'number') tabBuilds.set(port, message.build);
+      tellIndexScript(port);
       scope.navigator.locks?.request(message.lock, () => {
         ports.delete(port);
+        tabBuilds.delete(port);
         if (renewing) tellRenewing();
         backend?.disconnect(id);
         release(port);
@@ -282,6 +340,18 @@ const attach = (port: TabPort) => {
     }
     if (message?.t === 'hold') {
       holds.add(port);
+      return;
+    }
+    if (message?.t === 'index-script') {
+      // A tab of this build ran its index worker from this script.
+      if (
+        typeof message.script === 'string' &&
+        tabBuilds.get(port) === BUILD &&
+        indexScript !== message.script
+      ) {
+        indexScript = message.script;
+        ports.forEach(tellIndexScript);
+      }
       return;
     }
     if (message?.t === 'release') {
@@ -353,16 +423,36 @@ if (versions) {
       tellBlocked();
       return;
     }
-    const { build } = event.data ?? {};
+    if (event.data?.[WAITS_FOR_SENDS] === true) {
+      olderSending = true;
+      tellBlocked();
+      return;
+    }
+    if (event.data?.[KEEPS_RUNNING] === true) {
+      // An older build of another protocol keeps the name for its tabs.
+      olderInCall = false;
+      tellBlocked();
+      return;
+    }
+    const { build, protocol, script } = (event.data ?? {}) as Partial<VersionMessage>;
     if (typeof build !== 'number') return;
-    if (isNewer(build)) supersede();
+    if (isNewer(build)) {
+      if (protocol === WORKER_PROTOCOL) {
+        newerScript = typeof script === 'string' ? script : undefined;
+        supersede();
+      } else if (failure === undefined) {
+        // Its tabs could not move: they keep this backend until they
+        // reload, and the newer build waits.
+        versions.postMessage({ [KEEPS_RUNNING]: true });
+      }
+    }
     // An older one that started after this: it learns of this one.
-    else if (build < BUILD && announced) versions.postMessage(versionMessage());
+    else if (build < BUILD && announced) versions.postMessage(versionMessage(ownScript));
   };
 }
 const announce = () => {
   announced = true;
-  versions?.postMessage(versionMessage());
+  versions?.postMessage(versionMessage(ownScript));
 };
 // The stores this worker had open were upgraded by a newer build.
 // They are closed already: the worker cannot wait for a call to end.
@@ -391,6 +481,8 @@ const run = async (alone: boolean) => {
     return;
   }
   backend = ready;
+  // Tabs that come from now on have nothing to wait for.
+  toldBlocked = false;
   ready.watchRenewals((on: boolean) => {
     if (on === renewing) return;
     renewing = on;

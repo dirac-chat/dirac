@@ -1,3 +1,5 @@
+import { SENDING_LOCK } from '../../backend/workerControl';
+
 /**
  * The desktop app's hold on submissions while it installs an update: the
  * installer closes the app, so nothing new is submitted meanwhile (see
@@ -46,7 +48,7 @@ export const anySendsInHand = (): boolean =>
  * hand holds this lock, shared, so that a reload into an update, which asks
  * for it alone, waits until no tab has anything left to lose.
  */
-const SENDING_LOCK = 'dirac-sends-in-hand';
+// It is the backend workers' too (`workerControl.ts`).
 const sendingOwners = new Set<string>();
 let releaseSending: (() => void) | undefined;
 

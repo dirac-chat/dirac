@@ -131,10 +131,22 @@ test('a lost socket fails what was on its way, opens again, and the client reope
   second.open();
   assert.equal(reconnected, 1);
   assert.equal(gaps, 1);
+  // The streams open again once the server is known to speak this protocol.
+  const hello = second.sentUps().find((up) => up.t === 'req' && up.method === 'app.hello');
+  assert.ok(hello, 'the client asks which protocol the server speaks');
+  assert.equal(
+    second.sentUps().find((up) => up.t === 'sub'),
+    undefined,
+    'no stream opens before the answer'
+  );
+  second.deliver([
+    { t: 'res', id: hello.id, ok: true, result: { protocolVersion: 0, capabilities: [] } },
+  ] as Down[]);
+  await tick(0);
   const ups = second.sentUps();
   const resub = ups.find((up) => up.t === 'sub');
   assert.equal(resub.stream, 'accounts');
-  const req = ups.find((up) => up.t === 'req');
+  const req = ups.find((up) => up.t === 'req' && up.method !== 'app.hello');
   assert.equal(req.method, 'app.state');
   second.deliver([
     { t: 'snap', sub: resub.id, seq: 0, data: [] },

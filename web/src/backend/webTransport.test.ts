@@ -15,7 +15,10 @@ class FakeSharedWorker {
 
   onerror: (() => void) | null = null;
 
-  constructor(_url: URL, options: { name: string }) {
+  url: string;
+
+  constructor(url: URL | string, options: { name: string }) {
+    this.url = String(url);
     const sent: unknown[] = [];
     this.port = {
       sent,
@@ -186,7 +189,10 @@ class FakeIndexWorker {
 
   terminated = false;
 
-  constructor() {
+  url: string;
+
+  constructor(url: URL | string) {
+    this.url = String(url);
     FakeIndexWorker.made.push(this);
   }
 
@@ -198,7 +204,14 @@ class FakeIndexWorker {
     this.terminated = true;
   }
 
-  say(data: { t: string; on?: boolean; busy?: boolean; since?: number }) {
+  say(data: {
+    t: string;
+    on?: boolean;
+    busy?: boolean;
+    since?: number;
+    script?: string;
+    protocol?: number;
+  }) {
     this.onmessage?.({ data });
   }
 }
@@ -507,4 +520,105 @@ test('after a reset, the tab that waits for the index takes it once its owner cl
   assert.deepEqual(third.told(), ['index']);
   assert.equal(held.has(INDEX_LOCK), true);
   assert.equal(live().length, 1);
+});
+
+const NEWER = 'https://dirac.example/assets/worker-newer.js';
+
+test('a tab moves to the workers of a newer build that speaks its protocol, and goes on', () => {
+  FakeSharedWorker.made.clear();
+  const transport = new WebTransport();
+  const heard: Down[] = [];
+  let reattached = 0;
+  transport.onMessage = (down) => heard.push(down);
+  transport.onReattached = () => {
+    reattached += 1;
+  };
+  hubSays({ t: 'snap', sub: 0, data: [retained] } as Down);
+  const oldHub = FakeSharedWorker.made.get('dirac-hub')!;
+  const oldAccount = FakeSharedWorker.made.get('dirac-account-one')!;
+  transport.send({ t: 'sub', id: 3, stream: 'rooms', params: {}, account: ME } as Up);
+  transport.send(logout);
+  accountSays({ t: 'updated', script: NEWER });
+
+  const hub = FakeSharedWorker.made.get('dirac-hub')!;
+  const account = FakeSharedWorker.made.get('dirac-account-one')!;
+  assert.notEqual(hub, oldHub);
+  assert.notEqual(account, oldAccount);
+  assert.equal(hub.url, NEWER);
+  assert.equal(account.url, NEWER);
+  assert.equal(reattached, 1);
+  // The stream is not ended: the client opens it again. The request the old
+  // worker never answered may or may not have been done.
+  assert.deepEqual(
+    heard.map((down) =>
+      down.t === 'res' ? [down.id, down.ok, !down.ok && down.error.code] : down.t
+    ),
+    [[logout.id, false, 'network']]
+  );
+  assert.ok(
+    hub.port.sent.some((m) => (m as { stream?: string }).stream === 'accounts'),
+    'the tab follows the account list on the newer hub'
+  );
+  // The old workers are no longer heard; the new ones are.
+  oldAccount.port.onmessage?.({ data: { t: 'updated', script: NEWER } });
+  assert.equal(reattached, 1);
+  const again: Up = { ...logout, id: 8 } as Up;
+  transport.send(again);
+  assert.deepEqual(sentTo('dirac-account-one'), [again]);
+});
+
+test('without a newer script, the tab stops reaching the backend and keeps its streams', () => {
+  FakeSharedWorker.made.clear();
+  let updated = 0;
+  const transport = new WebTransport({
+    onUpdated: () => {
+      updated += 1;
+    },
+  });
+  const heard: Down[] = [];
+  transport.onMessage = (down) => heard.push(down);
+  hubSays({ t: 'snap', sub: 0, data: [retained] } as Down);
+  transport.send({ t: 'sub', id: 3, stream: 'rooms', params: {}, account: ME } as Up);
+  transport.send(logout);
+  accountSays({ t: 'updated' });
+  assert.equal(updated, 1);
+  assert.deepEqual(
+    heard.map((down) => (down.t === 'res' ? [down.id, down.ok] : down.t)),
+    [[logout.id, false]],
+    'no stream ends: what it showed stays'
+  );
+});
+
+test('a moved tab runs the index worker of the newer build once its account worker names it', async (t) => {
+  const { tab } = indexFixture(t);
+  const one = tab();
+  await flush();
+  const [own] = FakeIndexWorker.made;
+  // Its index worker names its script, which the tab hands its account
+  // worker; that is not yet a sign the index's code loads.
+  own.say({ t: 'script', script: 'https://dirac.example/assets/indexWorker-own.js', protocol: 1 });
+  const account = FakeSharedWorker.made.get('dirac-account-one')!;
+  assert.ok(
+    account.port.sent.some(
+      (m) =>
+        (m as { t?: string; script?: string }).t === 'index-script' &&
+        (m as { script?: string }).script === 'https://dirac.example/assets/indexWorker-own.js'
+    )
+  );
+  account.port.onmessage?.({ data: { t: 'updated', script: NEWER } });
+  await flush();
+  assert.equal(own.terminated, true, 'the index worker of the old build ends with the move');
+  assert.equal(live().length, 0, 'no index worker of the old build starts again');
+  const moved = FakeSharedWorker.made.get('dirac-account-one')!;
+  assert.equal(moved.url, NEWER);
+  moved.port.onmessage?.({
+    data: { t: 'index-script', script: 'https://dirac.example/assets/indexWorker-newer.js' },
+  });
+  await flush();
+  await flush();
+  assert.deepEqual(
+    live().map((worker) => worker.url),
+    ['https://dirac.example/assets/indexWorker-newer.js']
+  );
+  one.transport.close();
 });

@@ -3,12 +3,15 @@
 import { build } from 'vite';
 import { fileURLToPath } from 'node:url';
 
-const [outDir, version] = process.argv.slice(2);
+// A third argument stands a build up that speaks another protocol to its
+// backend workers, whose tabs cannot share an older build's workers.
+const [outDir, version, workerProtocol] = process.argv.slice(2);
 const web = new URL('../../', import.meta.url);
 const entry = fileURLToPath(new URL('src/index.tsx', web));
 const highlighter = fileURLToPath(new URL('src/app/plugins/react-prism/ReactPrism.tsx', web));
 
 process.env.DIRAC_APP_VERSION = version;
+if (workerProtocol) process.env.VITE_WORKER_PROTOCOL = workerProtocol;
 process.env.GITHUB_SHA = (version.endsWith('.1') ? 'a' : 'b').repeat(40);
 await build({
   configFile: fileURLToPath(new URL('vite.config.js', web)),

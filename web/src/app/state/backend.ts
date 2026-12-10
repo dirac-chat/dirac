@@ -13,7 +13,7 @@ import { dropSearchesOfLoginsGone } from '../features/message-search/searchKeys'
 import { importEmojiUsageOfAccounts } from '../plugins/emoji-usage-import';
 import { onSignInsChanged, watchSignIns } from './signIns';
 import { dropAccountQueries } from './accountQueries';
-import { noteWebReloadRequired } from './webUpdate';
+import { noteBackendGone, noteWebReloadRequired } from './webUpdate';
 
 /**
  * `otherTab`: this browser cannot share the backend between tabs, and
@@ -35,9 +35,10 @@ export type BackendStartReason =
 /**
  * Why the start waits: an older version of the app, open in another tab,
  * keeps the backend (`olderVersion`), or keeps it until a call there ends
- * (`callElsewhere`). The start goes on once it lets go.
+ * (`callElsewhere`) or a message or file there is sent (`sendingElsewhere`).
+ * The start goes on once it lets go.
  */
-export type StartWait = 'olderVersion' | 'callElsewhere';
+export type StartWait = 'olderVersion' | 'callElsewhere' | 'sendingElsewhere';
 
 let startWait: StartWait | undefined;
 const startWaitListeners = new Set<(wait: StartWait | undefined) => void>();
@@ -164,11 +165,18 @@ const start = async (forget: () => void): Promise<AppBackend> => {
       });
     }
   };
+  let freeze: ((message: string) => void) | undefined;
+  // A newer version took the backend over and this tab cannot move to it.
+  // Before the app shows anything, the start fails; after, what it shows
+  // stays, and it says beside it that the tab needs a reload (`onFrozen`).
   const updated = () => {
+    if (running && freeze) {
+      freeze('Dirac was updated in another tab. Reload this tab to go on.');
+      return;
+    }
     noteWebReloadRequired();
     stop(new BackendStartError('updated', 'Dirac was updated in another tab.'));
   };
-  let checkVersion = () => undefined as void;
   if (native) {
     transport = new TauriTransport({
       onFatal: (error) => stop(new BackendStartError('failed', error)),
@@ -176,9 +184,9 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   } else if (server) {
     transport = new ServerTransport({
       onConnection: setServerConnection,
-      // A server updated while this tab was away speaks another version of
-      // the protocol: the tab reloads to get the server's page.
-      onReconnected: () => checkVersion(),
+      // A server updated while this tab was away may speak another version
+      // of the protocol: the client checks before it opens the streams
+      // again, and freezes if it does (`BackendClient.reattached`).
       onSignedOut: () => window.location.assign(`${SERVER_BASE}/signin`),
     });
   } else {
@@ -192,31 +200,25 @@ const start = async (forget: () => void): Promise<AppBackend> => {
         ),
       onUpdated: updated,
       onAssetLoadFailure: noteWebReloadRequired,
-      onBlocked: (call) => {
+      onBlocked: (why) => {
         // Before the start ends, it waits: the backend starts once the
-        // other tab lets go, and answers what this tab asked meanwhile.
-        if (!running) {
-          setStartWait(call ? 'callElsewhere' : 'olderVersion');
-          return;
-        }
-        stop(
-          new BackendStartError(
-            'blocked',
-            'An older version of Dirac is open in another tab and keeps this one from starting.'
-          )
+        // other tab lets go, and answers what this tab asked meanwhile. A
+        // tab that runs already (one that moved to a newer build's workers
+        // as they start) waits the same way, with what it shows kept.
+        if (running) return;
+        setStartWait(
+          ({ call: 'callElsewhere', sends: 'sendingElsewhere', older: 'olderVersion' } as const)[
+            why
+          ]
         );
       },
     });
   }
   const client = new BackendClient(transport);
-  checkVersion = () => {
-    client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }).catch((error) => {
-      if (error?.code === 'unsupported') {
-        noteWebReloadRequired();
-        stop(new BackendStartError('updated', 'The Dirac server was updated.'));
-      }
-    });
-  };
+  freeze = (message) => client.freeze(message);
+  client.onFrozen(() => {
+    if (!native) noteBackendGone();
+  });
   replica = new Replica(client);
 
   const hello = await Promise.race([

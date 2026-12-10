@@ -1,6 +1,6 @@
 import type { Transport } from './client';
 import { AccountSummary, COMMANDS, Down, FileRef, KeyedOp, STREAMS, Up } from './protocol.gen';
-import { BUILD, WorkerControl, isWorkerControl } from './workerControl';
+import { BUILD, INDEX_PORT_PROTOCOL, WorkerControl, isWorkerControl } from './workerControl';
 
 /**
  * The transport of the web app. The backend runs in workers that every tab
@@ -53,7 +53,11 @@ type Port = {
 export type WebTransportOptions = {
   /** Called when a worker could not start its backend, or it broke. */
   onFatal?: (worker: string, error: string) => void;
-  /** Called when a newer version of the app, in another tab, took over. */
+  /**
+   * Called when a newer version of the app, in another tab, took over, and
+   * this tab cannot move to its workers: nothing more reaches the backend.
+   * What the tab had is left as it was; no stream is ended for it.
+   */
   onUpdated?: () => void;
   /** Called when the browser could not load a worker or its WebAssembly. */
   onAssetLoadFailure?: () => void;
@@ -62,7 +66,7 @@ export type WebTransportOptions = {
    * app, in another tab, still runs it; with `call` when that version waits
    * for a call in its tab to end. The worker starts once it lets go.
    */
-  onBlocked?: (call: boolean) => void;
+  onBlocked?: (why: 'call' | 'sends' | 'older') => void;
 };
 
 /** Whether this browser can run the backend in workers shared by every tab. */
@@ -76,6 +80,8 @@ const forever = () =>
 
 export class WebTransport implements Transport {
   onMessage: (down: Down) => void;
+
+  onReattached?: () => void;
 
   private readonly ports = new Map<string, Port>();
 
@@ -145,8 +151,22 @@ export class WebTransport implements Transport {
 
   private readonly options: WebTransportOptions;
 
-  /** Closes the connection to each worker. */
-  private readonly closers: Array<() => void> = [];
+  /** Closes the connection to each worker, by worker. */
+  private readonly closers = new Map<string, () => void>();
+
+  /**
+   * The worker script of a newer build of the app that this tab moved to
+   * when that build took over the workers: it speaks this build's protocol.
+   * Unset while the tab uses its own build's workers.
+   */
+  private movedTo: string | undefined;
+
+  /**
+   * By slot, the script of the index worker of the build this tab moved to,
+   * once its account worker named it: this tab runs it when it comes to
+   * hold the account's index.
+   */
+  private readonly indexScripts = new Map<string, string>();
 
   private closed = false;
 
@@ -300,23 +320,32 @@ export class WebTransport implements Transport {
     const existing = this.ports.get(worker);
     if (existing) return existing;
 
-    const onMessage = (event: MessageEvent<Down | WorkerControl>) =>
-      this.receive(worker, event.data);
+    // Only the worker's current port is heard: one this tab moved away
+    // from may still have messages on their way.
+    let port: Port | undefined;
+    const current = () => port !== undefined && this.ports.get(worker) === port;
+    const onMessage = (event: MessageEvent<Down | WorkerControl>) => {
+      if (current()) this.receive(worker, event.data);
+    };
     // The worker's script could not load or run.
-    const onError = () =>
-      this.receive(worker, { t: 'fatal', error: 'the worker failed', assetLoadFailed: true });
-    let port: Port;
+    const onError = () => {
+      if (current())
+        this.receive(worker, { t: 'fatal', error: 'the worker failed', assetLoadFailed: true });
+    };
     if (sharedWorkersAvailable()) {
       // The name differs per worker, which Vite cannot analyze; the worker
-      // script itself is still bundled.
-      const shared = new SharedWorker(
-        new URL('./worker.ts', import.meta.url),
-        /* @vite-ignore */ { type: 'module', name: worker }
-      );
+      // script itself is still bundled. A tab that moved to a newer build's
+      // workers reaches them by that build's script.
+      const shared = this.movedTo
+        ? new SharedWorker(this.movedTo, { type: 'module', name: worker })
+        : new SharedWorker(
+            new URL('./worker.ts', import.meta.url),
+            /* @vite-ignore */ { type: 'module', name: worker }
+          );
       shared.port.onmessage = onMessage;
       shared.onerror = onError;
       port = shared.port;
-      this.closers.push(() => shared.port.close());
+      this.closers.set(worker, () => shared.port.close());
     } else {
       // Without shared workers this tab runs the backend alone; the caller
       // makes sure no second tab does (see `claimBackend`).
@@ -327,18 +356,23 @@ export class WebTransport implements Transport {
       dedicated.onmessage = onMessage;
       dedicated.onerror = onError;
       port = dedicated;
-      this.closers.push(() => dedicated.terminate());
+      this.closers.set(worker, () => dedicated.terminate());
     }
+    const opened = port;
     // Only once the tab holds its lock: a worker that asked for it earlier
     // would get it at once and take the tab for gone.
     this.lockHeld.then(() => {
-      port.postMessage({ t: 'attach', lock: this.tabLock, build: BUILD });
-      if (this.holding) port.postMessage({ t: 'hold' });
+      if (this.ports.get(worker) !== opened) return;
+      opened.postMessage({ t: 'attach', lock: this.tabLock, build: BUILD });
+      if (this.holding) opened.postMessage({ t: 'hold' });
     });
-    this.ports.set(worker, port);
-    if (worker.startsWith(ACCOUNT_PREFIX))
-      this.startIndex(worker.slice(ACCOUNT_PREFIX.length), port);
-    return port;
+    this.ports.set(worker, opened);
+    // The search index runs in a worker of the account worker's own build:
+    // a tab that moved to a newer build's workers leaves it to that build's
+    // tabs.
+    if (worker.startsWith(ACCOUNT_PREFIX) && !this.movedTo)
+      this.startIndex(worker.slice(ACCOUNT_PREFIX.length), opened);
+    return opened;
   }
 
   /**
@@ -378,10 +412,19 @@ export class WebTransport implements Transport {
     const starting = navigator.locks.request(lock, { signal: queued.signal }, () => {
       if (this.indexQueued.get(slot) !== queued) return undefined;
       const channel = new MessageChannel();
-      const index = new Worker(
-        new URL('./indexWorker.ts', import.meta.url),
-        /* @vite-ignore */ { type: 'module', name: `dirac-index-${slot}` }
-      );
+      // A tab that moved to a newer build's workers runs that build's index
+      // worker: it speaks to them.
+      const movedScript = this.movedTo ? this.indexScripts.get(slot) : undefined;
+      if (this.movedTo && !movedScript) {
+        this.indexQueued.delete(slot);
+        return undefined;
+      }
+      const index = movedScript
+        ? new Worker(movedScript, { type: 'module', name: `dirac-index-${slot}` })
+        : new Worker(
+            new URL('./indexWorker.ts', import.meta.url),
+            /* @vite-ignore */ { type: 'module', name: `dirac-index-${slot}` }
+          );
       // The browser suites reach the index workers to break them; never in
       // a production build.
       if (import.meta.env?.DEV) {
@@ -457,6 +500,16 @@ export class WebTransport implements Transport {
           }>
         ) => {
           if (this.indexRunning.get(slot) !== release) return;
+          // Which script it runs, before anything else: the account worker
+          // hands it to tabs of older builds that moved to it. Not yet a
+          // sign that the index's code loads.
+          if (event.data?.t === 'script') {
+            const { script, protocol } = event.data as { script?: unknown; protocol?: unknown };
+            if (!this.movedTo && typeof script === 'string' && protocol === INDEX_PORT_PROTOCOL) {
+              port.postMessage({ t: 'index-script', script });
+            }
+            return;
+          }
           started = true;
           // The worker's clock is this tab's: `since` compares with `now`.
           const since = (on?: boolean) =>
@@ -553,7 +606,8 @@ export class WebTransport implements Transport {
     // What waited for the accounts to be known never went out.
     this.waiting.splice(0).forEach((up) => this.fail(up, 'the backend stopped', 'internal'));
     this.closed = true;
-    this.closers.splice(0).forEach((closePort) => closePort());
+    this.closers.forEach((closePort) => closePort());
+    this.closers.clear();
     // Nothing more is heard, so nothing would ever stop the asking.
     if (this.keepsRenewing.size > 0) {
       this.keepsRenewing.clear();
@@ -608,9 +662,15 @@ export class WebTransport implements Transport {
         this.options.onFatal?.(worker, control.error);
         break;
       case 'updated':
-        // Every worker of this build stops for the newer one.
+        // Every worker of this build stops for the newer one. A newer build
+        // that speaks this build's protocol takes this tab on; otherwise
+        // nothing more reaches the backend, and what the tab shows stays.
+        if (control.script && sharedWorkersAvailable()) {
+          this.moveTo(control.script);
+          break;
+        }
         [HUB, ...this.ports.keys()].forEach((each) =>
-          this.lose(each, 'Dirac was updated in another tab')
+          this.lose(each, 'Dirac was updated in another tab. Reload this tab to go on.', true)
         );
         this.options.onUpdated?.();
         break;
@@ -618,7 +678,27 @@ export class WebTransport implements Transport {
         this.lose(worker, 'the account was removed');
         break;
       case 'blocked':
-        this.options.onBlocked?.(control.call === true);
+        this.options.onBlocked?.(
+          // eslint-disable-next-line no-nested-ternary
+          control.call === true ? 'call' : control.sends === true ? 'sends' : 'older'
+        );
+        break;
+      case 'index-script':
+        // The index worker of the build this tab moved to: this tab may now
+        // come to hold the account's index, as any tab of that build.
+        if (this.movedTo && worker.startsWith(ACCOUNT_PREFIX)) {
+          const slot = worker.slice(ACCOUNT_PREFIX.length);
+          const known = this.indexScripts.get(slot);
+          this.indexScripts.set(slot, control.script);
+          const port = this.ports.get(worker);
+          if (
+            port &&
+            known !== control.script &&
+            !this.indexRunning.has(slot) &&
+            !this.indexQueued.has(slot)
+          )
+            this.startIndex(slot, port);
+        }
         break;
       case 'index-wanted':
         if (worker.startsWith(ACCOUNT_PREFIX)) this.wantIndex(worker.slice(ACCOUNT_PREFIX.length));
@@ -644,10 +724,62 @@ export class WebTransport implements Transport {
   }
 
   /**
-   * A worker broke or stopped: whatever this tab waits for from it is
-   * settled at once, and nothing is sent to it any more.
+   * A newer build of the app, which speaks this build's protocol, took the
+   * workers over: this tab moves to that build's workers and goes on. The
+   * streams open again on them (`onReattached`), each with a fresh snapshot
+   * applied over what the tab shows; a request the old workers had not
+   * answered may or may not have been done, as when a connection drops; the
+   * search index is left to the tabs of the newer build.
    */
-  private lose(worker: string, message: string) {
+  private moveTo(script: string) {
+    if (this.closed || this.movedTo === script) return;
+    this.movedTo = script;
+    // The index worker of a build moved away from is of no use any more.
+    this.indexScripts.clear();
+    const workers = Array.from(this.ports.keys()).filter((each) => !this.lost.has(each));
+    workers.forEach((worker) => {
+      if (worker.startsWith(ACCOUNT_PREFIX)) this.stopIndex(worker.slice(ACCOUNT_PREFIX.length));
+      this.ports.delete(worker);
+      this.closers.get(worker)?.();
+      this.closers.delete(worker);
+    });
+    const unanswered = Array.from(this.requests).filter(([, to]) => workers.includes(to));
+    unanswered.forEach(([id]) => {
+      this.requests.delete(id);
+      this.logins.delete(id);
+      this.onMessage({
+        t: 'res',
+        id,
+        ok: false,
+        error: {
+          code: 'network',
+          message: 'Dirac was updated in another tab meanwhile. It may or may not have been done.',
+        },
+      });
+    });
+    // The client opens its streams again, and drops its questions.
+    Array.from(this.subWorkers)
+      .filter(([, to]) => workers.includes(to))
+      .forEach(([sub]) => this.subWorkers.delete(sub));
+    Array.from(this.asks)
+      .filter(([, ask]) => workers.includes(ask.worker))
+      .forEach(([id]) => this.asks.delete(id));
+    this.port(HUB).postMessage({
+      t: 'sub',
+      id: ACCOUNTS_SUB,
+      stream: 'accounts',
+      params: {},
+    } satisfies Up);
+    workers.forEach((worker) => this.port(worker));
+    this.onReattached?.();
+  }
+
+  /**
+   * A worker broke or stopped: whatever this tab waits for from it is
+   * settled at once, and nothing is sent to it any more. `quiet` when the
+   * tab keeps what its streams showed: they are left without an end.
+   */
+  private lose(worker: string, message: string, quiet = false) {
     if (this.lost.has(worker)) return;
     this.lost.set(worker, message);
     if (worker.startsWith(ACCOUNT_PREFIX)) this.stopIndex(worker.slice(ACCOUNT_PREFIX.length));
@@ -663,7 +795,7 @@ export class WebTransport implements Transport {
       .filter(([, to]) => to === worker)
       .forEach(([sub]) => {
         this.subWorkers.delete(sub);
-        this.onMessage({ t: 'end', sub, error });
+        if (!quiet) this.onMessage({ t: 'end', sub, error });
       });
     Array.from(this.asks)
       .filter(([, ask]) => ask.worker === worker)

@@ -404,7 +404,13 @@ test('a partial snapshot adds and updates, and only a complete one removes', () 
   // The complete one is what the store holds from then on.
   transport.onMessage({ t: 'snap', sub: id, seq: 2, data: [thread('$1', 10), thread('$3', 3)] });
   replica.flush();
-  assert.deepEqual(store.all().map((t) => t.rootId).sort(), ['$1', '$3']);
+  assert.deepEqual(
+    store
+      .all()
+      .map((t) => t.rootId)
+      .sort(),
+    ['$1', '$3']
+  );
   assert.equal(secondChanges, 1);
 });
 
@@ -427,7 +433,7 @@ test('a partial value snapshot is taken only while nothing is held', () => {
   assert.deepEqual(store.get(), []);
 });
 
-test('a stream opened again on a new connection shows what it held until its snapshot', () => {
+test('a stream opened again on a new connection shows what it held until its snapshot', async () => {
   const { transport, replica } = setup();
   const store = replica.store('rooms', {}, '@a:b', undefined);
   replica.retain(store);
@@ -445,6 +451,15 @@ test('a stream opened again on a new connection shows what it held until its sna
   // The server's socket came back: every stream is opened anew.
   transport.onReattached?.();
   assert.ok(transport.onReattached, 'the client listens for a new connection');
+  replica.flush();
+  assert.equal(store.size, 2, 'nothing is dropped while the protocol is checked');
+  // The streams open again once the backend speaks this protocol.
+  const hello = transport.last('req');
+  assert.equal(hello.method, 'app.hello');
+  transport.onMessage({ t: 'res', id: hello.id, ok: true, result: {} });
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
   const second = transport.last('sub').id;
   assert.notEqual(second, first);
   replica.flush();

@@ -108,7 +108,7 @@ try {
     route.fulfill({
       json: {
         defaultHomeserver: 0,
-          homeserverList: [appHomeserver],
+        homeserverList: [appHomeserver],
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },
@@ -192,7 +192,8 @@ try {
   // Load the real Element Call frame and one of its bundled scripts.
   const [callScript] = await Promise.all([
     page.waitForResponse(
-      (response) => /\/public\/element-call\/assets\/.*\.js$/.test(new URL(response.url()).pathname),
+      (response) =>
+        /\/public\/element-call\/assets\/.*\.js$/.test(new URL(response.url()).pathname),
       PATIENCE
     ),
     page.getByTestId('room-call').click(PATIENCE),
@@ -222,10 +223,25 @@ try {
   await fresh.goto(base);
   await fresh.waitForFunction(() => /** @type {any} */ (window).diracUpdateProbe === null);
   await fresh.getByTestId('home-tab').waitFor(PATIENCE);
-  await page
-    .getByTestId('backend-load-error')
-    .getByText(/Dirac was updated in another tab/)
-    .waitFor(PATIENCE);
+  // The new build took the backend over; the older tabs moved to it and go
+  // on: nothing they show is replaced, and what they do reaches it. The
+  // first tab shows the second account by now, the peer the first.
+  const sendFrom = async (tab, roomId, body, device) => {
+    await tab.bringToFront();
+    await tab.locator(`[data-room-id="${roomId}"]`).first().click(PATIENCE);
+    await tab.locator('[data-editable-name="RoomInput"]').click();
+    await tab.keyboard.type(body);
+    await tab.keyboard.press('Enter');
+    await eventually(
+      async () => (await device.latest(roomId)).some((event) => event.content?.body === body),
+      PATIENCE
+    );
+    await tab.getByTestId('timeline').getByText(body).waitFor(PATIENCE);
+    assert.equal(await tab.getByTestId('backend-load-error').count(), 0);
+    assert.equal(await tab.getByTestId('backend-frozen-notice').count(), 0);
+  };
+  await sendFrom(page, otherRoom, 'A buoy after the handoff', second);
+  await sendFrom(peer, room, 'A rope after the handoff', me);
 
   // A fresh tab with no cached copy also records a failed backend WASM fetch.
   const wasm = [...bFiles].find((file) => /^dirac_host_web_bg-.*\.wasm$/.test(file));
@@ -242,7 +258,7 @@ try {
   );
   await brokenContext.close();
   console.log(
-    'web update: lazy chunk, Settings, search, emoji board, call, second account, backend handoff and failed WASM'
+    'web update: lazy chunk, Settings, search, emoji board, call, second account, older tabs going on after the backend handoff, and failed WASM'
   );
 } finally {
   await browser?.close();

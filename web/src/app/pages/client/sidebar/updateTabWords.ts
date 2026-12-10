@@ -27,7 +27,8 @@ export function updateTabWords(
   state: UpdateTabState,
   waiting: WaitingBuild,
   running: string,
-  failed: boolean,
+  /** An asset failed to load, or (`backend`) the backend went to a newer build. */
+  failed: boolean | 'backend',
   now: number
 ): { title: string; detail: string } {
   const newVersion = waiting.version && waiting.version !== running ? waiting.version : null;
@@ -44,6 +45,12 @@ export function updateTabWords(
         detail: 'Waiting for messages and files still being sent, then reloading',
       };
     case 'urgent': {
+      if (failed === 'backend') {
+        return {
+          title: 'Reload to Update',
+          detail: 'Dirac was updated. Reload this tab to go on.',
+        };
+      }
       if (failed) {
         return {
           title: 'Reload to Update',

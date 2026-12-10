@@ -48,6 +48,10 @@ test('without a known build the words stay true', () => {
     'Dirac was updated · Click to reload'
   );
   assert.match(updateTabWords('urgent', unknown, running, true, now).detail, /failed to load/);
+  assert.equal(
+    updateTabWords('urgent', unknown, running, 'backend', now).detail,
+    'Dirac was updated. Reload this tab to go on.'
+  );
   assert.match(updateTabWords('waiting', unknown, running, false, now).detail, /being sent/);
 });
 

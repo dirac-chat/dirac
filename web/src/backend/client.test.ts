@@ -1,3 +1,4 @@
+/* eslint-disable max-classes-per-file */
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { AskHandler, BackendClient, BackendError, Transport } from './client';
@@ -237,4 +238,91 @@ test('a command whose message cannot go out fails at once', async () => {
     client.request('crypto.exportKeys', { passphrase: 'p' }, '@a:b'),
     (error: BackendError) => error.code === 'internal' && /cannot be cloned/.test(error.message)
   );
+});
+
+/** A transport that can reach the backend again on a new connection. */
+class ReattachingTransport extends FakeTransport {
+  onReattached?: () => void;
+
+  subs() {
+    return this.sent.filter((up): up is Extract<Up, { t: 'sub' }> => up.t === 'sub');
+  }
+
+  answer(id: number, ok: boolean) {
+    this.onMessage(
+      ok
+        ? ({ t: 'res', id, ok: true, result: { protocolVersion: 0, capabilities: [] } } as Down)
+        : ({
+            t: 'res',
+            id,
+            ok: false,
+            error: { code: 'unsupported', message: 'protocol 47, this backend speaks 46' },
+          } as Down)
+    );
+  }
+}
+
+const sink = () => {
+  const heard: string[] = [];
+  return {
+    heard,
+    sink: {
+      snapshot: (data: unknown) => heard.push(`snap ${JSON.stringify(data)}`),
+      diff: () => heard.push('diff'),
+      gap: () => heard.push('gap'),
+      end: (error: BackendError) => heard.push(`end ${error.code}`),
+    },
+  };
+};
+
+test('a stream opens again on a new connection once it speaks this protocol', async () => {
+  const transport = new ReattachingTransport();
+  const client = new BackendClient(transport);
+  const rooms = sink();
+  client.subscribe('rooms', {}, '@me:example.org', rooms.sink);
+  transport.onMessage({ t: 'snap', sub: 1, seq: 0, data: [] } as Down);
+  transport.onReattached?.();
+  const [hello] = transport.reqs().slice(-1);
+  assert.equal(hello?.method, 'app.hello');
+  // Nothing opens before the new connection said it speaks this protocol.
+  assert.equal(transport.subs().length, 1);
+  transport.answer(hello.id, true);
+  await tick();
+  assert.equal(transport.subs().length, 2);
+  assert.deepEqual(rooms.heard, ['snap []', 'gap']);
+});
+
+test('a connection of another protocol freezes the client and leaves what streams carried', async () => {
+  const transport = new ReattachingTransport();
+  const client = new BackendClient(transport);
+  const rooms = sink();
+  let frozen: BackendError | undefined;
+  client.onFrozen((error) => {
+    frozen = error;
+  });
+  client.subscribe('rooms', {}, '@me:example.org', rooms.sink);
+  transport.onMessage({ t: 'snap', sub: 1, seq: 0, data: [] } as Down);
+  transport.onReattached?.();
+  transport.answer(transport.reqs().slice(-1)[0].id, false);
+  await tick();
+  assert.ok(frozen, 'the app hears of it');
+  assert.equal(transport.subs().length, 1, 'no stream opens on a backend of another version');
+  assert.deepEqual(rooms.heard, ['snap []', 'gap'], 'the stream does not end');
+  const later = await outcome(client.request('app.state', {}));
+  assert.equal((later as { error: BackendError }).error.code, 'cancelled');
+  const late = sink();
+  client.subscribe('spaces', {}, '@me:example.org', late.sink);
+  await tick();
+  assert.deepEqual(late.heard, ['end cancelled']);
+});
+
+test('a stream closed while its connection is checked never opens again', async () => {
+  const transport = new ReattachingTransport();
+  const client = new BackendClient(transport);
+  const close = client.subscribe('rooms', {}, '@me:example.org', sink().sink);
+  transport.onReattached?.();
+  close();
+  transport.answer(transport.reqs().slice(-1)[0].id, true);
+  await tick();
+  assert.equal(transport.subs().length, 1);
 });

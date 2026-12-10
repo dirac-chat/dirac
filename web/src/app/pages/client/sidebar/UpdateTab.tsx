@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Icon, Icons, Spinner, Text } from 'folds';
 import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
-import { reloadIntoUpdate, useWebUpdateAvailable } from '../../../state/webUpdate';
+import { reloadIntoUpdate, useBackendGone, useWebUpdateAvailable } from '../../../state/webUpdate';
 import { reloadStage, subscribeReloading } from '../../../state/updateCarry';
 import { nativeHostAvailable } from '../../../../backend/tauriTransport';
 import * as css from './UpdateTab.css';
@@ -16,6 +16,7 @@ import { UpdateTabState, updateTabWords } from './updateTabWords';
  */
 export function UpdateTab() {
   const update = useWebUpdateAvailable();
+  const backendGone = useBackendGone();
   const stage = useSyncExternalStore(subscribeReloading, reloadStage);
   // A build of the same version is named by its age, which goes on growing.
   const [now, setNow] = useState(Date.now);
@@ -29,8 +30,8 @@ export function UpdateTab() {
   // The apps never check the site for builds; this says so here too.
   if (!update || nativeHostAvailable()) return null;
 
-  const failed = update.reloadRequired;
-  const urgent = failed || update.assetsAvailable === false;
+  const failed = backendGone ? 'backend' : update.reloadRequired;
+  const urgent = !!failed || update.assetsAvailable === false;
   const reloading = !!stage;
   const state: UpdateTabState = stage || (urgent ? 'urgent' : 'available');
   const { title, detail } = updateTabWords(state, update, __APP_VERSION__, failed, now);

@@ -1,8 +1,9 @@
 // Two builds of the app in one browser: tabs loaded before and after a
 // deployment. The backend's workers take a lock named after what they run,
 // so only one of each runs across builds; an older one yields to a newer
-// one and its tabs are told to reload, and a newer one that an older one
-// does not yield to says so. Needs no homeserver.
+// one and its tabs move over to it (or are told to reload where they
+// cannot), and a newer one that an older one does not yield to says so.
+// Needs no homeserver.
 //
 // A newer build is played by posting its version where workers announce
 // theirs, and an older one that does not yield by holding a worker's lock
@@ -235,11 +236,15 @@ const storesOf = (page, slot) =>
 
 /** What a build far in the future announces. */
 const announceNewer = (page, worker) =>
-  page.evaluate((name) => {
-    const channel = new BroadcastChannel(`dirac-worker-version:${name}`);
-    channel.postMessage({ build: Number.MAX_SAFE_INTEGER });
-    channel.close();
-  }, worker);
+  page.evaluate(
+    ([name, protocol]) => {
+      const channel = new BroadcastChannel(`dirac-worker-version:${name}`);
+      // The same protocol, and no script to move to: the tab is told so.
+      channel.postMessage({ build: Number.MAX_SAFE_INTEGER, protocol });
+      channel.close();
+    },
+    [worker, PROTOCOL_VERSION]
+  );
 
 try {
   const errors = [];
@@ -439,7 +444,10 @@ try {
         await older.evaluate(() => window.backendHarness.holdApp(false));
         const started = await newer.evaluate(() => /** @type {any} */ (window).started);
         assert.equal(started.host, 'web', `the newer start: ${JSON.stringify(started)}`);
-        await older.waitForFunction(() => window.backendHarness.appLost.includes('updated'));
+        // The older tab goes on, on the newer build's workers.
+        await newer.waitForTimeout(2_000);
+        assert.deepEqual(await older.evaluate(() => window.backendHarness.appLost), []);
+        assert.ok(await request(older, 'app.state', {}), 'the older tab goes on');
         outcome.handoverAfterCall = true;
       } finally {
         await context.close();

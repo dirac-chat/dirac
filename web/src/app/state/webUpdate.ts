@@ -179,9 +179,50 @@ export function reloadIntoUpdate() {
   reloadTab();
 }
 
+/**
+ * Asks the tabs of other builds to reload into the build this tab runs,
+ * each keeping what it had open (`carryOverAndReload`): from a tab that
+ * waits for an older version in another tab to let the backend go.
+ */
+export function askOtherTabsToUpdate() {
+  if (!BUILD || typeof BroadcastChannel === 'undefined') return;
+  const message: WebUpdateMessage = { type: 'update-now', build: BUILD };
+  if (channel) {
+    channel.postMessage(message);
+    return;
+  }
+  const once = new BroadcastChannel(WEB_UPDATE_CHANNEL);
+  once.postMessage(message);
+  once.close();
+}
+
+/**
+ * Whether this tab's backend is out of reach: a newer build took it over
+ * and the tab could not move to it (`BackendClient.freeze`).
+ */
+let backendGone = false;
+const backendGoneListeners = new Set<() => void>();
+export const useBackendGone = () =>
+  useSyncExternalStore(
+    (listener) => {
+      backendGoneListeners.add(listener);
+      return () => backendGoneListeners.delete(listener);
+    },
+    () => backendGone
+  );
+
 /** Records a failed code load or the existing backend handoff to a newer build. */
 export const noteWebReloadRequired = () => {
   if (endpoint) monitor.requireReload();
+};
+
+/** Records that the backend went to a newer build this tab cannot use. */
+export const noteBackendGone = () => {
+  if (!backendGone) {
+    backendGone = true;
+    backendGoneListeners.forEach((listener) => listener());
+  }
+  noteWebReloadRequired();
 };
 
 export function startWebUpdateChecks() {

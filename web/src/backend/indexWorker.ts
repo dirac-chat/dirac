@@ -7,6 +7,7 @@
 // through that port (`backend/host-web/src/glue.js`).
 
 import init, { IndexDb, IndexPool, indexDirectory, indexLock } from 'dirac-index-web';
+import { INDEX_PORT_PROTOCOL } from './workerControl';
 
 /**
  * A request of the account's worker: one of the index of the login whose
@@ -61,6 +62,14 @@ let initFailure: unknown;
 
 const tellTab = (message: unknown) =>
   (globalThis as unknown as { postMessage: (message: unknown) => void }).postMessage(message);
+
+// Which script this is: a tab of an older build that moved to this build's
+// backend runs it when it comes to hold the index (`webTransport.ts`).
+tellTab({
+  t: 'script',
+  script: (globalThis as { location?: { href?: string } }).location?.href,
+  protocol: INDEX_PORT_PROTOCOL,
+});
 
 /** How many phases of work are under way: they nest, as opening in a request. */
 let working = 0;

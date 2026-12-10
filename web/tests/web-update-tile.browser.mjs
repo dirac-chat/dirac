@@ -56,6 +56,8 @@ const a = join(root, 'a');
 const b = join(root, 'b');
 const rawB = join(root, 'b-without-retention');
 const sameA = join(root, 'a-rebuilt');
+// A build whose tabs speak another protocol to the backend workers.
+const c = join(root, 'c-other-protocol');
 const serving = join(root, 'live');
 const next = join(root, 'next');
 const buildFixture = fileURLToPath(new URL('./support/web-update-build.mjs', import.meta.url));
@@ -164,11 +166,14 @@ const topMessage = (page) =>
   });
 
 try {
-  for (const [dir, version] of [
+  for (const [dir, version, protocol] of [
     [a, versions[0]],
     [b, versions[1]],
+    [c, '2.0.0-alpha.6', '9046'],
   ]) {
-    execFileSync(process.execPath, [buildFixture, dir, version], { stdio: 'inherit' });
+    execFileSync(process.execPath, [buildFixture, dir, version, ...(protocol ? [protocol] : [])], {
+      stdio: 'inherit',
+    });
   }
   await cp(b, rawB, { recursive: true });
   const bFiles = new Set(await readdir(join(b, 'assets')));
@@ -178,6 +183,7 @@ try {
   stop = await serveDist(serving, port);
   await mergeAssets({ dir: a, origin: base, target: 'staging' });
   await mergeAssets({ dir: b, origin: base, target: 'staging' });
+  await mergeAssets({ dir: c, origin: base, target: 'staging' });
   // A later build of A's version, as staging deploys from master: the same
   // files, made 20 minutes before the check, still serving A's.
   await cp(a, sameA, { recursive: true });
@@ -493,8 +499,9 @@ try {
     await shot(hand, `phone-${scheme}-5-draft-kept`);
 
     // A tab left on the old build after another tab loaded the new one by
-    // itself (a new tab, a reload by hand) cannot go on: the new build took
-    // the backend over. Its card says so in the tile's words.
+    // itself (a new tab, a reload by hand) moves to the new build's backend
+    // and goes on: nothing on it is replaced, it still sends, and it
+    // reloads only when the user chooses, keeping what was typed.
     await showBuild(a);
     const elsewhere = await browser.newContext({
       viewport: { width: 1280, height: 800 },
@@ -507,25 +514,123 @@ try {
     await left.waitForFunction(() => /** @type {any} */ (window).diracUpdateProbe === null);
     await left.locator(`[data-room-id="${railway}"]`).first().click();
     await left.locator('[data-editable-name="RoomInput"]').click();
-    await left.keyboard.type('Kept through the card');
+    await left.keyboard.type('Kept through the move');
+    // An upload under way in the older tab is not cut off: the newer tab
+    // waits until it is through, and says why.
+    gate.mode = 'hold';
+    await left.locator(`[data-room-id="${harbor}"]`).first().click();
+    const leftChooser = left.waitForEvent('filechooser');
+    await left.getByRole('button', { name: 'Attach' }).click();
+    await (await leftChooser).setFiles(bigFile);
+    await left.getByText('timetable-scan.bin').first().waitFor(PATIENCE);
+    await left.locator('[data-editable-name="RoomInput"]').click();
+    await left.keyboard.type('Second timetable scan');
+    await left.keyboard.press('Enter');
+    await eventually(() => gate.holding === 1, PATIENCE);
     await showBuild(b);
     const opened = await elsewhere.newPage();
     await prepare(opened);
     await opened.goto(base);
+    await opened
+      .getByTestId('backend-start-wait')
+      .getByText(/still being sent in another Dirac tab/)
+      .waitFor(PATIENCE);
+    await shot(opened, `desktop-${scheme}-8-newer-tab-waits-for-upload`);
+    gate.release('stand-in');
     await opened.getByTestId('home-tab').waitFor(PATIENCE);
+    await eventually(
+      async () =>
+        (
+          await me.latest(harbor, 20)
+        ).some(
+          (event) =>
+            event.content?.body === 'Second timetable scan' ||
+            event.content?.filename === 'timetable-scan.bin'
+        ),
+      PATIENCE
+    );
     await left.bringToFront();
-    const card = left.getByTestId('backend-load-error');
-    await card.getByText('Update Ready').waitFor(PATIENCE);
-    await card.getByText(/Dirac was updated in another tab/).waitFor(PATIENCE);
-    await shot(left, `desktop-${scheme}-8-updated-in-another-tab`);
+    await recheck([left]);
+    await tileState(left, 'available');
+    const afterMove = `Sent from the older tab, ${scheme}`;
+    await left.locator(`[data-room-id="${harbor}"]`).first().click();
+    await left.locator('[data-editable-name="RoomInput"]').click();
+    await left.keyboard.type(afterMove);
+    await left.keyboard.press('Enter');
+    await eventually(
+      async () => (await me.latest(harbor)).some((event) => event.content?.body === afterMove),
+      PATIENCE
+    );
+    await left.getByTestId('timeline').getByText(afterMove).waitFor(PATIENCE);
+    await left.locator(`[data-room-id="${railway}"]`).first().click();
+    await left
+      .locator('[data-editable-name="RoomInput"]')
+      .getByText('Kept through the move')
+      .waitFor(PATIENCE);
+    assert.equal(await left.getByTestId('backend-load-error').count(), 0);
+    assert.equal(await left.getByTestId('backend-frozen-notice').count(), 0);
+    await shot(left, `desktop-${scheme}-8-older-tab-goes-on`);
     await mark(left);
-    await card.getByRole('button', { name: 'Reload' }).click();
+    await tile(left).click();
     await reloadedIntoB(left);
     await left
       .locator('[data-editable-name="RoomInput"]')
-      .getByText('Kept through the card')
+      .getByText('Kept through the move')
       .waitFor(PATIENCE);
     await elsewhere.close();
+
+    // A build that speaks another protocol to the backend cannot take the
+    // older tab on: the older tab keeps its backend and goes on, and the
+    // new tab waits, offering to update the older one, which keeps what
+    // was typed in it.
+    await showBuild(a);
+    const apart = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      colorScheme: scheme,
+    });
+    await config(apart);
+    const older = await apart.newPage();
+    await prepare(older);
+    await signIn(older, accounts[0]);
+    await older.waitForFunction(() => /** @type {any} */ (window).diracUpdateProbe === null);
+    await older.locator(`[data-room-id="${railway}"]`).first().click();
+    await older.locator('[data-editable-name="RoomInput"]').click();
+    await older.keyboard.type('Kept for the other protocol');
+    await showBuild(c);
+    const newer = await apart.newPage();
+    await prepare(newer);
+    await newer.goto(base);
+    const wait = newer.getByTestId('backend-start-wait');
+    await wait.getByText(/An older version of Dirac is open in another tab/).waitFor(PATIENCE);
+    await shot(newer, `desktop-${scheme}-9-newer-tab-waits`);
+    await older.bringToFront();
+    await recheck([older]);
+    await tileState(older, 'available');
+    const meanwhile = `Sent while a newer tab waits, ${scheme}`;
+    await older.locator(`[data-room-id="${harbor}"]`).first().click();
+    await older.locator('[data-editable-name="RoomInput"]').click();
+    await older.keyboard.type(meanwhile);
+    await older.keyboard.press('Enter');
+    await eventually(
+      async () => (await me.latest(harbor)).some((event) => event.content?.body === meanwhile),
+      PATIENCE
+    );
+    await older.locator(`[data-room-id="${railway}"]`).first().click();
+    await mark(older);
+    await newer.bringToFront();
+    await newer.getByRole('button', { name: 'Update the Other Tab' }).click();
+    await older.waitForFunction(
+      () => !(/** @type {any} */ (window).diracOldLoad),
+      undefined,
+      PATIENCE
+    );
+    await newer.getByTestId('home-tab').waitFor(PATIENCE);
+    await older.getByTestId('home-tab').waitFor(PATIENCE);
+    await older
+      .locator('[data-editable-name="RoomInput"]')
+      .getByText('Kept for the other protocol')
+      .waitFor(PATIENCE);
+    await apart.close();
 
     await desktop.close();
     await phone.close();
@@ -536,7 +641,7 @@ try {
     }
   }
   console.log(
-    'web update tile: same-version and new-version builds, stale, failed, reloading; every tab reloads keeping drafts, reply, files, edit and position; phone; light and dark'
+    'web update tile: same-version and new-version builds, stale, failed, reloading, an older tab going on beside a newer one (same and other protocol); every tab reloads keeping drafts, reply, files, edit and position; phone; light and dark'
   );
 } finally {
   await browser?.close();

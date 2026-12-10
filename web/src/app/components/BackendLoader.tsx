@@ -16,6 +16,7 @@ import {
 } from '../state/backend';
 import { SessionLeftNotice } from './SessionLeftNotice';
 import { AlreadySignedInNotice } from './AlreadySignedInNotice';
+import { BackendFrozenNotice } from './BackendFrozenNotice';
 
 const AppBackendContext = createContext<AppBackend | null>(null);
 
@@ -74,6 +75,7 @@ export function BackendLoader({ fallback, error, children }: BackendLoaderProps)
         {children(state.backend)}
         <SessionLeftNotice />
         <AlreadySignedInNotice />
+        <BackendFrozenNotice client={state.backend.client} />
       </BackendProvider>
     </AppBackendContext.Provider>
   );

@@ -9,6 +9,7 @@ import type {
   Streams,
   Up,
 } from './protocol.gen';
+import { PROTOCOL_VERSION } from './protocol.gen';
 
 /**
  * Carries messages between the UI and the backend. Each host has its own:
@@ -178,6 +179,21 @@ export class BackendClient {
 
   private readonly streams = new Map<number, OpenStream>();
 
+  /**
+   * Streams of a connection that is gone, kept until the new one is known
+   * to speak this protocol; then they open on it. Until then nothing
+   * reaches them, and what they carried stays as it was.
+   */
+  private readonly parked = new Set<OpenStream>();
+
+  /** Counts reattachments: only the latest one opens the parked streams. */
+  private reattachments = 0;
+
+  /** Why nothing reaches the backend any more, once it does not. */
+  private frozen: BackendError | undefined;
+
+  private readonly frozenListeners = new Set<(error: BackendError) => void>();
+
   private readonly eventListeners = new Set<(event: BackendEvent) => void>();
 
   private readonly transport: Transport;
@@ -205,6 +221,7 @@ export class BackendClient {
    * `receive`): it ends.
    */
   private reattached() {
+    if (this.frozen) return;
     Array.from(this.asks.keys()).forEach((id) => this.dropAsk(id));
     const open = Array.from(this.streams.values());
     this.streams.clear();
@@ -216,10 +233,58 @@ export class BackendClient {
         return;
       }
       stream.sink.gap?.();
-      // eslint-disable-next-line no-param-reassign
-      stream.nextSeq = 0;
-      this.open(stream);
+      this.parked.add(stream);
     });
+    // The new connection may reach a backend of another version (a server
+    // updated meanwhile): the streams open on it only once it speaks this
+    // protocol. If it does not, they keep what they had, and the app is
+    // told (`onFrozen`).
+    this.reattachments += 1;
+    const reattachment = this.reattachments;
+    const reopen = () => {
+      if (reattachment !== this.reattachments || this.frozen) return;
+      const parked = Array.from(this.parked);
+      this.parked.clear();
+      parked.forEach((stream) => {
+        // eslint-disable-next-line no-param-reassign
+        stream.nextSeq = 0;
+        this.open(stream);
+      });
+    };
+    this.request('app.hello', { protocolVersion: PROTOCOL_VERSION }).then(reopen, (error) => {
+      if (reattachment !== this.reattachments) return;
+      if (error instanceof BackendError && error.code === 'unsupported') {
+        this.freeze('Dirac was updated. Reload this tab to go on.');
+        return;
+      }
+      reopen();
+    });
+  }
+
+  /**
+   * Nothing reaches the backend any more: it is of another version of the
+   * app than this page (`message` says which). What the open streams carry
+   * stays as it was, with no end; a command fails at once, and a stream
+   * opened from now on ends, saying why.
+   */
+  freeze(message: string): void {
+    if (this.frozen) return;
+    this.frozen = new BackendError({ code: 'cancelled', message });
+    const error = this.frozen;
+    this.parked.clear();
+    Array.from(this.pending.keys()).forEach((id) =>
+      this.giveUp(id, { code: 'cancelled', message })
+    );
+    this.frozenListeners.forEach((listener) => listener(error));
+  }
+
+  /** Hears once nothing reaches the backend any more (`freeze`). */
+  onFrozen(listener: (error: BackendError) => void): () => void {
+    if (this.frozen) listener(this.frozen);
+    else this.frozenListeners.add(listener);
+    return () => {
+      this.frozenListeners.delete(listener);
+    };
   }
 
   /** Runs a command. Without an account it is app-level. */
@@ -231,6 +296,7 @@ export class BackendClient {
   ): Promise<Commands[M]['result']> {
     const id = this.nextId;
     this.nextId += 1;
+    if (this.frozen) return Promise.reject(this.frozen);
     return new Promise((resolve, reject) => {
       this.pending.set(id, {
         method,
@@ -308,6 +374,12 @@ export class BackendClient {
     signIn?: string
   ): () => void {
     const open: OpenStream = { account, signIn, stream, params, sink, nextSeq: 0 };
+    const { frozen } = this;
+    if (frozen) {
+      // Never reaches the backend: it ends at once, saying why.
+      queueMicrotask(() => sink.end(frozen));
+      return () => undefined;
+    }
     let id = this.open(open);
     // A stream that is opened again after a gap gets a new ID; closing has
     // to find it under whichever ID it has by then.
@@ -318,6 +390,8 @@ export class BackendClient {
       return entry ? id : undefined;
     };
     return () => {
+      // Parked until the new connection is known to speak this protocol.
+      if (this.parked.delete(open)) return;
       const openId = current();
       if (openId === undefined) return;
       this.streams.delete(openId);
