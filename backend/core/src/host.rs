@@ -123,6 +123,24 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         self.delete_login_stores(slot, stores).await
     }
 
+    /// Deletes what a retired login of the account in `slot` stored (one a
+    /// "Log in again" replaced) but a search index kept there and, when
+    /// `keep_keys`, its crypto store: the keys to the messages its device
+    /// received, kept a while for the device that replaced it. Its room
+    /// list, timelines and media go. Without `keep_keys` the keys go too.
+    async fn trim_login_stores(
+        &self,
+        slot: &str,
+        stores: Stores<'_>,
+        keep_keys: bool,
+    ) -> Result<(), String> {
+        if keep_keys {
+            Ok(())
+        } else {
+            self.delete_sign_in_stores(slot, stores).await
+        }
+    }
+
     /// Whether this backend provably runs the accounts it runs alone: no
     /// other backend can be opening stores in their slots meanwhile. Only
     /// such a backend deletes stores of a slot that it cannot name as a
@@ -500,6 +518,29 @@ pub mod native {
             .await
         }
 
+        async fn trim_login_stores(
+            &self,
+            slot: &str,
+            stores: Stores<'_>,
+            keep_keys: bool,
+        ) -> Result<(), String> {
+            let dir = PathBuf::from(self.store_location(slot, stores));
+            let named = |path: &Path, file: &str| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    // With the journal files SQLite keeps beside it.
+                    .is_some_and(|name| name.starts_with(file))
+            };
+            patiently(|| {
+                remove_entries(&dir, |path| {
+                    !(stores == Stores::Legacy && is_login(path)
+                        || named(path, crate::account::search::FILE)
+                        || keep_keys && named(path, CRYPTO_STORE_FILE))
+                })
+            })
+            .await
+        }
+
         async fn load(&self, key: &str) -> Result<Option<String>, String> {
             match std::fs::read_to_string(self.value_path(key)) {
                 Ok(value) => Ok(Some(value)),
@@ -685,6 +726,9 @@ pub mod native {
     pub struct RootLock {
         _file: std::fs::File,
     }
+
+    /// The file of the SDK's crypto store among a login's stores.
+    const CRYPTO_STORE_FILE: &str = "matrix-sdk-crypto.sqlite3";
 
     /// The file in a data directory that `lock_root` locks.
     const ROOT_LOCK_FILE: &str = "stores.lock";
@@ -1099,6 +1143,23 @@ pub(crate) mod flaky {
                 return Err("the stores are still open".to_owned());
             }
             self.inner.delete_sign_in_stores(slot, stores).await
+        }
+
+        async fn trim_login_stores(
+            &self,
+            slot: &str,
+            stores: Stores<'_>,
+            keep_keys: bool,
+        ) -> Result<(), String> {
+            self.deletions
+                .lock()
+                .unwrap()
+                .push(if keep_keys { "trim" } else { "keys" });
+            let held = std::path::Path::new(&self.inner.store_location(slot, stores)).exists();
+            if held && self.fail_delete.load(Ordering::SeqCst) {
+                return Err("the stores are still open".to_owned());
+            }
+            self.inner.trim_login_stores(slot, stores, keep_keys).await
         }
 
         fn runs_slots_alone(&self) -> bool {

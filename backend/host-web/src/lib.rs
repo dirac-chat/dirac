@@ -52,7 +52,7 @@ extern "C" {
     #[wasm_bindgen(js_name = kvUpdate, catch)]
     async fn kv_update(key: &str, change: JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = deleteDatabases, catch)]
-    async fn delete_databases(base: &str, keep: Option<String>, only: bool) -> Result<(), JsValue>;
+    async fn delete_databases(base: &str, keep: Vec<String>, only: bool) -> Result<(), JsValue>;
     #[wasm_bindgen(js_name = mediaSessionSet, catch)]
     async fn media_session_set(
         slot: &str,
@@ -350,8 +350,12 @@ impl Host for WebHost {
 
     async fn delete_stores(&self, slot: &str, keep: Option<Stores<'_>>) -> Result<(), String> {
         let kept = keep.map(|keep| self.store_location(slot, keep));
-        self.write(delete_databases(&Self::store_prefix(slot), kept, false))
-            .await?;
+        self.write(delete_databases(
+            &Self::store_prefix(slot),
+            kept.into_iter().collect(),
+            false,
+        ))
+        .await?;
         retry_search_cleanup(slot);
         Ok(())
     }
@@ -359,10 +363,30 @@ impl Host for WebHost {
     async fn delete_login_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String> {
         self.write(delete_databases(
             &self.store_location(slot, stores),
-            None,
+            Vec::new(),
             true,
         ))
         .await
+    }
+
+    async fn trim_login_stores(
+        &self,
+        slot: &str,
+        stores: Stores<'_>,
+        keep_keys: bool,
+    ) -> Result<(), String> {
+        // The search index is not among the databases: it stays.
+        let location = self.store_location(slot, stores);
+        let kept = if keep_keys {
+            // The SDK's crypto store is these two databases.
+            vec![
+                format!("{location}::matrix-sdk-crypto"),
+                format!("{location}::matrix-sdk-crypto-meta"),
+            ]
+        } else {
+            Vec::new()
+        };
+        self.write(delete_databases(&location, kept, true)).await
     }
 
     fn runs_slots_alone(&self) -> bool {

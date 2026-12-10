@@ -920,6 +920,187 @@ fn retained_stores_key(slot: &str) -> String {
     format!("retained-stores/{slot}")
 }
 
+/// How long this device keeps the keys of a device of the account that a
+/// "Log in again" replaced: the keys to the messages that device received,
+/// which the new device may not be able to get from anywhere else.
+pub(crate) const RETIRED_KEYS_KEPT: std::time::Duration =
+    std::time::Duration::from_secs(30 * 24 * 60 * 60);
+/// How many replaced devices' keys this device keeps for one account at
+/// most: those of the latest.
+pub(crate) const RETIRED_KEYS_MOST: usize = 3;
+
+/// What this device still keeps of one replaced login's stores.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum RetiredKeeps {
+    /// Everything: the replacement has not started on this device yet.
+    All,
+    /// The crypto store, and the search index if the account's is there.
+    Keys,
+    /// The account's search index alone: the keys are gone.
+    Search,
+}
+
+/// A login of the account that a "Log in again" replaced (`install_takeover`),
+/// whose stores the replacement does not open.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Retired {
+    /// The name of its stores; None for the slot's own location, of a
+    /// session from before each login had stores of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stores: Option<String>,
+    /// The exact user it was signed in as: nothing of it ever serves another.
+    pub user_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    /// The homeserver it was signed in on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homeserver: Option<String>,
+    /// When it was replaced, in milliseconds since the Unix epoch.
+    pub retired_at: u64,
+    pub keeps: RetiredKeeps,
+}
+
+/// The replaced logins of a slot whose stores are still on this device,
+/// latest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RetiredLogins {
+    pub logins: Vec<Retired>,
+}
+
+/// The replaced logins recorded for `slot`; None when there is no record.
+/// A record from before each was listed (a bare mark) lists the logins the
+/// slot's lineage names as replaced now, of the user `user_id`.
+async fn retired_logins(
+    host: &dyn Host,
+    slot: &str,
+    user_id: Option<&str>,
+) -> Result<Option<RetiredLogins>> {
+    let Some(json) = host
+        .load(&retained_stores_key(slot))
+        .await
+        .context("reading the replaced logins")?
+    else {
+        return Ok(None);
+    };
+    if let Ok(logins) = serde_json::from_str::<RetiredLogins>(&json) {
+        return Ok(Some(logins));
+    }
+    let lineage = recovery_lineage(host, slot).await?;
+    let retired_at = now_ms();
+    Ok(Some(RetiredLogins {
+        logins: user_id
+            .map(|user_id| {
+                lineage
+                    .replaced
+                    .iter()
+                    .map(|sign_in| Retired {
+                        stores: Some(Stores::name_for(sign_in)),
+                        user_id: user_id.to_owned(),
+                        device_id: None,
+                        homeserver: None,
+                        retired_at,
+                        keeps: RetiredKeeps::All,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }))
+}
+
+async fn save_retired_logins(host: &dyn Host, slot: &str, logins: &RetiredLogins) -> Result<()> {
+    let json = serde_json::to_string(logins).context("recording the replaced logins")?;
+    host.save(&retained_stores_key(slot), &json)
+        .await
+        .context("recording the replaced logins")
+}
+
+/// Deletes what is no longer kept of the replaced logins of `slot`, whose
+/// session is `stored` now: their room lists, timelines and media at once,
+/// their keys after `RETIRED_KEYS_KEPT`, beyond `RETIRED_KEYS_MOST` or when
+/// they are another user's. The account's search index stays where it is.
+/// What cannot be deleted now is tried again at the next start.
+async fn settle_retired(host: &dyn Host, slot: &str, stored: &StoredSession) -> Result<()> {
+    let StoredAuth::Matrix(session) = &stored.auth;
+    let user_id = session.meta.user_id.as_str();
+    let Some(mut retired) = retired_logins(host, slot, Some(user_id)).await? else {
+        return Ok(());
+    };
+    let search = stored
+        .recovered_search
+        .as_ref()
+        .map_or(&stored.stores, |binding| &binding.stores);
+    let now = now_ms();
+    let kept_for = u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap_or(u64::MAX);
+    retired
+        .logins
+        .sort_by_key(|login| std::cmp::Reverse(login.retired_at));
+    let mut with_keys = 0;
+    let mut settled = Vec::new();
+    let mut failed = None;
+    for mut login in std::mem::take(&mut retired.logins) {
+        // The stores the session runs on are never a replaced login's.
+        if login.stores == stored.stores {
+            continue;
+        }
+        let holds_search = login.stores == *search;
+        let expired = login.user_id != user_id
+            || now.saturating_sub(login.retired_at) >= kept_for
+            || with_keys >= RETIRED_KEYS_MOST;
+        let keeps = match login.keeps {
+            RetiredKeeps::Search => RetiredKeeps::Search,
+            _ if expired => RetiredKeeps::Search,
+            _ => RetiredKeeps::Keys,
+        };
+        // Only a name a login makes is used to delete: a damaged record
+        // names nothing outside the slot's logins.
+        if login
+            .stores
+            .as_deref()
+            .is_some_and(|name| !Stores::is_name(name))
+        {
+            continue;
+        }
+        if keeps != login.keeps {
+            let location = Stores::named(login.stores.as_deref());
+            let deleted = if keeps == RetiredKeeps::Keys || holds_search {
+                host.trim_login_stores(slot, location, keeps == RetiredKeeps::Keys)
+                    .await
+            } else {
+                host.delete_login_stores(slot, location).await
+            };
+            match deleted {
+                Ok(()) => login.keeps = keeps,
+                Err(error) => failed = Some(error),
+            }
+        }
+        if login.keeps != RetiredKeeps::Search {
+            with_keys += 1;
+        }
+        // A login with only the search index left is listed while the
+        // account's index is there, so that a removal finds it.
+        if login.keeps != RetiredKeeps::Search || holds_search {
+            settled.push(login);
+        }
+    }
+    retired.logins = settled;
+    if retired.logins.is_empty() {
+        host.remove(&retained_stores_key(slot))
+            .await
+            .context("forgetting the replaced logins")?;
+    } else {
+        save_retired_logins(host, slot, &retired).await?;
+    }
+    match failed {
+        Some(error) => Err(BackendError::internal(format!(
+            "deleting what a replaced login left: {error}"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Installs only a session whose generation was committed by the
 /// registry. Its staged token is copied into a fresh SDK store generation.
 /// A retry can see the destination already installed, even if the source
@@ -997,7 +1178,44 @@ pub(crate) async fn install_takeover(
                 .context("recording the sign-in handoff")?;
         }
         replacement.staged = false;
-        host.save(&retained_stores_key(slot), "1")
+        let retired = match &current {
+            Some(current) => {
+                let StoredAuth::Matrix(previous) = &current.auth;
+                Some(Retired {
+                    stores: current.stores.clone(),
+                    user_id: previous.meta.user_id.to_string(),
+                    device_id: Some(previous.meta.device_id.to_string()),
+                    homeserver: Some(current.homeserver.clone()),
+                    retired_at: now_ms(),
+                    keeps: RetiredKeeps::All,
+                })
+            }
+            None => takeover
+                .previous_generation
+                .as_ref()
+                .map(|previous| Retired {
+                    stores: Some(Stores::name_for(previous)),
+                    user_id: takeover.user_id.clone(),
+                    device_id: None,
+                    homeserver: None,
+                    retired_at: now_ms(),
+                    keeps: RetiredKeeps::All,
+                }),
+        };
+        let mut logins = retired_logins(host, slot, Some(&takeover.user_id))
+            .await?
+            .unwrap_or_default();
+        if let Some(retired) = retired
+            && !logins
+                .logins
+                .iter()
+                .any(|login| login.stores == retired.stores)
+        {
+            logins.logins.insert(0, retired);
+        }
+        // Recorded even when empty: what the slot holds stays until a start
+        // of the replacement has settled it.
+        save_retired_logins(host, slot, &logins)
             .await
             .context("protecting the previous stores")?;
         host.set_media_session(slot, takeover.previous_sign_in.as_deref(), None)
@@ -1211,10 +1429,30 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
             .await
             .context("deleting the account's stores")?;
     }
-    if cleanup.ends == Ends::Removed {
+    if !foreign {
+        // The replaced logins of the slot's user go with it, also where a
+        // backend deletes only the stores it can name.
+        if let Some(retired) = retired_logins(host, slot, None).await? {
+            for login in &retired.logins {
+                if login
+                    .stores
+                    .as_deref()
+                    .is_some_and(|name| !Stores::is_name(name))
+                {
+                    continue;
+                }
+                within_limit(
+                    host.delete_login_stores(slot, Stores::named(login.stores.as_deref())),
+                )
+                .await
+                .context("deleting the stores of replaced logins")?;
+            }
+        }
         host.remove(&retained_stores_key(slot))
             .await
             .context("forgetting retained stores")?;
+    }
+    if cleanup.ends == Ends::Removed {
         host.remove(&recovery_lineage_key(slot))
             .await
             .context("forgetting the sign-in handoff")?;
@@ -1709,6 +1947,9 @@ impl Inner {
         // not, they are no use to anything and go at the next start.
         if let Err(error) = self.clear_leftovers(Some(&stored)).await {
             tracing::warn!(%error, "could not delete what earlier logins left");
+        }
+        if let Err(error) = settle_retired(self.host.as_ref(), &self.slot, &stored).await {
+            tracing::warn!(%error, "could not delete what replaced logins left");
         }
         // A session from before sign-ins had IDs gets one, once: stored
         // before the session is used, it is the one every later start
@@ -6557,6 +6798,250 @@ pub(super) mod tests {
         assert_eq!(host.load("session/slot").await.unwrap(), None);
         assert!(!std::path::Path::new(&own).exists());
         account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The stores of one login of `slot` with what the SDK and the search
+    /// index keep there, as files of those names.
+    fn login_files(host: &dyn Host, slot: &str, name: Option<&str>) -> std::path::PathBuf {
+        let dir = std::path::PathBuf::from(host.store_location(slot, Stores::named(name)));
+        std::fs::create_dir_all(&dir).unwrap();
+        for file in [
+            "matrix-sdk-state.sqlite3",
+            "matrix-sdk-event-cache.sqlite3",
+            "matrix-sdk-media.sqlite3",
+            "matrix-sdk-crypto.sqlite3",
+            "matrix-sdk-crypto.sqlite3-wal",
+        ] {
+            std::fs::write(dir.join(file), "kept").unwrap();
+        }
+        dir
+    }
+
+    fn files_in(dir: &std::path::Path) -> Vec<String> {
+        let mut files: Vec<String> = std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files
+    }
+
+    fn retired(stores: &str, user_id: &str, days_ago: u64) -> Retired {
+        Retired {
+            stores: Some(stores.to_owned()),
+            user_id: user_id.to_owned(),
+            device_id: Some(stores.to_ascii_uppercase()),
+            homeserver: Some("https://example.org".to_owned()),
+            retired_at: now_ms() - days_ago * 24 * 60 * 60 * 1000,
+            keeps: RetiredKeeps::All,
+        }
+    }
+
+    async fn recorded(host: &dyn Host, slot: &str) -> Option<RetiredLogins> {
+        host.load(&retained_stores_key(slot))
+            .await
+            .unwrap()
+            .map(|json| serde_json::from_str(&json).unwrap())
+    }
+
+    /// A login a "Log in again" replaced keeps only its keys, and the
+    /// account's search index where that is, and its keys only a while.
+    #[tokio::test]
+    async fn a_replaced_login_keeps_only_its_keys_for_a_while() {
+        let (host, dir) = native_host();
+        let me = "@me:example.org";
+        let old_name = Stores::name_for(&random_id());
+        let old = login_files(host.as_ref(), "slot", Some(&old_name));
+        std::fs::write(old.join("search.sqlite3"), "index").unwrap();
+        std::fs::write(old.join("search.sqlite3-wal"), "index").unwrap();
+        let stored = StoredSession {
+            recovered_search: Some(RecoveredSearch {
+                stores: Some(old_name.clone()),
+                previous_owner: format!("{me} OLD"),
+            }),
+            ..session_of("https://example.org", &random_id(), false)
+        };
+        let current = login_files(host.as_ref(), "slot", stored.stores.as_deref());
+        let logins = RetiredLogins {
+            logins: vec![retired(&old_name, me, 2)],
+        };
+        save_retired_logins(host.as_ref(), "slot", &logins)
+            .await
+            .unwrap();
+
+        settle_retired(host.as_ref(), "slot", &stored)
+            .await
+            .unwrap();
+        assert_eq!(
+            files_in(&old),
+            [
+                "matrix-sdk-crypto.sqlite3",
+                "matrix-sdk-crypto.sqlite3-wal",
+                "search.sqlite3",
+                "search.sqlite3-wal"
+            ]
+        );
+        assert_eq!(files_in(&current).len(), 5, "the session's own stay whole");
+        let kept = recorded(host.as_ref(), "slot").await.expect("listed");
+        assert_eq!(kept.logins[0].keeps, RetiredKeeps::Keys);
+
+        // The bound reached: the keys go, the account's index stays, and
+        // stays listed for a removal to find.
+        let mut expired = kept.clone();
+        expired.logins[0].retired_at =
+            now_ms() - u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap() - 1;
+        save_retired_logins(host.as_ref(), "slot", &expired)
+            .await
+            .unwrap();
+        settle_retired(host.as_ref(), "slot", &stored)
+            .await
+            .unwrap();
+        assert_eq!(files_in(&old), ["search.sqlite3", "search.sqlite3-wal"]);
+        let kept = recorded(host.as_ref(), "slot").await.expect("listed");
+        assert_eq!(kept.logins.len(), 1);
+        assert_eq!(kept.logins[0].keeps, RetiredKeeps::Search);
+        // Settled: a later start changes nothing.
+        settle_retired(host.as_ref(), "slot", &stored)
+            .await
+            .unwrap();
+        assert_eq!(recorded(host.as_ref(), "slot").await, Some(kept));
+        assert_eq!(files_in(&old), ["search.sqlite3", "search.sqlite3-wal"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Keys are kept for the latest few replaced logins of the slot's own
+    /// user alone: those of an older one, or another user's, go whole.
+    #[tokio::test]
+    async fn keys_are_kept_for_the_latest_logins_of_the_user_alone() {
+        let (host, dir) = native_host();
+        let me = "@me:example.org";
+        let stored = session_of("https://example.org", &random_id(), false);
+        let names: Vec<_> = (0..5).map(|_| Stores::name_for(&random_id())).collect();
+        let dirs: Vec<_> = names
+            .iter()
+            .map(|name| login_files(host.as_ref(), "slot", Some(name)))
+            .collect();
+        let logins = RetiredLogins {
+            logins: vec![
+                retired(&names[0], me, 5),
+                retired(&names[1], "@me:other.example.org", 1),
+                retired(&names[2], me, 3),
+                retired(&names[3], me, 4),
+                retired(&names[4], me, 6),
+            ],
+        };
+        save_retired_logins(host.as_ref(), "slot", &logins)
+            .await
+            .unwrap();
+        settle_retired(host.as_ref(), "slot", &stored)
+            .await
+            .unwrap();
+        let kept = recorded(host.as_ref(), "slot").await.expect("listed");
+        let listed: Vec<_> = kept
+            .logins
+            .iter()
+            .map(|login| (login.stores.clone().unwrap(), login.keeps))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (names[2].clone(), RetiredKeeps::Keys),
+                (names[3].clone(), RetiredKeeps::Keys),
+                (names[0].clone(), RetiredKeeps::Keys),
+            ]
+        );
+        assert!(!dirs[1].exists(), "another user's keys are not kept");
+        assert!(!dirs[4].exists(), "the oldest beyond the most kept go");
+        for kept in [&dirs[0], &dirs[2], &dirs[3]] {
+            assert_eq!(
+                files_in(kept),
+                ["matrix-sdk-crypto.sqlite3", "matrix-sdk-crypto.sqlite3-wal"]
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sign-out or a removal of the account deletes what its replaced
+    /// logins kept, also where the backend deletes only the stores it can
+    /// name, and forgets them.
+    #[tokio::test]
+    async fn signing_out_deletes_what_replaced_logins_kept() {
+        for ends in [Ends::Freed, Ends::Removed] {
+            let dir = std::env::temp_dir().join(format!("dirac-retired-{}", random_id()));
+            let host = crate::host::flaky::FlakyHost::new(&dir);
+            host.share_slots(true);
+            let me = "@me:example.org";
+            let (name_a, name_b) = (
+                Stores::name_for(&random_id()),
+                Stores::name_for(&random_id()),
+            );
+            let stored = StoredSession {
+                recovered_search: Some(RecoveredSearch {
+                    stores: Some(name_a.clone()),
+                    previous_owner: format!("{me} A"),
+                }),
+                ..session_of("https://example.org", &random_id(), false)
+            };
+            let json = serde_json::to_string(&stored).unwrap();
+            host.save("session/slot", &json).await.unwrap();
+            let current = login_files(host.as_ref(), "slot", stored.stores.as_deref());
+            let a = login_files(host.as_ref(), "slot", Some(&name_a));
+            let b = login_files(host.as_ref(), "slot", Some(&name_b));
+            let logins = RetiredLogins {
+                logins: vec![retired(&name_b, me, 1), retired(&name_a, me, 2)],
+            };
+            save_retired_logins(host.as_ref(), "slot", &logins)
+                .await
+                .unwrap();
+            let cleanup = Cleanup {
+                op: CleanupOp::SignOut,
+                sign_in: stored.sign_in.clone(),
+                stores: stored.stores.clone(),
+                ends,
+            };
+            erase(host.as_ref(), "slot", &cleanup, false).await.unwrap();
+            assert!(!current.exists(), "{ends:?}");
+            assert!(!a.exists(), "{ends:?}: the search index's login");
+            assert!(!b.exists(), "{ends:?}");
+            assert_eq!(recorded(host.as_ref(), "slot").await, None, "{ends:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A mark from before replaced logins were listed lists those the
+    /// slot's lineage names, kept from now on.
+    #[tokio::test]
+    async fn an_earlier_mark_lists_the_replaced_logins_of_the_lineage() {
+        let (host, dir) = native_host();
+        host.save(&retained_stores_key("slot"), "1").await.unwrap();
+        let (old_sign_in, new_sign_in) = (random_id(), random_id());
+        let lineage = RecoveryLineage {
+            sign_in: new_sign_in.clone(),
+            replaced: vec![old_sign_in.clone()],
+        };
+        host.save(
+            &recovery_lineage_key("slot"),
+            &serde_json::to_string(&lineage).unwrap(),
+        )
+        .await
+        .unwrap();
+        let old = login_files(host.as_ref(), "slot", Some(&Stores::name_for(&old_sign_in)));
+        let stored = session_of("https://example.org", &new_sign_in, false);
+        settle_retired(host.as_ref(), "slot", &stored)
+            .await
+            .unwrap();
+        let kept = recorded(host.as_ref(), "slot").await.expect("listed");
+        assert_eq!(kept.logins.len(), 1);
+        assert_eq!(kept.logins[0].user_id, "@me:example.org");
+        assert_eq!(kept.logins[0].keeps, RetiredKeeps::Keys);
+        assert_eq!(
+            files_in(&old),
+            ["matrix-sdk-crypto.sqlite3", "matrix-sdk-crypto.sqlite3-wal"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

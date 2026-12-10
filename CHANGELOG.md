@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
 - Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.
 - The Message Keys warning no longer appears when your homeserver briefly fails to answer a check of your key backup, and no longer stays until you restart Dirac.
+- After you log in again, this device keeps only the message keys of the device that was replaced, deletes them after 30 days, and keeps them for at most three replaced devices. Signing out or removing the account deletes them.
 
 ## [v2.0.0-alpha.4] - 2026-12-08
 

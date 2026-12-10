@@ -44,7 +44,7 @@ mod replies;
 mod rings;
 mod room;
 mod rooms;
-mod search;
+pub(crate) mod search;
 mod send_queue;
 mod session;
 mod spaces;

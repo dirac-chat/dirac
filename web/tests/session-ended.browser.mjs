@@ -461,6 +461,46 @@ const cases = {
       { timeout: 15_000 }
     );
     assert.deepEqual(after, indexed, 'the first readable index still has the original match');
+    // The replaced login keeps its keys and nothing else of the SDK's.
+    const retiredAt = `dirac-${before.slot}:${JSON.parse(before.session).stores}`;
+    const readRetired = () =>
+      page.evaluate(async (key) => {
+        const db = await new Promise((resolve, reject) => {
+          const open = indexedDB.open('dirac-app');
+          open.onsuccess = () => resolve(open.result);
+          open.onerror = () => reject(open.error);
+        });
+        const value = await new Promise((resolve, reject) => {
+          const get = db.transaction('values').objectStore('values').get(key);
+          get.onsuccess = () => resolve(get.result);
+          get.onerror = () => reject(get.error);
+        });
+        db.close();
+        return value === undefined ? undefined : JSON.parse(value);
+      }, `retained-stores/${before.slot}`);
+    /** @type {{ logins: { userId: string, keeps: string }[] } | undefined} */
+    let retired;
+    /** @type {string[] | undefined} */
+    let stores;
+    await eventually(
+      async () => {
+        retired = await readRetired();
+        stores = (await kept(page, who.userId)).stores.filter((name) =>
+          name.startsWith(`${retiredAt}::`)
+        );
+        return retired?.logins?.[0]?.keeps === 'keys';
+      },
+      { timeout: 30_000 }
+    ).catch(() => {
+      throw new Error(`the replaced login was not trimmed: ${JSON.stringify({ retired, stores })}`);
+    });
+    assert.ok(retired && stores);
+    assert.equal(retired.logins[0].userId, who.userId);
+    // The crypto store (with its meta database, where one was made) alone.
+    assert.deepEqual(
+      stores.filter((name) => name !== `${retiredAt}::matrix-sdk-crypto-meta`),
+      [`${retiredAt}::matrix-sdk-crypto`]
+    );
   },
 
   /** The stored session cannot be read when the app starts. */

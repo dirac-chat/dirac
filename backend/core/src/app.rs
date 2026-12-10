@@ -1710,6 +1710,19 @@ mod tests {
         assert_ne!(installed["staged"], true);
         assert_eq!(host.load(&source_key).await.unwrap(), None);
         assert!(old_crypto.exists());
+        let retired: serde_json::Value = serde_json::from_str(
+            &host
+                .load(&format!("retained-stores/{slot}"))
+                .await
+                .unwrap()
+                .expect("the replaced login is listed"),
+        )
+        .unwrap();
+        assert_eq!(retired["logins"][0]["stores"], "original");
+        assert_eq!(retired["logins"][0]["userId"], user);
+        assert_eq!(retired["logins"][0]["deviceId"], "original");
+        assert_eq!(retired["logins"][0]["homeserver"], "https://example.org");
+        assert_eq!(retired["logins"][0]["keeps"], "all");
         assert_eq!(app.slot_of(user), Some(slot.clone()));
         {
             let registry = app.state.lock().unwrap();

@@ -64,7 +64,7 @@ use crate::{conn::Emitter, error::Result, host::Host, util::raw_value};
 
 /// The file of the index, among the account's stores.
 #[cfg(not(target_family = "wasm"))]
-const FILE: &str = "search.sqlite3";
+pub(crate) const FILE: &str = "search.sqlite3";
 /// The most events a page of history asks the homeserver for.
 const PAGE_LIMIT: u32 = 100;
 /// The pause between two pages of history, so that fetching history never

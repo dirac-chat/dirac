@@ -187,7 +187,7 @@ export async function deletesSettled() {
 
 // Deletes the databases of the stores of an account, whose locations are
 // `base` and `base:<name>` (see `store_prefix` in lib.rs), but those of the
-// location `keep` when it is given, and resolves once they are all gone.
+// locations or databases in `keep`, and resolves once they are all gone.
 // With `only`, those of the location `base` alone go. The SDK names a
 // location's databases after it: the location itself, and the location, `::`
 // and a store's name. Fails if one cannot be deleted, or is still held open
@@ -202,7 +202,7 @@ export async function deleteDatabases(base, keep, only) {
         (database) =>
           database.name &&
           (at(database.name, base) || (!only && database.name.startsWith(`${base}:`))) &&
-          !(keep && at(database.name, keep))
+          !keep.some((kept) => at(database.name, kept))
       )
       .map(
         (database) =>
