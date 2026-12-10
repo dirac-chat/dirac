@@ -37,6 +37,7 @@ import {
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useCapabilities } from '../../../hooks/useCapabilities';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useAccount, useCommand, useStreamItem } from '../../../../backend/hooks';
 
 type UserProfile = {
@@ -48,6 +49,7 @@ type ProfileProps = {
   userId: string;
 };
 function ProfileAvatar({ profile, userId }: ProfileProps) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const command = useCommand();
   const capabilities = useCapabilities();
   const [alertRemove, setAlertRemove] = useState(false);
@@ -141,7 +143,7 @@ function ProfileAvatar({ profile, userId }: ProfileProps) {
           {label}
         </Text>
       )}
-      <AvatarOptimizationSwitch />
+      {!phone && <AvatarOptimizationSwitch />}
 
       <DrawerOrModal
         open={alertRemove}
@@ -293,6 +295,7 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
 }
 
 export function Profile() {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const userId = useAccount();
   const summary = useStreamItem('accounts', {}, undefined, userId);
   const command = useCommand();
@@ -317,6 +320,9 @@ export function Profile() {
         gap="400"
       >
         <ProfileAvatar userId={userId} profile={profile} />
+        {/* On a phone the picture beside the upload buttons would squeeze the
+            switch: it gets a row of its own under them. */}
+        {phone && <AvatarOptimizationSwitch />}
         <ProfileDisplayName userId={userId} profile={profile} />
       </SequenceCard>
     </Box>

@@ -294,14 +294,16 @@ export function IgnoredUserList() {
         aria-selected={selected}
         onClick={() => setTab(value)}
       >
-        <Text size="L400">{label}</Text>
+        <Text size="L400" style={{ whiteSpace: 'nowrap' }}>
+          {label}
+        </Text>
       </Chip>
     );
   };
 
   return (
     <Box direction="Column" gap="100">
-      <Box alignItems="Center" gap="200" role="tablist" aria-label="User lists">
+      <Box alignItems="Center" gap="200" wrap="Wrap" role="tablist" aria-label="User lists">
         {renderTab('blocked', 'Blocked Users')}
         {renderTab('hiddenMedia', 'Hidden Media Users')}
       </Box>
