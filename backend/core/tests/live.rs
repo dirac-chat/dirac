@@ -3804,11 +3804,6 @@ async fn a_new_device_gets_the_keys_of_the_one_it_replaced() {
     let me = login(&mut ui, &server, account).await;
     delete_every_backup(&mut ui, &me).await;
     let recovery_key = hold_recovery(&mut ui, &me, &account.password).await;
-    // The backup is made again once this device holds the identity, so that
-    // the identity signs it: a backup made during a reset carries this
-    // device's signature alone, which no new sign-in trusts once this device
-    // is gone, and which nothing restores by itself.
-    replace_backup(&mut ui, &me, &recovery_key).await;
     let backed_up = diary(&mut ui, &me).await;
     every_key_backed_up(&mut ui, &me).await;
     withheld.store(true, std::sync::atomic::Ordering::SeqCst);
