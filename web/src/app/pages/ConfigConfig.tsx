@@ -51,7 +51,7 @@ const startProblem = (
       // The same words and glyph as the update tile on the rail.
       return {
         title: 'Update Ready',
-        text: 'Dirac was updated in another tab. Reload this tab to use the new version. The open room and what you typed are kept.',
+        text: 'Dirac was updated in another tab. Reload this tab to use the update. The open room and what you typed are kept.',
         reload: true,
         update: true,
       };

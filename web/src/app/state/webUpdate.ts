@@ -13,6 +13,8 @@ type WebBuild = {
 export type UpdateAvailable = {
   /** The version deployed on this site, if we know of a different build. */
   version: string | null;
+  /** When that build was made (milliseconds since the epoch, UTC), if known. */
+  builtAt: number | null;
   /** Whether the site still serves the loaded build's assets, if we could check. */
   assetsAvailable: boolean | null;
   /** An asset failed to load, or the backend has already switched builds. */
@@ -57,6 +59,7 @@ export function createWebUpdateMonitor(
       deployed || needsReload
         ? {
             version: deployed?.version ?? null,
+            builtAt: deployed?.builtAt ?? null,
             assetsAvailable: latest
               ? latest.builtAt === localBuild || latest.retained.includes(localBuild)
               : null,
@@ -65,6 +68,7 @@ export function createWebUpdateMonitor(
         : null;
     if (
       snapshot?.version === next?.version &&
+      snapshot?.builtAt === next?.builtAt &&
       snapshot?.assetsAvailable === next?.assetsAvailable &&
       snapshot?.reloadRequired === next?.reloadRequired
     ) {

@@ -1,6 +1,7 @@
 // The update tile on the rail, on real production builds swapped the way a
 // deployment swaps them (see web-update.browser.mjs): it appears when a newer
-// build is deployed, turns amber when the loaded build's files are gone or
+// build is deployed (naming its version only when that differs from the one
+// running, and otherwise when the build was made), turns amber when the loaded build's files are gone or
 // one failed to load, shows a spinner while it reloads, and a click reloads
 // every tab into the new build keeping what the user had open, typed,
 // attached, was editing and was reading; a tab uploading a file too large
@@ -10,7 +11,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,6 +55,7 @@ const root = await mkdtemp(join(tmpdir(), 'dirac-web-update-tile-'));
 const a = join(root, 'a');
 const b = join(root, 'b');
 const rawB = join(root, 'b-without-retention');
+const sameA = join(root, 'a-rebuilt');
 const serving = join(root, 'live');
 const next = join(root, 'next');
 const buildFixture = fileURLToPath(new URL('./support/web-update-build.mjs', import.meta.url));
@@ -87,10 +99,18 @@ const shot = async (page, name, settle = 900) => {
   await page.screenshot({ path: join(shots, `${name}.png`) });
 };
 const tooltip = async (page, text) => {
-  // From off the tile: a click on it closes its tooltip until the pointer comes back.
-  await page.mouse.move(640, 400);
-  await tile(page).hover();
-  await page.locator('#portalContainer').getByText(text).last().waitFor(PATIENCE);
+  const shown = page.locator('#portalContainer').getByText(text).last();
+  // From off the tile: a click on it closes its tooltip until the pointer
+  // comes back. A prompt answered in between (verify-later) moves the
+  // pointer away too, so the hover is tried again.
+  await eventually(async () => {
+    await page.mouse.move(640, 400);
+    await tile(page).hover();
+    return shown.waitFor({ timeout: 3000 }).then(
+      () => true,
+      () => false
+    );
+  }, PATIENCE);
 };
 const unhover = (page) => page.mouse.move(640, 400);
 /**
@@ -158,6 +178,15 @@ try {
   stop = await serveDist(serving, port);
   await mergeAssets({ dir: a, origin: base, target: 'staging' });
   await mergeAssets({ dir: b, origin: base, target: 'staging' });
+  // A later build of A's version, as staging deploys from master: the same
+  // files, made 20 minutes before the check, still serving A's.
+  await cp(a, sameA, { recursive: true });
+  const aBuild = JSON.parse(await readFile(join(a, 'web-build.json'), 'utf8'));
+  const rebuiltAt = Date.now() - 20 * 60_000 - 20_000;
+  await writeFile(
+    join(sameA, 'web-build.json'),
+    JSON.stringify({ ...aBuild, builtAt: rebuiltAt, retained: [aBuild.builtAt] })
+  );
   if (shots) await mkdir(shots, { recursive: true });
 
   const [me, second] = await Promise.all(
@@ -271,19 +300,48 @@ try {
     await shot(page, `desktop-${scheme}-0-before`);
     await shot(hand, `phone-${scheme}-0-before`);
 
-    // A new build is deployed; this one's files are still served.
+    // A build of the same version is deployed: the tile says when it was
+    // made, not the version this tab already runs.
+    await showBuild(sameA);
+    await recheck(all);
+    for (const each of all) await tileState(each, 'available');
+    assert.deepEqual(await snapshot(page), {
+      version: versions[0],
+      builtAt: rebuiltAt,
+      assetsAvailable: true,
+      reloadRequired: false,
+    });
+    await tooltip(page, 'Update Ready');
+    await page
+      .locator('#portalContainer')
+      .getByText(/^Built 2\d minutes ago · Click to reload$/)
+      .waitFor(PATIENCE);
+    assert.equal(
+      await page.locator('#portalContainer').getByText(versions[0]).count(),
+      0,
+      'the tooltip names the version already running'
+    );
+    assert.match(
+      (await tile(page).getAttribute('aria-label')) ?? '',
+      /^Update Ready\. Built 2\d minutes ago · Click to reload$/
+    );
+    await shot(page, `desktop-${scheme}-1-same-version-tooltip`);
+    await unhover(page);
+
+    // A new version is deployed; this one's files are still served.
     await showBuild(b);
     await recheck(all);
     for (const each of all) await tileState(each, 'available');
     assert.deepEqual(await snapshot(page), {
       version: versions[1],
+      builtAt: JSON.parse(await readFile(join(b, 'web-build.json'), 'utf8')).builtAt,
       assetsAvailable: true,
       reloadRequired: false,
     });
     await shot(page, `desktop-${scheme}-1-available`);
     await tooltip(page, 'Update Ready');
     await page.getByText(`Dirac ${versions[1]} · Click to reload`).waitFor(PATIENCE);
-    await shot(page, `desktop-${scheme}-2-available-tooltip`);
+    await shot(page, `desktop-${scheme}-2-new-version-tooltip`);
     await unhover(page);
     await shot(hand, `phone-${scheme}-1-available`);
     // Inside a room a phone shows no rail, and no tile.
@@ -312,7 +370,11 @@ try {
     for (const each of all) await tileState(each, 'urgent');
     await shot(page, `desktop-${scheme}-3-stale`);
     await tooltip(page, 'Reload to Update');
-    await page.getByText(/parts of this version may stop loading/).waitFor(PATIENCE);
+    await page
+      .getByText(
+        /^Dirac 2\.0\.0-alpha\.5 is out\. Reload soon: parts of the version open here may stop loading\.$/
+      )
+      .waitFor(PATIENCE);
     await shot(page, `desktop-${scheme}-4-stale-tooltip`);
     await unhover(page);
     await shot(hand, `phone-${scheme}-3-stale`);
@@ -474,7 +536,7 @@ try {
     }
   }
   console.log(
-    'web update tile: available, stale, failed, reloading; every tab reloads keeping drafts, reply, files, edit and position; phone; light and dark'
+    'web update tile: same-version and new-version builds, stale, failed, reloading; every tab reloads keeping drafts, reply, files, edit and position; phone; light and dark'
   );
 } finally {
   await browser?.close();

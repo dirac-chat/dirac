@@ -1,4 +1,4 @@
-import React, { useSyncExternalStore } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Icon, Icons, Spinner, Text } from 'folds';
 import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
 import { reloadIntoUpdate, useWebUpdateAvailable } from '../../../state/webUpdate';
@@ -17,6 +17,15 @@ import { UpdateTabState, updateTabWords } from './updateTabWords';
 export function UpdateTab() {
   const update = useWebUpdateAvailable();
   const stage = useSyncExternalStore(subscribeReloading, reloadStage);
+  // A build of the same version is named by its age, which goes on growing.
+  const [now, setNow] = useState(Date.now);
+  const shown = !!update;
+  useEffect(() => {
+    if (!shown) return undefined;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, [shown]);
   // The apps never check the site for builds; this says so here too.
   if (!update || nativeHostAvailable()) return null;
 
@@ -24,7 +33,7 @@ export function UpdateTab() {
   const urgent = failed || update.assetsAvailable === false;
   const reloading = !!stage;
   const state: UpdateTabState = stage || (urgent ? 'urgent' : 'available');
-  const { title, detail } = updateTabWords(state, update.version, failed);
+  const { title, detail } = updateTabWords(state, update, __APP_VERSION__, failed, now);
 
   return (
     <SidebarItem

@@ -29,7 +29,12 @@ test('an older tab can tell whether its assets are still served, including after
   assert.equal(monitor.getSnapshot(), null);
   latest = build(2, [1]);
   await monitor.check();
-  const available = { version: latest.version, assetsAvailable: true, reloadRequired: false };
+  const available = {
+    version: latest.version,
+    builtAt: 2,
+    assetsAvailable: true,
+    reloadRequired: false,
+  };
   assert.deepEqual(monitor.getSnapshot(), available);
   const previous = monitor.getSnapshot();
   await monitor.check();
@@ -39,6 +44,7 @@ test('an older tab can tell whether its assets are still served, including after
   assert.deepEqual(monitor.getSnapshot(), {
     ...available,
     version: latest.version,
+    builtAt: 3,
     assetsAvailable: false,
   });
   latest = build(1);
@@ -74,6 +80,7 @@ test('tabs agree on a deployment and check retention for the build each has load
   await another.check();
   assert.deepEqual(first.getSnapshot(), {
     version: latest.version,
+    builtAt: 2,
     assetsAvailable: true,
     reloadRequired: false,
   });
@@ -98,6 +105,7 @@ test('a failed asset or backend handoff sets state immediately, including while 
   const check = monitor.requireReload();
   assert.deepEqual(monitor.getSnapshot(), {
     version: null,
+    builtAt: null,
     assetsAvailable: null,
     reloadRequired: true,
   });
@@ -107,6 +115,7 @@ test('a failed asset or backend handoff sets state immediately, including while 
   await monitor.check();
   assert.deepEqual(monitor.getSnapshot(), {
     version: build(2).version,
+    builtAt: 2,
     assetsAvailable: false,
     reloadRequired: true,
   });
