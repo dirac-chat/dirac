@@ -53,7 +53,6 @@ function SpaceSearchContent({ spaceId }: { spaceId: string }) {
             <PageContentCenter>
               <MessageSearch
                 defaultRoomsFilterName={space?.name ?? 'Space'}
-                allowGlobal
                 rooms={rooms}
                 scrollRef={scrollRef}
               />

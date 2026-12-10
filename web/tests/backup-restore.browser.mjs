@@ -304,19 +304,16 @@ const run = async () => {
   // The search finds the old messages once the room is picked for the index:
   // its history is read with the keys the restore brought.
   await second.getByTestId('search-tab').click();
-  await second.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
-  const available = await Promise.race([
-    second
-      .locator('input[name="searchInput"]')
-      .waitFor(PATIENCE)
-      .then(() => true),
-    second
-      .getByText(
-        /Encrypted search is unavailable in this window because Dirac cannot access the private storage/
-      )
-      .waitFor(PATIENCE)
-      .then(() => false),
-  ]);
+  await second.locator('input[name="searchInput"]').waitFor(PATIENCE);
+  const available = await second
+    .getByText(
+      /Encrypted search is unavailable in this window because Dirac cannot access the private storage/
+    )
+    .waitFor({ timeout: 10_000 })
+    .then(
+      () => false,
+      () => true
+    );
   if (available) {
     await second.getByTestId('account-tab').click();
     await second.getByRole('button', { name: 'Search', exact: true }).click();
@@ -326,7 +323,6 @@ const run = async () => {
     await picker.waitFor({ state: 'detached', ...PATIENCE });
     await second.keyboard.press('Escape');
     await second.getByTestId('search-tab').click();
-    await second.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
     const input = second.locator('input[name="searchInput"]');
     await input.fill('keeper');
     const results = second

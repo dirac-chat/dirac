@@ -5,11 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import {
-  loadedResults,
-  openRoomSearchPage,
-  scrollResultsToEnd,
-} from './support/searchResults.mjs';
+import { loadedResults, openRoomSearchPage, scrollResultsToEnd } from './support/searchResults.mjs';
 import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -236,15 +232,9 @@ const run = async () => {
   await groupOf(harbor).waitFor(PATIENCE);
   assert.equal(await groups.count(), 2);
 
-  // Encrypted rooms have a tab of their own, searched from this device's
-  // index; `search-encrypted` covers it. Nothing in them matches here, or
-  // the browser has no place to keep an index and the tab says so.
-  await page.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
-  await page
-    .getByText(/only includes messages this device has already indexed|storage is unavailable/)
-    .waitFor(PATIENCE);
-  assert.equal(await groups.count(), 0);
-  await page.getByRole('tab', { name: 'Unencrypted Channels' }).click();
+  // One list: encrypted rooms are searched in it too, from this device's
+  // index (`search-encrypted` covers them); there are no tabs any more.
+  assert.equal(await page.getByRole('tab', { name: /Channels/ }).count(), 0);
   await groupOf(harbor).waitFor(PATIENCE);
 
   // A result opens its room at the message.

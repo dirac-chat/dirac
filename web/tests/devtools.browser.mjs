@@ -317,7 +317,6 @@ try {
   await page.keyboard.press('Escape');
 
   await page.getByTestId('search-tab').click(patience);
-  await page.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
   const search = page.locator('input[name="searchInput"]');
   await search.fill('cafe lantern');
   const result = page

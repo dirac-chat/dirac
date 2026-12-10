@@ -815,14 +815,12 @@ const run = async () => {
   );
   await page.getByTestId('search-tab').click();
   const searchInput = page.locator('input[name="searchInput"]');
-  await page.getByRole('tab', { name: 'Unencrypted Channels', exact: true }).click();
   await searchInput.fill('plan');
   await eventually(async () => {
     await searchInput.press('Enter');
     return shows(listedIn(page, board));
   }, PATIENCE);
   await previews(listedIn(page, board)).waitFor(SHOWN);
-  await page.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
   await searchInput.fill('gauge');
   await eventually(async () => {
     await searchInput.press('Enter');

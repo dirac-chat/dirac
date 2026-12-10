@@ -19,12 +19,15 @@ import { mDirectAtom } from '../../../state/mDirectList';
 import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SettingsModal } from '../../../components/SettingsModal';
+import { PageHero, PageHeroEmpty, PageHeroSection } from '../../../components/page';
 import { Settings, SettingsPages } from '../../settings';
 import {
   MessageSearchParams,
   SearchOrderBy,
   SearchOrderOldest,
   SearchResult,
+  historyFilling,
+  indexFilter,
   resultCountText,
   useMessageSearch,
 } from '../../message-search/useMessageSearch';
@@ -60,6 +63,7 @@ import {
   unchangedSearchGroups,
   usePublicSearchChanges,
 } from '../../message-search/usePublicSearchChanges';
+import type { IndexState } from '../../../../backend/protocol.gen';
 import type { IgnoredUserListContent } from '../../../hooks/useIgnoredUsers';
 import { mergeNewest, mergeTurns, runsByRoom } from './mergeSearch';
 import { ColumnFilters } from './ColumnFilters';
@@ -69,6 +73,33 @@ import { FILTERS_PARAM, sideSearchCarried } from './sideSearch';
 const CURSOR_SETTLE_MS = 400;
 /** How soon a search that found nothing while history comes in is asked again. */
 const FILLING_RECHECK_MS = 3_000;
+/**
+ * What a search that found nothing says: not final while Dirac still fetches
+ * older messages of a room searched (`filling`).
+ */
+function noResultsText(filling: boolean, term?: string): React.ReactNode {
+  const still = 'Dirac is still fetching older messages, and more results can appear.';
+  if (filling) {
+    return term ? (
+      <>
+        No results so far for <b>{`"${term}"`}</b>. {still}
+      </>
+    ) : (
+      `No results so far for the selected filters. ${still}`
+    );
+  }
+  return term ? (
+    <>
+      No results found for <b>{`"${term}"`}</b>
+    </>
+  ) : (
+    'No results found for the selected filters.'
+  );
+}
+
+/** The search index's state last seen, per login. */
+const lastIndexStates = new Map<string, IndexState>();
+
 /** What relevance does over both searches, as the sort menu says. */
 export const RANK_NOTE =
   'Over encrypted and other rooms: the best of each search first, one from each in turn.';
@@ -125,8 +156,18 @@ type MergedSearchProps = {
   /** The members of the room beside, for the pickers of people. */
   people?: readonly string[];
   scrollRef: RefObject<HTMLDivElement | null>;
-  onClose: () => void;
-  onFullPage: () => void;
+  /** Beside a room: closes the column. */
+  onClose?: () => void;
+  /** Beside a room: the same search on the full page. */
+  onFullPage?: () => void;
+  /**
+   * The full page: the filters show in full above the list, results open
+   * their room without the search beside it, and with nothing asked yet it
+   * invites a search.
+   */
+  asPage?: boolean;
+  /** Raised when the same search is asked again: it is read anew. */
+  again?: number;
 };
 
 /**
@@ -144,6 +185,8 @@ export function MergedSearch({
   scrollRef,
   onClose,
   onFullPage,
+  asPage = false,
+  again = 0,
 }: MergedSearchProps) {
   const account = useAccount();
   const roomStore = useRooms();
@@ -181,7 +224,12 @@ export function MergedSearch({
   const [filtersOpen, setFiltersOpen] = useState(() => params.get(FILTERS_PARAM) === '1');
 
   const { encryptedSearchEnabled, unavailableReason } = useEncryptedSearchAvailability();
-  const indexState = useSearchIndexState();
+  // The index's state as last known for this login, while the stream warms
+  // up again as a list mounts (Back to it): what it showed may show again at
+  // once, and is read anew if the state moved meanwhile.
+  const liveIndexState = useSearchIndexState();
+  if (liveIndexState !== undefined) lastIndexStates.set(account, liveIndexState);
+  const indexState = liveIndexState ?? lastIndexStates.get(account);
   const indexed = useMemo(
     () => new Set((indexState?.rooms ?? []).map((room) => room.roomId)),
     [indexState]
@@ -234,6 +282,8 @@ export function MergedSearch({
     ...filters,
   };
   const searchEncrypted = useMessageSearch(encryptedParams);
+  // What the index was asked, for a result's debug copy.
+  const debugFilter = indexFilter(encryptedParams);
   const searchPublic = useMessageSearch(publicParams);
   // As the full page: kept per login, and what the index found under the
   // stamp of its state; nothing runs before the login and the ignored users
@@ -419,6 +469,26 @@ export function MergedSearch({
   const loading = sides.some((side, index) => on[index] && side.isFetching);
   const failed = sides.find((side, index) => on[index] && side.error)?.error;
 
+  // Read while Dirac still fetched the history of a room searched: read
+  // again once it is done. Read before it started (a room picked for the
+  // index after the search): read again, so that the answer says it is not
+  // final and fills in as the history comes.
+  const filling = encryptedOn && historyFilling(indexState, searchedEncrypted);
+  useEffect(() => {
+    if (!encryptedOn || encrypted.isFetching || encrypted.status !== 'success') return;
+    if (encryptedFilling !== filling) encrypted.refetch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [encryptedFilling, filling, encrypted.isFetching, encrypted.dataUpdatedAt]);
+  // A search the index could not answer, as while it opened, is asked again
+  // once the index is ready.
+  const indexReady = indexState !== undefined && !indexState.unavailable;
+  const wasIndexReady = useRef(indexReady);
+  useEffect(() => {
+    const before = wasIndexReady.current;
+    wasIndexReady.current = indexReady;
+    if (indexReady && !before && encryptedOn && encrypted.status === 'error') encrypted.refetch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [indexReady]);
   // While Dirac still fetches the history of an encrypted room and nothing
   // was found, the index is asked again now and then.
   const emptyWhileFilling = encryptedFilling && merged.rows.length === 0 && !loading;
@@ -459,6 +529,8 @@ export function MergedSearch({
   // effects: a second render binds to it.
   const [bound, setBound] = useState(!restored);
   const holding = useRef(!!restored);
+  // Stops a place being put back, when the search is asked again meanwhile.
+  const stopHold = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
     if (!bound) {
       setBound(true);
@@ -469,9 +541,10 @@ export function MergedSearch({
       holding.current = false;
       return undefined;
     }
-    return holdPlace(scroll, restored.scrollTop, restored.anchor, () => {
+    stopHold.current = holdPlace(scroll, restored.scrollTop, restored.anchor, () => {
       holding.current = false;
     });
+    return stopHold.current;
     // Once bound, as it mounts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bound]);
@@ -511,12 +584,31 @@ export function MergedSearch({
     );
     if (!row) return undefined;
     holding.current = true;
-    return holdPlace(scroll, undefined, { eventId, offset: 0 }, () => {
+    stopHold.current = holdPlace(scroll, undefined, { eventId, offset: 0 }, () => {
       holding.current = false;
       cursor.current = undefined;
     });
+    return stopHold.current;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [merged, loading, loadedPages, scrollRef]);
+
+  // The same search asked again (Enter on the same words): read anew, a
+  // search still loading going on, from its top; a place still being
+  // restored is given up.
+  const lastAgain = useRef(again);
+  useEffect(() => {
+    if (lastAgain.current === again) return;
+    lastAgain.current = again;
+    cursor.current = undefined;
+    stopHold.current?.();
+    holding.current = false;
+    const scroll = scrollRef.current;
+    if (scroll) scroll.scrollTop = 0;
+    writeCursor(undefined);
+    if (encryptedOn) encrypted.refetch({ cancelRefetch: false });
+    if (publicOn) homeserver.refetch({ cancelRefetch: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [again]);
 
   // Where the list is: written into the address as the cursor once
   // scrolling has rested, and kept for the way back to it.
@@ -576,6 +668,7 @@ export function MergedSearch({
 
   const groups = useMemo(() => runsByRoom(merged.rows), [merged]);
   const nothingSearched = !encryptedOn && !publicOn;
+  const nothingAsked = !term && !filtered;
   const shownFilters = filterCount(filters) + (picked ? 1 : 0) + (params.get('global') ? 1 : 0);
   // A change of the filters is a new search: it starts at its top.
   const changeSearch = (next: URLSearchParams) => {
@@ -595,103 +688,142 @@ export function MergedSearch({
           />
         </SettingsModal>
       )}
-      <Box alignItems="Center" gap="200">
-        <Box grow="Yes" direction="Column" style={{ minWidth: 0 }}>
-          <Text size="H5" truncate>
-            {term ? `Results for "${term}"` : 'Results'}
-          </Text>
-          {!nothingSearched && (
-            <Text size="T200" priority="300" data-testid="search-result-count">
-              {resultCountText(merged.rows.length, merged.more)}
+      {asPage && nothingAsked ? (
+        <PageHeroEmpty>
+          <PageHeroSection>
+            <PageHero
+              icon={<Icon size="600" src={Icons.MessageSearch} />}
+              title="Search Messages"
+              subTitle="Search encrypted and other rooms together, by words, by filters, or both."
+            />
+          </PageHeroSection>
+        </PageHeroEmpty>
+      ) : (
+        <Box alignItems="Center" gap="200">
+          <Box grow="Yes" direction="Column" style={{ minWidth: 0 }}>
+            <Text size="H5" truncate>
+              {term ? `Results for "${term}"` : 'Results'}
             </Text>
+            {!nothingSearched && (
+              <Text size="T200" priority="300" data-testid="search-result-count">
+                {resultCountText(merged.rows.length, merged.more)}
+              </Text>
+            )}
+          </Box>
+          {onFullPage && (
+            <IconButton
+              size="300"
+              radii="300"
+              variant="SurfaceVariant"
+              aria-label="Open the full search"
+              onClick={onFullPage}
+            >
+              <Icon size="100" src={Icons.External} />
+            </IconButton>
+          )}
+          {onClose && (
+            <IconButton
+              size="300"
+              radii="300"
+              variant="SurfaceVariant"
+              aria-label="Close the search"
+              onClick={onClose}
+            >
+              <Icon size="100" src={Icons.Cross} />
+            </IconButton>
           )}
         </Box>
-        <IconButton
-          size="300"
-          radii="300"
-          variant="SurfaceVariant"
-          aria-label="Open the full search"
-          onClick={onFullPage}
-        >
-          <Icon size="100" src={Icons.External} />
-        </IconButton>
-        <IconButton
-          size="300"
-          radii="300"
-          variant="SurfaceVariant"
-          aria-label="Close the search"
-          onClick={onClose}
-        >
-          <Icon size="100" src={Icons.Cross} />
-        </IconButton>
-      </Box>
-      <Box alignItems="Center" gap="200" wrap="Wrap" data-testid="side-search-controls">
-        <Button
-          size="300"
-          radii="300"
-          variant={shownFilters > 0 ? 'Primary' : 'Secondary'}
-          fill="Soft"
-          before={<Icon size="100" src={Icons.Filter} />}
-          after={
-            shownFilters > 0 ? (
-              <Badge variant="Primary" fill="Solid" size="400" radii="Pill">
-                <Text as="span" size="L400">
-                  {shownFilters}
-                </Text>
-              </Badge>
-            ) : undefined
-          }
-          onClick={() => setFiltersOpen(true)}
-        >
-          <Text size="B300">Filters</Text>
-        </Button>
-        <OrderButton
-          order={order === SearchOrderBy.Recent ? undefined : order}
-          onChange={(next) => {
-            const changed = new URLSearchParams(params);
-            changed.delete('order');
-            if (next) changed.set('order', next);
-            changeSearch(changed);
-          }}
-          allowOldest={allowOldest}
-          rankNote={encryptedRooms.length > 0 && otherRooms.length > 0 ? RANK_NOTE : undefined}
-          oldestNote={otherRooms.length > 0 ? HOMESERVER_NO_OLDEST : undefined}
-        />
-      </Box>
-      <DrawerOrModal
-        open={filtersOpen}
-        requestClose={() => setFiltersOpen(false)}
-        scope="search-filters"
-        label="Search filters"
-        modalSize="500"
-        modalFlexHeight
-      >
-        <SearchPeopleContext.Provider value={people}>
-          <Box
-            direction="Column"
-            gap="300"
-            style={{ padding: config.space.S400 }}
-            data-testid="side-search-filters"
+      )}
+      {!asPage && (
+        <Box alignItems="Center" gap="200" wrap="Wrap" data-testid="side-search-controls">
+          <Button
+            size="300"
+            radii="300"
+            variant={shownFilters > 0 ? 'Primary' : 'Secondary'}
+            fill="Soft"
+            before={<Icon size="100" src={Icons.Filter} />}
+            after={
+              shownFilters > 0 ? (
+                <Badge variant="Primary" fill="Solid" size="400" radii="Pill">
+                  <Text as="span" size="L400">
+                    {shownFilters}
+                  </Text>
+                </Badge>
+              ) : undefined
+            }
+            onClick={() => setFiltersOpen(true)}
           >
-            <Text size="H4">Search filters</Text>
-            <ColumnFilters
-              params={params}
-              onChange={changeSearch}
-              roomList={rooms}
-              defaultRoomsFilterName={defaultRoomsFilterName}
-              allowOldest={allowOldest}
-              rankNote={encryptedRooms.length > 0 && otherRooms.length > 0 ? RANK_NOTE : undefined}
-              oldestNote={otherRooms.length > 0 ? HOMESERVER_NO_OLDEST : undefined}
-            />
-            <Box justifyContent="End">
-              <Button size="300" radii="300" onClick={() => setFiltersOpen(false)}>
-                <Text size="B300">Done</Text>
-              </Button>
+            <Text size="B300">Filters</Text>
+          </Button>
+          <OrderButton
+            order={order === SearchOrderBy.Recent ? undefined : order}
+            onChange={(next) => {
+              const changed = new URLSearchParams(params);
+              changed.delete('order');
+              if (next) changed.set('order', next);
+              changeSearch(changed);
+            }}
+            allowOldest={allowOldest}
+            rankNote={encryptedRooms.length > 0 && otherRooms.length > 0 ? RANK_NOTE : undefined}
+            oldestNote={otherRooms.length > 0 ? HOMESERVER_NO_OLDEST : undefined}
+          />
+        </Box>
+      )}
+      {!asPage && (
+        <DrawerOrModal
+          open={filtersOpen}
+          requestClose={() => setFiltersOpen(false)}
+          scope="search-filters"
+          label="Search filters"
+          modalSize="500"
+          modalFlexHeight
+        >
+          <SearchPeopleContext.Provider value={people}>
+            <Box
+              direction="Column"
+              gap="300"
+              style={{ padding: config.space.S400 }}
+              data-testid="side-search-filters"
+            >
+              <Text size="H4">Search filters</Text>
+              <ColumnFilters
+                params={params}
+                onChange={changeSearch}
+                roomList={rooms}
+                defaultRoomsFilterName={defaultRoomsFilterName}
+                allowOldest={allowOldest}
+                rankNote={
+                  encryptedRooms.length > 0 && otherRooms.length > 0 ? RANK_NOTE : undefined
+                }
+                oldestNote={otherRooms.length > 0 ? HOMESERVER_NO_OLDEST : undefined}
+              />
+              <Box justifyContent="End">
+                <Button size="300" radii="300" onClick={() => setFiltersOpen(false)}>
+                  <Text size="B300">Done</Text>
+                </Button>
+              </Box>
             </Box>
-          </Box>
-        </SearchPeopleContext.Provider>
-      </DrawerOrModal>
-      {notIndexed > 0 && (
+          </SearchPeopleContext.Provider>
+        </DrawerOrModal>
+      )}
+      {/* Said whatever the scope: no encrypted room can be searched here. */}
+      {unavailableReason && (
+        <Box direction="Column" alignItems="Start" gap="100" data-testid="search-index-unavailable">
+          <Text size="T200" priority="300">
+            {unavailableReason}
+          </Text>
+          <Button
+            size="300"
+            radii="300"
+            variant="Secondary"
+            fill="Soft"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <Text size="B300">Open Search Settings</Text>
+          </Button>
+        </Box>
+      )}
+      {notIndexed > 0 && !unavailableReason && (
         <Box alignItems="Center" gap="200" data-testid="side-search-not-indexed">
           <Box grow="Yes">
             <Text size="T200" priority="300">
@@ -722,9 +854,19 @@ export function MergedSearch({
           {failed instanceof Error ? failed.message : 'The search failed.'}
         </Text>
       )}
-      {!loading && !nothingSearched && merged.rows.length === 0 && !merged.more && (
-        <Text size="T300" priority="300">
-          No results found.
+      {!loading &&
+        // Asked, but nothing in the scope could be searched (its encrypted
+        // rooms not indexed here): nothing found either.
+        (!nothingSearched || (ready && !nothingAsked)) &&
+        merged.rows.length === 0 &&
+        !merged.more && (
+          <Text size="T300" priority="300" data-testid="search-no-results">
+            {noResultsText(false, term)}
+          </Text>
+        )}
+      {emptyWhileFilling && (
+        <Text size="T300" priority="300" data-testid="search-no-results">
+          {noResultsText(true, term)}
         </Text>
       )}
       {groups.map((group) => {
@@ -745,13 +887,17 @@ export function MergedSearch({
               }
               // Back, or a reload, comes to it.
               writeCursor(eventId);
-              navigateRoom(roomId, eventId, undefined, threadRootId, {
-                search: sideSearchCarried(location.search, eventId),
-              });
+              if (asPage) navigateRoom(roomId, eventId, undefined, threadRootId);
+              else {
+                navigateRoom(roomId, eventId, undefined, threadRootId, {
+                  search: sideSearchCarried(location.search, eventId),
+                });
+              }
             }}
+            debugFilter={debugFilter}
             showReplyContext
-            compactHeader
-            narrow
+            compactHeader={!asPage}
+            narrow={!asPage}
             legacyUsernameColor={mDirects.has(group.roomId)}
             hour24Clock={hour24Clock}
             dateFormatString={dateFormatString}

@@ -132,10 +132,9 @@ const run = async () => {
     page
       .locator(`[data-testid="search-result-group"][data-room-id="${vault}"]`)
       .getByTestId('search-result');
-  /** Opens the search of encrypted rooms and asks for a term. */
+  /** Opens the search (encrypted and other rooms in one list) and asks for a term. */
   const openSearch = async (page, term) => {
     await page.getByTestId('search-tab').click();
-    await page.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
     const input = page.locator('input[name="searchInput"]');
     await input.fill(term);
     await input.press('Enter');
@@ -210,19 +209,16 @@ const run = async () => {
   // The index needs a private file system from the browser. Where there is
   // none, the search says so, and there is nothing more to try.
   await first.getByTestId('search-tab').click();
-  await first.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
-  const available = await Promise.race([
-    first
-      .locator('input[name="searchInput"]')
-      .waitFor(PATIENCE)
-      .then(() => true),
-    first
-      .getByText(
-        /Encrypted search is unavailable in this window because Dirac cannot access the private storage/
-      )
-      .waitFor(PATIENCE)
-      .then(() => false),
-  ]);
+  await first.locator('input[name="searchInput"]').waitFor(PATIENCE);
+  const available = await first
+    .getByText(
+      /Encrypted search is unavailable in this window because Dirac cannot access the private storage/
+    )
+    .waitFor({ timeout: 10_000 })
+    .then(
+      () => false,
+      () => true
+    );
   if (!available) {
     indexState = 'unavailable';
     assert.deepEqual(errors, []);
@@ -382,9 +378,7 @@ const run = async () => {
   await verify.waitFor({ state: 'detached', ...PATIENCE });
   await second.locator(`[data-room-id="${vault}"]`).waitFor(PATIENCE);
   await openSearch(second, 'lantern');
-  await second
-    .getByText('only includes messages this device has already indexed')
-    .waitFor(PATIENCE);
+  await second.getByText(/encrypted rooms? (is|are) not indexed on this device/).waitFor(PATIENCE);
   // Asked again a while later, so that what was indexed meanwhile shows.
   await second.waitForTimeout(2000);
   await second.locator('input[name="searchInput"]').press('Enter');
@@ -501,7 +495,9 @@ const run = async () => {
     )
     .waitFor(PATIENCE);
   assert.equal(await second.getByText(/reset the index/i).count(), 0);
-  assert.equal(await second.locator('input[name="searchInput"]').count(), 0);
+  // The search box stays: rooms that are not encrypted are searched in the
+  // same list, by the homeserver.
+  assert.equal(await second.locator('input[name="searchInput"]').count(), 1);
   await second.evaluate(() => {
     globalThis.diracIndexBreakOnStart = false;
   });

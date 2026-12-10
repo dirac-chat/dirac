@@ -41,14 +41,10 @@ const openRoom = async (room) => {
   await page.getByTestId('room-title').getByText(room.name, { exact: true }).waitFor(PATIENCE);
 };
 
-const openSearch = async (encrypted) => {
+// Encrypted and other rooms are one list on the search page.
+const openSearch = async () => {
   await page.getByTestId('search-tab').click(PATIENCE);
-  await page
-    .getByRole('tab', {
-      name: encrypted ? 'Encrypted Channels' : 'Unencrypted Channels',
-      exact: true,
-    })
-    .click(PATIENCE);
+  await page.locator('input[name="searchInput"]').waitFor(PATIENCE);
 };
 
 const roomResults = (room) =>
@@ -165,7 +161,7 @@ try {
     await first.send(pier.id, `Pier log entry ${index + 1}`);
   }
   const seedIndexed = async (room, term = room.term) => {
-    await openSearch(true);
+    await openSearch();
     const input = page.locator('input[name="searchInput"]');
     await input.fill(term, PATIENCE);
     // Let each sync carry the next event before sending another. A limited
@@ -211,11 +207,11 @@ try {
   const firstEncrypted = 'Mapcase is encrypted';
   await say(page, firstEncrypted);
   await page.getByTestId('timeline').getByText(firstEncrypted, { exact: true }).waitFor();
-  await openSearch(true);
+  await openSearch();
   await assertPortraits(encryptedMessage(firstEncrypted), 'one account');
 
   for (const room of firstRooms) {
-    await openSearch(room.encrypted);
+    await openSearch();
     await assertPortraits(room, 'one account');
   }
   const coldEncryptedRoom = firstRooms.at(-1);
@@ -247,10 +243,10 @@ try {
   const secondEncrypted = 'Spyglass is encrypted';
   await say(page, secondEncrypted);
   await page.getByTestId('timeline').getByText(secondEncrypted, { exact: true }).waitFor();
-  await openSearch(true);
+  await openSearch();
   await assertPortraits(encryptedMessage(secondEncrypted), 'second account');
   for (const room of secondRooms) {
-    await openSearch(room.encrypted);
+    await openSearch();
     await assertPortraits(room, 'second account');
   }
   await page
@@ -259,7 +255,7 @@ try {
     .click(PATIENCE);
   await accountIsOpen(first.userId);
   for (const room of firstRooms) {
-    await openSearch(room.encrypted);
+    await openSearch();
     await assertPortraits(room, 'switched back');
   }
   await page.reload();

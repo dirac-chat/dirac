@@ -53,7 +53,6 @@ try {
   await page.reload();
   await openRoom();
   await page.getByTestId('search-tab').click();
-  await page.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
   await page
     .getByText(
       /Encrypted search is unavailable in this window because Dirac cannot access the private storage/

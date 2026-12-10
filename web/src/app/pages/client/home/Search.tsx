@@ -38,7 +38,6 @@ export function HomeSearch() {
             <PageContentCenter>
               <MessageSearch
                 defaultRoomsFilterName="Home"
-                allowGlobal
                 rooms={rooms}
                 scrollRef={scrollRef}
               />
