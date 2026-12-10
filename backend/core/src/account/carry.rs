@@ -42,17 +42,20 @@ use dirac_protocol::BackendError;
 
 use crate::error::Result;
 
-/// What the backup version under which the replaced store marks the keys a
-/// pass read starts with; the destination's sign-in and the pass follow. No
-/// homeserver backup has it.
+/// What the name a pass gives the replaced store's marks starts with; the
+/// destination's sign-in and a random ID follow. No homeserver backup has
+/// it. The stores do not keep it (see `Source for DynCryptoStore`): the name
+/// only shows in what the store is asked.
 pub(crate) const CARRIED: &str = "dirac-carried-to-";
 /// The most keys read, compared and imported at once.
 pub(crate) const BATCH: usize = 100;
 
 /// What the latest pass of a carry of one replaced login's keys found,
-/// recorded with it.
+/// recorded with it. A field it lacks reads as its default, so that a build
+/// that adds one still reads the record an earlier build wrote: a record
+/// that does not read loses its logins' list and their 30-day clock.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(crate) struct Journal {
     /// The sign-in the keys go to.
     pub sign_in: String,
@@ -102,10 +105,11 @@ pub(crate) enum Carried {
 pub(crate) trait Source {
     /// Clears every mark of a pass.
     async fn restart(&self) -> Result<()>;
-    /// Up to `limit` keys that `pass` has not marked read.
+    /// Up to `limit` keys not marked read since the last `restart`.
     async fn unread(&self, pass: &str, limit: usize) -> Result<Vec<InboundGroupSession>>;
     async fn mark_read(&self, pass: &str, keys: &[(&RoomId, &str)]) -> Result<()>;
-    /// How many keys the store has, and how many of them `pass` marked read.
+    /// How many keys the store has, and how many of them are marked read
+    /// since the last `restart`.
     async fn counts(&self, pass: &str) -> Result<(usize, usize)>;
 }
 
@@ -115,7 +119,11 @@ fn store_error(error: impl std::fmt::Display) -> BackendError {
 
 // The SDK's marks of what was backed up serve as the marks of a pass: they
 // are the store's own, kept per key, and nothing else writes them in a
-// replaced store.
+// replaced store. Both stores keep one flag per key and ignore the backup
+// version they are given, so the pass's name does not tell its marks from
+// an earlier pass's. What does is `restart`, which clears every flag before
+// a pass begins, and the fence (`carries_on`) that lets only one carry run
+// on a store at a time.
 #[cfg_attr(target_family = "wasm", matrix_sdk::async_trait(?Send))]
 #[cfg_attr(not(target_family = "wasm"), matrix_sdk::async_trait)]
 impl Source for DynCryptoStore {
@@ -142,6 +150,35 @@ impl Source for DynCryptoStore {
             .map_err(store_error)?;
         Ok((counts.total, counts.backed_up))
     }
+}
+
+/// What `NewDevice::verified_under` says for the device of `client`.
+async fn verified_under_of(client: &Client) -> Result<Option<String>> {
+    let encryption = client.encryption();
+    let Some(user_id) = client.user_id() else {
+        return Ok(None);
+    };
+    let failed = |error: matrix_sdk::encryption::CryptoStoreError| {
+        BackendError::internal(format!("reading this device's trust: {error}"))
+    };
+    let Some(identity) = encryption
+        .get_user_identity(user_id)
+        .await
+        .map_err(failed)?
+    else {
+        return Ok(None);
+    };
+    let Some(device) = encryption.get_own_device().await.map_err(failed)? else {
+        return Ok(None);
+    };
+    Ok(verified_master(
+        identity.is_verified(),
+        device.is_cross_signed_by_owner(),
+        identity
+            .master_key()
+            .get_first_key()
+            .map(|key| key.to_base64()),
+    ))
 }
 
 /// The device the keys go to.
@@ -217,8 +254,8 @@ where
         return Ok(Carried::Untrusted);
     }
     destination.restore_backup().await;
-    // A pass of its own: what an earlier pass marked, cut short or not,
-    // says nothing of this one.
+    // Every mark an earlier pass left, cut short or not, is cleared first:
+    // that, not the pass's name, makes this pass look at every key.
     let pass = format!("{CARRIED}{sign_in}:{}", crate::util::random_id());
     source.restart().await?;
     let passes = if journal.sign_in == sign_in {
@@ -301,31 +338,7 @@ impl NewDevice<'_> {
 #[cfg_attr(not(target_family = "wasm"), matrix_sdk::async_trait)]
 impl Destination for NewDevice<'_> {
     async fn verified_under(&self) -> Result<Option<String>> {
-        let encryption = self.client().encryption();
-        let Some(user_id) = self.client().user_id() else {
-            return Ok(None);
-        };
-        let failed = |error: matrix_sdk::encryption::CryptoStoreError| {
-            BackendError::internal(format!("reading this device's trust: {error}"))
-        };
-        let Some(identity) = encryption
-            .get_user_identity(user_id)
-            .await
-            .map_err(failed)?
-        else {
-            return Ok(None);
-        };
-        let Some(device) = encryption.get_own_device().await.map_err(failed)? else {
-            return Ok(None);
-        };
-        Ok(verified_master(
-            identity.is_verified(),
-            device.is_cross_signed_by_owner(),
-            identity
-                .master_key()
-                .get_first_key()
-                .map(|key| key.to_base64()),
-        ))
+        verified_under_of(self.client()).await
     }
 
     async fn wait_for_change(&self, at_most: std::time::Duration) {
@@ -1103,5 +1116,97 @@ mod tests {
         assert!(carries_on(&*host));
         host.shared.store(true, Ordering::SeqCst);
         assert!(!carries_on(&*host));
+    }
+
+    /// A device counts as verified under its identity only when both hold:
+    /// the identity is trusted here, and the identity signed the device.
+    /// One alone will not do, either way round.
+    #[tokio::test]
+    async fn a_device_is_verified_under_its_identity_only_when_trusted_and_signed_by_it() {
+        use matrix_sdk::{ruma::device_id, test_utils::mocks::MatrixMockServer};
+
+        let server = MatrixMockServer::new().await;
+        server.mock_crypto_endpoints_preset().await;
+        let me = user_id!("@me:example.org");
+        let first = server
+            .client_builder_for_crypto_end_to_end(me, device_id!("FIRST"))
+            .build()
+            .await;
+        first
+            .encryption()
+            .bootstrap_cross_signing(None)
+            .await
+            .unwrap();
+        let master = first
+            .encryption()
+            .get_user_identity(me)
+            .await
+            .unwrap()
+            .expect("the identity")
+            .master_key()
+            .get_first_key()
+            .expect("the master key")
+            .to_base64();
+        assert_eq!(verified_under_of(&first).await.unwrap(), Some(master));
+        let trust = async |client: &Client| {
+            let encryption = client.encryption();
+            encryption.request_user_identity(me).await.unwrap();
+            let identity = encryption.get_user_identity(me).await.unwrap().unwrap();
+            let device = encryption.get_own_device().await.unwrap().unwrap();
+            (identity.is_verified(), device.is_cross_signed_by_owner())
+        };
+
+        // The identity trusted here, as recovery leaves it, and the device
+        // not signed by it.
+        let trusting = server
+            .set_up_new_device_for_encryption(&first, device_id!("TRUSTING"), vec![])
+            .await;
+        trusting
+            .encryption()
+            .request_user_identity(me)
+            .await
+            .unwrap();
+        let keys = first
+            .olm_machine_for_testing()
+            .await
+            .as_ref()
+            .unwrap()
+            .export_cross_signing_keys()
+            .await
+            .unwrap()
+            .expect("the identity's private keys");
+        trusting
+            .olm_machine_for_testing()
+            .await
+            .as_ref()
+            .unwrap()
+            .import_cross_signing_keys(keys)
+            .await
+            .unwrap();
+        assert_eq!(trust(&trusting).await, (true, false));
+        assert_eq!(verified_under_of(&trusting).await.unwrap(), None);
+
+        // The device signed by the identity, and the identity not trusted
+        // here.
+        let signed = server
+            .set_up_new_device_for_encryption(&first, device_id!("SIGNED"), vec![])
+            .await;
+        first
+            .encryption()
+            .get_device(me, device_id!("SIGNED"))
+            .await
+            .unwrap()
+            .expect("the new device, as the first one sees it")
+            .verify()
+            .await
+            .unwrap();
+        server
+            .mock_sync()
+            .ok_and_run(&signed, |builder| {
+                builder.add_change_device(me);
+            })
+            .await;
+        assert_eq!(trust(&signed).await, (false, true));
+        assert_eq!(verified_under_of(&signed).await.unwrap(), None);
     }
 }

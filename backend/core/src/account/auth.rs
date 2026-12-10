@@ -1084,9 +1084,11 @@ pub(crate) struct Retired {
 }
 
 /// The replaced logins of a slot whose stores are still on this device,
-/// latest first.
+/// latest first. A field it lacks reads as its default, as in `Journal`; a
+/// login's own fields that are not optional say which login it is and when
+/// its keys' time is up, and have none.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub(crate) struct RetiredLogins {
     pub logins: Vec<Retired>,
 }
@@ -7992,6 +7994,49 @@ pub(super) mod tests {
         .unwrap();
         let found: Vec<_> = found.iter().map(|login| login.stores.clone()).collect();
         assert_eq!(found, [Some(latest), Some(older)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record of replaced logins that a later build wrote, with a field
+    /// this build does not know and without one it does, still reads: its
+    /// logins stay listed, each with its 30-day clock, and its carry with
+    /// what it knows.
+    #[tokio::test]
+    async fn a_record_with_fields_added_or_missing_keeps_its_logins_and_their_time() {
+        let (host, dir) = native_host();
+        let me = "@me:example.org";
+        let (first, second) = (
+            Stores::name_for(&random_id()),
+            Stores::name_for(&random_id()),
+        );
+        let mut carrying = Retired {
+            keeps: RetiredKeeps::Keys,
+            ..retired(&first, me, 4)
+        };
+        carrying.carry = Some(crate::account::carry::Journal {
+            sign_in: "new-sign-in".to_owned(),
+            passes: 2,
+            imported: 7,
+            ..Default::default()
+        });
+        let logins = RetiredLogins {
+            logins: vec![carrying, retired(&second, me, 9)],
+        };
+        let mut json = serde_json::to_value(&logins).unwrap();
+        json["shownAt"] = json!(1);
+        json["logins"][0]["carry"]["skipped"] = json!(3);
+        json["logins"][0]["carry"]
+            .as_object_mut()
+            .unwrap()
+            .remove("unread");
+        json["logins"][1]["label"] = json!("phone");
+        host.save(&retained_stores_key("slot"), &json.to_string())
+            .await
+            .unwrap();
+        let read = retired_logins(host.as_ref(), "slot", Some(me))
+            .await
+            .unwrap();
+        assert_eq!(read, Some(logins));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
