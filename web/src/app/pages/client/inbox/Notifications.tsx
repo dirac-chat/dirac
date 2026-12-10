@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { Box, Chip, Icon, IconButton, Icons, Scroll, Spinner, Text, config, toRem } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
@@ -35,6 +35,7 @@ import {
   withoutUnchecked,
 } from './mergeNotifications';
 import { nextNotificationCursor } from './pagination';
+import { useHeldRows } from './useHeldRows';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 
 const PAGE_SIZE = 30;
@@ -111,27 +112,6 @@ function useKept<T>(view: string, value: T | undefined): T | undefined {
   if (value !== undefined) kept.current = { view, value };
   return value ?? (kept.current?.view === view ? kept.current.value : undefined);
 }
-
-const ROW = '[data-testid="search-result"][data-event-id]';
-
-type Anchor = { view: string; eventId: string; top: number; scrollTop: number };
-
-/**
- * The first row at least partly in sight, where it is in the scroller, and
- * the scroller's offset then.
- */
-const rowInSight = (scroller: HTMLElement, view: string): Anchor | undefined => {
-  const { top } = scroller.getBoundingClientRect();
-  const rows = scroller.querySelectorAll<HTMLElement>(ROW);
-  for (let i = 0; i < rows.length; i += 1) {
-    const rect = rows[i].getBoundingClientRect();
-    const eventId = rows[i].getAttribute('data-event-id');
-    if (eventId && rect.bottom > top) {
-      return { view, eventId, top: rect.top - top, scrollTop: scroller.scrollTop };
-    }
-  }
-  return undefined;
-};
 
 /** Neighbors in the same room make one group, as the list goes. */
 const groupByRoom = (notifications: ListedNotification[]): NotificationGroup[] =>
@@ -323,37 +303,9 @@ export function Notifications() {
     overscan: 4,
   });
 
-  // The row first in sight stays where it is when rows come or go above it,
-  // or a group above it grows or shrinks: the list never moves under the
-  // reader. The row is taken again after every render and every scroll; a
-  // render that follows a scroll (the user's, or the virtualizer's own
-  // correction) only takes it again, so scrolling is never undone.
-  const anchor = useRef<Anchor>(undefined);
-  useEffect(() => {
-    const scroller = scrollRef.current;
-    if (!scroller) return undefined;
-    const onScroll = () => {
-      anchor.current = rowInSight(scroller, viewKey);
-    };
-    scroller.addEventListener('scroll', onScroll, { passive: true });
-    return () => scroller.removeEventListener('scroll', onScroll);
-  }, [viewKey]);
-  useLayoutEffect(() => {
-    const scroller = scrollRef.current;
-    if (!scroller) return;
-    const held = anchor.current;
-    if (held && held.view === viewKey && held.scrollTop === scroller.scrollTop) {
-      const node = scroller.querySelector<HTMLElement>(
-        `${ROW}[data-event-id="${CSS.escape(held.eventId)}"]`
-      );
-      if (node) {
-        const moved =
-          node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - held.top;
-        if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
-      }
-    }
-    anchor.current = rowInSight(scroller, viewKey);
-  });
+  // The rows in sight stay where they are when newer ones come above them
+  // (`useHeldRows`).
+  useHeldRows(scrollRef, viewKey);
   const virtualItems = virtualizer.getVirtualItems();
   const pages = data?.pages;
   const nextCursor = hasNextPage && pages ? pages[pages.length - 1].nextToken : undefined;
@@ -457,7 +409,9 @@ export function Notifications() {
             <Icon src={Icons.ChevronTop} size="300" />
           </IconButton>
         </ScrollTopContainer>
-        <Scroll ref={scrollRef} hideTrack visibility="Hover">
+        {/* The browser's own scroll anchoring is off: `useHeldRows` holds the
+            rows, the same way in every browser, and the two would fight. */}
+        <Scroll ref={scrollRef} hideTrack visibility="Hover" style={{ overflowAnchor: 'none' }}>
           <PageContent>
             <PageContentCenter>
               <Box direction="Column" gap="700" data-testid="inbox-notifications">

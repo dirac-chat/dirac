@@ -11,6 +11,7 @@ import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
 import { installSwitchControls } from './support/switchControls.mjs';
 import { watchKeptShown } from './support/keptShown.mjs';
+import { addAccount, openAccount } from './support/accounts.mjs';
 
 /**
  * Home's notifications, from the Notifications row of Home's list. Home is
@@ -855,9 +856,207 @@ const checkRowsKept = async (me, friend) => {
       `${bad.length} of ${frames.length} frames lost, replaced or moved a shown row`,
     );
     assert.ok(frames.at(-1).rows > shown.length, 'the newer mention never came');
+
+    // At the very top of the list a newer row simply shows at the top while
+    // nobody is at the list; with the pointer over it, or a finger on it,
+    // the rows under it hold and the newer row shows once it is gone.
+    const scroller = await list.evaluateHandle((node) => {
+      let box = node;
+      while (box && !['auto', 'scroll'].includes(getComputedStyle(box).overflowY)) {
+        box = box.parentElement;
+      }
+      return box;
+    });
+    const header = page.getByText('Notification Messages', { exact: true });
+    const away = async () => {
+      const box = await header.boundingBox();
+      await page.mouse.move(box.x + 2, box.y + 2);
+    };
+    const toTop = async () => {
+      await scroller.evaluate((box) => {
+        box.scrollTop = 0; // eslint-disable-line no-param-reassign
+      });
+      await delay(500);
+    };
+    const firstInSight = () =>
+      scroller.evaluate((box) => {
+        const { top } = box.getBoundingClientRect();
+        const rows = [...box.querySelectorAll('[data-testid="search-result"][data-event-id]')];
+        const first = rows.find((node) => node.getBoundingClientRect().bottom > top);
+        return {
+          id: first?.getAttribute('data-event-id'),
+          top: first ? Math.round(first.getBoundingClientRect().top - top) : null,
+          scrollTop: box.scrollTop,
+        };
+      });
+    const showsAtTop = async (id) =>
+      eventually(async () => {
+        const seen = await firstInSight();
+        return seen.id === id && seen.scrollTop < 1;
+      }, PATIENCE);
+    const topOf = (id) =>
+      scroller.evaluate(
+        (box, eventId) => {
+          const node = box.querySelector(
+            `[data-testid="search-result"][data-event-id="${eventId}"]`,
+          );
+          return node
+            ? Math.round(node.getBoundingClientRect().top - box.getBoundingClientRect().top)
+            : null;
+        },
+        id,
+      );
+    // The row under the reader stays where it was, and the newer row is
+    // held above it.
+    const heldFor = async (before, id, what) => {
+      await row(id).waitFor({ state: 'attached', ...PATIENCE });
+      await delay(1000);
+      const top = await topOf(before.id);
+      const scrollTop = await scroller.evaluate((box) => box.scrollTop);
+      assert.ok(
+        top !== null && Math.abs(top - before.top) <= 1,
+        `${what}: the row under the reader moved (${JSON.stringify({ before, top, scrollTop })})`,
+      );
+      assert.ok(scrollTop > 0, `${what}: the newer row was not held above`);
+    };
+
+    await away();
+    await page.evaluate(() => document.activeElement?.blur());
+    await toTop();
+    const atTop = await mention(shed, 'Oars number 6 are drying');
+    await row(atTop).waitFor({ state: 'attached', ...PATIENCE });
+    await showsAtTop(atTop);
+
+    const hovered = await firstInSight();
+    const rowBox = await row(hovered.id).boundingBox();
+    await page.mouse.move(rowBox.x + rowBox.width / 2, rowBox.y + rowBox.height / 2);
+    const underPointer = await mention(shed, 'Oars number 7 are drying');
+    await heldFor(hovered, underPointer, 'pointer');
+    await away();
+    await showsAtTop(underPointer);
+
+    const touchable = await page.evaluate(() => typeof TouchEvent === 'function');
+    if (touchable) {
+      const touched = await firstInSight();
+      await scroller.evaluate((box) =>
+        box.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [] })),
+      );
+      const underFinger = await mention(shed, 'Oars number 8 are drying');
+      await heldFor(touched, underFinger, 'touch');
+      await scroller.evaluate((box) =>
+        box.dispatchEvent(new TouchEvent('touchend', { bubbles: true, touches: [] })),
+      );
+      await showsAtTop(underFinger);
+    }
+    await scroller.dispose();
   } finally {
     await page.setViewportSize(wide ?? { width: 1280, height: 720 });
   }
+};
+
+// Two accounts signed in at once: each account's inbox lists only its own
+// rows, and keeps them on screen, in the same elements, while a new message
+// and a new mention in its room are checked; switching to the other account
+// and back shows each its own list again.
+const checkTwoAccounts = async (me, friend, second, secondAccount) => {
+  listNotifications = undefined;
+  const lock = await friend.createRoom({ name: 'Lock keeper', preset: 'public_chat' });
+  await second.join(lock);
+  const mentionSecond = (body) =>
+    friend.sendEvent(lock, 'm.room.message', {
+      msgtype: 'm.text',
+      body,
+      'm.mentions': { user_ids: [second.userId] },
+    });
+  const first = await mentionSecond('The gates open at noon');
+  // The first account's own row, in a room it never opened.
+  const weir = await friend.createRoom({ name: 'Weir', preset: 'public_chat' });
+  await me.join(weir);
+  const own = await friend.sendEvent(weir, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'The weir needs clearing',
+    'm.mentions': { user_ids: [me.userId] },
+  });
+
+  const list = page.getByTestId('inbox-notifications');
+  const row = (id) => list.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
+  const listed = (id) =>
+    eventually(
+      async () => {
+        if ((await row(id).count()) > 0) return true;
+        await page.getByRole('button', { name: 'Refresh' }).click();
+        return false;
+      },
+      { ...PATIENCE, every: 3000 },
+    );
+  await openHomeNotifications(page);
+  await listed(own);
+  await delay(1500);
+  const shownIds = () =>
+    list
+      .locator('[data-testid="search-result"]')
+      .evaluateAll((rows) => rows.map((node) => node.getAttribute('data-event-id')));
+  const ownRows = await shownIds();
+
+  await addAccount(page, secondAccount, PATIENCE);
+  await openHomeNotifications(page);
+  await listed(first);
+  const onlyRoom = async (roomId) => {
+    const rooms = await list
+      .locator('[data-testid="search-result-group"]')
+      .evaluateAll((groups) => groups.map((group) => group.getAttribute('data-room-id')));
+    assert.ok(rooms.length > 0, 'no rows listed');
+    assert.deepEqual([...new Set(rooms)], [roomId], 'rows of another account are listed');
+  };
+  await onlyRoom(lock);
+
+  // Every frame keeps the row shown, in the same element.
+  await page.evaluate((id) => {
+    const node = document.querySelector(`[data-testid="search-result"][data-event-id="${id}"]`);
+    const frames = [];
+    Reflect.set(window, 'accountFrames', frames);
+    const tick = () => {
+      if (Reflect.get(window, 'accountFrames') !== frames) return;
+      frames.push(node.isConnected);
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, first);
+  await friend.send(lock, 'The water is rising');
+  const next = await mentionSecond('The gates are open');
+  await row(next).waitFor({ state: 'attached', ...PATIENCE });
+  await delay(1500);
+  const frames = await page.evaluate(() => {
+    const seen = Reflect.get(window, 'accountFrames');
+    Reflect.set(window, 'accountFrames', undefined);
+    return seen;
+  });
+  assert.ok(frames.length > 10, `too few frames: ${frames.length}`);
+  assert.equal(
+    frames.filter((shown) => !shown).length,
+    0,
+    `the second account's row left the screen in ${frames.length} frames`,
+  );
+
+  // The first account's inbox has its own rows, none of the second's.
+  await openAccount(page, me.userId, PATIENCE);
+  await openHomeNotifications(page);
+  await listed(own);
+  await eventually(async () => {
+    const shown = await shownIds();
+    return ownRows.every((id) => shown.includes(id));
+  }, PATIENCE).catch(async (error) => {
+    console.error(`before ${JSON.stringify(ownRows)} after ${JSON.stringify(await shownIds())}`);
+    throw error;
+  });
+  assert.equal(await list.locator(`[data-room-id="${lock}"]`).count(), 0);
+
+  // And back: the second account's rows again, only its own.
+  await openAccount(page, second.userId, PATIENCE);
+  await openHomeNotifications(page);
+  await row(first).waitFor(PATIENCE);
+  await row(next).waitFor(PATIENCE);
+  await onlyRoom(lock);
 };
 
 // A mention from someone the account then ignores, on another device,
@@ -1188,6 +1387,7 @@ const run = async () => {
   await checkEditedMention(me, friend);
   if (accounts.length > 3) await checkIgnoredSender(me, await device(homeserver, accounts[3]));
   if (accounts.length > 3) await checkFailedCheck(me, await device(homeserver, accounts[3]));
+  if (neighbor) await checkTwoAccounts(me, friend, neighbor, accounts[2]);
   assert.deepEqual(errors, []);
 };
 
@@ -1198,6 +1398,9 @@ try {
     // What the page showed when a step failed says more than the failure.
     const text = page ? await page.evaluate(() => document.body.innerText).catch(() => '') : '';
     if (page) console.error(['URL', page.url()].join(': '));
+    if (page && process.env.ROOM_TEST_SCREENSHOT) {
+      await page.screenshot({ path: `${process.env.ROOM_TEST_SCREENSHOT}-inbox-failure.png` }).catch(() => {});
+    }
     console.error(['PAGE', text.slice(0, 1500)].join(': '));
     const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
     console.error(['ERRORS', JSON.stringify(errors)].join(': '));
@@ -1220,6 +1423,7 @@ try {
       editedMention: true,
       ignoredSender: accounts.length > 3,
       failedCheck: accounts.length > 3,
+      twoAccounts: accounts.length > 2,
     }),
   );
 } finally {
