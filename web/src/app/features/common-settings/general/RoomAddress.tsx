@@ -363,7 +363,7 @@ export function RoomLocalAddresses({ permissions }: { permissions: RoomPermissio
 
   const [expand, setExpand] = useState(false);
 
-  const { localAliasesState, addLocalAlias, removeLocalAlias } = useLocalAliases(roomId);
+  const { localAliases, addLocalAlias, removeLocalAlias } = useLocalAliases(roomId);
 
   return (
     <SequenceCard
@@ -396,28 +396,30 @@ export function RoomLocalAddresses({ permissions }: { permissions: RoomPermissio
       />
       {expand && (
         <CutoutCard variant="Surface" style={{ padding: config.space.S300 }}>
-          {localAliasesState.status === AsyncStatus.Loading && (
+          {localAliases.loading && (
             <Box gap="100">
               <Spinner variant="Secondary" size="100" />
               <Text size="T200">Loading...</Text>
             </Box>
           )}
-          {localAliasesState.status === AsyncStatus.Success &&
-            (localAliasesState.data.length === 0 ? (
+          {localAliases.data &&
+            (localAliases.data.length === 0 ? (
               <Box direction="Column" gap="100">
                 <Text size="L400">No Addresses</Text>
               </Box>
             ) : (
               <LocalAddressesList
-                localAliases={localAliasesState.data}
+                localAliases={localAliases.data}
                 removeLocalAlias={removeLocalAlias}
                 canEditCanonical={canEditCanonical}
               />
             ))}
-          {localAliasesState.status === AsyncStatus.Error && (
+          {localAliases.error !== undefined && (
             <Box gap="100">
               <Text size="T200" style={{ color: color.Critical.Main }}>
-                {localAliasesState.error.message}
+                {localAliases.error instanceof Error
+                  ? localAliases.error.message
+                  : 'Could not load the addresses.'}
               </Text>
             </Box>
           )}

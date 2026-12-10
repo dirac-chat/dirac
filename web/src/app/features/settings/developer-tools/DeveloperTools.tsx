@@ -8,7 +8,7 @@ import { SettingTile } from '../../../components/setting-tile';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useAccount, useStreamItem } from '../../../../backend/hooks';
-import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { AsyncStatus, lastData, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { AccountDataList } from '../../common-settings/developer-tools/AccountDataList';
 import { useDeveloperAccountData } from '../../common-settings/developer-tools/useDeveloperAccountData';
 import { AccountDataEditor } from '../../common-settings/developer-tools/AccountDataEditor';
@@ -28,7 +28,7 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
   const { list: accountData, save: submitAccountData } = useDeveloperAccountData(
     developerTools && expand
   );
-  const data = accountData.status === AsyncStatus.Success ? accountData.data : undefined;
+  const data = lastData(accountData);
   // The native host copies a token only while this page shows the account
   // with the switch on.
   useEffect(() => {

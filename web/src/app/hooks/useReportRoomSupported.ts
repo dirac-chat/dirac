@@ -1,5 +1,5 @@
 import { useCallback, useEffect } from 'react';
-import { AsyncStatus, useAsyncCallback } from './useAsyncCallback';
+import { lastData, useAsyncCallback } from './useAsyncCallback';
 import { useCommand } from '../../backend/hooks';
 
 /** Where a room is reported, by what the homeserver offers. */
@@ -27,5 +27,5 @@ export const useReportRoomSupported = (): ((roomId: string) => string) | undefin
     load().catch(() => undefined);
   }, [load]);
 
-  return state.status === AsyncStatus.Success ? state.data : undefined;
+  return lastData(state);
 };

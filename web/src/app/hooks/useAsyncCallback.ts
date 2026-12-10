@@ -13,8 +13,14 @@ export type AsyncIdle = {
   status: AsyncStatus.Idle;
 };
 
-export type AsyncLoading = {
+/**
+ * A call on its way. When the same callback answered before, `previous` is
+ * that answer, for a view to keep showing (`data ?? previous`) instead of
+ * a loading state while it reads again.
+ */
+export type AsyncLoading<D = unknown> = {
   status: AsyncStatus.Loading;
+  previous?: D;
 };
 
 export type AsyncSuccess<D> = {
@@ -27,7 +33,32 @@ export type AsyncError<E = unknown> = {
   error: E;
 };
 
-export type AsyncState<D, E = unknown> = AsyncIdle | AsyncLoading | AsyncSuccess<D> | AsyncError<E>;
+export type AsyncState<D, E = unknown> =
+  | AsyncIdle
+  | AsyncLoading<D>
+  | AsyncSuccess<D>
+  | AsyncError<E>;
+
+/** The last answer a state carries: its data, or what it is reloading. */
+export const lastData = <D, E>(state: AsyncState<D, E>): D | undefined => {
+  if (state.status === AsyncStatus.Success) return state.data;
+  if (state.status === AsyncStatus.Loading) return state.previous;
+  return undefined;
+};
+
+/**
+ * The next state. A call on its way keeps the last answer when `same`: the
+ * call is the one that gave it (an answer of another room or account is
+ * never kept).
+ */
+export const nextAsyncState = <D, E>(
+  last: AsyncState<D, E>,
+  next: AsyncState<D, E>,
+  same = true
+): AsyncState<D, E> =>
+  next.status === AsyncStatus.Loading
+    ? { status: AsyncStatus.Loading, previous: same ? lastData(last) : undefined }
+    : next;
 
 export type AsyncCallback<TArgs extends unknown[], TData> = (...args: TArgs) => Promise<TData>;
 
@@ -102,8 +133,19 @@ export const useAsyncCallback = <TData, TError, TArgs extends unknown[]>(
   const [state, setState] = useState<AsyncState<TData, TError>>({
     status: AsyncStatus.Idle,
   });
+  // Which callback gave the last answer: a new one (another room, another
+  // account) starts without it.
+  const answeredBy = useRef<AsyncCallback<TArgs, TData>>(undefined);
+  const keepPrevious = useCallback(
+    (next: AsyncState<TData, TError>) => {
+      const same = answeredBy.current === asyncCallback;
+      if (next.status === AsyncStatus.Success) answeredBy.current = asyncCallback;
+      setState((last) => nextAsyncState(last, next, same));
+    },
+    [asyncCallback]
+  );
 
-  const callback = useAsync(asyncCallback, setState);
+  const callback = useAsync(asyncCallback, keepPrevious);
 
   return [state, callback];
 };

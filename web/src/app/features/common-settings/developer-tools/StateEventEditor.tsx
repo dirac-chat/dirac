@@ -25,6 +25,7 @@ import { Cursor } from '../../../plugins/text-area';
 import {
   AsyncStatus,
   useAsyncCallback,
+  lastData,
   useAsyncCallbackValue,
 } from '../../../hooks/useAsyncCallback';
 import { syntaxErrorPosition } from '../../../utils/dom';
@@ -259,7 +260,7 @@ export function StateEventEditor({ event, requestClose }: StateEventEditorProps)
       return isEventContent(raw) ? { eventId: currentId, raw } : undefined;
     }, [command, currentId, event.event_id, roomId])
   );
-  const raw = source.status === AsyncStatus.Success ? source.data : undefined;
+  const raw = lastData(source);
   const eventJSONStr = current
     ? JSON.stringify(
         {

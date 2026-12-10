@@ -3,7 +3,7 @@ import { Box, Text, Icon, Icons, Button, MenuItem, Spinner } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import { AsyncState, AsyncStatus } from '../../../hooks/useAsyncCallback';
+import { AsyncState, AsyncStatus, lastData } from '../../../hooks/useAsyncCallback';
 import type { EventContent } from './developerData';
 import { CutoutCard } from '../../../components/cutout-card';
 
@@ -23,7 +23,8 @@ export function AccountDataList({
   onExpandToggle,
   onSelect,
 }: AccountDataListProps) {
-  const types = data.status === AsyncStatus.Success ? data.data : undefined;
+  // A list read again keeps what it showed until the new answer.
+  const types = lastData(data);
 
   return (
     <SequenceCard
@@ -51,7 +52,7 @@ export function AccountDataList({
           </Button>
         }
       />
-      {expand && data.status === AsyncStatus.Loading && (
+      {expand && data.status === AsyncStatus.Loading && !types && (
         <Spinner variant="Primary" fill="Solid" size="300" />
       )}
       {expand && data.status === AsyncStatus.Error && (

@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useMemo } from 'react';
-import { AsyncState, useAsyncCallback } from './useAsyncCallback';
+import { useCallback, useMemo } from 'react';
 import { useAlive } from './useAlive';
+import { KeptRead, useKeptRead } from './useKeptRead';
 import { StateEvent } from '../../types/matrix/room';
-import { useAccount, useCommand, useStreamItem } from '../../backend/hooks';
-import { BackendError } from '../../backend/client';
+import { useAccount, useCommand, useSignIn, useStreamItem } from '../../backend/hooks';
 
 type CanonicalAliasContent = {
   alias?: string;
@@ -112,30 +111,33 @@ export const usePublishUnpublishAliases = (
   };
 };
 
-/** The addresses the account's homeserver has for a room. */
+/**
+ * The addresses the account's homeserver has for a room. The list stays on
+ * screen while it is read again after an address is added or removed.
+ */
 export const useLocalAliases = (
   roomId: string
 ): {
-  localAliasesState: AsyncState<string[], BackendError>;
+  localAliases: KeptRead<string[]>;
   addLocalAlias: (alias: string) => Promise<void>;
   removeLocalAlias: (alias: string) => Promise<void>;
 } => {
   const command = useCommand();
+  const account = useAccount();
+  const signIn = useSignIn();
   const alive = useAlive();
 
-  const [aliasesState, loadAliases] = useAsyncCallback<string[], BackendError, []>(
-    useCallback(async () => {
+  const localAliases = useKeptRead({
+    view: [account, signIn ?? null, 'room-aliases', roomId],
+    read: useCallback(async () => {
       const answer = (await command('raw.request', {
         method: 'GET',
         path: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/aliases`,
       })) as { aliases?: string[] } | null;
       return answer?.aliases ?? [];
-    }, [command, roomId])
-  );
-
-  useEffect(() => {
-    loadAliases().catch(() => undefined);
-  }, [loadAliases]);
+    }, [command, roomId]),
+  });
+  const { refetch } = localAliases;
 
   const addLocalAlias = useCallback(
     async (alias: string) => {
@@ -144,9 +146,9 @@ export const useLocalAliases = (
         path: `/_matrix/client/v3/directory/room/${encodeURIComponent(alias)}`,
         body: { room_id: roomId },
       });
-      if (alive()) await loadAliases();
+      if (alive()) await refetch();
     },
-    [command, roomId, loadAliases, alive]
+    [command, roomId, refetch, alive]
   );
 
   const removeLocalAlias = useCallback(
@@ -155,13 +157,13 @@ export const useLocalAliases = (
         method: 'DELETE',
         path: `/_matrix/client/v3/directory/room/${encodeURIComponent(alias)}`,
       });
-      if (alive()) await loadAliases();
+      if (alive()) await refetch();
     },
-    [command, loadAliases, alive]
+    [command, refetch, alive]
   );
 
   return {
-    localAliasesState: aliasesState,
+    localAliases,
     addLocalAlias,
     removeLocalAlias,
   };

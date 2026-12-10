@@ -4,7 +4,7 @@ import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { useCommand } from '../../../../backend/hooks';
-import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { lastData, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 
 type ThreePids = { threepids?: { medium: string; address: string }[] };
 
@@ -20,8 +20,7 @@ export function ContactInformation() {
       [command]
     )
   );
-  const threePIds =
-    threePIdsState.status === AsyncStatus.Success ? threePIdsState.data?.threepids : undefined;
+  const threePIds = lastData(threePIdsState)?.threepids;
 
   const emailIds = threePIds?.filter((id) => id.medium === 'email');
 

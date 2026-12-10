@@ -22,7 +22,7 @@ import { settingsAtom } from '../../../state/settings';
 import { copyToClipboard } from '../../../utils/dom';
 import { useCommand } from '../../../../backend/hooks';
 import { useSettingsRoom } from '../settingsRoom';
-import { AsyncStatus, useAsyncCallbackValue } from '../../../hooks/useAsyncCallback';
+import { AsyncStatus, lastData, useAsyncCallbackValue } from '../../../hooks/useAsyncCallback';
 import { StateEventEditor } from './StateEventEditor';
 import { SendRoomEvent } from './SendRoomEvent';
 import { CutoutCard } from '../../../components/cutout-card';
@@ -58,8 +58,9 @@ export function RoomDeveloperTools({ requestClose }: DeveloperToolsProps) {
     developerTools && expandAccountData,
     roomId
   );
-  const state = roomState.status === AsyncStatus.Success ? roomState.data : undefined;
-  const data = accountData.status === AsyncStatus.Success ? accountData.data : undefined;
+  // Read again after a save, the lists keep what they showed meanwhile.
+  const state = lastData(roomState);
+  const data = lastData(accountData);
 
   const handleStateSaved = useCallback(() => {
     reloadState().catch(() => undefined);
@@ -217,7 +218,7 @@ export function RoomDeveloperTools({ requestClose }: DeveloperToolsProps) {
                         </Button>
                       }
                     />
-                    {expandState && roomState.status === AsyncStatus.Loading && (
+                    {expandState && roomState.status === AsyncStatus.Loading && !state && (
                       <Spinner variant="Primary" fill="Solid" size="300" />
                     )}
                     {expandState && roomState.status === AsyncStatus.Error && (

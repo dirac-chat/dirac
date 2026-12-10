@@ -22,12 +22,11 @@ export function RoomPublish({ permissions }: RoomPublishProps) {
   const content = useRoomStateContent<{ join_rule?: string }>(StateEvent.RoomJoinRules);
   const rule: ExtendedJoinRules = (content?.join_rule as ExtendedJoinRules) ?? JoinRule.Invite;
 
-  const { visibilityState, setVisibility } = useRoomDirectoryVisibility(roomId);
+  const { visibility, setVisibility } = useRoomDirectoryVisibility(roomId);
 
   const [toggleState, toggleVisibility] = useAsyncCallback(setVisibility);
 
-  const loading =
-    visibilityState.status === AsyncStatus.Loading || toggleState.status === AsyncStatus.Loading;
+  const toggling = toggleState.status === AsyncStatus.Loading;
   const validRule =
     rule === JoinRule.Public || rule === JoinRule.Knock || rule === 'knock_restricted';
 
@@ -47,20 +46,22 @@ export function RoomPublish({ permissions }: RoomPublishProps) {
         }
         after={
           <Box gap="200" alignItems="Center">
-            {loading && <Spinner variant="Secondary" />}
-            {!loading && visibilityState.status === AsyncStatus.Success && (
+            {(visibility.loading || toggling) && <Spinner variant="Secondary" />}
+            {visibility.data !== undefined && (
               <Switch
-                value={visibilityState.data}
+                value={visibility.data}
                 onChange={toggleVisibility}
-                disabled={!canEditCanonical || !validRule}
+                disabled={!canEditCanonical || !validRule || toggling || visibility.refreshing}
               />
             )}
           </Box>
         }
       >
-        {visibilityState.status === AsyncStatus.Error && (
+        {visibility.error !== undefined && (
           <Text style={{ color: color.Critical.Main }} size="T200">
-            {(visibilityState.error as Error).message}
+            {visibility.error instanceof Error
+              ? visibility.error.message
+              : 'Could not load the directory listing.'}
           </Text>
         )}
 

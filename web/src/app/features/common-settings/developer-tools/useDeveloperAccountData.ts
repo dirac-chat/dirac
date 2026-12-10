@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { useAccount, useCommand, useStreamItems, useStreamStatus } from '../../../../backend/hooks';
-import { AsyncState, AsyncStatus, useAsync } from '../../../hooks/useAsyncCallback';
+import { AsyncState, AsyncStatus, nextAsyncState, useAsync } from '../../../hooks/useAsyncCallback';
 import { EventContent, isEventContent, readDeveloperAccountData } from './developerData';
 
 export function useDeveloperAccountData(expanded: boolean, roomId?: string) {
@@ -15,7 +15,11 @@ export function useDeveloperAccountData(expanded: boolean, roomId?: string) {
   });
   const load = useAsync(
     useCallback(() => readDeveloperAccountData(command, roomId), [command, roomId]),
-    setFallback
+    useCallback(
+      (next: AsyncState<Map<string, EventContent>>) =>
+        setFallback((last) => nextAsyncState(last, next)),
+      []
+    )
   );
   useEffect(() => {
     if (expanded && status === 'ended') load().catch(() => undefined);
@@ -28,7 +32,11 @@ export function useDeveloperAccountData(expanded: boolean, roomId?: string) {
     });
     return result;
   }, [entries]);
-  let list: AsyncState<Map<string, EventContent>> = { status: AsyncStatus.Loading };
+  // While the stream opens again, what it held stays shown.
+  let list: AsyncState<Map<string, EventContent>> = {
+    status: AsyncStatus.Loading,
+    previous: entries.length > 0 ? data : undefined,
+  };
   if (status === 'ready') list = { status: AsyncStatus.Success, data };
   if (status === 'ended') list = fallback;
 
