@@ -6568,6 +6568,41 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Changes to an account's summary made at the same time all stay: the
+    /// sync's own never takes back the "Ready" a login has just shown.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn changes_to_a_summary_made_at_once_all_stay() {
+        let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
+        let host: Arc<dyn Host> = Arc::new(DirHost::new(&dir, "Dirac test"));
+        let account = AccountBackend::new(host, "slot", Arc::new(Recorded::default()));
+        drop(account.inner.lifecycle.lock().await);
+        const EACH: u32 = 20_000;
+        let writers: Vec<_> = (0..4)
+            .map(|which| {
+                let inner = account.inner.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..EACH {
+                        inner.update_summary(|s| {
+                            if which % 2 == 0 {
+                                s.order += 1;
+                            } else {
+                                s.unread.notifications += 1;
+                            }
+                        });
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().expect("wrote");
+        }
+        let shown = account.current_summary();
+        assert_eq!(shown.order, 2 * EACH);
+        assert_eq!(shown.unread.notifications, 2 * EACH);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Nothing an account stores for a sign-in brings it back once it was
     /// signed out: a token refreshed late does not store the session again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

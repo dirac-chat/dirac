@@ -1712,12 +1712,15 @@ impl Inner {
         }
     }
 
+    /// Changes the summary under its lock, so that changes made at the same
+    /// time (the sync's state, a login's "Ready") never undo each other. `f`
+    /// must not read the summary itself.
     pub(crate) fn update_summary(&self, f: impl FnOnce(&mut AccountSummary)) {
-        let mut summary = self.summary.get();
-        f(&mut summary);
-        if summary != self.summary.get() {
-            self.summary.set(summary);
-        }
+        self.summary.update_if(|summary| {
+            let before = summary.clone();
+            f(summary);
+            *summary != before
+        });
     }
 
     fn dispatch<'a>(
