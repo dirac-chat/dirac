@@ -415,7 +415,8 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
   useEffect(() => {
     const eventId = cursor.current;
     const scroll = scrollRef.current;
-    if (!eventId || !scroll || loading) return undefined;
+    // Nothing is searched before the login and the index are known.
+    if (!eventId || !scroll || loading || (!encryptedOn && !publicOn)) return undefined;
     if (!merged.rows.some((row) => row.item.event.event_id === eventId)) {
       const side = merged.next === undefined ? undefined : sides[merged.next];
       if (side && side.hasNextPage && loadedPages < CURSOR_PAGES * 2) side.fetchNextPage();

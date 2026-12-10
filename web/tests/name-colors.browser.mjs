@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
+import { openRoomSearchPage } from './support/searchResults.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -179,7 +180,7 @@ const run = async (page) => {
   };
   const membersBefore = await memberColors();
   const searchColors = async () => {
-    await page.getByRole('button', { name: 'Search in this room' }).click();
+    await openRoomSearchPage(page, PATIENCE);
     const input = page.locator('input[name="searchInput"]');
     await input.fill('crimson');
     const result = page
@@ -254,7 +255,8 @@ const run = async (page) => {
 
   // The member list and search results are as they were.
   assert.deepEqual(await memberColors(), membersBefore, 'member list names keep their colors');
-  await drawer.getByRole('button', { name: 'Close members' }).click();
+  await page.getByRole('button', { name: 'Members', exact: true }).click();
+  await drawer.waitFor({ state: 'detached' });
   assert.equal(await searchColors(), searchBefore, 'search results are unchanged');
 
   // A reload has the colors in the first frame the names are drawn in.

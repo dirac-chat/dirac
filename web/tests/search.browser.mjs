@@ -5,7 +5,11 @@
 
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { loadedResults, scrollResultsToEnd } from './support/searchResults.mjs';
+import {
+  loadedResults,
+  openRoomSearchPage,
+  scrollResultsToEnd,
+} from './support/searchResults.mjs';
 import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -276,8 +280,7 @@ const run = async () => {
   await page.getByTestId('thread-header').waitFor({ state: 'detached', ...PATIENCE });
 
   // The room's header searches the room alone.
-  await page.getByRole('button', { name: 'Search in this room' }).click();
-  await page.locator('input[name="searchInput"]').waitFor(PATIENCE);
+  await openRoomSearchPage(page, PATIENCE);
   assert.ok(page.url().includes('rooms='));
   await search('lantern', harbor);
   assert.equal(await groups.count(), 1);

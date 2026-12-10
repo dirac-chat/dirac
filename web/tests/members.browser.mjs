@@ -177,13 +177,16 @@ const run = async (page) => {
     .evaluateAll((rows) => rows.map((element) => element.getAttribute('data-user-id')));
   assert.deepEqual(order, [me.userId, friend.userId]);
 
-  // It closes and opens again, and a wide window remembers which.
-  await drawer.getByRole('button', { name: 'Close members' }).click();
+  // It closes and opens again from the header, and a wide window remembers
+  // which. The search bar of the room's header sits at the column's top.
+  await page.getByTestId('header-search-bar').first().waitFor(PATIENCE);
+  await membersButton.click();
   await drawer.waitFor({ state: 'detached' });
   await membersButton.click();
   await drawer.waitFor();
 
-  // A search narrows it down.
+  // A search narrows it down: the member count's magnifier swaps the field in.
+  await drawer.getByRole('button', { name: 'Find a member' }).click();
   const search = drawer.locator('#members-drawer-search');
   await search.fill(localpart(friend.userId));
   await drawer.getByText('1 Result').waitFor(PATIENCE);

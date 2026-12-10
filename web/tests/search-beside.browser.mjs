@@ -1,0 +1,496 @@
+// Message search beside the room, on web and desktop: the room header's
+// search bar at the top of the member column, the results in a column beside
+// the timeline (never over it), one list for a whole space from both
+// searches (this device's index for an encrypted room, the homeserver for
+// the others), rows that follow deletions and edits while the column is
+// open, results opened in the timeline with the column kept, Back, a visit
+// elsewhere and a reload, a window too narrow for the column, and a phone,
+// which keeps the full-page search. It needs what the `search` suite needs;
+// see the README.
+
+import assert from 'node:assert/strict';
+import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import {
+  continueForNow,
+  device,
+  eventually,
+  goOnUnverified,
+  keepLinkPreviewsOff,
+  waitForLinkPreviewsOff,
+} from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 2) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser = await launchBackendBrowser(browserName);
+const PATIENCE = { timeout: 60_000 };
+/** Messages in the room that are not encrypted, before the account signs in. */
+const EARLY = 40;
+/** Messages in each room, one after the other, once the account is signed in. */
+const LATE = 5;
+
+const errors = [];
+const steps = [];
+/** @type {import('playwright-core').Page | undefined} */
+let page;
+const step = (what, seen) => {
+  steps.push(what);
+  console.log(`ok ${what}${seen ? ` ${JSON.stringify(seen)}` : ''}`);
+};
+
+const appConfig = {
+  defaultHomeserver: 0,
+  homeserverList: [homeserver],
+  allowCustomHomeservers: false,
+  hashRouter: { enabled: true, basename: '/' },
+};
+
+const run = async () => {
+  const me = await device(homeserver, accounts[0]);
+  const friend = await device(homeserver, accounts[1]);
+  await me.setAccountData('m.direct', {});
+  const space = await me.createRoom({
+    name: 'Harbor',
+    preset: 'public_chat',
+    creation_content: { type: 'm.space' },
+  });
+  await friend.join(space);
+  const deck = await me.createRoom({ name: 'Deck', preset: 'public_chat' });
+  await friend.join(deck);
+  const cabin = await me.createRoom({
+    name: 'Cabin',
+    preset: 'private_chat',
+    initial_state: [
+      { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+    ],
+  });
+  await me.invite(cabin, friend.userId);
+  await friend.join(cabin);
+  await me.setState(space, 'm.space.child', deck, { via: [me.server] });
+  await me.setState(space, 'm.space.child', cabin, { via: [me.server] });
+  const early = [];
+  for (let i = 1; i <= EARLY; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    early.push(await (i % 2 ? me : friend).send(deck, `lantern on deck at bell ${i}`));
+  }
+
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.route('**/config.json', (route) => route.fulfill({ json: appConfig }));
+  page = await context.newPage();
+  const p = page;
+  await keepLinkPreviewsOff(p);
+  await goOnUnverified(p);
+  p.on('pageerror', (error) => errors.push(error.message));
+  await p.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
+  await p.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await p.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await p.getByRole('button', { name: 'Login', exact: true }).click();
+  await p.locator(`[data-id="${space}"]`).first().waitFor(PATIENCE);
+  await p
+    .getByTestId('verify-later')
+    .waitFor({ timeout: 20_000 })
+    .then(() => continueForNow(p, PATIENCE))
+    .catch(() => {});
+
+  // Sent while the account is signed in, so that this device indexes the
+  // encrypted room's as they arrive: one room, then the other.
+  const late = [];
+  for (let i = 1; i <= LATE; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    late.push({ id: await friend.send(deck, `lantern deck late ${i}`), room: deck });
+    // eslint-disable-next-line no-await-in-loop
+    late.push({ id: await friend.send(cabin, `lantern cabin late ${i}`), room: cabin });
+  }
+
+  await p.locator(`[data-id="${space}"]`).first().click();
+  await p.locator(`[data-room-id="${deck}"]`).first().click();
+  await p.getByTestId('room-title').getByText('Deck', { exact: true }).waitFor(PATIENCE);
+
+  // The member column, open: the search bar heads it, then the member count
+  // with its magnifier; no title with a close button of its own.
+  const membersButton = p.getByRole('button', { name: 'Members', exact: true });
+  const drawer = p.getByTestId('members-drawer');
+  if ((await drawer.count()) === 0) await membersButton.click();
+  await drawer.waitFor(PATIENCE);
+  await drawer.getByTestId('header-search-bar').waitFor(PATIENCE);
+  await drawer.getByText('2 Members', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await drawer.getByRole('button', { name: 'Close members' }).count(), 0);
+  assert.equal(await p.getByRole('button', { name: 'Search in this room' }).count(), 0);
+  step('bar heads the member column');
+
+  const bar = () => p.getByRole('textbox', { name: 'Search messages' }).first();
+  const column = p.getByTestId('search-column');
+  const row = (id) => column.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
+  const rowIds = () =>
+    column
+      .locator('[data-testid="search-result"]')
+      .evaluateAll((rows) => rows.map((element) => element.getAttribute('data-event-id')));
+  const rowTop = (id) =>
+    p.evaluate((eventId) => {
+      const element = document.querySelector(
+        `[data-testid="search-column"] [data-testid="search-result"][data-event-id="${eventId}"]`
+      );
+      return element ? Math.round(element.getBoundingClientRect().top) : null;
+    }, id);
+  /** The row's place on screen, once it holds still. */
+  const stillTop = async (id) => {
+    let last = await rowTop(id);
+    for (let still = 0, i = 0; still < 3 && i < 25; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await p.waitForTimeout(200);
+      // eslint-disable-next-line no-await-in-loop
+      const now = await rowTop(id);
+      still = now === last ? still + 1 : 0;
+      last = now;
+    }
+    return last;
+  };
+  const scrollColumn = (to) =>
+    p.evaluate((target) => {
+      const first = document.querySelector(
+        '[data-testid="search-column"] [data-testid="search-result"]'
+      );
+      let scroller = first?.parentElement ?? null;
+      while (
+        scroller &&
+        !(
+          scroller.scrollHeight > scroller.clientHeight + 1 &&
+          ['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)
+        )
+      ) {
+        scroller = scroller.parentElement;
+      }
+      if (scroller) scroller.scrollTop = target === 'end' ? scroller.scrollHeight : target;
+    }, to);
+
+  // Focus opens the main filters; Enter searches the whole space.
+  await bar().click();
+  await p.getByTestId('header-search-filters').waitFor(PATIENCE);
+  await p.getByTestId('header-search-filters').getByText('All of Harbor').waitFor(PATIENCE);
+  await bar().fill('lantern');
+  await bar().press('Enter');
+  await column.waitFor(PATIENCE);
+  await drawer.waitFor({ state: 'detached', ...PATIENCE });
+  // The homeserver indexes what was just sent in a moment, and this device's
+  // index takes the encrypted room's as they come: asked again until both show.
+  const lastLate = late.at(-1).id;
+  const lastDeck = late.at(-2).id;
+  await eventually(
+    async () => {
+      if ((await row(lastLate).count()) > 0 && (await row(lastDeck).count()) > 0) return true;
+      await bar().click();
+      await bar().press('Enter');
+      await p.waitForTimeout(2_000);
+      return false;
+    },
+    { timeout: 120_000 }
+  );
+  step('one list from both searches');
+
+  // Newest first across the two rooms, as they were sent.
+  const order = (await rowIds()).filter((id) => late.some((m) => m.id === id));
+  assert.deepEqual(
+    order,
+    late
+      .map((m) => m.id)
+      .reverse()
+      .filter((id) => order.includes(id)),
+    'rows of both rooms newest first'
+  );
+  assert.ok(order.length >= 8, `rows of both rooms: ${order.length}`);
+
+  // Beside the timeline, never over it: the composer and every message end
+  // where the column starts.
+  const sides = await p.evaluate(() => {
+    const columnBox = document
+      .querySelector('[data-testid="search-column"]')
+      .getBoundingClientRect();
+    const composer = document.querySelector('[data-editable-name="RoomInput"]');
+    const messages = [...document.querySelectorAll('[data-message-id]')].map(
+      (element) => element.getBoundingClientRect().right
+    );
+    return {
+      column: Math.round(columnBox.left),
+      width: Math.round(columnBox.width),
+      composer: composer ? Math.round(composer.getBoundingClientRect().right) : null,
+      messages: Math.round(Math.max(...messages)),
+      overflow: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
+  assert.ok(sides.composer !== null && sides.composer <= sides.column, JSON.stringify(sides));
+  assert.ok(sides.messages <= sides.column, JSON.stringify(sides));
+  assert.ok(sides.width >= 300 && sides.width <= 420, JSON.stringify(sides));
+  assert.ok(!sides.overflow, JSON.stringify(sides));
+  step('column beside the timeline', sides);
+
+  // While the column is open: a message deleted goes from it, one edited
+  // shows its new words, in either room.
+  const redact = (who, roomId, eventId) =>
+    who.put(
+      `/rooms/${encodeURIComponent(roomId)}/redact/${encodeURIComponent(eventId)}/r-${Date.now()}`,
+      { reason: 'not needed' }
+    );
+  const edit = (who, roomId, eventId, body) =>
+    who.sendEvent(roomId, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `* ${body}`,
+      'm.new_content': { msgtype: 'm.text', body },
+      'm.relates_to': { rel_type: 'm.replace', event_id: eventId },
+    });
+  const goneDeck = late[0].id;
+  const goneCabin = late[1].id;
+  await row(goneDeck).waitFor(PATIENCE);
+  await row(goneCabin).waitFor(PATIENCE);
+  await redact(friend, deck, goneDeck);
+  await row(goneDeck).waitFor({ state: 'detached', ...PATIENCE });
+  step('deleted in the room that is not encrypted: gone');
+  await redact(friend, cabin, goneCabin);
+  await row(goneCabin).waitFor({ state: 'detached', ...PATIENCE });
+  step('deleted in the encrypted room: gone');
+  const editedDeck = late[2].id;
+  await edit(friend, deck, editedDeck, 'lantern deck relit');
+  await eventually(
+    async () =>
+      (await column
+        .locator('[data-testid="search-result"]', { hasText: 'lantern deck relit' })
+        .count()) > 0 &&
+      (await column.getByText('lantern deck late 2', { exact: true }).count()) === 0,
+    PATIENCE
+  );
+  step('edited in the room that is not encrypted: new words');
+  const editedCabin = late[3].id;
+  await edit(friend, cabin, editedCabin, 'lantern cabin relit');
+  await eventually(
+    async () =>
+      (await column
+        .locator('[data-testid="search-result"]', { hasText: 'lantern cabin relit' })
+        .count()) > 0 &&
+      (await column.getByText('lantern cabin late 2', { exact: true }).count()) === 0,
+    PATIENCE
+  );
+  step('edited in the encrypted room: new words');
+
+  // An older row, further down the list: pages load as it is scrolled.
+  const far = early[5];
+  await eventually(async () => {
+    if ((await row(far).count()) > 0) return true;
+    await scrollColumn('end');
+    await p.waitForTimeout(800);
+    return false;
+  }, PATIENCE);
+  await row(far).evaluate((element) => element.scrollIntoView({ block: 'center' }));
+  const farTop = await stillTop(far);
+  const openRow = (id) =>
+    row(id).evaluate((element) =>
+      [...element.querySelectorAll('button')]
+        .find((button) => button.innerText.trim() === 'Open')
+        ?.click()
+    );
+  // Opened in the timeline beside it: the column stays, at its place.
+  await openRow(far);
+  await p.locator(`[data-message-id="${far}"]`).first().waitFor(PATIENCE);
+  assert.ok((await p.evaluate(() => window.location.hash)).includes(encodeURIComponent(far)));
+  await p.waitForTimeout(800);
+  assert.equal(await column.count(), 1, 'the column stays');
+  const farAfter = await stillTop(far);
+  assert.ok(Math.abs(farAfter - farTop) < 4, `the column keeps its place: ${farTop} ${farAfter}`);
+  step('result opened beside the column', { farTop, farAfter });
+
+  // A result in the other room opens it, the column still beside it.
+  const cabinRow = late[5].id;
+  await row(cabinRow).evaluate((element) => element.scrollIntoView({ block: 'center' }));
+  const cabinTop = await stillTop(cabinRow);
+  await openRow(cabinRow);
+  await p.getByTestId('room-title').getByText('Cabin', { exact: true }).waitFor(PATIENCE);
+  await p
+    .getByText('Show link previews here?', { exact: true })
+    .waitFor({ timeout: 5_000 })
+    .then(
+      () => waitForLinkPreviewsOff(p, PATIENCE),
+      () => {}
+    );
+  await column.waitFor(PATIENCE);
+  const cabinAfter = await stillTop(cabinRow);
+  assert.ok(Math.abs(cabinAfter - cabinTop) < 4, `other room: ${cabinTop} ${cabinAfter}`);
+  step('result in another room of the space', { cabinTop, cabinAfter });
+
+  // Back: the room before, the column as it was.
+  await p.goBack();
+  await p.getByTestId('room-title').getByText('Deck', { exact: true }).waitFor(PATIENCE);
+  await column.waitFor(PATIENCE);
+  const backTop = await stillTop(cabinRow);
+  assert.ok(Math.abs(backTop - cabinTop) < 4, `Back: ${cabinTop} ${backTop}`);
+  step('Back keeps the column', { cabinTop, backTop });
+
+  // Away to another page and back: shown from memory, at its place, with its
+  // rows in every frame.
+  const state = () =>
+    p.evaluate(() => {
+      const first = document.querySelector(
+        '[data-testid="search-column"] [data-testid="search-result"]'
+      );
+      let scroller = first?.parentElement ?? null;
+      while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)) {
+        scroller = scroller.parentElement;
+      }
+      return {
+        scrollTop: Math.round(scroller?.scrollTop ?? -1),
+        height: scroller?.scrollHeight,
+        url: window.location.hash,
+        text: document.querySelector('[data-testid="search-column"]')?.innerText.slice(0, 300),
+      };
+    });
+  const before = { ids: await rowIds(), top: await stillTop(cabinRow), ...(await state()) };
+  await p.evaluate(() => {
+    window.location.hash = '#/home/';
+  });
+  await column.waitFor({ state: 'detached', ...PATIENCE });
+  await p.evaluate(() => {
+    const frames = [];
+    const w = /** @type {any} */ (window);
+    w.besideFrames = frames;
+    const sample = () => {
+      if (w.besideFramesStop) return;
+      const shown = document.querySelector('[data-testid="search-column"]');
+      if (shown) {
+        const rows = shown.querySelectorAll('[data-testid="search-result"]');
+        let scroller = rows[0]?.parentElement ?? null;
+        while (scroller && !['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)) {
+          scroller = scroller.parentElement;
+        }
+        frames.push(rows.length);
+        w.besideTops = [...(w.besideTops ?? []), Math.round(scroller?.scrollTop ?? -1)];
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await p.goBack();
+  await column.waitFor(PATIENCE);
+  await p.waitForTimeout(2_000);
+  const frames = await p.evaluate(() => {
+    const w = /** @type {any} */ (window);
+    w.besideFramesStop = true;
+    return w.besideFrames;
+  });
+  const after = { ids: await rowIds(), top: await stillTop(cabinRow), ...(await state()) };
+  console.log(
+    JSON.stringify({
+      before: { top: before.top, scrollTop: before.scrollTop },
+      after: { top: after.top, scrollTop: after.scrollTop },
+      tops: await p.evaluate(() => /** @type {any} */ (window).besideTops),
+    })
+  );
+  const emptyFrames = frames.filter((rows) => rows === 0).length;
+  assert.equal(emptyFrames, 0, `frames without rows: ${emptyFrames} of ${frames.length}`);
+  assert.ok(Math.abs(after.top - before.top) < 4, `place: ${before.top} ${after.top}`);
+  assert.deepEqual(after.ids.slice(0, before.ids.length), before.ids, 'same rows');
+  step('away and back: from memory', { frames: frames.length, top: after.top });
+
+  // A reload: the search comes back from the address, on its row.
+  await row(far).evaluate((element) => element.scrollIntoView({ block: 'start' }));
+  await p.waitForTimeout(1_500);
+  const topBefore = await p.evaluate(() => {
+    const scroller = document.querySelector('[data-testid="search-column"]');
+    const top = scroller.getBoundingClientRect().top + 60;
+    return [...scroller.querySelectorAll('[data-testid="search-result"]')]
+      .find((element) => element.getBoundingClientRect().bottom > top)
+      ?.getAttribute('data-event-id');
+  });
+  const url = await p.evaluate(() => window.location.hash);
+  assert.ok(url.includes('at='), url);
+  await p.reload();
+  await column.waitFor(PATIENCE);
+  await eventually(async () => {
+    const top = await rowTop(topBefore);
+    return top !== null && top > 0 && top < 400;
+  }, PATIENCE).catch(async () => {
+    throw new Error(`after the reload ${topBefore} is at ${await rowTop(topBefore)}`);
+  });
+  step('reload: same search, same row', { topBefore });
+
+  // Closed: the member column is back.
+  await column.getByRole('button', { name: 'Close the search' }).first().click();
+  await column.waitFor({ state: 'detached', ...PATIENCE });
+  await drawer.waitFor(PATIENCE);
+  step('closed: members back');
+
+  // A window too narrow for the column beside the timeline: an open column
+  // steps aside and comes back as the window widens; the header's button
+  // opens the full-page search there.
+  await bar().click();
+  await bar().fill('lantern');
+  await bar().press('Enter');
+  await column.waitFor(PATIENCE);
+  await p.setViewportSize({ width: 900, height: 800 });
+  await column.waitFor({ state: 'detached', ...PATIENCE });
+  assert.ok(
+    !(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)),
+    'no overflow at 900 px'
+  );
+  await p.setViewportSize({ width: 1440, height: 900 });
+  await column.waitFor(PATIENCE);
+  await column.getByRole('button', { name: 'Close the search' }).first().click();
+  await column.waitFor({ state: 'detached', ...PATIENCE });
+  await p.setViewportSize({ width: 900, height: 800 });
+  await p.getByRole('button', { name: 'Search in this room' }).click();
+  await p.locator('input[name="searchInput"]').waitFor(PATIENCE);
+  assert.equal(await column.count(), 0);
+  step('narrow window: full-page search');
+  await context.close();
+
+  // A phone keeps its full-page search, and no bar.
+  const phone = await browser.newContext({
+    viewport: { width: 412, height: 860 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  await phone.route('**/config.json', (route) => route.fulfill({ json: appConfig }));
+  page = await phone.newPage();
+  const q = page;
+  await keepLinkPreviewsOff(q);
+  await goOnUnverified(q);
+  q.on('pageerror', (error) => errors.push(error.message));
+  await q.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
+  await q.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await q.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await q.getByRole('button', { name: 'Login', exact: true }).click();
+  await q.locator(`[data-id="${space}"]`).first().waitFor(PATIENCE);
+  await q
+    .getByTestId('verify-later')
+    .waitFor({ timeout: 20_000 })
+    .then(() => continueForNow(q, PATIENCE))
+    .catch(() => {});
+  await q.locator(`[data-id="${space}"]`).first().click();
+  await q.locator(`[data-room-id="${deck}"]`).first().click();
+  await q.getByTestId('room-title').waitFor(PATIENCE);
+  assert.equal(await q.getByTestId('header-search-bar').count(), 0, 'no bar on a phone');
+  await q.getByRole('button', { name: 'Search in this room' }).click();
+  await q.locator('input[name="searchInput"]').waitFor(PATIENCE);
+  assert.equal(await q.getByTestId('search-column').count(), 0);
+  step('phone: full-page search');
+  await phone.close();
+
+  assert.deepEqual(errors, []);
+};
+
+try {
+  await run().catch(async (error) => {
+    const text = page ? await page.evaluate(() => document.body.innerText).catch(() => '') : '';
+    if (process.env.ROOM_TEST_SCREENSHOT && page) {
+      await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => {});
+    }
+    console.error(['URL', page?.url()].join(': '));
+    console.error(['PAGE', text.slice(0, 1500)].join(': '));
+    throw error;
+  });
+  console.log(JSON.stringify({ browser: browserName, steps: steps.length, errors }));
+} finally {
+  await browser.close();
+}

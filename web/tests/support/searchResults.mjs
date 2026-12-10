@@ -62,3 +62,34 @@ export const loadedResults = (page) =>
     scroller.scrollTop = 0;
     return [...ids];
   });
+
+/**
+ * Opens the full-page search of the room on screen, as a wide window offers
+ * it: the room's header search bar (or, where the window has no room for
+ * it, the header's button), scoped to the room, then the column's way to
+ * the full page. Where the button leads to the full page itself, that is it.
+ */
+export const openRoomSearchPage = async (page, options) => {
+  const field = page.locator('input[name="searchInput"]');
+  const button = page.getByRole('button', { name: 'Search in this room' });
+  if (await button.isVisible().catch(() => false)) {
+    await button.click();
+    const opened = await field
+      .waitFor({ timeout: 1_500 })
+      .then(() => true)
+      .catch(() => false);
+    if (opened) return;
+  }
+  const bar = page.getByRole('textbox', { name: 'Search messages' }).first();
+  await bar.click();
+  await page
+    .getByTestId('header-search-filters')
+    .getByText(/^This room, /)
+    .click();
+  await bar.press('Enter');
+  await page
+    .getByTestId('search-column')
+    .getByRole('button', { name: 'Open the full search' })
+    .click(options);
+  await field.waitFor(options);
+};

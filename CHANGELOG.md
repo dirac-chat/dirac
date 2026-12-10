@@ -23,6 +23,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, reopening Dirac while it renews a sign-in waits for the renewal to be saved, so the sign-in is not lost.
 - Dirac waits longer for a slow homeserver to answer a sign-in renewal, instead of giving up on an answer that would have kept the sign-in.
 - A sign-in the homeserver refused while it was failing comes back by itself once the homeserver accepts it again, checked again and again and whenever you return to Dirac.
+- On web and desktop, message search opens beside the room: a search bar sits at the top right of the room, above the member list, and results show in a column next to the messages, so you can open one result after another without leaving your search. In a space it searches the whole space by default, encrypted and other rooms together in one list; the bar's menu narrows it to the room you are in. Phones and narrow windows keep the full-page search.
+- The member list starts with its member count; the magnifier next to it opens the member search. The members button in the room header opens and closes the list.
 - Submitting the login, registration, or password reset form twice before it finishes no longer sends a duplicate request or discards a completed sign-in.
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
 - Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.

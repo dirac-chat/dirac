@@ -1,4 +1,4 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Box, Header, Icon, IconButton, Icons, Scroll, Text, config, toRem } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { MessageSearch } from '../../message-search';
@@ -40,7 +40,14 @@ type SearchColumnProps = {
  * column stays.
  */
 export function SearchColumn({ room, direct }: SearchColumnProps) {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  // The list mounts once its scroll element is there: it finds it from its
+  // first effects on, to put itself back where it was left.
+  const [scrollShown, setScrollShown] = useState(false);
+  const attachScroll = useCallback((element: HTMLDivElement | null) => {
+    scrollRef.current = element;
+    setScrollShown(!!element);
+  }, []);
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
@@ -118,12 +125,12 @@ export function SearchColumn({ room, direct }: SearchColumnProps) {
         />
       </Header>
       <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
-        <Scroll ref={scrollRef} hideTrack visibility="Hover">
+        <Scroll ref={attachScroll} hideTrack visibility="Hover">
           <Box
             direction="Column"
             style={{ padding: `${config.space.S300} ${config.space.S300} ${config.space.S500}` }}
           >
-            {body}
+            {scrollShown && body}
           </Box>
         </Scroll>
       </Box>
