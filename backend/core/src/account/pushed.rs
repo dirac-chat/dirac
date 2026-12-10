@@ -2185,11 +2185,18 @@ pub(super) async fn withdrawn_task(active: Arc<Active>) {
     }
 }
 
+/// Between two questions to the search index that could not answer about
+/// what the list taken in holds; the longest wait between two.
+const POSTED_CHECK_RETRY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 10_000 });
+const POSTED_CHECK_RETRY_MAX: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
+
 /// Once the list of what was told is taken in, takes what it lists of
 /// events the device knows deleted, or of edits of them, as owed a
 /// take-down: a deletion learned in a run that stopped before it wrote it
 /// down, or before the list could be read, is not lost. Asked of the search
-/// index, again while it cannot answer.
+/// index, again while it cannot answer, for as long as the account runs:
+/// an index that cannot answer (a page lost at a stop, a device offline)
+/// may learn the deletion only much later.
 pub(super) async fn posted_deletions_task(active: Arc<Active>) {
     while !active.pushes.load_posted().await {
         matrix_sdk::sleep::sleep(Duration::from_secs(5)).await;
@@ -2209,9 +2216,11 @@ pub(super) async fn posted_deletions_task(active: Arc<Active>) {
             ids.push(edits.to_string());
         }
     }
-    for (room_id, ids) in rooms {
-        for _ in 0..60 {
-            let known = match active.client.get_room(&room_id) {
+    let mut wait = POSTED_CHECK_RETRY;
+    while !rooms.is_empty() {
+        let mut answered = Vec::new();
+        for (room_id, ids) in &rooms {
+            let known = match active.client.get_room(room_id) {
                 Some(room) => {
                     super::search::known_redacted(&active.search, &room, ids.clone()).await
                 }
@@ -2224,13 +2233,36 @@ pub(super) async fn posted_deletions_task(active: Arc<Active>) {
             if let Some(gone) = known {
                 for id in gone {
                     if let Ok(id) = OwnedEventId::try_from(id) {
-                        active.pushes.mark_deleted(&room_id, &id, true);
+                        active.pushes.mark_deleted(room_id, &id, true);
                     }
                 }
-                break;
+                answered.push(room_id.clone());
             }
-            matrix_sdk::sleep::sleep(Duration::from_secs(10)).await;
         }
+        for room_id in answered {
+            rooms.remove(&room_id);
+        }
+        // What was taken off the list since, or marked deleted, is not
+        // asked again.
+        {
+            let posted = active.pushes.posted.lock().unwrap();
+            rooms.retain(|room_id, ids| {
+                ids.retain(|id| {
+                    posted.iter().any(|p| {
+                        !p.deleted
+                            && &p.room_id == room_id
+                            && (p.event_id.as_str() == id
+                                || p.edits.as_ref().is_some_and(|e| e.as_str() == id))
+                    })
+                });
+                !ids.is_empty()
+            });
+        }
+        if rooms.is_empty() {
+            break;
+        }
+        matrix_sdk::sleep::sleep(wait).await;
+        wait = (wait * 2).min(POSTED_CHECK_RETRY_MAX);
     }
 }
 
@@ -2978,6 +3010,52 @@ mod tests {
             .pushes
             .note_posted(room.to_owned(), event_id!("$still").to_owned(), None);
         posted_deletions_task(active.clone()).await;
+        let owed: Vec<String> = active
+            .pushes
+            .owed_withdrawals()
+            .into_iter()
+            .map(|p| p.event_id.to_string())
+            .collect();
+        assert_eq!(owed, ["$edit-of-gone"]);
+
+        account.shutdown().await;
+        drop((account, active, cache, handles));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The list taken in is checked for as long as the index cannot answer,
+    /// however long that is: a device offline for many minutes still takes
+    /// down the edit of a message whose deletion it learns once it answers.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_list_taken_in_is_checked_however_long_the_index_cannot_answer() {
+        let (account, active, dir, cache, handles) = in_room(|_| None).await;
+        let room = room_id!("!push:example.org");
+        active.pushes.note_posted(
+            room.to_owned(),
+            event_id!("$edit-of-gone").to_owned(),
+            Some(event_id!("$gone").to_owned()),
+        );
+        active
+            .search
+            .tombstones_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let task = tokio::spawn(posted_deletions_task(active.clone()));
+        // Far more than the sixty answers the check once waited for.
+        let asked = POSTED_CHECK_RETRY * 200;
+        tokio::time::sleep(asked).await;
+        assert!(
+            !task.is_finished(),
+            "the check gave up while nothing could answer"
+        );
+        assert!(active.search_deleted_seen(ROOM, ["$gone".to_owned()]).await);
+        active
+            .search
+            .tombstones_fail
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .expect("the check ended once the index answered")
+            .unwrap();
         let owed: Vec<String> = active
             .pushes
             .owed_withdrawals()
