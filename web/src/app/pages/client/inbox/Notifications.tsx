@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { Box, Chip, Icon, IconButton, Icons, Scroll, Spinner, Text, config, toRem } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
-import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Page, PageContent, PageContentCenter, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -36,6 +36,7 @@ import {
 } from './mergeNotifications';
 import { nextNotificationCursor } from './pagination';
 import { useHeldRows } from './useHeldRows';
+import { useKeptRead } from '../../../hooks/useKeptRead';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 
 const PAGE_SIZE = 30;
@@ -101,17 +102,6 @@ const isStateEvent = (notification: ListedNotification): boolean => {
     typeof (event as Record<string, unknown>).state_key === 'string'
   );
 };
-
-/**
- * The last value read for a view, kept while a newer read is on its way or
- * failed: what the list showed stays until the next answer replaces it. A
- * change of view (another account) starts from nothing.
- */
-function useKept<T>(view: string, value: T | undefined): T | undefined {
-  const kept = useRef<{ view: string; value: T }>(undefined);
-  if (value !== undefined) kept.current = { view, value };
-  return value ?? (kept.current?.view === view ? kept.current.value : undefined);
-}
 
 /** Neighbors in the same room make one group, as the list goes. */
 const groupByRoom = (notifications: ListedNotification[]): NotificationGroup[] =>
@@ -194,24 +184,22 @@ export function Notifications() {
   );
   const listedNowRef = useRef(listedNow);
   listedNowRef.current = listedNow;
+  // This device's own rows stay as last listed while they are listed again,
+  // also when that fails: a row leaves when a new listing leaves it out.
   const {
-    data: localRead,
+    data: local,
     refetch: refetchLocal,
-    isPlaceholderData: localIsPrevious,
+    current: localCurrent,
     error: localError,
-  } = useQuery({
-    queryKey: ['inbox-local-notifications', account, listed],
-    queryFn: async () => {
+  } = useKeptRead({
+    view: ['inbox-local-notifications', account],
+    revision: listed,
+    read: async () => {
       const listedAt = listedNowRef.current;
       const rows = await command('notifications.local', {});
       return { rows, listedAt };
     },
-    placeholderData: keepPreviousData,
-    gcTime: 0,
   });
-  // This device's own rows stay as last listed while they are listed again,
-  // also when that fails: a row leaves when a new listing leaves it out.
-  const local = useKept(account, localRead);
 
   const server = useMemo(
     () =>
@@ -235,12 +223,13 @@ export function Notifications() {
   );
   const askedKey = asked.map(sourceKey).join(' ');
   const {
-    data: stillUnreadRead,
+    data: stillUnread,
     refetch: refetchStillUnread,
     error: stillUnreadError,
-  } = useQuery({
-    queryKey: ['inbox-still-unread', account, listed, askedKey],
-    queryFn: async (): Promise<StillUnreadAnswer> => {
+  } = useKeptRead({
+    view: ['inbox-still-unread', account],
+    revision: `${listed}\n${askedKey}`,
+    read: async (): Promise<StillUnreadAnswer> => {
       const listedAt = listedNowRef.current;
       const unread = await command('notifications.stillUnread', { messages: asked });
       return {
@@ -250,13 +239,10 @@ export function Notifications() {
       };
     },
     enabled: asked.length > 0,
-    placeholderData: keepPreviousData,
-    gcTime: 0,
   });
-  const stillUnread = useKept(account, stillUnreadRead);
 
   // Every row stays as its last check left it while its room is checked
-  // again (`checkedRows`, `useKept`): a row leaves the list only when an
+  // again (`checkedRows`, `useKeptRead`): a row leaves the list only when an
   // answer says it was read or redacted, when its room is left or muted, or
   // when its sender is ignored. A homeserver row never checked yet waits for
   // its first check.
@@ -332,7 +318,7 @@ export function Notifications() {
     status === 'success' &&
     !(isFetching && !isFetchingNextPage) &&
     local !== undefined &&
-    !localIsPrevious &&
+    localCurrent &&
     sameListed(local.listedAt, listedNow) &&
     unchecked.size === 0 &&
     stale.size === 0;

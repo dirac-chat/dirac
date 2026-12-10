@@ -69,12 +69,12 @@ export const KNOWN = {
   'src/app/components/RoomSummaryLoader.tsx': { [MESSAGES.directQuery]: 1 },
   'src/app/components/message/EventPreview.tsx': { [MESSAGES.directQuery]: 1 },
   'src/app/components/user-profile/UserRoomProfile.tsx': { [MESSAGES.directQuery]: 1 },
-  'src/app/features/message-search/SearchResultGroup.tsx': { [MESSAGES.directQuery]: 1 },
   'src/app/features/room/side-search/MergedSearch.tsx': { [MESSAGES.directQuery]: 1 },
   'src/app/hooks/useSpaceHierarchy.ts': { [MESSAGES.directQuery]: 1 },
   'src/app/pages/client/ClientCapabilities.tsx': { [MESSAGES.directQuery]: 1 },
   'src/app/pages/client/explore/Server.tsx': { [MESSAGES.directQuery]: 1 },
-  'src/app/pages/client/inbox/Notifications.tsx': { [MESSAGES.directQuery]: 2 },
+  // The homeserver's list, page by page.
+  'src/app/pages/client/inbox/Notifications.tsx': { [MESSAGES.directQuery]: 1 },
   // The kept read itself.
   'src/app/hooks/useKeptRead.ts': { [MESSAGES.directQuery]: 1 },
 };

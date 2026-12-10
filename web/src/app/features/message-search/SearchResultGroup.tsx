@@ -16,7 +16,6 @@ import {
   toRem,
 } from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
-import { useQuery } from '@tanstack/react-query';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -69,6 +68,7 @@ import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 import { IImageContent } from '../../../types/matrix/common';
 import { BackendError } from '../../../backend/client';
+import { useKeptRead } from '../../hooks/useKeptRead';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { Embedded, RoomSummary, SearchFilter } from '../../../backend/protocol.gen';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
@@ -200,20 +200,15 @@ function ResultReply({
   // Read again when the users the account ignores change: nothing of theirs
   // is quoted, all of it again once they are no longer ignored.
   const ignoredKey = useIgnoredUsers().join('\n');
-  // Read anew each time the result is shown (`staleTime` 0), as the
-  // homeserver has it now, as v1.9.3 fetched the quoted message; the last
-  // answer stays shown while it is read again, so a group shown again, or
-  // a row scrolled back into sight, never turns its quote to loading. A
-  // deletion comes back as the deleted message and replaces it in place.
-  const {
-    data: parent,
-    error,
-    isError,
-  } = useQuery({
-    queryKey: ['result-reply', account, roomId, eventId, ignoredKey],
-    queryFn: () => command('event.item', { roomId, eventId, fresh: true }),
-    staleTime: 0,
-    refetchOnMount: 'always',
+  // Read anew each time the result is shown, as the homeserver has it now,
+  // as v1.9.3 fetched the quoted message; the last answer stays shown while
+  // it is read again, so a group shown again, or a row scrolled back into
+  // sight, never turns its quote to loading. A deletion comes back as the
+  // deleted message and replaces it in place.
+  const { data: parent, error } = useKeptRead({
+    view: ['result-reply', account, roomId, eventId],
+    revision: ignoredKey,
+    read: () => command('event.item', { roomId, eventId, fresh: true }),
   });
   // A failed read again keeps what is shown, unless the message is gone for
   // the account (its sender ignored since).
@@ -221,7 +216,7 @@ function ResultReply({
 
   let quoted: Embedded;
   if (parent && !gone) quoted = { t: 'ready', event: { ...parent, local: false, failed: false } };
-  else if (isError) quoted = { t: 'unavailable' };
+  else if (error) quoted = { t: 'unavailable' };
   else quoted = { t: 'loading' };
   return (
     <EmbeddedReply
