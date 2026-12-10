@@ -86,6 +86,11 @@ type SearchResultGroupProps = {
   headerAction?: ReactNode;
   /** The room named in a small line, as in a list that mixes rooms row by row. */
   compactHeader?: boolean;
+  /**
+   * Rows for a column beside the room: a little less padding, and the way
+   * to open a result an arrow, so that the sender's name keeps its room.
+   */
+  narrow?: boolean;
   showReplyContext?: boolean;
   /** Every sender in a color of their own, from their user ID, as in direct chats. */
   legacyUsernameColor?: boolean;
@@ -239,6 +244,7 @@ export function SearchResultGroup({
   onOpen,
   headerAction,
   compactHeader,
+  narrow,
   showReplyContext,
   legacyUsernameColor,
   hour24Clock,
@@ -519,7 +525,7 @@ export function SearchResultGroup({
           return (
             <SequenceCard
               key={event.event_id}
-              style={{ padding: config.space.S400 }}
+              style={{ padding: narrow ? config.space.S300 : config.space.S400 }}
               variant="SurfaceVariant"
               direction="Column"
               data-testid="search-result"
@@ -587,8 +593,14 @@ export function SearchResultGroup({
                       }
                       variant="Secondary"
                       radii="400"
+                      aria-label={narrow ? 'Open' : undefined}
+                      title={narrow ? 'Open' : undefined}
                     >
-                      <Text size="T200">Open</Text>
+                      {narrow ? (
+                        <Icon size="50" src={Icons.ArrowRight} />
+                      ) : (
+                        <Text size="T200">Open</Text>
+                      )}
                     </Chip>
                   </Box>
                 </Box>

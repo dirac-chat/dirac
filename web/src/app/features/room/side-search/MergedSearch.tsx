@@ -592,6 +592,7 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
             }}
             showReplyContext
             compactHeader
+            narrow
             legacyUsernameColor={mDirects.has(group.roomId)}
             hour24Clock={hour24Clock}
             dateFormatString={dateFormatString}

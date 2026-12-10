@@ -1687,6 +1687,7 @@ export function MessageSearch({
                       );
                     }}
                     showReplyContext
+                    narrow={!!column}
                     legacyUsernameColor={mDirects.has(groupRoom.roomId)}
                     hour24Clock={hour24Clock}
                     dateFormatString={dateFormatString}

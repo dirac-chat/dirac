@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Line, Spinner, config } from 'folds';
 import { useAtom, useAtomValue } from 'jotai';
-import { Navigate, useLocation, useParams } from 'react-router-dom';
+import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { RoomView } from './RoomView';
 import { MembersDrawer } from './MembersDrawer';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
@@ -35,7 +35,12 @@ import { getSpacePath } from '../../pages/pathUtils';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { SearchColumn } from './side-search/SearchColumn';
 import { HeaderSearchBar } from './side-search/HeaderSearchBar';
-import { RoomWidthContext, sideSearchFits, useSideSearch } from './side-search/sideSearch';
+import {
+  RoomWidthContext,
+  sideSearchFits,
+  useSideSearch,
+  withoutSideSearch,
+} from './side-search/sideSearch';
 
 /**
  * The calls repair of a room created in no space whose form was closed
@@ -84,8 +89,10 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
   // and whether the column fits beside the timeline.
   const roomRef = useRef<HTMLDivElement>(null);
   const [roomWidth, setRoomWidth] = useState(0);
+  const sideSearch = useSideSearch();
   const searchOpen =
-    useSideSearch().open && screenSize !== ScreenSize.Mobile && sideSearchFits(roomWidth);
+    sideSearch.open && screenSize !== ScreenSize.Mobile && sideSearchFits(roomWidth);
+  const navigate = useNavigate();
   useLayoutEffect(() => {
     const element = roomRef.current;
     if (!element) return undefined;
@@ -100,9 +107,20 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
   const membersOver = membersOverlayRoom === roomId;
   if (membersOverlayRoom && !membersOver) setMembersOverlayRoom(undefined);
   const closeMembersOverlay = () => setMembersOverlayRoom(undefined);
-  const membersOpen = desktop ? membersBeside : membersOver;
+  // Results beside the room take the member list's place: the list shows
+  // as closed meanwhile, and asked for, it comes back in their place.
+  const membersOpen = desktop ? membersBeside && !searchOpen : membersOver;
   const toggleMembers = () => {
-    if (desktop) setMembersBeside(!membersBeside);
+    if (desktop && searchOpen) {
+      setMembersBeside(true);
+      navigate(
+        {
+          pathname: sideSearch.location.pathname,
+          search: `?${withoutSideSearch(sideSearch.params).toString()}`,
+        },
+        { replace: true }
+      );
+    } else if (desktop) setMembersBeside(!membersBeside);
     else setMembersOverlayRoom(membersOver ? undefined : roomId);
   };
 

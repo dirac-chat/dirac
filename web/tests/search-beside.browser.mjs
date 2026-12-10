@@ -289,7 +289,10 @@ const run = async () => {
   const openRow = (id) =>
     row(id).evaluate((element) =>
       [...element.querySelectorAll('button')]
-        .find((button) => button.innerText.trim() === 'Open')
+        .find(
+          (button) =>
+            button.innerText.trim() === 'Open' || button.getAttribute('aria-label') === 'Open'
+        )
         ?.click()
     );
   // Opened in the timeline beside it: the column stays, at its place.
@@ -420,6 +423,18 @@ const run = async () => {
   await column.waitFor({ state: 'detached', ...PATIENCE });
   await drawer.waitFor(PATIENCE);
   step('closed: members back');
+
+  // The members button, while results show in the list's place: the list
+  // comes back in theirs.
+  await bar().click();
+  await bar().fill('lantern');
+  await bar().press('Enter');
+  await column.waitFor(PATIENCE);
+  assert.equal(await membersButton.getAttribute('aria-pressed'), 'false');
+  await membersButton.click();
+  await column.waitFor({ state: 'detached', ...PATIENCE });
+  await drawer.waitFor(PATIENCE);
+  step('members button: the list instead of the results');
 
   // A window too narrow for the column beside the timeline: an open column
   // steps aside and comes back as the window widens; the header's button
