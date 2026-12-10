@@ -344,7 +344,8 @@ struct Run {
 enum AutoRestore {
     /// Nothing to restore now.
     Idle,
-    /// A restore ran: the backup is looked at again at once.
+    /// A restore ran, or the identity signed the backup: the backup is
+    /// looked at again at once.
     Again,
     /// The backup could not be read or restored: tried again later.
     Failed,
@@ -766,6 +767,23 @@ impl Active {
                 return AutoRestore::Failed;
             }
         };
+        // A backup made before the identity, or kept across its reset, is
+        // signed only by the device that made it, which no other device
+        // trusts once it is gone: the identity signs it as soon as a device
+        // holding both can, and the backup is looked at again.
+        if current.key_matches == Some(true) {
+            match backups.sign_current_with_identity().await {
+                Ok(true) => return AutoRestore::Again,
+                Ok(false) => {}
+                Err(error) if !current.trusted => {
+                    tracing::warn!(%error, "could not sign the key backup with the account's identity");
+                    return AutoRestore::Failed;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "could not sign the key backup with the account's identity");
+                }
+            }
+        }
         if current.key_matches != Some(true) || !current.trusted {
             return AutoRestore::Idle;
         }

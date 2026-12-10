@@ -3414,6 +3414,105 @@ async fn each_key_backup_is_restored_once_by_itself() {
     let _ = std::fs::remove_dir_all(&second_dir);
 }
 
+/// A key backup made before the identity, as at the first login of a new
+/// account, and kept by a reset of the identity, is the identity's: once the
+/// device that made it is signed out, a new sign-in that opens recovery
+/// restores it by itself and reads what was written before, also when the
+/// homeserver gives no room key one by one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_made_at_a_reset_is_restored_after_its_device_is_gone() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 12, "this test needs a twelfth account");
+    let account = &accounts[11];
+
+    // The first device resets the identity, as the user does, and writes in
+    // an encrypted room until the backup holds the key.
+    let first_dir = data_dir("reset-backup-first");
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let me = login(&mut first, &homeserver, account).await;
+    let session = first
+        .subscribe::<p::SessionStream>(Some(&me), Empty {})
+        .await;
+    let (key, _) = answer_passwords::<p::CryptoResetIdentity>(
+        &mut first,
+        &me,
+        ResetIdentityParams::default(),
+        &[&account.password],
+    )
+    .await
+    .expect("the reset with the password");
+    keep_key(&mut first, &me, &key).await;
+    first
+        .wait(session, "recovery to be on", |r| {
+            (r.value["recovery"] == "enabled" && r.value["verified"] == true).then_some(())
+        })
+        .await;
+    first.unsubscribe(session);
+    let room_id = diary(&mut first, &me).await;
+    every_key_backed_up(&mut first, &me).await;
+
+    // That device is signed out.
+    first.request::<p::AuthLogout>(Some(&me), Empty {}).await;
+    drop(first);
+    first_backend.shutdown().await;
+    drop(first_backend);
+
+    // A new sign-in opens recovery with the recovery key, through a gate
+    // that gives no room key of a single room or message from the backup.
+    let gate = UploadGate::start(&homeserver).await;
+    gate.refuse_single_keys(true);
+    let second_dir = data_dir("reset-backup-second");
+    let second_backend = start(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
+    assert_eq!(login(&mut second, &gate.url, account).await, me);
+    second
+        .request::<p::CryptoRecover>(
+            Some(&me),
+            RecoverParams {
+                key: key.recovery_key.clone(),
+            },
+        )
+        .await;
+    // The backup is restored by itself, and the old message can be read.
+    gate.wait_whole_backup_asked(1).await;
+    restore_over(&mut second, &me).await;
+    read_diary(&mut second, &me, &room_id).await;
+    // The identity signed it, and every device that trusts the identity
+    // trusts the backup.
+    let info = second
+        .request::<p::CryptoBackupInfo>(Some(&me), Empty {})
+        .await;
+    assert_eq!(
+        (info.key_matches, info.trusted),
+        (Some(true), Some(true)),
+        "{info:?}"
+    );
+    let backup = raw_get(
+        &mut second,
+        &me,
+        "/_matrix/client/v3/room_keys/version".to_owned(),
+    )
+    .await;
+    let master = master_key(&mut second, &me).await;
+    let master = master
+        .as_object()
+        .and_then(|keys| keys.keys().next().cloned())
+        .expect("the account's master key");
+    assert!(
+        backup["auth_data"]["signatures"][&me][&master].is_string(),
+        "the backup is signed by the master key {master}: {backup}"
+    );
+
+    drop(second);
+    second_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
+}
+
 /// The crypto store can take a replacement identity before the SDK's
 /// recovery check returns from secret storage. That wait must never keep
 /// the session showing the signature of the previous identity.
