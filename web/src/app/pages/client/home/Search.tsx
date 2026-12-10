@@ -40,6 +40,7 @@ export function HomeSearch() {
               <MessageSearch
                 defaultRoomsFilterName={allOfScope('Home')}
                 rooms={rooms}
+                scope="home"
                 scrollRef={scrollRef}
               />
             </PageContentCenter>

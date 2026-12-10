@@ -21,6 +21,11 @@ type MessageSearchProps = {
   defaultRoomsFilterName: string;
   /** The joined rooms of the page's scope: the space's or Home's. */
   rooms: string[];
+  /**
+   * Names the scope as the search beside a room does (`space:<id>` or
+   * `home`), so that the page goes on with the same results.
+   */
+  scope: string;
   scrollRef: RefObject<HTMLDivElement | null>;
 };
 
@@ -30,7 +35,12 @@ type MessageSearchProps = {
  * device's index and the others through the homeserver, with every filter
  * shown above it.
  */
-export function MessageSearch({ defaultRoomsFilterName, rooms, scrollRef }: MessageSearchProps) {
+export function MessageSearch({
+  defaultRoomsFilterName,
+  rooms,
+  scope: scopeKey,
+  scrollRef,
+}: MessageSearchProps) {
   const [params, setParams] = useSearchParams();
   const globalRooms = useGlobalRooms();
   const scope = params.get('global') === 'true' ? globalRooms : rooms;
@@ -39,12 +49,6 @@ export function MessageSearch({ defaultRoomsFilterName, rooms, scrollRef }: Mess
   const someOther = scope.some((roomId) => roomStore.get(roomId)?.encrypted !== true);
   const term = params.get('term') ?? undefined;
   const filtered = useMemo(() => anyFilter(readFilters(params)), [params]);
-  const searchIdentity = useMemo(() => {
-    const identity = new URLSearchParams(params);
-    [CURSOR_PARAM, 'mode', 'filters'].forEach((key) => identity.delete(key));
-    identity.sort();
-    return identity.toString();
-  }, [params]);
 
   // The field shows the address's words, as Back and Forward change them,
   // unless words are being typed into it: those are kept.
@@ -165,10 +169,10 @@ export function MessageSearch({ defaultRoomsFilterName, rooms, scrollRef }: Mess
         </Box>
       </DrawerOrModal>
       <MergedSearch
-        // Another search is another list, from its top (or from its own
-        // place, on the way back to it).
-        key={searchIdentity}
+        // Another search shows in the same list, which keeps the one before
+        // on screen until it answers.
         rooms={scope}
+        scope={scopeKey}
         defaultRoomsFilterName={defaultRoomsFilterName}
         scrollRef={scrollRef}
         asPage

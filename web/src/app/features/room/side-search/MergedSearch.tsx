@@ -1,7 +1,14 @@
-import React, { RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { useAtomValue } from 'jotai';
-import { hashKey, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import type { InfiniteData } from '@tanstack/react-query';
+import { hashKey, useInfiniteQuery } from '@tanstack/react-query';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge, Box, Button, Icon, IconButton, Icons, Spinner, Text, config } from 'folds';
 import {
@@ -25,7 +32,6 @@ import {
   MessageSearchParams,
   SearchOrderBy,
   SearchOrderOldest,
-  SearchResult,
   historyFilling,
   indexFilter,
   resultCountText,
@@ -59,13 +65,11 @@ import {
   topRow,
   writeCursor,
 } from '../../message-search/searchPlace';
-import {
-  unchangedSearchGroups,
-  usePublicSearchChanges,
-} from '../../message-search/usePublicSearchChanges';
 import type { IndexState } from '../../../../backend/protocol.gen';
 import type { IgnoredUserListContent } from '../../../hooks/useIgnoredUsers';
-import { mergeNewest, mergeTurns, runsByRoom } from './mergeSearch';
+import { mergeNewest, mergeTurns, runsOf } from './mergeSearch';
+import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './resultStore';
+import { useStoreRemovals } from './useStoreRemovals';
 import { ColumnFilters } from './ColumnFilters';
 import { FILTERS_PARAM, sideSearchCarried } from './sideSearch';
 
@@ -97,6 +101,12 @@ function noResultsText(filling: boolean, term?: string): React.ReactNode {
   );
 }
 
+/** The row of a result in the list `scroll`, by its event ID. */
+const rowOf = (scroll: HTMLElement, eventId: string): HTMLElement | null =>
+  scroll.querySelector<HTMLElement>(
+    `[data-testid="search-result"][data-event-id="${CSS.escape(eventId)}"]`
+  );
+
 /** The search index's state last seen, per login. */
 const lastIndexStates = new Map<string, IndexState>();
 
@@ -118,11 +128,7 @@ const holdPlace = (
   const scroll = list;
   if (scrollTop !== undefined) scroll.scrollTop = scrollTop;
   const away = () => {
-    const row = anchor
-      ? scroll.querySelector(
-          `[data-testid="search-result"][data-event-id="${CSS.escape(anchor.eventId)}"]`
-        )
-      : null;
+    const row = anchor ? rowOf(scroll, anchor.eventId) : null;
     if (!anchor || !row) return (scrollTop ?? scroll.scrollTop) - scroll.scrollTop;
     return row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;
   };
@@ -151,6 +157,11 @@ const holdPlace = (
 type MergedSearchProps = {
   /** The joined rooms of the scope: the space's, Home's, or every room's. */
   rooms: string[];
+  /**
+   * Names the scope, for the list to be the same one while its rooms come
+   * and go: the space, Home, or every room.
+   */
+  scope: string;
   /** What the scope is called among the filters: "Space" or "Home". */
   defaultRoomsFilterName: string;
   /** The members of the room beside, for the pickers of people. */
@@ -209,6 +220,7 @@ export function FiltersButton({ count, onClick }: { count: number; onClick: () =
 
 export function MergedSearch({
   rooms,
+  scope,
   defaultRoomsFilterName,
   people = [],
   scrollRef,
@@ -349,24 +361,53 @@ export function MergedSearch({
     ignoredSenders
   );
 
-  // Where this list was left, when it is shown again with its pages still in
-  // memory (Back to a room whose address holds the search): as it was,
-  // without a fetch, following on from there the changes of its rooms.
-  // Decided once, as it mounts.
-  const queryClient = useQueryClient();
+  // The results shown are those of the query's store (`resultStore.ts`),
+  // which only grows: the two searches below are only how rows reach it.
+  // Their answers are merged in; nothing they do (a new page, a refresh, a
+  // new index stamp, a failure, a request in flight) is ever drawn itself.
+  // The store's query is the words, the scope, the filters, the order and
+  // who is ignored; the rooms the index holds, its stamp and the pages read
+  // so far are not part of it.
+  const queryParams = useMemo(() => {
+    const rest = new URLSearchParams(paramsKey);
+    [CURSOR_PARAM, 'mode', FILTERS_PARAM, 'term', 'order'].forEach((key) => rest.delete(key));
+    rest.sort();
+    return rest.toString();
+  }, [paramsKey]);
+  let storeOrder: StoreOrder = 'newest';
+  if (order === SearchOrderOldest) storeOrder = 'oldest';
+  else if (order === SearchOrderBy.Rank) storeOrder = 'rank';
+  const identity = [
+    account,
+    slot ?? '',
+    scope,
+    term ?? '',
+    storeOrder,
+    queryParams,
+    ignoredSenders.join(' '),
+  ].join('\n');
+  const list = [account, slot ?? '', asPage ? 'page' : 'column'].join('\n');
+  const current = useMemo(() => storeFor(identity, storeOrder), [identity, storeOrder]);
+  useSyncExternalStore(current.subscribe, current.getVersion);
+  // A new query's store shows once it has something to show (a row, or
+  // every search's answer that there is none): until then the list of the
+  // query before stays on screen, dimmed.
+  const before = lastShownStore(list);
+  const shown = current.answered || !before ? current : before;
+  const shownVersion = useSyncExternalStore(shown.subscribe, shown.getVersion);
+  const stale = shown !== current;
+  useLayoutEffect(() => showStore(list, shown), [list, shown]);
+
+  // Where this list was left, when it is shown again with its store still
+  // in memory (Back to a room whose address holds the search): as it was,
+  // without a fetch. Decided once, as it mounts.
   const thisPlace = placeKey(account, slot, `merged:${location.pathname}`, params);
   const [restored] = useState(() => {
     const kept = placeOf(thisPlace);
-    const cached = (on: boolean, key: unknown[]) => !on || !!queryClient.getQueryData(key);
-    return kept &&
-      slot !== undefined &&
-      (encryptedOn || publicOn) &&
-      cached(encryptedOn, encryptedKey) &&
-      cached(publicOn, publicKey)
+    return kept && current.size > 0
       ? { ...kept, keys: [hashKey(encryptedKey), hashKey(publicKey)] }
       : undefined;
   });
-  const restoredNow = (key: unknown[]) => !!restored?.keys.includes(hashKey(key));
 
   const encrypted = useInfiniteQuery({
     enabled: encryptedOn,
@@ -387,78 +428,38 @@ export function MergedSearch({
     getNextPageParam: (lastPage) => lastPage.nextToken,
   });
   const sides = [encrypted, homeserver];
-  // What a side shows: nothing while it is off; nothing a refresh that
-  // failed would have replaced; and from the homeserver, nothing cached from
-  // before this list mounted until it is read again (rows may have been
-  // deleted meanwhile), unless the list is shown again from memory.
-  const shownEncrypted = encryptedOn && !encrypted.isRefetchError ? encrypted.data : undefined;
-  const shownPublic =
-    publicOn &&
-    !homeserver.isRefetchError &&
-    (homeserver.isFetchedAfterMount || restoredNow(publicKey))
+  const on = [encryptedOn, publicOn];
+  // A side's latest answer, kept through a refresh that failed. From the
+  // homeserver, nothing cached from before this list mounted (rows may have
+  // been deleted meanwhile) until it is read again, unless the list is
+  // shown again from memory.
+  const encryptedData = encryptedOn ? encrypted.data : undefined;
+  const publicData =
+    publicOn && (homeserver.isFetchedAfterMount || !!restored?.keys.includes(hashKey(publicKey)))
       ? homeserver.data
       : undefined;
-  const shownData = [shownEncrypted, shownPublic];
-  const on = [encryptedOn, publicOn];
-  const encryptedFilling = encryptedOn && !!shownData[0]?.pages.some((page) => page.filling);
-
-  // Rows of the homeserver's rooms deleted or edited while the list is open
-  // go at once, and the list is read again; per room, from the change up to
-  // which the search itself checked them.
-  const publicGroups = useMemo(
-    () => shownData[1]?.pages.flatMap((page) => page.groups) ?? [],
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [shownPublic]
-  );
-  const publicSeen = useMemo(() => {
-    const seen = new Map<string, number>();
-    shownData[1]?.pages.forEach((page) =>
-      Object.entries(page.seen ?? {}).forEach(([roomId, seq]) =>
-        seen.set(roomId, Math.min(seq, seen.get(roomId) ?? seq))
-      )
-    );
-    if (restored && restoredNow(publicKey)) {
-      Object.entries(restored.seen).forEach(([roomId, seq]) => seen.set(roomId, seq));
-    }
-    return seen;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shownPublic, restored]);
-  const followedChanges = usePublicSearchChanges(
-    account,
-    slot,
-    publicGroups,
-    publicSeen,
-    (changed) => {
-      queryClient.setQueryData<InfiniteData<SearchResult, string>>(
-        publicKey,
-        (cached) =>
-          cached && {
-            ...cached,
-            pages: cached.pages.map((page) => ({
-              ...page,
-              groups: unchangedSearchGroups(page.groups, changed),
-            })),
-          }
-      );
-      homeserver.refetch();
-    }
-  );
+  const answers = [encryptedData, publicData];
+  const encryptedFilling = !!encryptedData?.pages.some((page) => page.filling);
 
   // The homeserver's side, after a page that stopped short (filters it
   // cannot apply left out page after page): read further when asked.
-  const lastPublic = shownPublic?.pages[shownPublic.pages.length - 1];
+  const lastPublic = publicData?.pages[publicData.pages.length - 1];
   const publicPaused = !!lastPublic?.bounded && !!homeserver.hasNextPage;
-  const merged = useMemo(
+  // The rows of the answers that can go into the store now: a row is let in
+  // once nothing still unread on either side can come before it, so that
+  // rows come in at the end (or, new messages, at the top) rather than
+  // among rows already shown.
+  const released = useMemo(
     () => {
       const mergeSides = sides.map((side, index) => {
-        const data = shownData[index];
+        const data = answers[index];
         const reached = data?.pages.reduce<number | undefined>(
           (at, page) => (page.reached === undefined ? at : Math.min(at ?? Infinity, page.reached)),
           undefined
         );
         return {
           groups: data?.pages.flatMap((page) => page.groups) ?? [],
-          // A side not loaded yet holds the list back until its first page;
+          // A side not loaded yet holds the rows back until its first page;
           // by relevance, one stopped short does not.
           hasMore:
             on[index] &&
@@ -468,35 +469,55 @@ export function MergedSearch({
           ...(reached !== undefined ? { reached } : {}),
         };
       });
-      const result =
-        order === SearchOrderBy.Rank
-          ? mergeTurns(mergeSides)
-          : mergeNewest(mergeSides, order === SearchOrderOldest);
-      return { ...result, more: result.more || encryptedFilling };
+      return order === SearchOrderBy.Rank
+        ? mergeTurns(mergeSides)
+        : mergeNewest(mergeSides, order === SearchOrderOldest);
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      shownEncrypted,
-      shownPublic,
+      encryptedData,
+      publicData,
       encrypted.hasNextPage,
       homeserver.hasNextPage,
       encryptedOn,
       publicOn,
-      encryptedFilling,
       publicPaused,
       order,
     ]
   );
-  const highlights = useMemo(
-    () =>
-      Array.from(
-        new Set(shownData.flatMap((data) => data?.pages.flatMap((page) => page.highlights) ?? []))
-      ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [shownEncrypted, shownPublic]
-  );
+  // Whether it is known what can be searched: the login, the ignored users
+  // and, for encrypted rooms, the index's state.
+  const decided =
+    ready && (indexState !== undefined || encryptedRooms.length === 0 || !indexUsable);
+  const failedSides = sides.map((side, index) => on[index] && side.isError);
   const loading = sides.some((side, index) => on[index] && side.isFetching);
-  const failed = sides.find((side, index) => on[index] && side.error)?.error;
+
+  // Into the store, before the browser paints: the rows released, the words
+  // to highlight, what each search said of itself, and up to which change
+  // of its rooms the homeserver checked its rows.
+  useLayoutEffect(() => {
+    current.merge(
+      released.rows,
+      answers.flatMap((data) => data?.pages.flatMap((page) => page.highlights) ?? [])
+    );
+    if (encryptedData) {
+      current.answer(0, { more: !!encrypted.hasNextPage, filling: encryptedFilling });
+    }
+    if (publicData) current.answer(1, { more: !!homeserver.hasNextPage, filling: false });
+    publicData?.pages.forEach((page) => current.checkedUpTo(page, page.seen));
+    if (
+      (encryptedOn || publicOn
+        ? on.every((isOn, index) => !isOn || answers[index] !== undefined || failedSides[index])
+        : decided)
+    ) {
+      current.settle();
+    }
+  });
+
+  // Rows of messages deleted, and of rooms left, go; edits are read again.
+  useStoreRemovals(account, current, roomStore, () => {
+    if (publicOn) homeserver.refetch();
+  });
 
   // Read while Dirac still fetched the history of a room searched: read
   // again once it is done. Read before it started (a room picked for the
@@ -513,34 +534,34 @@ export function MergedSearch({
   const indexReady = indexState !== undefined && !indexState.unavailable;
   const wasIndexReady = useRef(indexReady);
   useEffect(() => {
-    const before = wasIndexReady.current;
+    const was = wasIndexReady.current;
     wasIndexReady.current = indexReady;
-    if (indexReady && !before && encryptedOn && encrypted.status === 'error') encrypted.refetch();
+    if (indexReady && !was && encryptedOn && encrypted.status === 'error') encrypted.refetch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [indexReady]);
   // While Dirac still fetches the history of an encrypted room and nothing
   // was found, the index is asked again now and then.
-  const emptyWhileFilling = encryptedFilling && merged.rows.length === 0 && !loading;
+  const emptyWhileFilling = current.settled && current.size === 0 && current.filling;
   useEffect(() => {
-    if (!emptyWhileFilling) return undefined;
+    if (!emptyWhileFilling || !encryptedOn) return undefined;
     const timer = setTimeout(() => encrypted.refetch(), FILLING_RECHECK_MS);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [emptyWhileFilling, shownEncrypted]);
+  }, [emptyWhileFilling, encrypted.dataUpdatedAt]);
 
-  // The next page of the side that holds the list back, when the end of the
+  // The next page of the side that holds the rows back, when the end of the
   // list is near (or the list is short).
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (merged.next === undefined || !scroller) return undefined;
-    const side = sides[merged.next];
+    if (released.next === undefined || !scroller) return undefined;
+    const side = sides[released.next];
     const near = () => scroller.scrollTop + scroller.clientHeight > scroller.scrollHeight - 600;
     const load = () => {
       // The homeserver's side, stopped short, reads further only when asked.
-      if (merged.next === 1 && publicPaused) return;
+      if (released.next === 1 && publicPaused) return;
       if (
         near() &&
-        shownData[merged.next as number] !== undefined &&
+        answers[released.next as number] !== undefined &&
         side.hasNextPage &&
         !side.isFetchingNextPage
       ) {
@@ -551,7 +572,7 @@ export function MergedSearch({
     scroller.addEventListener('scroll', load, { passive: true });
     return () => scroller.removeEventListener('scroll', load);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [merged, scrollRef]);
+  }, [released, scrollRef, shownVersion]);
 
   // Back to a list kept in memory: at its place before the first paint. The
   // column's scroll element is attached after this component's first layout
@@ -579,38 +600,25 @@ export function MergedSearch({
   }, [bound]);
 
   // The cursor: the row the address names (`at`), when the list was not kept
-  // in memory, as after a reload; or the top row when the index's state
-  // moved and its rows are read again. Pages are read until the row is among
+  // in memory, as after a reload. Pages are read until the row is among
   // those shown, at most `CURSOR_PAGES` of each side, and the list is put
   // back on it.
   const cursor = useRef<string | undefined>(
     restored ? undefined : params.get(CURSOR_PARAM) ?? undefined
   );
-  const shownKey = useRef(hashKey(encryptedKey));
-  if (shownKey.current !== hashKey(encryptedKey)) {
-    shownKey.current = hashKey(encryptedKey);
-    const scroll = scrollRef.current;
-    const top = scroll && scroll.scrollTop > 8 ? topRow(scroll) : undefined;
-    if (top && !cursor.current) cursor.current = top.eventId;
-  }
-  const loadedPages = sides.reduce(
-    (pages, side, index) => pages + (shownData[index]?.pages.length ?? 0),
-    0
-  );
+  const loadedPages = answers.reduce((pages, data) => pages + (data?.pages.length ?? 0), 0);
   useEffect(() => {
     const eventId = cursor.current;
     const scroll = scrollRef.current;
     // Nothing is searched before the login and the index are known.
-    if (!eventId || !scroll || loading || (!encryptedOn && !publicOn)) return undefined;
-    if (!merged.rows.some((row) => row.item.event.event_id === eventId)) {
-      const side = merged.next === undefined ? undefined : sides[merged.next];
+    if (!eventId || !scroll || loading || (!encryptedOn && !publicOn) || stale) return undefined;
+    if (!current.rows.some((row) => row.item.event.event_id === eventId)) {
+      const side = released.next === undefined ? undefined : sides[released.next];
       if (side && side.hasNextPage && loadedPages < CURSOR_PAGES * 2) side.fetchNextPage();
-      else if (!side || shownData[merged.next as number] !== undefined) cursor.current = undefined;
+      else if (!side || answers[released.next as number] !== undefined) cursor.current = undefined;
       return undefined;
     }
-    const row = scroll.querySelector<HTMLElement>(
-      `[data-testid="search-result"][data-event-id="${CSS.escape(eventId)}"]`
-    );
+    const row = rowOf(scroll, eventId);
     if (!row) return undefined;
     holding.current = true;
     stopHold.current = holdPlace(scroll, undefined, { eventId, offset: 0 }, () => {
@@ -619,11 +627,11 @@ export function MergedSearch({
     });
     return stopHold.current;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [merged, loading, loadedPages, scrollRef]);
+  }, [released, shownVersion, loading, loadedPages, scrollRef, stale]);
 
   // The same search asked again (Enter on the same words): read anew, a
   // search still loading going on, from its top; a place still being
-  // restored is given up.
+  // restored is given up. The rows stay: the answers are merged into them.
   const lastAgain = useRef(again);
   useEffect(() => {
     if (lastAgain.current === again) return;
@@ -669,33 +677,98 @@ export function MergedSearch({
       scroll.removeEventListener('scroll', onScroll);
     };
   }, [scrollRef, bound]);
-  const leaving = useRef({ thisPlace, publicGroups, followedChanges, rows: merged.rows.length });
-  leaving.current = { thisPlace, publicGroups, followedChanges, rows: merged.rows.length };
+
+  // Rows that come in above the top row on screen (new messages, at the top
+  // of a list newest first) leave it where it stands: the list is moved by
+  // as much as they pushed it down, before the browser paints.
+  const placedStore = useRef(shown);
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+    const { anchor } = placeNow.current;
+    if (placedStore.current === shown && anchor && !holding.current && scroll.scrollTop > 8) {
+      const row = rowOf(scroll, anchor.eventId);
+      if (row) {
+        const off =
+          row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;
+        if (Math.abs(off) > 1) scroll.scrollTop += off;
+      }
+    }
+    if (!holding.current) {
+      placeNow.current = {
+        scrollTop: scroll.scrollTop,
+        anchor: scroll.scrollTop > 8 ? topRow(scroll) : undefined,
+      };
+    }
+  }, [shown, shownVersion, scrollRef]);
+
+  // What keeps a list's place for the way back to it: where it was, and its
+  // rooms' change streams, held so that what changes meanwhile is known.
   const replica = useReplica();
   const signIn = useSignIn();
+  const keepShownPlace = (key: string, store: ResultStore) => {
+    if (store.size === 0) return;
+    const streams = store
+      .roomIds()
+      .map((roomId) => replica.store('eventChanges', { roomId }, account, signIn));
+    streams.forEach((stream) => replica.retain(stream));
+    keepPlace(key, {
+      scrollTop: placeNow.current.scrollTop,
+      anchor: placeNow.current.anchor,
+      measurements: [],
+      release: () => streams.forEach((stream) => replica.release(stream)),
+    });
+  };
+
+  // Another query's list in place of this one (new words, filters, order,
+  // or Back to a search before): this one's place is kept, and the other
+  // shows at its own kept place, else from its top.
+  const shownPlace = useRef(thisPlace);
+  useLayoutEffect(() => {
+    const previous = placedStore.current;
+    placedStore.current = shown;
+    if (previous === shown) {
+      if (!stale) shownPlace.current = thisPlace;
+      return;
+    }
+    keepShownPlace(shownPlace.current, previous);
+    shownPlace.current = thisPlace;
+    cursor.current = undefined;
+    stopHold.current?.();
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+    const kept = placeOf(thisPlace);
+    if (kept) {
+      holding.current = true;
+      stopHold.current = holdPlace(scroll, kept.scrollTop, kept.anchor, () => {
+        holding.current = false;
+      });
+    } else {
+      holding.current = false;
+      scroll.scrollTop = 0;
+      placeNow.current = { scrollTop: 0 };
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown, thisPlace]);
+  const leaving = useRef({ shownPlace, shown, keepShownPlace });
+  leaving.current = { shownPlace, shown, keepShownPlace };
   useLayoutEffect(
     () => () => {
       const left = leaving.current;
-      if (left.rows === 0) return;
-      // The change streams of the homeserver's rooms are held while the
-      // place is kept, so that what changes meanwhile is known on the way back.
-      const stores = [...new Set(left.publicGroups.map(({ roomId }) => roomId))].map((roomId) =>
-        replica.store('eventChanges', { roomId }, account, signIn)
-      );
-      stores.forEach((store) => replica.retain(store));
-      keepPlace(left.thisPlace, {
-        scrollTop: placeNow.current.scrollTop,
-        anchor: placeNow.current.anchor,
-        measurements: [],
-        seen: left.followedChanges(),
-        release: () => stores.forEach((store) => replica.release(store)),
-      });
+      left.keepShownPlace(left.shownPlace.current, left.shown);
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
 
-  const groups = useMemo(() => runsByRoom(merged.rows), [merged]);
+  // The list as runs of rows of one room, each run keeping its element.
+  // Which run each row was drawn in: kept per store.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const runKeys = useMemo(() => new Map<string, string>(), [shown]);
+  const shownRows = shown.rows;
+  const runs = useMemo(
+    () => runsOf(shownRows, runKeys).map((run) => ({ ...run, items: run.rows.map((r) => r.item) })),
+    [shownRows, runKeys]
+  );
   const nothingSearched = !encryptedOn && !publicOn;
   const nothingAsked = !term && !filtered;
   const shownFilters = pickedFilters(params);
@@ -706,6 +779,22 @@ export function MergedSearch({
     navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
   };
   const allowOldest = encryptedRooms.length > 0;
+  // Nothing found: said once every search answered, and kept while they
+  // are read again. Asked, but nothing in the scope could be searched (its
+  // encrypted rooms not indexed here): nothing found either.
+  const shownEmpty = shown.settled && shown.size === 0;
+  const saysNothing =
+    !stale && nothingSearched ? decided && !nothingAsked : shownEmpty && !shown.more;
+  const saysStillFilling = shownEmpty && shown.filling;
+  // The searches' requests, beside the list: a new query not answered yet,
+  // and a search whose latest request failed (its rows stay).
+  const searching = stale || (!current.answered && !nothingSearched);
+  const someMissing = failedSides.some(Boolean);
+  const failure = sides.find((side, index) => failedSides[index])?.error;
+  const retry = () =>
+    sides.forEach((side, index) => {
+      if (failedSides[index]) side.refetch();
+    });
 
   return (
     <Box direction="Column" gap="300">
@@ -733,10 +822,13 @@ export function MergedSearch({
             <Text size="H5" truncate>
               {term ? `Results for "${term}"` : 'Results'}
             </Text>
-            {!nothingSearched && (
-              <Text size="T200" priority="300" data-testid="search-result-count">
-                {resultCountText(merged.rows.length, merged.more)}
-              </Text>
+            {(!nothingSearched || stale) && (
+              <Box alignItems="Center" gap="100">
+                <Text size="T200" priority="300" data-testid="search-result-count">
+                  {resultCountText(shown.size, shown.more || !shown.settled)}
+                </Text>
+                {searching && <Spinner size="50" variant="Secondary" />}
+              </Box>
             )}
           </Box>
           {onFullPage && (
@@ -836,7 +928,7 @@ export function MergedSearch({
           </Button>
         </Box>
       )}
-      {notIndexed > 0 && !unavailableReason && (
+      {indexState !== undefined && notIndexed > 0 && !unavailableReason && (
         <Box alignItems="Center" gap="200" data-testid="side-search-not-indexed">
           <Box grow="Yes">
             <Text size="T200" priority="300">
@@ -862,62 +954,81 @@ export function MergedSearch({
           {homeserverNote}
         </Text>
       )}
-      {failed && (
-        <Text size="T200" style={{ color: 'var(--critical)' }}>
-          {failed instanceof Error ? failed.message : 'The search failed.'}
-        </Text>
+      {someMissing && (
+        <Box alignItems="Center" gap="200" data-testid="search-some-missing">
+          <Box grow="Yes">
+            <Text
+              size="T200"
+              priority="300"
+              title={failure instanceof Error ? failure.message : undefined}
+            >
+              Some results may be missing.
+            </Text>
+          </Box>
+          <Button
+            style={{ flexShrink: 0 }}
+            size="300"
+            radii="300"
+            variant="Secondary"
+            fill="None"
+            onClick={retry}
+          >
+            <Text size="B300">Retry</Text>
+          </Button>
+        </Box>
       )}
-      {!loading &&
-        // Asked, but nothing in the scope could be searched (its encrypted
-        // rooms not indexed here): nothing found either.
-        (!nothingSearched || (ready && !nothingAsked)) &&
-        merged.rows.length === 0 &&
-        !merged.more && (
-          <Text size="T300" priority="300" data-testid="search-no-results">
-            {noResultsText(false, term)}
-          </Text>
-        )}
-      {emptyWhileFilling && (
+      {(saysNothing || saysStillFilling) && (
         <Text size="T300" priority="300" data-testid="search-no-results">
-          {noResultsText(true, term)}
+          {noResultsText(saysStillFilling, term)}
         </Text>
       )}
-      {groups.map((group) => {
-        const room = roomStore.get(group.roomId);
-        if (!room) return null;
-        return (
-          <SearchResultGroup
-            key={`${group.roomId}:${group.items[0]?.event.event_id}`}
-            room={room}
-            direct={mDirects.has(group.roomId)}
-            highlights={highlights}
-            searchTerm={term}
-            items={group.items}
-            onOpen={(roomId, eventId, threadRootId) => {
-              const scroll = scrollRef.current;
-              if (scroll) {
-                placeNow.current = { scrollTop: scroll.scrollTop, anchor: topRow(scroll, eventId) };
-              }
-              // Back, or a reload, comes to it.
-              writeCursor(eventId);
-              if (asPage) navigateRoom(roomId, eventId, undefined, threadRootId);
-              else {
-                navigateRoom(roomId, eventId, undefined, threadRootId, {
-                  search: sideSearchCarried(location.search, eventId),
-                });
-              }
-            }}
-            debugFilter={debugFilter}
-            showReplyContext
-            compactHeader={!asPage}
-            narrow={!asPage}
-            legacyUsernameColor={mDirects.has(group.roomId)}
-            hour24Clock={hour24Clock}
-            dateFormatString={dateFormatString}
-          />
-        );
-      })}
-      {publicPaused && merged.next === 1 && !homeserver.isFetchingNextPage ? (
+      <Box
+        direction="Column"
+        gap="300"
+        data-testid="search-results"
+        aria-busy={stale}
+        style={stale ? { opacity: 0.55 } : undefined}
+      >
+        {runs.map((run) => {
+          const room = roomStore.get(run.roomId) ?? shown.roomOf(run.roomId);
+          if (!room) return null;
+          return (
+            <SearchResultGroup
+              key={run.key}
+              room={room}
+              direct={mDirects.has(run.roomId)}
+              highlights={shown.highlights}
+              searchTerm={term}
+              items={run.items}
+              onOpen={(roomId, eventId, threadRootId) => {
+                const scroll = scrollRef.current;
+                if (scroll) {
+                  placeNow.current = {
+                    scrollTop: scroll.scrollTop,
+                    anchor: topRow(scroll, eventId),
+                  };
+                }
+                // Back, or a reload, comes to it.
+                writeCursor(eventId);
+                if (asPage) navigateRoom(roomId, eventId, undefined, threadRootId);
+                else {
+                  navigateRoom(roomId, eventId, undefined, threadRootId, {
+                    search: sideSearchCarried(location.search, eventId),
+                  });
+                }
+              }}
+              debugFilter={debugFilter}
+              showReplyContext
+              compactHeader={!asPage}
+              narrow={!asPage}
+              legacyUsernameColor={mDirects.has(run.roomId)}
+              hour24Clock={hour24Clock}
+              dateFormatString={dateFormatString}
+            />
+          );
+        })}
+      </Box>
+      {!stale && publicPaused && released.next === 1 && !homeserver.isFetchingNextPage ? (
         <Box
           direction="Column"
           alignItems="Center"
@@ -939,7 +1050,8 @@ export function MergedSearch({
           </Button>
         </Box>
       ) : (
-        (loading || merged.next !== undefined) && (
+        shown.size > 0 &&
+        shown.more && (
           <Box justifyContent="Center" style={{ padding: config.space.S300 }}>
             <Spinner size="300" variant="Secondary" />
           </Box>

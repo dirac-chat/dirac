@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ResultGroup, ResultItem } from '../../message-search/useMessageSearch';
-import { MergeSide, mergeNewest, mergeTurns, runsByRoom } from './mergeSearch';
+import { MergeSide, mergeNewest, mergeTurns, runsOf } from './mergeSearch';
+import type { StoredRow } from './resultStore';
 
 const item = (id: string, ts: number): ResultItem =>
   ({
@@ -86,18 +87,52 @@ test('a row on both sides shows once', () => {
   );
 });
 
+const stored = (roomId: string, id: string): StoredRow => ({
+  key: id,
+  roomId,
+  item: item(id, 0),
+  side: 0,
+});
+
 test('rows of one room in a row share a group', () => {
   const merged = mergeNewest([
     { groups: [page('!a', ['a3', 3], ['a2', 2])], hasMore: false },
     { groups: [page('!b', ['b1', 1])], hasMore: false },
   ]);
+  const rows = merged.rows.map((row) => stored(row.roomId, row.item.event.event_id));
   assert.deepEqual(
-    runsByRoom(merged.rows).map((group) => [group.roomId, group.items.length]),
+    runsOf(rows, new Map()).map((run) => [run.roomId, run.rows.length]),
     [
       ['!a', 2],
       ['!b', 1],
     ]
   );
+});
+
+test('a run keeps its key as rows join it at either end', () => {
+  const keys = new Map<string, string>();
+  const first = runsOf([stored('!a', 'a2'), stored('!b', 'b1')], keys).map((run) => run.key);
+  // A newer row of the same room above, an older one below: same runs.
+  const second = runsOf(
+    [stored('!a', 'a3'), stored('!a', 'a2'), stored('!b', 'b1'), stored('!b', 'b0')],
+    keys
+  ).map((run) => run.key);
+  assert.deepEqual(second, first);
+  // A newer row of another room above starts a run of its own.
+  const third = runsOf(
+    [stored('!c', 'c9'), stored('!a', 'a3'), stored('!a', 'a2'), stored('!b', 'b1')],
+    keys
+  ).map((run) => run.key);
+  assert.deepEqual(third.slice(1), first);
+  assert.equal(new Set(third).size, 3);
+});
+
+test('a run split in two keeps its key for its first part, and the keys stay unique', () => {
+  const keys = new Map<string, string>();
+  const [a] = runsOf([stored('!a', 'a3'), stored('!a', 'a1')], keys);
+  const split = runsOf([stored('!a', 'a3'), stored('!b', 'b2'), stored('!a', 'a1')], keys);
+  assert.equal(split[0].key, a.key);
+  assert.equal(new Set(split.map((run) => run.key)).size, 3);
 });
 
 test('a side that read further than it kept holds back only what is older than where it read', () => {

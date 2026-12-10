@@ -11,7 +11,7 @@ import {
 } from './publicSearch';
 import type { ChangeWatch, ServerSearchPage } from './publicSearch';
 import type { ResultGroup } from './useMessageSearch';
-import { changesSince, resultChanged, unchangedSearchGroups } from './usePublicSearchChanges';
+import { changesSince, resultChanged } from './usePublicSearchChanges';
 
 const kept = (id: string) => ({
   rank: 1,
@@ -233,8 +233,9 @@ test('a hit that shows an edit names the edit, so that its deletion is noticed',
   const groups = [{ roomId: hit.result.room_id, items: [item] }] as unknown as ResultGroup[];
   // The deletion names the edit, not the message shown.
   const room = item.event.room_id;
-  assert.deepEqual(unchangedSearchGroups(groups, new Map([[room, new Set(['$replacement'])]])), []);
-  assert.equal(unchangedSearchGroups(groups, new Map([[room, new Set(['$other'])]])).length, 1);
+  assert.equal(resultChanged(groups[0].items[0], new Set(['$replacement'])), true);
+  assert.equal(resultChanged(groups[0].items[0], new Set(['$other'])), false);
+  assert.equal(groups[0].roomId, room);
 });
 
 test('a change the search saw while it checked a page is checked again before it shows', async () => {

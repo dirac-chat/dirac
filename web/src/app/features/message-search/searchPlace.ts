@@ -34,8 +34,6 @@ export type SearchPlace = {
    */
   anchor?: PlaceAnchor;
   measurements: VirtualItem[];
-  /** Per room, the change of its events up to which the rows were followed. */
-  seen: Record<string, number>;
   /** Lets go of what was kept for it: the rooms' change streams. */
   release?: () => void;
 };

@@ -118,6 +118,23 @@ type OrderButtonProps = {
   /** What oldest first leaves out here, where it needs saying. */
   oldestNote?: string;
 };
+/**
+ * Said in a picker whose latest read failed: what it showed stays, and the
+ * next read (a key typed, the index moving on) tries again.
+ */
+function PickerFailed() {
+  return (
+    <Text
+      size="T200"
+      priority="300"
+      style={{ padding: config.space.S200 }}
+      data-testid="search-picker-failed"
+    >
+      Some suggestions may be missing.
+    </Text>
+  );
+}
+
 export function OrderButton({
   order,
   onChange,
@@ -549,7 +566,9 @@ export function SelectAuthorButton({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
-  const [foundAuthors, setAuthors, stamp] = useStampedState<string[]>([]);
+  const [foundAuthors, setAuthors, stamp, failAuthors, authorsFailed] = useStampedState<string[]>(
+    []
+  );
   const people = useContext(SearchPeopleContext);
   const authors = useMemo(
     () => withTyped(foundAuthors, query, 'person', people),
@@ -576,7 +595,7 @@ export function SelectAuthorButton({
           if (!cancelled) setAuthors(next.items, next.stamp);
         })
         .catch(() => {
-          if (!cancelled) setAuthors([]);
+          if (!cancelled) failAuthors();
         });
     }, 200);
 
@@ -584,7 +603,7 @@ export function SelectAuthorButton({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [command, menuAnchor, query, roomScope, setAuthors, stamp]);
+  }, [command, menuAnchor, query, roomScope, setAuthors, failAuthors, stamp]);
 
   useEffect(() => {
     if (!menuAnchor) {
@@ -658,7 +677,8 @@ export function SelectAuthorButton({
                     paddingRight: 0,
                   }}
                 >
-                  {authors.length === 0 && (
+                  {authorsFailed && <PickerFailed />}
+                  {authors.length === 0 && !authorsFailed && (
                     <Text style={{ padding: config.space.S400 }} size="T300" align="Center">
                       No authors found.
                     </Text>
@@ -738,7 +758,8 @@ export function SelectMentionButton({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
-  const [foundMentioned, setMentionedUsers, stamp] = useStampedState<string[]>([]);
+  const [foundMentioned, setMentionedUsers, stamp, failMentioned, mentionedFailed] =
+    useStampedState<string[]>([]);
   const people = useContext(SearchPeopleContext);
   const mentionedUsers = useMemo(
     () => withTyped(foundMentioned, query, 'person', people),
@@ -765,7 +786,7 @@ export function SelectMentionButton({
           if (!cancelled) setMentionedUsers(next.items, next.stamp);
         })
         .catch(() => {
-          if (!cancelled) setMentionedUsers([]);
+          if (!cancelled) failMentioned();
         });
     }, 200);
 
@@ -773,7 +794,7 @@ export function SelectMentionButton({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [command, menuAnchor, query, roomScope, setMentionedUsers, stamp]);
+  }, [command, menuAnchor, query, roomScope, setMentionedUsers, failMentioned, stamp]);
 
   useEffect(() => {
     if (!menuAnchor) {
@@ -847,7 +868,8 @@ export function SelectMentionButton({
                     paddingRight: 0,
                   }}
                 >
-                  {mentionedUsers.length === 0 && (
+                  {mentionedFailed && <PickerFailed />}
+                  {mentionedUsers.length === 0 && !mentionedFailed && (
                     <Text style={{ padding: config.space.S400 }} size="T300" align="Center">
                       No mentions found.
                     </Text>
@@ -927,7 +949,9 @@ export function SelectDomainButton({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
-  const [foundDomains, setDomains, stamp] = useStampedState<string[]>([]);
+  const [foundDomains, setDomains, stamp, failDomains, domainsFailed] = useStampedState<string[]>(
+    []
+  );
   const domains = useMemo(() => withTyped(foundDomains, query, 'domain'), [foundDomains, query]);
 
   useEffect(() => {
@@ -949,7 +973,7 @@ export function SelectDomainButton({
         });
         if (!cancelled) setDomains(next.items, next.stamp);
       } catch {
-        if (!cancelled) setDomains([]);
+        if (!cancelled) failDomains();
       }
     }, 200);
 
@@ -957,7 +981,7 @@ export function SelectDomainButton({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [command, menuAnchor, query, roomScope, setDomains, stamp]);
+  }, [command, menuAnchor, query, roomScope, setDomains, failDomains, stamp]);
 
   useEffect(() => {
     if (!menuAnchor) {
@@ -1028,7 +1052,8 @@ export function SelectDomainButton({
                   gap="100"
                   style={{ padding: config.space.S200, paddingRight: 0 }}
                 >
-                  {domains.length === 0 && (
+                  {domainsFailed && <PickerFailed />}
+                  {domains.length === 0 && !domainsFailed && (
                     <Text style={{ padding: config.space.S400 }} size="T300" align="Center">
                       No domains found.
                     </Text>
@@ -1105,11 +1130,12 @@ export function ReactionFilterButton({
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [reactionQuery, setReactionQuery] = useState('');
   const [reactorQuery, setReactorQuery] = useState('');
-  const [customReactionOptions, setCustomReactionOptions, stamp] = useStampedState<
-    ReactionOption[]
-  >([]);
+  const [customReactionOptions, setCustomReactionOptions, stamp, failReactions, reactionsFailed] =
+    useStampedState<ReactionOption[]>([]);
   const [customReactionLoading, setCustomReactionLoading] = useState(false);
-  const [foundReactors, setReactorOptions] = useStampedState<string[]>([]);
+  const [foundReactors, setReactorOptions, , failReactors, reactorsFailed] = useStampedState<
+    string[]
+  >([]);
   const people = useContext(SearchPeopleContext);
   const reactorOptions = useMemo(
     () => withTyped(foundReactors, reactorQuery, 'person', people),
@@ -1153,7 +1179,7 @@ export function ReactionFilterButton({
           );
         }
       } catch {
-        if (!cancelled) setCustomReactionOptions([]);
+        if (!cancelled) failReactions();
       } finally {
         if (!cancelled) setCustomReactionLoading(false);
       }
@@ -1163,7 +1189,15 @@ export function ReactionFilterButton({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [command, menuAnchor, reactionQuery, roomScope, setCustomReactionOptions, stamp]);
+  }, [
+    command,
+    menuAnchor,
+    reactionQuery,
+    roomScope,
+    setCustomReactionOptions,
+    failReactions,
+    stamp,
+  ]);
 
   useEffect(() => {
     if (!menuAnchor) return undefined;
@@ -1186,7 +1220,7 @@ export function ReactionFilterButton({
         });
         if (!cancelled) setReactorOptions(next.items, next.stamp);
       } catch {
-        if (!cancelled) setReactorOptions([]);
+        if (!cancelled) failReactors();
       } finally {
         if (!cancelled) setReactorLoading(false);
       }
@@ -1196,7 +1230,7 @@ export function ReactionFilterButton({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [command, menuAnchor, reactorQuery, roomScope, setReactorOptions, stamp]);
+  }, [command, menuAnchor, reactorQuery, roomScope, setReactorOptions, failReactors, stamp]);
 
   useEffect(() => {
     if (!menuAnchor) {
@@ -1380,7 +1414,9 @@ export function ReactionFilterButton({
                         </Text>
                       </Box>
                     )}
+                    {reactionsFailed && <PickerFailed />}
                     {!customReactionLoading &&
+                      !reactionsFailed &&
                       reactionQuery.trim() &&
                       reactionOptions.length === 0 && (
                         <Text size="T200" priority="300" style={{ padding: config.space.S200 }}>
@@ -1483,7 +1519,8 @@ export function ReactionFilterButton({
                             </Text>
                           </Box>
                         )}
-                        {!reactorLoading && reactorOptions.length === 0 && (
+                        {reactorsFailed && <PickerFailed />}
+                        {!reactorLoading && !reactorsFailed && reactorOptions.length === 0 && (
                           <Text size="T200" priority="300" style={{ padding: config.space.S200 }}>
                             No reactors found.
                           </Text>

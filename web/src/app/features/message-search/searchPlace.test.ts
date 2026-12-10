@@ -23,14 +23,13 @@ test('the last few places are kept, the older let go, and an account takes its o
     keepPlace(`@a:x\ns\n/p\n${i}`, {
       scrollTop: i,
       measurements: [],
-      seen: {},
       release: () => released.push(i),
     });
   }
   assert.deepEqual(released, [0, 1]);
   assert.equal(placeOf('@a:x\ns\n/p\n0'), undefined);
   assert.equal(placeOf('@a:x\ns\n/p\n6')?.scrollTop, 6);
-  keepPlace('@b:x\ns\n/p\n0', { scrollTop: 9, measurements: [], seen: {} });
+  keepPlace('@b:x\ns\n/p\n0', { scrollTop: 9, measurements: [] });
   dropPlaces('@a:x');
   assert.deepEqual(released, [0, 1, 2, 3, 4, 5, 6]);
   assert.equal(placeOf('@b:x\ns\n/p\n0')?.scrollTop, 9);

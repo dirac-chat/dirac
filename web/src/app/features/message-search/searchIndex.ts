@@ -268,31 +268,28 @@ export const useSearchIndexStateRef = () => {
 };
 
 /**
- * State read from the index and shown under the stamp it was read under:
- * once the index's state moves past that stamp, `empty` is shown instead,
- * until the next read. The setter takes the reply's stamp, and drops a
- * reply whose stamp no longer holds; without one (an empty or failed read)
- * the value is kept under the current stamp. The third value is the current
- * stamp's key, for effects to read again when it changes.
+ * State read from the index. What was read stays shown when the index's
+ * state moves on: the third value, the current stamp's key, changes, for
+ * effects to read again, and the new answer takes its place when it comes.
+ * The setter takes the reply's stamp, and drops a reply whose stamp no
+ * longer holds (a newer read is under way). A read that failed (`fail`)
+ * changes nothing shown: `failed` says so, beside it, until the next answer.
  */
 export const useStampedState = <T>(empty: T) => {
   const stateRef = useSearchIndexStateRef();
   const key = stampKey(stateRef.current);
-  const emptyRef = useRef(empty);
-  const [kept, setKept] = useState<{ key?: string; value: T }>({ value: empty });
+  const [kept, setKept] = useState<{ value: T; failed: boolean }>({ value: empty, failed: false });
   const set = useCallback(
     (value: T, stamp?: SearchStamp) => {
-      const state = stateRef.current;
-      if (stamp && !stampHolds(stamp, state)) return;
-      setKept({
-        key: stamp ? `${stamp.session}:${stamp.revision}` : stampKey(state),
-        value,
-      });
+      if (stamp && !stampHolds(stamp, stateRef.current)) return;
+      setKept({ value, failed: false });
     },
     [stateRef]
   );
-  const shown = kept.key !== undefined && kept.key === key ? kept.value : emptyRef.current;
-  return [shown, set, key] as const;
+  const fail = useCallback(() => {
+    setKept((was) => (was.failed ? was : { ...was, failed: true }));
+  }, []);
+  return [kept.value, set, key, fail, kept.failed] as const;
 };
 
 /** Whether messages are indexed on this device; yes until the backend says. */

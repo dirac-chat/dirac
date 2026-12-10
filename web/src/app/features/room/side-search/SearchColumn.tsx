@@ -126,6 +126,7 @@ export function SearchColumn({ room }: SearchColumnProps) {
       <SearchNamesContext.Provider value={nameOf}>
         <MergedSearch
           rooms={scope}
+          scope={scopeName === 'space' ? `space:${spaceId ?? ''}` : scopeName}
           defaultRoomsFilterName={allOfScope(
             scopeName === 'space' ? space?.name || 'this space' : 'Home'
           )}

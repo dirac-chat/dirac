@@ -54,6 +54,7 @@ function SpaceSearchContent({ spaceId }: { spaceId: string }) {
             <PageContentCenter>
               <MessageSearch
                 defaultRoomsFilterName={allOfScope(space?.name || 'this space')}
+                scope={`space:${spaceId}`}
                 rooms={rooms}
                 scrollRef={scrollRef}
               />
