@@ -759,7 +759,9 @@ enum Role {
 
 /// What the service worker asks an account's worker on the account's media
 /// channel (`dirac-media-<slot>`; see `web/src/sw.ts`): the bytes of a file
-/// the send queue holds, which only the account's stores have.
+/// the send queue holds, which only the account's stores have; or a renewed
+/// session, when the homeserver refused the access token the service worker
+/// had.
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "camelCase")]
 enum MediaAsk {
@@ -769,6 +771,14 @@ enum MediaAsk {
         media_id: String,
         /// The sign-in the address was made for: never answered from
         /// another's stores.
+        #[serde(default)]
+        sign_in: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Renew {
+        id: String,
+        /// The access token the homeserver refused.
+        refused: String,
         #[serde(default)]
         sign_in: Option<String>,
     },
@@ -785,16 +795,37 @@ impl MediaChannel {
         let channel: Rc<RefCell<Option<Rc<JsValue>>>> = Rc::new(RefCell::new(None));
         let answer_on = channel.clone();
         let callback = Closure::<dyn FnMut(JsValue)>::new(move |data: JsValue| {
-            let Ok(MediaAsk::Get {
-                id,
-                media_id,
-                sign_in,
-            }) = serde_wasm_bindgen::from_value(data)
-            else {
+            let Ok(ask) = serde_wasm_bindgen::from_value::<MediaAsk>(data) else {
                 return;
             };
             let Some(channel) = answer_on.borrow().clone() else {
                 return;
+            };
+            let (id, media_id, sign_in) = match ask {
+                MediaAsk::Get {
+                    id,
+                    media_id,
+                    sign_in,
+                } => (id, media_id, sign_in),
+                MediaAsk::Renew {
+                    id,
+                    refused,
+                    sign_in,
+                } => {
+                    // Bound to the session in force now, before anything waits.
+                    let renewal = account.renew_media_session(sign_in.as_deref(), refused);
+                    spawn(async move {
+                        let answer = js_sys::Object::new();
+                        let set = |key: &str, value: &JsValue| {
+                            let _ = js_sys::Reflect::set(&answer, &key.into(), value);
+                        };
+                        set("t", &"renewed".into());
+                        set("id", &id.into());
+                        set("ok", &renewal.await.is_ok().into());
+                        post_bus(&channel, answer.into());
+                    });
+                    return;
+                }
             };
             // Bound to the session in force now, before anything waits.
             let media = account.local_media(media_id, sign_in.as_deref());

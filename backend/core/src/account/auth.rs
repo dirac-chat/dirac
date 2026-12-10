@@ -2834,7 +2834,7 @@ impl Inner {
     }
 
     /// Hands the host's media route the current access token.
-    async fn publish_media_session(&self, sign_in: &str, client: &Client) {
+    pub(super) async fn publish_media_session(&self, sign_in: &str, client: &Client) {
         publish_media_session(self.host.as_ref(), &self.slot, sign_in, client).await;
     }
 

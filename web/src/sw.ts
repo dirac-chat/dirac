@@ -74,6 +74,75 @@ function localMedia(slot: string, signIn: string | undefined, mediaId: string): 
   });
 }
 
+/** How long the account's worker has to renew a session the homeserver refused. */
+const RENEW_PATIENCE_MS = 15_000;
+
+/**
+ * Asks the account's worker to renew the session of `signIn`, whose access
+ * token `refused` the homeserver refused, and waits until it has, or has
+ * failed, or its time is up. The worker hands the media sessions store the
+ * token it holds afterwards; whether it is a new one is read there.
+ */
+function renewSession(slot: string, signIn: string | undefined, refused: string): Promise<void> {
+  return new Promise((resolve) => {
+    const channel = new BroadcastChannel(`dirac-media-${slot}`);
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = () => {
+      clearTimeout(timer);
+      channel.close();
+      resolve();
+    };
+    timer = setTimeout(done, RENEW_PATIENCE_MS);
+    channel.onmessage = (event: MessageEvent<{ t?: string; id?: string }>) => {
+      if (event.data?.t === 'renewed' && event.data.id === id) done();
+    };
+    channel.postMessage({ t: 'renew', id, refused, signIn });
+  });
+}
+
+/**
+ * The waits before a media request the homeserver could not answer now (too
+ * many requests, a gateway between it and the homeserver, a connection cut)
+ * is sent again: the picture appears once it can, without the user asking.
+ */
+const RETRY_WAITS_MS = [1_000, 3_000];
+/** The longest wait a homeserver that asks for one (`Retry-After`) gets. */
+const RETRY_AFTER_MOST_MS = 5_000;
+
+const answeredLater = (status: number) =>
+  status === 429 || status === 502 || status === 503 || status === 504;
+
+const retryWait = (response: Response, attempt: number): number => {
+  const asked = Number(response.headers.get('Retry-After'));
+  if (response.status === 429 && Number.isFinite(asked) && asked > 0) {
+    return Math.min(asked * 1000, RETRY_AFTER_MOST_MS);
+  }
+  return RETRY_WAITS_MS[attempt];
+};
+
+const wait = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/** A media request, sent again after a short wait while the homeserver cannot answer it now. */
+async function fetchMedia(target: string, init: RequestInit): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    const last = attempt >= RETRY_WAITS_MS.length;
+    let response: Response | undefined;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      response = await fetch(target, init);
+    } catch (error) {
+      if (last) throw error;
+    }
+    if (response && (last || !answeredLater(response.status))) return response;
+    // eslint-disable-next-line no-await-in-loop
+    await wait(response ? retryWait(response, attempt) : RETRY_WAITS_MS[attempt]);
+  }
+}
+
 function fetchConfig(token: string): RequestInit {
   return {
     headers: {
@@ -130,20 +199,27 @@ self.addEventListener('fetch', (event: FetchEvent) => {
       const target = withoutMediaOwner(url);
       // Only a request that names its account and sign-in gets a token.
       const session = await mediaSessionFor(target, slot, signIn);
-      if (!session) return fetch(target, { cache: 'no-store' });
+      if (!session) return fetchMedia(target, { cache: 'no-store' });
 
       // Kept only while the sign-in still holds its row: an answer that
       // arrives after it was signed out is dropped.
       const stillOwned = async () => (await mediaSessionFor(target, slot, signIn)) !== undefined;
-      const response = await fetch(target, fetchConfig(session.accessToken));
+      const response = await fetchMedia(target, fetchConfig(session.accessToken));
       if (response.status !== 401) {
         return (await stillOwned()) ? unstored(response) : notFound();
       }
 
-      // A refreshed token of the same sign-in, never another's.
-      const renewed = await mediaSessionFor(target, slot, signIn);
+      // A refreshed token of the same sign-in, never another's: one the
+      // account's worker took meanwhile, or the one it renews now. Access
+      // tokens run out every few minutes on some homeservers, and the
+      // account's own requests may not have met the refusal yet.
+      let renewed = await mediaSessionFor(target, slot, signIn);
+      if (slot && renewed?.accessToken === session.accessToken) {
+        await renewSession(slot, signIn, session.accessToken);
+        renewed = await mediaSessionFor(target, slot, signIn);
+      }
       if (!renewed || renewed.accessToken === session.accessToken) return unstored(response);
-      const retried = await fetch(target, fetchConfig(renewed.accessToken));
+      const retried = await fetchMedia(target, fetchConfig(renewed.accessToken));
       return (await stillOwned()) ? unstored(retried) : notFound();
     })()
   );

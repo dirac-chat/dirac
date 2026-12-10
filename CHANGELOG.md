@@ -26,6 +26,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The Message Keys warning no longer flickers when your homeserver sends updated device keys.
 - Dirac no longer loses the connection when several requests find your session expired at the same time.
 - In the browser, Dirac reconnects within seconds after your homeserver comes back from an outage, and the Connection Lost banner stays steady while it is away.
+- Images load without pressing Retry when your session is renewed or your homeserver briefly refuses or drops a request.
 
 ## [v2.0.0-alpha.4] - 2026-12-08
 

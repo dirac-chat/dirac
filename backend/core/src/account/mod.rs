@@ -1337,6 +1337,35 @@ impl AccountBackend {
         async move { inner.bound(&bound).await?.local_media(&media_id).await }
     }
 
+    /// The host's media route was refused the access token `refused`: the
+    /// session is renewed, unless the client holds another token already,
+    /// and the media route is handed the token the client holds then. Bound
+    /// to the session in force when it is called, and with `sign_in` to
+    /// that sign-in. The renewal is the one every request shares
+    /// (`Client::refresh_access_token`).
+    pub fn renew_media_session(
+        &self,
+        sign_in: Option<&str>,
+        refused: String,
+    ) -> impl std::future::Future<Output = Result<()>> + 'static {
+        let inner = self.inner.clone();
+        let bound = inner.bind(sign_in);
+        async move {
+            let active = inner.bound(&bound).await?;
+            if active.client.access_token().as_deref() == Some(refused.as_str()) {
+                active
+                    .client
+                    .refresh_access_token()
+                    .await
+                    .map_err(|error| BackendError::new(ErrorCode::Network, error.to_string()))?;
+            }
+            inner
+                .publish_media_session(&active.sign_in, &active.client)
+                .await;
+            Ok(())
+        }
+    }
+
     pub async fn apply_takeover(&self, takeover: &crate::app::Takeover) -> Result<()> {
         self.begin();
         self.inner.apply_takeover(takeover).await
