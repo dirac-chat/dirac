@@ -52,6 +52,10 @@ ctr = { version = "0.10.1", default-features = false }
 # To tell a refused certificate from other connection errors (`error.rs`):
 # the TLS library the SDK's HTTP client uses.
 rustls = { version = "0.23", default-features = false }
+# A host's store key (`store_key`): the same cipher the SDK's stores use.
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+hmac = "0.13.0"
+zeroize = "1.9.2"
 
 # Where a thread's stack is (`runtime.rs`).
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
@@ -65,6 +69,9 @@ matrix-sdk-ui = { workspace = true, features = ["js"] }
 # Pause points that tests hold a stream at, to make something happen in a
 # window that is otherwise too short to hit (`test_hooks`). Tests only.
 test-hooks = []
+# The search index encrypted with a host's store key: SQLite built as
+# SQLCipher, for every store in the build.
+sqlcipher = ["dirac-index/sqlcipher"]
 
 [dev-dependencies]
 # The crate itself, with its pause points, for its own tests.

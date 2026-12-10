@@ -251,7 +251,20 @@ fn placeholders(n: usize) -> String {
 impl Index {
     /// Opens the index at `path`, creating it.
     pub fn open(path: &Path, journal: Journal) -> Result<Self> {
-        Self::setup(Connection::open(path).map_err(unreadable)?, journal)
+        Self::open_keyed(path, journal, None)
+    }
+
+    /// Opens the index at `path`, creating it, encrypted with `key` when
+    /// there is one: SQLCipher's raw key, used as it is. A file made with
+    /// another key, or without one, does not open (`crate::UNREADABLE`).
+    /// Fails if this build's SQLite cannot encrypt, rather than keep the
+    /// index in the clear.
+    pub fn open_keyed(path: &Path, journal: Journal, key: Option<&[u8; 32]>) -> Result<Self> {
+        let conn = Connection::open(path).map_err(unreadable)?;
+        if let Some(key) = key {
+            apply_key(&conn, key)?;
+        }
+        Self::setup(conn, journal)
     }
 
     /// An index that lives in memory only, for tests.
@@ -2435,6 +2448,24 @@ fn add_sealed(tx: &Transaction<'_>, sealed: &Sealed) -> Result<()> {
 /// Applies a redaction, and answers whether it removed anything: a
 /// redaction of what the index never had, or had removed already, leaves
 /// nothing to scrub (`Index::scrub`).
+/// Gives a new connection SQLCipher's key, before anything else is read,
+/// and makes sure the key is taken: SQLite that is not SQLCipher lets the
+/// statement be and would keep the index in the clear.
+fn apply_key(conn: &Connection, key: &[u8; 32]) -> Result<()> {
+    let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    conn.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";"))?;
+    let version: Option<String> = conn
+        .query_row("PRAGMA cipher_version", [], |r| r.get(0))
+        .ok();
+    if version.is_none_or(|v| v.is_empty()) {
+        return Err(Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+            Some("this build of SQLite cannot encrypt the search index".to_owned()),
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses an index a newer version of the app wrote: this one cannot read
 /// it, and leaves it as it is.
 fn refuse_newer(conn: &Connection) -> Result<()> {

@@ -288,6 +288,8 @@ enum Transport {
         /// The index file, and whose it is: for a thread made again.
         path: std::path::PathBuf,
         owner: String,
+        /// What the file is encrypted with (`Host::store_key`).
+        key: Option<crate::store_key::StoreKey>,
     },
     /// The host keeps the index.
     Host {
@@ -356,6 +358,7 @@ fn index_thread(
     fresh: bool,
     failed: Arc<Mutex<Option<String>>>,
     previous: Option<String>,
+    key: Option<crate::store_key::StoreKey>,
 ) -> std::io::Result<(std::sync::mpsc::SyncSender<Queued>, oneshot::Receiver<()>)> {
     #[cfg(test)]
     if FAIL_SPAWN.lock().unwrap().contains(&path) {
@@ -371,10 +374,12 @@ fn index_thread(
             } else {
                 Ok(())
             }
-            .and_then(|()| open_owned_with_previous(&path, &owner, previous.as_deref()));
+            .and_then(|()| {
+                open_owned_with_previous(&path, &owner, previous.as_deref(), key.as_ref())
+            });
             if matches!(&opened, Err(error) if error.contains(dirac_index::UNREADABLE)) {
                 std::thread::sleep(UNREADABLE_RETRY);
-                opened = open_owned_with_previous(&path, &owner, previous.as_deref());
+                opened = open_owned_with_previous(&path, &owner, previous.as_deref(), key.as_ref());
             }
             match opened {
                 Ok(mut index) => {
@@ -433,7 +438,7 @@ fn open_owned(
     path: &std::path::Path,
     owner: &str,
 ) -> std::result::Result<dirac_index::Index, String> {
-    open_owned_with_previous(path, owner, None)
+    open_owned_with_previous(path, owner, None, None)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -441,10 +446,13 @@ fn open_owned_with_previous(
     path: &std::path::Path,
     owner: &str,
     previous: Option<&str>,
+    key: Option<&crate::store_key::StoreKey>,
 ) -> std::result::Result<dirac_index::Index, String> {
+    let key = key.map(|key| key.search_index());
     let open = || -> std::result::Result<dirac_index::Index, String> {
         private_index(path).map_err(|e| e.to_string())?;
-        dirac_index::Index::open(path, dirac_index::Journal::Wal).map_err(|e| e.to_string())
+        dirac_index::Index::open_keyed(path, dirac_index::Journal::Wal, key.as_deref())
+            .map_err(|e| e.to_string())
     };
     let mut index = open()?;
     if index.claim(owner).map_err(|e| e.to_string())? {
@@ -621,7 +629,7 @@ impl SearchIndex {
                 claimed: tokio::sync::Mutex::new(false),
             }
         } else {
-            Self::own_transport(location, owner, fresh, previous)
+            Self::own_transport(location, owner, fresh, previous, host)
         };
         Self::with_transport(transport, store)
     }
@@ -708,16 +716,26 @@ impl SearchIndex {
         owner: String,
         fresh: bool,
         previous: Option<String>,
+        host: &Arc<dyn Host>,
     ) -> Transport {
         let path = std::path::PathBuf::from(location).join(FILE);
         let failed = Arc::new(Mutex::new(None));
-        match index_thread(path.clone(), owner.clone(), fresh, failed.clone(), previous) {
+        let key = host.store_key();
+        match index_thread(
+            path.clone(),
+            owner.clone(),
+            fresh,
+            failed.clone(),
+            previous,
+            key.clone(),
+        ) {
             Ok((requests, closed)) => Transport::Thread {
                 requests: Mutex::new(Some(requests)),
                 closed: Mutex::new(Some(closed)),
                 failed,
                 path,
                 owner,
+                key,
             },
             // Not "no storage": an index may be on disk, which is neither
             // read nor taken as absent. A reset starts it again.
@@ -730,6 +748,7 @@ impl SearchIndex {
                     failed,
                     path,
                     owner,
+                    key,
                 }
             }
         }
@@ -746,6 +765,7 @@ impl SearchIndex {
                 failed,
                 path,
                 owner,
+                key,
             } => {
                 requests.lock().unwrap().take();
                 let closed_rx = closed.lock().unwrap().take();
@@ -759,9 +779,15 @@ impl SearchIndex {
                     ));
                 }
                 *failed.lock().unwrap() = None;
-                let (new_requests, new_closed) =
-                    index_thread(path.clone(), owner.clone(), true, failed.clone(), None)
-                        .map_err(|e| IndexError::Failed(e.to_string()))?;
+                let (new_requests, new_closed) = index_thread(
+                    path.clone(),
+                    owner.clone(),
+                    true,
+                    failed.clone(),
+                    None,
+                    key.clone(),
+                )
+                .map_err(|e| IndexError::Failed(e.to_string()))?;
                 *requests.lock().unwrap() = Some(new_requests);
                 *closed.lock().unwrap() = Some(new_closed);
             }
@@ -799,6 +825,7 @@ impl SearchIndex {
             failed,
             path,
             owner,
+            key,
         } = &self.transport
         else {
             panic!("not an index of its own");
@@ -810,7 +837,14 @@ impl SearchIndex {
             let _ = ended.await;
         }
         *failed.lock().unwrap() = None;
-        match index_thread(path.clone(), owner.clone(), false, failed.clone(), None) {
+        match index_thread(
+            path.clone(),
+            owner.clone(),
+            false,
+            failed.clone(),
+            None,
+            key.clone(),
+        ) {
             Ok((new_requests, new_closed)) => {
                 *requests.lock().unwrap() = Some(new_requests);
                 *closed.lock().unwrap() = Some(new_closed);
@@ -825,6 +859,7 @@ impl SearchIndex {
         _owner: String,
         _fresh: bool,
         _previous: Option<String>,
+        _host: &Arc<dyn Host>,
     ) -> Transport {
         Transport::None
     }
@@ -9025,6 +9060,7 @@ mod tests {
             "@me:example.org DEVICE".to_owned(),
             false,
             failed,
+            None,
             None,
         )
         .unwrap();

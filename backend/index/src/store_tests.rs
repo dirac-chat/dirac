@@ -2859,3 +2859,58 @@ fn a_refused_walk_back_goes_on_from_its_last_page_then_the_newest_event() {
     assert_eq!(index_room(&index).progress.back_token, None);
     assert_eq!(index_room(&index).messages, 1);
 }
+
+/// An index opened with a key keeps no word of its messages readable in
+/// its files, and opens again only with that key.
+#[cfg(feature = "sqlcipher")]
+#[test]
+fn a_keyed_index_opens_only_with_its_key() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-keyed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let key = [7u8; 32];
+    {
+        let mut index = Index::open_keyed(&path, Journal::Wal, Some(&key)).unwrap();
+        apply(
+            &mut index,
+            vec![Change::Message(message(
+                "$1",
+                ROOM,
+                ALICE,
+                1,
+                "zebracrossing",
+            ))],
+        );
+    }
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        assert!(!bytes.windows(13).any(|w| w == b"zebracrossing"));
+        assert!(!bytes.windows(13).any(|w| w == b"!a:example.or"));
+    }
+    let index = Index::open_keyed(&path, Journal::Wal, Some(&key)).unwrap();
+    assert_eq!(find(&index, filter("zebracrossing")), ids(&["$1"]));
+    drop(index);
+    for wrong in [None, Some(&[8u8; 32])] {
+        let error = Index::open_keyed(&path, Journal::Wal, wrong)
+            .err()
+            .expect("refused");
+        assert!(error.to_string().contains(crate::UNREADABLE), "{error}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// SQLite that cannot encrypt refuses a key rather than keep the index in
+/// the clear.
+#[cfg(not(feature = "sqlcipher"))]
+#[test]
+fn a_key_is_refused_where_sqlite_cannot_encrypt() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-nokey-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let error = Index::open_keyed(&path, Journal::Wal, Some(&[7u8; 32]))
+        .err()
+        .expect("refused");
+    assert!(error.to_string().contains("cannot encrypt"), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

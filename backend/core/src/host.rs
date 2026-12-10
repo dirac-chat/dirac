@@ -312,6 +312,14 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     fn proxy(&self) -> Option<String> {
         None
     }
+
+    /// The key the stores, the search index and the saved values are
+    /// encrypted with, on a host that has one. Data made with a key opens
+    /// only with it; the host makes sure it is the same key every time.
+    #[cfg(not(target_family = "wasm"))]
+    fn store_key(&self) -> Option<crate::store_key::StoreKey> {
+        None
+    }
 }
 
 /// What a host needs to fetch an account's media from its homeserver.
@@ -340,6 +348,7 @@ pub mod native {
     use matrix_sdk::async_trait;
 
     use super::{Host, Stores};
+    use crate::store_key::{StoreKey, is_sealed};
 
     /// A file handed to the host: its bytes, where it is on disk, or a copy
     /// on disk that is the host's to delete.
@@ -367,6 +376,9 @@ pub mod native {
         root_lock: OnceLock<RootLock>,
         /// Taken while the lock on `root` is being taken.
         locking: Mutex<()>,
+        /// What the values saved here are sealed with, and the stores
+        /// encrypted with (`with_store_key`).
+        store_key: Option<StoreKey>,
     }
 
     impl DirHost {
@@ -381,7 +393,18 @@ pub mod native {
                 reserved: Mutex::new(HashSet::new()),
                 root_lock: OnceLock::new(),
                 locking: Mutex::new(()),
+                store_key: None,
             }
+        }
+
+        /// Encrypts everything this host keeps with `key`: the SDK's stores
+        /// and the search index (`Host::store_key`), and the values it
+        /// saves (`Host::save`), which it seals itself. Values saved
+        /// without a key do not open with one, nor the reverse: the host's
+        /// owner keeps data made with a key and data made without apart.
+        pub fn with_store_key(mut self, key: Option<StoreKey>) -> Self {
+            self.store_key = key;
+            self
         }
 
         /// Takes the lock on the data directory (`lock_root`), unless this
@@ -553,10 +576,24 @@ pub mod native {
         }
 
         async fn load(&self, key: &str) -> Result<Option<String>, String> {
-            match std::fs::read_to_string(self.value_path(key)) {
-                Ok(value) => Ok(Some(value)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(e.to_string()),
+            let bytes = match std::fs::read(self.value_path(key)) {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.to_string()),
+            };
+            match &self.store_key {
+                Some(store_key) => {
+                    let value = store_key.open(key, &bytes)?;
+                    String::from_utf8(value.to_vec())
+                        .map(Some)
+                        .map_err(|e| e.to_string())
+                }
+                None if is_sealed(&bytes) => Err(format!(
+                    "the saved value {key} is encrypted, and this host has no store key"
+                )),
+                None => String::from_utf8(bytes)
+                    .map(Some)
+                    .map_err(|e| e.to_string()),
             }
         }
 
@@ -572,10 +609,14 @@ pub mod native {
             // loss. A failure after the rename may have stored the value all
             // the same; the caller reads it again to know.
             let tmp = path.with_extension("tmp");
+            let sealed = match &self.store_key {
+                Some(store_key) => Some(store_key.seal(key, value.as_bytes())?),
+                None => None,
+            };
             {
                 use std::io::Write as _;
                 let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-                file.write_all(value.as_bytes())
+                file.write_all(sealed.as_deref().unwrap_or(value.as_bytes()))
                     .map_err(|e| e.to_string())?;
                 file.sync_all().map_err(|e| e.to_string())?;
             }
@@ -595,9 +636,15 @@ pub mod native {
 
         async fn load_unsaved(&self, key: &str) -> Result<Option<String>, String> {
             match std::fs::read(self.value_path(key).with_extension("tmp")) {
-                // A write cut short may have left anything: what is not text
-                // is nothing to take in.
-                Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+                // A write cut short may have left anything: what is not text,
+                // or does not open with the key, is nothing to take in.
+                Ok(bytes) => Ok(Some(match &self.store_key {
+                    Some(store_key) => store_key
+                        .open(key, &bytes)
+                        .map(|value| String::from_utf8_lossy(&value).into_owned())
+                        .unwrap_or_default(),
+                    None => String::from_utf8_lossy(&bytes).into_owned(),
+                })),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(e.to_string()),
             }
@@ -630,6 +677,10 @@ pub mod native {
 
         fn proxy(&self) -> Option<String> {
             self.proxy.clone()
+        }
+
+        fn store_key(&self) -> Option<StoreKey> {
+            self.store_key.clone()
         }
 
         async fn fill_file(&self, id: &str, data: Vec<u8>) -> Result<(), String> {
@@ -949,6 +1000,53 @@ pub mod native {
     #[cfg(test)]
     mod reserved {
         use super::{DirHost, Host};
+
+        /// With a store key, the values saved are sealed on disk and read
+        /// back as they were; without it, they are not read at all, nor is a
+        /// value saved without the key read with it.
+        #[tokio::test]
+        async fn values_saved_with_a_store_key_are_sealed() {
+            use std::fs;
+
+            use crate::store_key::{StoreKey, is_sealed};
+            let root = std::env::temp_dir()
+                .join(format!("dirac-host-sealed-{}", crate::util::random_id()));
+            let key = StoreKey::generate().unwrap();
+            let host = DirHost::new(&root, "Dirac test").with_store_key(Some(key.clone()));
+            host.save("session/slot", "{\"access_token\":\"secret\"}")
+                .await
+                .unwrap();
+            let file = fs::read(root.join("values").join("session_slot.json")).unwrap();
+            assert!(is_sealed(&file));
+            assert!(!file.windows(6).any(|w| w == b"secret"));
+            assert_eq!(
+                host.load("session/slot").await.unwrap().as_deref(),
+                Some("{\"access_token\":\"secret\"}")
+            );
+            // What a write cut short left beside it opens, or is nothing.
+            fs::write(
+                root.join("values").join("session_slot.tmp"),
+                key.seal("session/slot", b"left").unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                host.load_unsaved("session/slot").await.unwrap().as_deref(),
+                Some("left")
+            );
+            fs::write(root.join("values").join("session_slot.tmp"), b"\0dirac-sea").unwrap();
+            assert_eq!(
+                host.load_unsaved("session/slot").await.unwrap().as_deref(),
+                Some("")
+            );
+            let unkeyed = DirHost::new(&root, "Dirac test");
+            assert!(unkeyed.load("session/slot").await.is_err());
+            unkeyed.save("plain", "{}").await.unwrap();
+            assert!(host.load("plain").await.is_err());
+            let other = DirHost::new(&root, "Dirac test")
+                .with_store_key(Some(StoreKey::generate().unwrap()));
+            assert!(other.load("session/slot").await.is_err());
+            fs::remove_dir_all(&root).unwrap();
+        }
 
         /// The backend fills only a file the host reserved, once, and the
         /// file is gone once taken.

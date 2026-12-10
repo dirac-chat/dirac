@@ -57,12 +57,21 @@ struct Running {
 
 impl Running {
     async fn start(dir: &std::path::Path) -> Self {
-        // A free port, for the moment between finding and taking it.
-        let addr = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        let child = std::process::Command::new(env!("CARGO_BIN_EXE_dirac-server"))
+        Self::start_keyed(dir, None).await
+    }
+
+    /// The server's command on `dir`, listening at `addr`, with the store
+    /// key in `key` if given.
+    fn command(
+        dir: &std::path::Path,
+        addr: SocketAddr,
+        key: Option<&std::path::Path>,
+    ) -> std::process::Command {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dirac-server"));
+        if let Some(key) = key {
+            command.env("DIRAC_SERVER_STORE_KEY_FILE", key);
+        }
+        command
             .env("DIRAC_SERVER_LISTEN", addr.to_string())
             .env("DIRAC_SERVER_DATA", dir.join("data"))
             .env("DIRAC_SERVER_WEB", dir.join("web"))
@@ -72,7 +81,34 @@ impl Running {
             .env(
                 "RUST_LOG",
                 std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".to_owned()),
-            )
+            );
+        command
+    }
+
+    /// What the server says as it refuses to start on `dir` with `key`.
+    fn refused(dir: &std::path::Path, key: Option<&std::path::Path>) -> String {
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let output = Self::command(dir, addr, key)
+            .output()
+            .expect("the server runs");
+        assert!(!output.status.success(), "the server started");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+
+    async fn start_keyed(dir: &std::path::Path, key: Option<&std::path::Path>) -> Self {
+        // A free port, for the moment between finding and taking it.
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let child = Self::command(dir, addr, key)
             .spawn()
             .expect("the server starts");
         let mut running = Self {
@@ -171,6 +207,8 @@ struct Tab {
     next_id: u32,
     results: HashMap<u32, Result<Value, Value>>,
     subs: HashMap<u32, Sub>,
+    /// The stream a `wait` watches, whose state a timeout reports.
+    watched: Option<u32>,
 }
 
 impl Tab {
@@ -192,6 +230,7 @@ impl Tab {
             next_id: 0,
             results: HashMap::new(),
             subs: HashMap::new(),
+            watched: None,
         }
     }
 
@@ -207,8 +246,6 @@ impl Tab {
         match down["t"].as_str().unwrap() {
             "res" => {
                 let id = down["id"].as_u64().unwrap() as u32;
-    /// The stream a `wait` watches, whose state a timeout reports.
-    watched: Option<u32>,
                 let result = if down["ok"] == true {
                     Ok(down.get("result").cloned().unwrap_or(Value::Null))
                 } else {
@@ -230,7 +267,6 @@ impl Tab {
                 if down["t"] == "snap" {
                     sub.snapshots += 1;
                     match sub.key {
-            watched: None,
                         Some(key) => {
                             sub.keyed = down["data"]
                                 .as_array()
@@ -597,7 +633,10 @@ async fn tabs_share_one_backend_that_outlives_them() {
     };
     let account = &accounts[6];
     let dir = data_dir("tabs");
-    let running = Running::start(&dir).await;
+    // Everything kept is encrypted with a store key, from outside the data.
+    let key = dir.join("store-key");
+    dirac_host_server::store_key::make(&key).unwrap();
+    let running = Running::start_keyed(&dir, Some(&key)).await;
     let cookie = sign_in(&running).await;
     let mut first = Tab::open(&running, &cookie).await;
     first
@@ -817,7 +856,7 @@ async fn tabs_share_one_backend_that_outlives_them() {
     }
 
     running.stop().await;
-    let running = Running::start(&dir).await;
+    let running = Running::start_keyed(&dir, Some(&key)).await;
     let mut back = Tab::open(&running, &cookie).await;
     let accounts_sub = back
         .subscribe(None, "accounts", json!({}), Some("account"))
@@ -840,5 +879,65 @@ async fn tabs_share_one_backend_that_outlives_them() {
     drop(back);
     running.stop().await;
     elsewhere.shutdown().await;
+
+    // Nothing the account said or holds reads in the clear from the data.
+    let token = {
+        let session = std::fs::read_dir(dir.join("data/backend/values"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("session_")
+            })
+            .expect("a saved session");
+        let sealed = std::fs::read(&session).unwrap();
+        assert!(dirac_core::store_key::is_sealed(&sealed));
+        let key = dirac_host_server::store_key::read(&key).unwrap();
+        let name = format!(
+            "session/{}",
+            session
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .trim_start_matches("session_")
+        );
+        let opened: Value = serde_json::from_slice(&key.open(&name, &sealed).unwrap()).unwrap();
+        opened
+            .pointer("/auth/access_token")
+            .and_then(Value::as_str)
+            .expect("the session's access token")
+            .to_owned()
+    };
+    let said: [&[u8]; 3] = [
+        b"said in the first tab",
+        b"said while no tab was open",
+        b"Server tabs",
+    ];
+    let mut files = vec![dir.join("data")];
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        for text in said.iter().copied().chain([token.as_bytes()]) {
+            assert!(
+                !bytes.windows(text.len()).any(|w| w == text),
+                "{} holds {:?} in the clear",
+                path.display(),
+                String::from_utf8_lossy(text)
+            );
+        }
+    }
+
+    // Without the key, or with another, the server does not start.
+    let none = Running::refused(&dir, None);
+    assert!(none.contains("none is given"), "{none}");
+    let other = dir.join("other-key");
+    dirac_host_server::store_key::make(&other).unwrap();
+    let wrong = Running::refused(&dir, Some(&other));
+    assert!(wrong.contains("is not the key"), "{wrong}");
     let _ = std::fs::remove_dir_all(dir);
 }

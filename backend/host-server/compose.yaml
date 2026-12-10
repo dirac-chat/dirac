@@ -11,6 +11,15 @@
 #
 # and open https://192.0.2.10:8443. The sign-in secret is made at first start:
 # `docker compose exec dirac cat /data/sign-in-secret`.
+#
+# To encrypt the accounts' data, make a store key before the first start, off
+# the volume, with a copy kept elsewhere (without it the data cannot be read):
+#
+#   docker run --rm --entrypoint sh dirac-server \
+#     -c 'dirac-server new-store-key /tmp/key >&2 && cat /tmp/key' > store-key
+#   sudo chown 10001 store-key && chmod 400 store-key
+#
+# (the server runs as user 10001), then uncomment the store key lines below.
 
 services:
   dirac:
@@ -19,6 +28,8 @@ services:
     environment:
       # Caddy, on this network, says how browsers reached it.
       DIRAC_SERVER_TRUSTED_PROXIES: private
+      # DIRAC_SERVER_STORE_KEY_FILE: /run/secrets/store-key
+    # secrets: [store-key]
     volumes:
       - dirac-data:/data
 
@@ -39,3 +50,7 @@ services:
 volumes:
   dirac-data:
   caddy-data:
+
+# secrets:
+#   store-key:
+#     file: ./store-key

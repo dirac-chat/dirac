@@ -100,7 +100,7 @@ pub fn load_or_make_secret(path: &Path) -> Result<String, String> {
 
 /// Writes a file that only its owner can read. With `new`, an existing
 /// file is never replaced.
-fn write_private(path: &Path, text: &str, new: bool) -> std::io::Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str, new: bool) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;

@@ -1962,8 +1962,15 @@ impl Inner {
             crate::transport::check(homeserver)?;
             crate::transport::configure(builder, self.host.proxy())?
         };
+        // With the host's store key, the SDK encrypts what its stores hold.
         #[cfg(not(target_family = "wasm"))]
-        let builder = builder.sqlite_store(location, None);
+        let builder = {
+            let key = self.host.store_key().map(|key| key.sdk_stores());
+            builder.sqlite_store_with_config_and_cache_path(
+                matrix_sdk::SqliteStoreConfig::new(location).key(key.as_ref().map(|key| &key[..])),
+                None::<&str>,
+            )
+        };
         #[cfg(target_family = "wasm")]
         let builder = builder.indexeddb_store(location, None);
         builder

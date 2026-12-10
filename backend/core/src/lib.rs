@@ -21,6 +21,8 @@ pub mod host;
 pub mod push;
 #[cfg(not(target_family = "wasm"))]
 pub mod runtime;
+#[cfg(not(target_family = "wasm"))]
+pub mod store_key;
 #[cfg(feature = "test-hooks")]
 pub mod test_hooks;
 #[cfg(not(target_family = "wasm"))]

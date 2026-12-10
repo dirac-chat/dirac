@@ -16,6 +16,9 @@ default = ["store"]
 store = ["dep:rusqlite"]
 # SQLite built in, as the SDK's native stores have it.
 bundled = ["store", "rusqlite/bundled"]
+# SQLite built in as SQLCipher, with its own OpenSSL: an index can then be
+# opened with a key (`Index::open_keyed`). Unkeyed databases read as before.
+sqlcipher = ["bundled", "rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dependencies]
 dirac-protocol.workspace = true

@@ -33,6 +33,11 @@ pub struct Config {
     pub device_name: String,
     /// The proxy every request to a homeserver goes through.
     pub proxy: Option<String>,
+    /// The file holding the store key, which the stores, the search indexes
+    /// and the saved sessions are encrypted with (`store_key`). Kept apart
+    /// from the data folder, so that a copy of the data alone reads nothing.
+    /// Without it, nothing is encrypted.
+    pub store_key_file: Option<PathBuf>,
 }
 
 /// An address or a range of addresses.
@@ -123,6 +128,7 @@ impl Config {
     /// | `DIRAC_SERVER_ALLOW_HTTP` | off |
     /// | `DIRAC_SERVER_DEVICE_NAME` | `Dirac server` |
     /// | `DIRAC_SERVER_PROXY` | none |
+    /// | `DIRAC_SERVER_STORE_KEY_FILE` | none (nothing encrypted) |
     pub fn from_env() -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         let listen = var("DIRAC_SERVER_LISTEN")
@@ -147,6 +153,7 @@ impl Config {
             allow_http: flag(var("DIRAC_SERVER_ALLOW_HTTP")),
             device_name: var("DIRAC_SERVER_DEVICE_NAME").unwrap_or_else(|| "Dirac server".into()),
             proxy: var("DIRAC_SERVER_PROXY"),
+            store_key_file: var("DIRAC_SERVER_STORE_KEY_FILE").map(PathBuf::from),
         })
     }
 }

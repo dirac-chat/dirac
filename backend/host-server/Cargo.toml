@@ -13,7 +13,8 @@ name = "dirac-server"
 path = "src/main.rs"
 
 [dependencies]
-dirac-core = { path = "../core" }
+# The search index on SQLCipher, so that it is encrypted with the store key.
+dirac-core = { path = "../core", features = ["sqlcipher"] }
 dirac-protocol.workspace = true
 matrix-sdk.workspace = true
 serde.workspace = true
@@ -30,6 +31,7 @@ base64 = "0.22"
 percent-encoding = "2"
 infer = { version = "0.22", default-features = false }
 bytes = "1"
+zeroize = "1.9.2"
 
 [dev-dependencies]
 tokio-tungstenite = "0.28"

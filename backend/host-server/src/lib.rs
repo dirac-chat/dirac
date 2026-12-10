@@ -21,6 +21,7 @@ pub mod media;
 mod page;
 mod socket;
 pub mod stage;
+pub mod store_key;
 pub mod web;
 
 use std::{
@@ -80,6 +81,18 @@ impl Server {
         prepare_private(&config.data_dir)
             .map_err(|e| format!("could not make {}: {e}", config.data_dir.display()))?;
         prepare_private(&root).map_err(|e| format!("could not make {}: {e}", root.display()))?;
+        let store_key = match &config.store_key_file {
+            Some(file) => Some(store_key::read(file)?),
+            None => None,
+        };
+        store_key::check(
+            &config.data_dir,
+            store_key.as_ref(),
+            config.store_key_file.as_deref(),
+        )?;
+        if store_key.is_none() {
+            tracing::info!("no store key is given: the data is kept unencrypted");
+        }
         let secret = auth::load_or_make_secret(&config.secret_file)?;
         let server_dir = config.data_dir.join("server");
         prepare_private(&server_dir)
@@ -90,7 +103,8 @@ impl Server {
         let host = Arc::new(
             DirHost::new(&root, config.device_name.clone())
                 .with_kind(HostKind::Bouncer)
-                .with_proxy(config.proxy.clone()),
+                .with_proxy(config.proxy.clone())
+                .with_store_key(store_key),
         );
         host.take_root_lock(ROOT_LOCK_PATIENCE)?;
         let backend = Backend::start(host.clone())

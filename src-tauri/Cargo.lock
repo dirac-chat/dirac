@@ -1353,6 +1353,7 @@ name = "dirac-core"
 version = "0.0.0"
 dependencies = [
  "aes",
+ "chacha20poly1305",
  "ctr",
  "dirac-index",
  "dirac-protocol",
@@ -1361,6 +1362,7 @@ dependencies = [
  "eyeball-im",
  "futures-util",
  "getrandom 0.4.3",
+ "hmac",
  "libc",
  "matrix-sdk",
  "matrix-sdk-base",
@@ -1377,6 +1379,7 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "url",
+ "zeroize",
 ]
 
 [[package]]

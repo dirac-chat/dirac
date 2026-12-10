@@ -10,6 +10,28 @@ fn main() -> std::process::ExitCode {
     if std::env::args().nth(1).as_deref() == Some("health") {
         return health();
     }
+    // `dirac-server new-store-key <file>`: writes a new store key, for
+    // `DIRAC_SERVER_STORE_KEY_FILE`.
+    if std::env::args().nth(1).as_deref() == Some("new-store-key") {
+        let Some(path) = std::env::args_os().nth(2) else {
+            eprintln!("dirac-server new-store-key: name the file to write the key to");
+            return std::process::ExitCode::from(2);
+        };
+        let path = std::path::PathBuf::from(path);
+        return match dirac_host_server::store_key::make(&path) {
+            Ok(()) => {
+                println!(
+                    "wrote a new store key to {}: keep a copy of it apart from the data, since without it the data cannot be read",
+                    path.display()
+                );
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("dirac-server: {error}");
+                std::process::ExitCode::FAILURE
+            }
+        };
+    }
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
