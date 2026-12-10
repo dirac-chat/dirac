@@ -11,12 +11,13 @@ export const serverHostAvailable = (): boolean =>
 
 /**
  * What calls may do on a page of a Dirac server, as the server's owner set
- * it: `off`, the default, or `direct`. A call connects the browser to the
- * call service itself, which then sees the device's address. Undefined on
- * any other page.
+ * it: `off`, the default; `relay`, where the call goes through the server,
+ * so that the call service sees the server's address only; or `direct`,
+ * where the browser connects to the call service itself, which then sees
+ * the device's address. Undefined on any other page.
  */
-export const serverCalls = (): 'off' | 'direct' | undefined => {
+export const serverCalls = (): 'off' | 'relay' | 'direct' | undefined => {
   if (!serverHostAvailable()) return undefined;
   const value = document.querySelector('meta[name="dirac-calls"]')?.getAttribute('content');
-  return value === 'direct' ? 'direct' : 'off';
+  return value === 'direct' || value === 'relay' ? value : 'off';
 };

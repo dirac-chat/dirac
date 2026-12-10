@@ -68,8 +68,33 @@ A browser that uses the server contacts the server and nothing else: everything 
 Three things still reach other hosts from the browser, each only when you choose it:
 
 - Single sign-on opens the homeserver's sign-in page in the browser, which the sign-in form says: the homeserver and its sign-in provider see the device's address while you sign in, and the homeserver learns the address the browser uses for this server. Signing in with a password goes through the server only.
-- Calls, when `DIRAC_SERVER_CALLS` is `direct`: Element Call in the browser then connects to the call service and its media server itself, which see the device's address. With the default, `off`, the app does not start or join calls and says why.
+- Calls, when `DIRAC_SERVER_CALLS` is `direct`: Element Call in the browser then connects to the call service and its media server itself, which see the device's address. With the default, `off`, the app does not start or join calls and says why; with `relay` calls go through the server (below).
 - Links you open, such as a link in a message, a location's map, or the homeserver's account page from Devices, open in the browser like any link.
+
+## Calls through the server
+
+With `DIRAC_SERVER_CALLS: relay` calls work and still reach nothing but the server from the browser. The server puts a script of its own first in Element Call's frame, and the frame's Content Security Policy lets it connect to the server only:
+
+- Element Call's requests to the call service (the JWT service), to the homeserver's call endpoints and to the call's media server (the SFU), and the SFU's signaling WebSocket, go to the server, which sends them on from its own address. It passes only what a call needs: token requests, the account's own homeserver's call endpoints, and the SFU a token answer named.
+- The call's audio and video go through a TURN relay built into the server: the browser may use no other route (`iceTransportPolicy: relay`) and sends its media to the server only, which sends it on to the SFU. Each browser gets a user name and password for it with the call's page, good for a day and only for a signed-in browser.
+
+The call service and the SFU see the server's address (or its VPN's, below), never the device's. What it costs:
+
+- Every call's media passes through the server, both ways, for each browser on it: about 0.1 Mbit/s per person for sound, and 1 to 3 Mbit/s for each video sent or shown. The server's connection carries all of it.
+- One more hop between the browser and the SFU, so a little more delay; through a VPN, the VPN's too.
+- A UDP port browsers must reach: `DIRAC_SERVER_TURN_LISTEN` (`0.0.0.0:3478` by default), published as UDP next to Caddy's port, at the host browsers use for the server (or `DIRAC_SERVER_TURN_HOST`). Only UDP is offered: a browser on a network that blocks UDP cannot call.
+
+In `compose.yaml`:
+
+```yaml
+  dirac:
+    environment:
+      DIRAC_SERVER_CALLS: relay
+    ports:
+      - "3478:3478/udp"
+```
+
+The relay sends to public addresses only, so that a page cannot make the server reach into the network it runs in; `DIRAC_SERVER_RELAY_PRIVATE` allows private ones, for a call service on your own network. It names for itself the address of the interface the machine's default route leaves by; `DIRAC_SERVER_TURN_RELAY_IP` names another, such as the VPN's public address, which saves the SFU a step. `DIRAC_SERVER_PROXY` cannot carry a call's media, so the server refuses to start with both: route the whole container through a VPN instead.
 
 ## Through a VPN
 
@@ -87,8 +112,12 @@ services:
     environment:
       VPN_SERVICE_PROVIDER: your-provider
       # ...the provider's own settings...
-      # Caddy reaches the server through the VPN container's firewall.
-      FIREWALL_INPUT_PORTS: "8787"
+      # Caddy reaches the server through the VPN container's firewall,
+      # and browsers its call relay (with DIRAC_SERVER_CALLS: relay).
+      FIREWALL_INPUT_PORTS: "8787,3478"
+    # Browsers reach the call relay here, not through Caddy.
+    ports:
+      - "3478:3478/udp"
 
   dirac:
     image: dirac-server
@@ -102,7 +131,7 @@ services:
       - dirac-data:/data
 ```
 
-and the `Caddyfile` sends requests to `vpn:8787` instead of `dirac:8787`. gluetun's firewall lets nothing out of the shared network but the tunnel and the VPN server itself, and answers DNS itself through the tunnel.
+and the `Caddyfile` sends requests to `vpn:8787` instead of `dirac:8787`. The call relay's media then leaves through the tunnel too, so the SFU sees the VPN's address. gluetun's firewall lets nothing out of the shared network but the tunnel and the VPN server itself, and answers DNS itself through the tunnel.
 
 Check it, from a throwaway container on the same network (`docker ps` shows the VPN container's name):
 

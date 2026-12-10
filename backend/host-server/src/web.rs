@@ -73,7 +73,9 @@ fn parse_headers(text: &str) -> Vec<Rule> {
 /// from and connects to this server only, so that the browser contacts
 /// nothing else, even where a part of the client would try. Only
 /// Element Call's frame, when calls are direct, may connect elsewhere and
-/// use WebRTC. `origin` is the server's, for its WebSocket.
+/// use WebRTC; when they go through the server it may use WebRTC, which the
+/// frame's script then sends through the server's TURN relay only. `origin`
+/// is the server's, for its WebSocket.
 pub fn own_origin_policy(origin: Option<&str>, path: &str, calls: Calls) -> String {
     let socket = origin.and_then(|origin| {
         origin
@@ -85,13 +87,16 @@ pub fn own_origin_policy(origin: Option<&str>, path: &str, calls: Calls) -> Stri
                     .map(|host| format!(" ws://{host}"))
             })
     });
-    let direct_call = calls == Calls::Direct && path.starts_with("/public/element-call/");
+    let call_frame = path.starts_with("/public/element-call/");
     let mut policy = String::new();
-    if !direct_call {
+    if !(call_frame && calls == Calls::Direct) {
         policy.push_str(&format!(
-            "connect-src 'self' blob: data:{}; webrtc 'block'; ",
+            "connect-src 'self' blob: data:{}; ",
             socket.unwrap_or_default()
         ));
+    }
+    if !(call_frame && calls != Calls::Off) {
+        policy.push_str("webrtc 'block'; ");
     }
     policy.push_str(
         "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; \
@@ -107,6 +112,8 @@ pub struct Web {
     rules: Vec<Rule>,
     /// The app's page, with [`HOST_META`] in it.
     index: Vec<u8>,
+    /// Element Call's page, where it is.
+    call_page: Option<PathBuf>,
 }
 
 impl Web {
@@ -143,10 +150,15 @@ impl Web {
                 HeaderValue::from_static("public, max-age=31536000, immutable"),
             )],
         });
+        let call_page = root
+            .join("public/element-call/index.html")
+            .canonicalize()
+            .ok();
         Ok(Self {
             root,
             rules,
             index: index.into_bytes(),
+            call_page,
         })
     }
 
@@ -194,12 +206,42 @@ impl Web {
         response
     }
 
-    /// The answer to a `GET` of `path`.
-    pub async fn serve(&self, path: &str) -> Response<Body> {
+    /// Element Call's page with `head` first in its `<head>`, or an error:
+    /// never the page without it.
+    async fn call_page(&self, file: &Path, path: &str, head: &str) -> Response<Body> {
+        let Ok(page) = tokio::fs::read_to_string(file).await else {
+            return status(StatusCode::INTERNAL_SERVER_ERROR, "could not read the file");
+        };
+        let Some(at) = page.find("<head>").map(|at| at + "<head>".len()) else {
+            return status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Element Call's page has no <head>",
+            );
+        };
+        let page = format!("{}{head}{}", &page[..at], &page[at..]);
+        let mut response = Response::new(Body::from(page));
+        *response.headers_mut() = self.headers_for(path);
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        // It holds a relay password, good for a day.
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+    }
+
+    /// The answer to a `GET` of `path`. `call_head`, when calls go through
+    /// the server, goes first in Element Call's page.
+    pub async fn serve(&self, path: &str, call_head: Option<&str>) -> Response<Body> {
         if path == "/" || path == "/index.html" {
             return self.page();
         }
         match self.file_for(path) {
+            Some(file) if call_head.is_some() && self.call_page.as_ref() == Some(&file) => {
+                self.call_page(&file, path, call_head.unwrap_or_default())
+                    .await
+            }
             Some(file) => match tokio::fs::read(&file).await {
                 Ok(bytes) => {
                     let mut response = Response::new(Body::from(bytes));
@@ -285,7 +327,11 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("_headers"), HEADERS).unwrap();
         std::fs::write(dir.join("web-build.json"), "{}").unwrap();
-        std::fs::write(dir.join("public/element-call/index.html"), "call").unwrap();
+        std::fs::write(
+            dir.join("public/element-call/index.html"),
+            "<html><head><script src=\"./legacy-jwt.js\"></script></head></html>",
+        )
+        .unwrap();
         std::fs::write(dir.parent().unwrap().join("outside-dirac-web.txt"), "no").unwrap();
         (Web::load(&dir, Calls::Off).unwrap(), dir)
     }
@@ -293,16 +339,16 @@ mod tests {
     #[tokio::test]
     async fn rules_apply_in_order() {
         let (web, dir) = web();
-        let page = web.serve("/").await;
+        let page = web.serve("/", None).await;
         assert_eq!(page.headers()["x-frame-options"], "DENY");
         assert_eq!(page.headers()["cache-control"], "no-store");
-        let call = web.serve("/public/element-call/index.html").await;
+        let call = web.serve("/public/element-call/index.html", None).await;
         assert_eq!(
             call.headers()["content-security-policy"],
             "frame-ancestors 'self'"
         );
         assert!(call.headers().get("x-frame-options").is_none());
-        let build = web.serve("/web-build.json").await;
+        let build = web.serve("/web-build.json", None).await;
         assert_eq!(build.headers()["cache-control"], "no-store");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -310,7 +356,7 @@ mod tests {
     #[tokio::test]
     async fn the_page_says_who_serves_it_and_takes_the_routers_addresses() {
         let (web, dir) = web();
-        let page = web.serve("/@someone:example.org/home/").await;
+        let page = web.serve("/@someone:example.org/home/", None).await;
         let body = axum::body::to_bytes(page.into_body(), 1 << 20)
             .await
             .unwrap();
@@ -319,7 +365,7 @@ mod tests {
         assert!(body.find(HOST_META).unwrap() < body.find("</head>").unwrap());
         assert!(body.contains(r#"<meta name="dirac-calls" content="off" />"#));
         assert_eq!(
-            web.serve("/missing.js").await.status(),
+            web.serve("/missing.js", None).await.status(),
             StatusCode::NOT_FOUND
         );
         std::fs::remove_dir_all(dir).unwrap();
@@ -352,6 +398,39 @@ mod tests {
         let direct = own_origin_policy(None, call, Calls::Direct);
         assert!(!direct.contains("connect-src") && !direct.contains("webrtc"));
         assert!(direct.contains("img-src 'self' data: blob:"));
+        // Through the server, the frame connects to it only, and may use
+        // WebRTC, which its script holds to the server's relay.
+        let relay = own_origin_policy(None, call, Calls::Relay);
+        assert!(relay.starts_with("connect-src 'self' blob: data:; ") && !relay.contains("webrtc"));
+        assert!(own_origin_policy(None, "/", Calls::Relay).contains("webrtc 'block'"));
+    }
+
+    #[tokio::test]
+    async fn the_call_page_starts_with_what_the_server_puts_there() {
+        let (web, dir) = web();
+        let head = "<script src=\"/_dirac/call-relay.js\"></script>";
+        for path in [
+            "/public/element-call/index.html",
+            "/public/element-call/%69ndex.html",
+            "/public/element-call/./index.html",
+        ] {
+            let page = web.serve(path, Some(head)).await;
+            if page.status() == StatusCode::NOT_FOUND {
+                continue;
+            }
+            assert_eq!(page.headers()["cache-control"], "no-store", "{path}");
+            let body = axum::body::to_bytes(page.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body = String::from_utf8(body.to_vec()).unwrap();
+            assert!(
+                body.starts_with(&format!(
+                    "<html><head>{head}<script src=\"./legacy-jwt.js\">"
+                )),
+                "{path}: {body}"
+            );
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -363,7 +442,7 @@ mod tests {
             "/public/../../outside-dirac-web.txt",
         ] {
             assert_eq!(
-                web.serve(path).await.status(),
+                web.serve(path, None).await.status(),
                 StatusCode::NOT_FOUND,
                 "{path}"
             );

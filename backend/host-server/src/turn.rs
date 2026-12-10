@@ -1,0 +1,312 @@
+//! The TURN relay that carries a call's media when calls go through the
+//! server ([`Calls::Relay`](crate::config::Calls::Relay)): a browser sends
+//! its media to this server only (the frame allows it no other way), and
+//! the server sends it on to the call's server (the SFU) from an address of
+//! its own, so that the SFU never sees the browser's.
+//!
+//! Each browser gets a user name and password from the page that starts a
+//! call ([`Turn::credentials`]): the user name is when they stop being
+//! good, the password a keyed hash of it with a key the process makes when
+//! it starts, so that nothing is stored and a restart ends them all. Only
+//! a signed-in browser is handed them. The relay sends to public addresses
+//! only, unless [`Config::relay_private`](crate::Config::relay_private) is
+//! set, and passes on nothing from any other.
+
+use std::{
+    any::Any,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use async_trait::async_trait;
+use base64::Engine;
+use sha2::{Digest, Sha256};
+use tokio::net::UdpSocket;
+use turn::{
+    auth::{AuthHandler, generate_auth_key},
+    relay::RelayAddressGenerator,
+    server::{
+        Server,
+        config::{ConnConfig, ServerConfig},
+    },
+};
+use util::Conn;
+
+use crate::config::public;
+
+/// The realm the relay names.
+const REALM: &str = "dirac";
+
+/// How long a browser's user name and password stay good. A call needs
+/// them as long as it lasts, for each refresh of its relay.
+const VALID_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub struct Turn {
+    server: Server,
+    key: Arc<[u8; 32]>,
+    /// The port browsers reach the relay at.
+    pub port: u16,
+}
+
+impl Turn {
+    /// Starts the relay on `listen`. `relay_ip` is the address it names for
+    /// itself to the call's server: by default that of the interface the
+    /// default route leaves by, looked up for each call.
+    pub async fn start(
+        listen: SocketAddr,
+        relay_ip: Option<IpAddr>,
+        allow_private: bool,
+    ) -> Result<Self, String> {
+        let socket = UdpSocket::bind(listen)
+            .await
+            .map_err(|e| format!("the call relay could not listen on UDP {listen}: {e}"))?;
+        let port = socket
+            .local_addr()
+            .map_err(|e| format!("the call relay has no address: {e}"))?
+            .port();
+        let mut key = [0u8; 32];
+        getrandom::fill(&mut key).map_err(|e| format!("no randomness for the call relay: {e}"))?;
+        let key = Arc::new(key);
+        let server = Server::new(ServerConfig {
+            conn_configs: vec![ConnConfig {
+                conn: Arc::new(socket),
+                relay_addr_generator: Box::new(Relays {
+                    relay_ip,
+                    allow_private,
+                }),
+            }],
+            realm: REALM.to_owned(),
+            auth_handler: Arc::new(Passwords { key: key.clone() }),
+            channel_bind_timeout: Duration::ZERO,
+            alloc_close_notify: None,
+        })
+        .await
+        .map_err(|e| format!("the call relay did not start: {e}"))?;
+        Ok(Self { server, key, port })
+    }
+
+    /// A user name and password for a browser, good for a day.
+    pub fn credentials(&self) -> (String, String) {
+        let until = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .saturating_add(VALID_FOR)
+            .as_secs();
+        let username = until.to_string();
+        let password = password(&self.key, &username);
+        (username, password)
+    }
+
+    pub async fn close(&self) {
+        let _ = self.server.close().await;
+    }
+}
+
+/// HMAC-SHA-256 of `message` under `key`, in base64.
+fn password(key: &[u8; 32], message: &str) -> String {
+    const BLOCK: usize = 64;
+    let mut inner = Sha256::new();
+    let mut outer = Sha256::new();
+    let mut ipad = [0x36u8; BLOCK];
+    let mut opad = [0x5cu8; BLOCK];
+    for (at, byte) in key.iter().enumerate() {
+        ipad[at] ^= byte;
+        opad[at] ^= byte;
+    }
+    inner.update(ipad);
+    inner.update(message.as_bytes());
+    outer.update(opad);
+    outer.update(inner.finalize());
+    base64::engine::general_purpose::STANDARD.encode(outer.finalize())
+}
+
+/// Checks a browser's user name and password.
+struct Passwords {
+    key: Arc<[u8; 32]>,
+}
+
+impl AuthHandler for Passwords {
+    fn auth_handle(
+        &self,
+        username: &str,
+        realm: &str,
+        _from: SocketAddr,
+    ) -> Result<Vec<u8>, turn::Error> {
+        let until: u64 = username.parse().map_err(|_| turn::Error::ErrNoSuchUser)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        if until < now || until > now + VALID_FOR.as_secs() + 60 {
+            return Err(turn::Error::ErrNoSuchUser);
+        }
+        Ok(generate_auth_key(
+            username,
+            realm,
+            &password(&self.key, username),
+        ))
+    }
+}
+
+/// Makes each call's relay: a UDP socket of the server's own, IPv4.
+struct Relays {
+    relay_ip: Option<IpAddr>,
+    allow_private: bool,
+}
+
+/// The address of the interface the default route leaves by. No packet is
+/// sent: connecting a UDP socket only picks the route.
+fn outbound_ip() -> std::io::Result<IpAddr> {
+    let probe = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    probe.connect((Ipv4Addr::new(192, 0, 2, 1), 9))?;
+    Ok(probe.local_addr()?.ip())
+}
+
+#[async_trait]
+impl RelayAddressGenerator for Relays {
+    fn validate(&self) -> Result<(), turn::Error> {
+        Ok(())
+    }
+
+    fn supports_family(&self, use_ipv4: bool) -> bool {
+        use_ipv4
+    }
+
+    async fn allocate_conn(
+        &self,
+        use_ipv4: bool,
+        _requested_port: u16,
+    ) -> Result<(Arc<dyn Conn + Send + Sync>, SocketAddr), turn::Error> {
+        if !use_ipv4 {
+            return Err(turn::Error::ErrInvalidRequestedFamilyValue);
+        }
+        let ip = match self.relay_ip {
+            Some(ip) => ip,
+            None => outbound_ip()?,
+        };
+        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+        let mut address = socket.local_addr()?;
+        address.set_ip(ip);
+        Ok((
+            Arc::new(Guarded {
+                socket,
+                allow_private: self.allow_private,
+            }),
+            address,
+        ))
+    }
+}
+
+/// A call's relay socket, which sends to and hears from the addresses the
+/// relay may reach only.
+struct Guarded {
+    socket: UdpSocket,
+    allow_private: bool,
+}
+
+impl Guarded {
+    fn reachable(&self, peer: SocketAddr) -> bool {
+        self.allow_private || public(peer.ip())
+    }
+}
+
+#[async_trait]
+impl Conn for Guarded {
+    async fn connect(&self, _addr: SocketAddr) -> Result<(), util::Error> {
+        Err(util::Error::Other("a relay is not connected".to_owned()))
+    }
+
+    async fn recv(&self, _buf: &mut [u8]) -> Result<usize, util::Error> {
+        Err(util::Error::Other("a relay is not connected".to_owned()))
+    }
+
+    async fn recv_from(&self, buf: &mut [u8]) -> Result<(usize, SocketAddr), util::Error> {
+        loop {
+            let (size, from) = self.socket.recv_from(buf).await?;
+            if self.reachable(from) {
+                return Ok((size, from));
+            }
+        }
+    }
+
+    async fn send(&self, _buf: &[u8]) -> Result<usize, util::Error> {
+        Err(util::Error::Other("a relay is not connected".to_owned()))
+    }
+
+    async fn send_to(&self, buf: &[u8], target: SocketAddr) -> Result<usize, util::Error> {
+        if !self.reachable(target) {
+            // Dropped, as the network would drop it.
+            return Ok(buf.len());
+        }
+        Ok(self.socket.send_to(buf, target).await?)
+    }
+
+    fn local_addr(&self) -> Result<SocketAddr, util::Error> {
+        Ok(self.socket.local_addr()?)
+    }
+
+    fn remote_addr(&self) -> Option<SocketAddr> {
+        None
+    }
+
+    async fn close(&self) -> Result<(), util::Error> {
+        Ok(())
+    }
+
+    fn as_any(&self) -> &(dyn Any + Send + Sync) {
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_password_is_hmac_sha256() {
+        // RFC 4231, test case 2, with the key padded to 32 bytes by zeros
+        // as HMAC pads it: the same as the key "Jefe".
+        let mut key = [0u8; 32];
+        key[..4].copy_from_slice(b"Jefe");
+        let expected = "W9zBRr9gdU5qBCQmCJV1x1oAPwidJzmDnexYuWTsOEM=";
+        assert_eq!(password(&key, "what do ya want for nothing?"), expected);
+    }
+
+    #[tokio::test]
+    async fn only_fresh_names_and_their_passwords_pass() {
+        let turn = Turn::start("127.0.0.1:0".parse().unwrap(), None, false)
+            .await
+            .unwrap();
+        let (username, secret) = turn.credentials();
+        let handler = Passwords {
+            key: turn.key.clone(),
+        };
+        let from: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        assert_eq!(
+            handler.auth_handle(&username, REALM, from).unwrap(),
+            generate_auth_key(&username, REALM, &secret)
+        );
+        assert!(handler.auth_handle("1", REALM, from).is_err());
+        assert!(handler.auth_handle("someone", REALM, from).is_err());
+        assert!(handler.auth_handle("99999999999", REALM, from).is_err());
+        turn.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_relay_reaches_no_private_address_unless_allowed() {
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let to = peer.local_addr().unwrap();
+        for allow_private in [false, true] {
+            let relay = Guarded {
+                socket: UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+                allow_private,
+            };
+            relay.send_to(b"hello", to).await.unwrap();
+            let mut buf = [0u8; 8];
+            let heard =
+                tokio::time::timeout(Duration::from_millis(300), peer.recv_from(&mut buf)).await;
+            assert_eq!(heard.is_ok(), allow_private);
+        }
+    }
+}

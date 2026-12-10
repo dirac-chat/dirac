@@ -32,7 +32,13 @@ percent-encoding = "2"
 infer = { version = "0.22", default-features = false }
 bytes = "1"
 zeroize = "1.9.2"
+# Calls through the server (DIRAC_SERVER_CALLS=relay): the TURN relay for
+# their media, and the relay for Element Call's requests and signaling.
+turn = "0.17.3"
+util = { package = "webrtc-util", version = "0.17.3", default-features = false, features = ["conn"] }
+async-trait = "0.1"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+url = "2"
 
 [dev-dependencies]
-tokio-tungstenite = "0.28"
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json"] }

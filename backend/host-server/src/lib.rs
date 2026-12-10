@@ -11,6 +11,8 @@
 //! - `/_dirac/stage`: files handed to the backend ([`stage`]).
 //! - `/_dirac/signin`, `/_dirac/signout`: signing in to the server itself
 //!   ([`auth`]); `/_dirac/health`, for a container's health check.
+//! - `/_dirac/relay`, `/_dirac/relay/socket`, `/_dirac/call-relay.js`:
+//!   calls through the server ([`relay`], with the TURN relay in [`turn`]).
 //!
 //! The server speaks plain HTTP and expects a reverse proxy in front of it
 //! for TLS (see [`guard`]).
@@ -19,9 +21,11 @@ pub mod auth;
 pub mod config;
 pub mod media;
 mod page;
+pub mod relay;
 mod socket;
 pub mod stage;
 pub mod store_key;
+pub mod turn;
 pub mod web;
 
 use std::{
@@ -60,6 +64,11 @@ pub struct Server {
     pub closing: tokio::sync::watch::Sender<bool>,
     /// The key of each session signed out: its sockets close.
     pub signed_out: tokio::sync::broadcast::Sender<String>,
+    /// What carries Element Call's requests, when calls go through the
+    /// server.
+    pub relay: Option<relay::Relay>,
+    /// What carries a call's media, when calls go through the server.
+    pub turn: Option<turn::Turn>,
 }
 
 /// How a request reached the server.
@@ -100,6 +109,23 @@ impl Server {
         let auth = auth::Auth::new(&secret, server_dir.join("sessions.json"));
         let stage = stage::Staging::new(server_dir.join("staging"))?;
         let web = web::Web::load(&config.web_dir, config.calls)?;
+        let (relay, turn) = if config.calls == config::Calls::Relay {
+            if config.proxy.is_some() {
+                return Err("calls through the server (DIRAC_SERVER_CALLS=relay) cannot go through DIRAC_SERVER_PROXY: \
+                     a call's media is UDP. Route the whole container instead, or turn calls off"
+                    .to_owned());
+            }
+            let turn = turn::Turn::start(
+                config.turn_listen,
+                config.turn_relay_ip,
+                config.relay_private,
+            )
+            .await?;
+            tracing::info!(port = turn.port, "calls go through this server");
+            (Some(relay::Relay::new(config.relay_private)?), Some(turn))
+        } else {
+            (None, None)
+        };
         let host = Arc::new(
             DirHost::new(&root, config.device_name.clone())
                 .with_kind(HostKind::Bouncer)
@@ -120,6 +146,8 @@ impl Server {
             stage,
             closing: tokio::sync::watch::Sender::new(false),
             signed_out: tokio::sync::broadcast::Sender::new(16),
+            relay,
+            turn,
         }))
     }
 
@@ -130,6 +158,9 @@ impl Server {
             .route("/_dirac/media/{*path}", any(media_route))
             .route("/_dirac/stage", post(stage::route))
             .route("/_dirac/signout", post(page::sign_out))
+            .route("/_dirac/relay", any(relay::route))
+            .route("/_dirac/relay/socket", get(relay::socket))
+            .route(relay::FRAME_SCRIPT_PATH, get(relay::frame_script))
             // What a tab asks once its socket is lost: whether the server
             // still knows this browser (401 if not).
             .route("/_dirac/session", get(|| async { StatusCode::NO_CONTENT }))
@@ -218,6 +249,9 @@ impl Server {
 
     /// Stops every account's sync, before the process exits.
     pub async fn shutdown(&self) {
+        if let Some(turn) = &self.turn {
+            turn.close().await;
+        }
         self.backend.shutdown().await;
     }
 }
@@ -344,7 +378,21 @@ async fn health(State(server): State<Arc<Server>>) -> impl IntoResponse {
 
 async fn app_route(State(server): State<Arc<Server>>, request: Request) -> Response<Body> {
     match *request.method() {
-        Method::GET | Method::HEAD => server.web.serve(request.uri().path()).await,
+        Method::GET | Method::HEAD => {
+            let call_head = server.turn.as_ref().map(|turn| {
+                let reached = request.extensions().get::<Reached>().copied();
+                let page_host = reached
+                    .and_then(|reached| server.origin(&reached, request.headers()))
+                    .and_then(|origin| url::Url::parse(&origin).ok())
+                    .and_then(|url| url.host_str().map(str::to_owned));
+                let host = server.config.turn_host.clone().or(page_host);
+                relay::frame_head(turn, host.as_deref())
+            });
+            server
+                .web
+                .serve(request.uri().path(), call_head.as_deref())
+                .await
+        }
         _ => web::status(StatusCode::METHOD_NOT_ALLOWED, "only GET"),
     }
 }

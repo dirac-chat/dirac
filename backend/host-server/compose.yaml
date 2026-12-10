@@ -29,9 +29,12 @@ services:
       # Caddy, on this network, says how browsers reached it.
       DIRAC_SERVER_TRUSTED_PROXIES: private
       # DIRAC_SERVER_STORE_KEY_FILE: /run/secrets/store-key
-      # Calls are off: a call connects each browser to the call service
-      # itself, which sees the device's address. "direct" allows them.
-      # DIRAC_SERVER_CALLS: direct
+      # Calls are off. "relay" sends them through this server, which then
+      # needs the UDP port below published; "direct" connects each browser
+      # to the call service itself, which sees the device's address.
+      # DIRAC_SERVER_CALLS: relay
+    # ports:
+    #   - "3478:3478/udp"
     # secrets: [store-key]
     volumes:
       - dirac-data:/data

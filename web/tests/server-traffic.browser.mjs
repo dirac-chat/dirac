@@ -4,7 +4,9 @@
 // signing in to the server, adding an account by password and by single
 // sign-on, rooms, pictures, avatars, uploads, a download, link previews, a
 // location, the emoji board, search, every settings page, and a call (which
-// a server whose calls are off refuses). Every host other than the server's
+// a server whose calls are off refuses, and one whose calls go through it
+// carries: then the call's media must flow through the server's TURN relay
+// only). Every host other than the server's
 // own address is a finding; the suite lists them all, with what the page
 // links to elsewhere, and fails on any, save the provider's page in the
 // single sign-on step, which the page says leaves the server. The server's
@@ -14,7 +16,11 @@
 // It needs what the `server` suite needs, a third account (signed in by
 // single sign-on through a stand-in provider), and DIRAC_TEST_RTC_FOCUS (a
 // JWT service of a LiveKit SFU) for the call. TRAFFIC_REPORT names a file
-// for the findings as JSON.
+// for the findings as JSON. The server takes its settings from the
+// environment: run it once as it comes (calls off) and once with
+// DIRAC_SERVER_CALLS=relay, DIRAC_SERVER_RELAY_PRIVATE=1 (the test's SFU is
+// on a private address) and DIRAC_SERVER_TURN_LISTEN on a free UDP port of
+// 127.0.0.1.
 
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -541,6 +547,15 @@ if (process.env.TRAFFIC_REPORT) {
 const SSO = 'add an account by single sign-on';
 const gateTarget = new URL(gate.url).host;
 const connected = findings.webrtc.filter((entry) => entry.kind === 'pair');
+// A call's media goes through the server's own TURN relay, every time: each
+// connected pair's local candidate came from it (a relay candidate, or one
+// the SFU's answers revealed behind it, which Chrome calls peer-reflexive and
+// still marks as relayed), every peer connection allowed relay candidates
+// only, with the server's relay as its only ICE server, and gathered no other.
+const ownRelay = (url) =>
+  typeof url === 'string' && new RegExp(`^turns?:${own.hostname.replace(/\./g, '\\.')}:`).test(url);
+const relayed = (local) =>
+  local?.type === 'relay' || (Boolean(local?.relayProtocol) && ownRelay(local?.url));
 const leaks = [
   ...new Set(
     recorder.seen
@@ -549,8 +564,26 @@ const leaks = [
       .map((entry) => `${entry.target} in ${entry.phase}`)
   ),
   ...connected
-    .filter((entry) => entry.local?.type !== 'relay')
+    .filter((entry) => !relayed(entry.local))
     .map((entry) => `WebRTC over a ${entry.local?.type} candidate to ${entry.remote?.address}`),
+  ...connected
+    .filter((entry) => entry.local?.url !== undefined && !ownRelay(entry.local.url))
+    .map((entry) => `WebRTC through ${entry.local.url}`),
+  ...new Set(
+    findings.webrtc
+      .filter((entry) => entry.kind === 'config')
+      .flatMap((entry) => [
+        ...(entry.policy === 'relay'
+          ? []
+          : [`a peer connection allowed ${entry.policy} candidates`]),
+        ...entry.servers.filter((url) => !ownRelay(url)).map((url) => `ICE server ${url}`),
+      ])
+  ),
+  ...new Set(
+    findings.webrtc
+      .filter((entry) => entry.kind === 'local' && !/ typ relay( |$)/.test(entry.candidate))
+      .map((entry) => `a local candidate other than the relay: ${entry.candidate.split(' ')[7]}`)
+  ),
 ];
 const unfinished = findings.steps.filter((s) => !s.done).map((s) => s.name);
 assert.deepEqual(leaks, [], 'the browser contacted something other than the Dirac server');

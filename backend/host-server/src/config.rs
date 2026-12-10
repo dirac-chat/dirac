@@ -40,6 +40,22 @@ pub struct Config {
     pub store_key_file: Option<PathBuf>,
     /// What calls may do in a browser of this server.
     pub calls: Calls,
+    /// Where the server listens for TURN (UDP), the relay that carries a
+    /// call's media between browsers and the call's server when calls are
+    /// [`Calls::Relay`].
+    pub turn_listen: SocketAddr,
+    /// The host browsers reach TURN at. Without it, the host the page
+    /// came from.
+    pub turn_host: Option<String>,
+    /// The address the relay names for itself to the call's server: by
+    /// default, that of the interface the machine's default route leaves
+    /// by. It carries nothing of a browser's.
+    pub turn_relay_ip: Option<IpAddr>,
+    /// Lets the relays reach call services, call servers and peers on
+    /// loopback and private addresses, such as a call service on your own
+    /// network. Off: only public addresses, so that a page cannot make the
+    /// server reach into the network it runs in.
+    pub relay_private: bool,
 }
 
 /// What calls may do in a browser of this server. A call runs in the
@@ -54,6 +70,11 @@ pub enum Calls {
     /// Calls connect each browser to the call service and the SFU
     /// directly, by the owner's choice: those see the device's address.
     Direct,
+    /// Calls go through this server: Element Call's requests and its
+    /// signaling through the server's relay route, and its media through
+    /// the server's TURN relay, so that the call service and the SFU see
+    /// the server's address only.
+    Relay,
 }
 
 impl Calls {
@@ -62,6 +83,7 @@ impl Calls {
         match self {
             Calls::Off => "off",
             Calls::Direct => "direct",
+            Calls::Relay => "relay",
         }
     }
 
@@ -69,7 +91,10 @@ impl Calls {
         match value.as_deref().map(str::trim) {
             None | Some("off") => Ok(Calls::Off),
             Some("direct") => Ok(Calls::Direct),
-            Some(other) => Err(format!("DIRAC_SERVER_CALLS is off or direct, not {other}")),
+            Some("relay") => Ok(Calls::Relay),
+            Some(other) => Err(format!(
+                "DIRAC_SERVER_CALLS is off, relay or direct, not {other}"
+            )),
         }
     }
 }
@@ -133,6 +158,37 @@ impl Net {
     }
 }
 
+/// Whether an address is one of the public internet's: not loopback, a
+/// private or shared range, link-local, multicast, unspecified or reserved
+/// for documentation or tests.
+pub fn public(ip: IpAddr) -> bool {
+    match canonical(ip) {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !(v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || v4.is_documentation()
+                || a == 0
+                || (a == 100 && (64..128).contains(&b))
+                || (a == 198 && (b == 18 || b == 19))
+                || a >= 240)
+        }
+        IpAddr::V6(v6) => {
+            let [first, second, ..] = v6.segments();
+            !(v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80
+                || (first == 0x2001 && second == 0x0db8))
+        }
+    }
+}
+
 /// An IPv4 address that came as IPv6 (`::ffff:a.b.c.d`), as IPv4.
 pub fn canonical(ip: IpAddr) -> IpAddr {
     match ip {
@@ -163,7 +219,11 @@ impl Config {
     /// | `DIRAC_SERVER_DEVICE_NAME` | `Dirac server` |
     /// | `DIRAC_SERVER_PROXY` | none |
     /// | `DIRAC_SERVER_STORE_KEY_FILE` | none (nothing encrypted) |
-    /// | `DIRAC_SERVER_CALLS` | `off` (or `direct`) |
+    /// | `DIRAC_SERVER_CALLS` | `off` (or `relay`, `direct`) |
+    /// | `DIRAC_SERVER_TURN_LISTEN` | `0.0.0.0:3478` |
+    /// | `DIRAC_SERVER_TURN_HOST` | the page's host |
+    /// | `DIRAC_SERVER_TURN_RELAY_IP` | the default route's interface |
+    /// | `DIRAC_SERVER_RELAY_PRIVATE` | off |
     pub fn from_env() -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         let listen = var("DIRAC_SERVER_LISTEN")
@@ -190,6 +250,20 @@ impl Config {
             proxy: var("DIRAC_SERVER_PROXY"),
             store_key_file: var("DIRAC_SERVER_STORE_KEY_FILE").map(PathBuf::from),
             calls: Calls::parse(var("DIRAC_SERVER_CALLS"))?,
+            turn_listen: var("DIRAC_SERVER_TURN_LISTEN")
+                .unwrap_or_else(|| "0.0.0.0:3478".to_owned())
+                .parse()
+                .map_err(|_| "DIRAC_SERVER_TURN_LISTEN is not an address and port".to_owned())?,
+            turn_host: var("DIRAC_SERVER_TURN_HOST"),
+            turn_relay_ip: match var("DIRAC_SERVER_TURN_RELAY_IP") {
+                Some(ip) => Some(
+                    ip.trim()
+                        .parse()
+                        .map_err(|_| "DIRAC_SERVER_TURN_RELAY_IP is not an address".to_owned())?,
+                ),
+                None => None,
+            },
+            relay_private: flag(var("DIRAC_SERVER_RELAY_PRIVATE")),
         })
     }
 }
@@ -232,6 +306,33 @@ mod tests {
     }
 
     #[test]
+    fn public_addresses_are_the_internets() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        for open in ["93.184.215.14", "2606:4700::1111", "::ffff:93.184.215.14"] {
+            assert!(public(ip(open)), "{open}");
+        }
+        for closed in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.20.0.2",
+            "192.168.7.5",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "224.0.0.1",
+            "198.18.0.1",
+            "192.0.2.10",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "::ffff:10.0.0.1",
+            "2001:db8::1",
+        ] {
+            assert!(!public(ip(closed)), "{closed}");
+        }
+    }
+
+    #[test]
     fn calls_are_off_unless_the_owner_says_direct() {
         assert_eq!(Calls::parse(None).unwrap(), Calls::Off);
         assert_eq!(Calls::parse(Some("off".into())).unwrap(), Calls::Off);
@@ -239,6 +340,7 @@ mod tests {
             Calls::parse(Some(" direct ".into())).unwrap(),
             Calls::Direct
         );
+        assert_eq!(Calls::parse(Some("relay".into())).unwrap(), Calls::Relay);
         assert!(Calls::parse(Some("on".into())).is_err());
     }
 

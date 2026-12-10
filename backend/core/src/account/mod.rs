@@ -1299,6 +1299,15 @@ impl AccountBackend {
         }
     }
 
+    /// The homeserver's base URL, when the account is logged in now.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn homeserver(&self) -> Option<String> {
+        match &*self.inner.phase.borrow() {
+            Phase::Active(active) => Some(active.client.homeserver().to_string()),
+            _ => None,
+        }
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn copy_access_token(
         &self,

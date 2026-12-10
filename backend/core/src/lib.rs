@@ -357,6 +357,13 @@ impl Backend {
         self.inner.account(Some(account)).ok()?.session()
     }
 
+    /// The homeserver's base URL of an account, named by its MXID, when it
+    /// is logged in now.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn homeserver(&self, account: &str) -> Option<String> {
+        self.inner.account(Some(account)).ok()?.homeserver()
+    }
+
     /// Passes this account's current access token directly to the native
     /// clipboard writer. The token is never a protocol reply.
     #[cfg(not(target_family = "wasm"))]

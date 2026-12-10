@@ -35,6 +35,7 @@ The web package's module ships without the names of its functions, which would b
 `host-server` builds `dirac-server`: the backend as a long-running service for one person, with the web client in browser tabs. It is always online, like an IRC bouncer: the accounts stay signed in and keep syncing with no tab open, and every tab, from any browser that has signed in to the server, is a connection to the same backend, as each window of the desktop app is. It serves:
 
 - the built web client, with a `<meta name="dirac-host" content="server">` in its page, by which the client talks to the server instead of starting its WebAssembly backend, and a `<meta name="dirac-calls">` saying whether calls are allowed; no service worker is registered. Every answer carries, beside the web client's own Content Security Policy, the server's: pages, frames and workers load from and connect to the server only (and, while calls are off, use no WebRTC), so the browser contacts no other host; only Element Call's frame may connect elsewhere, and only when calls are `direct`;
+- when calls are `relay`, Element Call's page with a script of the server's first in it (`host-server/src/call-relay.js`), which sends the frame's requests elsewhere to `/_dirac/relay` and its WebSockets to `/_dirac/relay/socket`, which pass on a call's requests only (`host-server/src/relay.rs`), and holds its peer connections to the server's TURN relay (`host-server/src/turn.rs`), so that the call service and the SFU see the server's address only;
 - `/_dirac/ws`: the protocol, one `Up` as JSON per text frame from the tab and a JSON array of `Down` per frame to it. A tab that loses the socket connects again, opens its streams anew and fails its unanswered commands as lost;
 - `/_dirac/media/...`: media in the same address form as `dirac-media` in the apps (`host-tauri/src/media.rs`), and `?download=<name>` on a whole file streams it as an attachment, with the homeserver's length, each part sent once the next has come and the last once the file is complete and its hash matched, so that a damaged file reaches the browser as a failed download, never whole;
 - `/_dirac/stage`: files the page stages for uploads, in parts;
@@ -56,7 +57,11 @@ Without a store key, whoever can read the data directory can read every account'
 | `DIRAC_SERVER_DEVICE_NAME` | `Dirac server` | The name new sessions give their device. |
 | `DIRAC_SERVER_PROXY` | none | A proxy for the homeservers. |
 | `DIRAC_SERVER_STORE_KEY_FILE` | none | The store key; without it nothing is encrypted. |
-| `DIRAC_SERVER_CALLS` | `off` | `direct` lets calls connect each browser to the call service itself; off, the app makes no calls. |
+| `DIRAC_SERVER_CALLS` | `off` | `relay` lets calls go through the server, its requests and its media; `direct` lets calls connect each browser to the call service itself; off, the app makes no calls. |
+| `DIRAC_SERVER_TURN_LISTEN` | `0.0.0.0:3478` | Where the call relay listens (UDP), with calls `relay`. |
+| `DIRAC_SERVER_TURN_HOST` | the page's host | The host browsers reach the call relay at. |
+| `DIRAC_SERVER_TURN_RELAY_IP` | the default route's interface | The address the call relay names for itself to the SFU. |
+| `DIRAC_SERVER_RELAY_PRIVATE` | off | Lets the call relays reach loopback and private addresses. |
 
 How to run it, in Docker, with TLS and a store key: `host-server/README.md`. `host-server/Dockerfile` builds an image of the server and the web client from the repository root; `host-server/compose.yaml` runs it behind Caddy (`host-server/Caddyfile`), with a certificate of Caddy's own. `dirac-server health` asks the server its environment describes whether it is up, for a container's health check. The live tests (`cargo test -p dirac-host-server --test live`, with the variables of "Live tests") drive the server over its socket and HTTP; the `server` browser suite runs the web client against it.
 
