@@ -3418,9 +3418,12 @@ async fn each_key_backup_is_restored_once_by_itself() {
 /// account, and kept by a reset of the identity, is the identity's: once the
 /// device that made it is signed out, a new sign-in that opens recovery
 /// restores it by itself and reads what was written before, also when the
-/// homeserver gives no room key one by one.
+/// homeserver gives no room key one by one. The identity signs it before the
+/// reset ends, and signs a backup made at a later reset as soon as it is
+/// made.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_backup_made_at_a_reset_is_restored_after_its_device_is_gone() {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
@@ -3429,11 +3432,33 @@ async fn a_backup_made_at_a_reset_is_restored_after_its_device_is_gone() {
     let account = &accounts[11];
 
     // The first device resets the identity, as the user does, and writes in
-    // an encrypted room until the backup holds the key.
+    // an encrypted room until the backup holds the key. The homeserver
+    // refuses the first change to the backup's signatures, which the SDK
+    // does not try again: the backup is signed when the reset ends all the
+    // same, whatever else tried first.
+    let refused = Arc::new(AtomicBool::new(false));
+    let proxy = Proxy::start(&homeserver, {
+        let refused = refused.clone();
+        move |request| {
+            if request.method == "PUT"
+                && request
+                    .path
+                    .starts_with("/_matrix/client/v3/room_keys/version/")
+                && !refused.swap(true, Ordering::SeqCst)
+            {
+                return Verdict::Answer(
+                    403,
+                    json!({"errcode": "M_FORBIDDEN", "error": "test failure"}),
+                );
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
     let first_dir = data_dir("reset-backup-first");
     let first_backend = start(&first_dir).await;
     let mut first = Ui::connect(&first_backend);
-    let me = login(&mut first, &homeserver, account).await;
+    let me = login(&mut first, &proxy.url, account).await;
     let session = first
         .subscribe::<p::SessionStream>(Some(&me), Empty {})
         .await;
@@ -3445,6 +3470,24 @@ async fn a_backup_made_at_a_reset_is_restored_after_its_device_is_gone() {
     )
     .await
     .expect("the reset with the password");
+    // The backup made at the login, before the identity, is the one kept,
+    // and the identity has signed it by the time the reset ends.
+    assert!(refused.load(Ordering::SeqCst), "a signature was refused");
+    let backup = raw_get(
+        &mut first,
+        &me,
+        "/_matrix/client/v3/room_keys/version".to_owned(),
+    )
+    .await;
+    let master = master_key(&mut first, &me).await;
+    let master = master
+        .as_object()
+        .and_then(|keys| keys.keys().next().cloned())
+        .expect("the account's master key");
+    assert!(
+        backup["auth_data"]["signatures"][&me][&master].is_string(),
+        "the backup is signed by the master key {master} when the reset ends: {backup}"
+    );
     keep_key(&mut first, &me, &key).await;
     first
         .wait(session, "recovery to be on", |r| {
@@ -3505,6 +3548,168 @@ async fn a_backup_made_at_a_reset_is_restored_after_its_device_is_gone() {
     assert!(
         backup["auth_data"]["signatures"][&me][&master].is_string(),
         "the backup is signed by the master key {master}: {backup}"
+    );
+
+    // This device, verified, resets the identity in turn: the new backup is
+    // the new identity's as soon as the new key is kept.
+    let (new_key, _) = answer_passwords::<p::CryptoResetIdentity>(
+        &mut second,
+        &me,
+        ResetIdentityParams::default(),
+        &[&account.password],
+    )
+    .await
+    .expect("the second reset with the password");
+    keep_key(&mut second, &me, &new_key).await;
+    let renewed = raw_get(
+        &mut second,
+        &me,
+        "/_matrix/client/v3/room_keys/version".to_owned(),
+    )
+    .await;
+    let new_master = master_key(&mut second, &me).await;
+    let new_master = new_master
+        .as_object()
+        .and_then(|keys| keys.keys().next().cloned())
+        .expect("the account's new master key");
+    assert_ne!(new_master, master, "the reset made a new identity");
+    assert_ne!(
+        renewed["version"], backup["version"],
+        "a new backup: {renewed}"
+    );
+    assert!(
+        renewed["auth_data"]["signatures"][&me][&new_master].is_string(),
+        "the new backup is signed by the new master key {new_master} when the key is kept: \
+         {renewed}"
+    );
+
+    drop(second);
+    second_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// A homeserver whose reads of the key backup leave out the identity's
+/// signature, but for the first one after it was added, never keeps a
+/// device signing the backup over and over: neither the device that made
+/// it, which trusts it by its own signature, nor a new sign-in, which waits
+/// longer each time before it looks again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_whose_signature_does_not_show_is_signed_a_few_times_only() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 11, "this test needs an eleventh account");
+    let account = &accounts[10];
+    // Set by each change to the backup, taken by the next read of it.
+    let shown = Arc::new(AtomicBool::new(false));
+    let proxy = Proxy::start(&homeserver, {
+        let shown = shown.clone();
+        move |request| {
+            if !request
+                .path
+                .starts_with("/_matrix/client/v3/room_keys/version")
+            {
+                return Verdict::Forward;
+            }
+            if request.method == "PUT" {
+                shown.store(true, Ordering::SeqCst);
+                return Verdict::Forward;
+            }
+            if request.method != "GET" || shown.swap(false, Ordering::SeqCst) {
+                return Verdict::Forward;
+            }
+            Verdict::Edit(Box::new(|status, mut body| {
+                // Every signature by a key longer than a device ID, which
+                // is the identity's.
+                if let Some(signatures) = body["auth_data"]["signatures"].as_object_mut() {
+                    for keys in signatures.values_mut() {
+                        if let Some(keys) = keys.as_object_mut() {
+                            keys.retain(|name, _| name.len() < 30);
+                        }
+                    }
+                }
+                (status, body)
+            }))
+        }
+    })
+    .await;
+    // How many times the backup was signed since `from`: a device that
+    // signs it over and over does so all along, one that does not stops
+    // once the sign-in settles.
+    let signed_since = |from: std::time::Instant| {
+        proxy
+            .times("PUT /_matrix/client/v3/room_keys/version/")
+            .into_iter()
+            .filter(|at| *at >= from)
+            .count()
+    };
+    let half = std::time::Duration::from_secs(10);
+
+    // The device that made the backup.
+    let start_time = std::time::Instant::now();
+    let first_dir = data_dir("unshown-signature-first");
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let me = login(&mut first, &proxy.url, account).await;
+    let session = first
+        .subscribe::<p::SessionStream>(Some(&me), Empty {})
+        .await;
+    let (key, _) = answer_passwords::<p::CryptoResetIdentity>(
+        &mut first,
+        &me,
+        ResetIdentityParams::default(),
+        &[&account.password],
+    )
+    .await
+    .expect("the reset with the password");
+    keep_key(&mut first, &me, &key).await;
+    first
+        .wait(session, "recovery to be on", |r| {
+            (r.value["recovery"] == "enabled" && r.value["verified"] == true).then_some(())
+        })
+        .await;
+    first.unsubscribe(session);
+    tokio::time::sleep(half).await;
+    let settled = std::time::Instant::now();
+    tokio::time::sleep(half).await;
+    let (made, late) = (signed_since(start_time), signed_since(settled));
+    eprintln!("signed by the device that made it: {made} times, {late} after it settled");
+    assert!(made >= 1, "the backup was never signed");
+    assert!(
+        late <= 1,
+        "the device that made the backup signed it {late} times in {half:?} after it settled"
+    );
+    first.request::<p::AuthLogout>(Some(&me), Empty {}).await;
+    drop(first);
+    first_backend.shutdown().await;
+    drop(first_backend);
+
+    // A new sign-in, which trusts the backup by the identity's signature
+    // alone.
+    let second_dir = data_dir("unshown-signature-second");
+    let second_backend = start(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
+    assert_eq!(login(&mut second, &proxy.url, account).await, me);
+    let recovered = std::time::Instant::now();
+    second
+        .request::<p::CryptoRecover>(
+            Some(&me),
+            RecoverParams {
+                key: key.recovery_key.clone(),
+            },
+        )
+        .await;
+    tokio::time::sleep(half).await;
+    let settled = std::time::Instant::now();
+    tokio::time::sleep(half).await;
+    let (again, late) = (signed_since(recovered), signed_since(settled));
+    eprintln!("signed by the new sign-in: {again} times, {late} after it settled");
+    assert!(
+        late <= 1,
+        "the new sign-in signed the backup {late} times in {half:?} after it settled"
     );
 
     drop(second);

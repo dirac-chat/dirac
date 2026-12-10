@@ -344,8 +344,7 @@ struct Run {
 enum AutoRestore {
     /// Nothing to restore now.
     Idle,
-    /// A restore ran, or the identity signed the backup: the backup is
-    /// looked at again at once.
+    /// A restore ran: the backup is looked at again at once.
     Again,
     /// The backup could not be read or restored: tried again later.
     Failed,
@@ -757,7 +756,7 @@ impl Active {
         if backups.state() != BackupState::Enabled {
             return AutoRestore::Idle;
         }
-        let current = match backups.current_backup().await {
+        let mut current = match backups.current_backup().await {
             Ok(Some(current)) => current,
             Ok(None) => return AutoRestore::Idle,
             // Not a failed restore: nothing was restored or lost, and the
@@ -770,10 +769,25 @@ impl Active {
         // A backup made before the identity, or kept across its reset, is
         // signed only by the device that made it, which no other device
         // trusts once it is gone: the identity signs it as soon as a device
-        // holding both can, and the backup is looked at again.
+        // holding both can. The backup is read once more here, never in a
+        // loop: a homeserver whose reads disagree on the new signature gets
+        // the look again later, after the wait of a failed restore.
         if current.key_matches == Some(true) {
             match backups.sign_current_with_identity().await {
-                Ok(true) => return AutoRestore::Again,
+                Ok(true) => match backups.current_backup().await {
+                    Ok(Some(signed)) if signed.trusted => current = signed,
+                    Ok(Some(_)) => {
+                        tracing::warn!(
+                            "the key backup is not trusted yet, though the identity signed it"
+                        );
+                        return AutoRestore::Failed;
+                    }
+                    Ok(None) => return AutoRestore::Idle,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read the key backup to restore it");
+                        return AutoRestore::Failed;
+                    }
+                },
                 Ok(false) => {}
                 Err(error) if !current.trusted => {
                     tracing::warn!(%error, "could not sign the key backup with the account's identity");

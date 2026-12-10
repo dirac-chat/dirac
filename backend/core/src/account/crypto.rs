@@ -1238,10 +1238,25 @@ impl Active {
                 .await
                 .context("making the new key backup")?;
         }
+        // A backup made before the identity, as at the first login, is
+        // signed only by its device: the new identity signs it before the
+        // reset ends, so that no device has to wait for this one to trust
+        // it. A new backup is signed already when it is made.
+        self.sign_backup_with_identity().await;
         backups
             .wait_for_steady_state()
             .await
             .map_err(|error| BackendError::internal(format!("filling the new key backup: {error}")))
+    }
+
+    /// Has the identity sign the current key backup if it has not. One
+    /// that fails is only logged: the restore that follows the backup
+    /// looks again, at its next look.
+    async fn sign_backup_with_identity(&self) {
+        let backups = self.client.encryption().backups();
+        if let Err(error) = backups.sign_current_with_identity().await {
+            tracing::warn!(%error, "the identity could not sign the key backup");
+        }
     }
 
     /// Deletes the old key backup of a reset, once the new one holds every
