@@ -14,6 +14,11 @@ import { useAccount, useBackend, useSignIn } from '../../../../backend/hooks';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { clearCacheAndReload } from '../../../utils/clearCache';
 import { VersionLabel } from './VersionLabel';
+import {
+  StoreEncryption,
+  storeEncryption,
+  storeEncryptionText,
+} from '../../../../backend/storeEncryption';
 
 type AboutProps = {
   requestClose: () => void;
@@ -43,6 +48,11 @@ export function About({ requestClose, closeSettings }: AboutProps) {
   const account = useAccount();
   const signIn = useSignIn();
   const mediaClient = useMediaClient();
+  const [encryption, setEncryption] = useState<StoreEncryption>();
+  useEffect(() => {
+    storeEncryption().then(setEncryption, () => undefined);
+  }, []);
+  const encryptionText = storeEncryptionText(encryption);
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState<string>();
   const handleClearCache = useCallback(() => {
@@ -183,6 +193,16 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                         >
                           <Text size="B300">Install</Text>
                         </Button>
+                      }
+                    />
+                  )}
+                  {encryptionText && (
+                    <SettingTile
+                      title="Data on This Device"
+                      description={
+                        <span data-testid="store-encryption" data-state={encryption?.state}>
+                          {encryptionText}
+                        </span>
                       }
                     />
                   )}
@@ -408,6 +428,39 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                           rel="noreferrer noopener"
                         >
                           CC-BY 4.0
+                        </a>
+                        .
+                      </Text>
+                    </li>
+                    <li>
+                      <Text size="T300">
+                        The desktop app encrypts its data with{' '}
+                        <a
+                          href="https://www.zetetic.net/sqlcipher/"
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          SQLCipher
+                        </a>
+                        , © Zetetic, LLC, used under the terms of its{' '}
+                        <a
+                          href="https://www.zetetic.net/sqlcipher/license/"
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          BSD-style license
+                        </a>
+                        , and{' '}
+                        <a href="https://www.openssl.org" target="_blank" rel="noreferrer noopener">
+                          OpenSSL
+                        </a>
+                        , © The OpenSSL Project Authors, used under the terms of{' '}
+                        <a
+                          href="http://www.apache.org/licenses/LICENSE-2.0"
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          Apache 2.0
                         </a>
                         .
                       </Text>

@@ -4,6 +4,8 @@ import { KeyedStore, Replica } from '../../backend/replica';
 import { WebTransport, claimBackend } from '../../backend/webTransport';
 import { TauriTransport, nativeHostAvailable } from '../../backend/tauriTransport';
 import { ServerTransport } from '../../backend/serverTransport';
+import { StoreProblem, pageStorageStartProblem, storeProblem } from '../../backend/storeEncryption';
+import { pageStorageProblem } from '../../backend/pageStorage';
 import { SERVER_BASE, serverHostAvailable } from '../../backend/serverHost';
 import { setServerConnection } from './serverConnection';
 import type { Transport } from '../../backend/client';
@@ -23,7 +25,8 @@ import { watchSyncDiagnostics } from '../utils/diagnostics';
  * protocol; reloading brings this tab up to date. `blocked`: an older
  * version of the app, open in another tab, keeps the backend.
  * `unsupported`: this browser has neither shared workers nor Web Locks, so
- * nothing keeps a second tab from running the same accounts.
+ * nothing keeps a second tab from running the same accounts. `pageStorage`:
+ * the desktop app could not load what the page keeps (`pageStorage.ts`).
  */
 export type BackendStartReason =
   | 'otherTab'
@@ -31,7 +34,9 @@ export type BackendStartReason =
   | 'updated'
   | 'blocked'
   | 'storage'
-  | 'unsupported';
+  | 'unsupported'
+  | 'pageStorage'
+  | StoreProblem;
 
 /**
  * Why the start waits: an older version of the app, open in another tab,
@@ -133,6 +138,10 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   // process; a Dirac server runs it for every tab it serves; the web app
   // runs it in workers that every tab shares.
   const native = nativeHostAvailable();
+  // The page runs on a storage that keeps nothing: settings, drafts and
+  // every change would be lost without a word.
+  const pageStorage = native ? pageStorageStartProblem(pageStorageProblem()) : undefined;
+  if (pageStorage) throw new BackendStartError(pageStorage.reason, pageStorage.message);
   const server = !native && serverHostAvailable();
   const claim = native || server ? 'mine' : await claimBackend();
   if (claim === 'taken') {
@@ -180,7 +189,16 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   };
   if (native) {
     transport = new TauriTransport({
-      onFatal: (error) => stop(new BackendStartError('failed', error)),
+      onFatal: (error) => {
+        // The data's key is lost or out of reach: the page says what the
+        // user can do (`ConfigConfig.tsx`).
+        const store = storeProblem(error);
+        stop(
+          store
+            ? new BackendStartError(store.problem, store.message)
+            : new BackendStartError('failed', error)
+        );
+      },
     });
   } else if (server) {
     transport = new ServerTransport({

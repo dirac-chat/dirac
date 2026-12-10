@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Box, config, Line, Text } from 'folds';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
@@ -6,6 +6,7 @@ import { Session } from '../../../backend/protocol.gen';
 import { unreachableText } from './unreachable';
 import { useServerLost } from '../../state/serverConnection';
 import { desktopTabHost } from '../../../backend/serverHost';
+import { onPageStorageWriteProblem, pageStorageWriteProblem } from '../../../backend/pageStorage';
 
 /**
  * How long the sync must have been stopped before the banner says so. A
@@ -57,6 +58,32 @@ export function SyncStatus() {
   // What the account's stream last said is not current while the page
   // cannot reach the Dirac server that runs it.
   const serverLost = useDownForAWhile(useServerLost());
+  // The desktop app could not keep the last change to the settings or a
+  // draft; it tries again (`pageStorage.ts`).
+  const notKept = useSyncExternalStore(
+    onPageStorageWriteProblem,
+    pageStorageWriteProblem,
+    () => undefined
+  );
+
+  if (notKept) {
+    return (
+      <Box direction="Column" shrink="No">
+        <Box
+          className={ContainerColor({ variant: 'Critical' })}
+          style={{ padding: `${config.space.S100} ${config.space.S300}` }}
+          alignItems="Center"
+          justifyContent="Center"
+          data-testid="page-storage-not-kept"
+        >
+          <Text size="L400" align="Center">
+            {`Dirac could not save your settings and drafts on this device (${notKept}). It keeps trying.`}
+          </Text>
+        </Box>
+        <Line variant="Critical" size="300" />
+      </Box>
+    );
+  }
 
   if (serverLost) {
     return (

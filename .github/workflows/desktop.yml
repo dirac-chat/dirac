@@ -53,6 +53,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - name: Use Strawberry Perl for OpenSSL
+        # As in the Release workflow: Git's own Perl cannot configure OpenSSL.
+        if: runner.os == 'Windows'
+        run: echo 'OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe' >> "$GITHUB_ENV"
       - name: Compile the app and its tests
         working-directory: src-tauri
         run: |

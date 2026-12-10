@@ -1,5 +1,5 @@
 [default]
-description = "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, and save files where the user picks or in the download folder."
+description = "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage."
 permissions = [
   "allow-connect",
   "allow-send",
@@ -10,4 +10,8 @@ permissions = [
   "allow-save",
   "allow-cancel-save",
   "allow-stage-share",
+  "allow-store-encryption",
+  "allow-set-aside-unreadable-data",
+  "allow-page-storage-load",
+  "allow-page-storage-write",
 ]

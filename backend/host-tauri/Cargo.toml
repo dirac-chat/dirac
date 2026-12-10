@@ -35,20 +35,36 @@ tauri-plugin-clipboard-manager = "2.5"
 dirac-host-server = { path = "../host-server", default-features = false }
 tokio = { version = "1", default-features = false, features = ["net"] }
 
-# The browser tabs' certificate, trusted by the system (`trust.rs`), and its
-# key in the system's store (`keeper.rs`).
-[target.'cfg(target_os = "linux")'.dependencies]
-# NSS, the certificate store of Chromium browsers, is the system's own.
-libloading = "0.8"
-zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+# The desktop app encrypts what it keeps (`store_key.rs`): SQLite built as
+# SQLCipher, and the key in the system's secret store.
+dirac-core = { path = "../core", features = ["sqlcipher"] }
+zeroize = "1.9.2"
 
-[target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Security_Cryptography"] }
+# The keychain and Credential Manager, through their maintained stores.
+[target.'cfg(any(target_os = "macos", windows))'.dependencies]
+keyring-core = "1.1"
 
+# Below also the browser tabs' certificate, trusted by the system
+# (`trust.rs`), and its key in the system's store (`keeper.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 core-foundation = "0.10"
 security-framework = "3.7"
 security-framework-sys = "2.17"
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { version = "1.1", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Security_Cryptography"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The Secret Service, used directly: which keyring each entry is in, and
+# whether it outlives the session (`store_key::linux`). And the session bus,
+# to name the program that answers for it.
+dbus-secret-service = { version = "4.2", features = ["crypto-rust"] }
+dbus = "0.9.12"
+# NSS, the certificate store of Chromium browsers, is the system's own.
+libloading = "0.8"
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(unix)'.dependencies]
 # Opens the backend's folder without following a link, to make it private

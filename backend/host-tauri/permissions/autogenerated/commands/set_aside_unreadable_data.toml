@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-set-aside-unreadable-data"
+description = "Enables the set_aside_unreadable_data command without any pre-configured scope."
+commands.allow = ["set_aside_unreadable_data"]
+
+[[permission]]
+identifier = "deny-set-aside-unreadable-data"
+description = "Denies the set_aside_unreadable_data command without any pre-configured scope."
+commands.deny = ["set_aside_unreadable_data"]

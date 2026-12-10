@@ -40,11 +40,13 @@ mod media;
 pub mod notifier;
 mod process;
 mod save;
+mod store_key;
 #[cfg(target_os = "android")]
 mod tls;
 #[cfg(desktop)]
 pub mod trust;
 mod unfinished;
+mod webview_storage;
 
 use std::{
     collections::HashMap,
@@ -71,6 +73,7 @@ pub const NAME: &str = "dirac-host-tauri";
 pub const MEDIA_SCHEME: &str = "dirac-media";
 
 pub use dirac_core::protocol;
+pub use store_key::Encryption;
 
 /// A connection to the backend that belongs to the app itself rather than
 /// to a window, such as the desktop app's own system notifications. It
@@ -510,6 +513,62 @@ async fn stage<R: Runtime>(
     )
 }
 
+/// How the data on this device is kept, for the settings: encrypted with a
+/// key in the system's secret store, or not and why. Never the key.
+#[tauri::command]
+fn store_encryption(state: State<'_, HostState>) -> Encryption {
+    state.process.encryption()
+}
+
+/// At the user's word, moves the data on this device that no key opens
+/// aside (the start said so), so that the app starts afresh and a new
+/// sign-in can follow. Nothing is deleted; answers the folder it went to.
+#[tauri::command]
+async fn set_aside_unreadable_data(state: State<'_, HostState>) -> Result<String, String> {
+    state
+        .process
+        .set_aside_unreadable()
+        .await
+        .map(|folder| folder.display().to_string())
+}
+
+/// Everything the page keeps between starts (`Process::page_storage`), or
+/// None where the page keeps it in the webview. Fails as the backend's start
+/// does when the data cannot be opened.
+#[tauri::command]
+async fn page_storage_load(
+    state: State<'_, HostState>,
+) -> Result<Option<Vec<(String, String)>>, String> {
+    let Some(storage) = state.process.page_storage().await? else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || storage.load())
+        .await
+        .map_err(|error| error.to_string())?
+        .map(Some)
+}
+
+/// Applies the page's changes to what it keeps: every item removed first
+/// when `clear`, then `changes` in order (a value of None removes an item).
+#[tauri::command]
+async fn page_storage_write(
+    state: State<'_, HostState>,
+    clear: bool,
+    changes: Vec<dirac_core::page_storage::Change>,
+) -> Result<(), String> {
+    let Some(storage) = state.process.page_storage().await? else {
+        return Err("the page keeps its storage in the webview".to_owned());
+    };
+    let root = state.process.root().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        storage.write(clear, &changes)?;
+        webview_storage::note_moved(&root);
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Reserves a file for the backend to fill with what it makes for the user
 /// (`crypto.exportKeys` with `into`), for this page alone to `save` as
 /// `staged`. The page never holds what the backend puts there. A reload or
@@ -798,7 +857,11 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             download,
             save,
             cancel_save,
-            stage_share
+            stage_share,
+            store_encryption,
+            set_aside_unreadable_data,
+            page_storage_load,
+            page_storage_write
         ])
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -858,6 +921,15 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?.join("backend"),
             };
+            // WebView2 keeps the data folder it is given (by default the
+            // app's local data folder) under `EBWebView`.
+            #[cfg(windows)]
+            if let Ok(webview_data) = app.path().app_local_data_dir() {
+                webview_storage::clear_old(
+                    &root,
+                    &webview_storage::webview2_local_storage(&webview_data),
+                );
+            }
             // On Android the process may have started for a push, with the
             // backend already set up there (`android.rs`): the app then uses
             // that one, and the window shows it is on screen.
@@ -876,8 +948,18 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     .device_name
                     .clone()
                     .unwrap_or_else(default_device_name);
-                let process =
-                    process::Process::new(root.clone(), device_name, options.proxy.clone())?;
+                // The key of the stores, in the system's secret store under
+                // the app's identifier: the test app's is its own.
+                #[cfg(desktop)]
+                let secrets = Some(store_key::SystemSecretStore::for_app(&app.config().identifier));
+                #[cfg(not(desktop))]
+                let secrets = None;
+                let process = process::Process::new(
+                    root.clone(),
+                    device_name,
+                    options.proxy.clone(),
+                    secrets,
+                )?;
                 #[cfg(target_os = "android")]
                 let process = match tls {
                     Ok(()) => process,

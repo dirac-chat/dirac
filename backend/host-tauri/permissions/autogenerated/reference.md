@@ -1,6 +1,6 @@
 ## Default Permission
 
-Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, and save files where the user picks or in the download folder.
+Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage.
 
 #### This default permission set includes the following:
 
@@ -13,6 +13,10 @@ Lets the window run the backend: talk to it, hand it files, among them the files
 - `allow-save`
 - `allow-cancel-save`
 - `allow-stage-share`
+- `allow-store-encryption`
+- `allow-set-aside-unreadable-data`
+- `allow-page-storage-load`
+- `allow-page-storage-write`
 
 ## Permission Table
 
@@ -156,6 +160,58 @@ Denies the download command without any pre-configured scope.
 <tr>
 <td>
 
+`dirac-host-tauri:allow-page-storage-load`
+
+</td>
+<td>
+
+Enables the page_storage_load command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-page-storage-load`
+
+</td>
+<td>
+
+Denies the page_storage_load command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-page-storage-write`
+
+</td>
+<td>
+
+Enables the page_storage_write command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-page-storage-write`
+
+</td>
+<td>
+
+Denies the page_storage_write command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `dirac-host-tauri:allow-reserve-file`
 
 </td>
@@ -234,6 +290,32 @@ Denies the send command without any pre-configured scope.
 <tr>
 <td>
 
+`dirac-host-tauri:allow-set-aside-unreadable-data`
+
+</td>
+<td>
+
+Enables the set_aside_unreadable_data command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-set-aside-unreadable-data`
+
+</td>
+<td>
+
+Denies the set_aside_unreadable_data command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `dirac-host-tauri:allow-show-developer-tools`
 
 </td>
@@ -305,6 +387,32 @@ Enables the stage_share command without any pre-configured scope.
 <td>
 
 Denies the stage_share command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-store-encryption`
+
+</td>
+<td>
+
+Enables the store_encryption command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-store-encryption`
+
+</td>
+<td>
+
+Denies the store_encryption command without any pre-configured scope.
 
 </td>
 </tr>

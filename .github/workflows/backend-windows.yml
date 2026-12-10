@@ -1,0 +1,52 @@
+name: Backend on Windows
+
+# The desktop host on Windows: the Credential Manager for the store key,
+# SQLCipher with a vendored OpenSSL, renames a scanner holds up and the data
+# folder's lock, which nothing else here compiles or runs for Windows. Only
+# for changes to the backend.
+on:
+  push:
+    branches: [master]
+    paths:
+      - backend/**
+      - .github/workflows/backend-windows.yml
+  pull_request:
+    paths:
+      - backend/**
+      - .github/workflows/backend-windows.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-windows-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  backend-windows:
+    runs-on: windows-2025
+    defaults:
+      run:
+        working-directory: backend
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      OPENSSL_SRC_PERL: C:\Strawberry\perl\bin\perl.exe
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - name: Install the backend's Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+      - name: Lints
+        run: cargo clippy -p dirac-host-tauri --all-targets -- -D warnings
+      - name: Store key and conversion tests
+        run: |
+          cargo test -p dirac-host-tauri --lib store_key -- --include-ignored
+          cargo test -p dirac-core --lib store_

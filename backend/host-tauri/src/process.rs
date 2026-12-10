@@ -15,9 +15,16 @@ use std::{
 
 use dirac_core::{
     Backend,
-    host::native::{DirHost, Opener},
+    host::{
+        Host as _,
+        native::{DirHost, Opener},
+    },
 };
 use tokio::sync::OnceCell;
+
+use dirac_core::page_storage::PageStorage;
+
+use crate::store_key::{Encryption, SecretStore};
 
 /// The backend of this process, once either way in has made it.
 static PROCESS: Mutex<Option<Arc<Process>>> = Mutex::new(None);
@@ -162,6 +169,18 @@ pub(crate) struct Process {
     /// How long a start waits for another copy of the app to let go of the
     /// folder (`ENDING_COPY_PATIENCE`).
     lock_patience: std::time::Duration,
+    /// Where the store key is kept, on a system that keeps one
+    /// (`store_key`); None keeps the data as the folder's permissions and
+    /// the system's sandbox protect it (Android).
+    secrets: Option<Arc<dyn SecretStore>>,
+    /// How the data is kept, once the start has found out.
+    encryption: Mutex<Encryption>,
+    /// Held while the start finds the key and encrypts what is in the
+    /// clear: one conversion at a time.
+    preparing: tokio::sync::Mutex<()>,
+    /// What the page keeps between starts, kept with the data, where the
+    /// data has a store key (`page_storage`).
+    page_storage: OnceCell<Arc<PageStorage>>,
     #[cfg(any(target_os = "android", test))]
     pub(crate) background: Mutex<Background>,
 }
@@ -183,6 +202,7 @@ impl Process {
         root: PathBuf,
         device_name: String,
         proxy: Option<String>,
+        secrets: Option<Arc<dyn SecretStore>>,
     ) -> std::io::Result<Self> {
         let unusable = dirac_core::host::native::check_root(&root).err();
         crate::prepare_root(&root)?;
@@ -206,6 +226,7 @@ impl Process {
         let mut process = Self::with_host(host, root);
         process.opener = opener;
         process.unusable = unusable;
+        process.secrets = secrets;
         Ok(process)
     }
 
@@ -218,9 +239,105 @@ impl Process {
             unusable: None,
             opener: Arc::default(),
             lock_patience: ENDING_COPY_PATIENCE,
+            secrets: None,
+            encryption: Mutex::new(Encryption::Pending),
+            preparing: tokio::sync::Mutex::new(()),
+            page_storage: OnceCell::new(),
             #[cfg(any(target_os = "android", test))]
             background: Mutex::default(),
         }
+    }
+
+    /// How the data on this device is kept, as far as the start found out.
+    pub(crate) fn encryption(&self) -> Encryption {
+        match &self.secrets {
+            None => Encryption::NotOffered,
+            Some(_) => self.encryption.lock().unwrap().clone(),
+        }
+    }
+
+    /// Sets the data no key opens aside (`store_key::set_aside`), at the
+    /// user's word, while the backend has not started on it. Answers the
+    /// folder it went to.
+    pub(crate) async fn set_aside_unreadable(&self) -> Result<PathBuf, String> {
+        let Some(secrets) = self.secrets.clone() else {
+            return Err("this app keeps no store key".to_owned());
+        };
+        if self.backend.get().is_some() {
+            return Err("the backend runs on the data: nothing is set aside".to_owned());
+        }
+        let _preparing = self.preparing.lock().await;
+        let host = self.host.clone();
+        let patience = self.lock_patience;
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            host.take_root_lock(patience)?;
+            crate::store_key::set_aside(&root, secrets.as_ref())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    /// Finds the key the data is kept with, from the secret store, and
+    /// encrypts what an earlier version kept in the clear, before the
+    /// backend opens anything. Done once; a refusal is met again by the
+    /// next start (Retry on the page).
+    async fn prepare_store_key(&self) -> Result<(), String> {
+        let Some(secrets) = self.secrets.clone() else {
+            return Ok(());
+        };
+        let _preparing = self.preparing.lock().await;
+        if self.host.store_key().is_some()
+            || !matches!(*self.encryption.lock().unwrap(), Encryption::Pending)
+        {
+            return Ok(());
+        }
+        let root = self.root.clone();
+        let prepared =
+            tokio::task::spawn_blocking(move || crate::store_key::prepare(&root, secrets.as_ref()))
+                .await
+                .map_err(|error| format!("Dirac could not open its data: {error}"))?;
+        match prepared {
+            Ok((key, encryption)) => {
+                if let Some(key) = key {
+                    self.host.set_store_key(key)?;
+                }
+                *self.encryption.lock().unwrap() = encryption;
+                Ok(())
+            }
+            Err(refusal) => Err(refusal.message()),
+        }
+    }
+
+    /// The page's storage (`dirac_core::page_storage`), in the data folder
+    /// and kept as the data is, once the start has found the data's key.
+    /// None where the app keeps no store key: the page keeps its storage in
+    /// the webview there (Android, in the app's sandbox).
+    pub(crate) async fn page_storage(&self) -> Result<Option<Arc<PageStorage>>, String> {
+        if self.secrets.is_none() {
+            return Ok(None);
+        }
+        if let Some(why) = &self.unusable {
+            return Err(why.clone());
+        }
+        self.page_storage
+            .get_or_try_init(|| async {
+                let host = self.host.clone();
+                let patience = self.lock_patience;
+                tokio::task::spawn_blocking(move || host.take_root_lock(patience))
+                    .await
+                    .map_err(|error| format!("Dirac could not lock its data: {error}"))??;
+                self.prepare_store_key().await?;
+                let root = self.root.clone();
+                let key = self.host.store_key().map(|key| key.sdk_stores());
+                tokio::task::spawn_blocking(move || PageStorage::open(&root, key.as_deref()))
+                    .await
+                    .map_err(|error| format!("Dirac could not open its data: {error}"))?
+                    .map(Arc::new)
+            })
+            .await
+            .cloned()
+            .map(Some)
     }
 
     /// Waits only `patience` for another copy to let go of the folder.
@@ -289,6 +406,7 @@ impl Process {
             tokio::task::spawn_blocking(move || host.take_root_lock(patience))
                 .await
                 .map_err(|error| format!("Dirac could not lock its data: {error}"))??;
+            self.prepare_store_key().await?;
         }
         let backend = self
             .backend
@@ -416,7 +534,7 @@ mod tests {
         let dir = test_dir();
         let root = dir.join("backend");
         let (first, made) = get_or_make(|| {
-            Process::new(root.clone(), "Dirac test".to_owned(), None)
+            Process::new(root.clone(), "Dirac test".to_owned(), None, None)
                 .inspect(|process| process.take_root_lock(std::time::Duration::ZERO))
         })
         .unwrap();
@@ -440,6 +558,50 @@ mod tests {
         // Native code that runs without a window reaches the same backend.
         drop(crate::connect_process(|_| {}).await.unwrap());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The page's storage is kept with the data, under the key the same
+    /// start found or made, and comes back on the next start; where the app
+    /// keeps no key, the page keeps its own.
+    #[tokio::test]
+    async fn the_page_s_storage_is_kept_with_the_data_and_its_key() {
+        let dir = test_dir();
+        let secrets = Arc::new(crate::store_key::tests::FakeStore::default());
+        let start = || {
+            Process::new(dir.clone(), "test".into(), None, Some(secrets.clone()))
+                .unwrap()
+                .with_lock_patience(std::time::Duration::ZERO)
+        };
+        {
+            let process = start();
+            let storage = process
+                .page_storage()
+                .await
+                .unwrap()
+                .expect("kept with the data");
+            storage
+                .write(
+                    false,
+                    &[("draft".into(), Some("words nobody may read".into()))],
+                )
+                .unwrap();
+            assert!(matches!(process.encryption(), Encryption::Encrypted { .. }));
+            assert!(secrets.key().is_some());
+        }
+        let file = dir
+            .join(dirac_core::page_storage::DIR)
+            .join(dirac_core::page_storage::FILE);
+        let bytes = std::fs::read(&file).unwrap();
+        assert!(!bytes.starts_with(b"SQLite format 3\0"));
+        assert!(!bytes.windows(5).any(|w| w == b"words"));
+        let process = start();
+        let storage = process.page_storage().await.unwrap().unwrap();
+        assert_eq!(
+            storage.get("draft").unwrap().as_deref(),
+            Some("words nobody may read")
+        );
+        let android = Process::new(test_dir(), "test".into(), None, None).unwrap();
+        assert!(android.page_storage().await.unwrap().is_none());
     }
 
     #[test]
@@ -516,7 +678,8 @@ mod tests {
     #[test]
     fn the_opener_is_the_app_s_once_it_has_one() {
         let dir = test_dir();
-        let process = Process::new(dir.join("backend"), "Dirac test".to_owned(), None).unwrap();
+        let process =
+            Process::new(dir.join("backend"), "Dirac test".to_owned(), None, None).unwrap();
         assert!(process.host.open_url("https://example.org").is_err());
         let opened = Arc::new(Mutex::new(Vec::new()));
         process.set_opener({

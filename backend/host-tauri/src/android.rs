@@ -95,7 +95,7 @@ fn start_headless(env: &mut Env, context: &JObject, data_dir: String) -> bool {
         if let Err(error) = &tls {
             tracing::error!(%error, "certificate checks could not be set up");
         }
-        let process = Process::new(root, crate::default_device_name(), None)?;
+        let process = Process::new(root, crate::default_device_name(), None, None)?;
         // No window shows the app (unless one came while this started):
         // presence says so, and no account syncs until one does.
         if !process::on_screen() {

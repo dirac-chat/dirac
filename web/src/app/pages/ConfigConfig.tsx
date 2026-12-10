@@ -1,10 +1,12 @@
 import { Box, Button, Dialog, Icon, Icons, Spinner, Text, color, config } from 'folds';
-import React, { useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { SplashScreen } from '../components/splash-screen';
 import { DiracMark } from '../components/dirac-mark';
 import { BackendStartError, StartWait } from '../state/backend';
 import { carryOverAndReload } from '../state/updateCarry';
 import { askOtherTabsToUpdate } from '../state/webUpdate';
+import { setAsideUnreadableData } from '../../backend/storeEncryption';
+import { StartAction, startActions, startProblem } from './startProblem';
 
 const WAITING: Record<StartWait, string> = {
   callElsewhere:
@@ -52,47 +54,29 @@ type BackendLoadErrorProps = {
   error: Error;
   retry: () => void;
 };
-const startProblem = (
-  error: Error
-): { title?: string; text: string; detail?: string; reload: boolean; update?: boolean } => {
-  const reason = error instanceof BackendStartError ? error.reason : 'failed';
-  switch (reason) {
-    case 'otherTab':
-      return {
-        text: 'The app is already open in another tab. This browser can run it in one tab at a time.',
-        reload: false,
-      };
-    case 'updated':
-      // The same words and glyph as the update tile on the rail.
-      return {
-        title: 'Update Ready',
-        text: 'Dirac was updated in another tab. Reload this tab to use the update. The open room and what you typed are kept.',
-        reload: true,
-        update: true,
-      };
-    case 'blocked':
-      return {
-        text: 'An older version of Dirac is open in another tab. Close or reload the other Dirac tabs, then reload this one.',
-        reload: true,
-      };
-    case 'storage':
-      return {
-        text: 'Dirac cannot start in this browser window because IndexedDB storage is unavailable. Dirac needs it to keep your accounts and encryption keys. Allow site data or open a regular browser window, then try again.',
-        reload: false,
-      };
-    case 'unsupported':
-      return {
-        text: 'This browser is too old to run Dirac: it cannot keep Dirac to one tab. Update the browser or use another one.',
-        reload: false,
-      };
-    default:
-      return { text: 'Failed to start the app.', detail: error.message, reload: false };
-  }
-};
 
 export function BackendLoadError({ error, retry }: BackendLoadErrorProps) {
-  const problem = startProblem(error);
+  const problem = startProblem(
+    error instanceof BackendStartError ? error.reason : 'failed',
+    error.message
+  );
   const { update } = problem;
+  const [confirming, setConfirming] = useState(false);
+  const [settingAside, setSettingAside] = useState(false);
+  const [setAsideError, setSetAsideError] = useState<string>();
+  // Only at the user's word, confirmed: the data moves to a folder of its
+  // own, and the app starts afresh, at the sign-in.
+  const signInAgain = useCallback(() => {
+    setSettingAside(true);
+    setSetAsideError(undefined);
+    setAsideUnreadableData().then(
+      () => window.location.reload(),
+      (e: unknown) => {
+        setSettingAside(false);
+        setSetAsideError(String(e));
+      }
+    );
+  }, []);
   // A tab out of sight that another tab updated reloads by itself: it cannot
   // go on, and the user finds it on the new version when they come back.
   useEffect(() => {
@@ -104,6 +88,13 @@ export function BackendLoadError({ error, retry }: BackendLoadErrorProps) {
     document.addEventListener('visibilitychange', reloadHidden);
     return () => document.removeEventListener('visibilitychange', reloadHidden);
   }, [update]);
+  const run = (action: StartAction) => {
+    if (action.action === 'setAside') setConfirming(true);
+    else if (update) carryOverAndReload();
+    else if (action.action === 'reload') window.location.reload();
+    else retry();
+  };
+  const setAside = startActions(problem).find((action) => action.action === 'setAside');
   return (
     <SplashScreen>
       <Box grow="Yes" direction="Column" gap="400" alignItems="Center" justifyContent="Center">
@@ -125,27 +116,59 @@ export function BackendLoadError({ error, retry }: BackendLoadErrorProps) {
             <Box direction="Column" gap="100">
               {problem.title && <Text size="H4">{problem.title}</Text>}
               <Text>{problem.text}</Text>
+              {problem.more && <Text>{problem.more}</Text>}
               {problem.detail && (
                 <Text size="T300" style={{ color: color.Critical.Main }}>
                   {problem.detail}
                 </Text>
               )}
             </Box>
-            <Button
-              variant={problem.reload ? 'Primary' : 'Critical'}
-              onClick={
-                // eslint-disable-next-line no-nested-ternary
-                update
-                  ? carryOverAndReload
-                  : problem.reload
-                  ? () => window.location.reload()
-                  : retry
-              }
-            >
-              <Text as="span" size="B400">
-                {problem.reload ? 'Reload' : 'Retry'}
+            {confirming && setAside ? (
+              <Box direction="Column" gap="200" data-testid="store-key-confirm">
+                <Text>{setAside.confirm}</Text>
+                <Button
+                  variant="Critical"
+                  onClick={signInAgain}
+                  disabled={settingAside}
+                  data-testid="store-key-sign-in-again"
+                  before={settingAside ? <Spinner size="100" variant="Critical" /> : undefined}
+                >
+                  <Text as="span" size="B400">
+                    Move the Data and Sign In Again
+                  </Text>
+                </Button>
+                <Button
+                  variant="Secondary"
+                  fill="Soft"
+                  onClick={() => setConfirming(false)}
+                  disabled={settingAside}
+                >
+                  <Text as="span" size="B400">
+                    Cancel
+                  </Text>
+                </Button>
+              </Box>
+            ) : (
+              startActions(problem).map((action) => (
+                <Button
+                  key={action.action}
+                  // eslint-disable-next-line no-nested-ternary
+                  variant={!action.primary ? 'Secondary' : problem.reload ? 'Primary' : 'Critical'}
+                  fill={action.primary ? undefined : 'Soft'}
+                  onClick={() => run(action)}
+                  data-testid={action.action === 'setAside' ? 'store-key-set-aside' : undefined}
+                >
+                  <Text as="span" size="B400">
+                    {action.label}
+                  </Text>
+                </Button>
+              ))
+            )}
+            {setAsideError && (
+              <Text size="T300" style={{ color: color.Critical.Main }}>
+                {`The data could not be moved: ${setAsideError}`}
               </Text>
-            </Button>
+            )}
           </Box>
         </Dialog>
       </Box>

@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-page-storage-load"
+description = "Enables the page_storage_load command without any pre-configured scope."
+commands.allow = ["page_storage_load"]
+
+[[permission]]
+identifier = "deny-page-storage-load"
+description = "Denies the page_storage_load command without any pre-configured scope."
+commands.deny = ["page_storage_load"]

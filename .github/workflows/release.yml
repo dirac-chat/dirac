@@ -189,6 +189,12 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             web/package-lock.json
+      - name: Use Strawberry Perl for OpenSSL
+        # The desktop host builds SQLCipher with a vendored OpenSSL, whose configure script
+        # needs a full Perl; the one that comes with Git for Windows lacks modules it uses.
+        if: matrix.name == 'windows'
+        shell: bash
+        run: echo 'OPENSSL_SRC_PERL=C:\Strawberry\perl\bin\perl.exe' >> "$GITHUB_ENV"
       - name: Install Linux build dependencies
         if: matrix.name == 'linux'
         run: |
