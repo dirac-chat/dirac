@@ -19,17 +19,19 @@ import {
   Line,
   Menu,
   MenuItem,
+  PlaceholderField,
   RectCords,
   Text,
   color,
   config,
+  placeholderInputClass,
   toRem,
 } from 'folds';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { memberName, useMembers } from '../../../hooks/useMembers';
-import { DrawnPlaceholder, SearchFieldText } from '../../message-search/searchField.css';
+import { SearchFieldText } from '../../message-search/searchField.css';
 import { aliasOrRoomId } from '../../../state/rooms';
 import {
   getHomeSearchPath,
@@ -531,41 +533,21 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           <Text size="B300">{`+${chips.length - chipsShown}`}</Text>
         </Chip>
       )}
-      {/* The placeholder is drawn here and not by the field: browsers stop
-          ending a field's placeholder in an ellipsis while the field has focus. */}
-      <span
+      {/* The placeholder is drawn over the field: browsers stop ending a
+          field's own placeholder in an ellipsis while the field has focus. */}
+      <PlaceholderField
+        placeholder={placeholder}
         style={{
-          position: 'relative',
-          display: 'flex',
-          alignItems: 'center',
           // What is typed keeps room to be read beside the chips.
           flex: `1 0 ${toRem(96)}`,
           minWidth: toRem(96),
           width: 0,
+          fontSize: toRem(14),
         }}
       >
-        {!text && (
-          <span
-            aria-hidden
-            style={{
-              position: 'absolute',
-              left: 0,
-              right: 0,
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-              pointerEvents: 'none',
-              userSelect: 'none',
-              fontSize: toRem(14),
-              opacity: 0.55,
-            }}
-          >
-            {placeholder}
-          </span>
-        )}
         <input
           ref={inputRef}
-          className={classNames(SearchFieldText, DrawnPlaceholder)}
+          className={classNames(SearchFieldText, placeholderInputClass)}
           aria-label="Search messages"
           placeholder={placeholder}
           value={text}
@@ -573,18 +555,15 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           onFocus={showFilters}
           onKeyDown={onKeyDown}
           style={{
-            flex: '1 1 auto',
             minWidth: 0,
-            width: '100%',
             border: 'none',
             outline: 'none',
             background: 'transparent',
             color: 'inherit',
             font: 'inherit',
-            fontSize: toRem(14),
           }}
         />
-      </span>
+      </PlaceholderField>
       {text && (
         <IconButton
           size="300"

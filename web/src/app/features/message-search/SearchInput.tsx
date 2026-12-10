@@ -42,6 +42,7 @@ export function SearchInput({
       <Input
         ref={searchInputRef}
         className={SearchFieldText}
+        drawnPlaceholder
         defaultValue={value}
         style={{ paddingRight: config.space.S300 }}
         name="searchInput"

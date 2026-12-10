@@ -620,21 +620,54 @@ const IconButton = as(
 const Input_css_ts_vanilla = "";
 var Input$1 = createRuntimeFn({ defaultClassName: "_1rrvnjm8 _1mqalmd1 _1mqalmd0", variantClassNames: { variant: { Background: "_1rrvnjm9", Surface: "_1rrvnjma", SurfaceVariant: "_1rrvnjmb", Primary: "_1rrvnjmc", Secondary: "_1rrvnjmd", Success: "_1rrvnjme", Warning: "_1rrvnjmf", Critical: "_1rrvnjmg" }, size: { "300": "_1rrvnjmh", "400": "_1rrvnjmi", "500": "_1rrvnjmj" }, outlined: { true: "_1rrvnjmk" }, radii: { "0": "cpipac1", "300": "cpipac2", "400": "cpipac3", "500": "cpipac4", Inherit: "cpipac0", Pill: "cpipac5" } }, defaultVariants: { variant: "Background", size: "400", radii: "400" }, compoundVariants: [] });
 var InputInput = "_1rrvnjmr _1mqalmd1 _1mqalmd0 _1bugis91";
+var InputPlaceholder = "_1rrvnjmu _1mqalmd1 _1mqalmd0";
+var InputPlaceholderField = "_1rrvnjms _1mqalmd1 _1mqalmd0";
+var InputPlaceholderInput = "_1rrvnjmt";
+function PlaceholderField({ placeholder, className, style, children }) {
+  return /* @__PURE__ */ jsxs("span", { className: classNames(InputPlaceholderField, className), style, children: [
+    children,
+    placeholder && /* @__PURE__ */ jsx("span", { "aria-hidden": true, className: InputPlaceholder, children: placeholder })
+  ] });
+}
+const placeholderInputClass = InputPlaceholderInput;
 const Input = forwardRef(
-  ({ className, style, variant, size, inputSize = 1, outlined, radii, before, after, ...props }, ref) => /* @__PURE__ */ jsxs(
-    "div",
-    {
-      className: classNames(Input$1({ variant, size, outlined, radii }), className),
-      style,
-      "data-ui-before": before ? true : void 0,
-      "data-ui-after": after ? true : void 0,
-      children: [
-        before,
-        /* @__PURE__ */ jsx("input", { className: InputInput, size: inputSize, ...props, ref }),
-        after
-      ]
-    }
-  )
+  ({
+    className,
+    style,
+    variant,
+    size,
+    inputSize = 1,
+    outlined,
+    radii,
+    before,
+    after,
+    drawnPlaceholder,
+    ...props
+  }, ref) => {
+    const input = /* @__PURE__ */ jsx(
+      "input",
+      {
+        className: classNames(InputInput, drawnPlaceholder && InputPlaceholderInput),
+        size: inputSize,
+        ...props,
+        ref
+      }
+    );
+    return /* @__PURE__ */ jsxs(
+      "div",
+      {
+        className: classNames(Input$1({ variant, size, outlined, radii }), className),
+        style,
+        "data-ui-before": before ? true : void 0,
+        "data-ui-after": after ? true : void 0,
+        children: [
+          before,
+          drawnPlaceholder ? /* @__PURE__ */ jsx(PlaceholderField, { placeholder: props.placeholder, children: input }) : input,
+          after
+        ]
+      }
+    );
+  }
 );
 const Line_css_ts_vanilla = "";
 var Line$1 = createRuntimeFn({ defaultClassName: "_1yan8dd1 _1mqalmd1 _1mqalmd0", variantClassNames: { variant: { Inherit: "_1yan8dd2", Background: "_1yan8dd3", Surface: "_1yan8dd4", SurfaceVariant: "_1yan8dd5", Primary: "_1yan8dd6", Secondary: "_1yan8dd7", Success: "_1yan8dd8", Warning: "_1yan8dd9", Critical: "_1yan8dda" }, direction: { Horizontal: "_1yan8ddb", Vertical: "_1yan8ddc" }, size: { "300": "_1yan8ddd", "400": "_1yan8dde", "500": "_1yan8ddf", "600": "_1yan8ddg", "700": "_1yan8ddh" } }, defaultVariants: { variant: "Surface", direction: "Horizontal", size: "400" }, compoundVariants: [] });
@@ -1126,6 +1159,7 @@ export {
   OverlayBackdrop,
   OverlayCenter,
   OverlayContainerProvider,
+  PlaceholderField,
   PopOut,
   PopOutContainerProvider,
   Portal,
@@ -1150,6 +1184,7 @@ export {
   getRelativeFixedPosition,
   lightTheme,
   percent,
+  placeholderInputClass,
   pxToRem,
   toRem,
   useOverlayContainer,

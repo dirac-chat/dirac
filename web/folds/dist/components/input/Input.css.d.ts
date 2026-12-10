@@ -53,3 +53,6 @@ export declare const Input: import("@vanilla-extract/recipes").RuntimeFn<{
 }>;
 export declare type InputVariants = RecipeVariants<typeof Input>;
 export declare const InputInput: string;
+export declare const InputPlaceholderField: string;
+export declare const InputPlaceholderInput: string;
+export declare const InputPlaceholder: string;

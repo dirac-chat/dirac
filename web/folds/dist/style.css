@@ -1277,6 +1277,40 @@
   color: inherit;
   opacity: var(--_164xfge32);
 }
+._1rrvnjms {
+  position: relative;
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  min-width: 0;
+  flex-grow: 1;
+}
+._1rrvnjmt {
+  width: 100%;
+}
+._1rrvnjmt::placeholder {
+  color: transparent;
+}
+._1rrvnjmu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  font-weight: 400;
+  font-size: var(--_1rrvnjm5);
+  line-height: var(--_1rrvnjm6);
+  letter-spacing: var(--_1rrvnjm7);
+  opacity: var(--_164xfge32);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+}
+input:not(:placeholder-shown) + ._1rrvnjmu {
+  display: none;
+}
 @supports not selector(:has(input:focus)) {
   ._1rrvnjm8:focus-within {
     box-shadow: inset 0 0 0 var(--_164xfge27) var(--oq6d071t);

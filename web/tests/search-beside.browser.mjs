@@ -794,7 +794,10 @@ const run = async () => {
   await eventually(async () => (await focusedText()) === 'All filters…', { timeout: 5_000 });
   // Down to "Mentions you" and Enter: picked, a chip in the bar.
   await p.keyboard.press('Home');
-  for (let i = 0; i < 5; i += 1) await p.keyboard.press('ArrowDown');
+  for (let i = 0; i < 5; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await p.keyboard.press('ArrowDown');
+  }
   assert.equal(await focusedText(), 'Mentions you');
   await p.keyboard.press('Enter');
   await eventually(async () => new URLSearchParams(p.url().split('?')[1] ?? '').get('mentionedUser') === 'true', {

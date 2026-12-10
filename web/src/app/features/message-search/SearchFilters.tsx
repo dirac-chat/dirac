@@ -440,6 +440,7 @@ export function SelectRoomButton({
               >
                 <Input
                   className={SearchFieldText}
+                  drawnPlaceholder
                   onChange={handleSearchChange}
                   size="300"
                   radii="300"
@@ -640,6 +641,7 @@ export function SelectAuthorButton({
               >
                 <Input
                   className={SearchFieldText}
+                  drawnPlaceholder
                   value={query}
                   onChange={(evt) => setQuery(evt.currentTarget.value)}
                   size="300"
@@ -828,6 +830,7 @@ export function SelectMentionButton({
               >
                 <Input
                   className={SearchFieldText}
+                  drawnPlaceholder
                   value={query}
                   onChange={(evt) => setQuery(evt.currentTarget.value)}
                   size="300"
@@ -1011,6 +1014,7 @@ export function SelectDomainButton({
               >
                 <Input
                   className={SearchFieldText}
+                  drawnPlaceholder
                   value={query}
                   onChange={(evt) => setQuery(evt.currentTarget.value)}
                   size="300"
@@ -1359,6 +1363,7 @@ export function ReactionFilterButton({
                 )}
                 <Input
                   className={SearchFieldText}
+                  drawnPlaceholder
                   value={reactionQuery}
                   onChange={(evt) => setReactionQuery(evt.currentTarget.value)}
                   size="300"
@@ -1461,6 +1466,7 @@ export function ReactionFilterButton({
                   <>
                     <Input
                       className={SearchFieldText}
+                      drawnPlaceholder
                       value={reactorQuery}
                       onChange={(evt) => setReactorQuery(evt.currentTarget.value)}
                       size="300"

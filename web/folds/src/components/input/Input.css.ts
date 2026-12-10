@@ -1,5 +1,5 @@
 // Modified for Dirac.
-import { ComplexStyleRule, createVar, style } from "@vanilla-extract/css";
+import { ComplexStyleRule, createVar, globalStyle, style } from "@vanilla-extract/css";
 import { recipe, RecipeVariants } from "@vanilla-extract/recipes";
 import { color } from "../../theme/color.css";
 import { config } from "../../theme/config.css";
@@ -137,3 +137,51 @@ export const InputInput = style([
   },
   Disabled,
 ]);
+
+// Modified for Dirac: a placeholder drawn over the field instead of by it,
+// because browsers stop ending a field's own placeholder in an ellipsis while
+// the field has focus. Outside an Input it takes the font around it.
+export const InputPlaceholderField = style([
+  DefaultReset,
+  {
+    position: "relative",
+    display: "flex",
+    alignItems: "center",
+    alignSelf: "stretch",
+    minWidth: 0,
+    flexGrow: 1,
+  },
+]);
+
+export const InputPlaceholderInput = style({
+  width: "100%",
+  selectors: {
+    "&::placeholder": {
+      color: "transparent",
+    },
+  },
+});
+
+export const InputPlaceholder = style([
+  DefaultReset,
+  {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    top: "50%",
+    transform: "translateY(-50%)",
+    fontWeight: 400,
+    fontSize: FontSize,
+    lineHeight: LineHeight,
+    letterSpacing: LetterSpacing,
+    opacity: config.opacity.Placeholder,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+    pointerEvents: "none",
+    userSelect: "none",
+  },
+]);
+
+// Shown only while the field is empty.
+globalStyle(`input:not(:placeholder-shown) + ${InputPlaceholder}`, { display: "none" });
