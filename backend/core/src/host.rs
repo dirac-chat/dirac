@@ -355,6 +355,8 @@ pub mod native {
     pub struct DirHost {
         root: PathBuf,
         device_name: String,
+        /// What the backend tells a UI it runs in (`app.hello`).
+        kind: HostKind,
         proxy: Option<String>,
         opener: Option<Opener>,
         files: Mutex<HashMap<String, Staged>>,
@@ -372,6 +374,7 @@ pub mod native {
             Self {
                 root: root.into(),
                 device_name: device_name.into(),
+                kind: HostKind::Native,
                 proxy: None,
                 opener: None,
                 files: Mutex::new(HashMap::new()),
@@ -400,6 +403,14 @@ pub mod native {
         /// single sign-on through a loopback address available.
         pub fn with_opener(mut self, opener: Opener) -> Self {
             self.opener = Some(opener);
+            self
+        }
+
+        /// Tells UIs that the backend runs in this kind of host: the
+        /// server, which keeps everything under a directory as the apps do,
+        /// says `Bouncer`.
+        pub fn with_kind(mut self, kind: HostKind) -> Self {
+            self.kind = kind;
             self
         }
 
@@ -464,7 +475,7 @@ pub mod native {
     #[async_trait]
     impl Host for DirHost {
         fn kind(&self) -> HostKind {
-            HostKind::Native
+            self.kind
         }
 
         fn capabilities(&self) -> Vec<Capability> {
