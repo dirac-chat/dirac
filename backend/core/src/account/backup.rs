@@ -67,6 +67,25 @@ use crate::{
     util::boxed,
 };
 
+/// Whether `error` is the homeserver's or the network's rather than the
+/// keys': no answer, a token being renewed, too many requests, a server or a
+/// gateway failing.
+pub(super) fn not_the_keys(error: &BackendError) -> bool {
+    error.code == ErrorCode::Network
+        || error.matrix.as_ref().is_some_and(|matrix| {
+            matrix.status == 401 || matrix.status == 429 || matrix.status >= 500
+        })
+}
+
+/// Whether the homeserver or the network failed a request, rather than
+/// refused it: no answer, an answer that is no Matrix answer, a token being
+/// renewed, too many requests, a server or a gateway failing.
+fn homeserver_failed(error: &matrix_sdk::HttpError) -> bool {
+    error
+        .as_client_api_error()
+        .is_none_or(|answer| matches!(answer.status_code.as_u16(), 401 | 429 | 500..))
+}
+
 fn backup_state(state: BackupState) -> KeyBackupState {
     match state {
         BackupState::Unknown => KeyBackupState::Unknown,
@@ -207,7 +226,9 @@ enum RestoreStatus {
     Idle,
     Loading(RestoreProgress),
     Partial(PartialBackupRestore),
-    Failed(String),
+    /// With why, in Dirac's words; none when the homeserver or the network
+    /// failed it, whose own words are no reason to tell about the keys.
+    Failed(Option<String>),
 }
 
 impl Default for Restoring {
@@ -252,7 +273,8 @@ impl Restoring {
     }
 
     fn failed(&self, message: String) {
-        self.status.set_if_not_eq(RestoreStatus::Failed(message));
+        self.status
+            .set_if_not_eq(RestoreStatus::Failed(Some(message)));
     }
 
     /// Whose turn a restore asked for is: the outcome of one that ran while
@@ -520,7 +542,7 @@ impl Active {
                 },
                 restore_failed: matches!(&restore, RestoreStatus::Failed(_)),
                 restore_error: match &restore {
-                    RestoreStatus::Failed(message) => Some(message.clone()),
+                    RestoreStatus::Failed(message) => message.clone(),
                     _ => None,
                 },
                 restore_partial: match restore {
@@ -1058,8 +1080,16 @@ fn restore_status(
             total: restore.total as u64,
             failed: restore.failed as u64,
         }),
-        (Err(error), _) => RestoreStatus::Failed(error.to_string()),
-        (_, Err(error)) => RestoreStatus::Failed(error.message.clone()),
+        // The homeserver did not answer, was renewing the session, was busy
+        // or failing: nothing wrong with the keys, and the automatic restore
+        // tries again later.
+        (Err(RestoreError::Sdk(matrix_sdk::Error::Http(error))), _) if homeserver_failed(error) => {
+            RestoreStatus::Idle
+        }
+        // Refused: the homeserver's words are no reason to tell.
+        (Err(RestoreError::Sdk(matrix_sdk::Error::Http(_))), _) => RestoreStatus::Failed(None),
+        (Err(error), _) => RestoreStatus::Failed(Some(error.to_string())),
+        (_, Err(error)) => RestoreStatus::Failed(Some(error.message.clone())),
     }
 }
 
@@ -1067,7 +1097,7 @@ fn restore_status(
 #[test]
 fn a_failure_shown_ends_once_the_current_version_is_restored() {
     let restoring = Restoring::default();
-    restoring.failed("fetching keys from the backup: cut".into());
+    restoring.failed("recording the restored key backup: full".into());
     restoring.settled();
     assert_eq!(restoring.status.get(), RestoreStatus::Idle);
     // Keys of the version that could not be read stay told.
@@ -1108,6 +1138,29 @@ fn a_recovery_error_is_cleared_when_its_backup_is_gone_or_replaced() {
 
 #[cfg(test)]
 #[test]
+fn a_failure_of_the_homeserver_or_the_network_is_not_the_keys() {
+    use dirac_protocol::MatrixErrorInfo;
+    let answered = |status: u16, errcode: &str| BackendError {
+        code: ErrorCode::Matrix,
+        message: "Token is not active".into(),
+        matrix: Some(MatrixErrorInfo {
+            errcode: errcode.into(),
+            status,
+            retry_after_ms: None,
+        }),
+    };
+    assert!(not_the_keys(&answered(401, "M_UNKNOWN_TOKEN")));
+    assert!(not_the_keys(&answered(429, "M_LIMIT_EXCEEDED")));
+    assert!(not_the_keys(&answered(502, "M_UNKNOWN")));
+    assert!(not_the_keys(&BackendError::new(ErrorCode::Network, "cut")));
+    assert!(!not_the_keys(&answered(403, "M_FORBIDDEN")));
+    assert!(!not_the_keys(&BackendError::bad_request(
+        "wrong recovery key or passphrase"
+    )));
+}
+
+#[cfg(test)]
+#[test]
 fn unreadable_entries_are_reported_without_failing_the_restore() {
     let restored = BackupRestore::default();
     assert_eq!(restore_status(&Ok(restored), &Ok(())), RestoreStatus::Idle);
@@ -1121,8 +1174,17 @@ fn unreadable_entries_are_reported_without_failing_the_restore() {
     ));
     assert!(matches!(
         restore_status(&Err(RestoreError::NoKey), &Ok(())),
-        RestoreStatus::Failed(_)
+        RestoreStatus::Failed(Some(_))
     ));
+    // A homeserver or a network that failed is no failed restore.
+    let cut = matrix_sdk::HttpError::Transport("Token is not active".to_owned());
+    assert_eq!(
+        restore_status(
+            &Err(RestoreError::Sdk(matrix_sdk::Error::Http(Box::new(cut)))),
+            &Ok(())
+        ),
+        RestoreStatus::Idle
+    );
     assert!(matches!(
         restore_status(
             &Ok(BackupRestore::default()),

@@ -644,7 +644,11 @@ impl Active {
         self.restoring.clear_recovery_error();
         let backup = self.recovery_backup().await;
         let result = self.open_recovery(&params.key).await;
-        if let (Err(error), Some(backup)) = (&result, backup) {
+        // A homeserver or a network that failed the recovery says nothing
+        // of the keys: the user, told in the dialog, tries again.
+        if let (Err(error), Some(backup)) = (&result, backup)
+            && !super::backup::not_the_keys(error)
+        {
             self.report_recovery_error(backup, error.message.clone())
                 .await;
         }
