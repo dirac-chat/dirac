@@ -2697,21 +2697,12 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
     let mut pause = Duration::from_secs(1);
     loop {
         if refusals >= RECOVER_REFUSALS {
-            match start_walk(active, &lost, walk.take()).await {
-                Some(started) => {
-                    if let Err(error) = targets.set_rescan(lost.seq, Some(&started)).await {
-                        tracing::debug!(%error, "could not keep where finding a lost page got to");
-                    }
-                    walk = Some(started);
-                    (pause, refusals) = (Duration::from_secs(1), 0);
-                }
-                None => {
-                    refusals = RECOVER_REFUSALS;
-                    sleep(pause).await;
-                    pause = (pause * 2).min(RECOVER_LONGEST_PAUSE);
-                    continue;
-                }
+            let started = start_walk(&lost, walk.take());
+            if let Err(error) = targets.set_rescan(lost.seq, Some(&started)).await {
+                tracing::debug!(%error, "could not keep where finding a lost page got to");
             }
+            walk = Some(started);
+            (pause, refusals) = (Duration::from_secs(1), 0);
         }
         let step = match &mut walk {
             None => replay_page(active, &lost).await.map(Recovered::Done),
@@ -2817,44 +2808,31 @@ fn replay_kind(path: &str) -> ReplayKind {
 /// The walk from the room's newest event that stands for `lost` once
 /// asking for it, or for where its walk got to, was refused: a walk going
 /// on starts again from the newest event; one that begins goes through the
-/// room's whole history, to its first event, where the index keeps anything
-/// of the room. `None` while the index cannot say whether it does.
-async fn start_walk(
-    active: &Active,
-    lost: &targets::LostPage,
-    walk: Option<targets::Rescan>,
-) -> Option<targets::Rescan> {
+/// room's whole history, to its first event.
+fn start_walk(lost: &targets::LostPage, walk: Option<targets::Rescan>) -> targets::Rescan {
     if let Some(walk) = walk {
-        return Some(targets::Rescan {
+        return targets::Rescan {
             from: None,
             seen: 0,
             ..walk
-        });
+        };
     }
-    let oldest = match active
-        .search
-        .run(Op::Oldest {
-            room_id: lost.room_id.clone(),
-        })
-        .await
-    {
-        Ok(Reply::Oldest(oldest)) => oldest,
-        _ => return None,
-    };
-    Some(targets::Rescan {
+    targets::Rescan {
         room_id: lost.room_id.clone(),
         token: lost.token.clone(),
         origin: lost.path.clone(),
         endpoint: None,
         from: None,
         // To the room's first event: a time an event says it was sent tells
-        // nothing of where it is. Nothing kept: nothing a deletion could
-        // still take, and the first page will do.
-        before: if oldest.is_some() { 0 } else { u64::MAX },
-        need: if oldest.is_some() { u32::MAX } else { 1 },
+        // nothing of where it is. Also where the index keeps nothing of the
+        // room: the device may still keep a copy of an event of it (a pin,
+        // a message replied to) that the lost page told deleted.
+        before: 0,
+        need: u32::MAX,
         seen: 0,
-    })
+    }
 }
+
 
 /// The lost page asked for again as it was: what it says was redacted, or
 /// why it could not be asked for (`None` while the account is not in the
@@ -5902,13 +5880,16 @@ mod tests {
     /// index keeps of the room: a page from the newest event whose room
     /// gained many pages meanwhile, or an event sent since with an old time;
     /// a page whose token the homeserver refuses for good, the walk going on
-    /// from where it got to after another stop.
+    /// from where it got to after another stop; where the index keeps
+    /// nothing of the room, to its first event all the same (the device may
+    /// keep a copy of a deleted event).
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_lost_page_is_found_again_past_what_it_held() {
         lost_page_found_again(Lost::Grown).await;
         lost_page_found_again(Lost::OldTime).await;
         lost_page_found_again(Lost::Refused).await;
+        lost_page_found_again(Lost::Empty).await;
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -5920,6 +5901,8 @@ mod tests {
         OldTime,
         /// From a token the homeserver refuses after the stop.
         Refused,
+        /// As `Refused`, in a room the index keeps nothing of.
+        Empty,
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -5979,7 +5962,7 @@ mod tests {
                 froms.lock().unwrap().push(from.clone());
                 let empty = json!({ "chunk": [], "start": from });
                 Some(match (case, from.as_str()) {
-                    (Lost::Refused, "t-dead") => {
+                    (Lost::Refused | Lost::Empty, "t-dead") => {
                         refusals.fetch_add(1, Ordering::SeqCst);
                         (
                             400,
@@ -5987,14 +5970,14 @@ mod tests {
                         )
                     }
                     // Sent since, with the oldest of times: it ends nothing.
-                    (Lost::Refused, "") => (
+                    (Lost::Refused | Lost::Empty, "") => (
                         200,
                         json!({
                             "chunk": [event("$new", now), event("$forged", 0)],
                             "start": "w0", "end": "w1",
                         }),
                     ),
-                    (Lost::Refused, "w1") => {
+                    (Lost::Refused | Lost::Empty, "w1") => {
                         if hold_walk.load(Ordering::SeqCst) {
                             held_walk.store(true, Ordering::SeqCst);
                             while hold_walk.load(Ordering::SeqCst) {
@@ -6043,25 +6026,28 @@ mod tests {
             .expect("joined");
         active.search.known_for_tests().await;
         active.search.change(Op::SetEnabled(true)).await.unwrap();
+        let kept = case != Lost::Empty;
         assert!(
-            active
-                .search
-                .apply(
-                    vec![
-                        said_at("$old", HALL, "zqxsecret", now),
-                        said_at("$keep", HALL, "zqxkept", now)
-                    ],
-                    Vec::new(),
-                    None,
-                    Vec::new(),
-                    active.search.seen(),
-                    None,
-                )
-                .await
+            !kept
+                || active
+                    .search
+                    .apply(
+                        vec![
+                            said_at("$old", HALL, "zqxsecret", now),
+                            said_at("$keep", HALL, "zqxkept", now)
+                        ],
+                        Vec::new(),
+                        None,
+                        Vec::new(),
+                        active.search.seen(),
+                        None,
+                    )
+                    .await
         );
+        let refused = matches!(case, Lost::Refused | Lost::Empty);
         let job = Job::Back {
             room_id: HALL.to_owned(),
-            token: (case == Lost::Refused).then(|| "t-dead".to_owned()),
+            token: refused.then(|| "t-dead".to_owned()),
             epoch: 0,
         };
         let reached = Arc::new(Notify::new());
@@ -6131,7 +6117,7 @@ mod tests {
         );
         assert_eq!(
             count_of(&active.search, &[HALL], "zqxkept").await,
-            1,
+            u64::from(kept),
             "{what}"
         );
         let froms = froms.lock().unwrap().clone();
@@ -6145,6 +6131,10 @@ mod tests {
             }
             Lost::Grown | Lost::OldTime => {
                 assert!(froms.iter().any(|from| from == "s2"), "{what}: {froms:?}");
+            }
+            Lost::Empty => {
+                assert!(froms.iter().any(|from| from == "w1"), "{froms:?}");
+                assert_eq!(refusals.load(Ordering::SeqCst), RECOVER_REFUSALS as usize);
             }
         }
         account.shutdown().await;
