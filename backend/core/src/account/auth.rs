@@ -5941,6 +5941,108 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The desktop app ending waits for a renewal under way to be stored,
+    /// for as long as the renewal waits for its answer: longer than the two
+    /// seconds its shutdown gets. A shorter patience gives up instead.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_app_ending_waits_for_a_slow_renewal_to_be_stored() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let received = started.clone();
+        let (answer, hold) = std::sync::mpsc::channel();
+        let hold = Mutex::new(hold);
+        let (account, active, dir, _) = signed_in_asking(
+            |request| {
+                (request.method == "POST" && request.path == "/_matrix/client/v3/login").then(
+                    || {
+                        (
+                            200,
+                            json!({
+                                "user_id": "@me:example.org",
+                                "device_id": "DEVICE",
+                                "access_token": "access-first",
+                                "refresh_token": "refresh-first",
+                            }),
+                        )
+                    },
+                )
+            },
+            move |request| {
+                if request.path != "/_matrix/client/v3/refresh" {
+                    return None;
+                }
+                received.notify_one();
+                hold.lock().unwrap().recv_timeout(WAIT).unwrap();
+                Some((
+                    200,
+                    json!({
+                        "access_token": "access-renewed",
+                        "refresh_token": "refresh-renewed",
+                    }),
+                ))
+            },
+        )
+        .await;
+        let host = account.inner.host.clone();
+        // A process of its own, which holds this account alone.
+        let process =
+            std::env::temp_dir().join(format!("dirac-ending-{}", crate::util::random_id()));
+        let backend = crate::Backend::start(Arc::new(DirHost::new(&process, "Dirac test")))
+            .await
+            .unwrap();
+        backend
+            .inner
+            .accounts
+            .lock()
+            .unwrap()
+            .insert("slot".to_owned(), account.clone());
+        let client = active.client.clone();
+        let refreshing = tokio::spawn(async move { client.refresh_access_token().await });
+        tokio::time::timeout(WAIT, started.notified())
+            .await
+            .expect("the homeserver is renewing the session");
+
+        assert!(
+            !backend
+                .close_renewals_within(std::time::Duration::from_millis(100))
+                .await,
+            "a patience shorter than the answer gives up"
+        );
+        let ending = backend.clone();
+        let mut closing =
+            tokio::spawn(
+                async move { ending.close_renewals_within(crate::RENEWAL_PATIENCE).await },
+            );
+        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        assert!(
+            !closing.is_finished(),
+            "the app waits past two seconds for the homeserver's answer"
+        );
+        answer.send(()).unwrap();
+        assert!(
+            tokio::time::timeout(WAIT, &mut closing)
+                .await
+                .expect("closing ends once the renewal is stored")
+                .unwrap(),
+            "the renewal was stored in time"
+        );
+        refreshing
+            .await
+            .unwrap()
+            .expect("the renewal under way went through");
+        let stored: StoredSession =
+            serde_json::from_str(&host.load("session/slot").await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            tokens_of(&stored),
+            (
+                "access-renewed".to_owned(),
+                Some("refresh-renewed".to_owned())
+            )
+        );
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&process);
+    }
+
     /// A session of `device` on `homeserver`, as this device stores one.
     fn stored_session(homeserver: &str, device: &str) -> StoredSession {
         StoredSession {

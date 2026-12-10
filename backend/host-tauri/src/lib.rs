@@ -997,6 +997,19 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             RunEvent::Exit => {
                 let state = app.state::<HostState>();
                 if let Some(backend) = state.process.started().cloned() {
+                    // A session renewal under way is let finish and be
+                    // stored first, and none starts after it: the homeserver
+                    // may already have spent the refresh token it carries.
+                    // The windows are gone meanwhile.
+                    let renewals = backend.clone();
+                    let closing = tauri::async_runtime::spawn(async move {
+                        renewals
+                            .close_renewals_within(dirac_core::RENEWAL_PATIENCE)
+                            .await
+                    });
+                    if !tauri::async_runtime::block_on(closing).unwrap_or(false) {
+                        tracing::warn!("a session renewal was still under way as the app ended");
+                    }
                     // The stores survive a hard stop; this only lets the
                     // syncs end their requests cleanly. On a worker, whose
                     // stack the backend's work fits, not on the thread

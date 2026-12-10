@@ -74,6 +74,12 @@ struct Inner {
     notification_media: std::sync::OnceLock<reqwest::Client>,
 }
 
+/// How long a host that is about to end the process waits for a session
+/// renewal under way to be answered and stored (`Backend::close_renewals`):
+/// the renewal's own wait for its answer (the SDK fork gives it 120 s), and
+/// the store after it.
+pub const RENEWAL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(130);
+
 /// The registry and every account in one process.
 #[derive(Clone)]
 pub struct Backend {
@@ -482,6 +488,14 @@ impl Backend {
             .cloned()
             .collect();
         futures_util::future::join_all(accounts.iter().map(AccountBackend::close_renewals)).await;
+    }
+
+    /// `close_renewals` for at most `patience`; says whether every renewal
+    /// under way was stored in that time.
+    pub async fn close_renewals_within(&self, patience: std::time::Duration) -> bool {
+        matrix_sdk::timeout::timeout(self.close_renewals(), patience)
+            .await
+            .is_ok()
     }
 
     /// Stops every account's sync, before the process exits.
