@@ -289,10 +289,16 @@ impl Restoring {
         }
     }
 
-    fn check_failed(&self, message: String) {
-        if let Ok(_lock) = self.lock.try_lock() {
-            self.failed(message);
-        }
+    /// The version restored is the homeserver's current one, every key of
+    /// it fetched: a failure shown from before is no longer so.
+    fn settled(&self) {
+        self.status.update_if(|status| match status {
+            RestoreStatus::Failed(_) => {
+                *status = RestoreStatus::Idle;
+                true
+            }
+            _ => false,
+        });
     }
 }
 
@@ -731,10 +737,10 @@ impl Active {
         let current = match backups.current_backup().await {
             Ok(Some(current)) => current,
             Ok(None) => return AutoRestore::Idle,
+            // Not a failed restore: nothing was restored or lost, and the
+            // homeserver is asked again after a wait.
             Err(error) => {
                 tracing::warn!(%error, "could not read the key backup to restore it");
-                self.restoring
-                    .check_failed(error.into_backend_error().message);
                 return AutoRestore::Failed;
             }
         };
@@ -745,6 +751,7 @@ impl Active {
         // A restore that was asked for may have taken it meanwhile.
         match self.restored_backup().await {
             Ok(restored) if restored.as_deref() == Some(current.version.as_str()) => {
+                self.restoring.settled();
                 return AutoRestore::Idle;
             }
             Ok(_) => {}
@@ -1054,6 +1061,23 @@ fn restore_status(
         (Err(error), _) => RestoreStatus::Failed(error.to_string()),
         (_, Err(error)) => RestoreStatus::Failed(error.message.clone()),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_failure_shown_ends_once_the_current_version_is_restored() {
+    let restoring = Restoring::default();
+    restoring.failed("fetching keys from the backup: cut".into());
+    restoring.settled();
+    assert_eq!(restoring.status.get(), RestoreStatus::Idle);
+    // Keys of the version that could not be read stay told.
+    let partial = RestoreStatus::Partial(PartialBackupRestore {
+        total: 3,
+        failed: 1,
+    });
+    restoring.status.set(partial.clone());
+    restoring.settled();
+    assert_eq!(restoring.status.get(), partial);
 }
 
 #[cfg(test)]

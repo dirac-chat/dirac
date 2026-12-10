@@ -8,6 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Submitting the login, registration, or password reset form twice before it finishes no longer sends a duplicate request or discards a completed sign-in.
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
 - Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.
+- The Message Keys warning no longer appears when your homeserver briefly fails to answer a check of your key backup, and no longer stays until you restart Dirac.
 
 ## [v2.0.0-alpha.4] - 2026-12-08
 

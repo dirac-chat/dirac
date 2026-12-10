@@ -3311,12 +3311,41 @@ async fn each_key_backup_is_restored_once_by_itself() {
     restore_over(&mut second, &me).await;
     read_diary(&mut second, &me, &room_id).await;
 
-    // Restored, the version is not restored again, after a restart either.
+    // Restored, the version is not restored again, after a restart either;
+    // also when the homeserver could not tell which version is current for
+    // a while: a failed look at the backup is not a failed restore, and
+    // shows nothing wrong with the message keys.
     drop(second);
     second_backend.shutdown().await;
     drop(second_backend);
+    gate.refuse_backup_version(true);
     let (second_backend, mut second) = restart(&second_dir, &me).await;
-    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    gate.wait_backup_version_reads(1, 0).await;
+    let backup = second
+        .subscribe::<p::KeyBackupStream>(Some(&me), Empty {})
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let passed = gate.backup_version_reads.borrow().1;
+    gate.refuse_backup_version(false);
+    // The automatic restore looks again by itself, after a wait.
+    let since = tokio::time::Instant::now();
+    gate.wait_backup_version_reads(1, passed + 1).await;
+    while since.elapsed() < std::time::Duration::from_secs(40) {
+        second.pump(std::time::Duration::from_millis(500)).await;
+    }
+    let failed: Vec<_> = second
+        .replica(backup)
+        .values
+        .iter()
+        .filter(|value| value["restoreFailed"] == true || !value["restoreError"].is_null())
+        .cloned()
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "the message keys show as failed: {failed:?}"
+    );
+    second.unsubscribe(backup);
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     assert_eq!(gate.whole_backup_asked().len(), 2, "restored again");
 
     // The backup is replaced by a new one, which is restored in turn; that
@@ -21967,6 +21996,10 @@ struct UploadGate {
     /// What the gate answers for the homeserver's account management
     /// metadata, as status and body, instead of passing the request.
     auth_metadata: Arc<std::sync::Mutex<Option<(u16, String)>>>,
+    /// Whether a read of the homeserver's current key backup version is
+    /// refused, and how many reads were refused and passed so far.
+    backup_version_refused: Arc<std::sync::atomic::AtomicBool>,
+    backup_version_reads: tokio::sync::watch::Sender<(u32, u32)>,
 }
 
 impl UploadGate {
@@ -22002,6 +22035,8 @@ impl UploadGate {
             whole_backup_answer: Default::default(),
             whole_backup_asked: tokio::sync::watch::channel(Vec::new()).0,
             auth_metadata: Default::default(),
+            backup_version_refused: Default::default(),
+            backup_version_reads: tokio::sync::watch::channel((0, 0)).0,
         };
         let relay = gate.clone();
         tokio::spawn(async move {
@@ -22016,6 +22051,26 @@ impl UploadGate {
 
     fn set(&self, mode: Uploads) {
         *self.mode.lock().unwrap() = mode;
+    }
+
+    /// Refuses every read of the homeserver's current key backup version,
+    /// as a struggling homeserver would, or passes them again.
+    fn refuse_backup_version(&self, refused: bool) {
+        self.backup_version_refused
+            .store(refused, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Waits until `refused` reads of the current key backup version were
+    /// refused and `passed` passed, in all.
+    async fn wait_backup_version_reads(&self, refused: u32, passed: u32) {
+        let mut reads = self.backup_version_reads.subscribe();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(120),
+            reads.wait_for(|(r, p)| *r >= refused && *p >= passed),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{refused} backup version reads refused, {passed} passed"))
+        .expect("the gate is there");
     }
 
     /// Refuses the backup key's secret when a client saves it to recovery,
@@ -22199,6 +22254,21 @@ impl UploadGate {
             // A refusal the client does not try again, as it would a 500.
             let body = r#"{"errcode":"M_FORBIDDEN","error":"refused by the test gate"}"#;
             return answer(&mut client, "403 Forbidden", body).await;
+        }
+        if line.starts_with(b"GET ") && (has(b"/room_keys/version ") || has(b"/room_keys/version?"))
+        {
+            if self
+                .backup_version_refused
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                self.backup_version_reads
+                    .send_modify(|(refused, _)| *refused += 1);
+                // A refusal the client does not try again, as it would a 500.
+                let body = r#"{"errcode":"M_FORBIDDEN","error":"refused by the test gate"}"#;
+                return answer(&mut client, "403 Forbidden", body).await;
+            }
+            self.backup_version_reads
+                .send_modify(|(_, passed)| *passed += 1);
         }
         let upload = line.starts_with(b"POST ") && has(b"/media/") && has(b"/upload");
         if upload {
