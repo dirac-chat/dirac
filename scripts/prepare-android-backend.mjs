@@ -298,9 +298,10 @@ class Restart : ComponentActivity() {
     private const val READY = "chat.dirac.restart.READY"
 
     // How long the old process may take to store a session renewal under
-    // way before it is ended: the renewal's own wait for its answer, and the
-    // store after it (RENEWAL_PATIENCE in the backend). The homeserver may
-    // already have spent the refresh token the renewal carries.
+    // way before it is ended: the renewal's own wait for the answer to the
+    // send under way (once renewals are closed nothing more is sent), and
+    // the store after it (RENEWAL_PATIENCE in the backend). The homeserver
+    // may already have spent the refresh token the renewal carries.
     private const val RENEWAL_BUDGET_MS = 130_000L
 
     // Set once the process is being ended (\`over\`): an activity of the

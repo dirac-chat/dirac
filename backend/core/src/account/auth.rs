@@ -6124,6 +6124,182 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&process);
     }
 
+    /// The first login of the renewal tests below, with a refresh token.
+    fn renewing_login(request: &fake::Received) -> Option<(u16, serde_json::Value)> {
+        (request.method == "POST" && request.path == "/_matrix/client/v3/login").then(|| {
+            (
+                200,
+                json!({
+                    "user_id": "@me:example.org",
+                    "device_id": "DEVICE",
+                    "access_token": "access-first",
+                    "refresh_token": "refresh-first",
+                }),
+            )
+        })
+    }
+
+    /// A homeserver that cannot answer for now.
+    fn busy() -> (u16, serde_json::Value) {
+        (
+            503,
+            json!({ "errcode": "M_UNKNOWN", "error": "busy for now" }),
+        )
+    }
+
+    /// A renewal the homeserver cannot answer for now is sent again, as the
+    /// client's other requests are, and goes through once it can.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_renewal_the_homeserver_cannot_answer_for_now_is_sent_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let renewals = Arc::new(AtomicUsize::new(0));
+        let counted = renewals.clone();
+        let (account, active, dir, _) = signed_in_asking(renewing_login, move |request| {
+            (request.path == "/_matrix/client/v3/refresh").then(|| {
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    return busy();
+                }
+                (
+                    200,
+                    json!({
+                        "access_token": "access-renewed",
+                        "refresh_token": "refresh-renewed",
+                    }),
+                )
+            })
+        })
+        .await;
+        let host = account.inner.host.clone();
+        tokio::time::timeout(WAIT, active.client.refresh_access_token())
+            .await
+            .expect("the renewal ends")
+            .expect("the renewal went through once the homeserver could answer");
+        assert_eq!(renewals.load(Ordering::SeqCst), 2);
+        let stored: StoredSession =
+            serde_json::from_str(&host.load("session/slot").await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            tokens_of(&stored),
+            (
+                "access-renewed".to_owned(),
+                Some("refresh-renewed".to_owned())
+            )
+        );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The process about to be ended waits for the answer to a renewal
+    /// already sent, but not for the renewal to be sent again after it: the
+    /// app ending gives it one send's time (`RENEWAL_PATIENCE`), not the
+    /// minutes a homeserver that cannot answer for now is asked again for.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn closing_renewals_waits_for_the_send_under_way_and_sends_no_other() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let started = Arc::new(tokio::sync::Notify::new());
+        let received = started.clone();
+        let renewals = Arc::new(AtomicUsize::new(0));
+        let counted = renewals.clone();
+        let (answer, hold) = std::sync::mpsc::channel();
+        let hold = Mutex::new(hold);
+        let (account, active, dir, _) = signed_in_asking(renewing_login, move |request| {
+            if request.path != "/_matrix/client/v3/refresh" {
+                return None;
+            }
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                received.notify_one();
+                hold.lock().unwrap().recv_timeout(WAIT).unwrap();
+            }
+            Some(busy())
+        })
+        .await;
+        let host = account.inner.host.clone();
+        let client = active.client.clone();
+        let refreshing = tokio::spawn(async move { client.refresh_access_token().await });
+        tokio::time::timeout(WAIT, started.notified())
+            .await
+            .expect("the homeserver is renewing the session");
+
+        let closer = account.clone();
+        let mut closing = tokio::spawn(async move { closer.close_renewals().await });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut closing)
+                .await
+                .is_err(),
+            "closing has to wait for the homeserver's answer"
+        );
+        answer.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), closing)
+            .await
+            .expect("closing ends with the answer to the send under way")
+            .unwrap();
+        refreshing
+            .await
+            .unwrap()
+            .expect_err("the homeserver could not answer");
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert_eq!(
+            renewals.load(Ordering::SeqCst),
+            1,
+            "sent again after closing"
+        );
+        let stored: StoredSession =
+            serde_json::from_str(&host.load("session/slot").await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            tokens_of(&stored),
+            ("access-first".to_owned(), Some("refresh-first".to_owned()))
+        );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Renewals closed while a renewal waits to be sent again end it at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn closing_renewals_ends_a_renewal_waiting_to_be_sent_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let renewals = Arc::new(AtomicUsize::new(0));
+        let counted = renewals.clone();
+        let (account, active, dir, _) = signed_in_asking(renewing_login, move |request| {
+            (request.path == "/_matrix/client/v3/refresh").then(|| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                // Asked to wait longer than the test does.
+                (
+                    429,
+                    json!({
+                        "errcode": "M_LIMIT_EXCEEDED",
+                        "error": "too many",
+                        "retry_after_ms": 600_000,
+                    }),
+                )
+            })
+        })
+        .await;
+        let client = active.client.clone();
+        let refreshing = tokio::spawn(async move { client.refresh_access_token().await });
+        let deadline = tokio::time::Instant::now() + WAIT;
+        while renewals.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no renewal was sent"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !refreshing.is_finished(),
+            "the renewal waits to be sent again"
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), account.close_renewals())
+            .await
+            .expect("closing ends the wait");
+        refreshing
+            .await
+            .unwrap()
+            .expect_err("the homeserver did not renew the session");
+        assert_eq!(renewals.load(Ordering::SeqCst), 1);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A session of `device` on `homeserver`, as this device stores one.
     fn stored_session(homeserver: &str, device: &str) -> StoredSession {
         StoredSession {

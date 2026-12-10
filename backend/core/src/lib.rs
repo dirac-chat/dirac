@@ -76,8 +76,10 @@ struct Inner {
 
 /// How long a host that is about to end the process waits for a session
 /// renewal under way to be answered and stored (`Backend::close_renewals`):
-/// the renewal's own wait for its answer (the SDK fork gives it 120 s), and
-/// the store after it.
+/// the renewal's own wait for the answer to the send under way (the SDK fork
+/// gives it 120 s; once renewals are closed it sends nothing more, even
+/// after a failure it would otherwise send again for), and the store after
+/// it.
 pub const RENEWAL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(130);
 
 /// The registry and every account in one process.
