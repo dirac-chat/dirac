@@ -68,6 +68,7 @@ import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 import { IImageContent } from '../../../types/matrix/common';
+import { BackendError } from '../../../backend/client';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { Embedded, RoomSummary, SearchFilter } from '../../../backend/protocol.gen';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
@@ -181,9 +182,6 @@ function AttachmentPlaceholder({ label, name }: { label: string; name?: string }
   );
 }
 
-/** Counts the times a quoted message was shown in a result. */
-let resultReplyVisits = 0;
-
 function ResultReply({
   roomId,
   eventId,
@@ -202,23 +200,28 @@ function ResultReply({
   // Read again when the users the account ignores change: nothing of theirs
   // is quoted, all of it again once they are no longer ignored.
   const ignoredKey = useIgnoredUsers().join('\n');
-  // Read anew each time the result is shown: an answer held from an earlier
-  // visit, or a read still under way when it ended, may predate a deletion.
-  const [visit] = useState(() => {
-    resultReplyVisits += 1;
-    return resultReplyVisits;
-  });
-  const { data: parent, isError } = useQuery({
-    queryKey: ['result-reply', account, roomId, eventId, ignoredKey, visit],
-    // As the homeserver has it now, as v1.9.3 fetched the quoted message;
-    // not kept once no result shows it.
+  // Read anew each time the result is shown (`staleTime` 0), as the
+  // homeserver has it now, as v1.9.3 fetched the quoted message; the last
+  // answer stays shown while it is read again, so a group shown again, or
+  // a row scrolled back into sight, never turns its quote to loading. A
+  // deletion comes back as the deleted message and replaces it in place.
+  const {
+    data: parent,
+    error,
+    isError,
+  } = useQuery({
+    queryKey: ['result-reply', account, roomId, eventId, ignoredKey],
     queryFn: () => command('event.item', { roomId, eventId, fresh: true }),
-    gcTime: 0,
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
+  // A failed read again keeps what is shown, unless the message is gone for
+  // the account (its sender ignored since).
+  const gone = error instanceof BackendError && error.code === 'not_found';
 
   let quoted: Embedded;
-  if (isError) quoted = { t: 'unavailable' };
-  else if (parent) quoted = { t: 'ready', event: { ...parent, local: false, failed: false } };
+  if (parent && !gone) quoted = { t: 'ready', event: { ...parent, local: false, failed: false } };
+  else if (isError) quoted = { t: 'unavailable' };
   else quoted = { t: 'loading' };
   return (
     <EmbeddedReply

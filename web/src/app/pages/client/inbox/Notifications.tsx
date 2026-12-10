@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Box, Chip, Icon, IconButton, Icons, Scroll, Spinner, Text, config, toRem } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
@@ -26,7 +26,7 @@ import { ListedNotification } from '../../../../backend/protocol.gen';
 import {
   StillUnreadAnswer,
   checkedRows,
-  listedSince,
+  groupKeys,
   markReadSince,
   mergeNotifications,
   notifiedSource,
@@ -99,6 +99,38 @@ const isStateEvent = (notification: ListedNotification): boolean => {
     !Array.isArray(event) &&
     typeof (event as Record<string, unknown>).state_key === 'string'
   );
+};
+
+/**
+ * The last value read for a view, kept while a newer read is on its way or
+ * failed: what the list showed stays until the next answer replaces it. A
+ * change of view (another account) starts from nothing.
+ */
+function useKept<T>(view: string, value: T | undefined): T | undefined {
+  const kept = useRef<{ view: string; value: T }>(undefined);
+  if (value !== undefined) kept.current = { view, value };
+  return value ?? (kept.current?.view === view ? kept.current.value : undefined);
+}
+
+const ROW = '[data-testid="search-result"][data-event-id]';
+
+type Anchor = { view: string; eventId: string; top: number; scrollTop: number };
+
+/**
+ * The first row at least partly in sight, where it is in the scroller, and
+ * the scroller's offset then.
+ */
+const rowInSight = (scroller: HTMLElement, view: string): Anchor | undefined => {
+  const { top } = scroller.getBoundingClientRect();
+  const rows = scroller.querySelectorAll<HTMLElement>(ROW);
+  for (let i = 0; i < rows.length; i += 1) {
+    const rect = rows[i].getBoundingClientRect();
+    const eventId = rows[i].getAttribute('data-event-id');
+    if (eventId && rect.bottom > top) {
+      return { view, eventId, top: rect.top - top, scrollTop: scroller.scrollTop };
+    }
+  }
+  return undefined;
 };
 
 /** Neighbors in the same room make one group, as the list goes. */
@@ -183,7 +215,7 @@ export function Notifications() {
   const listedNowRef = useRef(listedNow);
   listedNowRef.current = listedNow;
   const {
-    data: local,
+    data: localRead,
     refetch: refetchLocal,
     isPlaceholderData: localIsPrevious,
     error: localError,
@@ -197,6 +229,9 @@ export function Notifications() {
     placeholderData: keepPreviousData,
     gcTime: 0,
   });
+  // This device's own rows stay as last listed while they are listed again,
+  // also when that fails: a row leaves when a new listing leaves it out.
+  const local = useKept(account, localRead);
 
   const server = useMemo(
     () =>
@@ -220,7 +255,7 @@ export function Notifications() {
   );
   const askedKey = asked.map(sourceKey).join(' ');
   const {
-    data: stillUnread,
+    data: stillUnreadRead,
     refetch: refetchStillUnread,
     error: stillUnreadError,
   } = useQuery({
@@ -238,17 +273,19 @@ export function Notifications() {
     placeholderData: keepPreviousData,
     gcTime: 0,
   });
+  const stillUnread = useKept(account, stillUnreadRead);
 
-  // A homeserver row shows only once checked against its room as it is
-  // now, and a row of this device's own only while its room is as it was
-  // listed: one read or redacted since never shows in between.
-  const { read, unchecked } = useMemo(
+  // Every row stays as its last check left it while its room is checked
+  // again (`checkedRows`, `useKept`): a row leaves the list only when an
+  // answer says it was read or redacted, when its room is left or muted, or
+  // when its sender is ignored. A homeserver row never checked yet waits for
+  // its first check.
+  const { read, unchecked, stale } = useMemo(
     () => checkedRows(server, stillUnread, listedNow),
     [server, stillUnread, listedNow]
   );
   const groups = useMemo(() => {
-    const listedLocal = local ? listedSince(local.rows, local.listedAt, listedNow) : [];
-    const own = listedLocal.filter((notification) => rooms.has(notification.roomId));
+    const own = (local?.rows ?? []).filter((notification) => rooms.has(notification.roomId));
     return groupByRoom(
       withoutIgnored(
         mergeNotifications(
@@ -259,13 +296,63 @@ export function Notifications() {
         ignored
       )
     );
-  }, [server, read, unchecked, local, rooms, onlyHighlights, listedNow, ignored]);
+  }, [server, read, unchecked, local, rooms, onlyHighlights, ignored]);
+
+  const viewKey = `${account} ${onlyHighlights}`;
+  // Each group keeps its key, and so its mounted rows, reply quotes and
+  // media, while rows come, go or move around it (`groupKeys`).
+  const keysByRow = useRef<{ view: string; byRow: ReadonlyMap<string, string> }>(undefined);
+  const keys = useMemo(() => {
+    const previous = keysByRow.current?.view === viewKey ? keysByRow.current.byRow : new Map();
+    const next = groupKeys(
+      groups.map((group) => ({
+        roomId: group.roomId,
+        eventIds: group.items.map((item) => item.event.event_id),
+      })),
+      previous
+    );
+    keysByRow.current = { view: viewKey, byRow: next.byRow };
+    return next.keys;
+  }, [groups, viewKey]);
 
   const virtualizer = useVirtualizer({
     count: groups.length,
     getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => keys[index] ?? index,
     estimateSize: () => 40,
     overscan: 4,
+  });
+
+  // The row first in sight stays where it is when rows come or go above it,
+  // or a group above it grows or shrinks: the list never moves under the
+  // reader. The row is taken again after every render and every scroll; a
+  // render that follows a scroll (the user's, or the virtualizer's own
+  // correction) only takes it again, so scrolling is never undone.
+  const anchor = useRef<Anchor>(undefined);
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return undefined;
+    const onScroll = () => {
+      anchor.current = rowInSight(scroller, viewKey);
+    };
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroller.removeEventListener('scroll', onScroll);
+  }, [viewKey]);
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const held = anchor.current;
+    if (held && held.view === viewKey && held.scrollTop === scroller.scrollTop) {
+      const node = scroller.querySelector<HTMLElement>(
+        `${ROW}[data-event-id="${CSS.escape(held.eventId)}"]`
+      );
+      if (node) {
+        const moved =
+          node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - held.top;
+        if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
+      }
+    }
+    anchor.current = rowInSight(scroller, viewKey);
   });
   const virtualItems = virtualizer.getVirtualItems();
   const pages = data?.pages;
@@ -295,12 +382,12 @@ export function Notifications() {
     local !== undefined &&
     !localIsPrevious &&
     sameListed(local.listedAt, listedNow) &&
-    unchecked.size === 0;
+    unchecked.size === 0 &&
+    stale.size === 0;
   const emptyKnown = known && !unsupported && !hasNextPage && groups.length === 0;
   // The list keeps what it last showed for this filter while it checks
   // again: "No Notifications" stays up while a new count is looked at, and
   // otherwise the loading cards stand in until the answer is there.
-  const viewKey = `${account} ${onlyHighlights}`;
   const lastShown = useRef<{ key: string; empty: boolean }>(undefined);
   const keepEmpty =
     !known &&
@@ -449,7 +536,6 @@ export function Notifications() {
                       const group = groups[virtualItem.index];
                       const room = rooms.get(group.roomId);
                       if (!room) return null;
-                      const first = group.items[0]?.event.event_id ?? 'empty';
                       return (
                         <VirtualTile
                           key={virtualItem.key}
@@ -458,7 +544,6 @@ export function Notifications() {
                           style={{ paddingBottom: config.space.S700 }}
                         >
                           <SearchResultGroup
-                            key={`${group.roomId}:${first}`}
                             room={room}
                             direct={mDirects.has(group.roomId)}
                             highlights={[]}

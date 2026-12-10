@@ -3,7 +3,7 @@ import test from 'node:test';
 import { ListedNotification } from '../../../../backend/protocol.gen';
 import {
   checkedRows,
-  listedSince,
+  groupKeys,
   markReadSince,
   mergeNotifications,
   notifiedSource,
@@ -116,13 +116,20 @@ test('a homeserver row shows only once checked against its room as it is now', (
   assert.deepEqual(ids(mergeNotifications(shown(answer, 1), [], false)), ['$b']);
   // A message read since is listed from neither list.
   assert.deepEqual(ids(mergeNotifications(shown(answer, 1), [row('$a', 10)], false)), ['$b']);
-  // The room changed since the answer (a read, a redaction): neither shows
-  // until it is asked again, the one answered unread before included.
-  assert.deepEqual([...checkedRows(server, answer, new Map([[room, 2]])).unchecked].sort(), [
-    key('$a'),
-    key('$b'),
-  ]);
-  assert.deepEqual(mergeNotifications(shown(answer, 2), [], false), []);
+  // The room changed since the answer (a new message, a receipt): the rows
+  // stay as the answer left them while they are asked again, only marked
+  // stale; neither comes back nor leaves before the next answer.
+  const moved = checkedRows(server, answer, new Map([[room, 2]]));
+  assert.equal(moved.unchecked.size, 0);
+  assert.deepEqual([...moved.stale].sort(), [key('$a'), key('$b')]);
+  assert.deepEqual(ids(mergeNotifications(shown(answer, 2), [], false)), ['$b']);
+  // The next answer says $b was read (or redacted) since: only now it goes.
+  const again = {
+    asked: new Set([key('$a'), key('$b')]),
+    readNow: new Set([key('$a'), key('$b')]),
+    listedAt: new Map([[room, 2]]),
+  };
+  assert.deepEqual(mergeNotifications(shown(again, 2), [], false), []);
 });
 
 test("an unchecked homeserver row leaves this device's current row of the message listed", () => {
@@ -142,11 +149,40 @@ test("an unchecked homeserver row leaves this device's current row of the messag
   );
 });
 
-test("this device's rows of a room that changed since they were listed wait", () => {
-  const local = [row('$a', 10)];
-  const at = new Map([['!room:example.org', 1]]);
-  assert.equal(listedSince(local, at, new Map([['!room:example.org', 1]])).length, 1);
-  assert.equal(listedSince(local, at, new Map([['!room:example.org', 2]])).length, 0);
+test('a group keeps its key while rows come, go and move around it', () => {
+  const first = groupKeys(
+    [
+      { roomId: '!a', eventIds: ['$a2', '$a1'] },
+      { roomId: '!b', eventIds: ['$b1'] },
+      { roomId: '!a', eventIds: ['$a0'] },
+    ],
+    new Map()
+  );
+  assert.deepEqual(first.keys, ['!a', '!b', '!a $a0']);
+  // A new message in !b heads the list: its old group keeps its key, the
+  // new one above gets its own, and !a's groups keep theirs.
+  const second = groupKeys(
+    [
+      { roomId: '!b', eventIds: ['$b2'] },
+      { roomId: '!a', eventIds: ['$a2', '$a1'] },
+      { roomId: '!b', eventIds: ['$b1'] },
+      { roomId: '!a', eventIds: ['$a0'] },
+    ],
+    first.byRow
+  );
+  assert.deepEqual(second.keys, ['!b $b2', '!a', '!b', '!a $a0']);
+  // A newer message joins the head of a group: same key.
+  const third = groupKeys(
+    [
+      { roomId: '!a', eventIds: ['$a3', '$a2', '$a1'] },
+      { roomId: '!b', eventIds: ['$b1'] },
+    ],
+    first.byRow
+  );
+  assert.deepEqual(third.keys, ['!a', '!b']);
+  // Keys are unique even when two groups could inherit the same one.
+  const fourth = groupKeys([{ roomId: '!a', eventIds: ['$a1', '$a0'] }], first.byRow);
+  assert.deepEqual(fourth.keys, ['!a']);
 });
 
 test('rows of a sender the account ignores leave, whoever listed them', () => {

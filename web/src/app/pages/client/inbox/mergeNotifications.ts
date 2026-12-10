@@ -106,37 +106,35 @@ export type StillUnreadAnswer = {
 };
 
 /**
- * The homeserver's unread rows as checked against the rooms now: `read`
- * holds the `sourceKey`s the answer says were read, `unchecked` those whose
- * answer is not for its room's count as it is now (`listedNow`) or that
- * were not asked about yet. A row shows only once the backend has checked
- * it against what the room holds now: a row from a page fetched before, or
- * an answer from before the room changed, may be a message read or redacted
- * since. An unchecked row is left out, but it does not take this device's
- * own row of the message with it: that one is listed only while its room is
- * as it was listed (`listedSince`), so it is current, and the message keeps
- * its place while the homeserver's row is checked.
+ * The homeserver's unread rows under their last check: `read` holds the
+ * `sourceKey`s the answer says were read, `unchecked` those it was not asked
+ * about (a page fetched since: not shown before, so it waits for its first
+ * check), and `stale` those checked before their room last changed
+ * (`listedNow`). A stale row stays as its last check left it while it is
+ * checked again: it leaves only when an answer says it was read (a read, a
+ * redaction), never because the room moved.
  */
 export const checkedRows = (
   server: ListedNotification[],
   answer: StillUnreadAnswer | undefined,
   listedNow: ReadonlyMap<string, number>
-): { read: Set<string>; unchecked: Set<string> } => {
+): { read: Set<string>; unchecked: Set<string>; stale: Set<string> } => {
   const read = new Set<string>();
   const unchecked = new Set<string>();
+  const stale = new Set<string>();
   server.forEach((notification) => {
     if (notification.read) return;
     const source = notifiedSource(notification);
     if (!source) return;
     const key = sourceKey(source);
-    const checked =
-      answer !== undefined &&
-      answer.asked.has(key) &&
-      answer.listedAt.get(source.roomId) === listedNow.get(source.roomId);
-    if (!checked) unchecked.add(key);
-    else if (answer.readNow.has(key)) read.add(key);
+    if (answer === undefined || !answer.asked.has(key)) {
+      unchecked.add(key);
+      return;
+    }
+    if (answer.readNow.has(key)) read.add(key);
+    if (answer.listedAt.get(source.roomId) !== listedNow.get(source.roomId)) stale.add(key);
   });
-  return { read, unchecked };
+  return { read, unchecked, stale };
 };
 
 /** The homeserver's rows without the unchecked ones (`checkedRows`). */
@@ -150,19 +148,44 @@ export const withoutUnchecked = (
     return !source || !unchecked.has(sourceKey(source));
   });
 
+/** A run of neighboring rows of one room, as the inbox shows it. */
+export type GroupOfRows = { roomId: string; eventIds: string[] };
+
 /**
- * This device's own rows, only of rooms whose count is as it was when they
- * were listed (`listedAt`): the rows of a room that changed since wait for
- * the list to be fetched again.
+ * A key for each group that stays with it while the list changes around it:
+ * a group keeps the key of the group its rows were in before (`previous`, by
+ * `${roomId} ${eventId}`), whatever came, went or moved above it or inside
+ * it. A new group is keyed by its room, or by its room and first row when
+ * another group of the room holds that key. Returns the keys and the map to
+ * pass as `previous` next time.
  */
-export const listedSince = (
-  local: ListedNotification[],
-  listedAt: ReadonlyMap<string, number>,
-  listedNow: ReadonlyMap<string, number>
-): ListedNotification[] =>
-  local.filter(
-    (notification) => listedAt.get(notification.roomId) === listedNow.get(notification.roomId)
+export const groupKeys = (
+  groups: GroupOfRows[],
+  previous: ReadonlyMap<string, string>
+): { keys: string[]; byRow: Map<string, string> } => {
+  const used = new Set<string>();
+  const keys: (string | undefined)[] = groups.map((group) => {
+    const inherited = group.eventIds
+      .map((eventId) => previous.get(`${group.roomId} ${eventId}`))
+      .find((key) => key !== undefined && !used.has(key));
+    if (inherited !== undefined) used.add(inherited);
+    return inherited;
+  });
+  groups.forEach((group, index) => {
+    if (keys[index] !== undefined) return;
+    let key = used.has(group.roomId) ? `${group.roomId} ${group.eventIds[0] ?? ''}` : group.roomId;
+    for (let n = 1; used.has(key); n += 1) key = `${group.roomId} ${group.eventIds[0] ?? ''} ${n}`;
+    used.add(key);
+    keys[index] = key;
+  });
+  const byRow = new Map<string, string>();
+  groups.forEach((group, index) =>
+    group.eventIds.forEach((eventId) =>
+      byRow.set(`${group.roomId} ${eventId}`, keys[index] as string)
+    )
   );
+  return { keys: keys as string[], byRow };
+};
 
 /** Who sent the event a notification is about. */
 const senderOf = (notification: ListedNotification): string | undefined => {

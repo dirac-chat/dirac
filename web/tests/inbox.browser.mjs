@@ -711,6 +711,142 @@ const checkNoEmptyFlash = async (me, friend) => {
   await page.evaluate(() => Reflect.set(window, 'emptyFlashFrames', undefined));
 };
 
+// On a phone-sized window, the rows a room lists stay on screen, in the
+// same elements, with their quotes, while a new message and a new mention
+// in the rooms are checked: in no frame does a row that was shown go
+// missing, its group or row get replaced, or its quote turn to loading,
+// and the row first in sight stays where it is while a newer row comes
+// above it.
+const checkRowsKept = async (me, friend) => {
+  const tower = await friend.createRoom({ name: 'Signal tower', preset: 'public_chat' });
+  const shed = await friend.createRoom({ name: 'Boat shed', preset: 'public_chat' });
+  await me.join(tower);
+  await me.join(shed);
+  const mention = (room, body, relation = undefined) =>
+    friend.sendEvent(room, 'm.room.message', {
+      msgtype: 'm.text',
+      body,
+      'm.mentions': { user_ids: [me.userId] },
+      ...(relation && { 'm.relates_to': relation }),
+    });
+  const quoted = await friend.send(tower, 'The tide table is posted');
+  const reply = await mention(tower, 'Is that the new one?', {
+    'm.in_reply_to': { event_id: quoted },
+  });
+  const above = [];
+  for (let i = 1; i <= 4; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    above.push(await mention(shed, `Oars number ${i} are drying`));
+  }
+  listNotifications = async (from) => {
+    if (from) return { body: { notifications: [] } };
+    const latest = await Promise.all([friend.latest(shed, 20), friend.latest(tower, 20)]);
+    const events = latest.flatMap((roomEvents, index) =>
+      roomEvents
+        .filter((event) => event.content?.['m.mentions']?.user_ids?.includes(me.userId))
+        .map((event) => ({ roomId: index === 0 ? shed : tower, event })),
+    );
+    return {
+      body: {
+        notifications: events
+          .sort((a, b) => b.event.origin_server_ts - a.event.origin_server_ts)
+          .map(({ roomId, event }) => ({
+            room_id: roomId,
+            ts: event.origin_server_ts,
+            event,
+            read: false,
+          })),
+      },
+    };
+  };
+
+  await openHomeNotifications(page);
+  const list = page.getByTestId('inbox-notifications');
+  await list.waitFor(PATIENCE);
+  const shown = [...above, reply];
+  const row = (id) => list.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
+  await eventually(
+    async () => {
+      const counts = await Promise.all(shown.map((id) => row(id).count()));
+      if (counts.every((count) => count === 1)) return true;
+      await page.getByRole('button', { name: 'Refresh' }).click();
+      return false;
+    },
+    { ...PATIENCE, every: 3000 },
+  );
+  await row(reply).getByText('The tide table is posted').waitFor(PATIENCE);
+
+  const wide = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 640 });
+  try {
+    await row(reply).waitFor(PATIENCE);
+    await row(reply).getByText('The tide table is posted').waitFor(PATIENCE);
+    // The quoted row first in sight, under the shed's rows.
+    await row(reply).evaluate((node) => node.scrollIntoView({ block: 'start' }));
+    await delay(1000);
+    await page.evaluate(
+      ({ ids, quoting }) => {
+        const inbox = document.querySelector('[data-testid="inbox-notifications"]');
+        const groups = [...inbox.querySelectorAll('[data-testid="search-result-group"]')];
+        const rows = ids.map((id) => inbox.querySelector(`[data-event-id="${id}"]`));
+        const where = (node) => node.getBoundingClientRect().top;
+        const start = where(rows[ids.indexOf(quoting)]);
+        const frames = [];
+        Reflect.set(window, 'keptFrames', frames);
+        const tick = () => {
+          if (Reflect.get(window, 'keptFrames') !== frames) return;
+          const replyRow = inbox.querySelector(`[data-event-id="${quoting}"]`);
+          frames.push({
+            missing: ids.filter((id) => !inbox.querySelector(`[data-event-id="${id}"]`)),
+            replaced:
+              groups.filter((node) => !node.isConnected).length +
+              rows.filter((node) => !node.isConnected).length,
+            quote: !!replyRow?.textContent.includes('The tide table is posted'),
+            moved: replyRow ? Math.round(where(replyRow) - start) : null,
+            rows: inbox.querySelectorAll('[data-testid="search-result"]').length,
+          });
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      },
+      { ids: shown, quoting: reply },
+    );
+
+    // Both checks held while the rooms change: a new message in the tower
+    // (its count moves) and a new mention in the shed (a row above).
+    await page.evaluate(() => {
+      Reflect.get(window, 'switchHold')('notifications.local');
+      Reflect.get(window, 'switchHold')('notifications.stillUnread');
+    });
+    await friend.send(tower, 'Fog is rolling in');
+    const newest = await mention(shed, 'Oars number 5 are drying');
+    await delay(2500);
+    await page.evaluate(() => {
+      Reflect.get(window, 'switchRelease')('notifications.local');
+      Reflect.get(window, 'switchRelease')('notifications.stillUnread');
+    });
+    await row(newest).waitFor({ state: 'attached', ...PATIENCE });
+    await delay(1500);
+    const frames = await page.evaluate(() => {
+      const seen = Reflect.get(window, 'keptFrames');
+      Reflect.set(window, 'keptFrames', undefined);
+      return seen;
+    });
+    assert.ok(frames.length > 10, `too few frames: ${frames.length}`);
+    const bad = frames.filter(
+      (f) => f.missing.length > 0 || f.replaced > 0 || !f.quote || Math.abs(f.moved ?? 99) > 1,
+    );
+    assert.deepEqual(
+      bad.slice(0, 5),
+      [],
+      `${bad.length} of ${frames.length} frames lost, replaced or moved a shown row`,
+    );
+    assert.ok(frames.at(-1).rows > shown.length, 'the newer mention never came');
+  } finally {
+    await page.setViewportSize(wide ?? { width: 1280, height: 720 });
+  }
+};
+
 // A mention from someone the account then ignores, on another device,
 // leaves the list as the ignore list arrives, and stays gone.
 const checkIgnoredSender = async (me, other) => {
@@ -1035,6 +1171,7 @@ const run = async () => {
   await checkLocalReceipts(me, friend);
   if (neighbor) await checkSharedInviter(me, neighbor);
   await checkNoEmptyFlash(me, friend);
+  await checkRowsKept(me, friend);
   await checkEditedMention(me, friend);
   if (accounts.length > 3) await checkIgnoredSender(me, await device(homeserver, accounts[3]));
   if (accounts.length > 3) await checkFailedCheck(me, await device(homeserver, accounts[3]));
@@ -1066,6 +1203,7 @@ try {
       scrollToTop: true,
       sharedInviter: accounts.length > 2,
       noEmptyFlash: true,
+      rowsKept: true,
       editedMention: true,
       ignoredSender: accounts.length > 3,
       failedCheck: accounts.length > 3,
