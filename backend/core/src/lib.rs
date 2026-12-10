@@ -50,8 +50,8 @@ pub use conn::{Connection, Emitter, Sink};
 pub use dirac_protocol as protocol;
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
-    AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command, PushSetToken, Request,
-    Scope, Subscribe, Up,
+    AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command, PrefetchClear,
+    PrefetchGetState, PrefetchSetSettings, PushSetToken, Request, Scope, Subscribe, Up,
     accounts::{BeginLogin, Removed},
     push::SetPushTokenParams,
 };
@@ -553,6 +553,45 @@ impl Inner {
         account::pushers::Target::restored(&token).map(Arc::new)
     }
 
+    /// The `prefetch.*` commands of the app, where the host has the
+    /// pre-fetch.
+    #[cfg(not(target_family = "wasm"))]
+    async fn prefetch_request(&self, request: Request) -> Result<Value> {
+        let service = self
+            .host
+            .prefetch()
+            .ok_or_else(|| BackendError::unsupported("this app does not pre-fetch media"))?;
+        // The store's work is disk work: off the async threads.
+        let blocking = |f: Box<dyn FnOnce() -> std::result::Result<(), String> + Send>| async move {
+            tokio::task::spawn_blocking(f)
+                .await
+                .map_err(|e| BackendError::internal(e.to_string()))?
+                .map_err(BackendError::internal)
+        };
+        match request {
+            Request::PrefetchGetState(_) => reply::<PrefetchGetState>(service.state()),
+            Request::PrefetchSetSettings(settings) => {
+                blocking(Box::new(move || service.set_settings(settings))).await?;
+                reply::<PrefetchSetSettings>(())
+            }
+            Request::PrefetchClear(_) => {
+                blocking(Box::new(move || service.clear())).await?;
+                reply::<PrefetchClear>(())
+            }
+            other => Err(BackendError::bad_request(format!(
+                "{} is not a pre-fetch command",
+                other.name()
+            ))),
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    async fn prefetch_request(&self, _request: Request) -> Result<Value> {
+        Err(BackendError::unsupported(
+            "the web app does not pre-fetch media",
+        ))
+    }
+
     async fn set_push_token(&self, token: SetPushTokenParams) -> Result<()> {
         let target = account::pushers::Target::from_params(&token)?.map(Arc::new);
         // One at a time, so that the accounts follow the token stored last.
@@ -754,6 +793,9 @@ impl Inner {
                 reply::<AccountsSetActive>(self.app.set_active(&p.account).await?)
             }
             Request::PushSetToken(p) => reply::<PushSetToken>(self.set_push_token(p).await?),
+            Request::PrefetchGetState(_)
+            | Request::PrefetchSetSettings(_)
+            | Request::PrefetchClear(_) => self.prefetch_request(request).await,
             other => Err(BackendError::bad_request(format!(
                 "{} is not an app command",
                 other.name()

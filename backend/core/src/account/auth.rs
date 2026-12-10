@@ -3471,6 +3471,9 @@ impl Inner {
             preparations: Arc::new(tokio::sync::RwLock::new(true)),
             background_now: self.background.subscribe(),
             foreground: Default::default(),
+            media_waiting: tokio::sync::watch::channel(0).0,
+            #[cfg(not(target_family = "wasm"))]
+            prefetch: self.host.prefetch(),
             opening: Default::default(),
             tasks: Default::default(),
         });
@@ -3759,6 +3762,14 @@ impl Inner {
         )));
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(service) = active.prefetch.clone() {
+            service.note_slot(&self.slot, active.user_id.as_str());
+            active.keep(spawn(super::prefetch::prefetch_task(
+                active.clone(),
+                service,
+            )));
+        }
         // Subscribed to here, before the queue can send anything.
         let sends = client.send_queue().subscribe();
         active.keep(spawn(super::emoji::run(active.clone(), sends, emoji)));

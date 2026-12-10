@@ -941,3 +941,297 @@ async fn tabs_share_one_backend_that_outlives_them() {
     assert!(wrong.contains("is not the key"), "{wrong}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// An uncompressed PNG of `width` × `height` whose pixels follow `seed`.
+fn png(width: u32, height: u32, seed: u8) -> Vec<u8> {
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut c = 0xffff_ffffu32;
+        for b in bytes {
+            c ^= u32::from(*b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xedb8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc(&body).to_be_bytes());
+    }
+    let mut raw = Vec::new();
+    for y in 0..height {
+        raw.push(0);
+        for x in 0..width {
+            raw.extend_from_slice(&[(x as u8) ^ seed, (y as u8).wrapping_add(seed), seed]);
+        }
+    }
+    let mut z = vec![0x78, 0x01];
+    for (n, block) in raw.chunks(65_535).enumerate() {
+        let last = (n + 1) * 65_535 >= raw.len();
+        z.push(u8::from(last));
+        z.extend_from_slice(&(block.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(block.len() as u16)).to_le_bytes());
+        z.extend_from_slice(block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &raw {
+        a = (a + u32::from(*byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend_from_slice(&width.to_be_bytes());
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+/// The pre-fetch's state as the settings page reads it.
+async fn prefetch_state(tab: &mut Tab) -> Value {
+    tab.request(None, "prefetch.state", json!({})).await
+}
+
+/// The server with a store key pre-fetches what others post, keeps it
+/// sealed, serves it from there, keeps its settings over a restart, and
+/// deletes a room's media when the room is set to Never. Without a key it
+/// offers no pre-fetch.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_prefetches_pictures_sealed_with_its_key() {
+    // Without a store key: not offered.
+    let plain_dir = data_dir("prefetch-plain");
+    let plain = Running::start(&plain_dir).await;
+    let cookie = sign_in(&plain).await;
+    let mut tab = Tab::open(&plain, &cookie).await;
+    let hello = tab
+        .request(
+            None,
+            "app.hello",
+            json!({ "protocolVersion": PROTOCOL_VERSION }),
+        )
+        .await;
+    assert!(
+        !hello["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mediaPrefetch")),
+        "{hello}"
+    );
+    let refused = tab
+        .try_request(None, "prefetch.state", json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused["code"], "unsupported", "{refused}");
+    drop(tab);
+    plain.stop().await;
+    let _ = std::fs::remove_dir_all(plain_dir);
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("prefetch");
+    let key = dir.join("store-key");
+    dirac_host_server::store_key::make(&key).unwrap();
+    let running = Running::start_keyed(&dir, Some(&key)).await;
+    let cookie = sign_in(&running).await;
+    let mut tab = Tab::open(&running, &cookie).await;
+    let hello = tab
+        .request(
+            None,
+            "app.hello",
+            json!({ "protocolVersion": PROTOCOL_VERSION }),
+        )
+        .await;
+    assert!(
+        hello["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mediaPrefetch")),
+        "{hello}"
+    );
+    // Off until it is switched on.
+    let state = prefetch_state(&mut tab).await;
+    assert_eq!(state["settings"]["enabled"], false, "{state}");
+    let mut settings = state["settings"].clone();
+    settings["enabled"] = json!(true);
+    tab.request(None, "prefetch.setSettings", settings).await;
+
+    // Two accounts of the server: one posts, the other receives.
+    let me = login(&mut tab, &homeserver, &accounts[26]).await;
+    let sender = login(&mut tab, &homeserver, &accounts[27]).await;
+    let accounts_sub = tab
+        .subscribe(None, "accounts", json!({}), Some("account"))
+        .await;
+    tab.wait(accounts_sub, "both accounts ready", |s| {
+        (s.keyed.get(&me)?["phase"] == "ready" && s.keyed.get(&sender)?["phase"] == "ready")
+            .then_some(())
+    })
+    .await;
+    let rooms = tab
+        .subscribe(Some(&me), "rooms", json!({}), Some("roomId"))
+        .await;
+    let room_id = tab
+        .request(
+            Some(&sender),
+            "room.create",
+            json!({ "request": { "name": "Server pre-fetch", "invite": [me] } }),
+        )
+        .await["roomId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tab.wait(rooms, "the invitation", |s| {
+        s.keyed.contains_key(&room_id).then_some(())
+    })
+    .await;
+    tab.request(
+        Some(&me),
+        "room.join",
+        json!({ "idOrAlias": room_id, "via": [] }),
+    )
+    .await;
+    tab.wait(rooms, "the room joined", |s| {
+        (s.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    // The sender posts a picture.
+    let picture = png(320, 240, 0x5a);
+    let client = http();
+    let staged = client
+        .post(running.url("/_dirac/stage"))
+        .header("cookie", &cookie)
+        .header("origin", running.origin())
+        .body(picture.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(staged.status(), 200);
+    let staged = staged.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mxc = tab
+        .request(
+            Some(&sender),
+            "media.upload",
+            json!({ "file": { "id": staged }, "mimeType": "image/png" }),
+        )
+        .await["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tab.request(
+        Some(&sender),
+        "timeline.send",
+        json!({ "roomId": room_id, "focus": { "t": "live" }, "showHidden": false,
+                "content": { "msgtype": "m.image", "body": "picture.png", "url": mxc,
+                             "info": { "mimetype": "image/png", "w": 320, "h": 240,
+                                       "size": picture.len() } } }),
+    )
+    .await;
+
+    // Fetched for the receiver as it arrives: the homeserver's thumbnail
+    // and the picture.
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let state = prefetch_state(&mut tab).await;
+        if state["pictures"]["items"] == 1 && state["thumbnails"]["items"] == 1 {
+            assert!(state["used"].as_u64().unwrap() >= picture.len() as u64);
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "not pre-fetched: {state}"
+        );
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let (server_name, media_id) = mxc.trim_start_matches("mxc://").split_once('/').unwrap();
+    let media = format!(
+        "/_dirac/media/{}/download/{server_name}/{media_id}",
+        percent_encoding::utf8_percent_encode(&me, percent_encoding::NON_ALPHANUMERIC)
+    );
+    let served = client
+        .get(running.url(&media))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(served.status(), 200);
+    assert_eq!(served.bytes().await.unwrap().to_vec(), picture);
+
+    // The settings and what was fetched outlive a restart.
+    drop(tab);
+    running.stop().await;
+    let running = Running::start_keyed(&dir, Some(&key)).await;
+    let mut tab = Tab::open(&running, &cookie).await;
+    let state = prefetch_state(&mut tab).await;
+    assert_eq!(state["settings"]["enabled"], true, "{state}");
+    assert_eq!(state["pictures"]["items"], 1, "{state}");
+
+    // Never deletes what the room left.
+    assert_eq!(
+        tab.request(
+            Some(&me),
+            "prefetch.roomChoice",
+            json!({ "roomId": room_id })
+        )
+        .await,
+        "default"
+    );
+    tab.request(
+        Some(&me),
+        "prefetch.setRoomChoice",
+        json!({ "roomId": room_id, "choice": "never" }),
+    )
+    .await;
+    assert_eq!(
+        tab.request(
+            Some(&me),
+            "prefetch.roomChoice",
+            json!({ "roomId": room_id })
+        )
+        .await,
+        "never"
+    );
+    let state = prefetch_state(&mut tab).await;
+    assert_eq!(state["pictures"]["items"], 0, "{state}");
+    assert_eq!(state["thumbnails"]["items"], 0, "{state}");
+    drop(tab);
+    running.stop().await;
+
+    // Nothing of the picture reads in the clear from the data, nor does
+    // the pre-fetch's database.
+    let row = &picture[picture.len() / 2..picture.len() / 2 + 96];
+    let mut files = vec![dir.join("data")];
+    let mut databases = 0;
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            continue;
+        }
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(row.len()).any(|w| w == row),
+            "{} holds the picture in the clear",
+            path.display()
+        );
+        if path.file_name().unwrap() == "prefetch.sqlite3" {
+            databases += 1;
+            assert!(!bytes.starts_with(b"SQLite format 3"), "{}", path.display());
+        }
+    }
+    assert_eq!(databases, 1);
+    let _ = std::fs::remove_dir_all(dir);
+}

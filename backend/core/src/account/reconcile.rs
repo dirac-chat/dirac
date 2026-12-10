@@ -466,6 +466,10 @@ impl Active {
                 tracing::info!(room = %room_id, ?before, ?after, "recorded the account's membership");
                 self.search_membership_recorded(room_id.as_str(), after == RoomState::Joined)
                     .await;
+                #[cfg(not(target_family = "wasm"))]
+                if matches!(after, RoomState::Left | RoomState::Banned) {
+                    self.prefetch_left(room_id).await;
+                }
                 if after == RoomState::Joined {
                     self.ensure_own_membership(room).await;
                     self.resend_after_restore(room).await;

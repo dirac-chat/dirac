@@ -143,7 +143,7 @@ struct Inner {
     usage: [PoolUsage; 4],
 }
 
-const SCHEMA: i64 = 1;
+const SCHEMA: i64 = 2;
 
 impl Store {
     /// Opens the store in `dir`, creating it. The database is encrypted
@@ -518,6 +518,51 @@ impl Store {
         Ok(())
     }
 
+    /// Records that the account in `slot` is `account`, so that deleting the
+    /// slot's stores deletes what was kept for it.
+    pub fn note_slot(&self, slot: &str, account: &str) -> Result<(), String> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .db
+            .execute(
+                "INSERT INTO slot_account (slot, account) VALUES (?1, ?2)
+                 ON CONFLICT (slot) DO UPDATE SET account = excluded.account",
+                params![slot, account],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Deletes everything kept for the account in `slot`, and its choices.
+    pub fn forget_slot(&self, slot: &str) -> Result<(), String> {
+        let account: Option<String> = {
+            let inner = self.inner.lock().unwrap();
+            inner
+                .db
+                .query_row(
+                    "SELECT account FROM slot_account WHERE slot = ?1",
+                    [slot],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(sql)?
+        };
+        let Some(account) = account else {
+            return Ok(());
+        };
+        self.remove_account(&account)?;
+        let inner = self.inner.lock().unwrap();
+        inner
+            .db
+            .execute("DELETE FROM room_choice WHERE account = ?1", [&account])
+            .map_err(sql)?;
+        inner
+            .db
+            .execute("DELETE FROM slot_account WHERE slot = ?1", [slot])
+            .map_err(sql)?;
+        Ok(())
+    }
+
     /// Every room's own choice, as (account, room, choice).
     pub fn room_choices(&self) -> Result<Vec<(String, String, String)>, String> {
         let inner = self.inner.lock().unwrap();
@@ -686,6 +731,12 @@ fn set_up(db: &Connection) -> rusqlite::Result<()> {
                PRIMARY KEY (account, room_id)
              );
              PRAGMA user_version = 1;",
+        )?;
+    }
+    if version < 2 {
+        db.execute_batch(
+            "CREATE TABLE slot_account (slot TEXT PRIMARY KEY, account TEXT NOT NULL);
+             PRAGMA user_version = 2;",
         )?;
     }
     Ok(())
@@ -992,6 +1043,16 @@ mod tests {
             store.room_choices().unwrap(),
             vec![("@a:x".into(), "!r:x".into(), "never".into())]
         );
+        // Deleting a slot's stores deletes what was kept for its account.
+        let mut m = meta(Pool::Full, "!r:x", "$1", "mxc://x/1", 1);
+        m.account = "@a:x".into();
+        store.put(&m, b"x", 1).unwrap();
+        store.note_slot("slot-1", "@a:x").unwrap();
+        store.forget_slot("slot-2").unwrap();
+        assert!(store.has("@a:x", "mxc://x/1", &Format::File).unwrap());
+        store.forget_slot("slot-1").unwrap();
+        assert!(!store.has("@a:x", "mxc://x/1", &Format::File).unwrap());
+        assert!(store.room_choices().unwrap().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

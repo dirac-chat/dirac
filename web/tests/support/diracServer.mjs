@@ -3,6 +3,7 @@
 // page signs in to it with its secret.
 
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,9 @@ export const SERVER_SECRET = 'correct horse battery staple, for tests only';
 /**
  * A server on `port` serving `web` from `binary`, not started yet. `start`
  * and `stop` may be called again: the data folder stays until `remove`.
- * `log` keeps what it wrote, for a failure's report.
+ * `log` keeps what it wrote, for a failure's report. With `storeKey`, it
+ * keeps its data encrypted with a key of its own, as the media pre-fetch
+ * requires.
  */
 export const diracServer = async ({
   binary,
@@ -25,10 +28,15 @@ export const diracServer = async ({
   port,
   deviceName = 'Dirac server (suite)',
   env = {},
+  storeKey = false,
 }) => {
   const folder = await mkdtemp(join(tmpdir(), 'dirac-server-suite-'));
   const secretFile = join(folder, 'secret');
   await writeFile(secretFile, `${SERVER_SECRET}\n`, { mode: 0o600 });
+  const keyFile = join(folder, 'store-key');
+  if (storeKey) {
+    await writeFile(keyFile, `${randomBytes(32).toString('hex')}\n`, { mode: 0o600 });
+  }
   const base = `http://127.0.0.1:${port}`;
   /** @type {string[]} */
   const log = [];
@@ -43,6 +51,7 @@ export const diracServer = async ({
         DIRAC_SERVER_WEB: web,
         DIRAC_SERVER_SECRET_FILE: secretFile,
         DIRAC_SERVER_DEVICE_NAME: deviceName,
+        ...(storeKey ? { DIRAC_SERVER_STORE_KEY_FILE: keyFile } : {}),
         RUST_LOG: process.env.RUST_LOG ?? 'warn',
         ...env,
       },

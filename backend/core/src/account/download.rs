@@ -343,6 +343,20 @@ impl MediaDownload {
         self.length
     }
 
+    /// The file of a homeserver's answer, as it comes: an encrypted one is
+    /// not decrypted (the media pre-fetch keeps it so).
+    pub(super) fn from_response(response: Response) -> Self {
+        MediaDownload {
+            length: response.content_length(),
+            body: Body::Homeserver(response),
+            declared: None,
+            received: 0,
+            idle: IDLE_WAIT,
+            decrypt: None,
+            bounds: None,
+        }
+    }
+
     /// The size of the file, for progress: what the homeserver says, else
     /// what the event says, which is only a hint.
     pub fn total(&self) -> Option<u64> {
@@ -631,6 +645,15 @@ impl Active {
         limit: u64,
         budget: Option<&Budget>,
     ) -> Result<Within> {
+        let _waiting = self.waiting_for_media();
+        if let Some(body) = self.prefetched(request).await? {
+            let size = body.len() as u64;
+            return Ok(if size > limit {
+                Within::TooLarge(Some(size))
+            } else {
+                Within::Body(body)
+            });
+        }
         match cached_within(&self.client, request, limit).await? {
             Cached::Body(body) => return Ok(Within::Body(body)),
             // A file the send queue holds is on this device only.
@@ -783,7 +806,7 @@ impl Active {
 
     /// The homeserver's answer to a download of `mxc`, as the account. Only
     /// the whole file is taken (200). A token that expired is refreshed once.
-    async fn download_response(
+    pub(super) async fn download_response(
         &self,
         mxc: &MxcUri,
         thumbnail: Option<&MediaThumbnailSettings>,
@@ -871,6 +894,14 @@ async fn error_body(response: &mut Response) -> Vec<u8> {
 /// The error of a homeserver that refused a download, from at most
 /// [`ERROR_BODY`] bytes of its answer.
 async fn refusal(status: StatusCode, mut response: Response) -> BackendError {
+    // The wait a 429 asks for in its header (the spec's since v1.10), for
+    // a body that does not say it.
+    let stated = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| crate::prefetch::gate::retry_after(value, std::time::SystemTime::now()))
+        .map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
     let bytes = error_body(&mut response).await;
     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
     let text = |key: &str| body.get(key).and_then(|v| v.as_str()).map(str::to_owned);
@@ -883,6 +914,7 @@ async fn refusal(status: StatusCode, mut response: Response) -> BackendError {
             retry_after_ms: body
                 .get("retry_after_ms")
                 .and_then(|v| v.as_u64())
+                .or(stated)
                 .map(|ms| ms.min(u32::MAX as u64) as u32),
         }),
     }

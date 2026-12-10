@@ -1,0 +1,627 @@
+//! The media pre-fetch, against a real homeserver: what another account
+//! posts is fetched into the host's pre-fetch store as it arrives,
+//! thumbnails first; a redaction deletes it; the own account's media is not
+//! fetched; a homeserver that answers 429 or does not answer is given room.
+//!
+//! The store's bookkeeping is in the clear here (these tests build SQLite
+//! without SQLCipher); its files are sealed as always.
+
+use super::tokio;
+use super::*;
+use dirac_core::{
+    host::Host as _,
+    prefetch::{Format, Pool, Service, Settings, meter::Period},
+    protocol::timeline::AttachmentThumbnail,
+    store_key::StoreKey,
+};
+use std::time::{Duration, Instant};
+
+/// A backend whose host pre-fetches, and its pre-fetch.
+async fn start_prefetching(dir: &std::path::PathBuf) -> (Backend, Arc<DirHost>, Arc<Service>) {
+    let key = StoreKey::generate().unwrap();
+    let host = Arc::new(
+        DirHost::new(dir, "Dirac test")
+            .with_prefetch_for_tests(&key)
+            .expect("the pre-fetch opens"),
+    );
+    let service = host.prefetch().expect("the host pre-fetches");
+    service
+        .set_settings(Settings {
+            enabled: true,
+            ..Settings::default()
+        })
+        .unwrap();
+    let backend = Backend::start(host.clone()).await.expect("backend starts");
+    (backend, host, service)
+}
+
+/// A PNG of `width` × `height` pixels, uncompressed: a real picture the
+/// homeserver can make a thumbnail of.
+fn png(width: u32, height: u32, seed: u8) -> Vec<u8> {
+    fn crc(bytes: &[u8]) -> u32 {
+        let mut c = 0xffff_ffffu32;
+        for b in bytes {
+            c ^= u32::from(*b);
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xedb8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+        }
+        !c
+    }
+    fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc(&body).to_be_bytes());
+    }
+    let mut raw = Vec::new();
+    for y in 0..height {
+        raw.push(0);
+        for x in 0..width {
+            raw.extend_from_slice(&[(x as u8) ^ seed, (y as u8).wrapping_add(seed), seed]);
+        }
+    }
+    // zlib with stored blocks.
+    let mut z = vec![0x78, 0x01];
+    for (n, block) in raw.chunks(65_535).enumerate() {
+        let last = (n + 1) * 65_535 >= raw.len();
+        z.push(u8::from(last));
+        z.extend_from_slice(&(block.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(block.len() as u16)).to_le_bytes());
+        z.extend_from_slice(block);
+    }
+    let (mut a, mut b) = (1u32, 0u32);
+    for byte in &raw {
+        a = (a + u32::from(*byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut header = Vec::new();
+    header.extend_from_slice(&width.to_be_bytes());
+    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&[8, 2, 0, 0, 0]);
+    chunk(&mut out, b"IHDR", &header);
+    chunk(&mut out, b"IDAT", &z);
+    chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+async fn upload(ui: &mut Ui, host: &DirHost, account: &str, name: &str, bytes: Vec<u8>) -> String {
+    host.put_file(name, bytes);
+    ui.request::<p::MediaUpload>(
+        Some(account),
+        UploadParams {
+            file: FileRef {
+                id: name.to_owned(),
+            },
+            mime_type: "image/png".to_owned(),
+            progress: None,
+        },
+    )
+    .await
+    .url
+}
+
+fn send(room_id: &str, content: Value) -> SendParams {
+    SendParams {
+        room_id: room_id.to_owned(),
+        focus: Focus::Live,
+        show_hidden: false,
+        content,
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    }
+}
+
+/// Waits until `has` holds, polling the store.
+async fn until_stored(what: &str, mut has: impl FnMut() -> bool) -> Duration {
+    let started = Instant::now();
+    while !has() {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "{what}: not pre-fetched in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    started.elapsed()
+}
+
+fn stored(service: &Service, account: &str, mxc: &str, format: &Format) -> bool {
+    service.store().has(account, mxc, format).unwrap()
+}
+
+const TIMELINE: Format = Format::Thumbnail {
+    crop: false,
+    width: 600,
+    height: 800,
+};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn media_others_post_is_prefetched_as_it_arrives() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 28, "this test needs accounts 26 and 27");
+    let sender_dir = data_dir("prefetch-sender");
+    let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender = login(&mut sender_ui, &homeserver, &accounts[27]).await;
+    let dir = data_dir("prefetch");
+    let (backend, host, service) = start_prefetching(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[26]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+
+    // A plain room: a picture with its own thumbnail, and one without,
+    // whose thumbnail the homeserver makes.
+    let room_id = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({ "name": "Gallery" }),
+    )
+    .await;
+    let picture = upload(&mut sender_ui, &sender_host, &sender, "p1", png(64, 48, 1)).await;
+    let thumb = upload(&mut sender_ui, &sender_host, &sender, "t1", png(16, 12, 2)).await;
+    let bare = upload(
+        &mut sender_ui,
+        &sender_host,
+        &sender,
+        "p2",
+        png(1200, 900, 3),
+    )
+    .await;
+    let sent_at = Instant::now();
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &room_id,
+                json!({
+                    "msgtype": "m.image", "body": "p1.png", "url": picture,
+                    "info": { "mimetype": "image/png", "w": 64, "h": 48,
+                              "thumbnail_url": thumb,
+                              "thumbnail_info": { "mimetype": "image/png", "w": 16, "h": 12 } },
+                }),
+            ),
+        )
+        .await;
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &room_id,
+                json!({ "msgtype": "m.image", "body": "p2.png", "url": bare,
+                        "info": { "mimetype": "image/png", "w": 1200, "h": 900 } }),
+            ),
+        )
+        .await;
+    let thumb_took = until_stored("the event's thumbnail", || {
+        stored(&service, &me, &thumb, &Format::File)
+    })
+    .await;
+    until_stored("the picture", || {
+        stored(&service, &me, &picture, &Format::File)
+    })
+    .await;
+    until_stored("the homeserver's thumbnail", || {
+        stored(&service, &me, &bare, &TIMELINE)
+    })
+    .await;
+    until_stored("the picture without a thumbnail", || {
+        stored(&service, &me, &bare, &Format::File)
+    })
+    .await;
+    eprintln!(
+        "pre-fetched: thumbnail {thumb_took:?} after it was looked for, all {:?} after sending",
+        sent_at.elapsed()
+    );
+    // A smaller timeline thumbnail (a window at a pixel ratio of 1) is
+    // answered by the one kept.
+    assert!(stored(
+        &service,
+        &me,
+        &bare,
+        &Format::Thumbnail {
+            crop: false,
+            width: 300,
+            height: 400
+        }
+    ));
+    let usage = service.store().usage();
+    assert_eq!(usage[Pool::Thumb as usize].entries, 2);
+    assert_eq!(usage[Pool::Full as usize].entries, 2);
+    assert!(service.used(Period::Hour) > 0, "what came in is counted");
+
+    // The account's own pictures are not fetched.
+    let own = upload(&mut ui, &host, &me, "own", png(8, 8, 4)).await;
+    ui.request::<p::TimelineSend>(
+        Some(&me),
+        send(
+            &room_id,
+            json!({ "msgtype": "m.image", "body": "own.png", "url": own }),
+        ),
+    )
+    .await;
+
+    // An encrypted room: the files are kept as the homeserver has them.
+    let secret_room = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({
+            "name": "Vault",
+            "initial_state": [{
+                "type": "m.room.encryption", "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    let sender_timeline = sender_ui
+        .subscribe::<p::Timeline>(Some(&sender), live_timeline(&secret_room))
+        .await;
+    sender_host.put_file("secret", png(80, 60, 5));
+    sender_host.put_file("secret-thumb", png(20, 15, 6));
+    sender_ui
+        .request::<p::TimelineSendAttachment>(
+            Some(&sender),
+            SendAttachmentParams {
+                room_id: secret_room.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                file: FileRef {
+                    id: "secret".to_owned(),
+                },
+                filename: "secret.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+                content: json!({ "info": { "w": 80, "h": 60 } }),
+                thumbnail: Some(AttachmentThumbnail {
+                    file: FileRef {
+                        id: "secret-thumb".to_owned(),
+                    },
+                    mime_type: "image/png".to_owned(),
+                    width: 20,
+                    height: 15,
+                }),
+                reply_to: None,
+                txn_id: None,
+                direct: None,
+            },
+        )
+        .await;
+    let (file_url, thumb_url, item_id, file_json) = sender_ui
+        .wait(sender_timeline, "the encrypted picture sent", |r| {
+            let item = r.list.iter().find(|item| {
+                item["body"]["content"]["body"] == "secret.png" && item["eventId"].is_string()
+            })?;
+            let content = &item["body"]["content"];
+            Some((
+                content["file"]["url"].as_str()?.to_owned(),
+                content["info"]["thumbnail_file"]["url"]
+                    .as_str()?
+                    .to_owned(),
+                item["id"].as_str()?.to_owned(),
+                content["file"].clone(),
+            ))
+        })
+        .await;
+    until_stored("the encrypted thumbnail", || {
+        stored(&service, &me, &thumb_url, &Format::File)
+    })
+    .await;
+    until_stored("the encrypted picture", || {
+        stored(&service, &me, &file_url, &Format::File)
+    })
+    .await;
+    // Kept as sent: what the store holds is the ciphertext, not the picture.
+    let kept = service
+        .store()
+        .get(&me, &file_url, &Format::File, 0)
+        .unwrap()
+        .unwrap();
+    assert!(kept.encrypted);
+    assert!(!kept.body.starts_with(b"\x89PNG"), "kept encrypted");
+    // The media route answers from it, decrypted with the event's key.
+    let encrypted = MediaRequestParameters {
+        source: MediaSource::Encrypted(Box::new(
+            serde_json::from_value(file_json.clone()).unwrap(),
+        )),
+        format: MediaFormat::File,
+    };
+    let started = Instant::now();
+    let opened = backend.media_content(&me, &encrypted).await.unwrap();
+    eprintln!(
+        "an encrypted picture from the pre-fetch in {:?}",
+        started.elapsed()
+    );
+    assert_eq!(opened, png(80, 60, 5));
+    // A key that is not the event's opens nothing from it: the homeserver
+    // is asked, and its answer does not open with it either.
+    let mut wrong = file_json.clone();
+    wrong["key"]["k"] = json!("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    let wrong = MediaRequestParameters {
+        source: MediaSource::Encrypted(Box::new(serde_json::from_value(wrong).unwrap())),
+        format: MediaFormat::File,
+    };
+    if let Ok(body) = backend.media_content(&me, &wrong).await {
+        assert_ne!(body, png(80, 60, 5));
+    }
+
+    // A redaction deletes what was kept of the event at once.
+    sender_ui
+        .request::<p::TimelineRedact>(
+            Some(&sender),
+            RedactParams {
+                room_id: secret_room.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id,
+                reason: None,
+            },
+        )
+        .await;
+    until_stored("the redacted picture to be gone", || {
+        !stored(&service, &me, &file_url, &Format::File)
+            && !stored(&service, &me, &thumb_url, &Format::File)
+    })
+    .await;
+
+    // Switched off, nothing new is fetched.
+    service.set_settings(Settings::default()).unwrap();
+    let late = upload(&mut sender_ui, &sender_host, &sender, "p3", png(32, 32, 7)).await;
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &room_id,
+                json!({ "msgtype": "m.image", "body": "p3.png", "url": late }),
+            ),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        !stored(&service, &me, &late, &Format::File),
+        "off fetches nothing"
+    );
+    assert!(
+        !stored(&service, &me, &own, &Format::File),
+        "own media is not fetched"
+    );
+    assert!(!stored(&service, &me, &own, &TIMELINE));
+
+    // Signing out deletes everything kept for the account.
+    assert!(service.store().usage()[Pool::Full as usize].entries > 0);
+    ui.request::<p::AuthLogout>(Some(&me), Empty {}).await;
+    until_stored("the account's media to be gone", || {
+        service.store().usage().iter().all(|pool| pool.entries == 0)
+    })
+    .await;
+}
+
+/// A homeserver that answers the pre-fetch's media requests with 429 and a
+/// stated wait: nothing is asked of it before that wait is over, and the
+/// pictures come once it answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_homeserver_that_asks_to_wait_is_given_the_time() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 30, "this test needs accounts 28 and 29");
+    let refusing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let rule_refusing = refusing.clone();
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if seen.path.contains("/media/")
+            && seen.method == "GET"
+            && rule_refusing.load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Verdict::AnswerWith(
+                429,
+                vec![("Retry-After", "4".to_owned())],
+                json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "slow down" }),
+            );
+        }
+        Verdict::Forward
+    })
+    .await;
+    let sender_dir = data_dir("prefetch-429-sender");
+    let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender = login(&mut sender_ui, &homeserver, &accounts[29]).await;
+    let dir = data_dir("prefetch-429");
+    let (backend, _host, service) = start_prefetching(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[28]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({ "name": "Busy" }),
+    )
+    .await;
+    let mut urls = Vec::new();
+    for n in 0..3u8 {
+        let url = upload(
+            &mut sender_ui,
+            &sender_host,
+            &sender,
+            &format!("b{n}"),
+            png(40, 30, n),
+        )
+        .await;
+        sender_ui
+            .request::<p::TimelineSend>(
+                Some(&sender),
+                send(
+                    &room_id,
+                    json!({ "msgtype": "m.image", "body": format!("b{n}.png"), "url": url }),
+                ),
+            )
+            .await;
+        urls.push(url);
+    }
+    // The first refusal, then the stated wait with nothing asked.
+    let started = Instant::now();
+    while proxy.count("/media/") == 0 {
+        assert!(started.elapsed() < PATIENCE, "the pre-fetch never asked");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let times = proxy.times("/media/");
+    let first = times[0];
+    let early = times
+        .iter()
+        .filter(|at| {
+            at.duration_since(first) > Duration::from_millis(500)
+                && at.duration_since(first) < Duration::from_millis(3500)
+        })
+        .count();
+    assert_eq!(early, 0, "asked again within the stated wait: {times:?}");
+    refusing.store(false, std::sync::atomic::Ordering::SeqCst);
+    for url in &urls {
+        until_stored("a picture after the wait", || {
+            stored(&service, &me, url, &Format::File)
+        })
+        .await;
+    }
+    // Answered from the store: the homeserver is not asked.
+    refusing.store(true, std::sync::atomic::Ordering::SeqCst);
+    let asked = proxy.count("/media/");
+    let served = backend
+        .media_content(
+            &me,
+            &MediaRequestParameters {
+                source: MediaSource::Plain(urls[0].as_str().into()),
+                format: MediaFormat::File,
+            },
+        )
+        .await
+        .expect("served from the pre-fetch");
+    assert_eq!(served, png(40, 30, 0));
+    assert_eq!(proxy.count("/media/"), asked, "the homeserver was asked");
+    let after = proxy.times("/media/");
+    let second = after
+        .iter()
+        .find(|at| at.duration_since(first) > Duration::from_millis(500))
+        .expect("asked again");
+    assert!(
+        second.duration_since(first) >= Duration::from_millis(3900),
+        "the wait of 4 s was kept: {:?}",
+        second.duration_since(first)
+    );
+    drop(backend);
+}
+
+/// A homeserver that drops every connection: the pre-fetch backs off
+/// (doubling from 2 s, one burst counting once) instead of asking again
+/// and again, and fetches at full speed once it is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_homeserver_that_does_not_answer_is_not_pressed() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 31, "this test needs accounts 30 and 29");
+    let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let rule_silent = silent.clone();
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if seen.path.contains("/media/") && rule_silent.load(std::sync::atomic::Ordering::SeqCst) {
+            return Verdict::Drop;
+        }
+        Verdict::Forward
+    })
+    .await;
+    let sender_dir = data_dir("prefetch-silent-sender");
+    let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender = login(&mut sender_ui, &homeserver, &accounts[29]).await;
+    let dir = data_dir("prefetch-silent");
+    let (backend, _host, service) = start_prefetching(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[30]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({ "name": "Quiet" }),
+    )
+    .await;
+    silent.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut urls = Vec::new();
+    for n in 0..8u8 {
+        let url = upload(
+            &mut sender_ui,
+            &sender_host,
+            &sender,
+            &format!("s{n}"),
+            png(40, 30, n),
+        )
+        .await;
+        sender_ui
+            .request::<p::TimelineSend>(
+                Some(&sender),
+                send(
+                    &room_id,
+                    json!({ "msgtype": "m.image", "body": format!("s{n}.png"), "url": url }),
+                ),
+            )
+            .await;
+        urls.push(url);
+    }
+    let started = Instant::now();
+    while proxy.count("/media/") == 0 {
+        assert!(started.elapsed() < PATIENCE, "the pre-fetch never asked");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    // 16 fetches waiting (a thumbnail and the file of each), at most 8 at
+    // once; with resends of a dropped connection each fetch is asked up to
+    // a few times. Pauses of 2, 4, 8 s leave room for at most four bursts in
+    // 20 s; without them it would be hundreds.
+    let asked = proxy.count("/media/");
+    eprintln!("asked {asked} times in 20 s of dropped connections");
+    assert!(
+        asked <= 4 * 8 * 4,
+        "pressed a homeserver that does not answer: {asked}"
+    );
+    silent.store(false, std::sync::atomic::Ordering::SeqCst);
+    // Items tried three times are dropped (they load on demand); a picture
+    // posted now comes at once.
+    let url = upload(
+        &mut sender_ui,
+        &sender_host,
+        &sender,
+        "back",
+        png(40, 30, 99),
+    )
+    .await;
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &room_id,
+                json!({ "msgtype": "m.image", "body": "back.png", "url": url }),
+            ),
+        )
+        .await;
+    until_stored("a picture once the homeserver is back", || {
+        stored(&service, &me, &url, &Format::File)
+    })
+    .await;
+    drop(backend);
+}

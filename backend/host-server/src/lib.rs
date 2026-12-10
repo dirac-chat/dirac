@@ -144,7 +144,8 @@ impl Server {
             DirHost::new(&root, config.device_name.clone())
                 .with_kind(HostKind::Bouncer)
                 .with_proxy(config.proxy.clone())
-                .with_store_key(store_key),
+                .with_store_key(store_key)
+                .with_prefetch()?,
         );
         host.take_root_lock(ROOT_LOCK_PATIENCE)?;
         let backend = Backend::start(host.clone())

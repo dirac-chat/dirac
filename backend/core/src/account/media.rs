@@ -71,10 +71,15 @@ impl Active {
     /// Asked for again when the connection drops before the answer
     /// ([`crate::error::RESENDS`]).
     pub(super) async fn media_content(&self, request: &MediaRequestParameters) -> Result<Vec<u8>> {
+        let _waiting = self.waiting_for_media();
         if let MediaSource::Plain(uri) = &request.source
             && let Some(media_id) = local_media_id(uri.as_str())
         {
             return Ok(self.local_media(media_id).await?.0);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(body) = self.prefetched(request).await? {
+            return Ok(body);
         }
         let mut resends = crate::error::RESENDS.iter();
         loop {
@@ -109,6 +114,23 @@ impl Active {
             .map_err(|e| BackendError::internal(format!("reading a queued file: {e}")))?
             .ok_or_else(|| BackendError::not_found("no such queued file"))?;
         Ok((data, self.timelines.local_media_type(&uri)))
+    }
+}
+
+/// A request for media the user waits on, under way (`Active::media_waiting`).
+pub(super) struct WaitingForMedia<'a>(&'a tokio::sync::watch::Sender<usize>);
+
+impl Drop for WaitingForMedia<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|n| *n = n.saturating_sub(1));
+    }
+}
+
+impl Active {
+    /// Counts a request for media the user waits on until the guard goes.
+    pub(super) fn waiting_for_media(&self) -> WaitingForMedia<'_> {
+        self.media_waiting.send_modify(|n| *n += 1);
+        WaitingForMedia(&self.media_waiting)
     }
 }
 

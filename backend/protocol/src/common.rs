@@ -193,6 +193,8 @@ pub enum Capability {
     /// `auth.loginSso`: single sign-on in the system's browser, back to the
     /// backend on a loopback address.
     SsoLoopback,
+    /// `prefetch.*`: the media pre-fetch.
+    MediaPrefetch,
 }
 
 /// The result of `app.hello`, the first command a UI sends.

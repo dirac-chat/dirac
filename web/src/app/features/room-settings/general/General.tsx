@@ -13,6 +13,8 @@ import {
   RoomPublish,
   RoomUpgrade,
 } from '../../common-settings/general';
+import { useAppBackend } from '../../../components/BackendLoader';
+import { RoomPrefetch } from './RoomPrefetch';
 
 type GeneralProps = {
   requestClose: () => void;
@@ -20,6 +22,7 @@ type GeneralProps = {
 };
 export function General({ requestClose, dismissSettings }: GeneralProps) {
   const permissions = useSettingsPermissions();
+  const prefetch = useAppBackend().capabilities.includes('mediaPrefetch');
 
   return (
     <Page>
@@ -47,6 +50,7 @@ export function General({ requestClose, dismissSettings }: GeneralProps) {
                 <RoomEncryption permissions={permissions} />
                 <RoomPublish permissions={permissions} />
               </Box>
+              {prefetch && <RoomPrefetch />}
               <Box direction="Column" gap="100">
                 <Text size="L400">Addresses</Text>
                 <RoomPublishedAddresses permissions={permissions} />

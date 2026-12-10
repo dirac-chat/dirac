@@ -7,8 +7,8 @@ use ts_rs::{TS, TypeVisitor};
 
 use crate::{
     accounts::*, auth::*, calls::*, common::*, crypto::*, devices::*, media::*, notifications::*,
-    presence::*, profile::*, push::*, rooms::*, search::*, session::Session, timeline::*,
-    typescript::Collector, verification::*,
+    prefetch::*, presence::*, profile::*, push::*, rooms::*, search::*, session::Session,
+    timeline::*, typescript::Collector, verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -229,6 +229,13 @@ commands! {
     /// every start. Fails `unsupported` where pushes do not reach the
     /// backend (the web).
     "push.setToken" => PushSetToken(SetPushTokenParams) -> (), App;
+    /// The media pre-fetch's settings, usage and pause, on hosts with
+    /// `mediaPrefetch`; elsewhere it fails `unsupported`.
+    "prefetch.state" => PrefetchGetState(Empty) -> PrefetchState, App;
+    /// Replaces the pre-fetch settings; smaller storage is cleaned at once.
+    "prefetch.setSettings" => PrefetchSetSettings(PrefetchSettings) -> (), App;
+    /// Deletes everything pre-fetched, for every account.
+    "prefetch.clear" => PrefetchClear(Empty) -> (), App;
 
     /// Resolves what the user typed to a homeserver and what it offers.
     "auth.discover" => AuthDiscover(DiscoverParams) -> ServerInfo, Account;
@@ -311,6 +318,10 @@ commands! {
     "room.create" => RoomCreate(CreateRoomParams) -> RoomIdResult, Account;
     "room.join" => RoomJoin(JoinParams) -> RoomIdResult, Account;
     "room.leave" => RoomLeave(RoomParams) -> (), Account;
+    /// The room's own pre-fetch choice; `default` where it has none.
+    "prefetch.roomChoice" => PrefetchRoomChoice(RoomParams) -> RoomPrefetch, Account;
+    /// `never` deletes what was pre-fetched of the room.
+    "prefetch.setRoomChoice" => PrefetchSetRoomChoice(SetRoomPrefetchParams) -> (), Account;
     "room.forget" => RoomForget(RoomParams) -> (), Account;
     /// Invites a user. When the room's history is visible to new members,
     /// its keys are sent to the invitee once the invite is taken (MSC4268).

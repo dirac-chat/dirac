@@ -336,7 +336,7 @@ cancelled: boolean, };
 /**
  * What this host can do. The UI branches on these, never on the platform.
  */
-export type Capability = "localSearch" | "pushNotifications" | "mediaCache" | "imageCompression" | "widgetDriver" | "ssoLoopback";
+export type Capability = "localSearch" | "pushNotifications" | "mediaCache" | "imageCompression" | "widgetDriver" | "ssoLoopback" | "mediaPrefetch";
 
 /**
  * A value before and after a profile change.
@@ -1569,6 +1569,81 @@ export type PollVotes = { answerId: string, count: number,
 voters: Array<string>, };
 
 /**
+ * Why nothing is fetched now, when the feature is on.
+ */
+export type PrefetchPause = { "t": "limitReached", until: number, } | { "t": "metered" };
+
+/**
+ * The period the network limit counts in, by the calendar of the machine
+ * the backend runs on.
+ */
+export type PrefetchPeriod = "hour" | "day" | "week" | "month";
+
+/**
+ * What one of the cache's pools holds.
+ */
+export type PrefetchPool = { bytes: number,
+/**
+ * How much it may hold.
+ */
+budget: number, items: number, };
+
+export type PrefetchSettings = {
+/**
+ * Off unless the user switches it on.
+ */
+enabled: boolean,
+/**
+ * Bytes kept of pictures, their thumbnails included.
+ */
+pictureStorage: number,
+/**
+ * The largest picture fetched; none for any.
+ */
+pictureLimit?: number,
+/**
+ * Whether videos are fetched too (their posters always are).
+ */
+videos: boolean,
+/**
+ * The largest video fetched.
+ */
+videoLimit: number,
+/**
+ * Bytes kept of videos, apart from pictures.
+ */
+videoStorage: number,
+/**
+ * The most received in a period; none for no limit.
+ */
+networkLimit?: number, networkPeriod: PrefetchPeriod,
+/**
+ * Whether public rooms with many members are fetched from too.
+ */
+largePublicRooms: boolean, };
+
+/**
+ * `prefetch.state`.
+ */
+export type PrefetchState = { settings: PrefetchSettings,
+/**
+ * Received in the current period of `settings.networkPeriod`.
+ */
+used: number,
+/**
+ * Fetched thumbnails.
+ */
+thumbnails: PrefetchPool,
+/**
+ * Thumbnails made here.
+ */
+generated: PrefetchPool,
+/**
+ * Pictures and stickers.
+ */
+pictures: PrefetchPool, videos: PrefetchPool, paused?: PrefetchPause, };
+
+/**
  * What to keep up to date. A subscription with a room stands for its
  * member list, open on screen: every joined member is asked about, a few
  * at a time, and the stream carries each answer. A subscription with
@@ -2074,6 +2149,11 @@ ownPowerLevel?: number, pinnedEventIds: Array<string>, fullyReadEventId?: string
 export type RoomIdResult = { roomId: string, };
 
 export type RoomParams = { roomId: string, };
+
+/**
+ * A room's own choice.
+ */
+export type RoomPrefetch = "default" | "always" | "never";
 
 /**
  * One state event of a room. The `roomState` stream carries every event of
@@ -2715,6 +2795,8 @@ token: string | null,
  */
 gateway?: string, };
 
+export type SetRoomPrefetchParams = { roomId: string, choice: RoomPrefetch, };
+
 export type SetStateParams = { roomId: string, type: string, stateKey: string, content: JsonValue, };
 
 export type Shield = "none" | "unverified" | "unsigned" | "insecure" | "sentInClear";
@@ -3244,6 +3326,9 @@ export interface Commands {
   'accounts.setLabel': { params: SetLabelParams; result: null };
   'accounts.setActive': { params: AccountParams; result: null };
   'push.setToken': { params: SetPushTokenParams; result: null };
+  'prefetch.state': { params: Empty; result: PrefetchState };
+  'prefetch.setSettings': { params: PrefetchSettings; result: null };
+  'prefetch.clear': { params: Empty; result: null };
   'auth.discover': { params: DiscoverParams; result: ServerInfo };
   'auth.loginPassword': { params: LoginPasswordParams; result: LoggedIn };
   'auth.ssoUrl': { params: SsoUrlParams; result: SsoUrl };
@@ -3271,6 +3356,8 @@ export interface Commands {
   'room.create': { params: CreateRoomParams; result: RoomIdResult };
   'room.join': { params: JoinParams; result: RoomIdResult };
   'room.leave': { params: RoomParams; result: null };
+  'prefetch.roomChoice': { params: RoomParams; result: RoomPrefetch };
+  'prefetch.setRoomChoice': { params: SetRoomPrefetchParams; result: null };
   'room.forget': { params: RoomParams; result: null };
   'room.invite': { params: MemberActionParams; result: InviteResult };
   'room.shareHistory': { params: MemberParams; result: HistoryShare };
@@ -3407,6 +3494,9 @@ export const COMMANDS = {
   'accounts.setLabel': { scope: 'app' },
   'accounts.setActive': { scope: 'app' },
   'push.setToken': { scope: 'app' },
+  'prefetch.state': { scope: 'app' },
+  'prefetch.setSettings': { scope: 'app' },
+  'prefetch.clear': { scope: 'app' },
   'auth.discover': { scope: 'account' },
   'auth.loginPassword': { scope: 'account' },
   'auth.ssoUrl': { scope: 'account' },
@@ -3434,6 +3524,8 @@ export const COMMANDS = {
   'room.create': { scope: 'account' },
   'room.join': { scope: 'account' },
   'room.leave': { scope: 'account' },
+  'prefetch.roomChoice': { scope: 'account' },
+  'prefetch.setRoomChoice': { scope: 'account' },
   'room.forget': { scope: 'account' },
   'room.invite': { scope: 'account' },
   'room.shareHistory': { scope: 'account' },

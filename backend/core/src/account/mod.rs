@@ -33,6 +33,8 @@ mod membership;
 mod mentions;
 mod notifications;
 mod placement;
+#[cfg(not(target_family = "wasm"))]
+mod prefetch;
 mod presence;
 pub use presence::set_in_background;
 mod profile;
@@ -369,6 +371,13 @@ pub(crate) struct Active {
     /// When the user last wrote or sent, in milliseconds since the epoch,
     /// see `Active::note_foreground`.
     pub foreground: Mutex<u64>,
+    /// How many requests for media the user waits on are under way: the
+    /// media pre-fetch starts nothing while there are any.
+    pub media_waiting: tokio::sync::watch::Sender<usize>,
+    /// The host's media pre-fetch, where it has one: media requests answer
+    /// from it first.
+    #[cfg(not(target_family = "wasm"))]
+    pub prefetch: Option<Arc<crate::prefetch::Service>>,
     tasks: Tasks,
 }
 
@@ -1919,6 +1928,20 @@ impl Inner {
             Request::RoomLeave(p) => {
                 op!(reply::<RoomLeave>(self.bound(bound).await?.leave(p).await?))
             }
+            #[cfg(not(target_family = "wasm"))]
+            Request::PrefetchRoomChoice(p) => op!(reply::<dirac_protocol::PrefetchRoomChoice>(
+                self.bound(bound).await?.room_prefetch(p)?
+            )),
+            #[cfg(not(target_family = "wasm"))]
+            Request::PrefetchSetRoomChoice(p) => {
+                op!(reply::<dirac_protocol::PrefetchSetRoomChoice>(
+                    self.bound(bound).await?.set_room_prefetch(p).await?
+                ))
+            }
+            #[cfg(target_family = "wasm")]
+            Request::PrefetchRoomChoice(_) | Request::PrefetchSetRoomChoice(_) => op!(Err(
+                BackendError::unsupported("the web app does not pre-fetch media")
+            )),
             Request::RoomForget(p) => {
                 op!(reply::<RoomForget>(
                     self.bound(bound).await?.forget(p).await?

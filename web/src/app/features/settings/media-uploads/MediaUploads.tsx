@@ -9,6 +9,8 @@ import { SettingTile } from '../../../components/setting-tile';
 import { useSetting, useSetSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
+import { useAppBackend } from '../../../components/BackendLoader';
+import { PrefetchSettingsSection } from './Prefetch';
 import {
   COMPRESSION_CATEGORIES,
   DEFAULT_IMAGE_COMPRESSION_SETTINGS,
@@ -235,6 +237,7 @@ type MediaUploadsProps = {
   requestClose: () => void;
 };
 export function MediaUploads({ requestClose }: MediaUploadsProps) {
+  const prefetch = useAppBackend().capabilities.includes('mediaPrefetch');
   return (
     <Page>
       <PageHeader outlined={false}>
@@ -253,6 +256,7 @@ export function MediaUploads({ requestClose }: MediaUploadsProps) {
         <Scroll hideTrack visibility="Hover">
           <PageContent className={SettingsPageContent}>
             <Box direction="Column" gap="700">
+              {prefetch && <PrefetchSettingsSection />}
               <CompressionSettings />
               <MetadataPrivacy />
             </Box>

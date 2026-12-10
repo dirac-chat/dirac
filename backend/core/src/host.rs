@@ -338,6 +338,14 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     fn store_key(&self) -> Option<crate::store_key::StoreKey> {
         None
     }
+
+    /// The media pre-fetch of this host, on one that offers it: the desktop
+    /// app and the server, and only with a store key, since everything it
+    /// keeps is encrypted with it.
+    #[cfg(not(target_family = "wasm"))]
+    fn prefetch(&self) -> Option<std::sync::Arc<crate::prefetch::Service>> {
+        None
+    }
 }
 
 /// What a host needs to fetch an account's media from its homeserver.
@@ -397,6 +405,8 @@ pub mod native {
         /// What the values saved here are sealed with, and the stores
         /// encrypted with (`with_store_key`).
         store_key: Option<StoreKey>,
+        /// The media pre-fetch (`with_prefetch`).
+        prefetch: Option<Arc<crate::prefetch::Service>>,
     }
 
     impl DirHost {
@@ -412,7 +422,28 @@ pub mod native {
                 root_lock: OnceLock::new(),
                 locking: Mutex::new(()),
                 store_key: None,
+                prefetch: None,
             }
+        }
+
+        /// Offers the media pre-fetch, its store in `media-prefetch` under
+        /// the data directory, encrypted with the store key. Without a store
+        /// key there is none: nothing is ever cached in the clear.
+        pub fn with_prefetch(mut self) -> Result<Self, String> {
+            if let Some(key) = &self.store_key {
+                let dir = self.root.join("media-prefetch");
+                self.prefetch = Some(crate::prefetch::Service::open(&dir, key)?);
+            }
+            Ok(self)
+        }
+
+        /// `with_prefetch` with the bookkeeping in the clear (its files still
+        /// sealed with `key`), for tests where SQLite cannot encrypt.
+        #[cfg(feature = "test-hooks")]
+        pub fn with_prefetch_for_tests(mut self, key: &StoreKey) -> Result<Self, String> {
+            let dir = self.root.join("media-prefetch");
+            self.prefetch = Some(crate::prefetch::Service::open_for_tests(&dir, key)?);
+            Ok(self)
         }
 
         /// Encrypts everything this host keeps with `key`: the SDK's stores
@@ -524,6 +555,9 @@ pub mod native {
             if self.opener.is_some() {
                 capabilities.push(Capability::SsoLoopback);
             }
+            if self.prefetch.is_some() {
+                capabilities.push(Capability::MediaPrefetch);
+            }
             capabilities
         }
 
@@ -546,6 +580,15 @@ pub mod native {
             // Both from the location, the one spelling of a path.
             let dir = PathBuf::from(self.store_location(slot, Stores::Legacy));
             let kept = keep.map(|keep| PathBuf::from(self.store_location(slot, keep)));
+            // The account is gone from this host: so is its pre-fetched media.
+            if kept.is_none()
+                && let Some(prefetch) = self.prefetch.clone()
+            {
+                let slot = slot.to_owned();
+                tokio::task::spawn_blocking(move || prefetch.forget_slot(&slot))
+                    .await
+                    .map_err(|e| e.to_string())??;
+            }
             patiently(|| match kept.as_deref() {
                 None => remove_dir(&dir),
                 // A session from before logins had their own: the logins'
@@ -695,6 +738,10 @@ pub mod native {
 
         fn proxy(&self) -> Option<String> {
             self.proxy.clone()
+        }
+
+        fn prefetch(&self) -> Option<Arc<crate::prefetch::Service>> {
+            self.prefetch.clone()
         }
 
         fn store_key(&self) -> Option<StoreKey> {

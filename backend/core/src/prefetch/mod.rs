@@ -5,8 +5,15 @@
 //!
 //! - `evict`: which entries go when a pool is over its budget.
 //! - `store`: the sealed files and their bookkeeping.
+//! - `gate`: how hard one homeserver may be asked.
+//! - `meter`: the network limit's periods.
+//! - `service`: one host's pre-fetch: settings, meter, homeservers.
 
 pub mod evict;
+pub mod gate;
+pub mod meter;
+pub mod service;
 pub mod store;
 
+pub use service::{RoomChoice, Service, Settings};
 pub use store::{Budgets, Cached, Format, Meta, Pool, PoolUsage, Put, Store};

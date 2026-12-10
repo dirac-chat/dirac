@@ -16,6 +16,7 @@ pub mod devices;
 pub mod envelope;
 pub mod media;
 pub mod notifications;
+pub mod prefetch;
 pub mod presence;
 pub mod profile;
 pub mod push;
