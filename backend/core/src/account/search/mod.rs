@@ -3408,42 +3408,64 @@ fn not_there(room: Option<&Room>) -> Option<String> {
     }
 }
 
+/// How many times a page of history is asked for again at once when the
+/// connection drops before its answer, and how long before each.
+const PAGE_RESENDS: [Duration; 2] = [Duration::ZERO, Duration::from_secs(1)];
+
 /// Asks the homeserver for one page of a room's history from `token`,
-/// backwards, once: a homeserver that does not answer gets the job's
+/// backwards: a homeserver that does not answer gets the job's
 /// back-off, and one that limits the rate holds every room of every
 /// account of that homeserver here (`HOLDS`),
-/// rather than the SDK waiting it out behind the scenes.
+/// rather than the SDK waiting it out behind the scenes. A connection that
+/// drops before the answer is not the homeserver's answer: the page is
+/// asked for again at once, on a new connection, a few times
+/// (`PAGE_RESENDS`) before it counts as failed.
 async fn page_of(
     client: &matrix_sdk::Client,
     room_id: &matrix_sdk::ruma::RoomId,
     token: Option<String>,
 ) -> std::result::Result<get_message_events::v3::Response, FetchFailure> {
-    let mut request = get_message_events::v3::Request::new(room_id.to_owned(), Direction::Backward);
-    request.from = token;
-    request.limit = PAGE_LIMIT.into();
-    let sent = client
-        .send(request)
-        .with_request_config(super::auth::at_once().timeout(PAGE_DEADLINE))
-        .into_future();
-    matrix_sdk::timeout::timeout(sent, PAGE_DEADLINE)
-        .await
-        .map_err(|_| FetchFailure::from("The homeserver did not answer in time.".to_owned()))?
-        .map_err(|e| {
-            let error = crate::error::IntoBackendError::into_backend_error(e);
-            FetchFailure {
-                limited: error
-                    .matrix
-                    .as_ref()
-                    .is_some_and(|m| m.status == 429 || m.errcode == "M_LIMIT_EXCEEDED"),
-                wait_ms: error
-                    .matrix
-                    .as_ref()
-                    .and_then(|m| m.retry_after_ms)
-                    .map(u64::from),
-                refused: error.matrix.as_ref().is_some_and(|m| m.status == 400),
-                message: error.message,
+    let mut resends = PAGE_RESENDS.iter();
+    loop {
+        let mut request =
+            get_message_events::v3::Request::new(room_id.to_owned(), Direction::Backward);
+        request.from = token.clone();
+        request.limit = PAGE_LIMIT.into();
+        let sent = client
+            .send(request)
+            .with_request_config(super::auth::at_once().timeout(PAGE_DEADLINE))
+            .into_future();
+        let error = match matrix_sdk::timeout::timeout(sent, PAGE_DEADLINE).await {
+            Err(_) => {
+                return Err(FetchFailure::from(
+                    crate::error::NO_ANSWER_IN_TIME.to_owned(),
+                ));
             }
-        })
+            Ok(Ok(page)) => return Ok(page),
+            Ok(Err(error)) => error,
+        };
+        if crate::error::dropped(&error)
+            && let Some(wait) = resends.next()
+        {
+            tracing::debug!(%room_id, "the connection dropped before a page of history came; asking again");
+            matrix_sdk::sleep::sleep(*wait).await;
+            continue;
+        }
+        let error = crate::error::IntoBackendError::into_backend_error(error);
+        return Err(FetchFailure {
+            limited: error
+                .matrix
+                .as_ref()
+                .is_some_and(|m| m.status == 429 || m.errcode == "M_LIMIT_EXCEEDED"),
+            wait_ms: error
+                .matrix
+                .as_ref()
+                .and_then(|m| m.retry_after_ms)
+                .map(u64::from),
+            refused: error.matrix.as_ref().is_some_and(|m| m.status == 400),
+            message: error.message,
+        });
+    }
 }
 
 /// The events an answer about a room holds where the endpoint asked
@@ -4766,6 +4788,119 @@ mod tests {
         assert_eq!(retry_at(1_000, 1, failure.wait_ms), 91_000);
         assert_eq!(retry_at(1_000, 1, Some(5_000)), 31_000);
         assert_eq!(retry_at(1_000, 1, None), 31_000);
+    }
+
+    /// A homeserver on this device that closes the connection of each of
+    /// the first `drops` requests for history before answering, and
+    /// answers the rest with an empty page; the client signed in there, and
+    /// how many requests for history came.
+    async fn dropping_homeserver(
+        drops: usize,
+    ) -> (matrix_sdk::Client, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use matrix_sdk::{
+            SessionMeta, SessionTokens,
+            authentication::matrix::MatrixSession,
+            ruma::{owned_device_id, owned_user_id},
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let counted = counted.clone();
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 4096];
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buffer[..read]);
+                    let body = if request.contains("/messages") {
+                        if counted.fetch_add(1, Ordering::SeqCst) < drops {
+                            // Gone before a byte of the answer.
+                            return;
+                        }
+                        r#"{"start":"t1","chunk":[]}"#
+                    } else {
+                        r#"{"versions":["v1.11"]}"#
+                    };
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(answer.as_bytes()).await;
+                });
+            }
+        });
+        let client = crate::transport::configure(
+            matrix_sdk::Client::builder().homeserver_url(format!("http://{address}")),
+            None,
+        )
+        .unwrap()
+        .build()
+        .await
+        .unwrap();
+        client
+            .restore_session(MatrixSession {
+                meta: SessionMeta {
+                    user_id: owned_user_id!("@reader:example.org"),
+                    device_id: owned_device_id!("READERDEVICE"),
+                },
+                tokens: SessionTokens {
+                    access_token: "token".to_owned(),
+                    refresh_token: None,
+                },
+            })
+            .await
+            .unwrap();
+        (client, asked)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_of_history_is_asked_again_when_the_connection_drops() {
+        use std::sync::atomic::Ordering;
+
+        let (client, asked) = dropping_homeserver(1).await;
+        let page = tokio::time::timeout(
+            Duration::from_secs(20),
+            page_of(
+                &client,
+                matrix_sdk::ruma::room_id!("!history:example.org"),
+                None,
+            ),
+        )
+        .await
+        .expect("the page came in time");
+        let Ok(page) = page else {
+            panic!("no page came on a new connection");
+        };
+        assert!(page.chunk.is_empty());
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_whose_connection_keeps_dropping_says_so_in_words() {
+        use std::sync::atomic::Ordering;
+
+        let (client, asked) = dropping_homeserver(usize::MAX).await;
+        let failure = tokio::time::timeout(
+            Duration::from_secs(20),
+            page_of(
+                &client,
+                matrix_sdk::ruma::room_id!("!history:example.org"),
+                None,
+            ),
+        )
+        .await
+        .expect("the failure came in time");
+        let Err(failure) = failure else {
+            panic!("a page came");
+        };
+        assert_eq!(asked.load(Ordering::SeqCst), PAGE_RESENDS.len() + 1);
+        assert_eq!(failure.message, crate::error::CONNECTION_LOST);
+        assert!(!failure.limited && !failure.refused);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

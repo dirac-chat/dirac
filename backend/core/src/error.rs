@@ -66,11 +66,73 @@ fn from_http(error: &HttpError) -> BackendError {
         };
     }
     match error {
-        HttpError::Reqwest(_) | HttpError::Transport(_) => connection_error(error, message),
+        HttpError::Reqwest(reqwest) => connection_error(error, unanswered(reqwest)),
+        HttpError::Transport(_) => connection_error(error, CONNECTION_LOST.to_owned()),
         // The access token was refreshed and the request not sent again:
         // sending it anew can succeed, as after a lost connection.
         HttpError::RefreshedNotReplayed => BackendError::new(ErrorCode::Network, message),
         _ => BackendError::internal(message),
+    }
+}
+
+/// What the user is told of a request whose connection to the homeserver
+/// failed before the whole answer came.
+pub(crate) const CONNECTION_LOST: &str = "The connection to the homeserver was lost.";
+
+/// What the user is told of a request the homeserver did not answer within
+/// its time.
+pub(crate) const NO_ANSWER_IN_TIME: &str = "The homeserver did not answer in time.";
+
+/// What the user is told of a request that found no connection to the
+/// homeserver.
+pub(crate) const CANNOT_REACH: &str = "The homeserver cannot be reached.";
+
+/// What the user is told of a request the HTTP client gave up on, in words
+/// rather than the client's own text, which names the address and hides the
+/// reason in its causes; the whole chain goes to the log.
+fn unanswered(error: &matrix_sdk::reqwest::Error) -> String {
+    tracing::info!(error = %causes(error), "a request got no answer");
+    #[cfg(not(target_family = "wasm"))]
+    let cannot_reach = error.is_connect();
+    // The browser does not say.
+    #[cfg(target_family = "wasm")]
+    let cannot_reach = false;
+    if error.is_timeout() {
+        NO_ANSWER_IN_TIME
+    } else if cannot_reach {
+        CANNOT_REACH
+    } else {
+        CONNECTION_LOST
+    }
+    .to_owned()
+}
+
+/// `error` with each of its causes, for the log.
+fn causes(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut said = error.to_string();
+    let mut next = error.source();
+    while let Some(cause) = next {
+        let part = cause.to_string();
+        if !part.is_empty() && !said.ends_with(&part) {
+            said.push_str(": ");
+            said.push_str(&part);
+        }
+        next = cause.source();
+    }
+    said
+}
+
+/// Whether `error` is a request that went out and got no answer because its
+/// connection failed, short of the homeserver's time running out: sending
+/// it again, on a new connection, can be answered. A refused certificate or
+/// redirect is not, nor anything the homeserver answered.
+pub(crate) fn dropped(error: &HttpError) -> bool {
+    match error {
+        HttpError::Reqwest(reqwest) => {
+            !reqwest.is_timeout()
+                && connection_error(reqwest, String::new()).code == ErrorCode::Network
+        }
+        _ => false,
     }
 }
 
@@ -98,7 +160,7 @@ fn connection_error(error: &(dyn std::error::Error + 'static), message: String) 
 /// A request of the backend's own, sent over the HTTP client directly, that
 /// did not get an answer ([`connection_error`]).
 pub(crate) fn from_reqwest(error: &matrix_sdk::reqwest::Error) -> BackendError {
-    connection_error(error, error.to_string())
+    connection_error(error, unanswered(error))
 }
 
 /// Why the homeserver's certificate was refused, when that is what `error`
@@ -301,7 +363,10 @@ mod tests {
             .send()
             .await
             .unwrap_err();
-        assert_eq!(from_reqwest(&error).code, ErrorCode::Network);
+        let said = from_reqwest(&error);
+        assert_eq!(said.code, ErrorCode::Network);
+        // In words, without the address the client names.
+        assert_eq!(said.message, CANNOT_REACH);
     }
 
     #[test]
