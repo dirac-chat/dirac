@@ -706,9 +706,10 @@ const run = async () => {
   await bar().click();
   await bar().fill('beacon lantern harbor signal');
   const measureBar = () => bar().evaluate((field) => {
-    const barBox = field.closest('[data-testid="header-search-bar"]').getBoundingClientRect();
+    const barElement = field.closest('[data-testid="header-search-bar"]');
+    const barBox = barElement.getBoundingClientRect();
     const fieldBox = field.getBoundingClientRect();
-    const clear = field.parentElement.querySelector('button[aria-label="Clear"]').getBoundingClientRect();
+    const clear = barElement.querySelector('button[aria-label="Clear"]').getBoundingClientRect();
     return {
       field: Math.round(fieldBox.width),
       barInWindow: barBox.right <= window.innerWidth + 0.5,
@@ -717,7 +718,7 @@ const run = async () => {
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
       // A chip is whole, its label readable (at least eight characters or
       // all of it), or not shown at all.
-      chips: [...field.parentElement.querySelectorAll('[data-search-chip]')].map((chip) => {
+      chips: [...barElement.querySelectorAll('[data-search-chip]')].map((chip) => {
         const box = chip.getBoundingClientRect();
         const holder = chip.parentElement.getBoundingClientRect();
         const label = chip.querySelector('p, span') ?? chip;
@@ -832,25 +833,40 @@ const run = async () => {
     async () => ((await bar().getAttribute('placeholder')) ?? '').includes(longName),
     { timeout: 30_000 }
   );
-  const placeholder = await bar().evaluate((field) => {
-    const style = getComputedStyle(field);
-    const shown = getComputedStyle(field, '::placeholder');
-    const canvas = document.createElement('canvas').getContext('2d');
-    canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-    const box = field.getBoundingClientRect();
-    return {
-      textWidth: Math.round(canvas.measureText(field.getAttribute('placeholder') ?? '').width),
-      fieldWidth: Math.round(field.clientWidth),
-      scrolls: field.scrollWidth > field.clientWidth + 1,
-      inBar: box.right <= field.closest('[data-testid="header-search-bar"]').getBoundingClientRect().right + 0.5,
-      overflow: style.textOverflow,
-      placeholderOverflow: shown.textOverflow,
-    };
-  });
-  assert.ok(placeholder.textWidth > placeholder.fieldWidth, `a long placeholder: ${JSON.stringify(placeholder)}`);
-  assert.ok(!placeholder.scrolls && placeholder.inBar, `the placeholder stays in its field: ${JSON.stringify(placeholder)}`);
-  assert.equal(placeholder.overflow, 'ellipsis');
-  assert.equal(placeholder.placeholderOverflow, 'ellipsis');
+  // The placeholder is drawn over the field (browsers drop the ellipsis of a
+  // field's own placeholder while it has focus): it ends in an ellipsis
+  // inside the field, unfocused and focused.
+  const measurePlaceholder = () =>
+    bar().evaluate((field) => {
+      const drawn = field.parentElement.querySelector('span[aria-hidden]');
+      if (!drawn) return { drawn: false };
+      const style = getComputedStyle(drawn);
+      const box = drawn.getBoundingClientRect();
+      const fieldBox = field.getBoundingClientRect();
+      const barBox = field.closest('[data-testid="header-search-bar"]').getBoundingClientRect();
+      return {
+        drawn: true,
+        text: drawn.textContent,
+        cut: drawn.scrollWidth > drawn.clientWidth + 1,
+        overflow: style.textOverflow,
+        inField: box.left >= fieldBox.left - 0.5 && box.right <= fieldBox.right + 0.5,
+        inBar: box.right <= barBox.right + 0.5,
+        // The field's own placeholder is not drawn beside it.
+        ownHidden: getComputedStyle(field, '::placeholder').color === 'rgba(0, 0, 0, 0)',
+      };
+    });
+  const placeholderFits = (shown) => {
+    assert.ok(shown.drawn && shown.text.includes(longName), `drawn: ${JSON.stringify(shown)}`);
+    assert.ok(shown.cut && shown.overflow === 'ellipsis', `ends in an ellipsis: ${JSON.stringify(shown)}`);
+    assert.ok(shown.inField && shown.inBar, `stays in its field: ${JSON.stringify(shown)}`);
+    assert.ok(shown.ownHidden, `one placeholder: ${JSON.stringify(shown)}`);
+  };
+  const placeholder = await measurePlaceholder();
+  placeholderFits(placeholder);
+  await bar().focus();
+  placeholderFits(await measurePlaceholder());
+  await p.keyboard.press('Escape');
+  await p.keyboard.press('Escape');
   await me.setState(space, 'm.room.name', '', { name: 'Harbor' });
   await eventually(
     async () => !((await bar().getAttribute('placeholder')) ?? '').includes(longName),
