@@ -485,10 +485,13 @@ const report = () => {
     kinds: [...kept.kinds],
     paths: [...kept.paths],
   }));
-  const webrtc = recorder.rtc.map(({ frame, ...entry }) => ({
-    frame: frame && new URL(frame).pathname,
-    ...entry,
-  }));
+  const webrtc = recorder.rtc.map(
+    ({ frame, ...entry }) =>
+      /** @type {{ phase: string, kind: string, frame?: string, [key: string]: any }} */ ({
+        frame: frame && new URL(frame).pathname,
+        ...entry,
+      })
+  );
   const links = [
     ...new Map(elsewhere.map((entry) => [`${entry.tag} ${entry.url}`, entry])).values(),
   ];

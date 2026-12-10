@@ -155,8 +155,8 @@ export const trafficRecorder = async () => {
           .filter((line) => line.startsWith('a=candidate:'))
           .map((line) => line.slice(2));
       class Recorded extends Native {
-        constructor(given, ...rest) {
-          super(given, ...rest);
+        constructor(given) {
+          super(given);
           report(config(given));
           this.addEventListener('icecandidate', (event) => {
             if (event.candidate?.candidate) {
@@ -192,21 +192,21 @@ export const trafficRecorder = async () => {
           return super.setConfiguration(given);
         }
 
-        addIceCandidate(candidate, ...rest) {
+        addIceCandidate(candidate) {
           if (candidate?.candidate) report({ kind: 'remote', candidate: candidate.candidate });
-          return super.addIceCandidate(candidate, ...rest);
+          return super.addIceCandidate(candidate);
         }
 
-        setRemoteDescription(description, ...rest) {
+        setRemoteDescription(description) {
           candidates(description?.sdp).forEach((candidate) =>
             report({ kind: 'remote', candidate })
           );
-          return super.setRemoteDescription(description, ...rest);
+          return super.setRemoteDescription(description);
         }
 
-        setLocalDescription(description, ...rest) {
+        setLocalDescription(description) {
           candidates(description?.sdp).forEach((candidate) => report({ kind: 'local', candidate }));
-          return super.setLocalDescription(description, ...rest);
+          return super.setLocalDescription(description);
         }
       }
       window.RTCPeerConnection = Recorded;
