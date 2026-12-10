@@ -1,5 +1,7 @@
 import React, {
   ChangeEventHandler,
+  createContext,
+  useContext,
   MouseEventHandler,
   useCallback,
   useEffect,
@@ -63,12 +65,61 @@ import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 
+/**
+ * People the pickers offer besides those this device's index knows: the
+ * members of the rooms in view, for rooms the index does not search.
+ */
+export const SearchPeopleContext = createContext<readonly string[]>([]);
+
+const USER_ID = /^@[^\s:]+:[^\s]+$/u;
+const DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/u;
+
+/**
+ * What a picker lists: what was found, with the people in view who match
+ * what is typed, and first what is typed itself where it is a whole user
+ * ID (or a site), so that anyone can be picked, also from rooms the index
+ * does not search.
+ */
+export const withTyped = (
+  found: readonly string[],
+  query: string,
+  kind: 'person' | 'domain',
+  people: readonly string[] = []
+): string[] => {
+  const typed = kind === 'domain' ? query.trim().toLowerCase() : query.trim();
+  const needle = typed.toLowerCase();
+  const shown = [...found];
+  if (kind === 'person') {
+    people
+      .filter((userId) => !needle || userId.toLowerCase().includes(needle))
+      .forEach((userId) => {
+        if (!shown.includes(userId)) shown.push(userId);
+      });
+  }
+  const whole = kind === 'person' ? USER_ID.test(typed) : DOMAIN.test(typed);
+  if (whole && !shown.includes(typed)) shown.unshift(typed);
+  return shown;
+};
+
+/** What opens a picker: given the handler that opens it. */
+export type PickerTrigger = (open: MouseEventHandler<HTMLButtonElement>) => React.ReactNode;
+
 type OrderButtonProps = {
   order?: string;
   onChange: (order?: string) => void;
   allowOldest?: boolean;
+  /** What sorting by relevance does here, where it needs saying. */
+  rankNote?: string;
+  /** What oldest first leaves out here, where it needs saying. */
+  oldestNote?: string;
 };
-function OrderButton({ order, onChange, allowOldest }: OrderButtonProps) {
+export function OrderButton({
+  order,
+  onChange,
+  allowOldest,
+  rankNote,
+  oldestNote,
+}: OrderButtonProps) {
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const rankOrder = order === SearchOrderBy.Rank;
   const oldestOrder = order === SearchOrderOldest;
@@ -128,6 +179,18 @@ function OrderButton({ order, onChange, allowOldest }: OrderButtonProps) {
                   <Text size="T300">Oldest</Text>
                 </MenuItem>
               )}
+              {allowOldest && oldestNote && (
+                <Text
+                  size="T200"
+                  priority="300"
+                  style={{
+                    padding: `0 ${config.space.S200} ${config.space.S100}`,
+                    maxWidth: toRem(240),
+                  }}
+                >
+                  {oldestNote}
+                </Text>
+              )}
               <MenuItem
                 onClick={() => setOrder(SearchOrderBy.Rank)}
                 variant="Surface"
@@ -137,6 +200,18 @@ function OrderButton({ order, onChange, allowOldest }: OrderButtonProps) {
               >
                 <Text size="T300">Relevance</Text>
               </MenuItem>
+              {rankNote && (
+                <Text
+                  size="T200"
+                  priority="300"
+                  style={{
+                    padding: `0 ${config.space.S200} ${config.space.S100}`,
+                    maxWidth: toRem(240),
+                  }}
+                >
+                  {rankNote}
+                </Text>
+              )}
             </div>
           </Menu>
         </FocusTrap>
@@ -224,7 +299,7 @@ const describeReactionPredicate = (predicate: ReactionSearchPredicate): string =
   return `${reactionPart} ${senderPart}`;
 };
 
-const getReactionChipLabel = (predicate: ReactionSearchPredicate): string => {
+export const getReactionChipLabel = (predicate: ReactionSearchPredicate): string => {
   if ((predicate.reactions?.length ?? 0) > 0 && predicate.sender) return `by ${predicate.sender}`;
   if ((predicate.reactions?.length ?? 0) > 0) return 'Any reactor';
   if (predicate.sender) return `Any reaction by ${predicate.sender}`;
@@ -256,7 +331,7 @@ function ReactionGlyph({
   return <Text size="T200">{reaction.reactionUnicode ?? 'reaction'}</Text>;
 }
 
-const HAS_OPTIONS = [
+export const HAS_OPTIONS = [
   { key: 'url', label: 'URL' },
   { key: 'image', label: 'Image Attachment' },
   { key: 'video', label: 'Video Attachment' },
@@ -271,8 +346,15 @@ type SelectRoomButtonProps = {
   roomList: string[];
   selectedRooms?: string[];
   onChange: (rooms?: string[]) => void;
+  /** What opens the picker, in place of its chip, as a row of the search bar's menu. */
+  trigger?: PickerTrigger;
 };
-function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButtonProps) {
+export function SelectRoomButton({
+  roomList,
+  selectedRooms,
+  onChange,
+  trigger,
+}: SelectRoomButtonProps) {
   const roomStore = useRooms();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
@@ -427,14 +509,18 @@ function SelectRoomButton({ roomList, selectedRooms, onChange }: SelectRoomButto
         </FocusTrap>
       }
     >
-      <Chip
-        onClick={handleOpenMenu}
-        variant="SurfaceVariant"
-        radii="Pill"
-        before={<Icon size="100" src={Icons.PlusCircle} />}
-      >
-        <Text size="T200">Select Rooms</Text>
-      </Chip>
+      {trigger ? (
+        trigger(handleOpenMenu)
+      ) : (
+        <Chip
+          onClick={handleOpenMenu}
+          variant="SurfaceVariant"
+          radii="Pill"
+          before={<Icon size="100" src={Icons.PlusCircle} />}
+        >
+          <Text size="T200">Select Rooms</Text>
+        </Chip>
+      )}
     </PopOut>
   );
 }
@@ -443,13 +529,25 @@ type SelectAuthorButtonProps = {
   roomScope: string[];
   selectedSenders?: string[];
   onChange: (senders?: string[]) => void;
+  /** What opens the picker, in place of its chip, as a row of the search bar's menu. */
+  trigger?: PickerTrigger;
 };
-function SelectAuthorButton({ roomScope, selectedSenders, onChange }: SelectAuthorButtonProps) {
+export function SelectAuthorButton({
+  roomScope,
+  selectedSenders,
+  onChange,
+  trigger,
+}: SelectAuthorButtonProps) {
   const command = useCommand();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
-  const [authors, setAuthors, stamp] = useStampedState<string[]>([]);
+  const [foundAuthors, setAuthors, stamp] = useStampedState<string[]>([]);
+  const people = useContext(SearchPeopleContext);
+  const authors = useMemo(
+    () => withTyped(foundAuthors, query, 'person', people),
+    [foundAuthors, query, people]
+  );
 
   useEffect(() => {
     if (!menuAnchor) return undefined;
@@ -598,14 +696,18 @@ function SelectAuthorButton({ roomScope, selectedSenders, onChange }: SelectAuth
         </FocusTrap>
       }
     >
-      <Chip
-        onClick={handleOpenMenu}
-        variant="SurfaceVariant"
-        radii="Pill"
-        before={<Icon size="100" src={Icons.PlusCircle} />}
-      >
-        <Text size="T200">Authors</Text>
-      </Chip>
+      {trigger ? (
+        trigger(handleOpenMenu)
+      ) : (
+        <Chip
+          onClick={handleOpenMenu}
+          variant="SurfaceVariant"
+          radii="Pill"
+          before={<Icon size="100" src={Icons.PlusCircle} />}
+        >
+          <Text size="T200">Authors</Text>
+        </Chip>
+      )}
     </PopOut>
   );
 }
@@ -614,17 +716,25 @@ type SelectMentionButtonProps = {
   roomScope: string[];
   selectedMentionedUserIds?: string[];
   onChange: (userIds?: string[]) => void;
+  /** What opens the picker, in place of its chip, as a row of the search bar's menu. */
+  trigger?: PickerTrigger;
 };
-function SelectMentionButton({
+export function SelectMentionButton({
   roomScope,
   selectedMentionedUserIds,
   onChange,
+  trigger,
 }: SelectMentionButtonProps) {
   const command = useCommand();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
-  const [mentionedUsers, setMentionedUsers, stamp] = useStampedState<string[]>([]);
+  const [foundMentioned, setMentionedUsers, stamp] = useStampedState<string[]>([]);
+  const people = useContext(SearchPeopleContext);
+  const mentionedUsers = useMemo(
+    () => withTyped(foundMentioned, query, 'person', people),
+    [foundMentioned, query, people]
+  );
 
   useEffect(() => {
     if (!menuAnchor) return undefined;
@@ -773,14 +883,18 @@ function SelectMentionButton({
         </FocusTrap>
       }
     >
-      <Chip
-        onClick={handleOpenMenu}
-        variant="SurfaceVariant"
-        radii="Pill"
-        before={<Icon size="100" src={Icons.PlusCircle} />}
-      >
-        <Text size="T200">Mentions</Text>
-      </Chip>
+      {trigger ? (
+        trigger(handleOpenMenu)
+      ) : (
+        <Chip
+          onClick={handleOpenMenu}
+          variant="SurfaceVariant"
+          radii="Pill"
+          before={<Icon size="100" src={Icons.PlusCircle} />}
+        >
+          <Text size="T200">Mentions</Text>
+        </Chip>
+      )}
     </PopOut>
   );
 }
@@ -789,13 +903,21 @@ type SelectDomainButtonProps = {
   roomScope: string[];
   selectedDomains?: string[];
   onChange: (domains?: string[]) => void;
+  /** What opens the picker, in place of its chip, as a row of the search bar's menu. */
+  trigger?: PickerTrigger;
 };
-function SelectDomainButton({ roomScope, selectedDomains, onChange }: SelectDomainButtonProps) {
+export function SelectDomainButton({
+  roomScope,
+  selectedDomains,
+  onChange,
+  trigger,
+}: SelectDomainButtonProps) {
   const command = useCommand();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [query, setQuery] = useState('');
-  const [domains, setDomains, stamp] = useStampedState<string[]>([]);
+  const [foundDomains, setDomains, stamp] = useStampedState<string[]>([]);
+  const domains = useMemo(() => withTyped(foundDomains, query, 'domain'), [foundDomains, query]);
 
   useEffect(() => {
     if (!menuAnchor) return undefined;
@@ -935,14 +1057,18 @@ function SelectDomainButton({ roomScope, selectedDomains, onChange }: SelectDoma
         </FocusTrap>
       }
     >
-      <Chip
-        onClick={handleOpenMenu}
-        variant="SurfaceVariant"
-        radii="Pill"
-        before={<Icon size="100" src={Icons.PlusCircle} />}
-      >
-        <Text size="T200">Domains</Text>
-      </Chip>
+      {trigger ? (
+        trigger(handleOpenMenu)
+      ) : (
+        <Chip
+          onClick={handleOpenMenu}
+          variant="SurfaceVariant"
+          radii="Pill"
+          before={<Icon size="100" src={Icons.PlusCircle} />}
+        >
+          <Text size="T200">Domains</Text>
+        </Chip>
+      )}
     </PopOut>
   );
 }
@@ -951,8 +1077,15 @@ type ReactionFilterButtonProps = {
   roomScope: string[];
   reactionFilters?: ReactionSearchFilter;
   onChange: (reactions?: ReactionSearchFilter) => void;
+  /** What opens the picker, in place of its chip, as a row of the search bar's menu. */
+  trigger?: PickerTrigger;
 };
-function ReactionFilterButton({ roomScope, reactionFilters, onChange }: ReactionFilterButtonProps) {
+export function ReactionFilterButton({
+  roomScope,
+  reactionFilters,
+  onChange,
+  trigger,
+}: ReactionFilterButtonProps) {
   const command = useCommand();
   const media = useMediaClient();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -963,7 +1096,12 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
     ReactionOption[]
   >([]);
   const [customReactionLoading, setCustomReactionLoading] = useState(false);
-  const [reactorOptions, setReactorOptions] = useStampedState<string[]>([]);
+  const [foundReactors, setReactorOptions] = useStampedState<string[]>([]);
+  const people = useContext(SearchPeopleContext);
+  const reactorOptions = useMemo(
+    () => withTyped(foundReactors, reactorQuery, 'person', people),
+    [foundReactors, reactorQuery, people]
+  );
   const [reactorLoading, setReactorLoading] = useState(false);
   const [draftReactions, setDraftReactions] = useState<ReactionOption[]>([]);
   const [draftReactor, setDraftReactor] = useState<string>();
@@ -1398,14 +1536,18 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
         </FocusTrap>
       }
     >
-      <Chip
-        onClick={handleOpenMenu}
-        variant="SurfaceVariant"
-        radii="Pill"
-        before={<Icon size="100" src={Icons.PlusCircle} />}
-      >
-        <Text size="T200">Reactions</Text>
-      </Chip>
+      {trigger ? (
+        trigger(handleOpenMenu)
+      ) : (
+        <Chip
+          onClick={handleOpenMenu}
+          variant="SurfaceVariant"
+          radii="Pill"
+          before={<Icon size="100" src={Icons.PlusCircle} />}
+        >
+          <Text size="T200">Reactions</Text>
+        </Chip>
+      )}
     </PopOut>
   );
 }
@@ -1413,8 +1555,10 @@ function ReactionFilterButton({ roomScope, reactionFilters, onChange }: Reaction
 type HasButtonProps = {
   selectedHasTypes?: string[];
   onChange: (hasTypes?: string[]) => void;
+  /** What opens the picker, in place of its chip, as a row of the search bar's menu. */
+  trigger?: PickerTrigger;
 };
-function HasButton({ selectedHasTypes, onChange }: HasButtonProps) {
+export function HasButton({ selectedHasTypes, onChange, trigger }: HasButtonProps) {
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
@@ -1471,14 +1615,18 @@ function HasButton({ selectedHasTypes, onChange }: HasButtonProps) {
         </FocusTrap>
       }
     >
-      <Chip
-        onClick={handleOpenMenu}
-        variant="SurfaceVariant"
-        radii="Pill"
-        before={<Icon size="100" src={Icons.PlusCircle} />}
-      >
-        <Text size="T200">Has</Text>
-      </Chip>
+      {trigger ? (
+        trigger(handleOpenMenu)
+      ) : (
+        <Chip
+          onClick={handleOpenMenu}
+          variant="SurfaceVariant"
+          radii="Pill"
+          before={<Icon size="100" src={Icons.PlusCircle} />}
+        >
+          <Text size="T200">Has</Text>
+        </Chip>
+      )}
     </PopOut>
   );
 }
@@ -1500,8 +1648,17 @@ type DateFilterButtonProps = {
   min?: string;
   max?: string;
   onChange: (value?: string) => void;
+  /** What opens the picker, in place of its chip, as a row of the search bar's menu. */
+  trigger?: PickerTrigger;
 };
-function DateFilterButton({ label, value, min, max, onChange }: DateFilterButtonProps) {
+export function DateFilterButton({
+  label,
+  value,
+  min,
+  max,
+  onChange,
+  trigger,
+}: DateFilterButtonProps) {
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [draftValue, setDraftValue] = useState(value ?? '');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -1513,7 +1670,7 @@ function DateFilterButton({ label, value, min, max, onChange }: DateFilterButton
     }
   }, [menuAnchor, value]);
 
-  if (value) {
+  if (value && !trigger) {
     return (
       <Chip
         variant="Success"
@@ -1522,7 +1679,11 @@ function DateFilterButton({ label, value, min, max, onChange }: DateFilterButton
         before={<Icon size="50" src={Icons.RecentClock} />}
         after={<Icon size="50" src={Icons.Cross} />}
       >
-        <Text size="T200">{`${label}: ${formatDateTimeChipLabel(value, dateFormatString, hour24Clock)}`}</Text>
+        <Text size="T200">{`${label}: ${formatDateTimeChipLabel(
+          value,
+          dateFormatString,
+          hour24Clock
+        )}`}</Text>
       </Chip>
     );
   }
@@ -1584,14 +1745,18 @@ function DateFilterButton({ label, value, min, max, onChange }: DateFilterButton
         </FocusTrap>
       }
     >
-      <Chip
-        variant="SurfaceVariant"
-        radii="Pill"
-        before={<Icon size="100" src={Icons.PlusCircle} />}
-        onClick={handleOpenMenu}
-      >
-        <Text size="T200">{label}</Text>
-      </Chip>
+      {trigger ? (
+        trigger(handleOpenMenu)
+      ) : (
+        <Chip
+          variant="SurfaceVariant"
+          radii="Pill"
+          before={<Icon size="100" src={Icons.PlusCircle} />}
+          onClick={handleOpenMenu}
+        >
+          <Text size="T200">{label}</Text>
+        </Chip>
+      )}
     </PopOut>
   );
 }
@@ -1608,6 +1773,8 @@ type SearchFiltersProps = {
   onOrderChange: (order?: string) => void;
   showOrder?: boolean;
   allowOldest?: boolean;
+  rankNote?: string;
+  oldestNote?: string;
   encryptedFilters?: boolean;
   selectedSenders?: string[];
   onSelectedSendersChange?: (senders?: string[]) => void;
@@ -1640,6 +1807,8 @@ export function SearchFilters({
   onOrderChange,
   showOrder = true,
   allowOldest,
+  rankNote,
+  oldestNote,
   encryptedFilters,
   selectedSenders,
   onSelectedSendersChange,
@@ -1913,7 +2082,13 @@ export function SearchFilters({
               alignSelf: 'flex-start',
             }}
           >
-            <OrderButton order={order} onChange={onOrderChange} allowOldest={allowOldest} />
+            <OrderButton
+              order={order}
+              onChange={onOrderChange}
+              allowOldest={allowOldest}
+              rankNote={rankNote}
+              oldestNote={oldestNote}
+            />
           </div>
         )}
       </div>

@@ -3,7 +3,12 @@ import test from 'node:test';
 import type { RunCommand } from '../../../backend/hooks';
 import type { EventItem } from '../../../backend/protocol.gen';
 import { BackendError } from '../../../backend/client';
-import { currentTextMatches, readPublicSearchPage, recheckPublicHits } from './publicSearch';
+import {
+  FILTERED_PAGES_MAX,
+  currentTextMatches,
+  readPublicSearchPage,
+  recheckPublicHits,
+} from './publicSearch';
 import type { ChangeWatch, ServerSearchPage } from './publicSearch';
 import type { ResultGroup } from './useMessageSearch';
 import { changesSince, resultChanged, unchangedSearchGroups } from './usePublicSearchChanges';
@@ -339,4 +344,100 @@ test('a hit known to have changed stays hidden while it cannot be checked again'
     checked.flatMap(({ items }) => items.map(({ event }) => event.event_id)),
     ['$kept']
   );
+});
+
+test('filters the homeserver cannot apply are applied here, from the message as it reads now', async () => {
+  const picture = {
+    ...kept('picture'),
+    result: {
+      ...kept('picture').result,
+      origin_server_ts: 5,
+      content: { msgtype: 'm.image', body: 'a lighthouse', url: 'mxc://example.org/x' },
+    },
+  };
+  const reacted = kept('reacted');
+  const { command: searching } = backend(
+    { '': { results: [kept('plain'), picture, reacted] } },
+    {
+      $picture: {
+        ...current(picture, 'a lighthouse'),
+        body: { t: 'message', eventType: 'm.room.message', content: picture.result.content },
+      },
+    }
+  );
+  // The reactions come from the homeserver's relations of each message.
+  const command = (async (method: string, args: { path?: string }) => {
+    if (method === 'raw.request' && args.path?.includes('/relations/')) {
+      const chunk = args.path.includes(encodeURIComponent('$reacted'))
+        ? [
+            {
+              sender: '@ola:example.org',
+              origin_server_ts: 2,
+              content: { 'm.relates_to': { rel_type: 'm.annotation', key: '👍' } },
+            },
+          ]
+        : [];
+      return { chunk };
+    }
+    return searching(method as never, args as never);
+  }) as unknown as RunCommand;
+  const pictures = await readPublicSearchPage(command, {
+    ...params,
+    filters: { hasTypes: ['image'] },
+  });
+  assert.deepEqual(
+    pictures.results?.map(({ result }) => result.event_id),
+    ['$picture']
+  );
+  const thumbs = await readPublicSearchPage(command, {
+    ...params,
+    filters: { reactions: { predicates: [{ reactions: [{ canonicalKey: 'u:👍' }] }] } },
+  });
+  assert.deepEqual(
+    thumbs.results?.map(({ result }) => result.event_id),
+    ['$reacted']
+  );
+});
+
+test('a filter that leaves out page after page stops after a bounded number, and says so', async () => {
+  const pages: Record<string, ServerSearchPage> = {};
+  for (let i = 0; i < 30; i += 1) {
+    pages[i === 0 ? '' : `p${i}`] = {
+      next_batch: `p${i + 1}`,
+      results: [
+        { ...kept(`m${i}`), result: { ...kept(`m${i}`).result, origin_server_ts: 100 - i } },
+      ],
+    };
+  }
+  const { command, read } = backend(pages);
+  const page = await readPublicSearchPage(command, {
+    ...params,
+    filters: { mentionedRoom: true },
+  });
+  assert.deepEqual(page.results, []);
+  assert.equal(page.bounded, true);
+  assert.equal(read.length, FILTERED_PAGES_MAX);
+  assert.equal(page.next_batch, `p${FILTERED_PAGES_MAX}`);
+  // How far it read, for the merged list to show what is newer.
+  assert.equal(page.reached, 100 - (FILTERED_PAGES_MAX - 1));
+});
+
+test('newest first, a page older than the earliest date asked for is the last', async () => {
+  const { command, read } = backend({
+    '': {
+      next_batch: 'more',
+      results: [
+        { ...kept('new'), result: { ...kept('new').result, origin_server_ts: 50 } },
+        { ...kept('old'), result: { ...kept('old').result, origin_server_ts: 5 } },
+      ],
+    },
+    more: { results: [kept('older')] },
+  });
+  const page = await readPublicSearchPage(command, { ...params, filters: { afterTs: 10 } });
+  assert.deepEqual(
+    page.results?.map(({ result }) => result.event_id),
+    ['$new']
+  );
+  assert.equal(page.next_batch, undefined);
+  assert.deepEqual(read, ['']);
 });

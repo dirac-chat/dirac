@@ -1,10 +1,20 @@
-import React, { FocusEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
+import React, {
+  FocusEvent,
+  KeyboardEvent,
+  MouseEventHandler,
+  ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Box,
   Chip,
   Icon,
   IconButton,
   Icons,
+  IconSrc,
   Line,
   Menu,
   MenuItem,
@@ -17,6 +27,7 @@ import {
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
+import { memberName, useMembers } from '../../../hooks/useMembers';
 import { aliasOrRoomId } from '../../../state/rooms';
 import {
   getHomeSearchPath,
@@ -27,21 +38,55 @@ import {
 import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
 import type { RoomSummary } from '../../../../backend/protocol.gen';
 import {
+  HAS_OPTIONS,
+  DateFilterButton,
+  HasButton,
+  ReactionFilterButton,
+  SearchPeopleContext,
+  SelectAuthorButton,
+  SelectDomainButton,
+  SelectMentionButton,
+  SelectRoomButton,
+} from '../../message-search/SearchFilters';
+import {
+  FILTER_PARAMS,
+  formatDateTimeLocal,
+  listParam,
+  readFilters,
+  stringifyReactionSearchParam,
+  timeParam,
+  withParam,
+} from '../../message-search/filterValues';
+import { SearchOrderBy, SearchOrderOldest } from '../../message-search/useMessageSearch';
+import { CURSOR_PARAM } from '../../message-search/searchPlace';
+import {
   FILTERS_PARAM,
   SIDE_PARAM,
   fullPageSearch,
   sideSearchFits,
+  useGlobalRooms,
   useRoomWidth,
+  useSideSearchRooms,
   withoutSideSearch,
 } from './sideSearch';
 
-/** The kinds of attachment the bar offers to filter by, as the full filters name them. */
-const HAS_NAMES: Record<string, string> = { image: 'picture', file: 'file', url: 'link' };
-const HAS_CHOICES: Array<[string, string]> = [
-  ['image', 'Has a picture'],
-  ['file', 'Has a file'],
-  ['url', 'Has a link'],
-];
+/** What of the address the bar edits before a search is sent: its scope, filters and order. */
+const DRAFT_PARAMS = ['rooms', 'global', 'order', ...FILTER_PARAMS];
+
+/** The chips the bar shows before the rest are counted in one. */
+const CHIPS_SHOWN = 2;
+
+const draftOf = (params: URLSearchParams): URLSearchParams => {
+  const draft = new URLSearchParams();
+  DRAFT_PARAMS.forEach((key) => {
+    const value = params.get(key);
+    if (value) draft.set(key, value);
+  });
+  return draft;
+};
+
+const shortDate = (ts: number): string =>
+  new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
 type HeaderSearchBarProps = {
   room: RoomSummary;
@@ -53,10 +98,12 @@ type HeaderSearchBarProps = {
 };
 
 /**
- * The search bar of a room's header, above the member list: it searches the
- * room it is in by default, shown as a chip that can be taken away to search
- * the whole space (or Home). Focus opens its main filters below it; Enter
- * opens the results in a column beside the room.
+ * The search bar of a room's header, above the member list. In a space it
+ * searches the whole space by default, else the room it is in. Focus opens
+ * the filters below it, every filter of the full-page search; a filter
+ * chosen shows as a chip in the bar. Enter opens the results in a column
+ * beside the room. Once results show, a filter changed here applies to them
+ * at once.
  */
 export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearchBarProps) {
   const navigate = useNavigate();
@@ -66,20 +113,39 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const space = useRoomSummary(spaceId ?? '');
   const roomStore = useRooms();
   const roomWidth = useRoomWidth();
+  const { rooms: scopeRooms } = useSideSearchRooms();
+  const globalRooms = useGlobalRooms();
+  const members = useMembers(room.roomId);
+  const people = useMemo(() => members.map((member) => member.userId), [members]);
+  // A person as the room calls them, for the chips.
+  const nameOf = (userId: string) => memberName(members.find((m) => m.userId === userId), userId);
   const open = params.get(SIDE_PARAM) === '1';
+  const sent = open && params.has('mode');
+
   // A room in a space searches the whole space, as a server is searched;
   // the room is one choice away. A room in no space searches itself.
-  const sent = open && params.has('mode');
-  const [scope, setScope] = useState<'room' | 'all'>(() => {
-    if (sent) return params.get('rooms') ? 'room' : 'all';
-    return spaceId ? 'all' : 'room';
-  });
+  const initialDraft = () => {
+    if (sent) return draftOf(params);
+    const draft = new URLSearchParams();
+    if (!spaceId) draft.set('rooms', encodeSearchParamValueArray([room.roomId]));
+    return draft;
+  };
+  const [draft, setDraft] = useState<URLSearchParams>(initialDraft);
   const [text, setText] = useState(open ? params.get('term') ?? '' : '');
-  const [has, setHas] = useState<string[]>(
-    open && params.get('has') ? decodeSearchParamValueArray(params.get('has') ?? '') : []
-  );
-  const [mentionsMe, setMentionsMe] = useState(open && params.get('mentionedUser') === 'true');
-  const [rank, setRank] = useState(open && params.get('order') === 'rank');
+  // The address changed (a search sent, a filter changed in the column):
+  // the bar shows it.
+  const {search} = location;
+  const lastSearch = useRef(search);
+  useEffect(() => {
+    if (lastSearch.current === search) return;
+    lastSearch.current = search;
+    if (sent) {
+      setDraft(draftOf(params));
+      setText(params.get('term') ?? '');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search]);
+
   const [anchor, setAnchor] = useState<RectCords>();
   const barRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
@@ -87,29 +153,33 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
 
   const roomName = `${direct ? '@' : '#'}${room.name || room.roomId}`;
   const everywhere = space ? space.name || 'this space' : 'Home';
-  // The index searches what this device indexed; the homeserver what it can
-  // read. The room's own kind decides while it is the scope.
-  // In the room, its own kind picks the search and its filters. Over the
-  // whole space both searches run as one list: the filters only the index
-  // can apply search the encrypted rooms only, and are named so; ranking
-  // is left to the full page, since two searches' ranks do not compare.
-  const encrypted = scope === 'room' ? room.encrypted : true;
-  const wholeSpace = scope === 'all';
+  const thisRoomOnly = draft.get('rooms') === encodeSearchParamValueArray([room.roomId]);
+  const global = draft.get('global') === 'true';
+  const pickedRooms = useMemo(() => {
+    const value = draft.get('rooms');
+    return value ? decodeSearchParamValueArray(value) : [];
+  }, [draft]);
+  let scope: 'room' | 'all' | 'global' = 'all';
+  if (thisRoomOnly) scope = 'room';
+  else if (global) scope = 'global';
+  const roomList = useMemo(() => {
+    const within = global ? globalRooms : scopeRooms;
+    return within.includes(room.roomId) ? within : [...within, room.roomId];
+  }, [global, globalRooms, scopeRooms, room.roomId]);
+  const filters = useMemo(() => readFilters(draft), [draft]);
+  const order = draft.get('order') ?? SearchOrderBy.Recent;
 
-  const showFilters = () => {
-    const rect = barRef.current?.getBoundingClientRect();
-    if (rect) setAnchor(rect);
-  };
-  const submit = (withFilters = false) => {
+  const searchParamsOf = (scoped: URLSearchParams, withFilters = false): URLSearchParams => {
     const next = withoutSideSearch(params);
     next.set(SIDE_PARAM, '1');
     if (text.trim()) next.set('term', text.trim());
-    const roomMode = room.encrypted ? 'encrypted' : 'unencrypted';
-    next.set('mode', scope === 'room' ? roomMode : params.get('mode') ?? 'unencrypted');
-    if (scope === 'room') next.set('rooms', encodeSearchParamValueArray([room.roomId]));
-    if (encrypted && has.length > 0) next.set('has', encodeSearchParamValueArray(has));
-    if (encrypted && mentionsMe) next.set('mentionedUser', 'true');
-    if (rank && scope === 'room') next.set('order', 'rank');
+    next.set('mode', room.encrypted ? 'encrypted' : 'unencrypted');
+    scoped.forEach((value, key) => next.set(key, value));
+    if (withFilters) next.set(FILTERS_PARAM, '1');
+    return next;
+  };
+  const submit = (withFilters = false) => {
+    const next = searchParamsOf(draft, withFilters);
     setAnchor(undefined);
     inputRef.current?.blur();
     onDone?.();
@@ -122,9 +192,26 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       navigate(`${path}?${fullPageSearch(next)}`);
       return;
     }
-    if (withFilters) next.set(FILTERS_PARAM, '1');
     navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
   };
+  // A filter chosen: a chip, and, once results show, a new search at once.
+  const change = (next: URLSearchParams) => {
+    setDraft(next);
+    if (!sent) return;
+    const applied = new URLSearchParams(params);
+    DRAFT_PARAMS.forEach((key) => applied.delete(key));
+    next.forEach((value, key) => applied.set(key, value));
+    applied.delete(CURSOR_PARAM);
+    navigate({ pathname: location.pathname, search: `?${applied.toString()}` }, { replace: true });
+  };
+  const set = (key: string, value?: string) => change(withParam(draft, key, value));
+  const setScope = (next: 'room' | 'all' | 'global') => {
+    let scoped = withParam(withParam(draft, 'rooms'), 'global');
+    if (next === 'room') scoped = withParam(scoped, 'rooms', listParam([room.roomId]));
+    if (next === 'global') scoped = withParam(scoped, 'global', 'true');
+    change(scoped);
+  };
+
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {
       event.preventDefault();
@@ -135,10 +222,17 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       onDone?.();
     }
   };
-  // The filters stay open while the focus is in the bar or in them.
+  const showFilters = () => {
+    const rect = barRef.current?.getBoundingClientRect();
+    if (rect) setAnchor(rect);
+  };
+  // The filters stay open while the focus is in the bar, in them, or in a
+  // picker one of them opened (React carries its events up to the bar).
   const onBlur = (event: FocusEvent) => {
     const next = event.relatedTarget as Node | null;
     if (next && (barRef.current?.contains(next) || popRef.current?.contains(next))) return;
+    if (next && (next as Element).closest?.('[data-search-picker]')) return;
+    if (next && document.getElementById('portalContainer')?.contains(next)) return;
     setAnchor(undefined);
   };
   // Opened from a narrow window's button: focused with its filters showing.
@@ -148,8 +242,78 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     showFilters();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const toggleHas = (kind: string) =>
-    setHas((kinds) => (kinds.includes(kind) ? kinds.filter((k) => k !== kind) : [...kinds, kind]));
+
+  // The chips: the scope, each filter, and an order other than the newest first.
+  const chips: Array<{ label: string; remove: () => void }> = [];
+  if (scope === 'room') chips.push({ label: roomName, remove: () => setScope('all') });
+  if (scope === 'global') chips.push({ label: 'every room', remove: () => setScope('all') });
+  if (scope !== 'room') {
+    pickedRooms.forEach((roomId) =>
+      chips.push({
+        label: `in: ${roomStore.get(roomId)?.name ?? roomId}`,
+        remove: () => set('rooms', listParam(pickedRooms.filter((picked) => picked !== roomId))),
+      })
+    );
+  }
+  filters.senders?.forEach((userId) =>
+    chips.push({
+      label: `from: ${nameOf(userId)}`,
+      remove: () => set('senders', listParam(filters.senders?.filter((s) => s !== userId))),
+    })
+  );
+  filters.mentionedUserIds?.forEach((userId) =>
+    chips.push({
+      label: `mentions: ${nameOf(userId)}`,
+      remove: () =>
+        set('mentions', listParam(filters.mentionedUserIds?.filter((s) => s !== userId))),
+    })
+  );
+  if (filters.mentionedUser) {
+    chips.push({ label: 'mentions you', remove: () => set('mentionedUser') });
+  }
+  if (filters.mentionedRoom) {
+    chips.push({ label: 'mentions @room', remove: () => set('mentionedRoom') });
+  }
+  filters.hasTypes?.forEach((kind) =>
+    chips.push({
+      label: `has: ${(HAS_OPTIONS.find((o) => o.key === kind)?.label ?? kind)
+        .replace(' Attachment', '')
+        .toLowerCase()}`,
+      remove: () => set('has', listParam(filters.hasTypes?.filter((k) => k !== kind))),
+    })
+  );
+  filters.domains?.forEach((domain) =>
+    chips.push({
+      label: `link: ${domain}`,
+      remove: () => set('domains', listParam(filters.domains?.filter((d) => d !== domain))),
+    })
+  );
+  filters.reactions?.predicates.forEach((predicate, index) => {
+    const emoji = (predicate.reactions ?? [])
+      .map((reaction) => reaction.reactionUnicode ?? reaction.shortcode ?? '')
+      .join(' ');
+    const by = predicate.sender ? ` by ${nameOf(predicate.sender)}` : '';
+    chips.push({
+      label: `reacted: ${emoji || 'any'}${by}`,
+      remove: () => {
+        const rest = filters.reactions?.predicates.filter((_, i) => i !== index) ?? [];
+        set(
+          'reactions',
+          stringifyReactionSearchParam(rest.length > 0 ? { predicates: rest } : undefined)
+        );
+      },
+    });
+  });
+  if (filters.afterTs !== undefined) {
+    chips.push({ label: `after: ${shortDate(filters.afterTs)}`, remove: () => set('afterTs') });
+  }
+  if (filters.beforeTs !== undefined) {
+    chips.push({ label: `before: ${shortDate(filters.beforeTs)}`, remove: () => set('beforeTs') });
+  }
+  if (order === SearchOrderOldest)
+    chips.push({ label: 'oldest first', remove: () => set('order') });
+  if (order === SearchOrderBy.Rank)
+    chips.push({ label: 'by relevance', remove: () => set('order') });
 
   const chip = (label: string, remove: () => void) => (
     <Chip
@@ -162,12 +326,71 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       onClick={remove}
       after={<Icon size="50" src={Icons.Cross} />}
       aria-label={`Remove ${label}`}
+      style={{ flexShrink: 0 }}
     >
       <Text size="B300" truncate style={{ maxWidth: toRem(96) }}>
         {label}
       </Text>
     </Chip>
   );
+
+  /** A row of the menu: a choice that is on or off, or one that opens a picker. */
+  const row = (
+    label: string,
+    icon: IconSrc,
+    onClick: MouseEventHandler<HTMLButtonElement>,
+    on?: boolean,
+    count?: number
+  ): ReactNode => (
+    <MenuItem
+      key={label}
+      size="300"
+      radii="300"
+      variant={on || count ? 'Secondary' : 'Surface'}
+      aria-pressed={on ?? (count ? true : undefined)}
+      onClick={onClick}
+      before={<Icon size="100" src={icon} />}
+      after={(() => {
+        if (count) {
+          return (
+            <Text size="T200" priority="300">
+              {count}
+            </Text>
+          );
+        }
+        return on ? <Icon size="100" src={Icons.Check} /> : undefined;
+      })()}
+    >
+      <Text size="T300" truncate style={{ flexGrow: 1 }}>
+        {label}
+      </Text>
+    </MenuItem>
+  );
+  const heading = (label: string) => (
+    <Box style={{ padding: `${config.space.S100} ${config.space.S200} 0` }}>
+      <Text size="L400" priority="300">
+        {label}
+      </Text>
+    </Box>
+  );
+  const sortChip = (label: string, value: string | undefined) => {
+    const on = (value ?? SearchOrderBy.Recent) === order;
+    return (
+      <Chip
+        key={label}
+        size="400"
+        radii="Pill"
+        variant={on ? 'Secondary' : 'SurfaceVariant'}
+        fill={on ? 'Soft' : 'None'}
+        aria-pressed={on}
+        onClick={() => set('order', value)}
+        before={on ? <Icon size="50" src={Icons.Check} /> : undefined}
+      >
+        <Text size="B300">{label}</Text>
+      </Chip>
+    );
+  };
+  const popTop = anchor ? anchor.y + anchor.height + 6 : 0;
 
   return (
     <Box
@@ -188,11 +411,24 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       onClick={() => inputRef.current?.focus()}
     >
       <Icon size="100" src={Icons.Search} style={{ opacity: config.opacity.P400, flexShrink: 0 }} />
-      {scope === 'room' && chip(roomName, () => setScope('all'))}
-      {rank && !wholeSpace && chip('by relevance', () => setRank(false))}
-      {encrypted && mentionsMe && chip('mentions you', () => setMentionsMe(false))}
-      {encrypted &&
-        has.map((kind) => chip(`has: ${HAS_NAMES[kind] ?? kind}`, () => toggleHas(kind)))}
+      {chips.slice(0, CHIPS_SHOWN).map(({ label, remove }) => chip(label, remove))}
+      {chips.length > CHIPS_SHOWN && (
+        <Chip
+          size="400"
+          radii="Pill"
+          variant="Secondary"
+          fill="Soft"
+          aria-label={`${chips.length - CHIPS_SHOWN} more filters`}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            inputRef.current?.focus();
+            showFilters();
+          }}
+          style={{ flexShrink: 0 }}
+        >
+          <Text size="B300">{`+${chips.length - CHIPS_SHOWN}`}</Text>
+        </Chip>
+      )}
       <input
         ref={inputRef}
         aria-label="Search messages"
@@ -200,7 +436,9 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
         onChange={(event) => setText(event.target.value)}
         onFocus={showFilters}
         onKeyDown={onKeyDown}
-        placeholder={scope === 'room' ? 'Search' : `Search ${everywhere}`}
+        placeholder={
+          scope === 'room' ? 'Search' : `Search ${scope === 'global' ? 'every room' : everywhere}`
+        }
         style={{
           flexGrow: 1,
           minWidth: toRem(48),
@@ -230,129 +468,183 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           <div
             style={{
               position: 'fixed',
-              top: anchor.y + anchor.height + 6,
+              top: popTop,
               right: Math.max(8, window.innerWidth - (anchor.x + anchor.width)),
               zIndex: 1000,
             }}
           >
-            <Menu
-              ref={popRef}
-              variant="Surface"
-              data-testid="header-search-filters"
-              style={{ width: toRem(296), padding: config.space.S100 }}
-              onMouseDown={(event) => event.preventDefault()}
-            >
-              <Box direction="Column" gap="100">
-                <Box style={{ padding: `${config.space.S200} ${config.space.S200} 0` }}>
-                  <Text size="L400" priority="300">
-                    Search in
-                  </Text>
-                </Box>
-                <MenuItem
-                  size="300"
-                  radii="300"
-                  variant={scope === 'room' ? 'Secondary' : 'Surface'}
-                  aria-pressed={scope === 'room'}
-                  onClick={() => setScope('room')}
-                  before={<Icon size="100" src={Icons.Hash} />}
-                  after={scope === 'room' ? <Icon size="100" src={Icons.Check} /> : undefined}
-                >
-                  <Text size="T300" truncate style={{ flexGrow: 1 }}>
-                    {`This room, ${roomName}`}
-                  </Text>
-                </MenuItem>
-                <MenuItem
-                  size="300"
-                  radii="300"
-                  variant={scope === 'all' ? 'Secondary' : 'Surface'}
-                  aria-pressed={scope === 'all'}
-                  onClick={() => setScope('all')}
-                  before={<Icon size="100" src={space ? Icons.Space : Icons.Home} />}
-                  after={scope === 'all' ? <Icon size="100" src={Icons.Check} /> : undefined}
-                >
-                  <Text size="T300" truncate style={{ flexGrow: 1 }}>
-                    {`All of ${everywhere}`}
-                  </Text>
-                </MenuItem>
-                {!wholeSpace && <Line variant="Surface" size="300" />}
-                {!wholeSpace && (
-                  <Box style={{ padding: `${config.space.S100} ${config.space.S200} 0` }}>
-                    <Text size="L400" priority="300">
-                      Sort by
-                    </Text>
+            <SearchPeopleContext.Provider value={people}>
+              <Menu
+                ref={popRef}
+                variant="Surface"
+                data-testid="header-search-filters"
+                style={{
+                  width: toRem(296),
+                  maxHeight: `calc(100vh - ${popTop + 12}px)`,
+                  overflowY: 'auto',
+                  padding: config.space.S100,
+                }}
+                onMouseDown={(event) => {
+                  // Keeps the focus in the bar, but lets the pickers' fields take it.
+                  if (!(event.target as Element).closest('input')) event.preventDefault();
+                }}
+              >
+                <Box direction="Column" gap="100">
+                  {heading('Search in')}
+                  {row(
+                    `This room, ${roomName}`,
+                    Icons.Hash,
+                    () => setScope('room'),
+                    scope === 'room'
+                  )}
+                  {row(
+                    `All of ${everywhere}`,
+                    space ? Icons.Space : Icons.Home,
+                    () => setScope('all'),
+                    scope === 'all'
+                  )}
+                  {row('Every room', Icons.Globe, () => setScope('global'), scope === 'global')}
+                  <Line variant="Surface" size="300" />
+                  {heading('Filters')}
+                  <SelectAuthorButton
+                    roomScope={roomList}
+                    selectedSenders={filters.senders}
+                    onChange={(next) => set('senders', listParam(next))}
+                    trigger={(openPicker) =>
+                      row(
+                        'From a person',
+                        Icons.User,
+                        openPicker,
+                        undefined,
+                        filters.senders?.length
+                      )
+                    }
+                  />
+                  <SelectMentionButton
+                    roomScope={roomList}
+                    selectedMentionedUserIds={filters.mentionedUserIds}
+                    onChange={(next) => set('mentions', listParam(next))}
+                    trigger={(openPicker) =>
+                      row(
+                        'Mentions a person',
+                        Icons.Mention,
+                        openPicker,
+                        undefined,
+                        filters.mentionedUserIds?.length
+                      )
+                    }
+                  />
+                  {row(
+                    'Mentions you',
+                    Icons.Mention,
+                    () => set('mentionedUser', filters.mentionedUser ? undefined : 'true'),
+                    !!filters.mentionedUser
+                  )}
+                  {row(
+                    'Mentions @room',
+                    Icons.Mention,
+                    () => set('mentionedRoom', filters.mentionedRoom ? undefined : 'true'),
+                    !!filters.mentionedRoom
+                  )}
+                  <HasButton
+                    selectedHasTypes={filters.hasTypes}
+                    onChange={(next) => set('has', listParam(next))}
+                    trigger={(openPicker) =>
+                      row(
+                        'Has a picture, file, link…',
+                        Icons.Attachment,
+                        openPicker,
+                        undefined,
+                        filters.hasTypes?.length
+                      )
+                    }
+                  />
+                  <SelectDomainButton
+                    roomScope={roomList}
+                    selectedDomains={filters.domains}
+                    onChange={(next) => set('domains', listParam(next))}
+                    trigger={(openPicker) =>
+                      row(
+                        'Links to a site',
+                        Icons.Link,
+                        openPicker,
+                        undefined,
+                        filters.domains?.length
+                      )
+                    }
+                  />
+                  <ReactionFilterButton
+                    roomScope={roomList}
+                    reactionFilters={filters.reactions}
+                    onChange={(next) => set('reactions', stringifyReactionSearchParam(next))}
+                    trigger={(openPicker) =>
+                      row(
+                        'Reactions',
+                        Icons.Smile,
+                        openPicker,
+                        undefined,
+                        filters.reactions?.predicates.length
+                      )
+                    }
+                  />
+                  {scope !== 'room' && (
+                    <SelectRoomButton
+                      roomList={roomList}
+                      selectedRooms={pickedRooms.length > 0 ? pickedRooms : undefined}
+                      onChange={(next) => set('rooms', listParam(next))}
+                      trigger={(openPicker) =>
+                        row('In rooms', Icons.Hash, openPicker, undefined, pickedRooms.length)
+                      }
+                    />
+                  )}
+                  <DateFilterButton
+                    label="After"
+                    value={formatDateTimeLocal(filters.afterTs) || undefined}
+                    max={formatDateTimeLocal(filters.beforeTs) || undefined}
+                    onChange={(value) => set('afterTs', timeParam(value))}
+                    trigger={(openPicker) =>
+                      row(
+                        filters.afterTs !== undefined
+                          ? `After ${shortDate(filters.afterTs)}`
+                          : 'After a date',
+                        Icons.RecentClock,
+                        openPicker,
+                        filters.afterTs !== undefined
+                      )
+                    }
+                  />
+                  <DateFilterButton
+                    label="Before"
+                    value={formatDateTimeLocal(filters.beforeTs) || undefined}
+                    min={formatDateTimeLocal(filters.afterTs) || undefined}
+                    onChange={(value) => set('beforeTs', timeParam(value))}
+                    trigger={(openPicker) =>
+                      row(
+                        filters.beforeTs !== undefined
+                          ? `Before ${shortDate(filters.beforeTs)}`
+                          : 'Before a date',
+                        Icons.RecentClock,
+                        openPicker,
+                        filters.beforeTs !== undefined
+                      )
+                    }
+                  />
+                  <Line variant="Surface" size="300" />
+                  {heading('Sort by')}
+                  <Box
+                    gap="100"
+                    wrap="Wrap"
+                    style={{ padding: `${config.space.S100} ${config.space.S200}` }}
+                  >
+                    {sortChip('Newest', undefined)}
+                    {sortChip('Oldest', SearchOrderOldest)}
+                    {sortChip('Relevance', SearchOrderBy.Rank)}
                   </Box>
-                )}
-                {(wholeSpace ? [] : ([false, true] as const)).map((byRank) => (
-                  <MenuItem
-                    key={byRank ? 'rank' : 'recent'}
-                    size="300"
-                    radii="300"
-                    variant={rank === byRank ? 'Secondary' : 'Surface'}
-                    aria-pressed={rank === byRank}
-                    onClick={() => setRank(byRank)}
-                    before={<Icon size="100" src={byRank ? Icons.Star : Icons.Clock} />}
-                    after={rank === byRank ? <Icon size="100" src={Icons.Check} /> : undefined}
-                  >
-                    <Text size="T300" style={{ flexGrow: 1 }}>
-                      {byRank ? 'Relevance' : 'Newest first'}
-                    </Text>
-                  </MenuItem>
-                ))}
-                {encrypted && (
-                  <>
-                    <Line variant="Surface" size="300" />
-                    <Box style={{ padding: `${config.space.S100} ${config.space.S200} 0` }}>
-                      <Text size="L400" priority="300">
-                        {wholeSpace ? 'Filters, encrypted rooms only' : 'Filters'}
-                      </Text>
-                    </Box>
-                    <MenuItem
-                      size="300"
-                      radii="300"
-                      variant={mentionsMe ? 'Secondary' : 'Surface'}
-                      aria-pressed={mentionsMe}
-                      onClick={() => setMentionsMe(!mentionsMe)}
-                      before={<Icon size="100" src={Icons.Mention} />}
-                      after={mentionsMe ? <Icon size="100" src={Icons.Check} /> : undefined}
-                    >
-                      <Text size="T300" style={{ flexGrow: 1 }}>
-                        Mentions you
-                      </Text>
-                    </MenuItem>
-                    {HAS_CHOICES.map(([kind, label]) => (
-                      <MenuItem
-                        key={kind}
-                        size="300"
-                        radii="300"
-                        variant={has.includes(kind) ? 'Secondary' : 'Surface'}
-                        aria-pressed={has.includes(kind)}
-                        onClick={() => toggleHas(kind)}
-                        before={<Icon size="100" src={Icons.Attachment} />}
-                        after={
-                          has.includes(kind) ? <Icon size="100" src={Icons.Check} /> : undefined
-                        }
-                      >
-                        <Text size="T300" style={{ flexGrow: 1 }}>
-                          {label}
-                        </Text>
-                      </MenuItem>
-                    ))}
-                  </>
-                )}
-                {!wholeSpace && <Line variant="Surface" size="300" />}
-                {!wholeSpace && (
-                  <MenuItem
-                    size="300"
-                    radii="300"
-                    variant="Surface"
-                    onClick={() => submit(true)}
-                    before={<Icon size="100" src={Icons.Filter} />}
-                  >
-                    <Text size="T300">More filters…</Text>
-                  </MenuItem>
-                )}
-              </Box>
-            </Menu>
+                  <Line variant="Surface" size="300" />
+                  {row('All filters…', Icons.Filter, () => submit(true))}
+                </Box>
+              </Menu>
+            </SearchPeopleContext.Provider>
           </div>,
           document.getElementById('portalContainer') ?? document.body
         )}

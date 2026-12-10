@@ -104,6 +104,21 @@ export const useSideSearch = () => {
   return { open, shown: open && sideSearchFits(roomWidth), params, location };
 };
 
+/** Every joined room that is not a space or a direct chat: what "Global" searches. */
+export const useGlobalRooms = (): string[] => {
+  const roomStore = useRooms();
+  const mDirects = useAtomValue(mDirectAtom);
+  const joined = useAtomValue(allRoomsAtom);
+  return useMemo(
+    () =>
+      joined.filter((roomId) => {
+        const room = roomStore.get(roomId);
+        return !!room && !room.isSpace && !mDirects.has(roomId);
+      }),
+    [joined, roomStore, mDirects]
+  );
+};
+
 /** The rooms "everywhere" means beside a room: its space's, or Home's. */
 export const useSideSearchRooms = (): { rooms: string[]; scopeName: 'space' | 'home' } => {
   const spaceId = useSpaceIdOptionally();

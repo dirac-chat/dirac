@@ -1,7 +1,7 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Box, Header, Icon, IconButton, Icons, Scroll, Text, config, toRem } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { MessageSearch } from '../../message-search';
+import { useMembers } from '../../../hooks/useMembers';
 import { useRooms } from '../../../hooks/useRooms';
 import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
 import { aliasOrRoomId } from '../../../state/rooms';
@@ -15,6 +15,7 @@ import {
   SEARCH_COLUMN_MIN,
   TIMELINE_MIN,
   fullPageSearch,
+  useGlobalRooms,
   useSideSearchRooms,
   withoutSideSearch,
 } from './sideSearch';
@@ -54,10 +55,14 @@ export function SearchColumn({ room, direct }: SearchColumnProps) {
   const spaceId = useSpaceIdOptionally();
   const roomStore = useRooms();
   const { rooms, scopeName } = useSideSearchRooms();
-  const scope = useMemo(
-    () => (rooms.includes(room.roomId) ? rooms : [...rooms, room.roomId]),
-    [rooms, room.roomId]
-  );
+  const globalRooms = useGlobalRooms();
+  const global = params.get('global') === 'true';
+  const scope = useMemo(() => {
+    const within = global ? globalRooms : rooms;
+    return within.includes(room.roomId) ? within : [...within, room.roomId];
+  }, [global, globalRooms, rooms, room.roomId]);
+  const members = useMembers(room.roomId);
+  const people = useMemo(() => members.map((member) => member.userId), [members]);
   const close = () =>
     navigate(
       { pathname: location.pathname, search: `?${withoutSideSearch(params).toString()}` },
@@ -70,8 +75,9 @@ export function SearchColumn({ room, direct }: SearchColumnProps) {
     navigate(`${path}?${fullPageSearch(params)}`);
   };
 
-  // A whole space: both searches as one list. One room: that room's search.
-  // Nothing sent yet: the bar above is the whole of it.
+  // Both searches as one list, over the whole scope or the rooms picked
+  // (the room itself, by default outside a space). Nothing sent yet: the
+  // bar above is the whole of it.
   let body = (
     <Box justifyContent="SpaceBetween" alignItems="Center" gap="200">
       <Text size="T300" priority="300">
@@ -88,17 +94,15 @@ export function SearchColumn({ room, direct }: SearchColumnProps) {
       </IconButton>
     </Box>
   );
-  if (params.has('mode') && !params.get('rooms')) {
+  if (params.has('mode')) {
     body = (
-      <MergedSearch rooms={scope} scrollRef={scrollRef} onClose={close} onFullPage={fullPage} />
-    );
-  } else if (params.has('mode')) {
-    body = (
-      <MessageSearch
-        defaultRoomsFilterName={scopeName === 'space' ? 'Space' : 'Home'}
+      <MergedSearch
         rooms={scope}
+        defaultRoomsFilterName={scopeName === 'space' ? 'Space' : 'Home'}
+        people={people}
         scrollRef={scrollRef}
-        column={{ onClose: close, onFullPage: fullPage }}
+        onClose={close}
+        onFullPage={fullPage}
       />
     );
   }
@@ -117,7 +121,7 @@ export function SearchColumn({ room, direct }: SearchColumnProps) {
         style={{ paddingRight: config.space.S300 }}
       >
         <HeaderSearchBar
-          key={location.search}
+          key={room.roomId}
           room={room}
           direct={direct}
           // Opened empty from the header's search button: typed into at once.

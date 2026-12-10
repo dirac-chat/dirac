@@ -16,6 +16,7 @@ import {
   eventually,
   goOnUnverified,
   keepLinkPreviewsOff,
+  png,
   waitForLinkPreviewsOff,
 } from './support/homeserver.mjs';
 
@@ -417,6 +418,251 @@ const run = async () => {
     throw new Error(`after the reload ${topBefore} is at ${await rowTop(topBefore)}`);
   });
   step('reload: same search, same row', { topBefore });
+
+  // Every filter of the full-page search, beside the room too, over the
+  // whole list: in the space (both searches), in the room that is not
+  // encrypted (the homeserver's search, held to the filters here) and in
+  // the encrypted one (this device's index).
+  const picture = await friend.upload(png(16, [40, 120, 200]));
+  const tags = { [deck]: 'deck', [cabin]: 'cabin' };
+  /** Per room, the messages each filter finds: one of each kind. */
+  const beacons = {};
+  const beaconRooms = [deck, cabin];
+  for (let index1 = 0; index1 < beaconRooms.length; index1 += 1) {
+    const roomId = beaconRooms[index1];
+    const tag = tags[roomId];
+    const b = {};
+    /* eslint-disable no-await-in-loop */
+    b.plain = await me.send(roomId, `beacon plain ${tag}`);
+    b.link = await friend.send(roomId, `beacon chart https://charts.example.org/tide ${tag}`);
+    b.picture = await friend.sendEvent(roomId, 'm.room.message', {
+      msgtype: 'm.image',
+      body: `beacon picture ${tag}`,
+      url: picture,
+      info: { mimetype: 'image/png', w: 16, h: 16 },
+    });
+    b.file = await friend.sendEvent(roomId, 'm.room.message', {
+      msgtype: 'm.file',
+      body: `beacon logbook ${tag}`,
+      filename: 'logbook.txt',
+      url: picture,
+      info: { mimetype: 'text/plain' },
+    });
+    b.toMe = await friend.sendEvent(roomId, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `beacon for ${me.userId} ${tag}`,
+      'm.mentions': { user_ids: [me.userId] },
+    });
+    b.toAll = await friend.sendEvent(roomId, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `beacon all hands @room ${tag}`,
+      'm.mentions': { room: true },
+    });
+    await friend.sendEvent(roomId, 'm.reaction', {
+      'm.relates_to': { rel_type: 'm.annotation', event_id: b.plain, key: '🔥' },
+    });
+    /* eslint-enable no-await-in-loop */
+    beacons[roomId] = b;
+  }
+  const times = {};
+  for (let index2 = 0; index2 < beaconRooms.length; index2 += 1) {
+    const roomId = beaconRooms[index2];
+    // eslint-disable-next-line no-await-in-loop
+    (await me.latest(roomId, 30)).forEach((event) => {
+      times[event.event_id] = event.origin_server_ts;
+    });
+  }
+  const all = (roomIds, kinds) =>
+    roomIds.flatMap((roomId) => kinds.map((kind) => beacons[roomId][kind]));
+  const KINDS = ['plain', 'link', 'picture', 'file', 'toMe', 'toAll'];
+  const afterTime = times[beacons[deck].picture];
+  const beforeTime = times[beacons[cabin].link];
+  const byTime = (test) => (roomIds) => all(roomIds, KINDS).filter((id) => test(times[id]));
+  const fire = JSON.stringify([
+    { reactions: [{ canonicalKey: 'u:🔥', reactionKind: 'unicode', reactionUnicode: '🔥' }] },
+  ]);
+  /** Each filter, as the address holds it, and what it finds in the rooms given. */
+  const FILTERS = [
+    ['from a person', { senders: friend.userId }, (r) => all(r, KINDS.slice(1))],
+    ['mentions a person', { mentions: me.userId }, (r) => all(r, ['toMe'])],
+    ['mentions you', { mentionedUser: 'true' }, (r) => all(r, ['toMe'])],
+    ['mentions @room', { mentionedRoom: 'true' }, (r) => all(r, ['toAll'])],
+    ['has a picture', { has: 'image' }, (r) => all(r, ['picture'])],
+    ['has a file', { has: 'file' }, (r) => all(r, ['file'])],
+    ['has a link', { has: 'url' }, (r) => all(r, ['link'])],
+    ['links to a site', { domains: 'charts.example.org' }, (r) => all(r, ['link'])],
+    ['reactions', { reactions: fire }, (r) => all(r, ['plain'])],
+    ['after a date', { afterTs: String(afterTime) }, byTime((ts) => ts >= afterTime)],
+    ['before a date', { beforeTs: String(beforeTime) }, byTime((ts) => ts <= beforeTime)],
+  ];
+  const everyBeacon = all([deck, cabin], KINDS);
+  const roomPath = async () => (await p.evaluate(() => window.location.hash)).split('?')[0];
+  const searchFor = async (query) => {
+    const path = await roomPath();
+    const next = new URLSearchParams({
+      search: '1',
+      mode: 'unencrypted',
+      term: 'beacon',
+      ...query,
+    });
+    await p.evaluate((hash) => {
+      window.location.hash = hash;
+    }, `${path}?${next.toString()}`);
+  };
+  const shownBeacons = async () => (await rowIds()).filter((id) => everyBeacon.includes(id)).sort();
+  /** The rows the list settles on: asked again while the homeserver indexes what is new. */
+  const expectRows = async (what, query, expected) => {
+    const want = [...expected].sort();
+    let seen = [];
+    await eventually(
+      async () => {
+        await column.waitFor(PATIENCE);
+        // Rows still loading further down: the list is scrolled to its end.
+        await scrollColumn('end');
+        seen = await shownBeacons();
+        if (JSON.stringify(seen) === JSON.stringify(want)) return true;
+        // Closed and opened again: both searches read anew.
+        await p.evaluate((hash) => {
+          window.location.hash = hash;
+        }, await roomPath());
+        await column.waitFor({ state: 'detached', ...PATIENCE });
+        await searchFor(query);
+        await p.waitForTimeout(1_500);
+        return false;
+      },
+      { timeout: 90_000, every: 500 }
+    ).catch(() => {
+      throw new Error(`${what}: ${JSON.stringify(seen)} instead of ${JSON.stringify(want)}`);
+    });
+  };
+  const SCOPES = [
+    ['whole space', {}, [deck, cabin]],
+    ['room not encrypted', { rooms: deck }, [deck]],
+    ['encrypted room', { rooms: cabin }, [cabin]],
+  ];
+  await searchFor({});
+  await expectRows('every beacon', {}, everyBeacon);
+  for (let index3 = 0; index3 < SCOPES.length; index3 += 1) {
+    const [scopeName, scopeQuery, scopeRooms] = SCOPES[index3];
+    for (let index4 = 0; index4 < FILTERS.length; index4 += 1) {
+      const [filterName, filterQuery, finds] = FILTERS[index4];
+      const query = { ...scopeQuery, ...filterQuery };
+      // eslint-disable-next-line no-await-in-loop
+      await searchFor(query);
+      // eslint-disable-next-line no-await-in-loop
+      await expectRows(`${filterName} in the ${scopeName}`, query, finds(scopeRooms));
+    }
+    step(`every filter in the ${scopeName}`);
+  }
+  // Rooms picked, and every room: as the full page offers them.
+  await searchFor({ rooms: cabin, senders: friend.userId });
+  await expectRows(
+    'rooms picked',
+    { rooms: cabin, senders: friend.userId },
+    all([cabin], KINDS.slice(1))
+  );
+  await searchFor({ global: 'true', has: 'image' });
+  await expectRows('every room', { global: 'true', has: 'image' }, all([deck, cabin], ['picture']));
+  step('rooms picked and every room');
+
+  // The order: oldest first in the encrypted room; over the whole space the
+  // homeserver cannot, and the list says what it left out; by relevance.
+  await searchFor({ rooms: cabin, order: 'oldest' });
+  await expectRows('oldest first', { rooms: cabin, order: 'oldest' }, all([cabin], KINDS));
+  const oldest = (await rowIds()).filter((id) => everyBeacon.includes(id));
+  assert.deepEqual(oldest, all([cabin], KINDS), 'oldest first, in the order sent');
+  await searchFor({ order: 'oldest' });
+  await expectRows('oldest first, whole space', { order: 'oldest' }, all([cabin], KINDS));
+  await column.getByTestId('side-search-left-out').waitFor(PATIENCE);
+  assert.match(await column.getByTestId('side-search-left-out').innerText(), /Oldest first/);
+  await searchFor({ order: 'rank' });
+  await expectRows('by relevance', { order: 'rank' }, everyBeacon);
+  step('oldest first and by relevance');
+
+  // A filter with no words: the index searches it; the homeserver cannot,
+  // and the list says so.
+  await searchFor({ term: '', has: 'image' });
+  await expectRows('no words', { term: '', has: 'image' }, all([cabin], ['picture']));
+  assert.match(await column.getByTestId('side-search-left-out').innerText(), /by words/);
+  step('filters without words');
+
+  // The column's controls in every scope: Filters with its count, and the
+  // order; Filters opens every filter.
+  for (let index5 = 0; index5 < SCOPES.length; index5 += 1) {
+    const [scopeName, scopeQuery] = SCOPES[index5];
+    // eslint-disable-next-line no-await-in-loop
+    await searchFor({ ...scopeQuery, has: 'url' });
+    const controls = column.getByTestId('side-search-controls');
+    // eslint-disable-next-line no-await-in-loop
+    await controls.getByRole('button', { name: /Filters/ }).waitFor(PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    await controls.getByText('Recent', { exact: true }).waitFor(PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    const label = await controls.getByRole('button', { name: /Filters/ }).innerText();
+    assert.match(label, /\d/, `${scopeName}: the count of filters on the button`);
+  }
+  await column
+    .getByTestId('side-search-controls')
+    .getByRole('button', { name: /Filters/ })
+    .click();
+  const modal = p.getByTestId('side-search-filters');
+  await modal.waitFor(PATIENCE);
+  await Promise.all(
+    ['Authors', 'Mentions', 'Domains', 'Reactions', 'Has', 'After', 'Before'].map((name) =>
+      modal.getByText(name, { exact: true }).first().waitFor(PATIENCE)
+    )
+  );
+  await modal.getByText('Mentioned Me', { exact: true }).click();
+  await eventually(async () =>
+    (await p.evaluate(() => window.location.hash)).includes('mentionedUser=true')
+  );
+  await modal.getByRole('button', { name: 'Done' }).click();
+  await modal.waitFor({ state: 'detached', ...PATIENCE });
+  step('Filters and the order above the rows, in every scope');
+
+  // The bar's menu lists every filter, none of them for encrypted rooms
+  // only; one picked there is a chip in the bar and filters the results.
+  await searchFor({});
+  await expectRows('every beacon again', {}, everyBeacon);
+  await bar().click();
+  const menu = p.getByTestId('header-search-filters');
+  await menu.waitFor(PATIENCE);
+  await Promise.all(
+    [
+      'Every room',
+      'From a person',
+      'Mentions a person',
+      'Mentions you',
+      'Mentions @room',
+      'Has a picture, file, link…',
+      'Links to a site',
+      'Reactions',
+      'In rooms',
+      'After a date',
+      'Before a date',
+      'Newest',
+      'Oldest',
+      'Relevance',
+      'All filters…',
+    ].map((name) => menu.getByText(name, { exact: true }).waitFor(PATIENCE))
+  );
+  assert.equal(await menu.getByText(/encrypted rooms only/).count(), 0);
+  await menu.getByText('From a person', { exact: true }).click();
+  const picker = p.getByPlaceholder('Filter authors');
+  await picker.waitFor(PATIENCE);
+  await picker.fill(friend.userId);
+  await p.getByRole('button', { name: friend.userId, exact: true }).first().click();
+  await p.keyboard.press('Escape');
+  await p
+    .getByTestId('header-search-bar')
+    .getByText(/^from: /)
+    .waitFor(PATIENCE);
+  await expectRows(
+    'from a person, from the menu',
+    { senders: friend.userId },
+    all([deck, cabin], KINDS.slice(1))
+  );
+  step('menu: every filter, a chip in the bar');
 
   // Closed: the member column is back.
   await column.getByRole('button', { name: 'Close the search' }).first().click();

@@ -2,8 +2,8 @@ import React, { RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState
 import { useAtomValue } from 'jotai';
 import { hashKey, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import type { InfiniteData } from '@tanstack/react-query';
-import { useLocation, useSearchParams } from 'react-router-dom';
-import { Box, Button, Icon, IconButton, Icons, Spinner, Text, config } from 'folds';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Badge, Box, Button, Icon, IconButton, Icons, Spinner, Text, config } from 'folds';
 import {
   useAccount,
   useReplica,
@@ -17,15 +17,27 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
+import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { SettingsModal } from '../../../components/SettingsModal';
 import { Settings, SettingsPages } from '../../settings';
 import {
   MessageSearchParams,
   SearchOrderBy,
+  SearchOrderOldest,
   SearchResult,
   resultCountText,
   useMessageSearch,
 } from '../../message-search/useMessageSearch';
+import {
+  HOMESERVER_NEEDS_WORDS,
+  HOMESERVER_NO_OLDEST,
+  HOMESERVER_NO_STICKERS,
+  HOMESERVER_UNSEARCHED_KINDS,
+  anyFilter,
+  filterCount,
+  readFilters,
+} from '../../message-search/filterValues';
+import { OrderButton, SearchPeopleContext } from '../../message-search/SearchFilters';
 import {
   stampKey,
   useEncryptedSearchAvailability,
@@ -49,13 +61,17 @@ import {
   usePublicSearchChanges,
 } from '../../message-search/usePublicSearchChanges';
 import type { IgnoredUserListContent } from '../../../hooks/useIgnoredUsers';
-import { mergeNewest, runsByRoom } from './mergeSearch';
-import { sideSearchCarried } from './sideSearch';
+import { mergeNewest, mergeTurns, runsByRoom } from './mergeSearch';
+import { ColumnFilters } from './ColumnFilters';
+import { FILTERS_PARAM, sideSearchCarried } from './sideSearch';
 
 /** How long scrolling rests before the cursor in the address follows it. */
 const CURSOR_SETTLE_MS = 400;
 /** How soon a search that found nothing while history comes in is asked again. */
 const FILLING_RECHECK_MS = 3_000;
+/** What relevance does over both searches, as the sort menu says. */
+export const RANK_NOTE =
+  'Over encrypted and other rooms: the best of each search first, one from each in turn.';
 
 /**
  * Puts the list `scroll` back on a place, before the first paint and again
@@ -102,20 +118,33 @@ const holdPlace = (
 };
 
 type MergedSearchProps = {
-  /** The joined rooms searched: the space's, or Home's. */
+  /** The joined rooms of the scope: the space's, Home's, or every room's. */
   rooms: string[];
+  /** What the scope is called among the filters: "Space" or "Home". */
+  defaultRoomsFilterName: string;
+  /** The members of the room beside, for the pickers of people. */
+  people?: readonly string[];
   scrollRef: RefObject<HTMLDivElement | null>;
   onClose: () => void;
   onFullPage: () => void;
 };
 
 /**
- * A search of a whole space beside the room, as one list: the encrypted
- * rooms through this device's index, the others through the homeserver,
- * merged newest first. The filters only the index can apply (mentions,
- * attachments) search only the encrypted rooms; the popover says so.
+ * A search beside the room, as one list: the encrypted rooms through this
+ * device's index, the others through the homeserver, merged newest first
+ * (or oldest first, or each search's best in turn). Every filter of the
+ * full-page search applies to the whole list: the homeserver takes the
+ * words, the rooms and the people, and the rest is held to here, as each
+ * of its results is checked.
  */
-export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSearchProps) {
+export function MergedSearch({
+  rooms,
+  defaultRoomsFilterName,
+  people = [],
+  scrollRef,
+  onClose,
+  onFullPage,
+}: MergedSearchProps) {
   const account = useAccount();
   const roomStore = useRooms();
   const mDirects = useAtomValue(mDirectAtom);
@@ -131,10 +160,25 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
     | undefined;
   const ignoredSenders = useMemo(() => Object.keys(ignored?.ignored_users ?? {}).sort(), [ignored]);
 
+  const navigate = useNavigate();
   const term = params.get('term') ?? undefined;
-  const hasTypes = params.get('has') ? decodeSearchParamValueArray(params.get('has') ?? '') : [];
-  const mentionedUser = params.get('mentionedUser') === 'true';
-  const indexOnly = hasTypes.length > 0 || mentionedUser;
+  const paramsKey = params.toString();
+  const filters = useMemo(() => readFilters(new URLSearchParams(paramsKey)), [paramsKey]);
+  const filtered = anyFilter(filters);
+  const picked = params.get('rooms');
+  // The rooms picked, among the scope's; else the whole scope.
+  const searched = useMemo(() => {
+    const chosen = picked
+      ? decodeSearchParamValueArray(picked).filter((r) => rooms.includes(r))
+      : [];
+    return chosen.length > 0 ? chosen : rooms;
+  }, [picked, rooms]);
+  const asked = params.get('order');
+  // As the full page: relevance ranks words; filters alone come newest first.
+  let order: string = SearchOrderBy.Recent;
+  if (asked === SearchOrderOldest) order = SearchOrderOldest;
+  else if (asked === SearchOrderBy.Rank && term) order = SearchOrderBy.Rank;
+  const [filtersOpen, setFiltersOpen] = useState(() => params.get(FILTERS_PARAM) === '1');
 
   const { encryptedSearchEnabled, unavailableReason } = useEncryptedSearchAvailability();
   const indexState = useSearchIndexState();
@@ -143,8 +187,12 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
     [indexState]
   );
   const encryptedRooms = useMemo(
-    () => rooms.filter((roomId) => roomStore.get(roomId)?.encrypted === true),
-    [rooms, roomStore]
+    () => searched.filter((roomId) => roomStore.get(roomId)?.encrypted === true),
+    [searched, roomStore]
+  );
+  const otherRooms = useMemo(
+    () => searched.filter((roomId) => roomStore.get(roomId)?.encrypted !== true),
+    [searched, roomStore]
   );
   const indexUsable = encryptedSearchEnabled && !unavailableReason;
   const searchedEncrypted = useMemo(
@@ -152,28 +200,38 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
     [encryptedRooms, indexed, indexUsable]
   );
   const notIndexed = encryptedRooms.length - searchedEncrypted.length;
-  // A filter the homeserver cannot apply leaves its rooms out rather than
-  // showing them unfiltered.
-  const publicRooms = useMemo(
-    () => (indexOnly ? [] : rooms.filter((roomId) => roomStore.get(roomId)?.encrypted !== true)),
-    [rooms, roomStore, indexOnly]
-  );
+  // What the homeserver cannot do leaves its rooms out, and the list says
+  // so: a search without words, the oldest first, and only stickers or polls.
+  const onlyUnsearchedKinds =
+    !!filters.hasTypes &&
+    filters.hasTypes.every((kind) => HOMESERVER_UNSEARCHED_KINDS.includes(kind));
+  const someUnsearchedKinds =
+    !!filters.hasTypes &&
+    filters.hasTypes.some((kind) => HOMESERVER_UNSEARCHED_KINDS.includes(kind));
+  const homeserverNote = (() => {
+    if (otherRooms.length === 0) return undefined;
+    if (!term && filtered) return HOMESERVER_NEEDS_WORDS;
+    if (order === SearchOrderOldest) return HOMESERVER_NO_OLDEST;
+    if (someUnsearchedKinds) return HOMESERVER_NO_STICKERS;
+    return undefined;
+  })();
+  const publicRooms = !term || order === SearchOrderOldest || onlyUnsearchedKinds ? [] : otherRooms;
 
   const encryptedParams: MessageSearchParams = {
     kind: 'encrypted',
     term,
-    order: SearchOrderBy.Recent,
+    order,
     rooms: searchedEncrypted,
     ignoredSenders,
-    mentionedUser: mentionedUser || undefined,
-    hasTypes: hasTypes.length > 0 ? hasTypes : undefined,
+    ...filters,
   };
   const publicParams: MessageSearchParams = {
     kind: 'unencrypted',
     term,
-    order: SearchOrderBy.Recent,
+    order,
     rooms: publicRooms,
     ignoredSenders,
+    ...filters,
   };
   const searchEncrypted = useMessageSearch(encryptedParams);
   const searchPublic = useMessageSearch(publicParams);
@@ -185,7 +243,7 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
   const stamp = stampKey(indexState);
   const searchStamp = stamp !== undefined ? `${stamp}:${indexState?.withheld ?? 0}` : undefined;
   const encryptedOn =
-    ready && searchedEncrypted.length > 0 && (!!term || indexOnly) && searchStamp !== undefined;
+    ready && searchedEncrypted.length > 0 && (!!term || filtered) && searchStamp !== undefined;
   const publicOn = ready && publicRooms.length > 0 && !!term;
   const encryptedKey = searchKey(
     account,
@@ -194,9 +252,9 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
     'encrypted',
     'merged',
     term,
+    order,
     searchedEncrypted,
-    hasTypes,
-    mentionedUser,
+    filters,
     ignoredSenders
   );
   const publicKey = searchKey(
@@ -206,7 +264,9 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
     'unencrypted',
     'merged',
     term,
+    order,
     publicRooms,
+    filters,
     ignoredSenders
   );
 
@@ -305,15 +365,34 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
     }
   );
 
+  // The homeserver's side, after a page that stopped short (filters it
+  // cannot apply left out page after page): read further when asked.
+  const lastPublic = shownPublic?.pages[shownPublic.pages.length - 1];
+  const publicPaused = !!lastPublic?.bounded && !!homeserver.hasNextPage;
   const merged = useMemo(
     () => {
-      const result = mergeNewest(
-        sides.map((side, index) => ({
-          groups: shownData[index]?.pages.flatMap((page) => page.groups) ?? [],
-          // A side not loaded yet holds the list back until its first page.
-          hasMore: on[index] && (shownData[index] === undefined || !!side.hasNextPage),
-        }))
-      );
+      const mergeSides = sides.map((side, index) => {
+        const data = shownData[index];
+        const reached = data?.pages.reduce<number | undefined>(
+          (at, page) => (page.reached === undefined ? at : Math.min(at ?? Infinity, page.reached)),
+          undefined
+        );
+        return {
+          groups: data?.pages.flatMap((page) => page.groups) ?? [],
+          // A side not loaded yet holds the list back until its first page;
+          // by relevance, one stopped short does not.
+          hasMore:
+            on[index] &&
+            (data === undefined ||
+              (!!side.hasNextPage &&
+                !(index === 1 && publicPaused && order === SearchOrderBy.Rank))),
+          ...(reached !== undefined ? { reached } : {}),
+        };
+      });
+      const result =
+        order === SearchOrderBy.Rank
+          ? mergeTurns(mergeSides)
+          : mergeNewest(mergeSides, order === SearchOrderOldest);
       return { ...result, more: result.more || encryptedFilling };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -325,6 +404,8 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
       encryptedOn,
       publicOn,
       encryptedFilling,
+      publicPaused,
+      order,
     ]
   );
   const highlights = useMemo(
@@ -356,6 +437,8 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
     const side = sides[merged.next];
     const near = () => scroller.scrollTop + scroller.clientHeight > scroller.scrollHeight - 600;
     const load = () => {
+      // The homeserver's side, stopped short, reads further only when asked.
+      if (merged.next === 1 && publicPaused) return;
       if (
         near() &&
         shownData[merged.next as number] !== undefined &&
@@ -493,6 +576,14 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
 
   const groups = useMemo(() => runsByRoom(merged.rows), [merged]);
   const nothingSearched = !encryptedOn && !publicOn;
+  const shownFilters = filterCount(filters) + (picked ? 1 : 0) + (params.get('global') ? 1 : 0);
+  // A change of the filters is a new search: it starts at its top.
+  const changeSearch = (next: URLSearchParams) => {
+    next.delete(CURSOR_PARAM);
+    next.delete(FILTERS_PARAM);
+    navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
+  };
+  const allowOldest = encryptedRooms.length > 0;
 
   return (
     <Box direction="Column" gap="300">
@@ -505,10 +596,12 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
         </SettingsModal>
       )}
       <Box alignItems="Center" gap="200">
-        <Box grow="Yes" direction="Column">
-          {term && <Text size="H5" truncate>{`Results for "${term}"`}</Text>}
+        <Box grow="Yes" direction="Column" style={{ minWidth: 0 }}>
+          <Text size="H5" truncate>
+            {term ? `Results for "${term}"` : 'Results'}
+          </Text>
           {!nothingSearched && (
-            <Text size="T200" priority="300">
+            <Text size="T200" priority="300" data-testid="search-result-count">
               {resultCountText(merged.rows.length, merged.more)}
             </Text>
           )}
@@ -532,6 +625,72 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
           <Icon size="100" src={Icons.Cross} />
         </IconButton>
       </Box>
+      <Box alignItems="Center" gap="200" wrap="Wrap" data-testid="side-search-controls">
+        <Button
+          size="300"
+          radii="300"
+          variant={shownFilters > 0 ? 'Primary' : 'Secondary'}
+          fill="Soft"
+          before={<Icon size="100" src={Icons.Filter} />}
+          after={
+            shownFilters > 0 ? (
+              <Badge variant="Primary" fill="Solid" size="400" radii="Pill">
+                <Text as="span" size="L400">
+                  {shownFilters}
+                </Text>
+              </Badge>
+            ) : undefined
+          }
+          onClick={() => setFiltersOpen(true)}
+        >
+          <Text size="B300">Filters</Text>
+        </Button>
+        <OrderButton
+          order={order === SearchOrderBy.Recent ? undefined : order}
+          onChange={(next) => {
+            const changed = new URLSearchParams(params);
+            changed.delete('order');
+            if (next) changed.set('order', next);
+            changeSearch(changed);
+          }}
+          allowOldest={allowOldest}
+          rankNote={encryptedRooms.length > 0 && otherRooms.length > 0 ? RANK_NOTE : undefined}
+          oldestNote={otherRooms.length > 0 ? HOMESERVER_NO_OLDEST : undefined}
+        />
+      </Box>
+      <DrawerOrModal
+        open={filtersOpen}
+        requestClose={() => setFiltersOpen(false)}
+        scope="search-filters"
+        label="Search filters"
+        modalSize="500"
+        modalFlexHeight
+      >
+        <SearchPeopleContext.Provider value={people}>
+          <Box
+            direction="Column"
+            gap="300"
+            style={{ padding: config.space.S400 }}
+            data-testid="side-search-filters"
+          >
+            <Text size="H4">Search filters</Text>
+            <ColumnFilters
+              params={params}
+              onChange={changeSearch}
+              roomList={rooms}
+              defaultRoomsFilterName={defaultRoomsFilterName}
+              allowOldest={allowOldest}
+              rankNote={encryptedRooms.length > 0 && otherRooms.length > 0 ? RANK_NOTE : undefined}
+              oldestNote={otherRooms.length > 0 ? HOMESERVER_NO_OLDEST : undefined}
+            />
+            <Box justifyContent="End">
+              <Button size="300" radii="300" onClick={() => setFiltersOpen(false)}>
+                <Text size="B300">Done</Text>
+              </Button>
+            </Box>
+          </Box>
+        </SearchPeopleContext.Provider>
+      </DrawerOrModal>
       {notIndexed > 0 && (
         <Box alignItems="Center" gap="200" data-testid="side-search-not-indexed">
           <Box grow="Yes">
@@ -553,9 +712,9 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
           </Button>
         </Box>
       )}
-      {indexOnly && rooms.length > encryptedRooms.length && (
-        <Text size="T200" priority="300">
-          The filters search encrypted rooms only.
+      {homeserverNote && (
+        <Text size="T200" priority="300" data-testid="side-search-left-out">
+          {homeserverNote}
         </Text>
       )}
       {failed && (
@@ -599,10 +758,33 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
           />
         );
       })}
-      {(loading || merged.next !== undefined) && (
-        <Box justifyContent="Center" style={{ padding: config.space.S300 }}>
-          <Spinner size="300" variant="Secondary" />
+      {publicPaused && merged.next === 1 && !homeserver.isFetchingNextPage ? (
+        <Box
+          direction="Column"
+          alignItems="Center"
+          gap="200"
+          style={{ padding: config.space.S300 }}
+          data-testid="side-search-further"
+        >
+          <Text size="T200" priority="300" align="Center">
+            More matches may be further back in rooms that are not encrypted.
+          </Text>
+          <Button
+            size="300"
+            radii="300"
+            variant="Secondary"
+            fill="Soft"
+            onClick={() => homeserver.fetchNextPage()}
+          >
+            <Text size="B300">Search further back</Text>
+          </Button>
         </Box>
+      ) : (
+        (loading || merged.next !== undefined) && (
+          <Box justifyContent="Center" style={{ padding: config.space.S300 }}>
+            <Spinner size="300" variant="Secondary" />
+          </Box>
+        )
       )}
     </Box>
   );

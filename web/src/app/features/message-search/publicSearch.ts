@@ -8,6 +8,8 @@ import type {
   SearchContext,
 } from './useMessageSearch';
 import type { SearchEvent } from './searchIndex';
+import type { SearchFilterValues } from './filterValues';
+import { deviceFilterSet, holdsTo } from './filterValues';
 
 export type ServerHit = {
   rank: number;
@@ -25,6 +27,16 @@ export type ServerSearchPage = {
   results?: ServerHit[];
   /** Per room, the change of its events from which its hits were checked. */
   since?: Record<string, number>;
+  /**
+   * The time of the oldest message the homeserver gave for the page, kept
+   * or not: newest first, nothing further on is newer.
+   */
+  reached?: number;
+  /**
+   * Whether the page stopped after `FILTERED_PAGES_MAX` pages of the
+   * homeserver without filling: more may match further back.
+   */
+  bounded?: boolean;
 };
 
 /**
@@ -50,6 +62,11 @@ const wait = (ms: number) =>
   });
 
 export const PUBLIC_SEARCH_LIMIT = 20;
+/**
+ * The most pages of the homeserver one page of results reads while filters
+ * it cannot apply itself leave out what it found.
+ */
+export const FILTERED_PAGES_MAX = 10;
 
 const words = (text: string): string[] => text.match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 const fold = (text: string): string => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -100,7 +117,9 @@ const currentSearchHit = async (
   readMessage: (roomId: string, eventId: string) => Promise<EventItem>,
   term: string,
   changed = false
-): Promise<{ hit: ServerHit; highlights?: string[] } | undefined> => {
+): Promise<
+  { hit: ServerHit; highlights?: string[]; reactions?: EventItem['reactions'] } | undefined
+> => {
   const { result } = hit;
   if (result.unsigned?.redacted_because) return undefined;
   const relation = result.content['m.relates_to'];
@@ -129,7 +148,8 @@ const currentSearchHit = async (
   if (!message || message.body.t === 'redacted' || message.sender !== result.sender) {
     return undefined;
   }
-  if (message.body.t !== 'message' || (!replaces && !message.edited)) return { hit };
+  const { reactions } = message;
+  if (message.body.t !== 'message' || (!replaces && !message.edited)) return { hit, reactions };
 
   const content = { ...message.body.content };
   const indexed = replaces ? result.content['m.new_content'] : result.content;
@@ -161,11 +181,55 @@ const currentSearchHit = async (
       ...(replaces ? { editId: result.event_id } : { edited: true }),
     },
     highlights,
+    reactions,
   };
+};
+
+/** The most reactions to one message read, for a filter by reactions. */
+const REACTIONS_READ_MAX = 200;
+
+/**
+ * The reactions to a message as the homeserver has them now (its
+ * relations), grouped by key: a single look-up of a message tells none.
+ * One that cannot be read leaves the message out of a filter by reactions.
+ */
+export const readReactions = async (
+  command: RunCommand,
+  roomId: string,
+  eventId: string
+): Promise<EventItem['reactions'] | undefined> => {
+  try {
+    const page = (await command('raw.request', {
+      method: 'GET',
+      path: `/_matrix/client/v1/rooms/${encodeURIComponent(roomId)}/relations/${encodeURIComponent(
+        eventId
+      )}/m.annotation/m.reaction`,
+      query: [['limit', String(REACTIONS_READ_MAX)]],
+    })) as { chunk?: SearchEvent[] } | undefined;
+    const groups = new Map<string, EventItem['reactions'][number]>();
+    (page?.chunk ?? []).forEach((reaction) => {
+      const key = reaction.content?.['m.relates_to']?.key;
+      if (typeof key !== 'string') return;
+      const group = groups.get(key) ?? { key, senders: [] };
+      group.senders.push({
+        userId: reaction.sender,
+        ts: reaction.origin_server_ts,
+        pending: false,
+      });
+      groups.set(key, group);
+    });
+    return [...groups.values()];
+  } catch {
+    return undefined;
+  }
 };
 
 type PublicSearchParams = Pick<MessageSearchParams, 'rooms' | 'senders' | 'term' | 'order'> & {
   ignoredSenders?: string[];
+  /** Filters the homeserver cannot apply: held to here, as each hit is checked. */
+  filters?: SearchFilterValues;
+  /** The account, for "mentions me". */
+  me?: string;
 };
 
 export const fetchPublicSearchPage = async (
@@ -210,6 +274,8 @@ async function* filteredPages(
   watch?: ChangeWatch
 ) {
   const ignored = new Set(params.ignoredSenders);
+  const { filters, me = '' } = params;
+  const filtered = !!filters && deviceFilterSet(filters);
   const messages = new Map<string, Promise<EventItem>>();
   const since: Record<string, number> = {};
   const seen = new Set<string>();
@@ -235,6 +301,20 @@ async function* filteredPages(
     // eslint-disable-next-line no-await-in-loop
     const page = await fetchPublicSearchPage(command, params, PUBLIC_SEARCH_LIMIT, next, signal);
     next = page.next_batch;
+    const given = page.results ?? [];
+    const reached = given.length
+      ? Math.min(...given.map(({ result }) => result.origin_server_ts))
+      : undefined;
+    // Newest first, a page that reached before the earliest date asked for
+    // is the last one that can hold a match.
+    if (
+      filters?.afterTs !== undefined &&
+      reached !== undefined &&
+      reached < filters.afterTs &&
+      (params.order ?? 'recent') === 'recent'
+    ) {
+      next = undefined;
+    }
     const candidates = (page.results ?? []).filter(({ result }) => !ignored.has(result.sender));
     // Changes are followed from before the hits are looked up, so that one
     // that comes while the page is checked and shown is not lost.
@@ -253,12 +333,19 @@ async function* filteredPages(
       // Check a few hits at a time to limit requests in flight to the homeserver.
       // eslint-disable-next-line no-await-in-loop
       const current = await Promise.all(
-        candidates
-          .slice(i, i + 5)
-          .map((hit) => currentSearchHit(hit, readMessage, params.term ?? ''))
+        candidates.slice(i, i + 5).map(async (hit) => {
+          const match = await currentSearchHit(hit, readMessage, params.term ?? '');
+          // A look-up of a message tells none of its reactions: read them.
+          if (match && filters?.reactions) {
+            const { room_id: roomId, event_id: eventId } = match.hit.result;
+            return { ...match, reactions: await readReactions(command, roomId, eventId) };
+          }
+          return match;
+        })
       );
       current.forEach((match) => {
         if (!match || seen.has(match.hit.result.event_id)) return;
+        if (filtered && filters && !holdsTo(match.hit.result, match.reactions, filters, me)) return;
         seen.add(match.hit.result.event_id);
         results.push(match.hit);
         match.highlights?.forEach((word) => highlights.add(word));
@@ -267,9 +354,11 @@ async function* filteredPages(
     messages.clear();
     yield {
       ...page,
+      next_batch: next,
       highlights: [...highlights],
       results,
       since: { ...since },
+      reached,
     };
   } while (next);
 }
@@ -286,8 +375,13 @@ export const readPublicSearchPage = async (
   let next: string | undefined;
   let count: number | undefined;
   let since: Record<string, number> = {};
+  let reached: number | undefined;
+  let pages = 0;
+  let bounded = false;
+  const filtered = !!params.filters && deviceFilterSet(params.filters);
   // An empty filtered page still has a server cursor. Keep consuming pages
-  // until there is a page of visible hits or the server has no more.
+  // until there is a page of visible hits or the server has no more; with
+  // filters the homeserver cannot apply, a bounded number of them.
   // eslint-disable-next-line no-restricted-syntax
   for await (const page of filteredPages(command, params, cursor, signal, watch)) {
     results.push(...page.results);
@@ -295,9 +389,23 @@ export const readPublicSearchPage = async (
     count ??= page.count;
     next = page.next_batch;
     since = page.since;
+    if (page.reached !== undefined) reached = Math.min(reached ?? Infinity, page.reached);
+    pages += 1;
     if (results.length >= PUBLIC_SEARCH_LIMIT) break;
+    if (filtered && next && pages >= FILTERED_PAGES_MAX) {
+      bounded = true;
+      break;
+    }
   }
-  return { results, next_batch: next, highlights: [...highlights], count, since };
+  return {
+    results,
+    next_batch: next,
+    highlights: [...highlights],
+    count,
+    since,
+    ...(reached !== undefined ? { reached } : {}),
+    ...(bounded ? { bounded } : {}),
+  };
 };
 
 /**

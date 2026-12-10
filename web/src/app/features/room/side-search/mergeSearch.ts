@@ -11,6 +11,12 @@ export type MergeSide = {
   groups: ResultGroup[];
   /** Whether the side has pages still to load. */
   hasMore: boolean;
+  /**
+   * How far the side has read, as a time, where it read further than the
+   * rows it kept (a search that left rows out on this device): nothing
+   * still unloaded comes before it.
+   */
+  reached?: number;
 };
 
 export type Merged = {
@@ -22,21 +28,23 @@ export type Merged = {
   more: boolean;
 };
 
-const ts = (row: MergeRow) => row.item.event.origin_server_ts;
-
 /**
- * Merges the loaded pages of each side, newest first. A side with more to
- * load holds back every row older than its oldest loaded row: one of its
- * next rows could be newer. A row seen on both sides shows once.
+ * Merges the loaded pages of each side, newest first (or `oldest` first). A
+ * side with more to load holds back every row older than its oldest loaded
+ * row (or than where it read to): one of its next rows could be newer. A
+ * row seen on both sides shows once.
  */
-export const mergeNewest = (sides: MergeSide[]): Merged => {
+export const mergeNewest = (sides: MergeSide[], oldestFirst = false): Merged => {
+  // Ordered by `ts`, largest first.
+  const ts = (row: MergeRow) =>
+    oldestFirst ? -row.item.event.origin_server_ts : row.item.event.origin_server_ts;
   const seen = new Set<string>();
   const all: MergeRow[] = [];
   const oldest: Array<number | undefined> = sides.map(() => undefined);
   sides.forEach((side, index) => {
     side.groups.forEach((group) =>
       group.items.forEach((item) => {
-        const at = item.event.origin_server_ts;
+        const at = oldestFirst ? -item.event.origin_server_ts : item.event.origin_server_ts;
         oldest[index] = oldest[index] === undefined ? at : Math.min(oldest[index] as number, at);
         if (seen.has(item.event.event_id)) return;
         seen.add(item.event.event_id);
@@ -51,7 +59,12 @@ export const mergeNewest = (sides: MergeSide[]): Merged => {
   let next: number | undefined;
   sides.forEach((side, index) => {
     if (!side.hasMore) return;
-    const at = oldest[index] ?? Infinity;
+    const reached = side.reached === undefined ? undefined : side.reached * (oldestFirst ? -1 : 1);
+    const loaded = oldest[index];
+    const at =
+      loaded !== undefined && reached !== undefined
+        ? Math.min(loaded, reached)
+        : loaded ?? reached ?? Infinity;
     if (at > bound) {
       bound = at;
       next = index;
@@ -60,6 +73,39 @@ export const mergeNewest = (sides: MergeSide[]): Merged => {
   const rows = all
     .filter((row) => ts(row) > bound || (row.side === next && ts(row) >= bound))
     .sort((a, b) => ts(b) - ts(a) || a.side - b.side);
+  return { rows, next, more: sides.some((side) => side.hasMore) };
+};
+
+/**
+ * Merges the loaded pages of each side by their own order, as by relevance,
+ * whose scores the two searches do not share: each side's best first, one
+ * from each in turn. A side with more to load holds the list back where its
+ * loaded rows run out. A row seen on both sides shows once.
+ */
+export const mergeTurns = (sides: MergeSide[]): Merged => {
+  const lists = sides.map((side, index) =>
+    side.groups.flatMap((group) =>
+      group.items.map((item): MergeRow => ({ roomId: group.roomId, item, side: index }))
+    )
+  );
+  const seen = new Set<string>();
+  const rows: MergeRow[] = [];
+  let next: number | undefined;
+  const longest = Math.max(0, ...lists.map((rowsOf) => rowsOf.length));
+  for (let turn = 0; turn <= longest && next === undefined; turn += 1) {
+    for (let index = 0; index < lists.length; index += 1) {
+      const row = lists[index][turn];
+      if (!row) {
+        if (sides[index].hasMore) {
+          next = index;
+          break;
+        }
+      } else if (!seen.has(row.item.event.event_id)) {
+        seen.add(row.item.event.event_id);
+        rows.push(row);
+      }
+    }
+  }
   return { rows, next, more: sides.some((side) => side.hasMore) };
 };
 

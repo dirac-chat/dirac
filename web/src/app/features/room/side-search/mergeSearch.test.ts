@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ResultGroup, ResultItem } from '../../message-search/useMessageSearch';
-import { MergeSide, mergeNewest, runsByRoom } from './mergeSearch';
+import { MergeSide, mergeNewest, mergeTurns, runsByRoom } from './mergeSearch';
 
 const item = (id: string, ts: number): ResultItem =>
   ({
@@ -98,4 +98,50 @@ test('rows of one room in a row share a group', () => {
       ['!b', 1],
     ]
   );
+});
+
+test('a side that read further than it kept holds back only what is older than where it read', () => {
+  // The homeserver read down to 3 and kept nothing (a filter left it all out).
+  const merged = mergeNewest([
+    { groups: [page('!enc', ['e9', 9], ['e5', 5], ['e2', 2])], hasMore: false },
+    { groups: [], hasMore: true, reached: 3 },
+  ]);
+  assert.deepEqual(
+    merged.rows.map((row) => row.item.event.event_id),
+    ['e9', 'e5']
+  );
+  assert.equal(merged.next, 1);
+});
+
+test('oldest first: the oldest of both sides lead', () => {
+  assert.deepEqual(
+    mergeNewest(
+      [
+        { groups: [page('!enc', ['e1', 1], ['e5', 5])], hasMore: false },
+        { groups: [page('!pub', ['p3', 3])], hasMore: false },
+      ],
+      true
+    ).rows.map((row) => row.item.event.event_id),
+    ['e1', 'p3', 'e5']
+  );
+});
+
+test('by relevance: the best of each side first, in turns, held where a side still loads', () => {
+  const both = mergeTurns([
+    { groups: [page('!enc', ['e-a', 1], ['e-b', 9])], hasMore: false },
+    { groups: [page('!pub', ['p-a', 5]), page('!pub2', ['p-b', 2], ['p-c', 7])], hasMore: false },
+  ]);
+  assert.deepEqual(
+    both.rows.map((row) => row.item.event.event_id),
+    ['e-a', 'p-a', 'e-b', 'p-b', 'p-c']
+  );
+  const held = mergeTurns([
+    { groups: [page('!enc', ['e-a', 1], ['e-b', 9], ['e-c', 3])], hasMore: false },
+    { groups: [page('!pub', ['p-a', 5])], hasMore: true },
+  ]);
+  assert.deepEqual(
+    held.rows.map((row) => row.item.event.event_id),
+    ['e-a', 'p-a', 'e-b']
+  );
+  assert.equal(held.next, 1);
 });

@@ -64,9 +64,7 @@ import {
 } from './useMessageSearch';
 import {
   ENCRYPTED_SEARCH_DISABLED_REASON,
-  ReactionKind,
   ReactionSearchFilter,
-  ReactionSearchPredicate,
   stampKey,
   useEncryptedSearchAvailability,
   useSearchIndexState,
@@ -74,10 +72,17 @@ import {
 import { SearchResultGroup } from './SearchResultGroup';
 import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
+import {
+  HOMESERVER_NEEDS_WORDS,
+  HOMESERVER_NO_STICKERS,
+  HOMESERVER_UNSEARCHED_KINDS,
+  formatDateTimeLocal,
+  parseReactionSearchParam,
+  parseTimestampSearchParam,
+  stringifyReactionSearchParam,
+} from './filterValues';
 import { VirtualTile } from '../../components/virtualizer';
 import { unchangedSearchGroups, usePublicSearchChanges } from './usePublicSearchChanges';
-import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
-import { sideSearchCarried } from '../room/side-search/sideSearch';
 import {
   CURSOR_PAGES,
   CURSOR_PARAM,
@@ -188,110 +193,6 @@ const useSearchPathSearchParams = (searchParams: URLSearchParams): _SearchPathSe
     [searchParams]
   );
 
-const parseTimestampSearchParam = (value?: string): number | undefined => {
-  if (!value) return undefined;
-  const parsed = Number.parseInt(value, 10);
-  if (!Number.isFinite(parsed)) return undefined;
-  return parsed;
-};
-
-const formatDateTimeLocal = (timestamp?: number): string => {
-  if (typeof timestamp !== 'number') return '';
-
-  const date = new Date(timestamp);
-  const pad = (value: number) => String(value).padStart(2, '0');
-
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours()
-  )}:${pad(date.getMinutes())}`;
-};
-
-const isReactionKind = (value: unknown): value is ReactionKind =>
-  value === 'unicode' || value === 'custom';
-
-const parseReactionSelection = (
-  value: unknown
-): {
-  canonicalKey: string;
-  reactionKind?: ReactionKind;
-  reactionUnicode?: string;
-  reactionMxcUrl?: string;
-  shortcode?: string;
-} | null => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-
-  const record = value as Record<string, unknown>;
-  const canonicalKey = typeof record.canonicalKey === 'string' ? record.canonicalKey : undefined;
-  if (!canonicalKey) return null;
-
-  return {
-    canonicalKey,
-    reactionKind: isReactionKind(record.reactionKind) ? record.reactionKind : undefined,
-    reactionUnicode:
-      typeof record.reactionUnicode === 'string' ? record.reactionUnicode : undefined,
-    reactionMxcUrl: typeof record.reactionMxcUrl === 'string' ? record.reactionMxcUrl : undefined,
-    shortcode: typeof record.shortcode === 'string' ? record.shortcode : undefined,
-  };
-};
-
-const parseReactionPredicate = (value: unknown): ReactionSearchPredicate | null => {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-
-  const record = value as Record<string, unknown>;
-  const sender = typeof record.sender === 'string' ? record.sender : undefined;
-  const reactions = Array.isArray(record.reactions)
-    ? record.reactions
-        .map((item) => parseReactionSelection(item))
-        .filter(
-          (
-            item
-          ): item is {
-            canonicalKey: string;
-            reactionKind?: ReactionKind;
-            reactionUnicode?: string;
-            reactionMxcUrl?: string;
-            shortcode?: string;
-          } => !!item
-        )
-    : [];
-
-  // Backward compatibility with the previous single-reaction predicate shape.
-  const legacySelection = parseReactionSelection(record);
-  if (reactions.length === 0 && legacySelection) {
-    reactions.push(legacySelection);
-  }
-
-  if (reactions.length === 0 && !sender) return null;
-
-  return {
-    sender,
-    reactions: reactions.length > 0 ? reactions : undefined,
-  };
-};
-
-const parseReactionSearchParam = (value?: string): ReactionSearchFilter | undefined => {
-  if (!value) return undefined;
-
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    if (!Array.isArray(parsed)) return undefined;
-
-    const predicates = parsed
-      .map((item) => parseReactionPredicate(item))
-      .filter((item): item is ReactionSearchPredicate => !!item);
-
-    if (predicates.length === 0) return undefined;
-    return { predicates };
-  } catch {
-    return undefined;
-  }
-};
-
-const stringifyReactionSearchParam = (reactions?: ReactionSearchFilter): string | undefined => {
-  if (!reactions || reactions.predicates.length === 0) return undefined;
-  return JSON.stringify(reactions.predicates);
-};
-
 const getStoredSearchMode = (): SearchMode => {
   const mode = window.localStorage.getItem(SEARCH_MODE_STORAGE_KEY);
   return mode === 'encrypted' ? 'encrypted' : 'unencrypted';
@@ -369,19 +270,12 @@ function SearchModeTabs({
   );
 }
 
-/** The search shown in a column beside a room, its bar in the room's header. */
-export type SearchColumnControls = {
-  onClose: () => void;
-  onFullPage: () => void;
-};
-
 type MessageSearchProps = {
   defaultRoomsFilterName: string;
   allowGlobal?: boolean;
   rooms: string[];
   senders?: string[];
   scrollRef: RefObject<HTMLDivElement | null>;
-  column?: SearchColumnControls;
 };
 export function MessageSearch({
   defaultRoomsFilterName,
@@ -389,7 +283,6 @@ export function MessageSearch({
   rooms,
   senders,
   scrollRef,
-  column,
 }: MessageSearchProps) {
   const account = useAccount();
   const ignored = useStreamValue('accountData', { type: 'm.ignored_user_list' }, account) as
@@ -461,8 +354,6 @@ export function MessageSearch({
     [setRouteSearchParams]
   );
   const searchPathSearchParams = useSearchPathSearchParams(searchParams);
-  // Beside a room the filters open over it, asked for by the bar or here.
-  const [filtersOpen, setFiltersOpen] = useState(() => searchParams.get('filters') === '1');
   const { navigateRoom } = useRoomNavigate();
   const isGlobal = searchPathSearchParams.global === 'true';
   const routeSearchMode = parseSearchMode(searchPathSearchParams.mode);
@@ -571,16 +462,14 @@ export function MessageSearch({
       rooms: effectiveRooms,
       senders: searchParamsSenders ?? senders,
       ignoredSenders,
-      mentionedUserIds: searchMode === 'encrypted' ? searchParamsMentions : undefined,
-      domains: searchMode === 'encrypted' ? searchParamsDomains : undefined,
-      reactions: searchMode === 'encrypted' ? searchParamsReactions : undefined,
-      mentionedUser:
-        searchMode === 'encrypted' ? searchPathSearchParams.mentionedUser === 'true' : undefined,
-      mentionedRoom:
-        searchMode === 'encrypted' ? searchPathSearchParams.mentionedRoom === 'true' : undefined,
-      hasTypes: searchMode === 'encrypted' ? searchParamsHasTypes : undefined,
-      afterTs: searchMode === 'encrypted' ? afterTs : undefined,
-      beforeTs: searchMode === 'encrypted' ? beforeTs : undefined,
+      mentionedUserIds: searchParamsMentions,
+      domains: searchParamsDomains,
+      reactions: searchParamsReactions,
+      mentionedUser: searchPathSearchParams.mentionedUser === 'true' || undefined,
+      mentionedRoom: searchPathSearchParams.mentionedRoom === 'true' || undefined,
+      hasTypes: searchParamsHasTypes,
+      afterTs,
+      beforeTs,
     }),
     [
       searchMode,
@@ -1284,15 +1173,12 @@ export function MessageSearch({
         </IconButton>
       </ScrollTopContainer>
       <Box ref={scrollTopAnchorRef} direction="Column" gap="300">
-        {/* Beside a room searching that room alone, the room's own kind picked the search. */}
-        {!(column && msgSearchParams.rooms?.length === 1) && (
-          <SearchModeTabs
-            value={searchMode}
-            onChange={handleSearchModeChange}
-            encryptedUnavailable={searchMode === 'encrypted' && !!encryptedSearchUnavailableReason}
-          />
-        )}
-        {showSearch && !noRoomsInScope && !column && (
+        <SearchModeTabs
+          value={searchMode}
+          onChange={handleSearchModeChange}
+          encryptedUnavailable={searchMode === 'encrypted' && !!encryptedSearchUnavailableReason}
+        />
+        {showSearch && !noRoomsInScope && (
           <>
             <SearchInput
               active={!!msgSearchParams.term}
@@ -1314,114 +1200,29 @@ export function MessageSearch({
               order={msgSearchParams.order}
               onOrderChange={handleOrderChange}
               allowOldest={searchMode === 'encrypted'}
-              encryptedFilters={searchMode === 'encrypted'}
-              selectedSenders={searchMode === 'encrypted' ? searchParamsSenders : undefined}
+              encryptedFilters
+              selectedSenders={searchParamsSenders}
               onSelectedSendersChange={handleSelectedSendersChange}
               selectedMentionedUserIds={
-                searchMode === 'encrypted' ? searchParamsMentions : undefined
+                searchParamsMentions
               }
               onSelectedMentionedUserIdsChange={handleSelectedMentionsChange}
-              selectedDomains={searchMode === 'encrypted' ? searchParamsDomains : undefined}
+              selectedDomains={searchParamsDomains}
               onSelectedDomainsChange={handleSelectedDomainsChange}
-              reactionFilters={searchMode === 'encrypted' ? searchParamsReactions : undefined}
+              reactionFilters={searchParamsReactions}
               onReactionFiltersChange={handleReactionFiltersChange}
               mentionedUser={msgSearchParams.mentionedUser}
               onMentionedUserChange={handleMentionedUserChange}
               mentionedRoom={msgSearchParams.mentionedRoom}
               onMentionedRoomChange={handleMentionedRoomChange}
-              selectedHasTypes={searchMode === 'encrypted' ? searchParamsHasTypes : undefined}
+              selectedHasTypes={searchParamsHasTypes}
               onSelectedHasTypesChange={handleHasTypesChange}
-              afterDateTime={searchMode === 'encrypted' ? afterDateTime : undefined}
+              afterDateTime={afterDateTime}
               onAfterDateTimeChange={handleAfterDateTimeChange}
-              beforeDateTime={searchMode === 'encrypted' ? beforeDateTime : undefined}
+              beforeDateTime={beforeDateTime}
               onBeforeDateTimeChange={handleBeforeDateTimeChange}
             />
           </>
-        )}
-        {column && (
-          <Box alignItems="Center" gap="200">
-            <Button
-              size="300"
-              radii="300"
-              variant="Secondary"
-              fill="Soft"
-              before={<Icon size="100" src={Icons.Filter} />}
-              onClick={() => setFiltersOpen(true)}
-            >
-              <Text size="B300">Filters</Text>
-            </Button>
-            <Box grow="Yes" />
-            <IconButton
-              size="300"
-              radii="300"
-              variant="SurfaceVariant"
-              aria-label="Open the full search"
-              onClick={column.onFullPage}
-            >
-              <Icon size="100" src={Icons.External} />
-            </IconButton>
-            <IconButton
-              size="300"
-              radii="300"
-              variant="SurfaceVariant"
-              aria-label="Close the search"
-              onClick={column.onClose}
-            >
-              <Icon size="100" src={Icons.Cross} />
-            </IconButton>
-          </Box>
-        )}
-        {column && (
-          <DrawerOrModal
-            open={filtersOpen}
-            requestClose={() => setFiltersOpen(false)}
-            scope="search-filters"
-            label="Search filters"
-            modalSize="500"
-            modalFlexHeight
-          >
-            <Box direction="Column" gap="300" style={{ padding: config.space.S400 }}>
-              <Text size="H4">Search filters</Text>
-              <SearchFilters
-                defaultRoomsFilterName={defaultRoomsFilterName}
-                allowGlobal={allowGlobal}
-                roomList={roomList}
-                selectedRooms={searchParamRooms}
-                onSelectedRoomsChange={handleSelectedRoomsChange}
-                global={isGlobal}
-                onGlobalChange={handleGlobalChange}
-                order={msgSearchParams.order}
-                onOrderChange={handleOrderChange}
-                allowOldest={searchMode === 'encrypted'}
-                encryptedFilters={searchMode === 'encrypted'}
-                selectedSenders={searchMode === 'encrypted' ? searchParamsSenders : undefined}
-                onSelectedSendersChange={handleSelectedSendersChange}
-                selectedMentionedUserIds={
-                  searchMode === 'encrypted' ? searchParamsMentions : undefined
-                }
-                onSelectedMentionedUserIdsChange={handleSelectedMentionsChange}
-                selectedDomains={searchMode === 'encrypted' ? searchParamsDomains : undefined}
-                onSelectedDomainsChange={handleSelectedDomainsChange}
-                reactionFilters={searchMode === 'encrypted' ? searchParamsReactions : undefined}
-                onReactionFiltersChange={handleReactionFiltersChange}
-                mentionedUser={msgSearchParams.mentionedUser}
-                onMentionedUserChange={handleMentionedUserChange}
-                mentionedRoom={msgSearchParams.mentionedRoom}
-                onMentionedRoomChange={handleMentionedRoomChange}
-                selectedHasTypes={searchMode === 'encrypted' ? searchParamsHasTypes : undefined}
-                onSelectedHasTypesChange={handleHasTypesChange}
-                afterDateTime={searchMode === 'encrypted' ? afterDateTime : undefined}
-                onAfterDateTimeChange={handleAfterDateTimeChange}
-                beforeDateTime={searchMode === 'encrypted' ? beforeDateTime : undefined}
-                onBeforeDateTimeChange={handleBeforeDateTimeChange}
-              />
-              <Box justifyContent="End">
-                <Button size="300" radii="300" onClick={() => setFiltersOpen(false)}>
-                  <Text size="B300">Done</Text>
-                </Button>
-              </Box>
-            </Box>
-          </DrawerOrModal>
         )}
       </Box>
 
@@ -1569,8 +1370,22 @@ export function MessageSearch({
           </Box>
         )}
 
+      {searchMode === 'unencrypted' && showSearch && !noRoomsInScope && hasEncryptedFilters && (
+        <Box direction="Column" gap="100" data-testid="search-filter-notes">
+          {!msgSearchParams.term && (
+            <Text size="T200" priority="300">
+              {HOMESERVER_NEEDS_WORDS}
+            </Text>
+          )}
+          {msgSearchParams.hasTypes?.some((kind) => HOMESERVER_UNSEARCHED_KINDS.includes(kind)) && (
+            <Text size="T200" priority="300">
+              {HOMESERVER_NO_STICKERS}
+            </Text>
+          )}
+        </Box>
+      )}
+
       {showSearch &&
-        !column &&
         !noRoomsInScope &&
         !msgSearchParams.term &&
         !hasEncryptedFilters &&
@@ -1674,20 +1489,9 @@ export function MessageSearch({
                       notePlace(eventId);
                       // Back from the result comes to it.
                       writeCursor(eventId);
-                      navigateRoom(
-                        roomId,
-                        eventId,
-                        undefined,
-                        threadRootId,
-                        column
-                          ? {
-                              search: sideSearchCarried(location.search, eventId),
-                            }
-                          : undefined
-                      );
+                      navigateRoom(roomId, eventId, undefined, threadRootId);
                     }}
                     showReplyContext
-                    narrow={!!column}
                     legacyUsernameColor={mDirects.has(groupRoom.roomId)}
                     hour24Clock={hour24Clock}
                     dateFormatString={dateFormatString}

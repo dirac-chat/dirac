@@ -66,6 +66,10 @@ export type SearchResult = {
    * which the page's results were checked (`eventChanges`).
    */
   seen?: Record<string, number>;
+  /** From the homeserver's search: the time of the oldest message it gave for the page. */
+  reached?: number;
+  /** From the homeserver's search: the page stopped short, and more may match further back. */
+  bounded?: boolean;
 };
 
 const groupSearchResult = (results: ServerHit[]): ResultGroup[] => {
@@ -104,6 +108,8 @@ const parseSearchResult = (roomEvents: ServerSearchPage): SearchResult => {
     nextToken: roomEvents?.next_batch,
     highlights: roomEvents?.highlights ?? [],
     groups: groupSearchResult(roomEvents?.results ?? []),
+    ...(roomEvents.reached !== undefined ? { reached: roomEvents.reached } : {}),
+    ...(roomEvents.bounded ? { bounded: true } : {}),
   };
 
   return searchResult;
@@ -263,6 +269,7 @@ const useChangeWatch = () => {
 
 export const useMessageSearch = (params: MessageSearchParams) => {
   const command = useCommand();
+  const me = useAccount();
   const changeWatch = useChangeWatch();
   const indexState = useSearchIndexStateRef();
   const {
@@ -311,7 +318,25 @@ export const useMessageSearch = (params: MessageSearchParams) => {
         try {
           const page = await readPublicSearchPage(
             command,
-            { rooms, senders, ignoredSenders, term, order },
+            {
+              rooms,
+              senders,
+              ignoredSenders,
+              term,
+              order,
+              me,
+              filters: {
+                senders,
+                mentionedUserIds,
+                domains,
+                reactions,
+                mentionedUser,
+                mentionedRoom,
+                hasTypes,
+                afterTs,
+                beforeTs,
+              },
+            },
             nextBatch,
             signal,
             watch
@@ -385,6 +410,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
     [
       kind,
       command,
+      me,
       changeWatch,
       indexState,
       term,
