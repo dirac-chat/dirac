@@ -10,20 +10,8 @@
 
 use std::path::Path;
 
-use dirac_core::store_key::StoreKey;
-use serde::{Deserialize, Serialize};
-
-/// The file in the data folder that records how its data is kept.
-pub const MARKER: &str = "store-key.json";
-
-#[derive(Serialize, Deserialize)]
-struct Marker {
-    /// Whether the data is encrypted with a store key.
-    keyed: bool,
-    /// The key's check value (`StoreKey::check_value`), when it is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    check: Option<String>,
-}
+pub use dirac_core::store_conversion::MARKER;
+use dirac_core::{store_conversion::Marker, store_key::StoreKey};
 
 /// Reads the store key from `path`.
 pub fn read(path: &Path) -> Result<StoreKey, String> {
@@ -69,25 +57,33 @@ pub fn check(
     let key_file = key_file.map_or_else(|| "the key file".to_owned(), |f| f.display().to_string());
     let data = data_dir.display();
     let recorded = marker.is_some();
-    let fresh = Marker {
-        keyed: key.is_some(),
-        check: key.map(StoreKey::check_value),
-    };
+    let fresh = key.map_or_else(Marker::plain, |key| Marker::keyed(key, false));
     let (marker, record) = match marker {
         // A folder that holds nothing yet may start being encrypted.
         Some(Marker { keyed: false, .. }) if key.is_some() && !has_data(data_dir) => {
             tracing::info!("the data folder holds nothing yet: its data will be encrypted");
             (fresh, true)
         }
-        Some(marker) => (marker, false),
+        // Recorded under an earlier scheme with nothing kept yet, with the
+        // same key: recorded anew.
+        Some(marker)
+            if marker.check_scheme().is_err()
+                && !has_data(data_dir)
+                && key.is_some_and(|key| marker.is_key(key)) =>
+        {
+            (fresh, true)
+        }
+        Some(marker) => {
+            if let Err(why) = marker.check_scheme() {
+                return Err(format!(
+                    "{why}. Start this server with an empty data folder (every account then \
+                     signs in again), or run the version that encrypted it"
+                ));
+            }
+            (marker, false)
+        }
         // Data from before the server recorded this was made without a key.
-        None if has_data(data_dir) => (
-            Marker {
-                keyed: false,
-                check: None,
-            },
-            true,
-        ),
+        None if has_data(data_dir) => (Marker::plain(), true),
         None => (fresh, true),
     };
     match (marker.keyed, key) {
@@ -124,10 +120,7 @@ pub fn check(
 
 /// Whether the backend has kept anything in `data_dir` yet.
 fn has_data(data_dir: &Path) -> bool {
-    let backend = data_dir.join("backend");
-    ["values", "stores"].iter().any(|dir| {
-        std::fs::read_dir(backend.join(dir)).is_ok_and(|mut entries| entries.next().is_some())
-    })
+    dirac_core::store_conversion::has_data(&data_dir.join("backend"))
 }
 
 #[cfg(test)]
@@ -206,6 +199,33 @@ mod tests {
         check(&empty, Some(&key), None).unwrap();
         check(&empty, Some(&key), None).unwrap();
         std::fs::remove_dir_all(&empty).unwrap();
+    }
+
+    /// A folder keyed before there were schemes: recorded anew while it
+    /// holds nothing, refused with that said once it holds data.
+    #[test]
+    fn data_keyed_under_an_earlier_scheme() {
+        let dir = folder("scheme");
+        let key = StoreKey::generate().unwrap();
+        let old = Marker {
+            scheme: 0,
+            ..Marker::keyed(&key, false)
+        };
+        let write = |marker: &Marker| {
+            std::fs::write(dir.join(MARKER), serde_json::to_string(marker).unwrap()).unwrap()
+        };
+        write(&old);
+        check(&dir, Some(&key), None).unwrap();
+        let recorded: Marker =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(MARKER)).unwrap()).unwrap();
+        assert_eq!(recorded, Marker::keyed(&key, false));
+        write(&old);
+        let values = dir.join("backend").join("values");
+        std::fs::create_dir_all(&values).unwrap();
+        std::fs::write(values.join("accounts.json"), "sealed").unwrap();
+        let why = check(&dir, Some(&key), None).unwrap_err();
+        assert!(why.contains("another version of Dirac"), "{why}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

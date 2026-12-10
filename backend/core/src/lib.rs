@@ -19,10 +19,14 @@ pub mod conn;
 pub mod error;
 pub mod host;
 #[cfg(not(target_family = "wasm"))]
+pub mod page_storage;
+#[cfg(not(target_family = "wasm"))]
 pub mod prefetch;
 pub mod push;
 #[cfg(not(target_family = "wasm"))]
 pub mod runtime;
+#[cfg(not(target_family = "wasm"))]
+pub mod store_conversion;
 #[cfg(not(target_family = "wasm"))]
 pub mod store_key;
 #[cfg(feature = "test-hooks")]

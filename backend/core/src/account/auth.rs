@@ -1299,10 +1299,16 @@ pub(crate) async fn open_retired_keys(
     }
     let location = host.store_location(slot, named);
     #[cfg(not(target_family = "wasm"))]
-    let store = matrix_sdk::SqliteCryptoStore::open(&location, None)
+    let store = {
+        // Kept as the login's own stores are: under the store key, if any.
+        let key = host.store_key().map(|key| key.sdk_stores());
+        matrix_sdk::SqliteCryptoStore::open_with_config(
+            &matrix_sdk::SqliteStoreConfig::new(&location).database_key(key.as_deref()),
+        )
         .await
-        .map(|store| store.into_crypto_store())
-        .map_err(|error| error.to_string());
+    }
+    .map(|store| store.into_crypto_store())
+    .map_err(|error| error.to_string());
     #[cfg(target_family = "wasm")]
     let store = matrix_sdk_indexeddb::IndexeddbCryptoStore::open_with_name(&location)
         .await
@@ -2148,12 +2154,14 @@ impl Inner {
             crate::transport::check(homeserver)?;
             crate::transport::configure(builder, self.host.proxy())?
         };
-        // With the host's store key, the SDK encrypts what its stores hold.
+        // With the host's store key, the stores' files are encrypted whole
+        // (SQLCipher), as a folder kept in the clear is once converted
+        // (`store_conversion`).
         #[cfg(not(target_family = "wasm"))]
         let builder = {
             let key = self.host.store_key().map(|key| key.sdk_stores());
             builder.sqlite_store_with_config_and_cache_path(
-                matrix_sdk::SqliteStoreConfig::new(location).key(key.as_ref().map(|key| &key[..])),
+                matrix_sdk::SqliteStoreConfig::new(location).database_key(key.as_deref()),
                 None::<&str>,
             )
         };

@@ -416,8 +416,8 @@ pub mod native {
         /// Taken while the lock on `root` is being taken.
         locking: Mutex<()>,
         /// What the values saved here are sealed with, and the stores
-        /// encrypted with (`with_store_key`).
-        store_key: Option<StoreKey>,
+        /// encrypted with (`with_store_key`, `set_store_key`).
+        store_key: OnceLock<StoreKey>,
         /// The media pre-fetch (`with_prefetch`).
         prefetch: Option<Arc<crate::prefetch::Service>>,
     }
@@ -435,7 +435,7 @@ pub mod native {
                 reserved: Mutex::new(HashSet::new()),
                 root_lock: OnceLock::new(),
                 locking: Mutex::new(()),
-                store_key: None,
+                store_key: OnceLock::new(),
                 prefetch: None,
             }
         }
@@ -444,7 +444,7 @@ pub mod native {
         /// the data directory, encrypted with the store key. Without a store
         /// key there is none: nothing is ever cached in the clear.
         pub fn with_prefetch(mut self) -> Result<Self, String> {
-            if let Some(key) = &self.store_key {
+            if let Some(key) = self.store_key.get() {
                 let dir = self.root.join("media-prefetch");
                 self.prefetch = Some(crate::prefetch::Service::open(&dir, key)?);
             }
@@ -465,9 +465,26 @@ pub mod native {
         /// saves (`Host::save`), which it seals itself. Values saved
         /// without a key do not open with one, nor the reverse: the host's
         /// owner keeps data made with a key and data made without apart.
-        pub fn with_store_key(mut self, key: Option<StoreKey>) -> Self {
-            self.store_key = key;
+        pub fn with_store_key(self, key: Option<StoreKey>) -> Self {
+            if let Some(key) = key {
+                let _ = self.store_key.set(key);
+            }
             self
+        }
+
+        /// Gives a host made without a store key its key, before anything
+        /// reads or saves through it: a host whose key is known only once
+        /// it has its folder's lock (the desktop app's, from the system's
+        /// secret store). Refused once it has one.
+        pub fn set_store_key(&self, key: StoreKey) -> Result<(), String> {
+            self.store_key
+                .set(key)
+                .map_err(|_| "this host has its store key already".to_owned())
+        }
+
+        /// The folder this host keeps everything under.
+        pub fn root(&self) -> &Path {
+            &self.root
         }
 
         /// Takes the lock on the data directory (`lock_root`), unless this
@@ -566,10 +583,7 @@ pub mod native {
         }
 
         fn value_path(&self, key: &str) -> PathBuf {
-            let name: String = key
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .collect();
+            let name = crate::store_conversion::value_name(key);
             self.root.join("values").join(format!("{name}.json"))
         }
     }
@@ -682,9 +696,12 @@ pub mod native {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                 Err(e) => return Err(e.to_string()),
             };
-            match &self.store_key {
+            // Sealed under the file's name, which a conversion of values
+            // saved in the clear knows too (`store_conversion`).
+            let name = crate::store_conversion::value_name(key);
+            match self.store_key.get() {
                 Some(store_key) => {
-                    let value = store_key.open(key, &bytes)?;
+                    let value = store_key.open(&name, &bytes)?;
                     String::from_utf8(value.to_vec())
                         .map(Some)
                         .map_err(|e| e.to_string())
@@ -710,8 +727,10 @@ pub mod native {
             // loss. A failure after the rename may have stored the value all
             // the same; the caller reads it again to know.
             let tmp = path.with_extension("tmp");
-            let sealed = match &self.store_key {
-                Some(store_key) => Some(store_key.seal(key, value.as_bytes())?),
+            let sealed = match self.store_key.get() {
+                Some(store_key) => Some(
+                    store_key.seal(&crate::store_conversion::value_name(key), value.as_bytes())?,
+                ),
                 None => None,
             };
             {
@@ -739,9 +758,9 @@ pub mod native {
             match std::fs::read(self.value_path(key).with_extension("tmp")) {
                 // A write cut short may have left anything: what is not text,
                 // or does not open with the key, is nothing to take in.
-                Ok(bytes) => Ok(Some(match &self.store_key {
+                Ok(bytes) => Ok(Some(match self.store_key.get() {
                     Some(store_key) => store_key
-                        .open(key, &bytes)
+                        .open(&crate::store_conversion::value_name(key), &bytes)
                         .map(|value| String::from_utf8_lossy(&value).into_owned())
                         .unwrap_or_default(),
                     None => String::from_utf8_lossy(&bytes).into_owned(),
@@ -785,7 +804,7 @@ pub mod native {
         }
 
         fn store_key(&self) -> Option<StoreKey> {
-            self.store_key.clone()
+            self.store_key.get().cloned()
         }
 
         fn idle_after(&self) -> Duration {
@@ -1135,7 +1154,7 @@ pub mod native {
             // What a write cut short left beside it opens, or is nothing.
             fs::write(
                 root.join("values").join("session_slot.tmp"),
-                key.seal("session/slot", b"left").unwrap(),
+                key.seal("session_slot", b"left").unwrap(),
             )
             .unwrap();
             assert_eq!(

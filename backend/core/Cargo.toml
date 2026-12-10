@@ -56,7 +56,8 @@ rustls = { version = "0.23", default-features = false }
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
 hmac = "0.13.0"
 zeroize = "1.9.2"
-# The media pre-fetch's bookkeeping (`prefetch::store`): the version the
+# The media pre-fetch's bookkeeping (`prefetch::store`) and the conversion
+# of a data folder kept in the clear (`store_conversion`): the version the
 # search index and the SDK's stores use, so that one SQLite is linked.
 rusqlite = { version = "0.41", default-features = false }
 # The pre-fetch's network limit counts by the machine's local calendar
@@ -66,9 +67,14 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock", "s
 # decodes only: the version the desktop app's clipboard already brings.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 
-# Where a thread's stack is (`runtime.rs`).
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# Where a thread's stack is (`runtime.rs`, Linux and Android), and how much
+# room a disk has (`store_conversion`).
+[target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
+
+# How much room a disk has (`store_conversion`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 matrix-sdk = { workspace = true, features = ["js", "indexeddb"] }
@@ -89,8 +95,9 @@ test-hooks = []
 sqlcipher = ["dirac-index/sqlcipher"]
 
 [dev-dependencies]
-# The crate itself, with its pause points, for its own tests.
-dirac-core = { path = ".", features = ["test-hooks"] }
+# The crate itself, with its pause points, for its own tests, and SQLite
+# built as SQLCipher, as the desktop app and the server have it.
+dirac-core = { path = ".", features = ["test-hooks", "sqlcipher"] }
 # Sync responses and pages of history in the order a test chooses, against a
 # mocked homeserver (`account/ledger/tests.rs`).
 matrix-sdk = { workspace = true, features = ["testing"] }

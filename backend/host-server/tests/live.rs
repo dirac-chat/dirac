@@ -923,14 +923,8 @@ async fn tabs_share_one_backend_that_outlives_them() {
         let sealed = std::fs::read(&session).unwrap();
         assert!(dirac_core::store_key::is_sealed(&sealed));
         let key = dirac_host_server::store_key::read(&key).unwrap();
-        let name = format!(
-            "session/{}",
-            session
-                .file_stem()
-                .unwrap()
-                .to_string_lossy()
-                .trim_start_matches("session_")
-        );
+        // A value is sealed under the name of its file.
+        let name = session.file_stem().unwrap().to_string_lossy();
         let opened: Value = serde_json::from_slice(&key.open(&name, &sealed).unwrap()).unwrap();
         opened
             .pointer("/auth/access_token")

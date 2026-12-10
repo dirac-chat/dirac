@@ -805,6 +805,60 @@ mod tests {
         assert_eq!(journal.lock().unwrap().passes, 2);
     }
 
+    /// A replaced login's keys in a data folder encrypted with a store key
+    /// (`store_conversion`) open with that key and are carried.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn keys_of_a_replaced_login_in_an_encrypted_folder_are_carried() {
+        use crate::{
+            host::{Host as _, Stores, native::DirHost},
+            store_key::StoreKey,
+        };
+        let dir =
+            std::env::temp_dir().join(format!("dirac-keyed-carry-{}", crate::util::random_id()));
+        let key = StoreKey::generate().unwrap();
+        let host = DirHost::new(&dir, "Dirac test").with_store_key(Some(key.clone()));
+        let name = Stores::name_for("replaced");
+        let location = host.store_location("slot", Stores::Login(&name));
+        let room = room_id!("!room:example.org");
+        let kept = session(room, 0);
+        {
+            let database_key = key.sdk_stores();
+            let store = matrix_sdk::SqliteCryptoStore::open_with_config(
+                &matrix_sdk::SqliteStoreConfig::new(&location).database_key(Some(&database_key)),
+            )
+            .await
+            .unwrap()
+            .into_crypto_store();
+            store
+                .save_changes(Changes {
+                    inbound_group_sessions: vec![kept.clone()],
+                    ..Default::default()
+                })
+                .await
+                .unwrap();
+        }
+        let file = std::path::Path::new(&location).join("matrix-sdk-crypto.sqlite3");
+        let header = std::fs::read(&file).unwrap();
+        assert!(
+            !header.starts_with(b"SQLite format 3"),
+            "the replaced keys are encrypted on disk"
+        );
+        let source = crate::account::auth::open_retired_keys(&host, "slot", Some(&name))
+            .await
+            .expect("the replaced keys open with the store key")
+            .expect("they are there");
+        let destination = Fake::verified();
+        let journal = Mutex::new(Journal::default());
+        assert_eq!(
+            run(&*source, &destination, &journal).await.unwrap(),
+            Carried::Complete
+        );
+        assert_eq!(destination.held(&kept), Some(0));
+        drop(source);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A key this device holds under the same ID whose ratchet does not
     /// connect (put into the backup by whoever can write to it) is not a
     /// copy: it is a conflict, and the replaced keys stay.
