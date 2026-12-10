@@ -345,10 +345,10 @@ function MemberList({
               // The column's heading: the controls below it are smaller.
               <Box
                 alignItems="Center"
-                gap="200"
+                gap="100"
                 style={{ minHeight: toRem(36), paddingLeft: config.space.S200 }}
               >
-                <Box grow="Yes">
+                <Box shrink="Yes" style={{ minWidth: 0 }}>
                   <Text size="H5" truncate>
                     {countLabel}
                   </Text>
