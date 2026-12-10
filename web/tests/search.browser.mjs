@@ -242,7 +242,8 @@ const run = async () => {
   // filters window, which stays open while the list reads anew.
   await controls.getByRole('button', { name: /Filters/ }).click();
   const filtersWindow = page.getByTestId('search-page-filters-window');
-  await filtersWindow.getByText('Global', { exact: true }).click();
+  await filtersWindow.getByText('Every room', { exact: true }).click();
+  assert.equal(await filtersWindow.getByText('Newest', { exact: true }).count(), 0, 'one order button');
   await groupOf(quay).waitFor(PATIENCE);
   assert.ok(await filtersWindow.isVisible(), 'the filters window stays open');
   await filtersWindow.getByRole('button', { name: 'Done' }).click();

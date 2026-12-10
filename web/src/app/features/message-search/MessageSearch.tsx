@@ -97,7 +97,7 @@ export function MessageSearch({ defaultRoomsFilterName, rooms, scrollRef }: Mess
   const [filtersOpen, setFiltersOpen] = React.useState(false);
   const rankNote = someEncrypted && someOther ? RANK_NOTE : undefined;
   const oldestNote = someOther ? HOMESERVER_NO_OLDEST : undefined;
-  const filterChoices = (
+  const filterChoices = (inWindow: boolean) => (
     <div className={css.FilterChoices}>
       <ColumnFilters
         params={params}
@@ -107,6 +107,8 @@ export function MessageSearch({ defaultRoomsFilterName, rooms, scrollRef }: Mess
         allowOldest={someEncrypted}
         rankNote={rankNote}
         oldestNote={oldestNote}
+        // The folded row above the results has the order's own button.
+        showOrder={!inWindow}
       />
     </div>
   );
@@ -136,7 +138,7 @@ export function MessageSearch({ defaultRoomsFilterName, rooms, scrollRef }: Mess
         </Box>
       ) : (
         <Box direction="Column" gap="100" data-testid="search-page-filters">
-          {filterChoices}
+          {filterChoices(false)}
         </Box>
       )}
       <DrawerOrModal
@@ -154,7 +156,7 @@ export function MessageSearch({ defaultRoomsFilterName, rooms, scrollRef }: Mess
           data-testid="search-page-filters-window"
         >
           <Text size="H4">Search filters</Text>
-          {filterChoices}
+          {filterChoices(true)}
           <Box justifyContent="End">
             <Button size="300" radii="300" onClick={() => setFiltersOpen(false)}>
               <Text size="B300">Done</Text>

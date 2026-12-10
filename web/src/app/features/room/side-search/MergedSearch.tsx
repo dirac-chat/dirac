@@ -807,6 +807,8 @@ export function MergedSearch({
                   encryptedRooms.length > 0 && otherRooms.length > 0 ? RANK_NOTE : undefined
                 }
                 oldestNote={otherRooms.length > 0 ? HOMESERVER_NO_OLDEST : undefined}
+                // The order has its own button above the list.
+                showOrder={false}
               />
               <Box justifyContent="End">
                 <Button size="300" radii="300" onClick={() => setFiltersOpen(false)}>

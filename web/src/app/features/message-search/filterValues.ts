@@ -342,3 +342,21 @@ export const timeParam = (value?: string): string | undefined => {
   const parsed = new Date(value).getTime();
   return Number.isNaN(parsed) ? undefined : String(parsed);
 };
+
+/**
+ * What each filter is called, in the bar's menu, the filter chips and their
+ * pickers alike: one name for one filter wherever search shows it.
+ */
+export const FILTER_NAMES = {
+  global: 'Every room',
+  rooms: 'In rooms',
+  senders: 'From a person',
+  mentions: 'Mentions a person',
+  mentionedUser: 'Mentions you',
+  mentionedRoom: 'Mentions @room',
+  has: 'Has a picture, file, link…',
+  domains: 'Links to a site',
+  reactions: 'Reactions',
+  after: 'After a date',
+  before: 'Before a date',
+} as const;

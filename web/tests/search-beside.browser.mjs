@@ -31,6 +31,20 @@ if (!homeserver || accounts.length < 2) {
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
 const browser = await launchBackendBrowser(browserName);
 const PATIENCE = { timeout: 60_000 };
+/** What every filter is called, in the bar's menu and in the Filters window alike. */
+const FILTER_NAMES = [
+  'Every room',
+  'From a person',
+  'Mentions a person',
+  'Mentions you',
+  'Mentions @room',
+  'Has a picture, file, link…',
+  'Links to a site',
+  'Reactions',
+  'In rooms',
+  'After a date',
+  'Before a date',
+];
 /** Messages in the room that are not encrypted, before the account signs in. */
 const EARLY = 40;
 /** Messages in each room, one after the other, once the account is signed in. */
@@ -611,12 +625,13 @@ const run = async () => {
     .click();
   const modal = p.getByTestId('side-search-filters');
   await modal.waitFor(PATIENCE);
+  // One name for one filter: the window calls each filter as the bar's
+  // menu does, and leaves the order to its button above the rows.
   await Promise.all(
-    ['Authors', 'Mentions', 'Domains', 'Reactions', 'Has', 'After', 'Before'].map((name) =>
-      modal.getByText(name, { exact: true }).first().waitFor(PATIENCE)
-    )
+    FILTER_NAMES.map((name) => modal.getByText(name, { exact: true }).first().waitFor(PATIENCE))
   );
-  await modal.getByText('Mentioned Me', { exact: true }).click();
+  assert.equal(await modal.getByText('Newest', { exact: true }).count(), 0, 'one order button');
+  await modal.getByText('Mentions you', { exact: true }).click();
   await eventually(async () =>
     (await p.evaluate(() => window.location.hash)).includes('mentionedUser=true')
   );
@@ -633,17 +648,7 @@ const run = async () => {
   await menu.waitFor(PATIENCE);
   await Promise.all(
     [
-      'Every room',
-      'From a person',
-      'Mentions a person',
-      'Mentions you',
-      'Mentions @room',
-      'Has a picture, file, link…',
-      'Links to a site',
-      'Reactions',
-      'In rooms',
-      'After a date',
-      'Before a date',
+      ...FILTER_NAMES,
       'Newest',
       'Oldest',
       'Relevance',
@@ -652,7 +657,7 @@ const run = async () => {
   );
   assert.equal(await menu.getByText(/encrypted rooms only/).count(), 0);
   await menu.getByText('From a person', { exact: true }).click();
-  const picker = p.getByPlaceholder('Filter authors');
+  const picker = p.getByPlaceholder('From a person');
   await picker.waitFor(PATIENCE);
   await picker.fill(friend.userId);
   await p.getByRole('button', { name: friend.userId, exact: true }).first().click();
@@ -846,31 +851,19 @@ const run = async () => {
   assert.equal(await column.count(), 0);
   step('narrow window: full-page search');
 
-  // A laptop at 150% zoom (911 by 433 px of page): words typed in the bar,
-  // a filter and the order picked there, then Enter: the full page, with
-  // all of it carried and results showing.
+  // A laptop at 150% zoom (911 by 433 px of page): the room is too narrow
+  // for the bar as for the column (both need 680 px), so the header's button
+  // opens the full page, where the words typed are searched.
   await p.goBack();
   await p.setViewportSize({ width: 911, height: 433 });
   await p.getByTestId('room-title').waitFor(PATIENCE);
-  const zoomBar = p.getByTestId('header-search-bar');
-  if (await zoomBar.isVisible().catch(() => false)) {
-    await bar().click();
-    const zoomMenu = p.getByTestId('header-search-filters');
-    await zoomMenu.waitFor(PATIENCE);
-    await zoomMenu.getByText('Mentions you', { exact: true }).click();
-    await zoomBar.getByText(/^mentions/i).waitFor(PATIENCE);
-    await bar().fill('lantern');
-    await bar().press('Enter');
-    await pageCarries('zoomed, from the bar', { term: 'lantern', mentionedUser: 'true' });
-    step('zoomed laptop: the bar opens the full page with its search', { bar: true });
-  } else {
-    await p.getByRole('button', { name: 'Search in this room' }).click();
-    await pageField.waitFor(PATIENCE);
-    await pageField.fill('lantern');
-    await pageField.press('Enter');
-    await pageCarries('zoomed, from the button', { term: 'lantern' });
-    step('zoomed laptop: the button opens the full page with its search', { bar: false });
-  }
+  assert.equal(await p.getByTestId('header-search-bar').count(), 0, 'no bar at 911 px');
+  await p.getByRole('button', { name: 'Search in this room' }).click();
+  await pageField.waitFor(PATIENCE);
+  await pageField.fill('lantern');
+  await pageField.press('Enter');
+  await pageCarries('zoomed, from the button', { term: 'lantern' });
+  step('zoomed laptop: the button opens the full page with its search');
   await context.close();
 
   // A phone keeps its full-page search, and no bar.

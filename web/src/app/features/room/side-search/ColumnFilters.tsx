@@ -19,6 +19,8 @@ type ColumnFiltersProps = {
   allowOldest: boolean;
   rankNote?: string;
   oldestNote?: string;
+  /** False where the order has its own button beside the filters. */
+  showOrder?: boolean;
 };
 
 /**
@@ -34,6 +36,7 @@ export function ColumnFilters({
   allowOldest,
   rankNote,
   oldestNote,
+  showOrder = true,
 }: ColumnFiltersProps) {
   const filters = useMemo(() => readFilters(params), [params]);
   const selectedRooms = useMemo(() => {
@@ -59,6 +62,7 @@ export function ColumnFilters({
       order={params.get('order') ?? undefined}
       onOrderChange={(order) => set('order', order)}
       allowOldest={allowOldest}
+      showOrder={showOrder}
       rankNote={rankNote}
       oldestNote={oldestNote}
       encryptedFilters

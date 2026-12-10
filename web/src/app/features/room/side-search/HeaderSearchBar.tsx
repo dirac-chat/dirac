@@ -49,6 +49,7 @@ import {
   SelectRoomButton,
 } from '../../message-search/SearchFilters';
 import {
+  FILTER_NAMES,
   FILTER_PARAMS,
   formatDateTimeLocal,
   listParam,
@@ -593,7 +594,12 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     () => setScope('all'),
                     scope === 'all'
                   )}
-                  {row('Every room', Icons.Globe, () => setScope('global'), scope === 'global')}
+                  {row(
+                    FILTER_NAMES.global,
+                    Icons.Globe,
+                    () => setScope('global'),
+                    scope === 'global'
+                  )}
                   <Line variant="Surface" size="300" />
                   {heading('Filters')}
                   <SelectAuthorButton
@@ -602,7 +608,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     onChange={(next) => set('senders', listParam(next))}
                     trigger={(openPicker) =>
                       row(
-                        'From a person',
+                        FILTER_NAMES.senders,
                         Icons.User,
                         openPicker,
                         undefined,
@@ -616,7 +622,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     onChange={(next) => set('mentions', listParam(next))}
                     trigger={(openPicker) =>
                       row(
-                        'Mentions a person',
+                        FILTER_NAMES.mentions,
                         Icons.Mention,
                         openPicker,
                         undefined,
@@ -625,13 +631,13 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     }
                   />
                   {row(
-                    'Mentions you',
+                    FILTER_NAMES.mentionedUser,
                     Icons.Mention,
                     () => set('mentionedUser', filters.mentionedUser ? undefined : 'true'),
                     !!filters.mentionedUser
                   )}
                   {row(
-                    'Mentions @room',
+                    FILTER_NAMES.mentionedRoom,
                     Icons.Mention,
                     () => set('mentionedRoom', filters.mentionedRoom ? undefined : 'true'),
                     !!filters.mentionedRoom
@@ -641,7 +647,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     onChange={(next) => set('has', listParam(next))}
                     trigger={(openPicker) =>
                       row(
-                        'Has a picture, file, link…',
+                        FILTER_NAMES.has,
                         Icons.Attachment,
                         openPicker,
                         undefined,
@@ -655,7 +661,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     onChange={(next) => set('domains', listParam(next))}
                     trigger={(openPicker) =>
                       row(
-                        'Links to a site',
+                        FILTER_NAMES.domains,
                         Icons.Link,
                         openPicker,
                         undefined,
@@ -669,7 +675,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     onChange={(next) => set('reactions', stringifyReactionSearchParam(next))}
                     trigger={(openPicker) =>
                       row(
-                        'Reactions',
+                        FILTER_NAMES.reactions,
                         Icons.Smile,
                         openPicker,
                         undefined,
@@ -683,12 +689,18 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                       selectedRooms={pickedRooms.length > 0 ? pickedRooms : undefined}
                       onChange={(next) => set('rooms', listParam(next))}
                       trigger={(openPicker) =>
-                        row('In rooms', Icons.Hash, openPicker, undefined, pickedRooms.length)
+                        row(
+                          FILTER_NAMES.rooms,
+                          Icons.Hash,
+                          openPicker,
+                          undefined,
+                          pickedRooms.length
+                        )
                       }
                     />
                   )}
                   <DateFilterButton
-                    label="After"
+                    label={FILTER_NAMES.after}
                     value={formatDateTimeLocal(filters.afterTs) || undefined}
                     max={formatDateTimeLocal(filters.beforeTs) || undefined}
                     onChange={(value) => set('afterTs', timeParam(value))}
@@ -696,7 +708,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                       row(
                         filters.afterTs !== undefined
                           ? `After ${shortDate(filters.afterTs)}`
-                          : 'After a date',
+                          : FILTER_NAMES.after,
                         Icons.RecentClock,
                         openPicker,
                         filters.afterTs !== undefined
@@ -704,7 +716,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     }
                   />
                   <DateFilterButton
-                    label="Before"
+                    label={FILTER_NAMES.before}
                     value={formatDateTimeLocal(filters.beforeTs) || undefined}
                     min={formatDateTimeLocal(filters.afterTs) || undefined}
                     onChange={(value) => set('beforeTs', timeParam(value))}
@@ -712,7 +724,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                       row(
                         filters.beforeTs !== undefined
                           ? `Before ${shortDate(filters.beforeTs)}`
-                          : 'Before a date',
+                          : FILTER_NAMES.before,
                         Icons.RecentClock,
                         openPicker,
                         filters.beforeTs !== undefined

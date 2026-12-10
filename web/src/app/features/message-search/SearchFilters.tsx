@@ -64,6 +64,7 @@ import { timeDateAndTime } from '../../utils/time';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
+import { FILTER_NAMES } from './filterValues';
 
 /**
  * People the pickers offer besides those this device's index knows: the
@@ -437,7 +438,7 @@ export function SelectRoomButton({
                   onChange={handleSearchChange}
                   size="300"
                   radii="300"
-                  placeholder="Filter rooms"
+                  placeholder={FILTER_NAMES.rooms}
                   after={
                     searchResult && searchResult.items.length > 0 ? (
                       <Badge variant="Secondary" size="400" radii="Pill">
@@ -518,7 +519,7 @@ export function SelectRoomButton({
           radii="Pill"
           before={<Icon size="100" src={Icons.PlusCircle} />}
         >
-          <Text size="T200">Select Rooms</Text>
+          <Text size="T200">{FILTER_NAMES.rooms}</Text>
         </Chip>
       )}
     </PopOut>
@@ -637,7 +638,7 @@ export function SelectAuthorButton({
                   onChange={(evt) => setQuery(evt.currentTarget.value)}
                   size="300"
                   radii="300"
-                  placeholder="Filter authors"
+                  placeholder={FILTER_NAMES.senders}
                 />
               </Box>
               <Scroll ref={scrollRef} size="300" hideTrack>
@@ -705,7 +706,7 @@ export function SelectAuthorButton({
           radii="Pill"
           before={<Icon size="100" src={Icons.PlusCircle} />}
         >
-          <Text size="T200">Authors</Text>
+          <Text size="T200">{FILTER_NAMES.senders}</Text>
         </Chip>
       )}
     </PopOut>
@@ -824,7 +825,7 @@ export function SelectMentionButton({
                   onChange={(evt) => setQuery(evt.currentTarget.value)}
                   size="300"
                   radii="300"
-                  placeholder="Filter mentions"
+                  placeholder={FILTER_NAMES.mentions}
                 />
               </Box>
               <Scroll ref={scrollRef} size="300" hideTrack>
@@ -892,7 +893,7 @@ export function SelectMentionButton({
           radii="Pill"
           before={<Icon size="100" src={Icons.PlusCircle} />}
         >
-          <Text size="T200">Mentions</Text>
+          <Text size="T200">{FILTER_NAMES.mentions}</Text>
         </Chip>
       )}
     </PopOut>
@@ -1006,7 +1007,7 @@ export function SelectDomainButton({
                   onChange={(evt) => setQuery(evt.currentTarget.value)}
                   size="300"
                   radii="300"
-                  placeholder="Filter domains"
+                  placeholder={FILTER_NAMES.domains}
                 />
               </Box>
               <Scroll ref={scrollRef} size="300" hideTrack>
@@ -1066,7 +1067,7 @@ export function SelectDomainButton({
           radii="Pill"
           before={<Icon size="100" src={Icons.PlusCircle} />}
         >
-          <Text size="T200">Domains</Text>
+          <Text size="T200">{FILTER_NAMES.domains}</Text>
         </Chip>
       )}
     </PopOut>
@@ -1545,7 +1546,7 @@ export function ReactionFilterButton({
           radii="Pill"
           before={<Icon size="100" src={Icons.PlusCircle} />}
         >
-          <Text size="T200">Reactions</Text>
+          <Text size="T200">{FILTER_NAMES.reactions}</Text>
         </Chip>
       )}
     </PopOut>
@@ -1591,7 +1592,7 @@ export function HasButton({ selectedHasTypes, onChange, trigger }: HasButtonProp
         >
           <Menu variant="Surface">
             <Header size="300" variant="Surface" style={{ padding: `0 ${config.space.S300}` }}>
-              <Text size="L400">Has</Text>
+              <Text size="L400">{FILTER_NAMES.has}</Text>
             </Header>
             <Line variant="Surface" size="300" />
             <div style={{ padding: config.space.S100 }}>
@@ -1624,7 +1625,7 @@ export function HasButton({ selectedHasTypes, onChange, trigger }: HasButtonProp
           radii="Pill"
           before={<Icon size="100" src={Icons.PlusCircle} />}
         >
-          <Text size="T200">Has</Text>
+          <Text size="T200">{FILTER_NAMES.has}</Text>
         </Chip>
       )}
     </PopOut>
@@ -1867,7 +1868,7 @@ export function SearchFilters({
               outlined
               onClick={() => onGlobalChange(true)}
             >
-              <Text size="T200">Global</Text>
+              <Text size="T200">{FILTER_NAMES.global}</Text>
             </Chip>
           )}
           <Line
@@ -2023,7 +2024,7 @@ export function SearchFilters({
                 outlined
                 onClick={() => onMentionedUserChange?.(mentionedUser ? undefined : true)}
               >
-                <Text size="T200">Mentioned Me</Text>
+                <Text size="T200">{FILTER_NAMES.mentionedUser}</Text>
               </Chip>
               <Chip
                 variant={mentionedRoom ? 'Success' : 'Surface'}
@@ -2032,7 +2033,7 @@ export function SearchFilters({
                 outlined
                 onClick={() => onMentionedRoomChange?.(mentionedRoom ? undefined : true)}
               >
-                <Text size="T200">Mentioned Room</Text>
+                <Text size="T200">{FILTER_NAMES.mentionedRoom}</Text>
               </Chip>
               {selectedHasTypes?.map((key) => {
                 const option = HAS_OPTIONS.find((item) => item.key === key);
@@ -2060,13 +2061,13 @@ export function SearchFilters({
                 onChange={(next) => onSelectedHasTypesChange?.(next)}
               />
               <DateFilterButton
-                label="After"
+                label={FILTER_NAMES.after}
                 value={afterDateTime}
                 max={beforeDateTime}
                 onChange={(value) => onAfterDateTimeChange?.(value)}
               />
               <DateFilterButton
-                label="Before"
+                label={FILTER_NAMES.before}
                 value={beforeDateTime}
                 min={afterDateTime}
                 onChange={(value) => onBeforeDateTimeChange?.(value)}
