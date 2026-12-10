@@ -103,6 +103,40 @@ async fn login(ui: &mut Ui, homeserver: &str, account: &TestAccount) -> String {
     .account
 }
 
+/// Logs an account in on a fresh slot, waiting out a homeserver that limits
+/// how often one may log in, and returns its MXID.
+async fn login_patiently(ui: &mut Ui, homeserver: &str, account: &TestAccount) -> String {
+    let pending = ui
+        .request::<p::AccountsBeginLogin>(None, Default::default())
+        .await
+        .account;
+    ui.discover(&pending, homeserver).await;
+    let deadline = std::time::Instant::now() + PATIENCE;
+    loop {
+        let logged_in = ui
+            .try_request::<p::AuthLoginPassword>(
+                Some(&pending),
+                LoginPasswordParams {
+                    server: homeserver.to_owned(),
+                    user: account.user.clone(),
+                    password: account.password.clone(),
+                    device_name: None,
+                },
+            )
+            .await;
+        match logged_in {
+            Ok(logged_in) => return logged_in.account,
+            Err(error)
+                if error.matrix.as_ref().is_some_and(|m| m.status == 429)
+                    && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
+            Err(error) => panic!("the login failed: {error:?}"),
+        }
+    }
+}
+
 fn live_timeline(room_id: &str) -> TimelineParams {
     TimelineParams {
         room_id: room_id.to_owned(),
@@ -16523,7 +16557,7 @@ async fn an_account_stopped_right_after_it_starts_stops() {
 /// write is held, no request carries the new access token, and a backend
 /// that stops there starts again on a pair the homeserver takes. A
 /// homeserver that rotates refresh tokens (Synapse, when asked for one, as
-/// the app does) refuses the previous refresh token once the new access
+/// earlier builds did) refuses the previous refresh token once the new access
 /// token was used, so a stop between that use and the write would leave a
 /// session that can never refresh again.
 #[tokio::test(flavor = "multi_thread")]
@@ -16535,23 +16569,13 @@ async fn a_refreshed_session_is_stored_before_its_new_token_is_used() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let expire = Arc::new(AtomicBool::new(false));
     let tokens = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let login_refresh = Arc::new(std::sync::Mutex::new(None));
     let proxy = Proxy::start(&homeserver, {
         let (expire, tokens) = (expire.clone(), tokens.clone());
-        let login_refresh = login_refresh.clone();
         move |seen| {
+            // A sign-in made by an earlier build, which asked for a refresh
+            // token.
             if seen.method == "POST" && seen.path.ends_with("/login") {
-                let requested = seen.body["refresh_token"] == true;
-                let login_refresh = login_refresh.clone();
-                return Verdict::Edit(Box::new(move |status, body| {
-                    if status == 200 {
-                        let granted = body["refresh_token"]
-                            .as_str()
-                            .is_some_and(|token| !token.is_empty());
-                        *login_refresh.lock().unwrap() = Some((requested, granted));
-                    }
-                    (status, body)
-                }));
+                return Verdict::Send(with_refresh_token(&seen.body));
             }
             if let Some(token) = seen.token {
                 let mut tokens = tokens.lock().unwrap();
@@ -16604,33 +16628,6 @@ async fn a_refreshed_session_is_stored_before_its_new_token_is_used() {
     let before: Vec<String> = tokens.lock().unwrap().clone();
     assert_eq!(before.len(), 1, "one access token before the refresh");
 
-    let (requested, granted) = login_refresh
-        .lock()
-        .unwrap()
-        .expect("the homeserver answered the password login");
-    assert!(requested, "the password login requests a refresh token");
-    if !granted {
-        // A homeserver can decline to issue a refresh token. In that case
-        // the expired session needs a new sign-in.
-        expire.store(true, Ordering::SeqCst);
-        ui.wait(
-            accounts_sub,
-            "the expired account to ask for a new sign-in",
-            |r| {
-                (r.keyed
-                    .get(&mxid)
-                    .is_some_and(|s| s["attention"] == "softLogout"))
-                .then_some(())
-            },
-        )
-        .await;
-        assert_eq!(refreshes(), 0, "no refresh without a refresh token");
-        eprintln!("the homeserver issued no refresh token. The expired account asked for sign-in");
-        drop(ui);
-        backend.shutdown().await;
-        return;
-    }
-
     // The refresh's write of the session is held.
     host.arm();
     expire.store(true, Ordering::SeqCst);
@@ -16678,6 +16675,89 @@ async fn a_refreshed_session_is_stored_before_its_new_token_is_used() {
     assert!(summary["attention"].is_null(), "{summary}");
     drop(ui);
     backend.shutdown().await;
+}
+
+/// A renewal of the sign-in that the homeserver carried out but whose
+/// answer never came back, as in an outage (a gateway that gave up after
+/// the auth service had answered, a connection cut), never ends the
+/// session. Matrix Authentication Service spends a refresh token on its
+/// first use and refuses it ever after, so a device that renews its
+/// sign-in there loses it for good to one lost answer. Checked for longer
+/// than an access token that runs out lives on the test's auth service.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renewal_lost_in_an_outage_never_ends_the_session() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let lose = Arc::new(AtomicBool::new(true));
+    let proxy = Proxy::start(&homeserver, {
+        let lose = lose.clone();
+        move |seen| {
+            if seen.method == "POST"
+                && seen.path.ends_with("/refresh")
+                && lose.swap(false, Ordering::SeqCst)
+            {
+                // The homeserver renews the session; its answer is lost
+                // on the way back.
+                return Verdict::Edit(Box::new(|_, _| {
+                    (
+                        502,
+                        json!({ "errcode": "M_UNKNOWN", "error": "Bad gateway" }),
+                    )
+                }));
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("renewal-lost");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let mxid = login_patiently(&mut ui, &proxy.url, &accounts[0]).await;
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account to be ready", |r| {
+        (r.keyed.get(&mxid).is_some_and(|s| s["phase"] == "ready")).then_some(())
+    })
+    .await;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(80);
+    while std::time::Instant::now() < until {
+        let asked = ui
+            .try_request::<p::RawRequest>(
+                Some(&mxid),
+                RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: "/_matrix/client/v3/account/whoami".to_owned(),
+                    query: None,
+                    body: None,
+                },
+            )
+            .await;
+        let summary = ui.replica(accounts_sub).keyed[&mxid].clone();
+        assert!(
+            summary["attention"].is_null(),
+            "the session ended after {} renewals: {summary}",
+            proxy.count("/refresh")
+        );
+        if let Ok(answer) = asked {
+            assert_eq!(answer["user_id"], mxid.as_str(), "{answer}");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    }
+    let summary = ui.replica(accounts_sub).keyed[&mxid].clone();
+    assert!(summary["attention"].is_null(), "{summary}");
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A login's body as an earlier build sent it, asking for a refresh token,
+/// which the app no longer does.
+fn with_refresh_token(body: &Value) -> Value {
+    let mut body = body.clone();
+    body["refresh_token"] = json!(true);
+    body
 }
 
 /// The session the one account of the backend in `dir` stored, as stored.
@@ -16741,7 +16821,7 @@ async fn a_refresh_while_an_account_starts_is_stored_before_its_new_token_is_use
             let refresh = seen.method == "POST" && seen.path.ends_with("/refresh");
             if login || refresh {
                 let (expired, refresh_tokens) = (expired.clone(), refresh_tokens.clone());
-                return Verdict::Edit(Box::new(move |status, body| {
+                let edit = Box::new(move |status, body: Value| {
                     if status == 200 {
                         // The login's access token runs out at once; a
                         // refreshed one stays good.
@@ -16753,7 +16833,14 @@ async fn a_refresh_while_an_account_starts_is_stored_before_its_new_token_is_use
                         }
                     }
                     (status, body)
-                }));
+                });
+                // A sign-in made by an earlier build, which asked for a
+                // refresh token.
+                return if login {
+                    Verdict::SendEdit(with_refresh_token(&seen.body), edit)
+                } else {
+                    Verdict::Edit(edit)
+                };
             }
             Verdict::Forward
         }

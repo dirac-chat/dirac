@@ -652,6 +652,11 @@ impl Ui {
 pub enum Verdict {
     /// Passes it on to the homeserver, and the answer back.
     Forward,
+    /// Passes it on with this JSON body in place of the client's, and the
+    /// answer back: a request as an earlier build of the app sent it.
+    Send(Value),
+    /// As `Send`, and changes the homeserver's JSON answer as `Edit` does.
+    SendEdit(Value, Box<dyn FnOnce(u16, Value) -> (u16, Value) + Send>),
     /// Answers it itself, with a status and a JSON body.
     Answer(u16, Value),
     /// Answers it itself, with a status, headers and a JSON body.
@@ -957,7 +962,7 @@ async fn relay(
         }
         request.extend_from_slice(&buffer[..read]);
     };
-    let head = String::from_utf8_lossy(&request[..head_end]).into_owned();
+    let mut head = String::from_utf8_lossy(&request[..head_end]).into_owned();
     let length = head
         .lines()
         .find_map(|line| {
@@ -1009,6 +1014,16 @@ async fn relay(
                 .await;
         }
         Verdict::Forward => None,
+        Verdict::Send(body) => {
+            replace_body(&mut head, &mut request, head_end, &body);
+            None
+        }
+        Verdict::SendEdit(body, edit) => {
+            replace_body(&mut head, &mut request, head_end, &body);
+            Some(Box::new(move |status, body| {
+                Box::pin(std::future::ready(edit(status, body))) as BoxFuture<_>
+            }) as LaterAnswer)
+        }
         Verdict::Hold(time) => {
             tokio::time::sleep(time).await;
             None
@@ -1070,6 +1085,28 @@ async fn relay(
     };
     let (status, body) = edit(status, body).await;
     client.write_all(&response(status, &body)).await
+}
+
+/// Puts `body` in place of the request's body, whose head is `head` and
+/// ends at `head_end`.
+fn replace_body(head: &mut String, request: &mut Vec<u8>, head_end: usize, body: &Value) {
+    let body = body.to_string();
+    *head = head
+        .split_inclusive("\r\n")
+        .map(|line| {
+            let named = line
+                .split(':')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("content-length"));
+            if named {
+                format!("Content-Length: {}\r\n", body.len())
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    request.truncate(head_end);
+    request.extend_from_slice(body.as_bytes());
 }
 
 /// The body of an answer sent in chunks, put back together.

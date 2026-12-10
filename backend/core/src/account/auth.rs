@@ -2302,7 +2302,7 @@ impl Inner {
                 request.username = Some(username.clone());
                 request.password = Some(password.clone());
                 request.initial_device_display_name = Some(device_name.clone());
-                request.refresh_token = true;
+                // No refresh token: see `login`.
                 request.auth = auth;
                 let probe = probe.clone();
                 async move {
@@ -2503,7 +2503,14 @@ impl Inner {
         let mut request = LoginRequest::new(info);
         request.initial_device_display_name =
             Some(device_name.unwrap_or_else(|| self.host.device_name()));
-        request.refresh_token = true;
+        // No refresh token is asked for, so the homeserver hands out an
+        // access token that does not run out and the session never needs
+        // renewing. A renewal can end a session for good: Matrix
+        // Authentication Service spends a refresh token on its first use and
+        // refuses it ever after, so one renewal whose answer is lost (a
+        // gateway that gives up during an outage, a connection cut, the app
+        // stopped while waiting) leaves the device with nothing the
+        // homeserver takes. Sessions signed in before still renew.
         let response = self
             .unless_closing(async {
                 discovered
