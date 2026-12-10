@@ -226,8 +226,27 @@ const run = async () => {
   await search('lantern', harbor);
   await eventually(async () => (await results.count()) === 2);
 
-  // Across everything, the room in the space is found too.
-  await page.getByText('Global', { exact: true }).click();
+  // Once results show, the filters fold into one row above them: the
+  // Filters button (its count) and the order, the rows close under it.
+  assert.equal(await page.getByTestId('search-page-filters').count(), 0);
+  const controls = page.getByTestId('search-page-controls');
+  await controls.waitFor(PATIENCE);
+  const gap = await page.evaluate(() => {
+    const row = document.querySelector('[data-testid="search-page-controls"]');
+    const first = document.querySelector('[data-testid="search-result"]');
+    return Math.round(first.getBoundingClientRect().top - row.getBoundingClientRect().bottom);
+  });
+  assert.ok(gap < 200, `results ${gap}px under the filters`);
+
+  // Across everything, the room in the space is found too: from the
+  // filters window, which stays open while the list reads anew.
+  await controls.getByRole('button', { name: /Filters/ }).click();
+  const filtersWindow = page.getByTestId('search-page-filters-window');
+  await filtersWindow.getByText('Global', { exact: true }).click();
+  await groupOf(quay).waitFor(PATIENCE);
+  assert.ok(await filtersWindow.isVisible(), 'the filters window stays open');
+  await filtersWindow.getByRole('button', { name: 'Done' }).click();
+  await filtersWindow.waitFor({ state: 'detached', ...PATIENCE });
   await groupOf(quay).waitFor(PATIENCE);
   await groupOf(harbor).waitFor(PATIENCE);
   assert.equal(await groups.count(), 2);

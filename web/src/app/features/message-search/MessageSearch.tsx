@@ -1,10 +1,18 @@
 import React, { RefObject, useEffect, useMemo, useRef } from 'react';
-import { Box } from 'folds';
+import { Box, Button, Text, config } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { SearchInput } from './SearchInput';
 import { CURSOR_PARAM, shouldAutoFocusSearch } from './searchPlace';
-import { HOMESERVER_NO_OLDEST, anyFilter, readFilters } from './filterValues';
-import { MergedSearch, RANK_NOTE } from '../room/side-search/MergedSearch';
+import { HOMESERVER_NO_OLDEST, anyFilter, readFilters, withParam } from './filterValues';
+import {
+  FiltersButton,
+  MergedSearch,
+  RANK_NOTE,
+  pickedFilters,
+} from '../room/side-search/MergedSearch';
+import { OrderButton } from './SearchFilters';
+import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
+import * as css from './MessageSearch.css';
 import { ColumnFilters } from '../room/side-search/ColumnFilters';
 import { useGlobalRooms } from '../room/side-search/sideSearch';
 import { useRooms } from '../../hooks/useRooms';
@@ -85,6 +93,24 @@ export function MessageSearch({ defaultRoomsFilterName, rooms, scrollRef }: Mess
     setParams(changed);
   };
 
+  const asked = !!term || filtered;
+  const [filtersOpen, setFiltersOpen] = React.useState(false);
+  const rankNote = someEncrypted && someOther ? RANK_NOTE : undefined;
+  const oldestNote = someOther ? HOMESERVER_NO_OLDEST : undefined;
+  const filterChoices = (
+    <div className={css.FilterChoices}>
+      <ColumnFilters
+        params={params}
+        onChange={changeSearch}
+        roomList={scope}
+        defaultRoomsFilterName={defaultRoomsFilterName}
+        allowOldest={someEncrypted}
+        rankNote={rankNote}
+        oldestNote={oldestNote}
+      />
+    </div>
+  );
+
   return (
     <Box direction="Column" gap="400">
       <SearchInput
@@ -95,17 +121,47 @@ export function MessageSearch({ defaultRoomsFilterName, rooms, scrollRef }: Mess
         onSearch={(next) => setTerm(next)}
         onReset={() => setTerm(undefined)}
       />
-      <Box direction="Column" gap="100" data-testid="search-page-filters">
-        <ColumnFilters
-          params={params}
-          onChange={changeSearch}
-          roomList={scope}
-          defaultRoomsFilterName={defaultRoomsFilterName}
-          allowOldest={someEncrypted}
-          rankNote={someEncrypted && someOther ? RANK_NOTE : undefined}
-          oldestNote={someOther ? HOMESERVER_NO_OLDEST : undefined}
-        />
-      </Box>
+      {asked ? (
+        // Once a search is asked its results come first, on a phone too: the
+        // filters fold into one row, as beside a room.
+        <Box alignItems="Center" gap="200" wrap="Wrap" data-testid="search-page-controls">
+          <FiltersButton count={pickedFilters(params)} onClick={() => setFiltersOpen(true)} />
+          <OrderButton
+            order={params.get('order') ?? undefined}
+            onChange={(next) => changeSearch(withParam(params, 'order', next))}
+            allowOldest={someEncrypted}
+            rankNote={rankNote}
+            oldestNote={oldestNote}
+          />
+        </Box>
+      ) : (
+        <Box direction="Column" gap="100" data-testid="search-page-filters">
+          {filterChoices}
+        </Box>
+      )}
+      <DrawerOrModal
+        open={asked && filtersOpen}
+        requestClose={() => setFiltersOpen(false)}
+        scope="search-filters"
+        label="Search filters"
+        modalSize="500"
+        modalFlexHeight
+      >
+        <Box
+          direction="Column"
+          gap="300"
+          style={{ padding: config.space.S400 }}
+          data-testid="search-page-filters-window"
+        >
+          <Text size="H4">Search filters</Text>
+          {filterChoices}
+          <Box justifyContent="End">
+            <Button size="300" radii="300" onClick={() => setFiltersOpen(false)}>
+              <Text size="B300">Done</Text>
+            </Button>
+          </Box>
+        </Box>
+      </DrawerOrModal>
       <MergedSearch
         // Another search is another list, from its top (or from its own
         // place, on the way back to it).

@@ -178,6 +178,35 @@ type MergedSearchProps = {
  * words, the rooms and the people, and the rest is held to here, as each
  * of its results is checked.
  */
+/** The filters a search has picked, its rooms and "Global" counted too. */
+export const pickedFilters = (params: URLSearchParams): number =>
+  filterCount(readFilters(params)) + (params.get('rooms') ? 1 : 0) + (params.get('global') ? 1 : 0);
+
+/** Opens a search's filters, with the count of those picked. */
+export function FiltersButton({ count, onClick }: { count: number; onClick: () => void }) {
+  return (
+    <Button
+      size="300"
+      radii="300"
+      variant={count > 0 ? 'Primary' : 'Secondary'}
+      fill="Soft"
+      before={<Icon size="100" src={Icons.Filter} />}
+      after={
+        count > 0 ? (
+          <Badge variant="Primary" fill="Solid" size="400" radii="Pill">
+            <Text as="span" size="L400">
+              {count}
+            </Text>
+          </Badge>
+        ) : undefined
+      }
+      onClick={onClick}
+    >
+      <Text size="B300">Filters</Text>
+    </Button>
+  );
+}
+
 export function MergedSearch({
   rooms,
   defaultRoomsFilterName,
@@ -669,7 +698,7 @@ export function MergedSearch({
   const groups = useMemo(() => runsByRoom(merged.rows), [merged]);
   const nothingSearched = !encryptedOn && !publicOn;
   const nothingAsked = !term && !filtered;
-  const shownFilters = filterCount(filters) + (picked ? 1 : 0) + (params.get('global') ? 1 : 0);
+  const shownFilters = pickedFilters(params);
   // A change of the filters is a new search: it starts at its top.
   const changeSearch = (next: URLSearchParams) => {
     next.delete(CURSOR_PARAM);
@@ -736,25 +765,7 @@ export function MergedSearch({
       )}
       {!asPage && (
         <Box alignItems="Center" gap="200" wrap="Wrap" data-testid="side-search-controls">
-          <Button
-            size="300"
-            radii="300"
-            variant={shownFilters > 0 ? 'Primary' : 'Secondary'}
-            fill="Soft"
-            before={<Icon size="100" src={Icons.Filter} />}
-            after={
-              shownFilters > 0 ? (
-                <Badge variant="Primary" fill="Solid" size="400" radii="Pill">
-                  <Text as="span" size="L400">
-                    {shownFilters}
-                  </Text>
-                </Badge>
-              ) : undefined
-            }
-            onClick={() => setFiltersOpen(true)}
-          >
-            <Text size="B300">Filters</Text>
-          </Button>
+          <FiltersButton count={shownFilters} onClick={() => setFiltersOpen(true)} />
           <OrderButton
             order={order === SearchOrderBy.Recent ? undefined : order}
             onChange={(next) => {
