@@ -28,6 +28,7 @@ import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { memberName, useMembers } from '../../../hooks/useMembers';
+import { SearchFieldText } from '../../message-search/searchField.css';
 import { aliasOrRoomId } from '../../../state/rooms';
 import {
   getHomeSearchPath,
@@ -51,6 +52,7 @@ import {
 import {
   FILTER_NAMES,
   FILTER_PARAMS,
+  allOfScope,
   formatDateTimeLocal,
   listParam,
   readFilters,
@@ -518,6 +520,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       )}
       <input
         ref={inputRef}
+        className={SearchFieldText}
         aria-label="Search messages"
         value={text}
         onChange={(event) => setText(event.target.value)}
@@ -589,7 +592,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     scope === 'room'
                   )}
                   {row(
-                    `All of ${everywhere}`,
+                    allOfScope(everywhere),
                     space ? Icons.Space : Icons.Home,
                     () => setScope('all'),
                     scope === 'all'

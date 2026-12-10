@@ -360,3 +360,6 @@ export const FILTER_NAMES = {
   after: 'After a date',
   before: 'Before a date',
 } as const;
+
+/** The search's own scope, the space or Home, as the bar's menu and the filters name it. */
+export const allOfScope = (name: string): string => `All of ${name}`;

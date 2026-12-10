@@ -3,6 +3,7 @@ import { Box, Icon, Icons, Text, Scroll, IconButton } from 'folds';
 import { useAtomValue } from 'jotai';
 import { Page, PageContent, PageContentCenter, PageHeader } from '../../../components/page';
 import { MessageSearch } from '../../../features/message-search';
+import { allOfScope } from '../../../features/message-search/filterValues';
 import { useSpaceId } from '../../../hooks/useSpaceRooms';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { useRecursiveChildRoomScope, useSpaceChildren } from '../../../state/hooks/roomSelectors';
@@ -52,7 +53,7 @@ function SpaceSearchContent({ spaceId }: { spaceId: string }) {
           <PageContent>
             <PageContentCenter>
               <MessageSearch
-                defaultRoomsFilterName={space?.name ?? 'Space'}
+                defaultRoomsFilterName={allOfScope(space?.name || 'this space')}
                 rooms={rooms}
                 scrollRef={scrollRef}
               />

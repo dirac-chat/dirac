@@ -1,6 +1,7 @@
 import React, { FormEventHandler, RefObject } from 'react';
 import { Box, Text, Input, Icon, Icons, Spinner, Chip, config } from 'folds';
 import { mobileOrTablet } from '../../utils/user-agent';
+import { SearchFieldText } from './searchField.css';
 
 type SearchProps = {
   active?: boolean;
@@ -40,6 +41,7 @@ export function SearchInput({
       <Text size="L400">Search</Text>
       <Input
         ref={searchInputRef}
+        className={SearchFieldText}
         defaultValue={value}
         style={{ paddingRight: config.space.S300 }}
         name="searchInput"

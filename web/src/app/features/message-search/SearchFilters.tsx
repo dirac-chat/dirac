@@ -65,12 +65,16 @@ import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 import { FILTER_NAMES } from './filterValues';
+import { SearchFieldText } from './searchField.css';
+import { userIdName } from '../../hooks/useMembers';
 
 /**
  * People the pickers offer besides those this device's index knows: the
  * members of the rooms in view, for rooms the index does not search.
  */
 export const SearchPeopleContext = createContext<readonly string[]>([]);
+/** What a person is called in the search's filters: the room's name for them where known. */
+export const SearchNamesContext = createContext<(userId: string) => string>(userIdName);
 
 const USER_ID = /^@[^\s:]+:[^\s]+$/u;
 const DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/u;
@@ -435,6 +439,7 @@ export function SelectRoomButton({
                 style={{ padding: config.space.S200, paddingBottom: 0 }}
               >
                 <Input
+                  className={SearchFieldText}
                   onChange={handleSearchChange}
                   size="300"
                   radii="300"
@@ -634,6 +639,7 @@ export function SelectAuthorButton({
                 style={{ padding: config.space.S200, paddingBottom: 0 }}
               >
                 <Input
+                  className={SearchFieldText}
                   value={query}
                   onChange={(evt) => setQuery(evt.currentTarget.value)}
                   size="300"
@@ -821,6 +827,7 @@ export function SelectMentionButton({
                 style={{ padding: config.space.S200, paddingBottom: 0 }}
               >
                 <Input
+                  className={SearchFieldText}
                   value={query}
                   onChange={(evt) => setQuery(evt.currentTarget.value)}
                   size="300"
@@ -1003,6 +1010,7 @@ export function SelectDomainButton({
                 style={{ padding: config.space.S200, paddingBottom: 0 }}
               >
                 <Input
+                  className={SearchFieldText}
                   value={query}
                   onChange={(evt) => setQuery(evt.currentTarget.value)}
                   size="300"
@@ -1350,6 +1358,7 @@ export function ReactionFilterButton({
                   </Box>
                 )}
                 <Input
+                  className={SearchFieldText}
                   value={reactionQuery}
                   onChange={(evt) => setReactionQuery(evt.currentTarget.value)}
                   size="300"
@@ -1451,6 +1460,7 @@ export function ReactionFilterButton({
                 {!draftReactor && (
                   <>
                     <Input
+                      className={SearchFieldText}
                       value={reactorQuery}
                       onChange={(evt) => setReactorQuery(evt.currentTarget.value)}
                       size="300"
@@ -1832,6 +1842,7 @@ export function SearchFilters({
 }: SearchFiltersProps) {
   const roomStore = useRooms();
   const authorScope = selectedRooms ?? roomList;
+  const nameOf = useContext(SearchNamesContext);
 
   return (
     <Box direction="Column" gap="100">
@@ -1917,6 +1928,7 @@ export function SearchFilters({
               {selectedSenders?.map((sender) => (
                 <Chip
                   key={sender}
+                  title={sender}
                   variant="Success"
                   onClick={() =>
                     onSelectedSendersChange?.(
@@ -1929,7 +1941,7 @@ export function SearchFilters({
                   before={<Icon size="50" src={Icons.User} />}
                   after={<Icon size="50" src={Icons.Cross} />}
                 >
-                  <Text size="T200">{sender}</Text>
+                  <Text size="T200">{nameOf(sender)}</Text>
                 </Chip>
               ))}
               <SelectAuthorButton
@@ -1940,6 +1952,7 @@ export function SearchFilters({
               {selectedMentionedUserIds?.map((userId) => (
                 <Chip
                   key={userId}
+                  title={userId}
                   variant="Success"
                   onClick={() =>
                     onSelectedMentionedUserIdsChange?.(
@@ -1952,7 +1965,7 @@ export function SearchFilters({
                   before={<Icon size="50" src={Icons.User} />}
                   after={<Icon size="50" src={Icons.Cross} />}
                 >
-                  <Text size="T200">{userId}</Text>
+                  <Text size="T200">{nameOf(userId)}</Text>
                 </Chip>
               ))}
               <SelectMentionButton

@@ -631,6 +631,8 @@ const run = async () => {
     FILTER_NAMES.map((name) => modal.getByText(name, { exact: true }).first().waitFor(PATIENCE))
   );
   assert.equal(await modal.getByText('Newest', { exact: true }).count(), 0, 'one order button');
+  // The space as the bar's menu calls it.
+  await modal.getByText('All of Harbor', { exact: true }).waitFor(PATIENCE);
   await modal.getByText('Mentions you', { exact: true }).click();
   await eventually(async () =>
     (await p.evaluate(() => window.location.hash)).includes('mentionedUser=true')
@@ -803,6 +805,40 @@ const run = async () => {
   await column.waitFor({ state: 'detached', ...PATIENCE });
   await drawer.waitFor(PATIENCE);
   step('keyboard: arrows, Enter, Escape twice, focus back in the composer');
+
+  // A space with a long name: the bar's placeholder ("Search <space>")
+  // ends in an ellipsis inside the field instead of being cut mid-letter.
+  const longName = 'Harbor of the Long Riverboat Refugees and Their Friends';
+  await me.setState(space, 'm.room.name', '', { name: longName });
+  await eventually(
+    async () => ((await bar().getAttribute('placeholder')) ?? '').includes(longName),
+    { timeout: 30_000 }
+  );
+  const placeholder = await bar().evaluate((field) => {
+    const style = getComputedStyle(field);
+    const shown = getComputedStyle(field, '::placeholder');
+    const canvas = document.createElement('canvas').getContext('2d');
+    canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+    const box = field.getBoundingClientRect();
+    return {
+      textWidth: Math.round(canvas.measureText(field.getAttribute('placeholder') ?? '').width),
+      fieldWidth: Math.round(field.clientWidth),
+      scrolls: field.scrollWidth > field.clientWidth + 1,
+      inBar: box.right <= field.closest('[data-testid="header-search-bar"]').getBoundingClientRect().right + 0.5,
+      overflow: style.textOverflow,
+      placeholderOverflow: shown.textOverflow,
+    };
+  });
+  assert.ok(placeholder.textWidth > placeholder.fieldWidth, `a long placeholder: ${JSON.stringify(placeholder)}`);
+  assert.ok(!placeholder.scrolls && placeholder.inBar, `the placeholder stays in its field: ${JSON.stringify(placeholder)}`);
+  assert.equal(placeholder.overflow, 'ellipsis');
+  assert.equal(placeholder.placeholderOverflow, 'ellipsis');
+  await me.setState(space, 'm.room.name', '', { name: 'Harbor' });
+  await eventually(
+    async () => !((await bar().getAttribute('placeholder')) ?? '').includes(longName),
+    { timeout: 30_000 }
+  );
+  step('long space name: the placeholder ends in an ellipsis', placeholder);
 
   // A window too narrow for the column beside the timeline: an open column
   // steps aside and comes back as the window widens; the header's button
