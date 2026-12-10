@@ -286,22 +286,39 @@ import java.io.File
 // old one was created for. It runs in a process of its own (":restart") and
 // touches nothing of the app's data. Its window, in the app's theme, covers
 // the screen from before the old process ends until the new one's start is
-// shown: no frame goes without the app's colors. Once drawn, it ends the
-// old process, waits for it to be gone so that the intent cannot land in
-// it, starts the intent, and ends once the new start has covered it. What
-// the intent grants (a shared file) passes through it.
+// shown: no frame goes without the app's colors. Once drawn, it waits for
+// the old process to have stored any session renewal under way, ends it,
+// waits for it to be gone so that the intent cannot land in it, starts the
+// intent, and ends once the new start has covered it. What the intent
+// grants (a shared file) passes through it.
 class Restart : ComponentActivity() {
   companion object {
     private const val NEXT = "chat.dirac.restart.NEXT"
     private const val PID = "chat.dirac.restart.PID"
+    private const val READY = "chat.dirac.restart.READY"
 
-    // How long the old process waits for a session renewal under way before
-    // it is ended; it waits on the main thread, so briefly.
-    private const val RENEWAL_BUDGET_MS = 2000L
+    // How long the old process may take to store a session renewal under
+    // way before it is ended: the renewal's own wait for its answer, and the
+    // store after it (RENEWAL_PATIENCE in the backend). The homeserver may
+    // already have spent the refresh token the renewal carries.
+    private const val RENEWAL_BUDGET_MS = 130_000L
 
     // Called in the old process before \`activity\` runs anything; it waits
     // there for Restart to end it, and ends itself if that takes too long.
+    // Its renewals are closed on a thread of their own, which leaves a file
+    // for Restart once they are: the old process has no window, and nothing
+    // in it waits on its main thread meanwhile.
     fun over(activity: Activity) {
+      val ready = File(activity.cacheDir, "restart-ready-" + Process.myPid())
+      ready.delete()
+      val closing = Thread {
+        DiracBackend.closeRenewals(RENEWAL_BUDGET_MS)
+        try {
+          ready.createNewFile()
+        } catch (_: Exception) {
+        }
+      }
+      closing.start()
       val next = Intent(activity.intent)
         .setComponent(activity.componentName)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -309,9 +326,10 @@ class Restart : ComponentActivity() {
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         .putExtra(NEXT, next)
         .putExtra(PID, Process.myPid())
+        .putExtra(READY, ready.absolutePath)
       granting(next, restart)
-      DiracBackend.closeRenewals(RENEWAL_BUDGET_MS)
       activity.startActivity(restart)
+      closing.join(RENEWAL_BUDGET_MS)
       SystemClock.sleep(4000)
       Process.killProcess(Process.myPid())
     }
@@ -345,23 +363,41 @@ class Restart : ComponentActivity() {
     })
   }
 
+  // Off the main thread, which keeps this window answering while it waits.
   private fun restart() {
     val old = intent.getIntExtra(PID, 0)
-    if (old > 0) {
-      Process.killProcess(old)
-      // Gone, and known to be gone: an activity started while Android still
-      // counts the old process would be given to it, and lost with it.
-      val activities = getSystemService(ActivityManager::class.java)
-      val until = SystemClock.uptimeMillis() + 5000
-      while (SystemClock.uptimeMillis() < until &&
-        (File("/proc/" + old).exists() || activities.runningAppProcesses.orEmpty().any { it.pid == old })
-      ) {
-        SystemClock.sleep(10)
+    val ready = intent.getStringExtra(READY)?.let { File(it) }
+    Thread {
+      if (old > 0) {
+        // The old process first stores a session renewal under way
+        // (\`over\`), unless it is gone already.
+        val stored = SystemClock.uptimeMillis() + RENEWAL_BUDGET_MS + 1000
+        while (ready != null && !ready.exists() && File("/proc/" + old).exists() &&
+          SystemClock.uptimeMillis() < stored
+        ) {
+          SystemClock.sleep(20)
+        }
+        ready?.delete()
+        Process.killProcess(old)
+        // Gone, and known to be gone: an activity started while Android still
+        // counts the old process would be given to it, and lost with it.
+        val activities = getSystemService(ActivityManager::class.java)
+        val until = SystemClock.uptimeMillis() + 5000
+        while (SystemClock.uptimeMillis() < until &&
+          (File("/proc/" + old).exists() || activities.runningAppProcesses.orEmpty().any { it.pid == old })
+        ) {
+          SystemClock.sleep(10)
+        }
       }
-    }
+      runOnUiThread { startNext() }
+    }.start()
+  }
+
+  private fun startNext() {
     @Suppress("DEPRECATION")
     val next = intent.getParcelableExtra<Intent>(NEXT)
-    if (next == null) {
+    // Left with Back while it waited: the app does not come back by itself.
+    if (next == null || isFinishing || isDestroyed) {
       finish()
       return
     }

@@ -526,7 +526,12 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.doesNotMatch(restart, /android:theme=/);
   assert.match(DIRAC_APPLICATION, /override fun onActivityPreCreated[\s\S]*Restart\.over\(activity\)/);
   // The old process stores a session renewal under way before it is ended.
-  assert.match(RESTART, /DiracBackend\.closeRenewals\(RENEWAL_BUDGET_MS\)\s*activity\.startActivity\(restart\)/);
+  assert.match(RESTART, /DiracBackend\.closeRenewals\(RENEWAL_BUDGET_MS\)/);
+  assert.match(RESTART, /RENEWAL_BUDGET_MS = 130_000L/);
+  // ...on a thread of its own, and Restart ends the old process only once
+  // that is done (or the old process is gone, or the budget is spent).
+  assert.match(RESTART, /val closing = Thread \{\s*DiracBackend\.closeRenewals[\s\S]*ready\.createNewFile\(\)/);
+  assert.match(RESTART, /!ready\.exists\(\)[\s\S]*Process\.killProcess\(old\)/);
   // A push's completion is called once, whatever goes wrong.
   assert.match(DIRAC_BACKEND, /val once = done\?\.let \{ OncePushDone\(it\) \}/);
   // R8 keeps what Rust calls by name.
