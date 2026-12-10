@@ -70,3 +70,31 @@ export const previewOf = (
   const item = shown ?? pinned;
   return item ? previewOfItem(item) : previewOfRawEvent(raw);
 };
+
+export type KeptPreview = {
+  eventId: string;
+  preview: { sender?: string; body: string; muted: boolean };
+};
+
+/**
+ * The preview to show now: from the freshest source that has the event, or,
+ * while none has it (it left the timeline's window, the pinned list opens
+ * again, the homeserver's copy is on its way), the last preview of the same
+ * event. A preview never falls back to loading once it showed the message.
+ */
+export const keptPreviewOf = (
+  last: KeptPreview | undefined,
+  eventId: string,
+  shown: EventItem | undefined,
+  pinned: EventItem | undefined,
+  raw: unknown
+): KeptPreview => {
+  if (!shown && !pinned && raw === undefined && last?.eventId === eventId) return last;
+  const preview = previewOf(shown, pinned, raw);
+  const same =
+    last?.eventId === eventId &&
+    last.preview.sender === preview.sender &&
+    last.preview.body === preview.body &&
+    last.preview.muted === preview.muted;
+  return same ? last : { eventId, preview };
+};

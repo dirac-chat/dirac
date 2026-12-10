@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, createContext, useContext, useMemo } from 'react';
+import React, { MouseEventHandler, createContext, useContext, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Box, Chip, Icon, IconSrc, Icons, Text, toRem } from 'folds';
 import { scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
@@ -6,7 +6,7 @@ import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../..
 import { EventItem, Focus } from '../../../backend/protocol.gen';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
-import { previewOf } from './eventPreviewText';
+import { KeptPreview, keptPreviewOf } from './eventPreviewText';
 import { rawEventQuery } from './rawEventQuery';
 
 /** The events of the timeline previews are shown in, by event ID. */
@@ -75,7 +75,10 @@ export function EventPreview({
 }: EventPreviewProps) {
   const shown = useContext(ShownEventsContext)?.get(eventId);
   const event = useRawEvent(roomId, eventId, !shown && pinnedArrived && !pinned);
-  const preview = previewOf(shown, pinned, event);
+  const [kept, setKept] = useState<KeptPreview>();
+  const next = keptPreviewOf(kept, eventId, shown, pinned, event);
+  if (next !== kept) setKept(next);
+  const { preview } = next;
   // Nothing of someone the account ignores.
   const ignoredUsers = useIgnoredUsers();
   const ignored = !!preview.sender && ignoredUsers.includes(preview.sender);

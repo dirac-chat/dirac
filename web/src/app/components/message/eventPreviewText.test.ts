@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventItem } from '../../../backend/protocol.gen';
-import { previewOf, previewOfRawEvent } from './eventPreviewText';
+import { keptPreviewOf, previewOf, previewOfRawEvent } from './eventPreviewText';
 
 const message = (body: string, extra: Record<string, unknown> = {}) => ({
   type: 'm.room.message',
@@ -75,4 +75,22 @@ test('the message as the timeline shows it now beats the copy fetched before', (
     'Unable to decrypt message'
   );
   assert.equal(previewOf(undefined, undefined, fetched).body, 'Meeting at noon');
+});
+
+test('a preview keeps its last source while no source has the event', () => {
+  const pinned = item({
+    t: 'message',
+    eventType: 'm.room.message',
+    content: { msgtype: 'm.text', body: 'Meeting at noon' },
+  } as unknown as EventItem['body']);
+  const first = keptPreviewOf(undefined, '$pinned', undefined, pinned, undefined);
+  assert.equal(first.preview.body, 'Meeting at noon');
+  // The pinned list opens again and the homeserver's copy is on its way.
+  const kept = keptPreviewOf(first, '$pinned', undefined, undefined, undefined);
+  assert.equal(kept, first);
+  // A newer source wins; another event starts over.
+  const fetched = keptPreviewOf(kept, '$pinned', undefined, undefined, message('Meeting at one'));
+  assert.equal(fetched.preview.body, 'Meeting at one');
+  const other = keptPreviewOf(fetched, '$other', undefined, undefined, undefined);
+  assert.equal(other.preview.body, 'Loading message…');
 });
