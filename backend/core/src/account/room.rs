@@ -292,6 +292,84 @@ const STATE_REFETCH_AFTER_MS: u64 = 30_000;
 const STATE_CACHE_MS: u64 = 60_000;
 /// How long someone is shown as typing in a room's row after they started.
 const TYPING_SHOWN_FOR_MS: u64 = 5_000;
+/// How long a `roomState` stream waits before it asks the homeserver again
+/// for state it could not get, after each failure in a row.
+const STATE_RETRY_MS: &[u64] = &[2_000, 5_000, 15_000, 30_000, 60_000];
+
+/// When to ask again after `failures` failures in a row, from `now`.
+fn state_retry_at(now: u64, failures: usize) -> u64 {
+    now + STATE_RETRY_MS[failures.min(STATE_RETRY_MS.len() - 1)]
+}
+
+/// How long what the sync last said of who is typing in a room counts as
+/// known: a room that left the sync's window hears no more of it.
+const TYPING_KNOWN_FOR_MS: u64 = 30_000;
+
+/// Who is typing in a room, each with when this run first saw them typing,
+/// and when the sync last said.
+type TypingOf = (Vec<(String, u64)>, u64);
+
+/// Who the sync last said is typing in each room, without the account
+/// itself: what a typing stream starts from. A room the sync said nothing
+/// of in this run is not there.
+pub(crate) struct TypingNow {
+    rooms: Arc<std::sync::Mutex<HashMap<OwnedRoomId, TypingOf>>>,
+    _guard: matrix_sdk::event_handler::EventHandlerDropGuard,
+}
+
+impl TypingNow {
+    /// Follows the typing the sync brings for as long as it is kept.
+    pub(crate) fn listen(client: &Client, own_user_id: OwnedUserId) -> Self {
+        let rooms: Arc<std::sync::Mutex<HashMap<OwnedRoomId, TypingOf>>> = Default::default();
+        let held = rooms.clone();
+        let handle = client.add_event_handler(move |event: SyncTypingEvent, room: Room| {
+            let held = held.clone();
+            let own_user_id = own_user_id.clone();
+            async move {
+                let at = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+                let users: Vec<String> = event
+                    .content
+                    .user_ids
+                    .into_iter()
+                    .filter(|user_id| *user_id != own_user_id)
+                    .map(|user_id| user_id.to_string())
+                    .collect();
+                let mut rooms = held.lock().unwrap();
+                let (typing, said) = rooms.entry(room.room_id().to_owned()).or_default();
+                *said = at;
+                typing.retain(|(user_id, _)| users.contains(user_id));
+                for user_id in users {
+                    if !typing.iter().any(|(known, _)| *known == user_id) {
+                        typing.push((user_id, at));
+                    }
+                }
+            }
+        });
+        Self {
+            rooms,
+            _guard: client.event_handler_drop_guard(handle),
+        }
+    }
+
+    /// Who is typing in a room, if the sync said so lately: someone said
+    /// to be typing long ago may have stopped unheard.
+    fn of(&self, room_id: &RoomId) -> Option<Vec<(String, u64)>> {
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        let rooms = self.rooms.lock().unwrap();
+        let (typing, said) = rooms.get(room_id)?;
+        (typing.is_empty() || now.saturating_sub(*said) < TYPING_KNOWN_FOR_MS)
+            .then(|| typing.clone())
+    }
+
+    fn all(&self) -> Vec<(OwnedRoomId, Vec<(String, u64)>)> {
+        self.rooms
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(room_id, (typing, _))| (room_id.clone(), typing.clone()))
+            .collect()
+    }
+}
 
 /// Takes in a state event that is newer than what is known under its key.
 fn upsert_state(known: &mut Vec<Value>, event: Value) {
@@ -541,11 +619,30 @@ impl Active {
         };
 
         // What is stored comes first; the full list follows from the server.
+        // Until it did, the stored list is only part of it (lazily loaded
+        // members, or a list a gap left behind): the snapshot is partial,
+        // so the UI keeps the members it shows, and a complete one follows
+        // the fetch.
         let members = load(room.clone()).await?;
         differ.reset(keyed(&members));
-        emitter.snap(&members);
+        let mut complete = room.are_members_synced();
+        if complete {
+            emitter.snap(&members);
+        } else {
+            emitter.snap_partial(&members);
+        }
+        // Sends the stored list as it is now: complete once it was fetched.
+        let send = |differ: &mut KeyedDiffer<Member>, complete: &mut bool, members: Vec<Member>| {
+            if !*complete && room.are_members_synced() {
+                *complete = true;
+                differ.reset(keyed(&members));
+                emitter.snap(&members);
+            } else {
+                emitter.diff(&differ.update(keyed(&members)));
+            }
+        };
 
-        if !room.are_members_synced() {
+        if !complete {
             // The room is opening while its member list is fetched and
             // stored, and the members' devices asked for (see
             // `Active::note_opening`); not while the list is shown.
@@ -555,7 +652,7 @@ impl Active {
             }
             self.learn_member_devices(&room);
             drop(opening);
-            emitter.diff(&differ.update(keyed(&load(room.clone()).await?)));
+            send(&mut differ, &mut complete, load(room.clone()).await?);
         } else {
             self.learn_member_devices(&room);
         }
@@ -583,7 +680,7 @@ impl Active {
                     }
                 }
             }
-            emitter.diff(&differ.update(keyed(&load(room.clone()).await?)));
+            send(&mut differ, &mut complete, load(room.clone()).await?);
         }
     }
 
@@ -612,25 +709,69 @@ impl Active {
                 .collect::<Vec<_>>()
         };
 
-        // What is stored comes first. State of a type the sync does not
-        // carry follows from the homeserver, and is kept here from then on:
-        // the SDK stores no state it did not ask for.
+        // The store is the whole state of a type the sync carries. State of
+        // another type is asked of the homeserver, and kept here from then
+        // on: the SDK stores no state it did not ask for. Until the
+        // homeserver answers, the stream starts from what the store has and
+        // what this run learned before (`state_cache`), as a partial
+        // snapshot, so the UI keeps what it shows; the complete snapshot
+        // follows the answer. While asking fails, what is known stays, and
+        // the homeserver is asked again after a while.
         let unsynced = !SYNCED_STATE.contains(&params.event_type.as_str());
         let mut sent = self.state_sent.subscribe();
-        let events = keyed(stored(room.clone(), event_type.clone()).await?);
+        let now_ms = || u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        let (mut known, mut complete) = if unsynced {
+            self.known_state(&room, &params.event_type)
+        } else {
+            (Vec::new(), true)
+        };
+        let events = keyed(merge_state(
+            stored(room.clone(), event_type.clone()).await?,
+            &known,
+        ));
         differ.reset(events.clone());
-        emitter.snap(&events.into_iter().map(|(_, e)| e).collect::<Vec<_>>());
-        let mut known = self.fetch_state(&room, &params.event_type).await;
+        let first = events.into_iter().map(|(_, e)| e).collect::<Vec<_>>();
+        if complete {
+            emitter.snap(&first);
+        } else {
+            emitter.snap_partial(&first);
+        }
         let mut fetched_at = MilliSecondsSinceUnixEpoch::now();
+        // When to ask the homeserver again, and how many times in a row
+        // asking failed.
+        let mut retry_at: Option<u64> = None;
+        let mut failures = 0;
+        if !complete {
+            match self
+                .try_fetch_state_since(&room, &params.event_type, STATE_CACHE_MS, true)
+                .await
+            {
+                Ok(fetched) => {
+                    known = fetched;
+                    complete = true;
+                    let merged = keyed(merge_state(
+                        stored(room.clone(), event_type.clone()).await?,
+                        &known,
+                    ));
+                    differ.reset(merged.clone());
+                    emitter.snap(&merged.into_iter().map(|(_, e)| e).collect::<Vec<_>>());
+                }
+                Err(error) => {
+                    tracing::debug!(room_id = %room.room_id(), event_type = %params.event_type, %error, "could not fetch room state");
+                    retry_at = Some(state_retry_at(now_ms(), failures));
+                    failures += 1;
+                }
+            }
+        }
         // What this device set itself, by state key, shown until the
         // homeserver's state for that key is no longer what it was then.
         let mut echoes = Echoes::default();
-        if !known.is_empty() {
-            let merged = merge_state(stored(room.clone(), event_type.clone()).await?, &known);
-            emitter.diff(&differ.update(keyed(merged)));
-        }
 
         loop {
+            let retry_in = retry_at.map(|at| Duration::from_millis(at.saturating_sub(now_ms())));
+            // Set when the homeserver answered after the stream told the UI
+            // only part of the state: the UI is told all of it again.
+            let mut settled = false;
             tokio::select! {
                 update = updates.recv() => match update {
                     Ok(RoomUpdate::Joined { updates, .. }) if unsynced => {
@@ -653,10 +794,21 @@ impl Active {
                         let waited = u64::from(now.0).saturating_sub(u64::from(fetched_at.0));
                         if updates.timeline.limited && waited >= STATE_REFETCH_AFTER_MS {
                             fetched_at = now;
-                            let fetched =
-                                self.fetch_state_since(&room, &params.event_type, 0).await;
-                            if !fetched.is_empty() {
-                                known = fetched;
+                            match self
+                                .try_fetch_state_since(&room, &params.event_type, 0, true)
+                                .await
+                            {
+                                Ok(fetched) => {
+                                    known = fetched;
+                                    retry_at = None;
+                                    failures = 0;
+                                    settled = !complete;
+                                }
+                                // What was known stays until an answer comes.
+                                Err(_) => {
+                                    retry_at = Some(state_retry_at(now_ms(), failures));
+                                    failures += 1;
+                                }
                             }
                         }
                     }
@@ -676,15 +828,63 @@ impl Active {
                     Ok(_) | Err(RecvError::Lagged(_)) => continue,
                     Err(RecvError::Closed) => return Ok(()),
                 },
+                () = sleep(retry_in.unwrap_or_default()), if retry_in.is_some() => {
+                    fetched_at = MilliSecondsSinceUnixEpoch::now();
+                    match self
+                        .try_fetch_state_since(&room, &params.event_type, 0, true)
+                        .await
+                    {
+                        Ok(fetched) => {
+                            known = fetched;
+                            retry_at = None;
+                            failures = 0;
+                            settled = !complete;
+                        }
+                        Err(error) => {
+                            tracing::debug!(room_id = %room.room_id(), event_type = %params.event_type, %error, "could not fetch room state");
+                            retry_at = Some(state_retry_at(now_ms(), failures));
+                            failures += 1;
+                            continue;
+                        }
+                    }
+                }
             }
             if unsynced {
                 self.remember_state(room.room_id(), &params.event_type, &known);
             }
-            let merged = merge_state(stored(room.clone(), event_type.clone()).await?, &known);
-            let ops = differ.update(keyed(echoes.over(merged)));
+            let merged = keyed(echoes.over(merge_state(
+                stored(room.clone(), event_type.clone()).await?,
+                &known,
+            )));
+            if settled {
+                complete = true;
+                differ.reset(merged.clone());
+                emitter.snap(&merged.into_iter().map(|(_, e)| e).collect::<Vec<_>>());
+                continue;
+            }
+            let ops = differ.update(merged);
             if !ops.is_empty() {
                 emitter.diff(&ops);
             }
+        }
+    }
+
+    /// What this run knows of a room's state of a type the sync does not
+    /// carry, whatever its age, and whether it is the homeserver's whole
+    /// answer of less than `STATE_CACHE_MS` ago.
+    fn known_state(&self, room: &Room, event_type: &str) -> (Vec<Value>, bool) {
+        let key = (room.room_id().to_owned(), event_type.to_owned());
+        let cache = self.state_cache.lock().unwrap();
+        let entry = cache.get(&key);
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        match fresh_state(entry, now, STATE_CACHE_MS, true) {
+            Some(events) => (events, true),
+            None => (
+                entry
+                    .map(|(_, events, _)| events.clone())
+                    .unwrap_or_default(),
+                false,
+            ),
         }
     }
 
@@ -794,7 +994,18 @@ impl Active {
     pub(super) async fn typing_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
         let room = self.room(&params.room_id)?;
         let (_guard, mut typing) = room.subscribe_to_typing_notifications();
-        emitter.snap(&Vec::<String>::new());
+        // Who is typing now, as the sync last said; partial while it has
+        // said nothing of the room in this run, so the UI keeps what it
+        // shows until it does.
+        match self.typing_now.of(room.room_id()) {
+            Some(users) => emitter.snap(
+                &users
+                    .into_iter()
+                    .map(|(user_id, _)| user_id)
+                    .collect::<Vec<_>>(),
+            ),
+            None => emitter.snap_partial(&Vec::<String>::new()),
+        }
         loop {
             match typing.recv().await {
                 Ok(users) => {
@@ -831,10 +1042,33 @@ impl Active {
         // for a few seconds after they start, even if the event that says
         // they stopped never comes (a room that left the sliding sync window,
         // a sync that restarted).
-        let mut rooms: HashMap<String, Vec<(String, u64)>> = HashMap::new();
-        let mut differ = KeyedDiffer::new();
-        emitter.snap(&Vec::<RoomTyping>::new());
+        // It starts from who the sync last said is typing, with when they
+        // started, so a stream opened again shows what the last one did.
         let now = || u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        let at = now();
+        let mut rooms: HashMap<String, Vec<(String, u64)>> = self
+            .typing_now
+            .all()
+            .into_iter()
+            .map(|(room_id, mut typing)| {
+                typing.retain(|(_, started)| started + TYPING_SHOWN_FOR_MS > at);
+                (room_id.to_string(), typing)
+            })
+            .filter(|(_, typing)| !typing.is_empty())
+            .collect();
+        let mut differ = KeyedDiffer::new();
+        let first: Vec<(String, RoomTyping)> = rooms
+            .iter()
+            .map(|(room_id, typing)| {
+                let room = RoomTyping {
+                    room_id: room_id.clone(),
+                    user_ids: typing.iter().map(|(user_id, _)| user_id.clone()).collect(),
+                };
+                (room_id.clone(), room)
+            })
+            .collect();
+        differ.reset(first.clone());
+        emitter.snap(&first.into_iter().map(|(_, room)| room).collect::<Vec<_>>());
         loop {
             let expiry = rooms
                 .values()
@@ -1849,7 +2083,7 @@ impl Active {
         // it offers no lookup.
         let mut server: Option<Vec<String>> = None;
         let mut retry = FIRST_RETRY;
-        let mut last: Option<(Vec<String>, Vec<String>)> = None;
+        let mut last: Option<(Vec<String>, Vec<String>, bool)> = None;
         loop {
             let mut wait = None;
             if server.is_none() {
@@ -1873,9 +2107,16 @@ impl Active {
             if let Some(room_ids) = &server {
                 self.add_server_rooms(&mut rooms, room_ids);
             }
-            let now = (rooms.shared.clone(), rooms.banned_in.clone());
+            // Without the homeserver's answer, what the device stores is
+            // only part of it: the UI keeps what it shows until it came.
+            let complete = server.is_some();
+            let now = (rooms.shared.clone(), rooms.banned_in.clone(), complete);
             if last.as_ref() != Some(&now) {
-                emitter.snap(&rooms);
+                if complete {
+                    emitter.snap(&rooms);
+                } else {
+                    emitter.snap_partial(&rooms);
+                }
                 last = Some(now);
             }
             let changed = async {

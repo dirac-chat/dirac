@@ -1389,7 +1389,7 @@ impl Active {
         };
         let mut wanted: HashSet<OwnedUserId> = shown.iter().chain(&members).cloned().collect();
         let demand = presence.demand(shown.clone(), members);
-        emitter.snap(&presence.known(&wanted));
+        snap_known(emitter, presence, &wanted);
 
         // Set when the room's memberships changed: the list is read again,
         // at most every `ROSTER_EVERY`.
@@ -1462,7 +1462,7 @@ impl Active {
                     }
                     if lagged {
                         // Some answers were missed: everything again.
-                        emitter.snap(&presence.known(&wanted));
+                        snap_known(emitter, presence, &wanted);
                     } else {
                         emitter.diff(&upserts);
                     }
@@ -1482,7 +1482,7 @@ impl Active {
                     let members = roster(room).await;
                     wanted = shown.iter().chain(&members).cloned().collect();
                     demand.set_roster(members);
-                    emitter.snap(&presence.known(&wanted));
+                    snap_known(emitter, presence, &wanted);
                 }
             }
         }
@@ -1507,6 +1507,18 @@ impl Active {
                 return Ok(());
             }
         }
+    }
+}
+
+/// Sends what is known of the presence of the users wanted: a partial
+/// snapshot while some of them were never checked, whose presence comes
+/// later as changes, so the UI keeps what it shows of them meanwhile.
+fn snap_known(emitter: &Emitter, presence: &Presence, wanted: &HashSet<OwnedUserId>) {
+    let known = presence.known(wanted);
+    if known.len() < wanted.len() {
+        emitter.snap_partial(&known);
+    } else {
+        emitter.snap(&known);
     }
 }
 

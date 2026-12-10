@@ -3439,6 +3439,8 @@ impl Inner {
             restoring: Default::default(),
             presence: Default::default(),
             calls: Default::default(),
+            kept_threads: Default::default(),
+            typing_now: super::room::TypingNow::listen(&client, user_id.clone()),
             memberships: Arc::new(super::membership::Memberships::new(
                 super::membership::Record::new(
                     self.host.clone(),

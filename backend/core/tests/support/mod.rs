@@ -288,6 +288,17 @@ pub struct Replica {
     next_seq: u32,
 }
 
+impl Replica {
+    /// A keyed stream's replica that holds what an earlier subscription
+    /// showed, for `Ui::subscribe_holding`.
+    pub fn holding(keyed: HashMap<String, Value>) -> Self {
+        Self {
+            keyed,
+            ..Self::default()
+        }
+    }
+}
+
 pub struct Ui {
     backend: Backend,
     conn: Arc<Connection>,
@@ -354,7 +365,9 @@ impl Ui {
                 replica.next_seq += 1;
                 // As the web client's replica: a partial snapshot adds and
                 // updates, and never takes away what is held.
-                let held = replica.snapshots > 0;
+                // What an earlier subscription left counts as held too
+                // (`subscribe_holding`).
+                let held = replica.snapshots > 0 || !replica.value.is_null();
                 replica.snapshots += 1;
                 if partial {
                     replica.partials += 1;
@@ -647,6 +660,45 @@ impl Ui {
         id
     }
 
+    /// Opens a stream again, as the web client does after a reconnect or a
+    /// lost message: what the earlier subscription `held` stays in the
+    /// replica, and the new snapshot is applied over it (a partial one
+    /// adds, a complete one replaces). Waits for the first snapshot.
+    pub async fn subscribe_holding<S: StreamDef>(
+        &mut self,
+        account: Option<&str>,
+        params: S::Params,
+        held: &Replica,
+    ) -> u32 {
+        let id = self.id();
+        let replica = Replica {
+            value: held.value.clone(),
+            list: held.list.clone(),
+            keyed: held.keyed.clone(),
+            ..Replica::default()
+        };
+        self.subs.insert(id, (S::SHAPE, replica));
+        self.backend.handle(
+            &self.conn,
+            Up::Sub {
+                id,
+                account: account.map(str::to_owned),
+                sign_in: None,
+                stream: S::NAME.to_owned(),
+                params: serde_json::to_value(params).unwrap(),
+            },
+        );
+        self.until(S::NAME, |ui| {
+            let replica = &ui.subs[&id].1;
+            if let Some(error) = &replica.ended {
+                panic!("{} ended: {error}", S::NAME);
+            }
+            (replica.snapshots > 0).then_some(())
+        })
+        .await;
+        id
+    }
+
     pub fn unsubscribe(&mut self, id: u32) {
         self.subs.remove(&id);
         self.backend.handle(&self.conn, Up::Unsub { id });
@@ -654,6 +706,10 @@ impl Ui {
 
     pub fn replica(&self, id: u32) -> &Replica {
         &self.subs[&id].1
+    }
+
+    pub fn replica_mut(&mut self, id: u32) -> &mut Replica {
+        &mut self.subs.get_mut(&id).unwrap().1
     }
 
     /// Waits until the stream's replica satisfies `check`.

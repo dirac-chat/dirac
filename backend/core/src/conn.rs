@@ -219,13 +219,27 @@ impl Emitter {
         self.seq.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// The complete state of the stream: the UI replaces what it holds.
     pub fn snap<T: Serialize>(&self, data: &T) {
+        self.send_snap(data, false);
+    }
+
+    /// What the backend knows of the stream's state while it does not know
+    /// all of it: the UI adds and updates, and removes nothing (see
+    /// `Down::Snap`). Only for keyed and value streams; a complete
+    /// snapshot ([`Self::snap`]) has to follow once the rest is known, or
+    /// what the UI held from before stays.
+    pub fn snap_partial<T: Serialize>(&self, data: &T) {
+        self.send_snap(data, true);
+    }
+
+    fn send_snap<T: Serialize>(&self, data: &T, partial: bool) {
         match to_json(data) {
             Ok(data) => self.conn.send(Down::Snap {
                 sub: self.sub,
                 seq: self.next_seq(),
                 data,
-                partial: false,
+                partial,
             }),
             Err(error) => self.end(error),
         }

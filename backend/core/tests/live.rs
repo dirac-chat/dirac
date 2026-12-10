@@ -14599,6 +14599,240 @@ async fn the_thread_list_does_not_wait_long_for_the_homeserver() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A stream opened again (a server's socket that came back, a lost
+/// message, a new worker or process) never takes away what the UI showed
+/// before the backend knows it is gone: the threads, a room's emoji packs
+/// and who is typing come back at once, as complete snapshots where the
+/// backend knows everything, and as partial ones the UI only adds from
+/// where it still waits for the homeserver, which a complete one follows
+/// once it answered. A pack the homeserver could not be asked for stays,
+/// and is asked for again.
+#[tokio::test(flavor = "multi_thread")]
+async fn streams_opened_again_keep_what_they_showed() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    const PACK: &str = "im.ponies.room_emotes";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    let hang_threads = Arc::new(AtomicBool::new(false));
+    let refuse_state = Arc::new(AtomicBool::new(false));
+    let refused = Arc::new(AtomicUsize::new(0));
+    let (hanging, refusing, counting) =
+        (hang_threads.clone(), refuse_state.clone(), refused.clone());
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if seen.path.ends_with("/threads") && hanging.load(Ordering::SeqCst) {
+            Verdict::Hang
+        } else if seen.body["conn_id"] == "dirac-state" && refusing.load(Ordering::SeqCst) {
+            counting.fetch_add(1, Ordering::SeqCst);
+            Verdict::Answer(403, json!({ "errcode": "M_FORBIDDEN", "error": "not now" }))
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("streams-opened-again");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let frank = login(&mut ui, &homeserver, &accounts[5]).await;
+    let grace = login(&mut ui, &proxy.url, &accounts[6]).await;
+
+    // A room with a pack from the start, which Grace's sync never carries.
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Workshop",
+                    "preset": "public_chat",
+                    "initial_state": [{
+                        "type": PACK,
+                        "state_key": "tools",
+                        "content": { "pack": { "display_name": "Tools" } },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(
+        Some(&grace),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&grace), Empty {}).await;
+    ui.wait(rooms, "the room to be joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    let thread = |root_id: &str| Focus::Thread {
+        root_id: root_id.to_owned(),
+    };
+    let mut roots = Vec::new();
+    for n in 1..=2 {
+        let (root, _) = say_in(
+            &mut ui,
+            &grace,
+            &room_id,
+            Focus::Live,
+            &format!("question {n}"),
+        )
+        .await;
+        say_in(
+            &mut ui,
+            &grace,
+            &room_id,
+            thread(&root),
+            &format!("answer {n}"),
+        )
+        .await;
+        roots.push(root);
+    }
+    let room = || RoomParams {
+        room_id: room_id.clone(),
+    };
+    let packs_of = || RoomStateParams {
+        room_id: room_id.clone(),
+        event_type: PACK.to_owned(),
+    };
+    let threads = ui.subscribe::<p::Threads>(Some(&grace), room()).await;
+    let both = |r: &Replica| roots.iter().all(|root| r.keyed.contains_key(root));
+    ui.wait(threads, "both threads, complete", |r| {
+        (r.complete && both(r)).then_some(())
+    })
+    .await;
+    let packs = ui.subscribe::<p::RoomState>(Some(&grace), packs_of()).await;
+    ui.wait(packs, "the room's pack, complete", |r| {
+        (r.complete && r.keyed.contains_key("tools")).then_some(())
+    })
+    .await;
+    ui.request::<p::RoomSetTyping>(
+        Some(&frank),
+        TypingParams {
+            room_id: room_id.clone(),
+            typing: true,
+        },
+    )
+    .await;
+    let typing = ui.subscribe::<p::Typing>(Some(&grace), room()).await;
+    ui.wait(typing, "Frank typing", |r| {
+        (r.value == json!([frank])).then_some(())
+    })
+    .await;
+
+    // The connection comes back (a server's socket) while the homeserver's
+    // list of threads hangs: the threads are all there in the first
+    // snapshot, which waits for the list to say it is complete.
+    hang_threads.store(true, Ordering::SeqCst);
+    let held_threads = std::mem::take(&mut ui.replica_mut(threads).keyed);
+    let held_packs = std::mem::take(&mut ui.replica_mut(packs).keyed);
+    drop(ui);
+    let mut ui = Ui::connect(&backend);
+    let held = Replica::holding(held_threads.clone());
+    let threads = ui
+        .subscribe_holding::<p::Threads>(Some(&grace), room(), &held)
+        .await;
+    {
+        let r = ui.replica(threads);
+        assert_eq!((r.partials, r.complete), (1, false), "{r:?}");
+        assert!(both(r), "{r:?}");
+    }
+    // What the backend learned of the pack a moment ago is there at once,
+    // and complete once the homeserver confirmed it.
+    let held = Replica::holding(held_packs.clone());
+    let packs = ui
+        .subscribe_holding::<p::RoomState>(Some(&grace), packs_of(), &held)
+        .await;
+    assert!(
+        ui.replica(packs).keyed.contains_key("tools"),
+        "{:?}",
+        ui.replica(packs)
+    );
+    ui.wait(packs, "the pack, complete", |r| {
+        (r.complete && r.keyed.contains_key("tools")).then_some(())
+    })
+    .await;
+    // Who is typing, as the sync last said, at once.
+    let typing = ui.subscribe::<p::Typing>(Some(&grace), room()).await;
+    assert_eq!(ui.replica(typing).value, json!([frank]));
+    assert_eq!(ui.replica(typing).partials, 0);
+    ui.request::<p::RoomSetTyping>(
+        Some(&frank),
+        TypingParams {
+            room_id: room_id.clone(),
+            typing: false,
+        },
+    )
+    .await;
+
+    // A new process on the same data (a new worker): it knows only what it
+    // stored. The homeserver refuses the pack and hangs the list of threads.
+    refuse_state.store(true, Ordering::SeqCst);
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "both accounts restored", |r| {
+        (r.keyed.len() == 2 && r.keyed.values().all(|s| s["phase"] == "ready")).then_some(())
+    })
+    .await;
+    let held = Replica::holding(held_threads);
+    let threads = ui
+        .subscribe_holding::<p::Threads>(Some(&grace), room(), &held)
+        .await;
+    {
+        let r = ui.replica(threads);
+        assert_eq!((r.partials, r.complete), (1, false), "{r:?}");
+        assert!(both(r), "{r:?}");
+    }
+    let held = Replica::holding(held_packs);
+    let packs = ui
+        .subscribe_holding::<p::RoomState>(Some(&grace), packs_of(), &held)
+        .await;
+    {
+        let r = ui.replica(packs);
+        assert_eq!((r.partials, r.complete), (1, false), "{r:?}");
+        assert!(r.keyed.contains_key("tools"), "the pack stays: {r:?}");
+    }
+    // Refused, and asked again after a while; the pack stays meanwhile.
+    let asking = std::time::Instant::now();
+    while refused.load(Ordering::SeqCst) < 2 {
+        assert!(
+            asking.elapsed() < std::time::Duration::from_secs(30),
+            "the pack was not asked for again"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        ui.pump(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(ui.replica(packs).keyed.contains_key("tools"));
+    assert!(!ui.replica(packs).complete);
+
+    // Once the homeserver answers, both are complete, with nothing lost.
+    refuse_state.store(false, Ordering::SeqCst);
+    hang_threads.store(false, Ordering::SeqCst);
+    ui.wait(packs, "the pack, complete", |r| {
+        (r.complete && r.keyed["tools"]["content"]["pack"]["display_name"] == "Tools").then_some(())
+    })
+    .await;
+    // A new subscription asks for the list again (the hung one never ends).
+    ui.unsubscribe(threads);
+    let threads = ui.subscribe::<p::Threads>(Some(&grace), room()).await;
+    ui.wait(threads, "both threads, complete", |r| {
+        (r.complete && both(r)).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A root the device knows only from the homeserver's list of threads (the
 /// room's events it holds do not reach back to it) reads as removed in the
 /// list once it is removed.

@@ -676,14 +676,16 @@ streams! {
     "spaces" => Spaces(Empty) -> Shape::Keyed { key: "roomId" }, SpaceNode, Account;
     "room" => RoomStream(RoomParams) -> Shape::Value, RoomDetails, Account;
     "timeline" => Timeline(TimelineParams) -> Shape::List, TimelineItem, Account;
-    /// The threads of a room. The snapshot has the threads the device
-    /// holds; those of the homeserver's list come as changes when it
-    /// answers.
+    /// The threads of a room. The first snapshot is partial: the threads
+    /// the device holds. A complete one follows once the homeserver's list
+    /// answered.
     "threads" => Threads(RoomParams) -> Shape::Keyed { key: "rootId" }, RoomThread, Account;
     "members" => Members(RoomParams) -> Shape::Keyed { key: "userId" }, Member, Account;
-    /// Every state event of one type in a room.
+    /// Every state event of one type in a room. For a type the sync does
+    /// not carry, the snapshot is partial until the homeserver answered.
     "roomState" => RoomState(RoomStateParams) -> Shape::Keyed { key: "stateKey" }, RoomStateEvent, Account;
-    /// The users typing in a room, without the account itself.
+    /// The users typing in a room, without the account itself. Partial
+    /// until the backend heard of the room's typing.
     "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
     /// What the room's queue waits for before it tries again; `null` while
     /// it is not stopped. `timeline.retry` starts it at once.

@@ -330,6 +330,10 @@ pub(crate) struct Active {
     pub presence: presence::Presence,
     /// The call the account is in, from this device.
     pub calls: call::Calls,
+    /// What the last `threads` streams of a few rooms knew, for the next.
+    pub kept_threads: threads::KeptThreads,
+    /// Who is typing in each room, as the sync last said.
+    pub typing_now: room::TypingNow,
     /// Who owns this device's call membership in each room.
     pub memberships: Arc<membership::Memberships>,
     /// The calls that ring the account.

@@ -11,8 +11,19 @@
 //! hold. Whatever the stream asks the homeserver for (the list, a root, a
 //! thread's replies) is asked for beside the stream, which goes on showing
 //! and following what it has meanwhile.
+//!
+//! The first snapshot is partial: what this device holds, in the event
+//! cache's memory and its store, and what an earlier stream of the room
+//! learned in this run (`KeptThreads`). The UI adds it to what it shows and
+//! removes nothing. Once the homeserver's list answered and nothing more is
+//! asked, a complete snapshot follows, which the UI takes as the list; from
+//! then on the stream sends changes. Until the list answers, it is asked
+//! again at every touch of the room.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    sync::Mutex,
+};
 
 use dirac_protocol::{
     BackendError,
@@ -27,7 +38,7 @@ use matrix_sdk::{
     event_cache::{RoomEventCache, RoomEventCacheUpdate},
     room::{IncludeRelations, ListThreadsOptions, RelationsOptions},
     ruma::{
-        EventId, OwnedEventId, OwnedTransactionId, UInt, api::Direction,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, UInt, api::Direction,
         events::relation::RelationType,
     },
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
@@ -56,6 +67,64 @@ const REFETCHED: u32 = 20;
 /// How many of an event's newest edits are asked for where the homeserver
 /// bundled none.
 const EDITS_FETCHED: u32 = 5;
+
+/// How many chunks of the event cache's store, before those in memory, the
+/// stream reads for threads when it starts.
+const STORED_CHUNKS: usize = 32;
+
+/// How many rooms' threads are kept for the next stream of the room.
+const KEPT_ROOMS: usize = 16;
+
+/// What the last streams of a few rooms knew of their threads, for the next
+/// stream of the same room in this run: it starts from there, and a thread
+/// it showed before does not wait for the homeserver's list to show again.
+#[derive(Default)]
+pub(crate) struct KeptThreads(Mutex<VecDeque<(OwnedRoomId, BTreeMap<OwnedEventId, Known>)>>);
+
+impl KeptThreads {
+    /// What was kept of a room's threads, ready for a new stream: what was
+    /// being asked when the last stream ended was dropped with it, so it is
+    /// asked again.
+    fn take(&self, room_id: &OwnedRoomId) -> BTreeMap<OwnedEventId, Known> {
+        let mut kept = self.0.lock().unwrap();
+        let Some(at) = kept.iter().position(|(id, _)| id == room_id) else {
+            return BTreeMap::new();
+        };
+        let (_, mut threads) = kept.remove(at).expect("found");
+        for known in threads.values_mut() {
+            known.asking = false;
+            known.failed = false;
+            if known.root.is_none() {
+                known.fetched = false;
+            }
+            known.edits_asked.clear();
+        }
+        threads
+    }
+
+    fn keep(&self, room_id: OwnedRoomId, threads: BTreeMap<OwnedEventId, Known>) {
+        let mut kept = self.0.lock().unwrap();
+        kept.retain(|(id, _)| *id != room_id);
+        kept.push_back((room_id, threads));
+        while kept.len() > KEPT_ROOMS {
+            kept.pop_front();
+        }
+    }
+}
+
+/// A stream's threads, kept for the next stream of the room when it ends.
+struct Keeping<'a> {
+    kept: &'a KeptThreads,
+    room_id: OwnedRoomId,
+    threads: BTreeMap<OwnedEventId, Known>,
+}
+
+impl Drop for Keeping<'_> {
+    fn drop(&mut self) {
+        self.kept
+            .keep(self.room_id.clone(), std::mem::take(&mut self.threads));
+    }
+}
 
 /// What the stream knows of one thread besides what the event cache holds.
 #[derive(Default)]
@@ -555,17 +624,26 @@ async fn refresh(
     });
 }
 
-/// The threads among the events the event cache holds in memory (those
-/// replied to, and roots the homeserver sent with a summary), each with
-/// replies found for it.
-async fn held_threads(cache: &RoomEventCache) -> Vec<(OwnedEventId, Option<TimelineEvent>)> {
+/// The threads among the events the event cache holds (those replied to,
+/// and roots the homeserver sent with a summary), each with replies found
+/// for it: those in memory, and with `stored_chunks`, as many chunks of its
+/// store before them, up to a gap.
+async fn held_threads(
+    cache: &RoomEventCache,
+    stored_chunks: usize,
+) -> Vec<(OwnedEventId, Option<TimelineEvent>)> {
     let mut found = Vec::new();
-    let _ = cache
-        .rfind_map_event_in_memory_by(|event| {
-            found.extend(replies_in(event));
-            None::<()>
-        })
-        .await;
+    let collect = |event: &TimelineEvent| {
+        found.extend(replies_in(event));
+        None::<()>
+    };
+    let _ = if stored_chunks == 0 {
+        cache.rfind_map_event_in_memory_by(collect).await
+    } else {
+        cache
+            .rfind_map_event_in_cache_by(stored_chunks, collect)
+            .await
+    };
     found
 }
 
@@ -684,7 +762,8 @@ impl Active {
     pub(super) async fn threads_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
         let room = self.room(&params.room_id)?;
         let Some((cache, _handles)) = room_event_cache(&room).await else {
-            emitter.snap(&Vec::<RoomThread>::new());
+            // Nothing is known here: what the UI shows stays.
+            emitter.snap_partial(&Vec::<RoomThread>::new());
             return std::future::pending().await;
         };
         // Subscribed before anything is read, so that nothing falls between.
@@ -702,7 +781,15 @@ impl Active {
         });
         futures_util::pin_mut!(touches);
 
-        let mut threads: BTreeMap<OwnedEventId, Known> = BTreeMap::new();
+        // Where an earlier stream of the room left off, kept again when
+        // this one ends.
+        let room_id = room.room_id().to_owned();
+        let mut keeping = Keeping {
+            kept: &self.kept_threads,
+            threads: self.kept_threads.take(&room_id),
+            room_id,
+        };
+        let threads = &mut keeping.threads;
         // Replies known to be removed, also where the copy at hand is older.
         let mut gone: HashSet<OwnedEventId> = HashSet::new();
         // Deletions waiting in the send queue: what they delete reads as
@@ -722,7 +809,13 @@ impl Active {
         // What is asked of the homeserver, beside the stream.
         let mut asked = FuturesUnordered::new();
         let mut jobs = vec![Job::List];
-        for (root, reply) in held_threads(&cache).await {
+        // Whether the homeserver's list answered, and whether asking for it
+        // failed, to be asked again at the room's next touch.
+        let mut listed = false;
+        let mut list_failed = false;
+        // Whether the complete snapshot went out.
+        let mut complete = false;
+        for (root, reply) in held_threads(&cache, STORED_CHUNKS).await {
             learn(threads.entry(root).or_default(), reply);
         }
         let removed_now = hidden(&gone, &queued);
@@ -734,9 +827,9 @@ impl Active {
         let unread_now = async || thread_unread(self, &room).await;
         let mut unread = unread_now().await;
         let mut differ = KeyedDiffer::new();
-        let first = shown(&threads, &unread);
+        let first = shown(threads, &unread);
         differ.reset(first.clone());
-        emitter.snap(&first.into_iter().map(|(_, t)| t).collect::<Vec<_>>());
+        emitter.snap_partial(&first.into_iter().map(|(_, t)| t).collect::<Vec<_>>());
 
         loop {
             for job in jobs.drain(..) {
@@ -749,7 +842,7 @@ impl Active {
             // for asked again.
             tokio::select! {
                 update = updates.recv() => {
-                    if !changes.take(update, &threads) {
+                    if !changes.take(update, threads) {
                         return Ok(());
                     }
                 }
@@ -758,7 +851,11 @@ impl Active {
                     if touch.is_none() {
                         return Ok(());
                     }
-                    changes.dirty.extend(unreadable(&threads));
+                    changes.dirty.extend(unreadable(threads));
+                    if list_failed {
+                        list_failed = false;
+                        jobs.push(Job::List);
+                    }
                     for (root, known) in threads.iter_mut() {
                         if known.failed {
                             known.failed = false;
@@ -768,14 +865,18 @@ impl Active {
                     changes.counts = true;
                 }
                 Some(fetched) = asked.next(), if !asked.is_empty() => {
-                    take_fetched(fetched, &mut threads, &mut changes, room.room_id());
+                    if let Fetched::List(answer) = &fetched {
+                        listed |= answer.is_ok();
+                        list_failed = answer.is_err();
+                    }
+                    take_fetched(fetched, threads, &mut changes, room.room_id());
                 }
                 update = queue_update(&mut queue_updates) => match update {
                     Ok(RoomSendQueueUpdate::NewLocalEvent(LocalEcho {
                         transaction_id,
                         content: LocalEchoContent::Redaction { redacts, .. },
                     })) => {
-                        changes.dirty.extend(owner(&threads, &redacts));
+                        changes.dirty.extend(owner(threads, &redacts));
                         queued.insert(transaction_id, redacts);
                     }
                     // What a canceled deletion hid is no longer shown
@@ -805,7 +906,7 @@ impl Active {
             }
             // Changes come in bursts; one look covers a burst.
             while let Some(update) = futures_util::FutureExt::now_or_never(updates.recv()) {
-                if !changes.take(update, &threads) {
+                if !changes.take(update, threads) {
                     return Ok(());
                 }
             }
@@ -820,7 +921,7 @@ impl Active {
             gone.extend(removed);
             if all {
                 dirty.extend(threads.keys().cloned());
-                for (root, reply) in held_threads(&cache).await {
+                for (root, reply) in held_threads(&cache, 0).await {
                     learn(threads.entry(root.clone()).or_default(), reply);
                     dirty.insert(root);
                 }
@@ -831,7 +932,10 @@ impl Active {
             for (root, latest) in pointed {
                 threads.entry(root).or_default().pointed = latest;
             }
-            if dirty.is_empty() && !counts {
+            // Everything is known once the list answered and nothing more
+            // is asked: the UI is told the list is complete.
+            let settles = !complete && listed && jobs.is_empty() && asked.is_empty();
+            if dirty.is_empty() && !counts && !settles {
                 continue;
             }
             let dirty_was_empty = dirty.is_empty();
@@ -845,7 +949,15 @@ impl Active {
             if counts || !dirty_was_empty {
                 unread = unread_now().await;
             }
-            let ops = differ.update(shown(&threads, &unread));
+            let now = shown(threads, &unread);
+            // What refreshing asked for has to come first.
+            if !complete && listed && jobs.is_empty() && asked.is_empty() {
+                complete = true;
+                differ.reset(now.clone());
+                emitter.snap(&now.into_iter().map(|(_, t)| t).collect::<Vec<_>>());
+                continue;
+            }
+            let ops = differ.update(now);
             if !ops.is_empty() {
                 emitter.diff(&ops);
             }
