@@ -33,6 +33,7 @@ import {
   nativeSaveDownload,
 } from '../utils/nativeSave';
 import { namingType, resolveDownloadName } from '../utils/downloadName';
+import { serverHostAvailable } from '../../backend/serverHost';
 import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
 // How long a finished/canceled bar lingers before removing itself.
@@ -105,9 +106,11 @@ export type StartDownloadParams = {
 const wholeFileSrc = (src: string): string => {
   const url = new URL(src);
   const segments = url.pathname.split('/');
-  // ['', account, kind, server, media ID]
-  if (segments.length === 5 && segments[2] === 'thumbnail') {
-    segments[2] = 'download';
+  // [..., account, kind, server, media ID]: from the root in the apps,
+  // after `/_dirac/media` on a Dirac server.
+  const kind = segments.length - 3;
+  if (segments.length >= 5 && segments[kind] === 'thumbnail') {
+    segments[kind] = 'download';
     url.pathname = segments.join('/');
     url.search = '';
   }
@@ -178,9 +181,40 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
     [mx, suffixMode]
   );
 
+  // A Dirac server streams the whole file, decrypted, as a download of the
+  // browser's own: it never passes through the page.
+  const runServerDownload = useCallback(
+    (params: StartDownloadParams): boolean => {
+      if (!serverHostAvailable()) return false;
+      const src = nativeDownloadSrc(params);
+      if (!src) return false;
+      const name = resolveDownloadName({
+        filename: params.filename,
+        body: params.body,
+        mimeType: params.mimeType,
+        url: params.nameUrl ?? params.src,
+        stableId: params.stableId,
+        kind: params.kind ?? 'image',
+        suffixMode,
+      });
+      const url = new URL(src);
+      url.searchParams.set('download', name);
+      const link = document.createElement('a');
+      link.href = url.href;
+      link.download = name;
+      link.rel = 'noopener';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      return true;
+    },
+    [suffixMode]
+  );
+
   return useCallback(
     (params: StartDownloadParams) => {
       if (!isTauriApp()) {
+        if (runServerDownload(params)) return;
         runWebDownload(params).catch((err) => {
           // eslint-disable-next-line no-console
           console.error('Media download failed', err);
@@ -301,6 +335,15 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
 
       run();
     },
-    [mx, setTasks, updateTask, scheduleDismiss, suffixMode, saveMode, runWebDownload]
+    [
+      mx,
+      setTasks,
+      updateTask,
+      scheduleDismiss,
+      suffixMode,
+      saveMode,
+      runWebDownload,
+      runServerDownload,
+    ]
   );
 };

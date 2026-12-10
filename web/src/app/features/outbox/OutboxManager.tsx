@@ -49,12 +49,14 @@ import { usePushNotice } from '../../hooks/useNotice';
 import { directRetryDelay } from './directRetry';
 import { followSendsInHand, isTauriApp, setSendsInHand } from '../../utils/desktop';
 import { noteSendsInHand } from '../../utils/updateHold';
+import { serverHostAvailable } from '../../../backend/serverHost';
 
 /**
  * In a browser the send queue keeps a file in IndexedDB until it is uploaded,
  * as one value, which Chromium refuses above about 126 MiB. A file larger than
- * this is uploaded straight away instead (see `direct` below). The apps keep
- * files in SQLite, which takes them; they only go direct when storing fails.
+ * this is uploaded straight away instead (see `direct` below). The apps and a
+ * Dirac server keep files in SQLite, which takes them; they only go direct
+ * when storing fails.
  */
 const DIRECT_BYTES = 100 * 1024 * 1024;
 
@@ -426,7 +428,7 @@ export function OutboxManager() {
       const staged = await stage();
       if (!staged) return false;
       try {
-        if (!isTauriApp() && file.size > DIRECT_BYTES) {
+        if (!isTauriApp() && !serverHostAvailable() && file.size > DIRECT_BYTES) {
           if (!(await direct(staged))) return false;
         } else {
           try {

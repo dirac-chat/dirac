@@ -41,6 +41,12 @@ export interface Transport {
    */
   hold?(holding: boolean): void;
   showAccount?(account: string): void;
+  /**
+   * Set by the client: the transport reached the backend again on a new
+   * connection (a server's socket that came back), which has none of the
+   * streams the old one had open.
+   */
+  onReattached?: () => void;
 }
 
 /** A command the backend refused, or a stream it ended. */
@@ -186,6 +192,31 @@ export class BackendClient {
   constructor(transport: Transport) {
     this.transport = transport;
     this.transport.onMessage = (down) => this.receive(down);
+    this.transport.onReattached = () => this.reattached();
+  }
+
+  /**
+   * The backend is reached on a new connection: every open stream starts
+   * over with a fresh snapshot, as after a gap, and the questions of the
+   * old connection are gone. A call's stream cannot start over (see
+   * `receive`): it ends.
+   */
+  private reattached() {
+    Array.from(this.asks.keys()).forEach((id) => this.dropAsk(id));
+    const open = Array.from(this.streams.values());
+    this.streams.clear();
+    open.forEach((stream) => {
+      if (stream.stream === 'call') {
+        stream.sink.end(
+          new BackendError({ code: 'network', message: 'the connection to the server was lost' })
+        );
+        return;
+      }
+      stream.sink.gap?.();
+      // eslint-disable-next-line no-param-reassign
+      stream.nextSeq = 0;
+      this.open(stream);
+    });
   }
 
   /** Runs a command. Without an account it is app-level. */

@@ -1,5 +1,6 @@
 import { receivedBlob } from './receivedMedia';
 import { withMediaOwner } from '../../../sw-local';
+import { SERVER_BASE, serverHostAvailable } from '../../../backend/serverHost';
 
 /**
  * What the media loaders need to know about the account they load for. The
@@ -60,10 +61,13 @@ type TauriInternals = { convertFileSrc?: (path: string, protocol: string) => str
 /**
  * Where the backend of the desktop and mobile apps serves media, ending in a
  * slash; undefined in a browser. The form depends on the platform's webview:
- * `dirac-media://localhost/` or `http://dirac-media.localhost/`.
+ * `dirac-media://localhost/` or `http://dirac-media.localhost/`. A page a
+ * Dirac server serves takes media from the server's backend the same way,
+ * at the same addresses under `/_dirac/media/` of its own origin.
  */
 export const nativeMediaBase = (): string | undefined => {
   if (typeof window === 'undefined') return undefined;
+  if (serverHostAvailable()) return `${window.location.origin}${SERVER_BASE}/media/`;
   const internals = (window as Window & { __TAURI_INTERNALS__?: TauriInternals })
     .__TAURI_INTERNALS__;
   const base = internals?.convertFileSrc?.('', NATIVE_MEDIA_SCHEME);
@@ -340,6 +344,19 @@ export const mxcToNative = (
   return url.href;
 };
 
+/**
+ * The parts of a native media address after its base: account, kind,
+ * server and media ID. The apps' base has no path; a Dirac server's is
+ * `/_dirac/media/`.
+ */
+export const nativeSegments = (url: URL, base: string): string[] => {
+  const basePath = new URL(base).pathname;
+  const path = url.pathname.startsWith(basePath)
+    ? url.pathname.slice(basePath.length)
+    : url.pathname;
+  return path.split('/').filter(Boolean);
+};
+
 const base64Url = (text: string): string => {
   const bytes = new TextEncoder().encode(text);
   let binary = '';
@@ -385,7 +402,7 @@ export const nativeDecryptingSrc = (src: string, encrypted: object): string | un
   } catch {
     return undefined;
   }
-  const [account, kind, server, mediaId] = url.pathname.split('/').filter(Boolean);
+  const [account, kind, server, mediaId] = nativeSegments(url, base);
   if (kind !== 'download' || !account || !server || !mediaId) return undefined;
   const mxcUrl = `mxc://${decodeURIComponent(server)}/${decodeURIComponent(mediaId)}`;
   // The key is the one of the file at that address, or nothing is decrypted.
@@ -481,7 +498,7 @@ export const mediaUrlMxc = (mx: Pick<MediaClient, 'getHomeserverUrl'>, source: s
   try {
     const native = nativeMediaBase();
     if (native && source.startsWith(native)) {
-      const [, kind, server, mediaId] = new URL(source).pathname.split('/').filter(Boolean);
+      const [, kind, server, mediaId] = nativeSegments(new URL(source), native);
       if ((kind !== 'thumbnail' && kind !== 'download') || !server || !mediaId) return undefined;
       return `mxc://${decodeURIComponent(server)}/${decodeURIComponent(mediaId)}`;
     }

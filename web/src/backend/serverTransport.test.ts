@@ -1,0 +1,164 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ServerTransport } from './serverTransport';
+import { BackendClient } from './client';
+import type { Down } from './protocol.gen';
+
+/** Stands in for the browser's socket, keeping what it is sent. */
+class FakeSocket {
+  static made: FakeSocket[] = [];
+
+  readyState = 0;
+
+  sent: string[] = [];
+
+  onopen: (() => void) | null = null;
+
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+
+  onclose: (() => void) | null = null;
+
+  readonly url: string;
+
+  constructor(url: string) {
+    this.url = url;
+    FakeSocket.made.push(this);
+  }
+
+  send(data: string) {
+    this.sent.push(data);
+  }
+
+  close() {
+    this.readyState = 3;
+  }
+
+  open() {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+
+  drop() {
+    this.readyState = 3;
+    this.onclose?.();
+  }
+
+  deliver(downs: Down[]) {
+    this.onmessage?.({ data: JSON.stringify(downs) });
+  }
+
+  sentUps() {
+    return this.sent.filter((s) => s !== 'ping').map((s) => JSON.parse(s));
+  }
+}
+
+const transport = (onReconnected?: () => void, signedIn = true) =>
+  new ServerTransport({
+    url: 'ws://server.example/_dirac/ws',
+    WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
+    fetchImpl: (async () => ({ status: signedIn ? 204 : 401 })) as unknown as typeof fetch,
+    onReconnected,
+  });
+
+const tick = (ms = 0) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+test('messages wait for the socket, then go in order', () => {
+  FakeSocket.made = [];
+  const t = transport();
+  t.send({ t: 'req', id: 1, method: 'app.hello', params: {} });
+  const [socket] = FakeSocket.made;
+  assert.equal(socket.sent.length, 0);
+  socket.open();
+  t.send({ t: 'req', id: 2, method: 'app.state', params: {} });
+  assert.deepEqual(
+    socket.sentUps().map((up) => up.id),
+    [1, 2]
+  );
+  t.close();
+});
+
+test('a batch from the server reaches the client message by message', () => {
+  FakeSocket.made = [];
+  const t = transport();
+  const got: Down[] = [];
+  t.onMessage = (down) => got.push(down);
+  FakeSocket.made[0].open();
+  FakeSocket.made[0].deliver([
+    { t: 'res', id: 1, ok: true, result: null },
+    { t: 'event', kind: 'x', data: null },
+  ] as Down[]);
+  FakeSocket.made[0].onmessage?.({ data: 'pong' });
+  assert.deepEqual(
+    got.map((d) => d.t),
+    ['res', 'event']
+  );
+  t.close();
+});
+
+test('a lost socket fails what was on its way, opens again, and the client reopens its streams', async () => {
+  FakeSocket.made = [];
+  let reconnected = 0;
+  const t = transport(() => {
+    reconnected += 1;
+  });
+  const client = new BackendClient(t);
+  const first = FakeSocket.made[0];
+  first.open();
+  const snapshots: unknown[] = [];
+  let gaps = 0;
+  client.subscribe('accounts', {}, undefined, {
+    snapshot: (data) => snapshots.push(data),
+    diff: () => undefined,
+    gap: () => {
+      gaps += 1;
+    },
+    end: () => assert.fail('the stream must not end'),
+  });
+  const sub = first.sentUps().find((up) => up.t === 'sub');
+  first.deliver([{ t: 'snap', sub: sub.id, seq: 0, data: [] }] as Down[]);
+  const pending = client.request('app.state', {});
+  first.drop();
+  await assert.rejects(pending, (error: Error & { code?: string }) => error.code === 'network');
+  // Asked while the socket is down: sent once it is back.
+  const later = client.request('app.state', {});
+  await tick(300);
+  const second = FakeSocket.made[1];
+  assert.ok(second, 'the socket is opened again');
+  second.open();
+  assert.equal(reconnected, 1);
+  assert.equal(gaps, 1);
+  const ups = second.sentUps();
+  const resub = ups.find((up) => up.t === 'sub');
+  assert.equal(resub.stream, 'accounts');
+  const req = ups.find((up) => up.t === 'req');
+  assert.equal(req.method, 'app.state');
+  second.deliver([
+    { t: 'snap', sub: resub.id, seq: 0, data: [] },
+    { t: 'res', id: req.id, ok: true, result: { lastActive: null } },
+  ] as Down[]);
+  assert.equal(snapshots.length, 2);
+  await later;
+  t.close();
+});
+
+test('a browser the server no longer knows goes to sign in', async () => {
+  FakeSocket.made = [];
+  let signedOut = 0;
+  const t = new ServerTransport({
+    url: 'ws://server.example/_dirac/ws',
+    WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
+    fetchImpl: (async () => ({ status: 401 })) as unknown as typeof fetch,
+    onSignedOut: () => {
+      signedOut += 1;
+    },
+  });
+  FakeSocket.made[0].open();
+  FakeSocket.made[0].drop();
+  await tick(300);
+  assert.equal(signedOut, 1);
+  assert.equal(FakeSocket.made.length, 1, 'no new socket is opened');
+  t.close();
+});

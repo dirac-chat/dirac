@@ -30,6 +30,7 @@ import {
 } from '../../message-search/searchIndex';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { IndexRoomPick, IndexRoomPicker } from './IndexRoomPicker';
+import { serverHostAvailable } from '../../../../backend/serverHost';
 
 type IndexedRoomsSectionProps = {
   rooms: IndexedRoom[] | undefined;
@@ -611,7 +612,7 @@ export function Search({ requestClose }: SearchProps) {
   const unopenableReason =
     indexState?.unavailable === 'noStorage'
       ? undefined
-      : indexUnavailableReason(indexState?.unavailable, isTauriApp());
+      : indexUnavailableReason(indexState?.unavailable, isTauriApp() || serverHostAvailable());
 
   const description = storageUnavailable
     ? ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON

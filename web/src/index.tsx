@@ -12,6 +12,7 @@ import './index.css';
 import './colors.css';
 import { trimTrailingSlash } from './app/utils/common';
 import { nativeHostAvailable } from './backend/tauriTransport';
+import { serverHostAvailable } from './backend/serverHost';
 import { revalidateRestoredSso } from './app/pages/auth/authHistory';
 import { handleAndroidBack } from './app/pages/client/androidBack';
 import App from './app/pages/App';
@@ -36,8 +37,10 @@ setUpdateReload(carryOverAndReload);
 restoreCarriedOver();
 
 // Register Service Worker. The desktop and mobile apps have none: their
-// backend serves media through a protocol of its own.
-if ('serviceWorker' in navigator && !nativeHostAvailable()) {
+// backend serves media through a protocol of its own. Neither has a page a
+// Dirac server serves: the server serves media itself, to this browser's
+// session, and the page never holds a token.
+if ('serviceWorker' in navigator && !nativeHostAvailable() && !serverHostAvailable()) {
   const production = import.meta.env.MODE === 'production';
   const swUrl = production
     ? `${trimTrailingSlash(import.meta.env.BASE_URL)}/sw.js`

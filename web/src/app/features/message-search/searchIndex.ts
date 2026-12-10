@@ -16,6 +16,7 @@ import type {
   SearchFilter,
   SearchStamp,
 } from '../../../backend/protocol.gen';
+import { serverHostAvailable } from '../../../backend/serverHost';
 
 export const ENCRYPTED_SEARCH_DISABLED_REASON =
   'Encrypted channel search is turned off. Enable encrypted channel indexing in Settings, then enable continuous backfetching in each room you want to search.';
@@ -327,7 +328,7 @@ export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
   const encryptedSearchEnabled = state?.enabled ?? true;
   const persistentStorageAvailable = !loading && (unavailable === undefined || pending);
   const unavailableReason = encryptedSearchEnabled
-    ? indexUnavailableReason(unavailable, isTauriApp())
+    ? indexUnavailableReason(unavailable, isTauriApp() || serverHostAvailable())
     : undefined;
   return {
     loading,

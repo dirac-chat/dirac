@@ -3,6 +3,9 @@ import { AccountSummary, Capability, PROTOCOL_VERSION } from '../../backend/prot
 import { KeyedStore, Replica } from '../../backend/replica';
 import { WebTransport, claimBackend } from '../../backend/webTransport';
 import { TauriTransport, nativeHostAvailable } from '../../backend/tauriTransport';
+import { ServerTransport } from '../../backend/serverTransport';
+import { SERVER_BASE, serverHostAvailable } from '../../backend/serverHost';
+import { setServerConnection } from './serverConnection';
 import type { Transport } from '../../backend/client';
 import { announceSessionLeft } from '../utils/sessionLeft';
 import { queryClient } from './queryClient';
@@ -125,9 +128,11 @@ let starting: Promise<AppBackend> | undefined;
  */
 const start = async (forget: () => void): Promise<AppBackend> => {
   // The desktop and mobile apps run the backend natively, in their own
-  // process; the web app runs it in workers that every tab shares.
+  // process; a Dirac server runs it for every tab it serves; the web app
+  // runs it in workers that every tab shares.
   const native = nativeHostAvailable();
-  const claim = native ? 'mine' : await claimBackend();
+  const server = !native && serverHostAvailable();
+  const claim = native || server ? 'mine' : await claimBackend();
   if (claim === 'taken') {
     throw new BackendStartError('otherTab', 'Dirac is already open in another tab.');
   }
@@ -163,36 +168,55 @@ const start = async (forget: () => void): Promise<AppBackend> => {
     noteWebReloadRequired();
     stop(new BackendStartError('updated', 'Dirac was updated in another tab.'));
   };
-  transport = native
-    ? new TauriTransport({
-        onFatal: (error) => stop(new BackendStartError('failed', error)),
-      })
-    : new WebTransport({
-        onFatal: (worker, error) =>
-          stop(
-            new BackendStartError(
-              error.includes('IndexedDB is unavailable') ? 'storage' : 'failed',
-              `${worker}: ${error}`
-            )
-          ),
-        onUpdated: updated,
-        onAssetLoadFailure: noteWebReloadRequired,
-        onBlocked: (call) => {
-          // Before the start ends, it waits: the backend starts once the
-          // other tab lets go, and answers what this tab asked meanwhile.
-          if (!running) {
-            setStartWait(call ? 'callElsewhere' : 'olderVersion');
-            return;
-          }
-          stop(
-            new BackendStartError(
-              'blocked',
-              'An older version of Dirac is open in another tab and keeps this one from starting.'
-            )
-          );
-        },
-      });
+  let checkVersion = () => undefined as void;
+  if (native) {
+    transport = new TauriTransport({
+      onFatal: (error) => stop(new BackendStartError('failed', error)),
+    });
+  } else if (server) {
+    transport = new ServerTransport({
+      onConnection: setServerConnection,
+      // A server updated while this tab was away speaks another version of
+      // the protocol: the tab reloads to get the server's page.
+      onReconnected: () => checkVersion(),
+      onSignedOut: () => window.location.assign(`${SERVER_BASE}/signin`),
+    });
+  } else {
+    transport = new WebTransport({
+      onFatal: (worker, error) =>
+        stop(
+          new BackendStartError(
+            error.includes('IndexedDB is unavailable') ? 'storage' : 'failed',
+            `${worker}: ${error}`
+          )
+        ),
+      onUpdated: updated,
+      onAssetLoadFailure: noteWebReloadRequired,
+      onBlocked: (call) => {
+        // Before the start ends, it waits: the backend starts once the
+        // other tab lets go, and answers what this tab asked meanwhile.
+        if (!running) {
+          setStartWait(call ? 'callElsewhere' : 'olderVersion');
+          return;
+        }
+        stop(
+          new BackendStartError(
+            'blocked',
+            'An older version of Dirac is open in another tab and keeps this one from starting.'
+          )
+        );
+      },
+    });
+  }
   const client = new BackendClient(transport);
+  checkVersion = () => {
+    client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }).catch((error) => {
+      if (error?.code === 'unsupported') {
+        noteWebReloadRequired();
+        stop(new BackendStartError('updated', 'The Dirac server was updated.'));
+      }
+    });
+  };
   replica = new Replica(client);
 
   const hello = await Promise.race([
