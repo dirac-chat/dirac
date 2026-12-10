@@ -10,7 +10,8 @@
 // With `refreshTokens`, a login's answer carries a refresh token also where
 // the homeserver hands out none (Synapse does, when asked); with
 // `noRefreshTokens` it carries none, whatever the homeserver hands out.
-// `gate.seen` lists every request's method and path.
+// `gate.seen` lists every request's method and path, and `gate.times` when
+// each came (milliseconds since the epoch).
 import http from 'node:http';
 import { once } from 'node:events';
 
@@ -36,7 +37,13 @@ export const tokenGate = async (
   upstream,
   { refreshTokens = false, noRefreshTokens = false, renewable = false } = {}
 ) => {
-  const gate = { mode: 'pass', seen: /** @type {string[]} */ ([]), url: '', close: () => {} };
+  const gate = {
+    mode: 'pass',
+    seen: /** @type {string[]} */ ([]),
+    times: /** @type {number[]} */ ([]),
+    url: '',
+    close: () => {},
+  };
   // The fixture can renew the login even where the upstream does not issue
   // refresh tokens. The access token stays valid upstream throughout.
   let retainedAccess;
@@ -44,6 +51,7 @@ export const tokenGate = async (
   const server = http.createServer(async (incoming, outgoing) => {
     const target = new URL(incoming.url, upstream);
     gate.seen.push(`${incoming.method} ${target.pathname}`);
+    gate.times.push(Date.now());
     try {
       if (target.pathname.startsWith('/.well-known/')) {
         outgoing.writeHead(404, { 'access-control-allow-origin': '*' }).end();

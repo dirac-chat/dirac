@@ -291,6 +291,35 @@ const waitsForTheUser = async (page, userId, before, what, reason, since, onRelo
   await onReload?.('after');
 };
 
+/**
+ * How a session refused for good is asked about again (ENDED_RECHECK_* in
+ * backend/core/src/account/auth.rs): a first recheck `first` ms after the
+ * refusal, each pause after it three times the one before, at most five
+ * minutes. `first` is 2 s after a refusal while the app runs, 30 s for a pair
+ * refused already when the app started.
+ */
+const RECHECK_LONGEST_MS = 5 * 60_000;
+const recheckPause = (first, nth) => Math.min(first * 3 ** nth, RECHECK_LONGEST_MS);
+
+/**
+ * The renewals in `times` are the one that was refused and the rechecks after
+ * it, no more than the backoff allows in the time they took and none sooner
+ * than it says: a refused pair sent again and again is the renewal loop.
+ */
+const renewedAsTheBackoffAllows = (times, first, what) => {
+  assert.ok(times.length >= 1, `${what}: no renewal`);
+  for (let i = 1; i < times.length; i += 1) {
+    const gap = times[i] - times[i - 1];
+    const pause = recheckPause(first, i - 1);
+    // Timers in a worker run a little late, never early; the slack covers
+    // the request's own trip.
+    assert.ok(
+      gap >= pause - 500,
+      `${what}: recheck ${i} came ${gap} ms after the renewal before it; the backoff waits ${pause} ms`
+    );
+  }
+};
+
 const cases = {
   /** Reopening the app can look up what's on disk even without the profile endpoint. */
   profileUnavailable: async ({ page, gate, account, who, room }) => {
@@ -568,9 +597,11 @@ const cases = {
     const before = await kept(page, who.userId);
     assert.ok(String(before.session).includes('"refresh_token":"'), 'no refresh token');
     const since = Date.now() - 1000;
-    const callCount = () => gate.seen.filter((s) => /^POST .*\/refresh$/.test(s)).length;
-    const earlier = callCount();
+    const renewals = (from) =>
+      gate.times.filter((at, i) => at >= from && /^POST .*\/refresh$/.test(gate.seen[i]));
+    const refusedFrom = Date.now();
     let first;
+    let restarted;
     gate.mode = 'refuseRefresh';
     await waitsForTheUser(
       page,
@@ -587,10 +618,18 @@ const cases = {
         assert.equal(noted.softLogout, false);
         assert.ok(noted.at >= since);
         if (when === 'before') {
-          assert.equal(callCount() - earlier, 2, 'one renewal and a recheck');
+          // The refused renewal, then rechecks while the session shows as
+          // ended (a homeserver failing may refuse a pair it takes again).
+          const times = renewals(refusedFrom);
+          assert.ok(times.length >= 2, 'the refused session was never asked about again');
+          renewedAsTheBackoffAllows(times, 2000, 'while it runs');
           first = noted;
+          restarted = Date.now();
         } else {
-          assert.equal(callCount() - earlier, 3, 'one further renewal after restart');
+          // The start after the restart renews once; its first recheck
+          // comes 30 s later.
+          const times = renewals(restarted);
+          renewedAsTheBackoffAllows(times, 30_000, 'after a restart');
           assert.deepEqual(noted, first, 'the first refusal was overwritten');
         }
       }
