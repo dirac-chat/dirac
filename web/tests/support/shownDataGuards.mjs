@@ -1,0 +1,114 @@
+// Build-time guards of the rule in AGENTS.md, "Shown data": patterns that
+// take what is on screen away because its data was read again. `npm test
+// --prefix web` (CI's Checks) lints the web client with these rules alone;
+// the full ESLint setup is not part of CI.
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const require = createRequire(import.meta.url);
+const { ESLint } = require('eslint');
+
+export const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+export const MESSAGES = {
+  emptiedOnError:
+    'A failed read empties the list it showed. Keep the last answer and show the error beside it (AGENTS.md, "Shown data").',
+  stateInMemo:
+    'State set inside useMemo: a render that clears or replaces what is shown. Derive the value, or keep it until the next answer (AGENTS.md, "Shown data").',
+  directQuery:
+    'A read on react-query outside useKeptRead: use useKeptRead({ view, revision, read }), which keeps the last answer of the view while it reads again (AGENTS.md, "Shown data").',
+};
+
+/** The rules, alone, for the parser the web client uses. */
+export const guardConfig = {
+  parser: '@typescript-eslint/parser',
+  parserOptions: { ecmaVersion: 'latest', sourceType: 'module', ecmaFeatures: { jsx: true } },
+  rules: {
+    'no-restricted-syntax': [
+      'error',
+      {
+        // `.catch(() => setRows([]))`: an error replaces the shown list with
+        // an empty one.
+        selector:
+          'CallExpression[callee.property.name="catch"] > :function CallExpression[callee.name=/^set[A-Z]/][arguments.0.type="ArrayExpression"][arguments.0.elements.length=0]',
+        message: MESSAGES.emptiedOnError,
+      },
+      {
+        // `useMemo(() => { setResult(undefined); ... }, [list])`: the shown
+        // result goes whenever the data changes.
+        // Only a statement of the memo's own body: a handler the memo builds
+        // may set state when it runs.
+        selector:
+          'CallExpression[callee.name="useMemo"] > :function > BlockStatement > ExpressionStatement > CallExpression[callee.name=/^set[A-Z]/]',
+        message: MESSAGES.stateInMemo,
+      },
+    ],
+    'no-restricted-imports': [
+      'error',
+      {
+        paths: [
+          {
+            name: '@tanstack/react-query',
+            importNames: ['useQuery', 'useInfiniteQuery'],
+            message: MESSAGES.directQuery,
+          },
+        ],
+      },
+    ],
+  },
+};
+
+/**
+ * Where a guard is broken today, by file, with how many times: each is
+ * known, owned and to be fixed, and none may be added. Direct react-query
+ * reads that predate `useKeptRead` stay until they move onto it; those that
+ * page or search keep their own keys (`keepPreviousData` and the like).
+ */
+export const KNOWN = {
+  'src/app/components/RoomSummaryLoader.tsx': { [MESSAGES.directQuery]: 1 },
+  'src/app/components/message/EventPreview.tsx': { [MESSAGES.directQuery]: 1 },
+  'src/app/components/user-profile/UserRoomProfile.tsx': { [MESSAGES.directQuery]: 1 },
+  'src/app/features/message-search/SearchResultGroup.tsx': { [MESSAGES.directQuery]: 1 },
+  'src/app/features/room/side-search/MergedSearch.tsx': { [MESSAGES.directQuery]: 1 },
+  'src/app/hooks/useSpaceHierarchy.ts': { [MESSAGES.directQuery]: 1 },
+  'src/app/pages/client/ClientCapabilities.tsx': { [MESSAGES.directQuery]: 1 },
+  'src/app/pages/client/explore/Server.tsx': { [MESSAGES.directQuery]: 1 },
+  'src/app/pages/client/inbox/Notifications.tsx': { [MESSAGES.directQuery]: 2 },
+  // The kept read itself.
+  'src/app/hooks/useKeptRead.ts': { [MESSAGES.directQuery]: 1 },
+};
+
+const linter = () =>
+  new ESLint({
+    cwd: webRoot,
+    useEslintrc: false,
+    allowInlineConfig: false,
+    overrideConfig: guardConfig,
+  });
+
+/** Which guard a lint message is from: its own text, without ESLint's prefix. */
+const guardOf = (message) =>
+  Object.values(MESSAGES).find((text) => message.message.endsWith(text)) ?? message.message;
+
+/** What the guards say of some code. */
+export const guardText = async (code, filePath = 'src/guarded.tsx') => {
+  const [result] = await linter().lintText(code, { filePath: path.join(webRoot, filePath) });
+  return result.messages.map(guardOf);
+};
+
+/** Each file of the web client the guards speak of, with what they say. */
+export const guardTree = async () => {
+  const results = await linter().lintFiles(['src/**/*.{ts,tsx}']);
+  const found = {};
+  results.forEach((result) => {
+    if (result.messages.length === 0) return;
+    const counts = {};
+    result.messages.forEach((message) => {
+      const guard = guardOf(message);
+      counts[guard] = (counts[guard] ?? 0) + 1;
+    });
+    found[path.relative(webRoot, result.filePath).split(path.sep).join('/')] = counts;
+  });
+  return found;
+};
