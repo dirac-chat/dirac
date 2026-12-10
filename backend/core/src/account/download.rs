@@ -679,14 +679,19 @@ impl Active {
         if body.len() as u64 > CACHED_WITHIN {
             return Ok(Within::Body(body));
         }
-        self.client
+        let store = self
+            .client
             .media_store()
             .lock()
             .await
-            .map_err(|e| BackendError::internal(format!("locking the media cache: {e}")))?
-            .add_media_content(request, body.clone(), IgnoreMediaRetentionPolicy::No)
-            .await
-            .map_err(|e| BackendError::internal(format!("writing the media cache: {e}")))?;
+            .map_err(|e| BackendError::internal(format!("locking the media cache: {e}")))?;
+        // The media of an event deleted while this was read are not kept.
+        if !self.client.media().is_deleted_media(&request.source) {
+            store
+                .add_media_content(request, body.clone(), IgnoreMediaRetentionPolicy::No)
+                .await
+                .map_err(|e| BackendError::internal(format!("writing the media cache: {e}")))?;
+        }
         Ok(Within::Body(body))
     }
 
@@ -901,6 +906,62 @@ mod tests {
         let mut cipher = Vec::new();
         encryptor.read_to_end(&mut cipher).unwrap();
         (cipher, encryptor.finish())
+    }
+
+    /// The media of an event deleted while a read of them went on, or
+    /// before, come in the answer and are not kept in the media cache; other
+    /// media are kept as before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_media_of_a_deleted_event_are_not_kept_by_a_read_within_a_limit() {
+        let (_account, active, _dir, _) = crate::account::auth::tests::signed_in(|received| {
+            received
+                .path
+                .contains("/media/")
+                .then(|| (200, serde_json::json!("pixels")))
+        })
+        .await;
+        let file = |uri: &str| MediaRequestParameters {
+            source: MediaSource::Plain(uri.into()),
+            format: MediaFormat::File,
+        };
+        let kept = async |request: &MediaRequestParameters| {
+            active
+                .client
+                .media_store()
+                .lock()
+                .await
+                .unwrap()
+                .get_media_content(request)
+                .await
+                .unwrap()
+                .is_some()
+        };
+        let deleted = file("mxc://example.org/deleted");
+        active
+            .client
+            .media()
+            .forget_deleted_media([matrix_sdk::ruma::OwnedMxcUri::from(
+                "mxc://example.org/deleted",
+            )])
+            .await
+            .unwrap();
+
+        let read = active
+            .media_content_within(&deleted, 1024, None)
+            .await
+            .unwrap();
+        assert!(matches!(read, Within::Body(body) if body == b"\"pixels\""));
+        assert!(
+            !kept(&deleted).await,
+            "the media of a deleted event were kept"
+        );
+
+        let other = file("mxc://example.org/other");
+        active
+            .media_content_within(&other, 1024, None)
+            .await
+            .unwrap();
+        assert!(kept(&other).await, "other media are kept");
     }
 
     #[tokio::test(flavor = "multi_thread")]

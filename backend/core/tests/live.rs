@@ -15193,6 +15193,145 @@ async fn a_thread_reads_as_its_newest_edit_held_or_bundled() {
     let _ = std::fs::remove_dir_all(&other_dir);
 }
 
+/// A deleted message's file leaves the media cache of a device that kept
+/// it, in an encrypted room and in an unencrypted one, when another account
+/// deleted it; and the files of a room leave it when the account leaves the
+/// room.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleted_media_leave_the_media_cache() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let sender_dir = data_dir("deleted-media-sender");
+    let (sender_backend, host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender = login(&mut sender_ui, &homeserver, &accounts[0]).await;
+    let me_dir = data_dir("deleted-media-me");
+    let backend = start(&me_dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[1]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let mut seed = 40;
+
+    for encrypted in [true, false] {
+        let what = if encrypted {
+            "encrypted"
+        } else {
+            "unencrypted"
+        };
+        let mut request = json!({ "name": format!("Pictures, {what}"), "preset": "private_chat" });
+        if encrypted {
+            request["initial_state"] = json!([{
+                "type": "m.room.encryption",
+                "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }]);
+        }
+        let room_id =
+            joined_from_invitation(&mut sender_ui, &mut ui, (&sender, &me), rooms, request).await;
+        let timeline = ui
+            .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+            .await;
+
+        // The other account sends a picture; this device shows it and keeps
+        // its file.
+        let mut picture = async |ui: &mut Ui, sender_ui: &mut Ui, name: &str| {
+            seed += 1;
+            host.put_file(name, some_bytes(64 * 1024, seed));
+            sender_ui
+                .request::<p::TimelineSendAttachment>(
+                    Some(&sender),
+                    attachment(&room_id, Focus::Live, name, name, json!({})),
+                )
+                .await;
+            let (event_id, content) = ui
+                .wait(timeline, "the picture", |r| {
+                    let item = *attachments(&r.list, name).first()?;
+                    let content = item["body"]["content"].clone();
+                    let event_id = item["eventId"].as_str()?.to_owned();
+                    (content.get("url").is_some() || content.get("file").is_some())
+                        .then_some((event_id, content))
+                })
+                .await;
+            let source = match content.get("file") {
+                Some(file) => MediaSource::Encrypted(Box::new(
+                    serde_json::from_value(file.clone()).expect("an encrypted file"),
+                )),
+                None => MediaSource::Plain(content["url"].as_str().unwrap().into()),
+            };
+            assert_eq!(
+                matches!(source, MediaSource::Encrypted(_)),
+                encrypted,
+                "{what}"
+            );
+            let request = MediaRequestParameters {
+                source,
+                format: MediaFormat::File,
+            };
+            let served = backend
+                .media_content(&me, &request)
+                .await
+                .expect("the file");
+            assert_eq!(
+                served,
+                some_bytes(64 * 1024, seed),
+                "{what}: the file as sent"
+            );
+            assert!(
+                backend.cached_media(&me, &request).await.unwrap().is_some(),
+                "{what}: the file is kept"
+            );
+            (event_id, request)
+        };
+        let gone = async |request: &MediaRequestParameters, why: &str| {
+            for _ in 0..150 {
+                if backend.cached_media(&me, request).await.unwrap().is_none() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            panic!("{what}: the file is still kept after {why}");
+        };
+
+        // The other account deletes it.
+        let (event_id, deleted) = picture(&mut ui, &mut sender_ui, "deleted.png").await;
+        let path =
+            format!("/_matrix/client/v3/rooms/{room_id}/redact/{event_id}/media-gone-{what}");
+        sender_ui
+            .request::<p::RawRequest>(
+                Some(&sender),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path,
+                    query: None,
+                    body: Some(json!({})),
+                },
+            )
+            .await;
+        gone(&deleted, "its message was deleted").await;
+
+        // This account leaves the room.
+        let (_, kept) = picture(&mut ui, &mut sender_ui, "kept.png").await;
+        ui.unsubscribe(timeline);
+        ui.request::<p::RoomLeave>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+        gone(&kept, "the room was left").await;
+    }
+
+    drop(ui);
+    drop(sender_ui);
+    backend.shutdown().await;
+    sender_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&me_dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}
+
 /// Deleting a message that was edited takes the edit out of the room's
 /// preview: while the deletion waits to be sent, when the deletion came
 /// before the edit, and when it came while the app was closed.

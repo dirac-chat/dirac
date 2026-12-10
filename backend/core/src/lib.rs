@@ -277,6 +277,17 @@ impl Backend {
         account.media_content(request).await
     }
 
+    /// What an account's media cache holds for `request`, named by its MXID,
+    /// without asking the homeserver.
+    pub async fn cached_media(
+        &self,
+        account: &str,
+        request: &matrix_sdk::media::MediaRequestParameters,
+    ) -> Result<Option<Vec<u8>>> {
+        let account = self.inner.account(Some(account))?;
+        account.cached_media(request).await
+    }
+
     /// Artwork for a native notification, bound to the sign-in which
     /// received it. With no sender, this is the room's own artwork.
     #[cfg(not(target_family = "wasm"))]
