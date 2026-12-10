@@ -14,9 +14,10 @@
 // - the activity's cold start and a push's start at the same moment, five
 //   times: one backend, set up once;
 // - the shell starts the process without any activity, as a push does: the
-//   backend starts with its accounts' sync paused and restores them; the
-//   activity opened afterwards uses that backend (no second one, the
-//   folder's lock held once), with every session intact;
+//   backend starts with no account's session restored, as only a push that
+//   names an account restores it; the activity opened afterwards uses that
+//   backend (no second one, the folder's lock held once), with every
+//   session intact;
 // - `am kill` of the app in the background, and a removed task (a swipe
 //   from Recents, which Android ends the process for), then a cold start.
 //
@@ -25,7 +26,8 @@
 //
 // With ANDROID_TEST_PREVIOUS_APK and ANDROID_TEST_APK it first signs the
 // accounts in on that earlier build, installs this one over it and starts
-// it without a window: every session the earlier build kept is restored.
+// it without a window, then opens it: every session the earlier build kept
+// is restored.
 //
 // Same needs as android.app.mjs: the test build installed on the device adb
 // sees (ANDROID_SERIAL), its webview open to the suite, the homeserver
@@ -324,7 +326,7 @@ const run = async () => {
     );
     assert.match(
       restored,
-      new RegExp(`accounts=${users.length} ready=${users.length}`),
+      new RegExp(`accounts=${users.length} ready=0`),
       `the earlier build's sessions: ${restored}`
     );
     assert.ok(!log().some((line) => line.includes('elsewhere than the app')), 'two folders');
@@ -577,7 +579,9 @@ const run = async () => {
   const headless = pid();
   assert.ok(headless, 'the process ended');
   const took = restored.match(/took=(\S+)/)?.[1];
-  assert.match(restored, new RegExp(`accounts=${users.length} ready=${users.length}`), restored);
+  // No account's session is restored before a push names it or the app
+  // opens: the start without a window is quick whatever their number.
+  assert.match(restored, new RegExp(`accounts=${users.length} ready=0`), restored);
   console.log(
     `start without a window, ${users.length} account(s): broadcast answered in ${answered} ms, accounts restored ${took} after the backend's start`
   );
