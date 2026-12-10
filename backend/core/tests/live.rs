@@ -16752,6 +16752,114 @@ async fn a_renewal_lost_in_an_outage_never_ends_the_session() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A sync the homeserver refuses once more after a renewal that succeeded,
+/// as when another renewal replaced the token meanwhile, runs again by
+/// itself: the session is not ended, and the account does not
+/// stay disconnected (the SDK stops its sync for good on such a refusal).
+/// The session here renews, as one signed in by an earlier build does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_refused_after_a_renewal_runs_again() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let refusing = Arc::new(AtomicBool::new(false));
+    let renewals = Arc::new(AtomicUsize::new(0));
+    let armed_at = Arc::new(AtomicUsize::new(usize::MAX));
+    // When the refusals ended, and the syncs that went through well after
+    // it: a request the SDK still had under way goes through at once, a
+    // sync started again comes later.
+    let ended_at = Arc::new(std::sync::Mutex::new(None::<std::time::Instant>));
+    let synced_after = Arc::new(AtomicUsize::new(0));
+    let proxy = Proxy::start(&homeserver, {
+        let (refusing, renewals, armed_at, ended_at, synced_after) = (
+            refusing.clone(),
+            renewals.clone(),
+            armed_at.clone(),
+            ended_at.clone(),
+            synced_after.clone(),
+        );
+        move |seen| {
+            if seen.method == "POST" && seen.path.ends_with("/login") {
+                return Verdict::Send(with_refresh_token(&seen.body));
+            }
+            if seen.method == "POST" && seen.path.ends_with("/refresh") {
+                renewals.fetch_add(1, Ordering::SeqCst);
+                return Verdict::Forward;
+            }
+            if seen.token.is_some()
+                && seen.path.ends_with("/sync")
+                && refusing.load(Ordering::SeqCst)
+            {
+                // Refused until a renewal went through, and once more after
+                // it: the request sent again with the new token.
+                if renewals.load(Ordering::SeqCst) > armed_at.load(Ordering::SeqCst) {
+                    *ended_at.lock().unwrap() = Some(std::time::Instant::now());
+                    refusing.store(false, Ordering::SeqCst);
+                }
+                return Verdict::Answer(
+                    401,
+                    json!({
+                        "errcode": "M_UNKNOWN_TOKEN",
+                        "error": "Token is not active",
+                        "soft_logout": false,
+                    }),
+                );
+            }
+            let well_after = ended_at
+                .lock()
+                .unwrap()
+                .is_some_and(|at| at.elapsed() >= std::time::Duration::from_millis(500));
+            if seen.token.is_some() && seen.path.ends_with("/sync") && well_after {
+                synced_after.fetch_add(1, Ordering::SeqCst);
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("sync-refused-after-renewal");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let mxid = login_patiently(&mut ui, &proxy.url, &accounts[0]).await;
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account to sync", |r| {
+        (r.keyed
+            .get(&mxid)
+            .is_some_and(|s| s["phase"] == "ready" && s["sync"] == "running"))
+        .then_some(())
+    })
+    .await;
+    if !stored_session(&dir).contains("\"refresh_token\":\"") {
+        eprintln!("skipped: the homeserver hands out no refresh token");
+        drop(ui);
+        backend.shutdown().await;
+        return;
+    }
+    // Armed with the sync idle between two requests is the same: the next
+    // one is refused.
+    refusing.store(true, Ordering::SeqCst);
+    armed_at.store(renewals.load(Ordering::SeqCst), Ordering::SeqCst);
+    tokio::time::timeout(PATIENCE, async {
+        while refusing.load(Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the sync is refused, renewed and refused again");
+    // The SDK stops its sync on the second refusal; a sync that goes
+    // through after it is one started again.
+    ui.wait(accounts_sub, "the sync to run again", |r| {
+        let summary = r.keyed.get(&mxid)?;
+        assert!(summary["attention"].is_null(), "{summary}");
+        (summary["sync"] == "running" && synced_after.load(Ordering::SeqCst) > 0).then_some(())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A login's body as an earlier build sent it, asking for a refresh token,
 /// which the app no longer does.
 fn with_refresh_token(body: &Value) -> Value {

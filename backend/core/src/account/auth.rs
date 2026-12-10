@@ -618,6 +618,76 @@ async fn store_refreshed(
     Ok(())
 }
 
+/// How long a sync stopped by a refused token waits before it is started
+/// again, at first and at most: the pause doubles while it keeps stopping.
+#[cfg(not(test))]
+const SYNC_RESTART_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+#[cfg(test)]
+const SYNC_RESTART_FIRST: std::time::Duration = std::time::Duration::from_millis(100);
+const SYNC_RESTART_LONGEST: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long a sync has to run for the pause before its next start to go back
+/// to the first.
+const SYNC_RAN_WELL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Starts the sync again when the homeserver stopped it by refusing its
+/// access token while the session is not ended. The SDK stops its sync for
+/// good on such a refusal, also when the renewal it starts for it succeeds
+/// (the one replay was refused too, as when another renewal replaced the
+/// token meanwhile), and nothing else starts it: the account would stay
+/// disconnected without being shown as ended. A session the homeserver did
+/// end is shown so before this looks (the session's watcher), and is left
+/// alone; so is a sync the app stopped (in the background, or for a
+/// sign-out).
+async fn keep_syncing(
+    this: Arc<Inner>,
+    sync: Arc<SyncService>,
+    ended: eyeball::SharedObservable<bool>,
+) {
+    use matrix_sdk::ruma::time::Instant;
+    use matrix_sdk_ui::sync_service::State;
+    let mut states = sync.state();
+    let mut pause = SYNC_RESTART_FIRST;
+    let mut running_since: Option<Instant> = None;
+    loop {
+        match states.get() {
+            State::Error(_) => {
+                if running_since
+                    .take()
+                    .is_some_and(|since| since.elapsed() >= SYNC_RAN_WELL)
+                {
+                    pause = SYNC_RESTART_FIRST;
+                }
+                tokio::select! {
+                    next = states.next() => {
+                        if next.is_none() {
+                            return;
+                        }
+                        continue;
+                    }
+                    () = matrix_sdk::sleep::sleep(pause) => {}
+                }
+                let stopped = matches!(sync.state().get(), State::Error(_));
+                let shown_ended = ended.get() || this.summary.get().attention.is_some();
+                if stopped && !shown_ended && !*this.background.borrow() && !this.closing() {
+                    tracing::info!("the sync stopped on a refused token; starting it again");
+                    sync.start().await;
+                }
+                pause = (pause * 2).min(SYNC_RESTART_LONGEST);
+            }
+            state => {
+                if matches!(state, State::Running) {
+                    running_since.get_or_insert_with(Instant::now);
+                } else {
+                    running_since = None;
+                }
+                if states.next().await.is_none() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// Keeps the records of sessions to end consistent: each change reads the
 /// list, changes it and writes it back.
 static UNENDED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -3320,6 +3390,11 @@ impl Inner {
                 }
             }
         }));
+        active.keep(spawn(keep_syncing(
+            self.clone(),
+            active.sync.clone(),
+            active.ended.clone(),
+        )));
         active.keep(spawn(super::session::summary_task(
             self.clone(),
             active.clone(),

@@ -19,6 +19,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Turning off message indexing while Dirac is starting stays off, also when the search index is reset afterwards.
 - On Android, the notification for an edit of a deleted message is taken down even when the deletion becomes known only after Dirac was offline for a long time.
 - A homeserver that is down or slow can no longer sign you out: Dirac signs in without a session that has to be renewed, as v1.9.x did.
+- An account whose homeserver refused its sign-in once while renewing it reconnects by itself instead of staying disconnected.
 - Submitting the login, registration, or password reset form twice before it finishes no longer sends a duplicate request or discards a completed sign-in.
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
 - Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.
