@@ -338,6 +338,22 @@ const run = async (page) => {
   await login(page, accounts[0]);
 
   const timeline = page.getByTestId('timeline');
+  // A message's buttons show while the pointer is over it. New rows can move
+  // it from under the pointer before the click lands; then it is hovered
+  // again.
+  const messageAction = (row, name) =>
+    eventually(
+      async () => {
+        try {
+          await row.hover({ timeout: 10_000 });
+          await row.getByRole('button', { name, exact: true }).click({ timeout: 5_000 });
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 60_000 }
+    );
   const message = (text) => timeline.locator('[data-item-id]').filter({ hasText: text });
   const composer = page.locator('[data-editable-name="RoomInput"]');
 
@@ -609,8 +625,7 @@ const run = async (page) => {
   // By its ID: replies to it quote its text.
   const answerRow = timeline.locator(`[data-message-id="${answer}"]`);
   await answerRow.waitFor(PATIENCE);
-  await answerRow.hover();
-  await answerRow.getByRole('button', { name: 'Reply', exact: true }).click();
+  await messageAction(answerRow, 'Reply');
   await page.getByRole('button', { name: 'Cancel reply' }).waitFor();
   const sticker = await nextSent(async () => {
     await page.getByRole('button', { name: 'Stickers', exact: true }).click();
@@ -747,8 +762,7 @@ const run = async (page) => {
 
   const threadRow = page.locator(`[data-thread-id="${asked}"]`);
   await threadRow.click(PATIENCE);
-  await answerRow.hover();
-  await answerRow.getByRole('button', { name: 'Reply', exact: true }).click();
+  await messageAction(answerRow, 'Reply');
   await composer.click();
   await page.keyboard.type('thread draft');
   await attach('thread-only.png');
@@ -836,8 +850,7 @@ const run = async (page) => {
   const heldForReply = await submitHeldAttachment('old caption for a different thread');
   await openMain();
   const nextRoot = timeline.locator(`[data-message-id="${openingQuestion}"]`);
-  await nextRoot.hover();
-  await nextRoot.getByRole('button', { name: 'Reply in thread' }).click();
+  await messageAction(nextRoot, 'Reply in thread');
   await cancelHeldAttachment(heldForReply);
   await quote.locator('..').getByText('what are you making?').waitFor(PATIENCE);
   assert.ok(!(await composer.innerText()).includes('old caption'));
@@ -1065,12 +1078,10 @@ const run = async (page) => {
     },
   });
   const earlier = timeline.locator(`[data-message-id="${openingQuestion}"]`);
-  await earlier.hover();
-  await earlier.getByRole('button', { name: 'Reply', exact: true }).click();
+  await messageAction(earlier, 'Reply');
   await quote.locator('..').getByText('what are you making?').waitFor(PATIENCE);
   const remotePollRow = timeline.locator(`[data-message-id="${remotePoll}"]`);
-  await remotePollRow.hover();
-  await remotePollRow.getByRole('button', { name: 'Reply in thread' }).click();
+  await messageAction(remotePollRow, 'Reply in thread');
   await quote.locator('..').getByText(pollQuestion, { exact: false }).waitFor(PATIENCE);
   assert.equal(await threadHeader.count(), 0);
   await sendAndOpen(() => sendText('Wax for this one'), workshop, remotePoll);
@@ -1237,8 +1248,7 @@ const run = async (page) => {
     .locator('[data-message-id^="$"]')
     .filter({ hasText: 'the yard opens at eight sharp' });
   await notice.waitFor(PATIENCE);
-  await notice.hover();
-  await notice.getByRole('button', { name: 'Edit message' }).click(PATIENCE);
+  await messageAction(notice, 'Edit message');
   await timeline.locator('[contenteditable="true"]').click();
   await page.keyboard.press('ControlOrMeta+End');
   for (let index = 0; index < 'sharp'.length; index += 1) {
