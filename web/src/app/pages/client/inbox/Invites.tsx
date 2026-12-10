@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   Badge,
@@ -41,6 +41,7 @@ import { testBadWords } from '../../../plugins/bad-words';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { RoomSummary, UserRooms } from '../../../../backend/protocol.gen';
+import { SenderRooms, fileInvites, withLastLooked } from './inviteFiling';
 import { BackendError } from '../../../../backend/client';
 import {
   useAccount,
@@ -728,33 +729,36 @@ export function Invites() {
       ),
     [invitesData]
   );
-  const senderRooms = useSenderRooms(senderIds, account);
-  // Sorting the invites needs every sender looked up, or an invite would
-  // jump from one list to another while the user looks at it.
-  const sorting = senderIds.some((senderId) => !senderRooms.has(senderId));
+  const looked = useSenderRooms(senderIds, account);
+  // What each sender's lookup last said, per account: an invite once filed
+  // stays in its list while its sender's lookup is opened again.
+  const lastLooked = useRef<{ account: string | undefined; senders: Map<string, SenderRooms> }>(
+    undefined
+  );
+  const senderRooms = useMemo(() => {
+    const last = lastLooked.current?.account === account ? lastLooked.current.senders : new Map();
+    return withLastLooked(looked, last, senderIds);
+  }, [looked, senderIds, account]);
+  useEffect(() => {
+    lastLooked.current = { account, senders: senderRooms };
+  }, [account, senderRooms]);
 
-  const [knownInvites, unknownInvites, spamInvites] = useMemo(() => {
-    const known: InviteData[] = [];
-    const unknown: InviteData[] = [];
-    const spam: InviteData[] = [];
-    if (sorting) return [known, unknown, spam];
-    invitesData.forEach((invite) => {
-      const met = senderRooms.get(invite.senderId);
-      if (hasBadWords(invite) || (met && met.bannedIn.length > 0)) {
-        spam.push(invite);
-        return;
-      }
-
-      if (!met || met.shared.length === 0) {
-        unknown.push(invite);
-        return;
-      }
-
-      known.push(invite);
-    });
-
-    return [known, unknown, spam];
-  }, [invitesData, senderRooms, sorting]);
+  // Each invite is filed on its own: one whose sender is not looked up yet
+  // waits apart, and the filed ones stay where they are.
+  const {
+    known: knownInvites,
+    unknown: unknownInvites,
+    spam: spamInvites,
+    pending: pendingInvites,
+  } = useMemo(() => fileInvites(invitesData, senderRooms, hasBadWords), [invitesData, senderRooms]);
+  const sorting = pendingInvites.length > 0;
+  const shownInvites = {
+    [InviteFilter.Known]: knownInvites,
+    [InviteFilter.Unknown]: unknownInvites,
+    [InviteFilter.Spam]: spamInvites,
+  }[filter];
+  // A list says it is empty only when no invite waits to be filed.
+  const showList = shownInvites.length > 0 || !sorting;
 
   const containerRef = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(document.body.clientWidth <= COMPACT_CARD_WIDTH);
@@ -812,12 +816,7 @@ export function Invites() {
                     spamInvites={spamInvites}
                   />
                 </Box>
-                {sorting && (
-                  <Box justifyContent="Center" data-testid="invites-sorting">
-                    <Spinner variant="Secondary" size="400" />
-                  </Box>
-                )}
-                {!sorting && filter === InviteFilter.Known && (
+                {showList && filter === InviteFilter.Known && (
                   <KnownInvites
                     invites={knownInvites}
                     compact={compact}
@@ -827,7 +826,7 @@ export function Invites() {
                   />
                 )}
 
-                {!sorting && filter === InviteFilter.Unknown && (
+                {showList && filter === InviteFilter.Unknown && (
                   <UnknownInvites
                     invites={unknownInvites}
                     compact={compact}
@@ -837,7 +836,7 @@ export function Invites() {
                   />
                 )}
 
-                {!sorting && filter === InviteFilter.Spam && (
+                {showList && filter === InviteFilter.Spam && (
                   <SpamInvites
                     invites={spamInvites}
                     compact={compact}
@@ -845,6 +844,11 @@ export function Invites() {
                     dateFormatString={dateFormatString}
                     handleNavigate={handleNavigate}
                   />
+                )}
+                {sorting && (
+                  <Box justifyContent="Center" data-testid="invites-sorting">
+                    <Spinner variant="Secondary" size="400" />
+                  </Box>
                 )}
               </Box>
             </PageContentCenter>

@@ -10,6 +10,7 @@ import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
 import { installSwitchControls } from './support/switchControls.mjs';
+import { watchKeptShown } from './support/keptShown.mjs';
 
 /**
  * Home's notifications, from the Notifications row of Home's list. Home is
@@ -543,7 +544,7 @@ const checkLocalReceipts = async (me, friend) => {
  * which may or may not have the neighbor's membership (as v1.9.3's store
  * did): the card is under Primary or Public.
  */
-const checkSharedInviter = async (me, neighbor) => {
+const checkSharedInviter = async (me, neighbor, friend) => {
   const { unstable_features: features = {} } = await (
     await fetch(`${homeserver}/_matrix/client/versions`)
   ).json();
@@ -561,12 +562,24 @@ const checkSharedInviter = async (me, neighbor) => {
   const card = page.getByText('Boathouse', { exact: true });
   const none = page.getByText('No Invites', { exact: true });
   await Promise.race([card.waitFor(PATIENCE), none.waitFor(PATIENCE)]);
-  if (offered || (await card.count()) > 0) {
+  const primary = offered || (await card.count()) > 0;
+  if (primary) {
     await card.waitFor(PATIENCE);
   } else {
     await page.getByText('Public', { exact: true }).first().click();
     await card.waitFor(PATIENCE);
   }
+
+  // New invites, one from a sender the page has not looked up, are filed on
+  // their own: the card shown stays on screen while they are.
+  const stopWatching = await watchKeptShown(page, { shownText: ['Boathouse'] });
+  await neighbor.createRoom({ name: 'Signal tower', preset: 'private_chat', invite: [me.userId] });
+  await friend.createRoom({ name: 'Lantern room', preset: 'private_chat', invite: [me.userId] });
+  if (primary) await page.getByText('Signal tower', { exact: true }).waitFor(PATIENCE);
+  await page.getByTestId('invites-sorting').waitFor({ state: 'detached', ...PATIENCE });
+  await page.waitForTimeout(3000);
+  const watched = await stopWatching();
+  assert.deepEqual(watched.broken, [], `the invites left the screen (${watched.checks} checks)`);
 };
 
 // Opening the notifications says "No Notifications" only once that is the
@@ -1169,7 +1182,7 @@ const run = async () => {
   await checkReadScope(me, friend);
   await checkFreshQuote(me, friend);
   await checkLocalReceipts(me, friend);
-  if (neighbor) await checkSharedInviter(me, neighbor);
+  if (neighbor) await checkSharedInviter(me, neighbor, friend);
   await checkNoEmptyFlash(me, friend);
   await checkRowsKept(me, friend);
   await checkEditedMention(me, friend);
