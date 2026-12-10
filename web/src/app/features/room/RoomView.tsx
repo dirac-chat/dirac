@@ -79,6 +79,7 @@ export function RoomView({
   onMembersToggle,
   callChat,
   callPanel,
+  callAlone,
 }: {
   room: RoomSummary;
   details?: RoomDetails;
@@ -89,6 +90,8 @@ export function RoomView({
   /** Shown as the chat beside the room's call, which has the room's header. */
   callChat?: boolean;
   callPanel?: ReactNode;
+  /** The call is the room's only view: no chat is shown beside or instead of it. */
+  callAlone?: boolean;
 }) {
   const roomInputRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef<RoomTimelineHandle>(null);
@@ -282,6 +285,28 @@ export function RoomView({
       window.removeEventListener('keydown', onKeyDown);
     };
   }, [editor, markAsRead, roomId, showsChat, visit]);
+
+  // A call with no chat shown is all there is of the room: Escape reads it
+  // at once (there is no timeline to wait for), as in v1.9.3, unless
+  // something open over it takes the Escape. Keys pressed in the call's own
+  // frame stay there.
+  const callReads = !showsChat && !!callAlone;
+  useLayoutEffect(() => {
+    if (!callReads) return undefined;
+    let escapeTaken = false;
+    const onKeyDownFirst = (evt: KeyboardEvent) => {
+      if (isKeyHotkey('escape', evt)) escapeTaken = overlayOpen();
+    };
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (isKeyHotkey('escape', evt) && !escapeTaken && !escapeUsed(evt)) markAsRead(roomId);
+    };
+    window.addEventListener('keydown', onKeyDownFirst, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDownFirst, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [callReads, markAsRead, roomId]);
 
   return (
     <Page

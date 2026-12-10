@@ -136,6 +136,7 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
             eventId={eventId}
             membersOpen={membersOpen}
             onMembersToggle={toggleMembers}
+            callAlone={!chat}
             callPanel={
               <>
                 <OutsideSpaceRepairs roomId={roomId} />

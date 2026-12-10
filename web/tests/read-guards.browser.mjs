@@ -35,6 +35,16 @@ const threadReply = await friend.sendEvent(threaded.roomId, 'm.room.message', {
   body: 'Threaded reply',
   'm.relates_to': { rel_type: 'm.thread', event_id: threaded.latest },
 });
+// A voice room: opened, it shows its call, and its chat only on request.
+const voiceId = await me.createRoom({
+  name: 'Voice',
+  preset: 'public_chat',
+  creation_content: { type: 'org.matrix.msc3417.call' },
+});
+await friend.join(voiceId);
+const voiceRead = await friend.send(voiceId, 'Voice read');
+await markers(voiceId, voiceRead, voiceRead);
+const voiceLatest = await friend.send(voiceId, 'Voice unread');
 const sliver = await room('Sliver');
 await markers(sliver.roomId, sliver.latest, sliver.latest);
 await markers(origin.roomId, origin.latest, origin.latest);
@@ -273,6 +283,21 @@ try {
     } finally {
       await page.evaluate(() => Reflect.get(window, 'readControls').setFocus(true));
     }
+  });
+
+  // Escape in a room whose call is all that is shown reads it, as in
+  // v1.9.3: there is no chat to wait for.
+  await check('Escape in a call shown without its chat reads the room', async () => {
+    await page.locator(`[data-room-id="${voiceId}"]`).first().click(PATIENCE);
+    await page.getByTestId('room-title').getByText('Voice', { exact: true }).waitFor(PATIENCE);
+    await pause(SETTLE);
+    assert.equal(await timeline.count(), 0, 'the chat is shown beside the call');
+    assert.equal(await fullyRead({ roomId: voiceId }), voiceRead, 'read before Escape');
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await page.keyboard.press('Escape');
+    await readUpTo({ roomId: voiceId }, voiceLatest);
   });
 
   // Mark as Read next to Jump to Unread, refused: the room stays unread and

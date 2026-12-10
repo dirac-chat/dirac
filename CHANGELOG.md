@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Escape marks a room as read also while its call fills the view without the chat.
 - A message you are editing stays open with what you typed when you scroll to the end of a room you opened at an older message; the room follows new messages again once the edit is saved or canceled.
 - When loading message keys from your key backup fails on a verified device, the Message Keys warning offers Try Again.
 - An account no longer occasionally stays shown as signed out or as still loading right after you log in or open Dirac, and its name, picture, and unread counts no longer occasionally miss an update.
