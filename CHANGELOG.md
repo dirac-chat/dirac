@@ -21,6 +21,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A homeserver that is down or slow can no longer sign you out: Dirac signs in without a session that has to be renewed, as v1.9.x did.
 - An account whose homeserver refused its sign-in once while renewing it reconnects by itself instead of staying disconnected.
 - On Android, reopening Dirac while it renews a sign-in waits for the renewal to be saved, so the sign-in is not lost.
+- Dirac waits longer for a slow homeserver to answer a sign-in renewal, instead of giving up on an answer that would have kept the sign-in.
 - Submitting the login, registration, or password reset form twice before it finishes no longer sends a duplicate request or discards a completed sign-in.
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
 - Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.
