@@ -11,9 +11,16 @@
 // of the homeserver then answers `/rtc/transports` with it and passes
 // everything else on. Without either, the suite checks that a call cannot be
 // started and says why.
+//
+// With DIRAC_SERVER_BIN, each account uses a Dirac server of its own
+// (backend/host-server, serving the build in DIRAC_SERVER_WEB) instead of the
+// backend in the browser: Element Call still runs in the tab, while its
+// widget driver and the call's keys are the server's.
 
 import assert from 'node:assert/strict';
+import { resolve as resolvePath } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
+import { diracServer, signInToServer } from './support/diracServer.mjs';
 import { allowCalls, device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { report, scrubber } from './support/scrub.mjs';
@@ -44,7 +51,25 @@ const proxy = focus
   ? await startRtcProxy({ homeserver, focus, port: proxyPort, frontJwt: true })
   : undefined;
 const appHomeserver = proxy ? `http://127.0.0.1:${proxyPort}` : homeserver;
-const loginUrl = `${base}/#/login/${encodeURIComponent(appHomeserver)}/`;
+
+// A Dirac server for each account, on CALL_TEST_SERVER_PORT and the next.
+const serverBinary = process.env.DIRAC_SERVER_BIN;
+const serverPort = Number(process.env.CALL_TEST_SERVER_PORT ?? 8098);
+const servers = serverBinary
+  ? await Promise.all(
+      [0, 1].map((index) =>
+        diracServer({
+          binary: serverBinary,
+          web: resolvePath(process.env.DIRAC_SERVER_WEB ?? 'dist'),
+          port: serverPort + index,
+        })
+      )
+    )
+  : [];
+await Promise.all(servers.map((server) => server.start()));
+/** Where the app of the account `index` (0 calls, 1 is called) is. */
+const baseOf = (index) => servers[index]?.base ?? base;
+const loginUrl = (index) => `${baseOf(index)}/#/login/${encodeURIComponent(appHomeserver)}/`;
 
 // The engine (BACKEND_TEST_BROWSER: chromium, the default, firefox, webkit
 // or a Chromium channel), with its own stand-ins for a camera and a
@@ -75,7 +100,7 @@ const browser = engines[engine]
 const errors = [];
 
 /** A browser profile of its own for one account, signed in. */
-const signIn = async (account, userId) => {
+const signIn = async (account, userId, index) => {
   const context = await browser.newContext({
     viewport: { width: 1440, height: 900 },
     // Only Chromium's contexts take these; the others allow through prefs.
@@ -106,10 +131,20 @@ const signIn = async (account, userId) => {
     const held = [];
     const page = /** @type {any} */ (window);
     page.__holdCallStarts = false;
+    // A Dirac server's socket carries each message as JSON text.
+    const read = (message) => {
+      if (typeof message !== 'string') return message;
+      try {
+        return JSON.parse(message);
+      } catch {
+        return undefined;
+      }
+    };
     const hold = (send) =>
       /** @this {any} */
       function holding(message, ...rest) {
-        if (page.__holdCallStarts && message?.t === 'sub' && message.stream === 'call') {
+        const up = read(message);
+        if (page.__holdCallStarts && up?.t === 'sub' && up.stream === 'call') {
           held.push(() => send.call(this, message, ...rest));
           return undefined;
         }
@@ -117,6 +152,7 @@ const signIn = async (account, userId) => {
       };
     MessagePort.prototype.postMessage = hold(MessagePort.prototype.postMessage);
     Worker.prototype.postMessage = hold(Worker.prototype.postMessage);
+    WebSocket.prototype.send = hold(WebSocket.prototype.send);
     page.__releaseCallStarts = () => {
       page.__holdCallStarts = false;
       held.splice(0).forEach((send) => send());
@@ -140,7 +176,8 @@ const signIn = async (account, userId) => {
   const lines = [];
   page.on('pageerror', (error) => errors.push(`${userId}: ${error.message}`));
   page.on('console', (message) => lines.push(`${message.type()}: ${message.text()}`));
-  await page.goto(loginUrl);
+  if (servers[index]) await signInToServer(page, servers[index].base);
+  await page.goto(loginUrl(index));
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -219,6 +256,7 @@ const hearEachOther = (pages) =>
 const results = {
   browser: engine,
   focus: focus ? 'test' : 'homeserver',
+  backend: servers.length > 0 ? 'Dirac server' : 'browser',
 };
 
 const run = async (sessions) => {
@@ -311,8 +349,8 @@ const run = async (sessions) => {
   await caller.send(staleDmId, 'calling you again');
 
   const [one, two] = await Promise.all([
-    signIn(accounts[0], caller.userId),
-    signIn(accounts[1], callee.userId),
+    signIn(accounts[0], caller.userId, 0),
+    signIn(accounts[1], callee.userId, 1),
   ]);
   sessions.push(one, two);
 
@@ -614,7 +652,7 @@ const run = async (sessions) => {
   await keepLinkPreviewsOff(spare);
   spare.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
   spare.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
-  await spare.goto(`${base}/#/home/`);
+  await spare.goto(`${baseOf(1)}/#/home/`);
   await spare.locator(`[data-room-id="${roomId}"]`).waitFor(PATIENCE);
   const closed = Date.now();
   await two.page.close();
@@ -658,7 +696,7 @@ const run = async (sessions) => {
   });
   twin.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
   twin.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
-  await twin.goto(`${base}/#/home/`);
+  await twin.goto(`${baseOf(1)}/#/home/`);
   await voiceRow(twin).click(PATIENCE);
   await twin.getByText('You are in a call in another window').waitFor(PATIENCE);
   assert.ok(await voiceJoin(twin).isDisabled(), 'Join is offered in the other tab');
@@ -701,7 +739,7 @@ const run = async (sessions) => {
   again.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
   again.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
   const reopened = Date.now();
-  await again.goto(`${base}/#/home/`);
+  await again.goto(`${baseOf(1)}/#/home/`);
   await eventually(async () => (await membership(callee)).length === 0, PATIENCE);
   results.lastTab = stillIn
     ? `left ${((Date.now() - reopened) / 1000).toFixed(1)} s after the app started again`
@@ -966,6 +1004,9 @@ try {
       })
     );
     console.error(scrub(`ERRORS: ${JSON.stringify(errors)}`));
+    servers.forEach((server, index) =>
+      console.error(scrub(`SERVER ${index + 1} (last 40 lines):\n${server.tail()}`))
+    );
     const failure = error instanceof Error ? error : new Error(String(error));
     console.error(scrub(failure.stack ?? failure.message));
     // What the run measured up to the failing step: the last result
@@ -979,5 +1020,6 @@ try {
   // proxy still passes on, a browser slow to close) holds the process.
   proxy?.close();
   await Promise.race([browser.close(), new Promise((resolve) => setTimeout(resolve, 10_000))]);
+  await Promise.all(servers.map((server) => server.remove()));
   process.exit(process.exitCode ?? 0);
 }

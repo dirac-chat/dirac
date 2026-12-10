@@ -22,10 +22,15 @@
 //   CALL_TEST_LIVEKIT_KEY, CALL_TEST_LIVEKIT_SECRET  its API key and secret
 //   CALL_TEST_PORT_BASE         five free ports from here (default 8693)
 //   BACKEND_TEST_URL            the app (default http://127.0.0.1:8096)
+//   DIRAC_SERVER_BIN            each account on a Dirac server of its own
+//                               (backend/host-server) serving DIRAC_SERVER_WEB,
+//                               on CALL_TEST_SERVER_PORT (default 8098) and the next
 
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { resolve as resolvePath } from 'node:path';
 import { chromium } from 'playwright-core';
+import { diracServer, signInToServer } from './support/diracServer.mjs';
 import { allowCalls, device, eventually } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { startLegacyJwt } from './support/legacyJwt.mjs';
@@ -50,6 +55,21 @@ learn(livekit);
 
 const PATIENCE = { timeout: 60_000 };
 const MEMBER = 'org.matrix.msc3401.call.member';
+
+const serverBinary = process.env.DIRAC_SERVER_BIN;
+const serverPort = Number(process.env.CALL_TEST_SERVER_PORT ?? 8098);
+const servers = serverBinary
+  ? await Promise.all(
+      [0, 1].map((index) =>
+        diracServer({
+          binary: serverBinary,
+          web: resolvePath(process.env.DIRAC_SERVER_WEB ?? 'dist'),
+          port: serverPort + index,
+        })
+      )
+    )
+  : [];
+await Promise.all(servers.map((server) => server.start()));
 
 const current = await startRtcProxy({ homeserver, focus, port: portBase, frontJwt: true });
 const older = await startLegacyJwt({
@@ -99,7 +119,7 @@ const browser = await chromium.launch({
 const errors = [];
 
 /** A browser profile of its own for one account, signed in through `through`. */
-const signIn = async (account, userId, through) => {
+const signIn = async (account, userId, through, index) => {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     permissions: ['microphone', 'camera'],
@@ -130,7 +150,8 @@ const signIn = async (account, userId, through) => {
   const lines = [];
   page.on('pageerror', (error) => errors.push(`${userId}: ${error.message}`));
   page.on('console', (message) => lines.push(`${message.type()}: ${message.text()}`));
-  await page.goto(`${base}/#/login/${encodeURIComponent(through)}/`);
+  if (servers[index]) await signInToServer(page, servers[index].base);
+  await page.goto(`${servers[index]?.base ?? base}/#/login/${encodeURIComponent(through)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -235,8 +256,8 @@ const run = async (sessions) => {
   };
 
   const [one, two] = await Promise.all([
-    signIn(accounts[0], caller.userId, `http://127.0.0.1:${portBase}`),
-    signIn(accounts[1], callee.userId, `http://127.0.0.1:${portBase + 1}`),
+    signIn(accounts[0], caller.userId, `http://127.0.0.1:${portBase}`, 0),
+    signIn(accounts[1], callee.userId, `http://127.0.0.1:${portBase + 1}`, 1),
   ]);
   sessions.push(one, two);
   // The first side's token requests to the older service at `/get_token`,
@@ -420,6 +441,9 @@ try {
       })
     );
     console.error(scrub(`ERRORS: ${JSON.stringify(errors)}`));
+    servers.forEach((server, index) =>
+      console.error(scrub(`SERVER ${index + 1} (last 40 lines):\n${server.tail()}`))
+    );
     const failure = error instanceof Error ? error : new Error(String(error));
     console.error(scrub(failure.stack ?? failure.message));
     // What the run measured up to the failing step: the last result
@@ -435,5 +459,6 @@ try {
   elsewhereServer.close();
   redirecting.close();
   await Promise.race([browser.close(), new Promise((resolve) => setTimeout(resolve, 10_000))]);
+  await Promise.all(servers.map((server) => server.remove()));
   process.exit(process.exitCode ?? 0);
 }

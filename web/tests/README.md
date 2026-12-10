@@ -68,6 +68,8 @@ The `server` suite runs the web client as a Dirac server serves it (`backend/hos
 
 The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the LiveKit it gives tokens for, with that LiveKit's API key and secret, for the older call service it plays itself. `CALL_TEST_NO_SCRIPT=1` runs it as the negative control, with Element Call's frame left as Element Call ships it.
 
+With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both call suites run each account on a Dirac server of its own, which they start on `CALL_TEST_SERVER_PORT` (by default 8098) and the port after it, instead of on the backend in the browser: Element Call runs in the tab as always, and its widget driver and the call's keys are the server's.
+
 | Suite | Command | Port | Address variable | Other variables |
 | --- | --- | --- | --- | --- |
 | android | `node tests/android.app.mjs` | (adb) | | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ANDROID_SERIAL`, `ANDROID_TEST_PACKAGE`, `ANDROID_TEST_ORIGIN`, `ANDROID_TEST_SCREENSHOTS`, `ANDROID_TEST_LARGE`, `ANDROID_TEST_LARGE_ENCRYPTED`, `ANDROID_TEST_TLS`, `ANDROID_TEST_TLS_CA` |
@@ -89,8 +91,8 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 | backup-restore-large | `node tests/backup-restore-large.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | backup-restore-resume | `node tests/backup-restore-resume.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | backup-upload-retry | `node tests/backup-upload-retry.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
-| call | `node tests/call.browser.mjs` | 8096 (and 8301 for its proxy) | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_TEST_RTC_FOCUS`, `CALL_TEST_PROXY_PORT`, `CALL_TEST_SCREENSHOTS` |
-| call-legacy | `node tests/call-legacy.browser.mjs` | 8096 (and five from `CALL_TEST_PORT_BASE`, by default 8693) | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_TEST_RTC_FOCUS`, `CALL_TEST_LIVEKIT`, `CALL_TEST_LIVEKIT_KEY`, `CALL_TEST_LIVEKIT_SECRET`, `CALL_TEST_PORT_BASE`, `CALL_TEST_NO_SCRIPT` |
+| call | `node tests/call.browser.mjs` | 8096 (and 8301 for its proxy) | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_TEST_RTC_FOCUS`, `CALL_TEST_PROXY_PORT`, `CALL_TEST_SCREENSHOTS`, `DIRAC_SERVER_BIN`, `DIRAC_SERVER_WEB`, `CALL_TEST_SERVER_PORT` |
+| call-legacy | `node tests/call-legacy.browser.mjs` | 8096 (and five from `CALL_TEST_PORT_BASE`, by default 8693) | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_TEST_RTC_FOCUS`, `CALL_TEST_LIVEKIT`, `CALL_TEST_LIVEKIT_KEY`, `CALL_TEST_LIVEKIT_SECRET`, `CALL_TEST_PORT_BASE`, `CALL_TEST_NO_SCRIPT`, `DIRAC_SERVER_BIN`, `DIRAC_SERVER_WEB`, `CALL_TEST_SERVER_PORT` |
 | call-share | `node tests/call-share.browser.mjs` | 8096 | `CALL_SHARE_TEST_URL` | `CALL_SHARE_TEST_BROWSER` |
 | client-layout | `node tests/client-layout.browser.mjs` | 8086 | `CLIENT_LAYOUT_TEST_URL` | `CLIENT_LAYOUT_TEST_BROWSER` |
 | composer | `node tests/composer.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |

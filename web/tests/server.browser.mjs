@@ -6,12 +6,9 @@
 // the README.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { SERVER_SECRET, diracServer, onServerSignIn } from './support/diracServer.mjs';
 import { device, eventually, png, say } from './support/homeserver.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -25,48 +22,12 @@ if (!homeserver || accounts.length < 2 || !binary) {
 }
 const web = resolve(process.env.DIRAC_SERVER_WEB ?? 'dist');
 const port = Number(process.env.SERVER_TEST_PORT ?? 8097);
-const base = `http://127.0.0.1:${port}`;
 const PATIENCE = { timeout: 60_000 };
-const SECRET = 'correct horse battery staple, for tests only';
 
-const folder = await mkdtemp(join(tmpdir(), 'dirac-server-suite-'));
-const secretFile = join(folder, 'secret');
-await writeFile(secretFile, `${SECRET}\n`, { mode: 0o600 });
-
-/** What the server wrote, for a failure's report. */
-const serverLog = [];
-/** @type {import('node:child_process').ChildProcess | undefined} */
-let server;
-
-const startServer = async () => {
-  server = spawn(binary, [], {
-    env: {
-      ...process.env,
-      DIRAC_SERVER_LISTEN: `127.0.0.1:${port}`,
-      DIRAC_SERVER_DATA: join(folder, 'data'),
-      DIRAC_SERVER_WEB: web,
-      DIRAC_SERVER_SECRET_FILE: secretFile,
-      DIRAC_SERVER_DEVICE_NAME: 'Dirac server (suite)',
-      RUST_LOG: process.env.RUST_LOG ?? 'warn',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  for (const stream of [server.stdout, server.stderr]) {
-    stream?.on('data', (chunk) => serverLog.push(String(chunk)));
-  }
-  await eventually(
-    async () => (await fetch(`${base}/_dirac/health`).catch(() => undefined))?.ok === true,
-    PATIENCE
-  );
-};
-
-const stopServer = async () => {
-  const running = server;
-  server = undefined;
-  if (!running || running.exitCode !== null) return;
-  running.kill('SIGTERM');
-  await once(running, 'exit');
-};
+const server = await diracServer({ binary, web, port });
+const { base } = server;
+const startServer = server.start;
+const stopServer = server.stop;
 
 const browser = await launchBackendBrowser(process.env.BACKEND_TEST_BROWSER ?? 'msedge');
 const errors = [];
@@ -106,8 +67,7 @@ const openRoom = async (page, roomId, name) => {
   await page.getByTestId('room-title').getByText(name).waitFor(PATIENCE);
 };
 
-/** On the server's sign-in page (a redirect keeps the address's fragment). */
-const onSignIn = (url) => url.pathname === '/_dirac/signin';
+const onSignIn = onServerSignIn;
 
 const lostBanner = (page) => page.getByText('Connection to the Dirac server lost! Reconnecting...');
 
@@ -129,7 +89,7 @@ const run = async () => {
   await first.getByText('That is not the secret.').waitFor(PATIENCE);
 
   // The right one opens the app, which has no account yet.
-  await first.locator('input[name="secret"]').fill(SECRET);
+  await first.locator('input[name="secret"]').fill(SERVER_SECRET);
   await first.getByRole('button', { name: 'Sign in' }).click();
   await first.waitForURL(/#\/login\//, PATIENCE);
 
@@ -235,15 +195,12 @@ try {
   console.log('server: all cases passed');
 } catch (error) {
   console.error(error);
-  console.error('--- page errors\n' + errors.join('\n'));
-  console.error('--- failed responses\n' + failed.join('\n'));
-  console.error('--- console (last 60)\n' + consoleLines.slice(-60).join('\n'));
-  console.error(
-    '--- server (last 40 lines)\n' + serverLog.join('').split('\n').slice(-40).join('\n')
-  );
+  console.error(`--- page errors\n${errors.join('\n')}`);
+  console.error(`--- failed responses\n${failed.join('\n')}`);
+  console.error(`--- console (last 60)\n${consoleLines.slice(-60).join('\n')}`);
+  console.error(`--- server (last 40 lines)\n${server.tail()}`);
   process.exitCode = 1;
 } finally {
-  await stopServer();
   await browser.close();
-  await rm(folder, { recursive: true, force: true });
+  await server.remove();
 }
