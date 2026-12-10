@@ -29,7 +29,7 @@ import { useCommand } from '../../../../backend/hooks';
 import { BackendError } from '../../../../backend/client';
 import { getToday, getYesterday, timeDayMonYear, timeHourMinute } from '../../../utils/time';
 import { DatePicker, TimePicker } from '../../../components/time-date';
-import { useSetting } from '../../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { PopOut } from '../../../components/popout';
 import { Drawer } from '../../../components/drawer/Drawer';
@@ -45,8 +45,10 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
   const command = useCommand();
   const alive = useAlive();
 
-  const todayTs = getToday();
-  const yesterdayTs = getYesterday();
+  // Days, and the times picked, are the chosen zone's.
+  const timeZone = useTimeZone();
+  const todayTs = getToday(timeZone);
+  const yesterdayTs = getYesterday(timeZone);
   // The room began when it was created.
   const [createTs, setCreateTs] = useState(0);
   useEffect(() => {
@@ -148,7 +150,7 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
                 after={<Icon size="50" src={Icons.ChevronBottom} />}
                 onClick={handleTimePicker}
               >
-                <Text size="B300">{timeHourMinute(ts, hour24Clock)}</Text>
+                <Text size="B300">{timeHourMinute(ts, hour24Clock, timeZone)}</Text>
               </Chip>
               <PopOut
                 anchor={timePickerCords}
@@ -190,7 +192,7 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
                 after={<Icon size="50" src={Icons.ChevronBottom} />}
                 onClick={handleDatePicker}
               >
-                <Text size="B300">{timeDayMonYear(ts, dateFormatString)}</Text>
+                <Text size="B300">{timeDayMonYear(ts, dateFormatString, timeZone)}</Text>
               </Chip>
               <PopOut
                 anchor={datePickerCords}

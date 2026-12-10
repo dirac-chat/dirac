@@ -60,7 +60,7 @@ import * as mediaCss from '../media/media.css';
 import i18n from '../../i18n';
 import { loopsByRestart } from '../../utils/media/videoLoop';
 import { settingsAtom } from '../../state/settings';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { timeDateAndTime } from '../../utils/time';
 import { buildPreviewVideoDocument, PreviewVideoDocument } from './previewVideoDocument';
 import {
@@ -807,6 +807,7 @@ function TwitterEmbed({
 }) {
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const timeZone = useTimeZone();
   const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
   const ogVideoUrl =
     (typeof prev['og:video'] === 'string' && prev['og:video'].trim()) ||
@@ -1146,7 +1147,7 @@ function TwitterEmbed({
   const tweetTimestamp = isProfileLink ? undefined : status?.createdAt;
   // The post time in the date and time formats chosen in Settings > General.
   const formattedTimestamp = tweetTimestamp
-    ? timeDateAndTime(tweetTimestamp, dateFormatString, hour24Clock)
+    ? timeDateAndTime(tweetTimestamp, dateFormatString, hour24Clock, timeZone)
     : '';
   const statsNode =
     statusStatItems.length > 0 || formattedTimestamp ? (

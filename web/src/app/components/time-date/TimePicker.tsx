@@ -1,10 +1,16 @@
 import React, { forwardRef } from 'react';
 import { Menu, Box, Text, Chip } from 'folds';
-import dayjs from 'dayjs';
 import * as css from './styles.css';
 import { PickerColumn } from './PickerColumn';
-import { hour12to24, hour24to12, hoursToMs, inSameDay, minutesToMs } from '../../utils/time';
-import { useSetting } from '../../state/hooks/settings';
+import {
+  hour12to24,
+  hour24to12,
+  hoursToMs,
+  inSameDay,
+  inZone,
+  minutesToMs,
+} from '../../utils/time';
+import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 
 type TimePickerProps = {
@@ -16,11 +22,13 @@ type TimePickerProps = {
 export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(
   ({ min, max, value, onChange }, ref) => {
     const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+    // The hours and minutes of the chosen zone.
+    const zone = useTimeZone();
 
-    const hour24 = dayjs(value).hour();
+    const hour24 = inZone(value, zone).hour();
 
     const selectedHour = hour24Clock ? hour24 : hour24to12(hour24);
-    const selectedMinute = dayjs(value).minute();
+    const selectedMinute = inZone(value, zone).minute();
     const selectedPM = hour24 >= 12;
 
     const handleSubmit = (newValue: number) => {
@@ -48,16 +56,16 @@ export const TimePicker = forwardRef<HTMLDivElement, TimePickerProps>(
       handleSubmit(newValue);
     };
 
-    const minHour24 = dayjs(min).hour();
-    const maxHour24 = dayjs(max).hour();
+    const minHour24 = inZone(min, zone).hour();
+    const maxHour24 = inZone(max, zone).hour();
 
-    const minMinute = dayjs(min).minute();
-    const maxMinute = dayjs(max).minute();
+    const minMinute = inZone(min, zone).minute();
+    const maxMinute = inZone(max, zone).minute();
     const minPM = minHour24 >= 12;
     const maxPM = maxHour24 >= 12;
 
-    const minDay = inSameDay(min, value);
-    const maxDay = inSameDay(max, value);
+    const minDay = inSameDay(min, value, zone);
+    const maxDay = inSameDay(max, value, zone);
 
     return (
       <Menu className={css.PickerMenu} ref={ref}>

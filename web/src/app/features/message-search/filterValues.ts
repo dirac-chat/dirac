@@ -5,6 +5,11 @@
 // dates) is read here from the message itself, as the index reads it.
 import type { ReactionGroup } from '../../../backend/protocol.gen';
 import { decodeSearchParamValueArray, encodeSearchParamValueArray } from '../../pages/pathUtils';
+import {
+  TimeZone,
+  formatDateTimeLocal as zonedDateTimeLocal,
+  parseDateTimeLocal,
+} from '../../utils/time';
 import type {
   SearchEvent,
   ReactionKind,
@@ -57,16 +62,9 @@ export const parseTimestampSearchParam = (value?: string): number | undefined =>
   return parsed;
 };
 
-export const formatDateTimeLocal = (timestamp?: number): string => {
-  if (typeof timestamp !== 'number') return '';
-
-  const date = new Date(timestamp);
-  const pad = (value: number) => String(value).padStart(2, '0');
-
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-    date.getHours()
-  )}:${pad(date.getMinutes())}`;
-};
+/** A filter's date as the date pickers show it, the wall clock of the zone. */
+export const formatDateTimeLocal = (timestamp: number | undefined, zone: TimeZone): string =>
+  zonedDateTimeLocal(timestamp, zone);
 
 const isReactionKind = (value: unknown): value is ReactionKind =>
   value === 'unicode' || value === 'custom';
@@ -336,11 +334,14 @@ export const withParam = (
 export const listParam = (items?: string[]): string | undefined =>
   items && items.length > 0 ? encodeSearchParamValueArray(items) : undefined;
 
-/** A date and time the date pickers give, as the address keeps it. */
-export const timeParam = (value?: string): string | undefined => {
+/**
+ * A date and time the date pickers give, as the address keeps it: the moment
+ * that wall clock means in the zone.
+ */
+export const timeParam = (value: string | undefined, zone: TimeZone): string | undefined => {
   if (!value) return undefined;
-  const parsed = new Date(value).getTime();
-  return Number.isNaN(parsed) ? undefined : String(parsed);
+  const parsed = parseDateTimeLocal(value, zone);
+  return parsed === undefined ? undefined : String(parsed);
 };
 
 /**

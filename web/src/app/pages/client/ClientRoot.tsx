@@ -78,7 +78,7 @@ import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
 import { getHomePath, getLoginPath } from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import {
   onShellNotificationClick,
@@ -369,7 +369,8 @@ function SessionEnded({ summary, dismiss }: { summary: AccountSummary; dismiss?:
   // What this device noted when it showed the account so, if it did.
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
-  const reason = sessionEndedReason(summary.whyEnded, hour24Clock, dateFormatString);
+  const timeZone = useTimeZone();
+  const reason = sessionEndedReason(summary.whyEnded, hour24Clock, dateFormatString, timeZone);
 
   return (
     <Box

@@ -1,5 +1,5 @@
 import type { WhyEnded } from '../../backend/protocol.gen';
-import { timeDayMonYear, timeHourMinute } from './time';
+import { TimeZone, timeDayMonYear, timeHourMinute } from './time';
 
 /**
  * The line under the session-ended notice: what this device noted when it
@@ -9,7 +9,8 @@ import { timeDayMonYear, timeHourMinute } from './time';
 export const sessionEndedReason = (
   why: WhyEnded | undefined,
   hour24Clock: boolean,
-  dateFormatString: string
+  dateFormatString: string,
+  zone: TimeZone
 ): string | undefined => {
   if (!why) return undefined;
   let reason: string;
@@ -28,9 +29,10 @@ export const sessionEndedReason = (
   } else {
     reason = "your homeserver no longer accepts this session's sign-in.";
   }
-  const recorded = `${timeDayMonYear(why.at, dateFormatString)} ${timeHourMinute(
+  const recorded = `${timeDayMonYear(why.at, dateFormatString, zone)} ${timeHourMinute(
     why.at,
-    hour24Clock
+    hour24Clock,
+    zone
   )}`;
   return `Reason: ${reason} Recorded ${recorded}.`;
 };

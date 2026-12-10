@@ -4,9 +4,9 @@ import React, {
   KeyboardEventHandler,
   MouseEventHandler,
   useEffect,
+  useMemo,
   useState,
 } from 'react';
-import dayjs from 'dayjs';
 import {
   as,
   Box,
@@ -35,7 +35,7 @@ import {
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
-import { useSetting } from '../../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../../state/hooks/settings';
 import { DateFormat, settingsAtom } from '../../../state/settings';
 import { SettingTile } from '../../../components/setting-tile';
 import { KeySymbol } from '../../../utils/key-symbol';
@@ -52,6 +52,8 @@ import {
 } from '../../../hooks/useTheme';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useDateFormatItems } from '../../../hooks/useDateFormat';
+import { inZone, isKnownTimeZone } from '../../../utils/time';
+import { matchesTimeZone, systemTimeZone, timeZoneOptions } from '../../../utils/timeZones';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { PopOut } from '../../../components/popout';
 import { SERVER_BASE, serverHostAvailable } from '../../../../backend/serverHost';
@@ -594,9 +596,10 @@ type PresetDateFormatProps = {
 function PresetDateFormat({ value, onChange }: PresetDateFormatProps) {
   const [menuCords, setMenuCords] = useState<RectCords>();
   const dateFormatItems = useDateFormatItems();
+  const timeZone = useTimeZone();
 
   const getDisplayDate = (format: string): string =>
-    format !== '' ? dayjs().format(format) : 'Custom';
+    format !== '' ? inZone(Date.now(), timeZone).format(format) : 'Custom';
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuCords(evt.currentTarget.getBoundingClientRect());
@@ -667,6 +670,7 @@ function SelectDateFormat() {
   const [dateFormatString, setDateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   const [selectedDateFormat, setSelectedDateFormat] = useState(dateFormatString);
   const customDateFormat = selectedDateFormat === '';
+  const timeZone = useTimeZone();
 
   const handlePresetChange = (format: string) => {
     setSelectedDateFormat(format);
@@ -679,7 +683,7 @@ function SelectDateFormat() {
     <>
       <SettingTile
         title="Date Format"
-        description={customDateFormat ? dayjs().format(dateFormatString) : ''}
+        description={customDateFormat ? inZone(Date.now(), timeZone).format(dateFormatString) : ''}
         after={<PresetDateFormat value={selectedDateFormat} onChange={handlePresetChange} />}
       />
       {customDateFormat && (
@@ -689,8 +693,135 @@ function SelectDateFormat() {
   );
 }
 
+function SelectTimeZone() {
+  const [timeZone, setTimeZone] = useSetting(settingsAtom, 'timeZone');
+  const [menuCords, setMenuCords] = useState<RectCords>();
+  const [query, setQuery] = useState('');
+  // The offsets as they are when the menu opens.
+  const options = useMemo(() => (menuCords ? timeZoneOptions(Date.now()) : []), [menuCords]);
+  const matches = useMemo(
+    () => options.filter((option) => matchesTimeZone(option, query)),
+    [options, query]
+  );
+  const system = systemTimeZone();
+  const chosen = timeZone && isKnownTimeZone(timeZone) ? timeZone : undefined;
+
+  const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setQuery('');
+    setMenuCords(evt.currentTarget.getBoundingClientRect());
+  };
+
+  const handleSelect = (zone: string) => {
+    setTimeZone(zone);
+    setMenuCords(undefined);
+  };
+
+  return (
+    <SettingTile
+      title="Time Zone"
+      description="Shows every time in this zone on this device instead of the system's. Stays in effect when developer tools are turned off."
+      after={
+        <>
+          <Button
+            size="300"
+            variant="Secondary"
+            outlined
+            fill="Soft"
+            radii="300"
+            after={<Icon size="300" src={Icons.ChevronBottom} />}
+            onClick={handleMenu}
+            data-testid="time-zone-button"
+          >
+            <Text size="T300">{chosen ?? 'System'}</Text>
+          </Button>
+          <PopOut
+            anchor={menuCords}
+            offset={5}
+            position="Bottom"
+            align="End"
+            content={
+              <FocusTrap
+                focusTrapOptions={{
+                  initialFocus: false,
+                  onDeactivate: () => setMenuCords(undefined),
+                  clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                  allowOutsideClick: drawerAwareAllowOutsideClick,
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                <Menu style={{ width: toRem(300) }}>
+                  <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+                    <Input
+                      name="timeZoneQueryInput"
+                      variant="Background"
+                      size="300"
+                      radii="300"
+                      placeholder="Search time zones…"
+                      value={query}
+                      onChange={(evt) => setQuery(evt.currentTarget.value)}
+                      autoFocus
+                    />
+                    <Scroll size="300" hideTrack style={{ maxHeight: toRem(320) }}>
+                      <Box direction="Column" gap="100">
+                        {!query.trim() && (
+                          <MenuItem
+                            size="300"
+                            variant={!chosen ? 'Primary' : 'Surface'}
+                            radii="300"
+                            aria-pressed={!chosen}
+                            data-time-zone=""
+                            onClick={() => handleSelect('')}
+                          >
+                            <Text size="T300" truncate>
+                              {system ? `System (${system})` : 'System'}
+                            </Text>
+                          </MenuItem>
+                        )}
+                        {matches.map((option) => (
+                          <MenuItem
+                            key={option.zone}
+                            size="300"
+                            variant={chosen === option.zone ? 'Primary' : 'Surface'}
+                            radii="300"
+                            aria-pressed={chosen === option.zone}
+                            data-time-zone={option.zone}
+                            onClick={() => handleSelect(option.zone)}
+                            after={
+                              <Text size="T200" priority="300">
+                                {option.offset}
+                              </Text>
+                            }
+                          >
+                            <Box grow="Yes">
+                              <Text size="T300" truncate>
+                                {option.zone.replace(/_/g, ' ')}
+                              </Text>
+                            </Box>
+                          </MenuItem>
+                        ))}
+                        {matches.length === 0 && (
+                          <Text size="T300" priority="300" style={{ padding: config.space.S200 }}>
+                            No time zone matches.
+                          </Text>
+                        )}
+                      </Box>
+                    </Scroll>
+                  </Box>
+                </Menu>
+              </FocusTrap>
+            }
+          />
+        </>
+      }
+    />
+  );
+}
+
 function DateAndTime() {
   const [hour24Clock, setHour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  // Offered only with developer tools on, for now; a zone chosen stays in
+  // effect when they are turned off, and shows here again when they are on.
+  const [developerTools] = useSetting(settingsAtom, 'developerTools');
 
   return (
     <Box direction="Column" gap="100">
@@ -705,6 +836,11 @@ function DateAndTime() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SelectDateFormat />
       </SequenceCard>
+      {developerTools && (
+        <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+          <SelectTimeZone />
+        </SequenceCard>
+      )}
     </Box>
   );
 }

@@ -64,6 +64,8 @@ import {
 import { SearchOrderBy, SearchOrderOldest } from '../../message-search/useMessageSearch';
 import { CURSOR_PARAM } from '../../message-search/searchPlace';
 import { takeEscape } from '../../../utils/escapeTaken';
+import { useTimeZone } from '../../../state/hooks/settings';
+import { timeShortDate } from '../../../utils/time';
 import {
   FILTERS_PARAM,
   SIDE_PARAM,
@@ -88,9 +90,6 @@ const draftOf = (params: URLSearchParams): URLSearchParams => {
   });
   return draft;
 };
-
-const shortDate = (ts: number): string =>
-  new Date(ts).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 
 type HeaderSearchBarProps = {
   room: RoomSummary;
@@ -230,6 +229,9 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     navigate({ pathname: location.pathname, search: `?${applied.toString()}` }, { replace: true });
   };
   const set = (key: string, value?: string) => change(withParam(draft, key, value));
+  // The dates shown and entered are the chosen zone's.
+  const timeZone = useTimeZone();
+  const shortDate = (ts: number): string => timeShortDate(ts, timeZone);
   const setScope = (next: 'room' | 'all' | 'global') => {
     let scoped = withParam(withParam(draft, 'rooms'), 'global');
     if (next === 'room') scoped = withParam(scoped, 'rooms', listParam([room.roomId]));
@@ -745,9 +747,9 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                   )}
                   <DateFilterButton
                     label={FILTER_NAMES.after}
-                    value={formatDateTimeLocal(filters.afterTs) || undefined}
-                    max={formatDateTimeLocal(filters.beforeTs) || undefined}
-                    onChange={(value) => set('afterTs', timeParam(value))}
+                    value={formatDateTimeLocal(filters.afterTs, timeZone) || undefined}
+                    max={formatDateTimeLocal(filters.beforeTs, timeZone) || undefined}
+                    onChange={(value) => set('afterTs', timeParam(value, timeZone))}
                     trigger={(openPicker) =>
                       row(
                         filters.afterTs !== undefined
@@ -761,9 +763,9 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                   />
                   <DateFilterButton
                     label={FILTER_NAMES.before}
-                    value={formatDateTimeLocal(filters.beforeTs) || undefined}
-                    min={formatDateTimeLocal(filters.afterTs) || undefined}
-                    onChange={(value) => set('beforeTs', timeParam(value))}
+                    value={formatDateTimeLocal(filters.beforeTs, timeZone) || undefined}
+                    min={formatDateTimeLocal(filters.afterTs, timeZone) || undefined}
+                    onChange={(value) => set('beforeTs', timeParam(value, timeZone))}
                     trigger={(openPicker) =>
                       row(
                         filters.beforeTs !== undefined

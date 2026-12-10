@@ -1,5 +1,5 @@
 import { EventItem, JsonValue, TimelineItem } from '../../../backend/protocol.gen';
-import { inSameDay, minuteDifference } from '../../utils/time';
+import { TimeZone, inSameDay, minuteDifference } from '../../utils/time';
 
 /** One event as the timeline shows it, with what goes above it. */
 export type TimelineRow = {
@@ -105,6 +105,8 @@ export type RowOptions = {
    * for no line; left out, the line follows the timeline's read marker.
    */
   divider?: DividerBoundary | null;
+  /** The zone whose days the date lines divide (left out: the system's). */
+  timeZone?: TimeZone;
 };
 
 /** State events that are shown without `showHidden`. */
@@ -242,7 +244,7 @@ export const buildRows = (
       ended.body.poll.endedBy === undefined;
     if (item.body.t === 'pollEnd' && !poll && item.sendState?.t !== 'failed' && !held) return;
 
-    const dayDivider = previous !== undefined && !inSameDay(previous.ts, item.ts);
+    const dayDivider = previous !== undefined && !inSameDay(previous.ts, item.ts, options.timeZone);
     // The user's own messages are not new to them.
     const newDivider = markerPassed && !dividerClosed && !item.isOwn;
     if (newDivider) markerPassed = false;
@@ -427,6 +429,8 @@ export type ImageGroupOptions = {
   previousRoles: ReadonlyMap<string, ImageRole>;
   /** Users the account ignores: their events are never part of a group. */
   ignoredUsers?: ReadonlySet<string>;
+  /** The zone whose days a group stays within (left out: the system's). */
+  timeZone?: TimeZone;
 };
 
 /** Pictures sent further apart than this do not form a group. */
@@ -496,7 +500,7 @@ export const groupImages = (
       last.sender === item.sender &&
       !row.dayDivider &&
       !row.newDivider &&
-      inSameDay(last.ts, item.ts) &&
+      inSameDay(last.ts, item.ts, options.timeZone) &&
       minuteDifference(last.ts, item.ts) <= IMAGE_GROUP_MINUTES &&
       (previousRole === undefined || previousRole === 'member');
     if (!joins) flush();

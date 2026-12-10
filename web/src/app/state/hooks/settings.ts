@@ -2,6 +2,7 @@ import { atom, useAtomValue, useSetAtom } from 'jotai';
 import { selectAtom } from 'jotai/utils';
 import { useMemo } from 'react';
 import { Settings, settingsAtom as sAtom } from '../settings';
+import type { TimeZone } from '../../utils/time';
 
 export type SettingSetter<K extends keyof Settings> =
   | Settings[K]
@@ -30,4 +31,15 @@ export const useSetting = <K extends keyof Settings>(
 
   const setter = useSetSetting(settingsAtom, key);
   return [setting, setter];
+};
+
+/**
+ * The zone every time is shown in, for the time functions in `utils/time.ts`
+ * (`undefined`: the system's). A component that shows a time reads it here
+ * itself, so that it shows the new zone the moment the setting changes, even
+ * under a memoized parent.
+ */
+export const useTimeZone = (): TimeZone => {
+  const [timeZone] = useSetting(sAtom, 'timeZone');
+  return timeZone || undefined;
 };

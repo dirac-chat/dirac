@@ -44,6 +44,8 @@ import {
 import { trimReplyFromBody } from '../../../utils/room';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { MessageLayout, MessageSpacing } from '../../../state/settings';
+import { useTimeZone } from '../../../state/hooks/settings';
+import { TimeZone, timeLocaleClock } from '../../../utils/time';
 import * as css from './styles.css';
 import { useMessageViewerAtom } from './messageViewer';
 import { readEventSource } from './eventSource';
@@ -670,13 +672,9 @@ type EchoProps = {
   item: EventItem;
 };
 /** What a message its room's queue tries again by itself waits for. */
-export const queueWaitText = (wait: SendQueueWait | null | undefined): string => {
+export const queueWaitText = (wait: SendQueueWait | null | undefined, zone: TimeZone): string => {
   if (!wait) return 'Failed to send';
-  const at = new Date(wait.until).toLocaleTimeString([], {
-    hour: 'numeric',
-    minute: '2-digit',
-    second: '2-digit',
-  });
+  const at = timeLocaleClock(wait.until, zone);
   return wait.forHomeserver
     ? `Not sent yet: waiting for the homeserver to answer, trying again by ${at}`
     : `Not sent yet: trying again at ${at}`;
@@ -685,7 +683,8 @@ export const queueWaitText = (wait: SendQueueWait | null | undefined): string =>
 function QueueWait({ roomId }: { roomId: string }) {
   const account = useAccount();
   const wait = useStreamValue('sendQueueWait', { roomId }, account);
-  return <>{queueWaitText(wait)}</>;
+  const zone = useTimeZone();
+  return <>{queueWaitText(wait, zone)}</>;
 }
 
 export function MessageFailedToSend({ roomId, focus, showHidden, item }: EchoProps) {

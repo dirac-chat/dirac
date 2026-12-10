@@ -46,7 +46,7 @@ import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { BreakWord } from '../../../styles/Text.css';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../../utils/keyboard';
-import { useSetting } from '../../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../../utils/time';
 import {
@@ -96,16 +96,17 @@ function DeviceTilePlaceholder() {
 function DeviceActiveTime({ ts }: { ts: number }) {
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const zone = useTimeZone();
 
-  let day = timeDayMonYear(ts, dateFormatString);
-  if (today(ts)) day = 'Today';
-  else if (yesterday(ts)) day = 'Yesterday';
+  let day = timeDayMonYear(ts, dateFormatString, zone);
+  if (today(ts, zone)) day = 'Today';
+  else if (yesterday(ts, zone)) day = 'Yesterday';
   return (
     <Text className={BreakWord} size="T200">
       <Text size="Inherit" as="span" priority="300">
         {'Last activity: '}
       </Text>
-      {`${day} ${timeHourMinute(ts, hour24Clock)}`}
+      {`${day} ${timeHourMinute(ts, hour24Clock, zone)}`}
     </Text>
   );
 }

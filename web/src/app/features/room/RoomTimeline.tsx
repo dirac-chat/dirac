@@ -53,7 +53,7 @@ import {
   ImageThumbnailPreference,
 } from '../../components/message';
 import { getEventDisplayBody } from '../../utils/room';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { useConnectionState } from '../../state/hooks/connectionState';
 import { isConnected } from '../../state/connectionState';
 import { carriedEditIn, onUpdateReload, takeCarriedPosition } from '../../state/updateCarry';
@@ -941,6 +941,7 @@ export function RoomTimeline({
   const [showDeveloperTools] = useSetting(settingsAtom, 'developerTools');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const timeZone = useTimeZone();
 
   // A reply picked here goes to the draft of this timeline: the room's main
   // timeline, or this thread, of the sign-in shown.
@@ -1084,6 +1085,7 @@ export function RoomTimeline({
       hideNickAvatarEvents,
       keptDeleted: (deletedId) => getCachedMessage(account, deletedId) !== undefined,
       divider: rowDivider,
+      timeZone,
     });
     if (!compactImages) return { rows: built, roles: new Map<string, ImageRole>() };
     return groupImages(built, {
@@ -1091,6 +1093,7 @@ export function RoomTimeline({
       inThread,
       previousRoles: imageRolesRef.current,
       ignoredUsers,
+      timeZone,
     });
   }, [
     items,
@@ -1103,6 +1106,7 @@ export function RoomTimeline({
     ignoredUsers,
     account,
     rowDivider,
+    timeZone,
   ]);
   useEffect(() => {
     imageRolesRef.current = grouped.roles;
@@ -2833,11 +2837,11 @@ export function RoomTimeline({
       <MessageBase space={messageSpacing}>
         <TimelineDivider variant="Surface">
           <Badge as="span" size="500" variant="Secondary" fill="None" radii="300">
-            <Text size="L400">
+            <Text size="L400" data-testid="day-divider">
               {(() => {
-                if (today(item.ts)) return 'Today';
-                if (yesterday(item.ts)) return 'Yesterday';
-                return timeDayMonYear(item.ts, dateFormatString);
+                if (today(item.ts, timeZone)) return 'Today';
+                if (yesterday(item.ts, timeZone)) return 'Yesterday';
+                return timeDayMonYear(item.ts, dateFormatString, timeZone);
               })()}
             </Text>
           </Badge>

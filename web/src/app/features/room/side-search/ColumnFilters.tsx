@@ -9,6 +9,7 @@ import {
   withParam,
 } from '../../message-search/filterValues';
 import { decodeSearchParamValueArray } from '../../../pages/pathUtils';
+import { useTimeZone } from '../../../state/hooks/settings';
 
 type ColumnFiltersProps = {
   params: URLSearchParams;
@@ -47,6 +48,8 @@ export function ColumnFilters({
     return rooms.length > 0 ? rooms : undefined;
   }, [params, roomList]);
   const set = (key: string, value?: string) => onChange(withParam(params, key, value));
+  // The dates entered are the chosen zone's.
+  const timeZone = useTimeZone();
   return (
     <SearchFilters
       defaultRoomsFilterName={defaultRoomsFilterName}
@@ -82,10 +85,10 @@ export function ColumnFilters({
       onMentionedRoomChange={(on) => set('mentionedRoom', on ? 'true' : undefined)}
       selectedHasTypes={filters.hasTypes}
       onSelectedHasTypesChange={(kinds) => set('has', listParam(kinds))}
-      afterDateTime={formatDateTimeLocal(filters.afterTs)}
-      onAfterDateTimeChange={(value) => set('afterTs', timeParam(value))}
-      beforeDateTime={formatDateTimeLocal(filters.beforeTs)}
-      onBeforeDateTimeChange={(value) => set('beforeTs', timeParam(value))}
+      afterDateTime={formatDateTimeLocal(filters.afterTs, timeZone)}
+      onAfterDateTimeChange={(value) => set('afterTs', timeParam(value, timeZone))}
+      beforeDateTime={formatDateTimeLocal(filters.beforeTs, timeZone)}
+      onBeforeDateTimeChange={(value) => set('beforeTs', timeParam(value, timeZone))}
     />
   );
 }

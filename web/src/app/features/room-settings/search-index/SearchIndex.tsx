@@ -15,9 +15,9 @@ import {
 import { Page, PageContent } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { useSettingsRoom } from '../../common-settings/settingsRoom';
-import { useSetting } from '../../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
-import { timeDateAndTime } from '../../../utils/time';
+import { TimeZone, timeDateAndTime } from '../../../utils/time';
 import { copyToClipboard } from '../../../utils/dom';
 import { useCommand } from '../../../../backend/hooks';
 import type { HistoryState } from '../../../../backend/protocol.gen';
@@ -31,15 +31,16 @@ type SearchIndexProps = {
   requestClose: () => void;
 };
 
-// In the date and time formats chosen in Settings > General, with the raw
-// value beside it.
+// In the date and time formats and the zone chosen in Settings > General,
+// with the raw value beside it.
 function formatTimestamp(
   ts: number | null | undefined,
   dateFormatString: string,
-  hour24Clock: boolean
+  hour24Clock: boolean,
+  zone: TimeZone
 ): string {
   if (typeof ts !== 'number' || !Number.isFinite(ts)) return 'unknown';
-  return `${timeDateAndTime(ts, dateFormatString, hour24Clock)} (${ts})`;
+  return `${timeDateAndTime(ts, dateFormatString, hour24Clock, zone)} (${ts})`;
 }
 
 const HISTORY_TEXT: Record<HistoryState, string> = {
@@ -54,6 +55,9 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
   const { roomId, summary } = useSettingsRoom();
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const timeZone = useTimeZone();
+  const stamp = (ts: number | null | undefined) =>
+    formatTimestamp(ts, dateFormatString, hour24Clock, timeZone);
   const room = useMemo(() => ({ roomId, name: summary.name }), [roomId, summary.name]);
   const command = useCommand();
   const {
@@ -249,10 +253,10 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                       history: {status?.history ?? 'notPicked'}
                     </Text>
                     <Text size="T200" priority="300">
-                      oldest: {formatTimestamp(status?.oldest, dateFormatString, hour24Clock)}
+                      oldest: {stamp(status?.oldest)}
                     </Text>
                     <Text size="T200" priority="300">
-                      newest: {formatTimestamp(status?.newest, dateFormatString, hour24Clock)}
+                      newest: {stamp(status?.newest)}
                     </Text>
                     <Text size="T200" priority="300">
                       waiting for keys: {status?.waitingForKeys ?? 0}
@@ -260,8 +264,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                     {progress && (
                       <>
                         <Text size="T200" priority="300">
-                          Sync head: {progress.headEvent ?? 'unknown'} (
-                          {formatTimestamp(progress.headTs, dateFormatString, hour24Clock)})
+                          Sync head: {progress.headEvent ?? 'unknown'} ({stamp(progress.headTs)})
                         </Text>
                         <Text size="T200" priority="300">
                           Backfetch resume position: {progress.backToken ?? 'none'}
@@ -271,8 +274,8 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                         </Text>
                         {gap && (
                           <Text size="T200" priority="300">
-                            Next gap ends at {gap.stopEvent} ({formatTimestamp(gap.stopTs, dateFormatString, hour24Clock)}). Resume
-                            position: {gap.token ?? 'none'}
+                            Next gap ends at {gap.stopEvent} ({stamp(gap.stopTs)}). Resume position:{' '}
+                            {gap.token ?? 'none'}
                           </Text>
                         )}
                         <Text size="T200" priority="300">
@@ -280,7 +283,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                         </Text>
                         {progress.retryAt !== null && (
                           <Text size="T200" priority="300">
-                            Next retry: {formatTimestamp(progress.retryAt, dateFormatString, hour24Clock)}
+                            Next retry: {stamp(progress.retryAt)}
                           </Text>
                         )}
                       </>

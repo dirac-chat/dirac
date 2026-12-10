@@ -7,7 +7,7 @@ import { useCommand } from '../../../backend/hooks';
 import { useProfileRoomId } from './context';
 import { BreakWord } from '../../styles/Text.css';
 import { useSendInvite } from '../../state/hooks/historyShare';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { timeDayMonYear, timeHourMinute } from '../../utils/time';
 
@@ -19,9 +19,10 @@ type UserKickAlertProps = {
 export function UserKickAlert({ reason, kickedBy, ts }: UserKickAlertProps) {
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const zone = useTimeZone();
 
-  const time = ts ? timeHourMinute(ts, hour24Clock) : undefined;
-  const date = ts ? timeDayMonYear(ts, dateFormatString) : undefined;
+  const time = ts ? timeHourMinute(ts, hour24Clock, zone) : undefined;
+  const date = ts ? timeDayMonYear(ts, dateFormatString, zone) : undefined;
 
   return (
     <CutoutCard style={{ padding: config.space.S200 }} variant="Critical">
@@ -69,9 +70,10 @@ export function UserBanAlert({ userId, reason, canUnban, bannedBy, ts }: UserBan
   const roomId = useProfileRoomId();
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const zone = useTimeZone();
 
-  const time = ts ? timeHourMinute(ts, hour24Clock) : undefined;
-  const date = ts ? timeDayMonYear(ts, dateFormatString) : undefined;
+  const time = ts ? timeHourMinute(ts, hour24Clock, zone) : undefined;
+  const date = ts ? timeDayMonYear(ts, dateFormatString, zone) : undefined;
 
   const [unbanState, unban] = useAsyncCallback<undefined, Error, []>(
     useCallback(async () => {
@@ -144,9 +146,10 @@ export function UserInviteAlert({ userId, reason, canKick, invitedBy, ts }: User
   const roomId = useProfileRoomId();
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const zone = useTimeZone();
 
-  const time = ts ? timeHourMinute(ts, hour24Clock) : undefined;
-  const date = ts ? timeDayMonYear(ts, dateFormatString) : undefined;
+  const time = ts ? timeHourMinute(ts, hour24Clock, zone) : undefined;
+  const date = ts ? timeDayMonYear(ts, dateFormatString, zone) : undefined;
 
   const [kickState, kick] = useAsyncCallback<undefined, Error, []>(
     useCallback(async () => {

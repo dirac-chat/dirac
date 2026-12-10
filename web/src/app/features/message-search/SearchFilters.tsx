@@ -60,8 +60,8 @@ import {
 } from './searchIndex';
 
 import { SearchOrderBy, SearchOrderOldest } from './useMessageSearch';
-import { timeDateAndTime } from '../../utils/time';
-import { useSetting } from '../../state/hooks/settings';
+import { TimeZone, parseDateTimeLocal, timeDateAndTime } from '../../utils/time';
+import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 import { FILTER_NAMES } from './filterValues';
@@ -1642,15 +1642,17 @@ export function HasButton({ selectedHasTypes, onChange, trigger }: HasButtonProp
   );
 }
 
-// In the date and time formats chosen in Settings > General.
+// In the date and time formats and the zone chosen in Settings > General: the
+// value is the wall clock the picker gave, in that zone.
 const formatDateTimeChipLabel = (
   value: string,
   dateFormatString: string,
-  hour24Clock: boolean
+  hour24Clock: boolean,
+  zone: TimeZone
 ): string => {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return timeDateAndTime(date.getTime(), dateFormatString, hour24Clock);
+  const ts = parseDateTimeLocal(value, zone);
+  if (ts === undefined) return value;
+  return timeDateAndTime(ts, dateFormatString, hour24Clock, zone);
 };
 
 type DateFilterButtonProps = {
@@ -1674,6 +1676,7 @@ export function DateFilterButton({
   const [draftValue, setDraftValue] = useState(value ?? '');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const timeZone = useTimeZone();
 
   useEffect(() => {
     if (menuAnchor) {
@@ -1693,7 +1696,8 @@ export function DateFilterButton({
         <Text size="T200">{`${label}: ${formatDateTimeChipLabel(
           value,
           dateFormatString,
-          hour24Clock
+          hour24Clock,
+          timeZone
         )}`}</Text>
       </Chip>
     );

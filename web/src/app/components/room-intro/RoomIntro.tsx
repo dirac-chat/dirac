@@ -12,7 +12,7 @@ import { roomAvatarMxc } from '../../state/rooms';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { StateEvent } from '../../../types/matrix/room';
 import { timeDateAndTime } from '../../utils/time';
-import { useSetting } from '../../state/hooks/settings';
+import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { InviteUserPrompt } from '../invite-user-prompt';
 
@@ -29,6 +29,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
   const [invitePrompt, setInvitePrompt] = useState(false);
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const timeZone = useTimeZone();
   const createEvent = useStreamItem(
     'roomState',
     { roomId: room.roomId, type: StateEvent.RoomCreate },
@@ -76,7 +77,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
               {'Created by '}
               <b>@{memberName(creator, creatorId)}</b>
               {created !== undefined &&
-                ` on ${timeDateAndTime(created, dateFormatString, hour24Clock)}`}
+                ` on ${timeDateAndTime(created, dateFormatString, hour24Clock, timeZone)}`}
             </Text>
           )}
         </Box>

@@ -16,6 +16,8 @@ import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { TUploadContent } from '../../utils/matrix';
 import { getFileTypeIcon } from '../../utils/common';
 import { outboxEntryVisibilityDelay } from './outboxVisibility';
+import { timeLocaleClock } from '../../utils/time';
+import { useTimeZone } from '../../state/hooks/settings';
 
 const MAX_THUMBS = 4;
 
@@ -78,6 +80,7 @@ type OutboxEntryCardProps = {
 };
 function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntryCardProps) {
   const store = useStore();
+  const zone = useTimeZone();
   const failed = entry.status === 'failed';
   // Files the backend already has are in the timeline; the card is about the
   // rest.
@@ -90,11 +93,7 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
     if (waiting) return 'Waiting for the message above';
     if (entry.heldElsewhere) return 'Waiting for a message sent in another tab';
     if (entry.retryAt !== undefined) {
-      const at = new Date(entry.retryAt).toLocaleTimeString([], {
-        hour: 'numeric',
-        minute: '2-digit',
-        second: '2-digit',
-      });
+      const at = timeLocaleClock(entry.retryAt, zone);
       return `Upload interrupted, trying again at ${at}`;
     }
     if (direct) return percent === undefined ? 'Uploading…' : `Uploading ${percent}%`;

@@ -6,7 +6,7 @@ import { sessionEndedReason } from './sessionEndedReason';
 // 2026-03-04 15:07 in the zone the tests run in.
 const at = new Date(2026, 2, 4, 15, 7, 30).getTime();
 const line = (why: WhyEnded | undefined, hour24 = true) =>
-  sessionEndedReason(why, hour24, 'D MMM YYYY');
+  sessionEndedReason(why, hour24, 'D MMM YYYY', undefined);
 
 test('nothing noted gives no line', () => {
   assert.equal(line(undefined), undefined);
@@ -57,7 +57,8 @@ test('the time follows the clock and date format of the settings', () => {
     sessionEndedReason(
       { at, what: 'startFailed', refreshRefused: false, error: 'internal' },
       false,
-      'YYYY-MM-DD'
+      'YYYY-MM-DD',
+      undefined
     ),
     'Reason: Dirac could not start this account on this device (internal). Recorded 2026-03-04 03:07 PM.'
   );
@@ -67,5 +68,18 @@ test('a note of a kind this build does not know gives no line', () => {
   assert.equal(
     line({ at, what: 'somethingNew', refreshRefused: false } as unknown as WhyEnded),
     undefined
+  );
+});
+
+test('the time is in the chosen zone', () => {
+  const ts = Date.UTC(2026, 2, 4, 15, 7);
+  assert.equal(
+    sessionEndedReason(
+      { at: ts, what: 'startFailed', refreshRefused: false, error: 'internal' },
+      true,
+      'YYYY-MM-DD',
+      'Pacific/Kiritimati'
+    ),
+    'Reason: Dirac could not start this account on this device (internal). Recorded 2026-03-05 05:07.'
   );
 });

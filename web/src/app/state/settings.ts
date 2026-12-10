@@ -114,6 +114,10 @@ export interface Settings {
 
   hour24Clock: boolean;
   dateFormatString: string;
+  // The IANA zone every time is shown in (`utils/time.ts`), or '' for the
+  // system's own. Per-device, never sent anywhere. Offered only while
+  // developer tools are on, but kept and applied when they are turned off.
+  timeZone: string;
 
   // Whether the hidden-media lists (per-user media filter + per-room media
   // auto-load switch) sync through account data. Deliberately per-device and
@@ -182,6 +186,7 @@ const defaultSettings: Settings = {
 
   hour24Clock: false,
   dateFormatString: 'D MMM YYYY',
+  timeZone: '',
 
   syncHiddenMediaLists: true,
   syncRoomNotificationOverrides: true,

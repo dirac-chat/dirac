@@ -1,6 +1,7 @@
 import React, { ComponentProps } from 'react';
 import { Text, as } from 'folds';
 import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../utils/time';
+import { useTimeZone } from '../../state/hooks/settings';
 
 export type TimeProps = {
   compact?: boolean;
@@ -23,17 +24,19 @@ export type TimeProps = {
  */
 export const Time = as<'span', TimeProps & ComponentProps<typeof Text>>(
   ({ compact, hour24Clock, dateFormatString, ts, ...props }, ref) => {
-    const formattedTime = timeHourMinute(ts, hour24Clock);
+    // Read here, not passed down: the rows that hold this are memoized.
+    const zone = useTimeZone();
+    const formattedTime = timeHourMinute(ts, hour24Clock, zone);
 
     let time = '';
     if (compact) {
       time = formattedTime;
-    } else if (today(ts)) {
+    } else if (today(ts, zone)) {
       time = formattedTime;
-    } else if (yesterday(ts)) {
+    } else if (yesterday(ts, zone)) {
       time = `Yesterday ${formattedTime}`;
     } else {
-      time = `${timeDayMonYear(ts, dateFormatString)} ${formattedTime}`;
+      time = `${timeDayMonYear(ts, dateFormatString, zone)} ${formattedTime}`;
     }
 
     return (
