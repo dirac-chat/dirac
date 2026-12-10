@@ -109,9 +109,10 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                 </Box>
                 <Box direction="Column" gap="300">
                   <Box direction="Column" gap="100">
-                    <Box gap="100" alignItems="End">
+                    {/* On a narrow screen the version goes below the name, whole. */}
+                    <Box gap="100" alignItems="End" wrap="Wrap">
                       <Text size="H3">{displayName}</Text>
-                      <Text size="T200" style={{ userSelect: 'text' }}>
+                      <Text size="T200" style={{ userSelect: 'text', whiteSpace: 'nowrap' }}>
                         <VersionLabel
                           version={appVersion}
                           commit={__APP_COMMIT__}
