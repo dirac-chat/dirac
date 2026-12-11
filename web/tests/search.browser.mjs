@@ -252,6 +252,28 @@ const run = async () => {
   await groupOf(harbor).waitFor(PATIENCE);
   assert.equal(await groups.count(), 2);
 
+  // The field, the notice of rooms not indexed here and the results share one
+  // right edge.
+  await page.getByTestId('side-search-not-indexed').waitFor(PATIENCE);
+  const edges = await page.evaluate(() => {
+    const right = (element) => Math.round(element.getBoundingClientRect().right);
+    let field = document.querySelector('input[name="searchInput"]');
+    // The field's drawn box: the first holder with a background of its own.
+    while (field && getComputedStyle(field).backgroundColor === 'rgba(0, 0, 0, 0)') {
+      field = field.parentElement;
+    }
+    return {
+      field: right(field),
+      notice: right(document.querySelector('[data-testid="side-search-not-indexed"]')),
+      results: right(document.querySelector('[data-testid="search-result"]')),
+    };
+  });
+  assert.deepEqual(
+    edges,
+    { field: edges.field, notice: edges.field, results: edges.field },
+    `right edges: ${JSON.stringify(edges)}`
+  );
+
   // One list: encrypted rooms are searched in it too, from this device's
   // index (`search-encrypted` covers them); there are no tabs any more.
   assert.equal(await page.getByRole('tab', { name: /Channels/ }).count(), 0);
