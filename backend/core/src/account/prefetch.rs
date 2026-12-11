@@ -129,7 +129,10 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
     let account = me.to_string();
     let homeserver = service.homeserver(client.homeserver().as_str());
     let (heard, mut hearing) = mpsc::unbounded_channel();
-    let handlers = listen(&client, &service, &account, heard);
+    let _listening = Listening {
+        handles: listen(&client, &service, &account, heard),
+        client: client.clone(),
+    };
     let mut settings = service.subscribe();
     let mut sync = active.sync.state();
     let mut refused = active.refused.subscribe();
@@ -232,8 +235,20 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
             _ = tokio::time::sleep(timer) => {}
         }
     }
-    for handle in handlers {
-        client.remove_event_handler(handle);
+}
+
+/// The handlers of a pre-fetch task, removed when it ends, also when it is
+/// stopped part way (the account stopped).
+struct Listening {
+    client: Client,
+    handles: Vec<EventHandlerHandle>,
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        for handle in self.handles.drain(..) {
+            self.client.remove_event_handler(handle);
+        }
     }
 }
 
@@ -638,19 +653,21 @@ fn listen(
             me.clone(),
         );
         let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let client = client.clone();
-        client.clone().add_event_handler(
+        // The handler holds no client (the client holds it), and a waiter
+        // ends with the pre-fetch task, whose end closes `heard`: nothing of
+        // it keeps the client alive after the account stopped, which a clear
+        // of the cache or a sign-out waits for.
+        client.add_event_handler(
             move |event: Raw<OriginalSyncRoomEncryptedEvent>, room: Room| {
-                let (heard, service, account, me, waiting, client) = (
+                let (heard, service, account, me, waiting) = (
                     heard.clone(),
                     service.clone(),
                     account.clone(),
                     me.clone(),
                     waiting.clone(),
-                    client.clone(),
                 );
                 async move {
-                    if !service.settings().enabled {
+                    if !service.settings().enabled || heard.is_closed() {
                         return;
                     }
                     let held = Held::new(waiting.clone());
@@ -659,11 +676,13 @@ fn listen(
                     }
                     tokio::spawn(async move {
                         let _held = held;
-                        let Some(keys) = client.encryption().room_keys_received_stream().await
+                        let Some(keys) =
+                            room.client().encryption().room_keys_received_stream().await
                         else {
                             return;
                         };
                         let mut keys = std::pin::pin!(keys);
+                        let ended = heard.clone();
                         let _ = tokio::time::timeout(KEY_PATIENCE, async {
                             loop {
                                 if let Ok(decrypted) = room.decrypt_event(&event, None).await
@@ -704,8 +723,11 @@ fn listen(
                                     }
                                     return;
                                 }
-                                if keys.next().await.is_none() {
-                                    return;
+                                tokio::select! {
+                                    key = keys.next() => if key.is_none() {
+                                        return;
+                                    },
+                                    () = ended.closed() => return,
                                 }
                             }
                         })

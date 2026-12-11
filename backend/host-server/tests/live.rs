@@ -1515,16 +1515,20 @@ async fn the_server_makes_thumbnails_of_encrypted_pictures() {
                 "content": { "info": { "w": 1200, "h": 900 } } }),
     )
     .await;
-    let file = tab
+    let (file, item_id, event_id) = tab
         .wait(timeline, "the encrypted picture sent", |s| {
             let item = s.list.iter().find(|item| {
                 item["body"]["content"]["body"] == "made.png" && item["eventId"].is_string()
             })?;
             let content = &item["body"]["content"];
             assert!(content["info"]["thumbnail_file"].is_null(), "{content}");
-            content["file"]["url"]
-                .is_string()
-                .then(|| content["file"].clone())
+            content["file"]["url"].is_string().then(|| {
+                (
+                    content["file"].clone(),
+                    item["id"].as_str().unwrap().to_owned(),
+                    item["eventId"].as_str().unwrap().to_owned(),
+                )
+            })
         })
         .await;
 
@@ -1604,6 +1608,81 @@ async fn the_server_makes_thumbnails_of_encrypted_pictures() {
             "opened with another key"
         );
     }
+
+    // Deleted: every address of the picture is gone at once, from memory,
+    // the pre-fetch store and the homeserver alike, the thumbnail made here
+    // with them.
+    let owner = format!(
+        "&room={}&event={}",
+        percent_encoding::utf8_percent_encode(&room_id, percent_encoding::NON_ALPHANUMERIC),
+        percent_encoding::utf8_percent_encode(&event_id, percent_encoding::NON_ALPHANUMERIC),
+    );
+    let addresses = [
+        format!("?file={encoded}&width=600&height=800"),
+        format!("?file={encoded}&width=600&height=800{owner}"),
+        format!("?file={encoded}"),
+        format!("?file={encoded}{owner}"),
+        format!("?file={encoded}&within=100000000{owner}"),
+    ];
+    for address in &addresses {
+        let shown = client
+            .get(running.url(&format!(
+                "/_dirac/media/{account}/encrypted/{server_name}/{media_id}{address}"
+            )))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(shown.status(), 200, "before the deletion: {address}");
+    }
+    let seen = tab
+        .subscribe(Some(&me), "timeline", live_timeline(&room_id), None)
+        .await;
+    tab.wait(seen, "the picture shown to the receiver", |s| {
+        s.list
+            .iter()
+            .any(|item| item["eventId"] == event_id.as_str())
+            .then_some(())
+    })
+    .await;
+    tab.request(
+        Some(&sender),
+        "timeline.redact",
+        json!({ "roomId": room_id, "focus": { "t": "live" }, "showHidden": false,
+                "itemId": item_id }),
+    )
+    .await;
+    tab.wait(seen, "the deletion seen by the receiver", |s| {
+        s.list
+            .iter()
+            .any(|item| item["eventId"] == event_id.as_str() && item["body"]["t"] == "redacted")
+            .then_some(())
+    })
+    .await;
+    for address in &addresses {
+        let gone = client
+            .get(running.url(&format!(
+                "/_dirac/media/{account}/encrypted/{server_name}/{media_id}{address}"
+            )))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(gone.status(), 410, "after the deletion: {address}");
+    }
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let state = prefetch_state(&mut tab).await;
+        if state["pictures"]["items"] == 0 && state["generated"]["items"] == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "still kept after the deletion: {state}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
     drop(tab);
     running.stop().await;
     let _ = std::fs::remove_dir_all(dir);

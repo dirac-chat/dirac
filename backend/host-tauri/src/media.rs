@@ -1051,6 +1051,15 @@ pub(crate) async fn respond(
     }
     let decrypted = matches!(media.request.source, MediaSource::Encrypted(_));
     let head = method == tauri::http::Method::HEAD;
+    // The media of a message deleted while the app ran are gone, in every
+    // form and from every cache: nothing is kept of them in memory, and
+    // they are not fetched again.
+    if !queued_media(&media.request.source)
+        && backend.media_gone(&media.account, &media.request.source, media.owner.as_ref())
+    {
+        cache.forget_media(&media.account, mxc_of(&media.request.source));
+        return failure(410, "the message was deleted");
+    }
     // The file of an unsent attachment, from the send queue. It is the
     // queue's for as long as it is queued, and gone once the upload is done
     // or canceled: it is neither kept in the shared cache nor by the

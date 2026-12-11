@@ -932,4 +932,60 @@ async fn thumbnails_are_made_here_of_encrypted_pictures_once() {
         made_here(&service) == 1 && !stored(&service, &me, &url, &Format::File)
     })
     .await;
+
+    // A clear of the account's cache empties what the pre-fetch keeps for
+    // it: the files, the thumbnails made here and the marks of pictures none
+    // could be made of. Its settings and the rooms' choices stay.
+    std::fs::remove_file(worker_dir.join("slow")).unwrap();
+    let (fourth, _) = send_secret(
+        &mut sender_ui,
+        &sender_host,
+        (&sender, &room),
+        timeline,
+        "fourth",
+        png(400, 300, 14),
+    )
+    .await;
+    let fourth_url = fourth["url"].as_str().unwrap().to_owned();
+    until_stored("the fourth picture and its thumbnail", || {
+        stored(&service, &me, &fourth_url, &Format::File) && made_here(&service) == 2
+    })
+    .await;
+    let refused_url = refused["url"].as_str().unwrap().to_owned();
+    assert!(stored(&service, &me, &refused_url, &Format::File));
+    // Switched off, so that the sync after the clear, which hears the
+    // room's latest messages again, fetches nothing of them anew; switching
+    // off and a room's choice of Always delete nothing themselves.
+    service
+        .set_room_prefetch(
+            &me,
+            &room,
+            dirac_core::protocol::prefetch::RoomPrefetch::Always,
+        )
+        .unwrap();
+    service
+        .set_settings(Settings {
+            enabled: false,
+            ..service.settings()
+        })
+        .unwrap();
+    assert!(stored(&service, &me, &fourth_url, &Format::File));
+    assert_eq!(made_here(&service), 2);
+    let settings = format!("{:?}", service.settings());
+    ui.request::<p::AccountClearCache>(Some(&me), Empty {})
+        .await;
+    let usage = service.store().usage();
+    assert!(
+        usage
+            .iter()
+            .all(|pool| pool.entries == 0 && pool.bytes == 0),
+        "kept after the clear: {usage:?}"
+    );
+    assert!(!stored(&service, &me, &fourth_url, &Format::File));
+    assert!(!stored(&service, &me, &refused_url, &Format::File));
+    assert_eq!(format!("{:?}", service.settings()), settings);
+    assert_eq!(
+        service.room_prefetch(&me, &room),
+        dirac_core::protocol::prefetch::RoomPrefetch::Always
+    );
 }

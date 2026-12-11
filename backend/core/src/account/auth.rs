@@ -4369,6 +4369,16 @@ impl Inner {
             .context("restoring the session")?;
         super::cache::drop_positions(&client).await?;
         super::cache::check(&client, &dropped.kept).await?;
+        // What the pre-fetch keeps for the account goes with the media cache.
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(service) = self.host.prefetch()
+            && let Some(me) = client.user_id().map(ToString::to_string)
+        {
+            tokio::task::spawn_blocking(move || service.clear_account(&me))
+                .await
+                .map_err(|e| BackendError::internal(e.to_string()))?
+                .map_err(|e| BackendError::internal(format!("clearing the pre-fetch: {e}")))?;
+        }
         tracing::info!(
             rooms = dropped.rooms,
             kept = dropped.kept.len(),

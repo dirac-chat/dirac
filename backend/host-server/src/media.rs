@@ -53,6 +53,8 @@ const CACHED_BODIES: usize = 8;
 const CACHED_BYTES: usize = 512 * 1024 * 1024;
 /// The status of a file larger than the page asked for (`within`).
 const TOO_LARGE: u16 = 413;
+/// The status of the media of a message deleted while the server ran.
+const GONE: u16 = 410;
 /// The server name the send queue gives the files of attachments it has not
 /// uploaded yet.
 const QUEUED_MEDIA_SERVER: &str = "send-queue.localhost";
@@ -454,6 +456,15 @@ pub async fn respond(
         return failure(403, "not logged in");
     }
     let head = method == Method::HEAD;
+    // The media of a message deleted while this server ran are gone, in
+    // every form and from every cache: nothing is kept of them in memory,
+    // and they are not fetched again.
+    if !queued(&media.request.source)
+        && backend.media_gone(&media.account, &media.request.source, media.owner.as_ref())
+    {
+        cache.forget_media(&media.account, mxc_of(&media.request.source));
+        return failure(GONE, "the message was deleted");
+    }
     if let Some(name) = &media.download {
         return download(backend, &media, name, head).await;
     }

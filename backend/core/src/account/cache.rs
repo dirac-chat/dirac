@@ -24,6 +24,9 @@
 //!   the first sync is in;
 //! - the media cache: every file and picture fetched before, all formats,
 //!   but the files the send queue has still to upload;
+//! - what the pre-fetch keeps for the account (on a host that pre-fetches):
+//!   its files and pictures, the thumbnails made of them and the marks of
+//!   pictures none could be made of; its settings and rooms' choices stay;
 //! - where both sliding sync connections stand (the room list's and the
 //!   encryption's), so that the next sync starts over;
 //! - what the running client holds in memory, since it is replaced.

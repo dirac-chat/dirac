@@ -1375,6 +1375,28 @@ impl AccountBackend {
             })
     }
 
+    /// Whether the media asked for are those of a message deleted while the
+    /// account ran, so that a host answers that they are gone instead of
+    /// fetching them again: the message the address names (`owner`) was
+    /// deleted, or, for an address that names none, a deleted message held
+    /// these media. An address naming a message still there is served, also
+    /// when the same media were in another message that was deleted (a
+    /// forwarded picture).
+    pub fn media_gone(
+        &self,
+        source: &matrix_sdk::ruma::events::room::MediaSource,
+        owner: Option<&MediaOwner>,
+    ) -> bool {
+        let Phase::Active(active) = self.inner.phase.borrow().clone() else {
+            return false;
+        };
+        let media = active.client.media();
+        match owner.and_then(|owner| Some((&owner.room_id, owner.event_id.as_deref()?))) {
+            Some((room_id, event_id)) => media.is_deleted_event(room_id, event_id),
+            None => media.is_deleted_media(source),
+        }
+    }
+
     /// Starts a download of a whole file, a part at a time, for a native host
     /// that writes it to disk. Waits for a session that is still being
     /// restored.

@@ -319,6 +319,20 @@ impl Backend {
             .is_ok_and(|account| account.media_withdrawn(source, owner))
     }
 
+    /// Whether the media of `source` of an account, named by its MXID, as
+    /// asked for `owner`, are those of a message deleted while it ran: a
+    /// host answers that they are gone ([`AccountBackend::media_gone`]).
+    pub fn media_gone(
+        &self,
+        account: &str,
+        source: &matrix_sdk::ruma::events::room::MediaSource,
+        owner: Option<&MediaOwner>,
+    ) -> bool {
+        self.inner
+            .account(Some(account))
+            .is_ok_and(|account| account.media_gone(source, owner))
+    }
+
     /// Artwork for a native notification, bound to the sign-in which
     /// received it. With no sender, this is the room's own artwork.
     #[cfg(not(target_family = "wasm"))]

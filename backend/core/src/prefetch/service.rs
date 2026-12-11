@@ -413,6 +413,15 @@ impl Service {
         self.store.clear().map(drop)
     }
 
+    /// Deletes everything pre-fetched for `account`, with the thumbnails
+    /// made of it and the marks of pictures none could be made of (a clear
+    /// of the account's cache); the settings and the rooms' choices stay.
+    pub fn clear_account(&self, account: &str) -> Result<(), String> {
+        let removed = self.store.remove_account(account)?;
+        tracing::info!(removed, account, "cleared the pre-fetch of an account");
+        Ok(())
+    }
+
     /// A room's choice as the protocol says it.
     pub fn room_prefetch(&self, account: &str, room_id: &str) -> RoomPrefetch {
         match self.room_choice(account, room_id) {

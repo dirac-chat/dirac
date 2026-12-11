@@ -5,6 +5,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - A browser tab of the desktop app no longer shows the Dirac server's note about single sign-on on the sign-in form: the tab and the app are the same computer.
+- In the desktop app and on a Dirac server, the picture or file of a message deleted while it runs is no longer fetched again when something asks for it: its address answers that it is gone, the thumbnail a Dirac server made of it included.
+- Clear Cache on a Dirac server that pre-fetches also deletes what was pre-fetched for the account, with the thumbnails made of it and its record of pictures no thumbnail could be made of; the pre-fetch settings and each room's choice stay.
 - On a homeserver that renews logins, a login can no longer end because two requests renewed it at the same moment (the second renewal used up the first one's new login); this could happen in the desktop and Android apps.
 
 ## [v2.0.0-alpha.5] - 2026-12-10
