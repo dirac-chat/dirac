@@ -184,9 +184,17 @@ fn configure_where(
     builder: ClientBuilder,
     proxy: Option<String>,
 ) -> Result<ClientBuilder> {
-    Ok(builder
+    let builder = builder
         .http_client(client_where(https_only, proxy.clone(), false)?)
-        .http_client_for_bodies(client_where(https_only, proxy, true)?))
+        .http_client_for_bodies(client_where(https_only, proxy.clone(), true)?);
+    // The same two again, with no connection open yet ([`fresh_for_push`]).
+    let builder = builder.renew_http_clients_with(move || {
+        Some((
+            client_where(https_only, proxy.clone(), false).ok()?,
+            client_where(https_only, proxy.clone(), true).ok()?,
+        ))
+    });
+    Ok(builder)
 }
 
 /// A client for discovering the homeserver of `server` (what the user
@@ -245,6 +253,21 @@ pub(crate) fn notification_media_client(proxy: Option<String>) -> Result<reqwest
 /// late. (The web view's own network stack, which the apps used before,
 /// gave up on a connection only after 10 s in which nothing at all came.)
 const PING_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// How long the homeserver may have been silent before a push is fetched
+/// over new connections. A push mostly wakes a device that slept, and what
+/// its connections went through is found out only by [`PING_ANSWER_WAIT`]:
+/// the push would wait that long on one that died. Pushes close together
+/// share theirs; otherwise it costs a handshake.
+const SILENT_BEFORE_PUSH: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Before a push is fetched: its requests do not go over connections that may
+/// have died while nothing was heard ([`SILENT_BEFORE_PUSH`]).
+pub(crate) fn fresh_for_push(client: &matrix_sdk::Client) {
+    if client.http_client().renew_if_silent(SILENT_BEFORE_PUSH) {
+        tracing::debug!("a push is fetched over new connections");
+    }
+}
 
 fn build_client(
     https_only: bool,
@@ -1011,6 +1034,24 @@ mod tests {
             .unwrap_err();
         assert!(refused_redirect(&error), "{error}");
         assert_eq!(reached.load(Ordering::SeqCst), 0);
+    }
+
+    /// What a push is fetched over is made anew after a silence, the same as
+    /// before in what it allows.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_after_a_silence_goes_over_new_connections() {
+        let client = configure_where(true, matrix_sdk::Client::builder(), None)
+            .unwrap()
+            .homeserver_url("https://localhost:1")
+            .build()
+            .await
+            .unwrap();
+        let http = client.http_client();
+        assert!(!http.renew_if_silent(SILENT_BEFORE_PUSH), "just made");
+        let before = (http.raw(), http.raw_for_bodies());
+        assert!(http.renew_if_silent(std::time::Duration::ZERO));
+        let after = (http.raw(), http.raw_for_bodies());
+        assert_eq!(format!("{before:?}"), format!("{after:?}"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

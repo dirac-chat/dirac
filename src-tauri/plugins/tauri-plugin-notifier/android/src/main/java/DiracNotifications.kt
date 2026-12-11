@@ -483,8 +483,8 @@ object DiracNotifications {
   /**
    * The notification a short foreground service shows while Dirac fetches a
    * pushed message (`startForeground(ID_SERVICE, ...)`): silent, minimal, and
-   * free of anything private, so the lock screen may show it whole. Android
-   * shows it only if the fetch takes longer than a few seconds.
+   * free of anything private, so the lock screen may show it whole. The
+   * service starts only once a push's work has taken some seconds.
    */
   @JvmStatic
   fun serviceNotification(context: Context): android.app.Notification {

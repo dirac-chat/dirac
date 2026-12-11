@@ -10,13 +10,13 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
-import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.OutOfQuotaPolicy
@@ -33,8 +33,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val WORK_NAME = "dirac-pending-pushes"
-// WorkManager uses a separate foreground service on Android 11 and earlier.
-private const val WORK_NOTIFICATION_ID = 0x445058
+
+// How long a push's work may take before the wake service takes over, whose
+// notification Android shows. The message itself is nearly always on screen
+// well before. Within the some 10 s in which Android lets an app a
+// high-priority push woke start a foreground service.
+internal const val WAKE_DELAY_MS = 7_000L
+
+// Outlasts the delay by what starting the service can take.
+private const val EARLY_WAKE_MS = WAKE_DELAY_MS + 6_000L
 internal const val PUSH_WAKE_GENERATION = "generation"
 private const val LOG_TAG = "DiracPush"
 
@@ -53,6 +60,11 @@ internal object DiracPushWork {
     private var runs = 0L
     // A push came while a run was under way: the next run starts at once.
     private var arrived = false
+    private val main by lazy { Handler(Looper.getMainLooper()) }
+    // The wake service's start, while it waits for the work to take long.
+    private var wakeDue: Runnable? = null
+    // Keeps the device awake until then.
+    private var earlyWake: PowerManager.WakeLock? = null
     private var wakeGeneration = 0L
     private var requestedWake: Long? = null
     private var wakeService: Pair<DiracPushWakeService, Long>? = null
@@ -68,6 +80,7 @@ internal object DiracPushWork {
     @Synchronized
     fun receive(context: Context, push: DiracPushPayload, highPriority: Boolean): Boolean {
         val receipt = SystemClock.elapsedRealtime()
+        Log.i(LOG_TAG, "push received high=$highPriority")
         val recorded = try {
             store(context).record(push, highPriority, receipt)
         } catch (_: IOException) {
@@ -83,23 +96,56 @@ internal object DiracPushWork {
         }
         if (highPriority && !DiracPushNotification.available) {
             debugPushLog(context) { "wake unavailable: notifier missing" }
-        } else if (highPriority && requestedWake == null) {
-            val generation = ++wakeGeneration
-            requestedWake = generation
-            try {
-                context.startForegroundService(
-                    Intent(context, DiracPushWakeService::class.java).putExtra(PUSH_WAKE_GENERATION, generation)
-                )
-            } catch (_: IllegalStateException) {
-                requestedWake = null
-                debugPushLog(context) { "wake unavailable" }
-            } catch (_: SecurityException) {
-                requestedWake = null
-                debugPushLog(context) { "wake unavailable" }
-            }
+        } else if (highPriority) {
+            wakeFor(context.applicationContext)
         }
         schedule(context)
         return true
+    }
+
+    /**
+     * Keeps the device awake for a high-priority push, and starts the wake
+     * service only once its work has taken [WAKE_DELAY_MS]: the service must
+     * show a notification of its own, which a message shown at once has no
+     * need of, and a push that turns out to show nothing even less.
+     */
+    private fun wakeFor(context: Context) {
+        if (wakeDue != null || requestedWake != null) return
+        earlyWake = context.getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "${context.packageName}:push-received").apply {
+                setReferenceCounted(false)
+                acquire(EARLY_WAKE_MS)
+            }
+        val due = object : Runnable {
+            override fun run() = startWake(context, this)
+        }
+        wakeDue = due
+        main.postDelayed(due, WAKE_DELAY_MS)
+    }
+
+    @Synchronized
+    private fun startWake(context: Context, due: Runnable) {
+        if (wakeDue !== due) return
+        wakeDue = null
+        val generation = ++wakeGeneration
+        requestedWake = generation
+        try {
+            context.startForegroundService(
+                Intent(context, DiracPushWakeService::class.java).putExtra(PUSH_WAKE_GENERATION, generation)
+            )
+        } catch (_: IllegalStateException) {
+            // The worker goes on without it.
+            requestedWake = null
+            debugPushLog(context) { "wake unavailable" }
+        } catch (_: SecurityException) {
+            requestedWake = null
+            debugPushLog(context) { "wake unavailable" }
+        }
+    }
+
+    private fun endEarlyWake() {
+        earlyWake?.let { if (it.isHeld) it.release() }
+        earlyWake = null
     }
 
     // Best effort for a push the disk would not take: the backend may still
@@ -145,8 +191,10 @@ internal object DiracPushWork {
             // Owed pushes are never dropped, so the pause grows slowly: a
             // homeserver back after hours is tried again within minutes.
             .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
-        // Android 10–11 runs expedited work with a foreground notification.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || DiracPushNotification.available) {
+        // Android 10–11 runs expedited work in a foreground service, whose
+        // notification would show for every push. There WorkManager starts
+        // this work in the process the push woke.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
         }
         val request = builder.build()
@@ -228,6 +276,9 @@ internal object DiracPushWork {
     }
 
     private fun stopWake() {
+        wakeDue?.let(main::removeCallbacks)
+        wakeDue = null
+        endEarlyWake()
         requestedWake = null
         wakeService?.first?.stopSelf()
     }
@@ -285,9 +336,6 @@ internal object DiracPushWork {
 }
 
 class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun getForegroundInfo(): ForegroundInfo =
-        ForegroundInfo(WORK_NOTIFICATION_ID, checkNotNull(DiracPushNotification.create(applicationContext)).second)
-
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val context = applicationContext
         val store = DiracPushWork.store(context)

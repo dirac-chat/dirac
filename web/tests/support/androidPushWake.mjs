@@ -228,7 +228,7 @@ export async function checkAndroidPushWake({
   await allowWake();
   await deliver(burst, true);
   const burstLog = await waitFor(
-    (log) => received(log) === 30 && completed(log) === 30 && summarize(log).wake.length > 0
+    (log) => received(log) === 30 && completed(log) === 30
   );
   await shown('Push burst 30');
   report('burst (30)', burstLog);
@@ -240,7 +240,8 @@ export async function checkAndroidPushWake({
     assert.match(await shell('dumpsys deviceidle force-idle'), /deep idle/i);
     await allowWake();
     await inject(idle, true);
-    const idleLog = await waitFor((log) => completed(log) === 1 && summarize(log).wake.length > 0);
+    const idleLog = await waitFor((log) => completed(log) === 1);
+    assert(!idleLog.includes('wake_started'), 'a push shown at once needs no wake service');
     await shown('Push in Doze 1');
     report('Doze', idleLog);
   } finally {

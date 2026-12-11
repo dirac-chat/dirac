@@ -847,9 +847,11 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                 let state = states.get();
                 if matches!(state, State::Offline | State::Error(_)) && !active.ended.get() {
                     let base = active.client.homeserver().to_string();
-                    let why =
-                        crate::transport::why_unreachable(active.client.http_client().raw(), &base)
-                            .await;
+                    let why = crate::transport::why_unreachable(
+                        &active.client.http_client().raw(),
+                        &base,
+                    )
+                    .await;
                     active.unreachable.set_if_not_eq(why);
                     tokio::select! {
                         next = states.next() => if next.is_none() { return },

@@ -820,7 +820,7 @@ impl Active {
         mxc: &MxcUri,
         thumbnail: Option<&MediaThumbnailSettings>,
     ) -> Result<Response> {
-        self.download_from(self.client.http_client().raw(), mxc, thumbnail, false)
+        self.download_from(&self.client.http_client().raw(), mxc, thumbnail, false)
             .await
     }
 

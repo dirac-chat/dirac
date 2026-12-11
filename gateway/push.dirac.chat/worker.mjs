@@ -78,6 +78,7 @@ function prepareMessages(notification) {
   }
   // A positive badge count alone cannot wake a room; a zero clears the account.
   const shouldSend = event_id !== undefined || unread === 0 || wake !== undefined;
+  const clears = event_id === undefined && wake === undefined;
   const messages = [];
   const rejected = new Set();
   const validPushkeys = new Set();
@@ -101,9 +102,14 @@ function prepareMessages(notification) {
       token,
       data,
       android: {
-        priority: prio === 'low' ? 'normal' : 'high',
+        // Only what shows something may wake the phone: Android lowers
+        // the priority of apps whose high-priority messages show nothing. A
+        // clear waits until the phone is next awake, the latest of an account
+        // in place of those before it; the app checks what is unread then.
+        priority: clears || prio === 'low' ? 'normal' : 'high',
         restricted_package_name: device.app_id,
-        ttl: event_id ? '86400s' : '600s',
+        ttl: wake ? '600s' : '86400s',
+        ...(clears && { collapse_key: tag }),
       },
     });
   }

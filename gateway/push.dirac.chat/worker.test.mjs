@@ -128,13 +128,18 @@ test('delivers room and account read clears and acknowledges positive badge-only
   });
   assert.equal((await notify({ devices: [device], counts: {} })).status, 200);
   assert.deepEqual(JSON.parse(messages[1].data.payload), { tag: 'test-tag', unread: 0 });
-  assert.equal(messages[0].android.ttl, '600s');
-  assert.equal(messages[1].android.ttl, '600s');
+  // Neither wakes the phone, and the account's latest replaces the others.
+  for (const { android } of messages) {
+    assert.deepEqual(android, {
+      priority: 'normal', restricted_package_name: 'chat.dirac', ttl: '86400s', collapse_key: 'test-tag',
+    });
+  }
   assert.equal((await notify({ devices: [device], counts: { unread: 2 } })).status, 200);
   assert.equal(messages.length, 2);
   const eventWithoutCounts = { ...notification, counts: undefined };
   assert.equal((await notify(eventWithoutCounts)).status, 200);
   assert.equal(JSON.parse(messages[2].data.payload).unread, undefined);
+  assert.equal(messages[2].android.collapse_key, undefined);
 });
 
 test('wakes the phones of an account for its verification request, with nothing but the tag', async () => {

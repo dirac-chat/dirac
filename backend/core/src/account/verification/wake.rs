@@ -56,7 +56,7 @@ pub(super) async fn wake_phones(client: &Client, asked: Option<&DeviceId>) {
         asked,
         pushers::overrides_allowed(),
     ) {
-        let request = request(client.http_client().raw_for_bodies(), &url, &body);
+        let request = request(&client.http_client().raw_for_bodies(), &url, &body);
         match request.send().await {
             Ok(_) => tracing::debug!("asked the push gateway to wake the account's phones"),
             Err(error) => {

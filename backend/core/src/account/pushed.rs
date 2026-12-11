@@ -60,8 +60,8 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::{
     notification_client::{
-        NotificationClient, NotificationItemsRequest, NotificationProcessSetup, NotificationStatus,
-        RawNotificationEvent,
+        NotificationClient, NotificationClientTimeouts, NotificationItemsRequest,
+        NotificationProcessSetup, NotificationStatus, RawNotificationEvent,
     },
     sync_service::State,
 };
@@ -86,8 +86,22 @@ use crate::{
 const UNREAD_KEPT: usize = 64;
 
 /// How long a push waits for a running sync to judge its event before it
-/// fetches the event itself.
-const SYNC_GRACE: Duration = Duration::from_secs(4);
+/// fetches the event itself. One that works brings it well within this; one
+/// stalled on a connection that died must not hold the notification up.
+const SYNC_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a pushed event's key may take before the event is told unread.
+/// The key comes before its message as a rule, so this is for one the
+/// sender's homeserver is late with; it is waited for again once the event
+/// is told, and what it says then replaces that.
+const KEY_PATIENCE: Duration = Duration::from_secs(3);
+
+/// How long events kept unread wait for the pushes under way, whose requests
+/// would otherwise queue behind theirs, and how long after the account
+/// started the first may: a push that started it is handed over by then.
+const RETRY_YIELD: Duration = Duration::from_secs(30);
+const RETRY_AFTER_START: Duration = Duration::from_secs(1);
+
 /// How long a push to look for a verification request has it looked for, and
 /// how many answers of the homeserver are read when none of them held one.
 const LOOK_FOR_REQUEST: Duration = Duration::from_secs(20);
@@ -833,6 +847,25 @@ impl Order {
             .any(|room| room.as_deref() == Some(room_id))
     }
 
+    /// Waits until no push is under way, for `patience` at most.
+    async fn quiet(&self, patience: Duration) {
+        let _ = matrix_sdk::timeout::timeout(
+            async {
+                loop {
+                    let changed = self.changed.notified();
+                    tokio::pin!(changed);
+                    changed.as_mut().enable();
+                    if self.state.lock().unwrap().under_way.is_empty() {
+                        return;
+                    }
+                    changed.await;
+                }
+            },
+            patience,
+        )
+        .await;
+    }
+
     /// Whether a push before `place` that it must wait for is under way.
     fn ahead(&self, place: &Place) -> bool {
         self.state
@@ -1064,6 +1097,8 @@ impl Active {
     /// `verification::wake`), and has the notifier tell it.
     async fn look_for_request(self: &Arc<Self>, deadline: Instant) -> PushOutcome {
         let looked_until = deadline.min(Instant::now() + LOOK_FOR_REQUEST);
+        #[cfg(not(target_family = "wasm"))]
+        crate::transport::fresh_for_push(&self.client);
         let client = match notification_client(self).await {
             Ok(client) => client,
             Err(outcome) => return outcome,
@@ -1559,6 +1594,9 @@ impl Active {
     /// a clear never takes down what may be unread.
     async fn unread_of(&self, shown: &[(OwnedRoomId, OwnedEventId)]) -> HashSet<OwnedEventId> {
         let all = || shown.iter().map(|(_, id)| id.clone()).collect();
+        // A browser keeps connections of its own.
+        #[cfg(not(target_family = "wasm"))]
+        crate::transport::fresh_for_push(&self.client);
         let Ok(client) = notification_client(self).await else {
             return all();
         };
@@ -1873,6 +1911,9 @@ impl Active {
     /// also brings the room's newest events, its account data and the
     /// account's receipts there, as they are now on the homeserver.
     async fn fetch_fresh(&self, room_id: &OwnedRoomId, event_id: &OwnedEventId) -> Fresh {
+        // A browser keeps connections of its own.
+        #[cfg(not(target_family = "wasm"))]
+        crate::transport::fresh_for_push(&self.client);
         let client = match notification_client(self).await {
             Ok(client) => client,
             Err(outcome) => return Fresh::Failed(outcome),
@@ -2180,9 +2221,15 @@ async fn notification_client(active: &Active) -> Result<Arc<NotificationClient>,
                 sync_service: active.sync.clone(),
             };
             let client = NotificationClient::new(active.client.clone(), setup).await?;
+            let timeouts = NotificationClientTimeouts {
+                decryption_deadline: KEY_PATIENCE,
+                // Asked for twice in that time, as the client does at least.
+                encryption_sync_poll_timeout: KEY_PATIENCE / 2,
+                ..client.timeouts().to_owned()
+            };
             // This device's rules decide, not the homeserver's.
             Ok::<_, matrix_sdk_ui::notification_client::Error>(Arc::new(
-                client.with_push_rules_filter(false),
+                client.with_push_rules_filter(false).with_timeouts(timeouts),
             ))
         })
         .await;
@@ -2516,6 +2563,9 @@ pub(super) async fn unread_task(active: Arc<Active>) {
     pin_mut!(keys);
     // After listening: a key that arrives meanwhile is not missed.
     let loaded = active.pushes.load_unread().await;
+    if !loaded.is_empty() {
+        matrix_sdk::sleep::sleep(RETRY_AFTER_START).await;
+    }
     retry(&active, loaded).await;
     while let Some(received) = keys.next().await {
         let rooms: Option<Vec<OwnedRoomId>> = received
@@ -2532,6 +2582,7 @@ pub(super) async fn unread_task(active: Arc<Active>) {
 async fn retry(active: &Arc<Active>, pending: Vec<Kept>) {
     let mut settled = Vec::new();
     for kept in pending {
+        active.pushes.order.quiet(RETRY_YIELD).await;
         if read_again(active, &kept).await {
             settled.push(kept.event_id);
         }
@@ -2858,6 +2909,27 @@ mod tests {
         drop((other, second));
         assert!(waiting.await.unwrap());
         assert!(after.turn(soon()).await);
+    }
+
+    /// What is read again waits for the pushes under way, not for ever.
+    #[tokio::test]
+    async fn what_is_read_again_waits_for_the_pushes_under_way() {
+        let order = Arc::new(Order::default());
+        let long = Duration::from_secs(60);
+        let asked = std::time::Instant::now();
+        order.quiet(long).await;
+        let push = order.admit(Some(ROOM.try_into().unwrap()));
+        order.quiet(Duration::from_millis(50)).await;
+        assert!(asked.elapsed() >= Duration::from_millis(50));
+        let waiting = tokio::spawn({
+            let order = order.clone();
+            async move { order.quiet(long).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "it went before the push");
+        drop(push);
+        waiting.await.unwrap();
+        assert!(asked.elapsed() < long);
     }
 
     const ROOM: &str = "!push:example.org";

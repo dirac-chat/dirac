@@ -278,13 +278,9 @@ const closeIfRunning = async () => {
   adb('logcat', '-c');
 };
 
-/**
- * How Firebase delivered the case's push: at high priority the app starts
- * its short wake service, which Android logs; at normal priority it does
- * not.
- */
+/** How Firebase delivered the case's push, which the app logs. */
 const priority = () =>
-  adb('logcat', '-d').includes(`${pkg}/chat.dirac.DiracPushWakeService`) ? 'high' : 'normal';
+  adb('logcat', '-d').includes('push received high=true') ? 'high' : 'normal';
 
 /** The homeserver's port, which the device reaches through adb reverse. */
 const reversePort = new URL(homeserver).port;
