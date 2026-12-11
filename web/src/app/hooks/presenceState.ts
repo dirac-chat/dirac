@@ -13,11 +13,11 @@ export type UserPresence = {
   lastActiveTs?: number;
 };
 
-/** A user nobody has heard from is shown as offline. */
-export const presenceOf = (state: PresenceState | undefined): Presence => {
+/** Nothing for a user nothing is known of: that is not offline. */
+export const presenceOf = (state: PresenceState | undefined): Presence | undefined => {
   if (state === 'online') return Presence.Online;
   if (state === 'unavailable') return Presence.Unavailable;
-  return Presence.Offline;
+  return state === 'offline' ? Presence.Offline : undefined;
 };
 
 /**
@@ -29,8 +29,20 @@ export const presenceOf = (state: PresenceState | undefined): Presence => {
  */
 export const currentPresence = (
   item: Pick<BackendPresence, 'presence' | 'stale'> | undefined
-): Presence | undefined =>
-  item && item.presence !== 'unknown' ? presenceOf(item.presence) : undefined;
+): Presence | undefined => item && presenceOf(item.presence);
+
+/**
+ * What a member list shows of everyone answered for: an answer in `items`
+ * replaces the one before it, and whoever has none there keeps theirs. The
+ * streams close while the page is hidden and begin again empty, which says
+ * nothing about anybody. A user answered for with nothing is in the map,
+ * without a presence; one not answered for is not.
+ */
+export const keepPresence = (
+  before: ReadonlyMap<string, Presence | undefined>,
+  items: readonly Pick<BackendPresence, 'userId' | 'presence' | 'stale'>[]
+): ReadonlyMap<string, Presence | undefined> =>
+  new Map([...before, ...items.map((item) => [item.userId, currentPresence(item)] as const)]);
 
 /**
  * The presence a member list groups by: the current one, except while the

@@ -46,27 +46,45 @@
 //!   account's sync says online or idle while the account syncs, and a
 //!   change is sent at once (the SDK sends the request under way again).
 //!   Nothing else is told. Tuwunel names itself at `/_tuwunel/server_version`.
-//! - Elsewhere, every [`OWN_BEAT`] while the user is at Dirac, an empty read
-//!   marker in one of the account's rooms keeps it online: Continuwuity
-//!   takes the account online from it, keeping the status message, and
-//!   Synapse counts it as the device being active, which keeps a device
-//!   online (Synapse marks one offline about half a minute after it last
-//!   heard from it outside a classic `/sync`). Then the account's presence
-//!   is read, and only where it is not online (Synapse, the first time in a
-//!   session or after a lapse) is it changed, with the status message just
-//!   read: the API has no conditional change, so a status message set
-//!   elsewhere between the read and the change would be put back.
+//! - Continuwuity takes the account online from an empty read marker in one
+//!   of its rooms, keeping the status message.
+//! - On Synapse, and any other homeserver, a classic `/sync` that asks for
+//!   nothing but says `online` takes this device online, keeping the status
+//!   message, and an empty read marker every [`OWN_BEAT`] keeps it so
+//!   (Synapse lets a device go half a minute after it last heard from it
+//!   outside a classic `/sync`, and no read marker brings one back). The
+//!   account is read every [`OWN_READ_KEPT`], and after any beat that came
+//!   late, and taken online again if it was let go. Where the `/sync` does
+//!   not do it (Synapse takes one in ten seconds for presence), the account
+//!   is changed, with the status message just read: the API has no
+//!   conditional change, so a status message set elsewhere between the read
+//!   and the change would be put back.
 //! - Idle, a read marker would take the account online again on both. On
-//!   Synapse a classic `/sync` that asks for nothing but says `unavailable`
-//!   takes this device idle, keeping the status message, every
+//!   Synapse the same `/sync` says `unavailable` instead, every
 //!   [`OWN_BEAT`]: no more requests than the read markers. Continuwuity
 //!   keeps a change for half an hour: idle is read and changed every
-//!   [`IDLE_TOLD_KEPT`], with the status message read.
+//!   [`IDLE_TOLD_KEPT`], with the status message read, unless another
+//!   client of the account keeps it online.
 //!
-//! An `unavailable` the account reads as is Dirac's own once Dirac told it
-//! (remembered across runs, so that a restart is not taken for a state set
-//! by hand); otherwise, as busy or any other state, it was set by hand, and
-//! Dirac stands back until a read finds the account online or offline.
+//! Dirac stands back from a state the spec does not name, such as busy,
+//! until a read finds another. An `unavailable` is what a client nobody is
+//! at says, another Dirac of the account's among them: it never holds back
+//! the one that is in use.
+//!
+//! What is shown is the homeserver's last answer, with three exceptions,
+//! since an `offline` that is wrong puts someone who is there among those
+//! who are gone:
+//!
+//! - **The account's own row** is what this Dirac knows ([`Own::row`]):
+//!   online while its user is at it, idle otherwise, never offline.
+//! - **Someone who just did something** (a message, a typing notice, a
+//!   receipt, [`activity_task`]) is online for [`ACTIVE_FOR`] where the
+//!   homeserver takes them for gone or says nothing of them.
+//! - **A bare `offline`** ([`Known::says_nothing`]) is unknown.
+//!
+//! A homeserver that keeps no presence is found out by telling it the
+//! account's state and reading it back; from then on nothing is asked but,
+//! every [`OFF_LOOK_AGAIN`], whether that changed.
 //!
 //! While the app is in the background ([`set_in_background`]: Android
 //! pauses the activity, and its frozen page may never say it is hidden),
@@ -143,6 +161,10 @@ const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(60);
 const DUE_LISTED_UNKNOWN: Duration = Duration::from_secs(5 * 60);
 /// Activity puts a member first in line once their answer is this old.
 pub(crate) const NUDGE_AFTER: Duration = Duration::from_secs(10);
+/// How long someone counts as there after a message, a typing notice or a
+/// receipt of theirs, where the homeserver says nothing of them or takes
+/// them for gone.
+const ACTIVE_FOR: Duration = Duration::from_secs(5 * 60);
 /// Checks that go unanswered this long, failing or waiting out a limit,
 /// leave every answer `stale`: nothing shows as current that could not be
 /// asked again.
@@ -174,12 +196,24 @@ const ROSTER_EVERY: Duration = Duration::from_secs(10);
 /// that takes a change ([`Teller::Change`]): Synapse forgets a device it has
 /// not heard from in 30 s, and looks every 5 s.
 pub(crate) const OWN_BEAT: Duration = Duration::from_secs(20);
-/// How often the account's presence is read there, and a read marker sent
-/// on Continuwuity, which keeps an account online for half an hour, writes
+/// A beat this long after the one before may have come too late: Synapse
+/// let the device go then, and no read marker brings it back.
+const BEAT_LATE: Duration = Duration::from_secs(27);
+/// How often the account's presence is read there while it is kept online:
+/// the homeserver may have let it go all the same (it started again), which
+/// the beats do not show.
+const OWN_READ_KEPT: Duration = Duration::from_secs(60);
+/// The same while it is kept idle, where each beat says so anew.
+const OWN_READ_IDLE: Duration = Duration::from_secs(5 * 60);
+/// How often the account's presence is read, and a read marker sent, on
+/// Continuwuity, which keeps an account online for half an hour, writes
 /// nothing for a marker within a minute of the last, and makes it idle 5
 /// minutes after the last.
-const OWN_READ_KEPT: Duration = Duration::from_secs(5 * 60);
 const MARKER_BEAT: Duration = Duration::from_secs(2 * 60);
+/// An account Continuwuity has online this long after Dirac's last read
+/// marker is kept so by another client: its own idle comes after five
+/// minutes.
+const ONLINE_BY_ANOTHER: Duration = Duration::from_secs(6 * 60);
 /// How often idle is told again on Continuwuity, which keeps a change for
 /// half an hour.
 const IDLE_TOLD_KEPT: Duration = Duration::from_secs(10 * 60);
@@ -188,6 +222,23 @@ const IDLE_RETRY: Duration = Duration::from_secs(5);
 /// How often the account's presence is read while this device is not known
 /// to be online (Synapse), or while a state set by hand holds.
 const OWN_READ_UNSURE: Duration = Duration::from_secs(30);
+/// The same after the homeserver did not take the account online: Synapse
+/// takes one `/sync` or change in ten seconds for presence.
+const OWN_RAISE_AGAIN: Duration = Duration::from_secs(12);
+/// How many syncs, [`OWN_RAISE_AGAIN`] apart, say a device online while
+/// another client has the account online, where none shows whether Synapse
+/// took it.
+const RAISES_UNSEEN: u32 = 3;
+/// How often, and how far apart, the account is read after a change until
+/// its bare `offline` means a homeserver that keeps no presence: a busy one
+/// may take a moment to catch up.
+const OFF_READS: usize = 3;
+const OFF_READ_AFTER: Duration = Duration::from_secs(2);
+/// A homeserver found to keep no presence is looked at again after this.
+const OFF_LOOK_AGAIN: Duration = Duration::from_secs(10 * 60);
+/// What Dirac tells of the account being refused, unanswered or without
+/// effect this long is said ([`OwnPresence::untold`]).
+const UNTOLD_AFTER: Duration = Duration::from_secs(2 * 60);
 /// A read older than this when its answer is in hand is not followed by a
 /// change: the change carries the status message the read found.
 const FRESH_READ: Duration = Duration::from_secs(1);
@@ -260,6 +311,32 @@ struct Known {
     currently_active: bool,
     last_active_ts: Option<u64>,
     checked_ts: u64,
+    /// The homeserver leaves `currently_active` out for someone offline, as
+    /// Synapse does: their `last_active_ts` is then what they did, not when
+    /// `offline` was told.
+    last_active_is_theirs: bool,
+}
+
+impl Known {
+    /// A bare `offline`, which is how Synapse and Tuwunel answer for
+    /// someone they never had presence of (and Synapse for everyone with
+    /// presence off): it says nothing, least of all that they are gone.
+    fn says_nothing(&self) -> bool {
+        self.presence == PresenceState::Offline
+            && self.last_active_ts.is_none()
+            && self.status_msg.is_none()
+    }
+
+    /// Whether someone who was offline did something since: Synapse goes on
+    /// answering `offline` for a device it let go, also when it hears from
+    /// it again, and only moves the time they were last active.
+    fn active_since(&self, before: &Known) -> Option<u64> {
+        let offline = |k: &Known| k.presence == PresenceState::Offline && k.last_active_is_theirs;
+        let at = self.last_active_ts?;
+        // The time is worked out from how long ago it was: a little apart
+        // from one answer to the next.
+        (offline(self) && offline(before) && before.last_active_ts? + 3_000 < at).then_some(at)
+    }
 }
 
 #[derive(Default)]
@@ -345,9 +422,15 @@ struct Schedule {
     /// What the streams are to show of answers changed outside a check:
     /// made stale, or cleared.
     pending: Vec<UserPresence>,
-    /// The homeserver keeps no presence: nothing is asked again.
+    /// The homeserver keeps no presence: nobody else is asked about.
     disabled: bool,
     uses: u64,
+    /// Until when someone counts as there ([`ACTIVE_FOR`]), for those seen
+    /// doing something since the homeserver last had them there itself.
+    active: HashMap<OwnedUserId, Instant>,
+    /// The account itself, as this Dirac has it ([`Own::row`]): its own row
+    /// never waits for, nor follows, an answer that takes it for gone.
+    own: Option<(OwnedUserId, PresenceState)>,
 }
 
 /// What the schedule does next.
@@ -401,7 +484,7 @@ impl Schedule {
             .filter(|_| !self.outage)
             .map(|since| since + OUTAGE);
         if outage_at.is_some_and(|at| at <= now) {
-            self.expire();
+            self.expire(now);
         }
         if let Some(until) = self.paused_until {
             if until > now {
@@ -553,7 +636,7 @@ impl Schedule {
             return None;
         }
         if matches!(outcome, Outcome::Disabled) {
-            self.disable();
+            self.disable(now);
             return None;
         }
         let entry = self.entries.entry(user.to_owned()).or_default();
@@ -561,6 +644,7 @@ impl Schedule {
         // A 404 means nothing is known, unless the user had presence: then
         // it is likely Tuwunel's for a check that crossed their own change,
         // and they are asked again soon, still shown as they were.
+        let was = entry.known.clone();
         let had_presence = before
             .as_ref()
             .is_some_and(|(k, _)| k.presence != PresenceState::Unknown);
@@ -609,6 +693,23 @@ impl Schedule {
             }
             Outcome::Disabled => unreachable!("handled above"),
         }
+        let now_known = entry.known.clone();
+        if let (Some(was), Some(known)) = (&was, &now_known)
+            && let Some(at) = known.active_since(was)
+        {
+            self.count_active(user, at, now);
+        }
+        if now_known.as_ref().is_some_and(|k| {
+            matches!(
+                k.presence,
+                PresenceState::Online | PresenceState::Unavailable
+            )
+        }) {
+            // The homeserver has them there itself: when it takes them for
+            // gone later, they went.
+            self.active.remove(user);
+        }
+        let entry = &self.entries[user];
         let after = entry.known.clone().map(|k| (k, entry.stale));
         let changed = match (&before, &after) {
             (None, None) => false,
@@ -621,7 +722,116 @@ impl Schedule {
             }
             _ => true,
         };
-        changed.then(|| shown(user, entry)).flatten()
+        changed.then(|| self.shown(user, now)).flatten()
+    }
+
+    /// What a UI shows of `user`: what the homeserver last said, but of the
+    /// account itself what this Dirac knows, and of someone who just did
+    /// something that they are there, whatever the homeserver makes of them.
+    /// Nothing while there is nothing to say.
+    fn shown(&self, user: &UserId, now: Instant) -> Option<UserPresence> {
+        let entry = self.entries.get(user);
+        let known = entry.and_then(|entry| entry.known.as_ref());
+        let said = known.map(|known| {
+            if known.says_nothing() {
+                PresenceState::Unknown
+            } else {
+                known.presence
+            }
+        });
+        let own = self.own.as_ref().filter(|(own, _)| own == user);
+        let presence = match (own, said) {
+            // Another client of the account may be in use.
+            (Some((_, PresenceState::Unavailable)), Some(PresenceState::Online)) => {
+                PresenceState::Online
+            }
+            (Some((_, state)), _) => *state,
+            (None, None | Some(PresenceState::Offline | PresenceState::Unknown))
+                if self.active.get(user).is_some_and(|until| *until > now) =>
+            {
+                PresenceState::Online
+            }
+            (None, said) => said?,
+        };
+        Some(UserPresence {
+            user_id: user.to_string(),
+            presence,
+            status_msg: known.and_then(|known| known.status_msg.clone()),
+            currently_active: known.is_some_and(|known| known.currently_active),
+            last_active_ts: known.and_then(|known| known.last_active_ts),
+            checked_ts: known.map_or_else(now_ms, |known| known.checked_ts),
+            stale: entry.is_some_and(|entry| entry.stale),
+        })
+    }
+
+    /// Counts `user` as there for [`ACTIVE_FOR`] from `at`, in milliseconds
+    /// since the epoch. A time still to come is a clock that is ahead: now.
+    fn count_active(&mut self, user: &UserId, at: u64, now: Instant) {
+        let ago = Duration::from_millis(now_ms().saturating_sub(at));
+        let Some(left) = ACTIVE_FOR.checked_sub(ago).filter(|left| !left.is_zero()) else {
+            return;
+        };
+        let until = self.active.entry(user.to_owned()).or_insert(now);
+        *until = (*until).max(now + left);
+    }
+
+    /// Someone did something, each at the time given: what that changes of
+    /// what is shown.
+    fn seen_active(
+        &mut self,
+        users: impl IntoIterator<Item = (OwnedUserId, u64)>,
+        now: Instant,
+    ) -> Vec<UserPresence> {
+        let mut changed = Vec::new();
+        for (user, at) in users {
+            let before = self.shown(&user, now).map(|shown| shown.presence);
+            self.count_active(&user, at, now);
+            let after = self.shown(&user, now);
+            if after.as_ref().map(|shown| shown.presence) != before {
+                changed.extend(after);
+            }
+        }
+        changed
+    }
+
+    /// Lets those go who did nothing more for [`ACTIVE_FOR`]: what is shown
+    /// of them is the homeserver's answer again. Returns when the next is
+    /// due.
+    fn let_go(&mut self, now: Instant) -> Option<Instant> {
+        let over: Vec<OwnedUserId> = self
+            .active
+            .iter()
+            .filter(|(_, until)| **until <= now)
+            .map(|(user, _)| user.clone())
+            .collect();
+        for user in over {
+            self.active.remove(&user);
+            let shown = self.shown(&user, now).unwrap_or_else(|| UserPresence {
+                user_id: user.to_string(),
+                presence: PresenceState::Unknown,
+                status_msg: None,
+                currently_active: false,
+                last_active_ts: None,
+                checked_ts: now_ms(),
+                stale: false,
+            });
+            self.pending.push(shown);
+        }
+        self.active.values().min().copied()
+    }
+
+    /// Takes what this Dirac knows of the account itself, and returns its
+    /// row if that changes it.
+    fn set_own(
+        &mut self,
+        user: &UserId,
+        state: PresenceState,
+        now: Instant,
+    ) -> Option<UserPresence> {
+        let before = self.shown(user, now).map(|shown| shown.presence);
+        self.own = Some((user.to_owned(), state));
+        self.shown(user, now)
+            .filter(|shown| Some(shown.presence) != before)
     }
 
     /// Pauses every presence request of the account until `until`, its own
@@ -646,8 +856,9 @@ impl Schedule {
 
     /// The homeserver keeps no presence: nothing is asked again, and every
     /// answer shown is cleared, so that none from before stays.
-    fn disable(&mut self) {
+    fn disable(&mut self, now: Instant) {
         self.disabled = true;
+        let mut cleared = Vec::new();
         for (user, entry) in &mut self.entries {
             if entry
                 .known
@@ -656,19 +867,28 @@ impl Schedule {
             {
                 entry.known = Some(nothing_known());
                 entry.stale = false;
-                self.pending.extend(shown(user, entry));
+                cleared.push(user.clone());
             }
+        }
+        for user in cleared {
+            let shown = self.shown(&user, now);
+            self.pending.extend(shown);
         }
     }
 
     /// Marks every answer stale: checks went unanswered for an [`OUTAGE`].
-    fn expire(&mut self) {
+    fn expire(&mut self, now: Instant) {
         self.outage = true;
+        let mut expired = Vec::new();
         for (user, entry) in &mut self.entries {
             if entry.known.is_some() && !entry.stale {
                 entry.stale = true;
-                self.pending.extend(shown(user, entry));
+                expired.push(user.clone());
             }
+        }
+        for user in expired {
+            let shown = self.shown(&user, now);
+            self.pending.extend(shown);
         }
     }
 
@@ -734,19 +954,6 @@ fn extend(paused: Option<Instant>, until: Instant) -> Instant {
     paused.map_or(until, |p| p.max(until))
 }
 
-fn shown(user: &UserId, entry: &Entry) -> Option<UserPresence> {
-    let known = entry.known.as_ref()?;
-    Some(UserPresence {
-        user_id: user.to_string(),
-        presence: known.presence,
-        status_msg: known.status_msg.clone(),
-        currently_active: known.currently_active,
-        last_active_ts: known.last_active_ts,
-        checked_ts: known.checked_ts,
-        stale: entry.stale,
-    })
-}
-
 /// `first`, doubled for each failure after the first, with up to a fifth
 /// more or less so that clients that failed together do not come back
 /// together.
@@ -801,6 +1008,8 @@ fn now_ms() -> u64 {
 fn known_of(response: get_presence::v3::Response) -> Known {
     let checked_ts = now_ms();
     #[allow(deprecated)]
+    let last_active_is_theirs = response.currently_active.is_none();
+    #[allow(deprecated)]
     let status_msg = response.status_msg.filter(|s| !s.is_empty());
     Known {
         presence: state_of(&response.presence),
@@ -811,6 +1020,7 @@ fn known_of(response: get_presence::v3::Response) -> Known {
             .last_active_ago
             .map(|ago| checked_ts.saturating_sub(ago.as_millis().min(u64::MAX as u128) as u64)),
         checked_ts,
+        last_active_is_theirs,
     }
 }
 
@@ -824,6 +1034,7 @@ fn nothing_known() -> Known {
         currently_active: false,
         last_active_ts: None,
         checked_ts: now_ms(),
+        last_active_is_theirs: false,
     }
 }
 
@@ -1081,15 +1292,33 @@ struct Own {
     /// When the account's presence was last read by its own beats, since a
     /// window last showed it, and how long the read took to start.
     read_at: Option<Instant>,
-    /// The account's state was set by hand (`unavailable`, busy or another
-    /// of the homeserver's own): Dirac neither writes nor keeps the account
-    /// online until a read finds it online or offline again.
+    /// The account's state was set by hand (busy, or another of the
+    /// homeserver's own): Dirac neither writes nor keeps the account online
+    /// until a read finds one of the spec's again.
     deferring: bool,
-    /// [`Teller::Change`]: this device was taken online by Dirac's change
-    /// and kept by its read markers since.
+    /// [`Teller::Change`]: Dirac took this device online, and its read
+    /// markers kept it since.
     kept: bool,
-    /// When a read marker last kept the account online.
+    /// The account was seen to come online by Dirac's doing. Without it,
+    /// the account was online by another client already, whose going would
+    /// show that this device never was: the API tells of the account alone.
+    proven: bool,
+    /// How many syncs said this device online since it was not kept.
+    raises: u32,
+    /// When a read marker last kept the account online, and by the wall
+    /// clock, which goes on while a computer sleeps.
     marked_at: Option<Instant>,
+    marked_ts: u64,
+    /// The homeserver limits changes of presence until then: it is told by
+    /// its sync alone.
+    changes_after: Option<Instant>,
+    /// The account this is, for its own row.
+    user: Option<OwnedUserId>,
+    /// Since when the homeserver has not taken what Dirac tells, with
+    /// nothing taken in between.
+    untaken_since: Option<Instant>,
+    /// When a homeserver that kept no presence is looked at again.
+    look_again: Option<Instant>,
     paused_until: Option<Instant>,
     failures: u32,
     /// Which of the account's rooms the read marker goes to: the next one
@@ -1103,10 +1332,6 @@ struct Own {
     /// When idle was last told by a request of its own (Synapse's classic
     /// sync, Continuwuity's change).
     idle_told: Option<Instant>,
-    /// Dirac told the account idle, and nothing took it online since: an
-    /// `unavailable` read is Dirac's own, not a state set by hand. Kept
-    /// across runs ([`idle_key`]).
-    ours_idle: bool,
     /// Input came after a while without: the account is read at once, so
     /// that it is online by what the read finds without waiting for the
     /// next read (Synapse and Continuwuity).
@@ -1160,6 +1385,57 @@ impl Own {
         }
     }
 
+    /// What the account's own row shows, from what this Dirac knows: online
+    /// while its user is at it, and idle otherwise, as it runs. Whether the
+    /// homeserver has caught up, or can be reached, changes nothing.
+    fn row(&self, now: Instant) -> PresenceState {
+        if self.in_use(now) && !self.deferring {
+            PresenceState::Online
+        } else {
+            PresenceState::Unavailable
+        }
+    }
+
+    /// The homeserver took what Dirac told, or had it already.
+    fn taken(&mut self) {
+        self.failures = 0;
+        self.untaken_since = None;
+    }
+
+    /// The homeserver refused or left unanswered what Dirac told, or went
+    /// on having the account otherwise.
+    fn untaken(&mut self, now: Instant) {
+        self.untaken_since.get_or_insert(now);
+    }
+
+    /// This device may not be online at the homeserver any more.
+    fn let_go(&mut self) {
+        self.kept = false;
+        self.proven = false;
+        self.raises = 0;
+    }
+
+    /// The account reads as online after a sync of Dirac's said this device
+    /// is: `already` when it was so before.
+    fn raised(&mut self, already: bool) {
+        self.raises = self.raises.saturating_add(1);
+        self.proven |= !already;
+        self.kept = self.proven || self.raises >= RAISES_UNSEEN;
+    }
+
+    /// A read marker arrived: whether it came so late after the one before
+    /// that the homeserver may have let this device go meanwhile.
+    fn marked(&mut self, now: Instant, ts: u64) -> bool {
+        let late = self.marked_at.is_some_and(|at| {
+            now.saturating_duration_since(at) > BEAT_LATE
+                || ts.saturating_sub(self.marked_ts) > BEAT_LATE.as_millis() as u64
+        });
+        self.marked_at = Some(now);
+        self.marked_ts = ts;
+        self.told = Some((PresenceState::Online, now));
+        late
+    }
+
     /// What the account's sync says (Tuwunel takes it): the state wanted
     /// only once a read found no state set by hand.
     fn for_sync(&self, wanted: PresenceState) -> PresenceState {
@@ -1171,8 +1447,8 @@ impl Own {
     }
 }
 
-/// Where the backend remembers that Dirac told an account idle, with the
-/// sign-in that told it.
+/// Where 2.0.0-alpha.5 remembered that it told an account idle. Nothing
+/// writes it any more; it goes with the account.
 pub(super) fn idle_key(slot: &str) -> String {
     format!("presence-idle/{slot}")
 }
@@ -1198,6 +1474,7 @@ impl Default for Presence {
             own_shown: tokio::sync::watch::channel(OwnPresence {
                 presence: PresenceState::Offline,
                 disabled: false,
+                untold: false,
             })
             .0,
         }
@@ -1275,6 +1552,7 @@ impl Presence {
             was
         };
         if !was {
+            self.show_own();
             self.own_wake.notify_one();
         }
     }
@@ -1289,18 +1567,51 @@ impl Presence {
     /// What is known about these users, for a snapshot.
     fn known<'u>(&self, users: impl IntoIterator<Item = &'u OwnedUserId>) -> Vec<UserPresence> {
         let schedule = self.schedule.lock().unwrap();
+        let now = Instant::now();
         let mut seen = HashSet::new();
         users
             .into_iter()
             .filter(|u| seen.insert(*u))
-            .filter_map(|u| shown(u, schedule.entries.get(u)?))
+            .filter_map(|u| schedule.shown(u, now))
             .collect()
     }
 
+    /// These users did something, each at the time given (milliseconds
+    /// since the epoch).
+    fn seen_active(&self, users: impl IntoIterator<Item = (OwnedUserId, u64)>) {
+        let changed = self
+            .schedule
+            .lock()
+            .unwrap()
+            .seen_active(users, Instant::now());
+        if changed.is_empty() {
+            return;
+        }
+        for shown in changed {
+            let _ = self.answers.send(shown);
+        }
+        // To let them go in time.
+        self.wake.notify_one();
+    }
+
+    /// Brings the account's own row up to what this Dirac knows of it.
+    fn show_own(&self) {
+        let now = Instant::now();
+        let own = self.own.lock().unwrap();
+        let Some(user) = own.user.clone() else { return };
+        let row = own.row(now);
+        let changed = self.schedule.lock().unwrap().set_own(&user, row, now);
+        drop(own);
+        if let Some(shown) = changed {
+            let _ = self.answers.send(shown);
+        }
+    }
+
     fn disabled(&self) {
+        self.own.lock().unwrap().look_again = Some(Instant::now() + OFF_LOOK_AGAIN);
         let cleared = {
             let mut schedule = self.schedule.lock().unwrap();
-            schedule.disable();
+            schedule.disable(Instant::now());
             std::mem::take(&mut schedule.pending)
         };
         for answer in cleared {
@@ -1308,6 +1619,7 @@ impl Presence {
         }
         self.own_shown.send_modify(|own| {
             own.disabled = true;
+            own.untold = false;
             own.presence = PresenceState::Unknown;
         });
         self.wake.notify_one();
@@ -1325,7 +1637,14 @@ pub(crate) async fn check_task(active: Arc<Active>) {
         // state reads at the same time (`turn`) sees it.
         let (next, expired) = {
             let mut schedule = presence.schedule.lock().unwrap();
-            let next = schedule.next(now, own);
+            let let_go = schedule.let_go(now);
+            let next = match (schedule.next(now, own), let_go) {
+                // With a list open, someone who did nothing more goes in
+                // time also while nobody is to be asked about.
+                (Next::Until(at), Some(go)) => Next::Until(at.min(go)),
+                (Next::Idle, Some(go)) if !schedule.demands.is_empty() => Next::Until(go),
+                (next, _) => next,
+            };
             match &next {
                 Next::Probe => schedule.fill.record(now),
                 Next::Check(user, kind) => schedule.sent(user, *kind, now),
@@ -1400,10 +1719,36 @@ pub(crate) async fn check_task(active: Arc<Active>) {
     }
 }
 
+/// Counts whoever does something in any of the account's rooms as there
+/// ([`ACTIVE_FOR`]), for as long as the account is active: what a
+/// homeserver says of someone, or keeps to itself, never outweighs a message
+/// that just came from them.
+pub(crate) async fn activity_task(active: Arc<Active>) {
+    let presence = &active.presence;
+    let mut updates = active.client.subscribe_to_all_room_updates();
+    loop {
+        match updates.recv().await {
+            Ok(updates) => {
+                let now = now_ms();
+                let mut seen: HashMap<OwnedUserId, u64> = HashMap::new();
+                for (user, at) in updates.joined.values().flat_map(|room| deeds_in(room, now)) {
+                    let latest = seen.entry(user).or_insert(at);
+                    *latest = (*latest).max(at);
+                }
+                seen.remove(&active.user_id);
+                presence.seen_active(seen);
+            }
+            // What was missed is in the events a list starts from.
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}
+
 /// The members a room's list asks about, in the order they are asked
 /// about: those who sent the room's latest events, the latest first, then
 /// the rest by power, then by name.
-async fn roster(room: &Room) -> Vec<OwnedUserId> {
+async fn roster(room: &Room, presence: &Presence) -> Vec<OwnedUserId> {
     let members = match room.members_no_sync(RoomMemberships::JOIN).await {
         Ok(members) => members,
         Err(error) => {
@@ -1415,6 +1760,16 @@ async fn roster(room: &Room) -> Vec<OwnedUserId> {
     if let Some((cache, _handles)) = crate::util::room_event_cache(room).await
         && let Ok(events) = cache.events().await
     {
+        // Whoever wrote here a moment ago is there, also when that came
+        // before this list was open.
+        presence.seen_active(
+            events
+                .iter()
+                .rev()
+                .take(RECENT_EVENTS)
+                .filter_map(|event| deed(event.raw().json().get()))
+                .filter(|(user, _)| user != room.own_user_id()),
+        );
         let mut seen = HashSet::new();
         for event in events.iter().rev().take(RECENT_EVENTS) {
             if let Some(sender) = event.sender()
@@ -1473,7 +1828,7 @@ impl Active {
                 {
                     tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
                 }
-                roster(room).await
+                roster(room, presence).await
             }
             None => Vec::new(),
         };
@@ -1569,7 +1924,7 @@ impl Active {
                     let Some(room) = &room else { continue };
                     roster_behind = false;
                     roster_read = Instant::now();
-                    let members = roster(room).await;
+                    let members = roster(room, presence).await;
                     wanted = shown.iter().chain(&members).cloned().collect();
                     demand.set_roster(members);
                     snap_known(emitter, presence, &wanted);
@@ -1613,17 +1968,14 @@ fn snap_known(emitter: &Emitter, presence: &Presence, wanted: &HashSet<OwnedUser
 }
 
 /// Keeps the account's own presence for as long as the account is active.
-/// `idle_key` remembers, in `host`, that Dirac told the account idle.
-pub(crate) async fn own_task(active: Arc<Active>, host: Arc<dyn crate::Host>, idle_key: String) {
+pub(crate) async fn own_task(active: Arc<Active>, idle_after: Duration) {
     let presence = &active.presence;
-    // An idle Dirac told in an earlier run of this sign-in is still its own.
-    let mut remembered =
-        matches!(host.load(&idle_key).await, Ok(Some(sign_in)) if sign_in == active.sign_in);
     {
         let mut own = presence.own.lock().unwrap();
-        own.idle_after = Some(host.idle_after());
-        own.ours_idle = remembered;
+        own.idle_after = Some(idle_after);
+        own.user = Some(active.user_id.clone());
     }
+    presence.show_own();
     let mut sync_states = active.sync.state();
     // What the account's sync says, from its start (`activate`).
     let mut in_sync = PresenceState::Offline;
@@ -1631,18 +1983,7 @@ pub(crate) async fn own_task(active: Arc<Active>, host: Arc<dyn crate::Host>, id
     loop {
         // A window replaced by another (a reload) changes nothing.
         sleep(OWN_SETTLE).await;
-        let ours_idle = presence.own.lock().unwrap().ours_idle;
-        if ours_idle != remembered {
-            let saved = if ours_idle {
-                host.save(&idle_key, &active.sign_in).await
-            } else {
-                host.remove(&idle_key).await
-            };
-            match saved {
-                Ok(()) => remembered = ours_idle,
-                Err(error) => tracing::warn!(%error, "could not remember the account's idle"),
-            }
-        }
+        presence.show_own();
         // In the background (Android), the account is told nothing and its
         // sync says offline, so that the homeserver lets it go as it did
         // when Dirac 1.9's page was suspended; back in front, both return.
@@ -1656,9 +1997,10 @@ pub(crate) async fn own_task(active: Arc<Active>, host: Arc<dyn crate::Host>, id
             if wanted == PresenceState::Offline {
                 // Nothing told for a while: the device may be gone, and the
                 // state may have been set by hand, by the time it is again.
-                own.kept = false;
+                own.let_go();
                 own.read_at = None;
                 own.deferring = false;
+                own.untaken_since = None;
             }
             if wanted != PresenceState::Unavailable {
                 // Idle is told at once the next time.
@@ -1669,14 +2011,24 @@ pub(crate) async fn own_task(active: Arc<Active>, host: Arc<dyn crate::Host>, id
                 .filter(|until| *until > now)
                 .max(schedule.paused(now));
             let due = if schedule.disabled {
-                None
+                own.look_again
+                    .filter(|_| wanted != PresenceState::Offline)
+                    .map(|at| (at, Beat::LookAgain))
             } else {
                 own_due(&own, wanted, now)
                     .map(|(at, beat)| (paused.map_or(at, |p| p.max(at)), beat))
             };
-            let idle_at = (wanted == PresenceState::Online)
-                .then(|| own.idle_at(now))
-                .flatten();
+            // The own row turns idle then, also while nothing is told.
+            let idle_at = own.idle_at(now);
+            let untold = !schedule.disabled
+                && own
+                    .untaken_since
+                    .is_some_and(|at| now.saturating_duration_since(at) >= UNTOLD_AFTER);
+            presence.own_shown.send_if_modified(|shown| {
+                let changed = shown.untold != untold;
+                shown.untold = untold;
+                changed
+            });
             (wanted, due, idle_at, own.teller, schedule.disabled)
         };
         let for_sync = if disabled {
@@ -1693,7 +2045,7 @@ pub(crate) async fn own_task(active: Arc<Active>, host: Arc<dyn crate::Host>, id
         }
         if teller == Some(Teller::Sync) && for_sync != PresenceState::Offline {
             // Tuwunel: the sync keeps the account online or idle from here.
-            presence.own.lock().unwrap().ours_idle = for_sync == PresenceState::Unavailable;
+            presence.own.lock().unwrap().taken();
             presence.own_shown.send_if_modified(|own| {
                 let changed = own.presence != for_sync;
                 own.presence = for_sync;
@@ -1701,10 +2053,11 @@ pub(crate) async fn own_task(active: Arc<Active>, host: Arc<dyn crate::Host>, id
             });
         }
         // The unread sampler's classic request carries presence too, which
-        // Tuwunel applies to this same device: it says what the sliding sync
-        // says there, and offline elsewhere, which Synapse and Continuwuity
-        // take as saying nothing.
-        let sampler = if teller == Some(Teller::Sync) {
+        // Tuwunel and Synapse apply to this same device: it says what Dirac
+        // says otherwise there (Synapse takes one such request in ten
+        // seconds for presence: whichever it takes says the same), and
+        // offline elsewhere, which Continuwuity takes as saying nothing.
+        let sampler = if matches!(teller, Some(Teller::Sync | Teller::Change)) {
             in_sync
         } else {
             PresenceState::Offline
@@ -1731,6 +2084,7 @@ pub(crate) async fn own_task(active: Arc<Active>, host: Arc<dyn crate::Host>, id
                         sync_idle(&active).await;
                     }
                 }
+                Beat::LookAgain => look_again(&active).await,
             }
             continue;
         }
@@ -1766,6 +2120,8 @@ enum Beat {
     Marker,
     /// Take this device idle with a classic sync ([`Teller::Change`]).
     Idle,
+    /// Look whether a homeserver that kept no presence does now.
+    LookAgain,
 }
 
 /// When the account's own beats do what next, if anything. With the sync
@@ -1779,10 +2135,10 @@ enum Beat {
 ///   state set by hand holds.
 /// - Continuwuity: online, a read and a read marker every [`MARKER_BEAT`];
 ///   idle, a read and a change every [`IDLE_TOLD_KEPT`].
-/// - Otherwise (Synapse): a read marker every [`OWN_BEAT`] online, a classic
-///   sync that says idle as often idle, and a read every [`OWN_READ_KEPT`]
-///   once this device is kept online or idle, every [`OWN_READ_UNSURE`]
-///   until then.
+/// - Otherwise (Synapse): a read marker every [`OWN_BEAT`] online, with a
+///   read every [`OWN_READ_KEPT`] once the account is kept, every
+///   [`OWN_RAISE_AGAIN`] until then; a classic sync that says idle as often
+///   idle, with a read every [`OWN_READ_IDLE`].
 fn own_due(own: &Own, wanted: PresenceState, now: Instant) -> Option<(Instant, Beat)> {
     if wanted == PresenceState::Offline {
         return None;
@@ -1817,7 +2173,12 @@ fn own_due(own: &Own, wanted: PresenceState, now: Instant) -> Option<(Instant, B
             } else {
                 own.kept
             };
-            let read = read_every(if kept { OWN_READ_KEPT } else { OWN_READ_UNSURE });
+            let read = read_every(match (kept, idle) {
+                (true, false) => OWN_READ_KEPT,
+                (true, true) => OWN_READ_IDLE,
+                (false, false) => OWN_RAISE_AGAIN,
+                (false, true) => OWN_READ_UNSURE,
+            });
             let beat = if idle {
                 (own.idle_told.map_or(now, |at| at + OWN_BEAT), Beat::Idle)
             } else {
@@ -1887,7 +2248,11 @@ async fn learn_teller(active: &Active) {
         }
     }
     // No plain answer (a browser sees a failure where the homeserver's 404
-    // lacks the headers it needs): what the homeserver does tells instead.
+    // lacks the headers it needs): what the homeserver offers tells, and
+    // what it does instead.
+    if teller.is_none() && offers_as_synapse(active).await {
+        teller = Some(Teller::Change);
+    }
     if teller.is_none() {
         teller = observe(active).await;
     }
@@ -1907,11 +2272,45 @@ async fn learn_teller(active: &Active) {
         }
         None => {
             own.learn_failures = own.learn_failures.saturating_add(1);
+            own.untaken(Instant::now());
             own.learn_at =
                 Some(Instant::now() + backoff(own.learn_failures, LEARN_AGAIN).min(MOST_BACKOFF));
             tracing::debug!("the homeserver did not say what it is: nothing written");
         }
     }
+}
+
+/// Whether the homeserver lists, among what it offers
+/// (`/_matrix/client/versions`, which a browser can always read), the
+/// feature flags only Synapse has: which rooms it makes encrypted by itself.
+async fn offers_as_synapse(active: &Active) -> bool {
+    let mut url = active.client.homeserver();
+    url.set_path("/_matrix/client/versions");
+    let ask = async {
+        let response = active
+            .client
+            .http_client()
+            .raw()
+            .get(url)
+            .send()
+            .await
+            .ok()?;
+        let bytes = response.bytes().await.ok()?;
+        serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+    };
+    futures_util::pin_mut!(ask);
+    let timeout = sleep(CHECK_TIMEOUT);
+    futures_util::pin_mut!(timeout);
+    match futures_util::future::select(ask, timeout).await {
+        Either::Left((Some(offered), _)) => synapse_s_own(&offered),
+        _ => false,
+    }
+}
+
+fn synapse_s_own(offered: &serde_json::Value) -> bool {
+    offered["unstable_features"]
+        .as_object()
+        .is_some_and(|features| features.contains_key("io.element.e2ee_forced.public"))
 }
 
 /// How long after a read marker the account is read to see what the
@@ -2054,59 +2453,27 @@ fn still_wanted(active: &Active) -> PresenceState {
 }
 
 /// Whether a state the account reads as was set by hand (or by the
-/// homeserver for the user): anything but online and offline. Dirac then
-/// stands back. An `unavailable` Dirac told itself (`ours_idle`) is not by
-/// hand, nor on Continuwuity one long after Dirac's last read marker, which
-/// is its own idle timer, from beats Dirac missed.
-fn set_by_hand(
-    state: &SdkPresence,
-    teller: Option<Teller>,
-    marked_at: Option<Instant>,
-    ours_idle: bool,
-    now: Instant,
-) -> bool {
-    match state {
-        SdkPresence::Online | SdkPresence::Offline => false,
-        SdkPresence::Unavailable if ours_idle => false,
-        SdkPresence::Unavailable
-            if teller == Some(Teller::Marker)
-                && marked_at
-                    .is_some_and(|at| now.saturating_duration_since(at) > MARKER_BEAT * 2) =>
-        {
-            false
-        }
-        _ => true,
-    }
-}
-
-/// Whether a read of the account's presence is followed by a change: only on
-/// a homeserver that takes a change ([`Teller::Change`]), only when the
-/// account reads as offline (a state set by hand, busy or `unavailable`, is
-/// left as it is, and online needs nothing), and only while the read is
-/// fresh, since the change carries the status message the read found.
-fn changes_after_read(teller: Option<Teller>, state: &SdkPresence, read_took: Duration) -> bool {
-    teller == Some(Teller::Change) && *state == SdkPresence::Offline && read_took <= FRESH_READ
+/// homeserver for the user): any the spec does not name, such as busy. Dirac
+/// then stands back. An `unavailable` is what a client nobody is at says,
+/// another Dirac of the account's among them: whoever is at this one
+/// outweighs it, as with Dirac 1.9's classic `/sync`.
+fn set_by_hand(state: &SdkPresence) -> bool {
+    !matches!(
+        state,
+        SdkPresence::Online | SdkPresence::Offline | SdkPresence::Unavailable
+    )
 }
 
 /// Reads the account's own presence, and acts on it:
 ///
-/// - a 403 is a homeserver that keeps no presence; a 404 or a failure
-///   decides and writes nothing;
+/// - a refusal that says presence is off is a homeserver that keeps none; a
+///   404 or a failure decides and writes nothing;
 /// - a state set by hand ([`set_by_hand`]) makes Dirac stand back: no read
 ///   marker, no change, and the sync says offline (Tuwunel), until a later
-///   read finds the account online or offline;
-/// - on a homeserver that takes a change, an offline account is taken
-///   online by a change carrying the status message just read
-///   ([`changes_after_read`]), sent at once, then read back the first time
-///   to find a homeserver that keeps no presence;
-/// - on Continuwuity, the read marker follows the read.
-///
-/// The API has no conditional change, so on Synapse a status message set
-/// elsewhere between the homeserver answering the read and taking the
-/// change is put back to the one read: about one round trip, and never for
-/// a read that took longer than [`FRESH_READ`]. That happens only when the
-/// account reads as offline: the first time in a session where no other
-/// device of the account is online, and after this device lapsed.
+///   read finds another;
+/// - on a homeserver that takes a change, an account in use that is not kept
+///   online is taken there ([`raise`]);
+/// - on Continuwuity, the read marker follows the read, or idle a change.
 async fn read_own(active: &Active) {
     let presence = &active.presence;
     let client = &active.client;
@@ -2131,7 +2498,7 @@ async fn read_own(active: &Active) {
     let read_took = asked.elapsed();
     let response = match read {
         Ok(response) => response,
-        Err(error) if error.matrix.as_ref().is_some_and(|m| m.status == 403) => {
+        Err(error) if matches!(outcome_of_error(error.clone()), Outcome::Disabled) => {
             presence.disabled();
             return;
         }
@@ -2171,20 +2538,17 @@ async fn read_own(active: &Active) {
     };
     let now = Instant::now();
     tracing::info!(state = ?response.presence, ?read_took, "own presence read");
-    let (teller, deferring, change, back) = {
+    let online = response.presence == SdkPresence::Online;
+    let (teller, deferring, raise_it, change) = {
         let mut own = presence.own.lock().unwrap();
-        let back = matches!(own.told, Some((PresenceState::Unavailable, _)));
         own.read_at = Some(began);
         own.failures = 0;
-        own.deferring = set_by_hand(
-            &response.presence,
-            own.teller,
-            own.marked_at,
-            own.ours_idle,
-            now,
-        );
-        if own.deferring {
-            own.kept = false;
+        own.deferring = set_by_hand(&response.presence);
+        if own.deferring || !online {
+            own.let_go();
+        }
+        if own.deferring || (online && wanted == PresenceState::Online) {
+            own.taken();
         }
         let bare = response.presence == SdkPresence::Offline && response.last_active_ago.is_none();
         if !bare || own.teller == Some(Teller::Sync) {
@@ -2194,14 +2558,27 @@ async fn read_own(active: &Active) {
         } else if own.probe == Probe::NotDone {
             own.probe = Probe::Undecided;
         }
+        let raise_it = !own.deferring
+            && !(own.kept && own.proven)
+            && own.teller == Some(Teller::Change)
+            && wanted == PresenceState::Online;
+        // Idle, Continuwuity keeps a change for half an hour. Another client
+        // of the account's that keeps it online is in use: it stays so.
+        let by_another = online
+            && own
+                .marked_at
+                .is_none_or(|at| now.saturating_duration_since(at) > ONLINE_BY_ANOTHER);
         let change = !own.deferring
-            && if wanted == PresenceState::Online {
-                changes_after_read(own.teller, &response.presence, read_took)
-            } else {
-                // Continuwuity keeps idle for half an hour from a change.
-                own.teller == Some(Teller::Marker) && read_took <= FRESH_READ
-            };
-        (own.teller, own.deferring, change, back)
+            && own.teller == Some(Teller::Marker)
+            && wanted == PresenceState::Unavailable
+            && !by_another
+            && read_took <= FRESH_READ;
+        if own.teller == Some(Teller::Marker) && wanted == PresenceState::Unavailable && by_another
+        {
+            own.idle_told = Some(now);
+            own.taken();
+        }
+        (own.teller, own.deferring, raise_it, change)
     };
     if deferring {
         tracing::debug!(state = ?response.presence, "the account's state was set by hand: Dirac stands back");
@@ -2226,7 +2603,9 @@ async fn read_own(active: &Active) {
     if deferring || teller.is_none() {
         return;
     }
-    if change {
+    if raise_it {
+        raise(active, online).await;
+    } else if change {
         if presence
             .schedule
             .lock()
@@ -2238,10 +2617,87 @@ async fn read_own(active: &Active) {
             return;
         }
         change_state(active, wanted, status_msg, began).await;
-    } else if wanted == PresenceState::Online && (teller == Some(Teller::Marker) || back) {
-        // Back from idle, a read marker takes the device online on Synapse
-        // too, at once.
+    } else if wanted == PresenceState::Online && teller == Some(Teller::Marker) {
         send_marker(active).await;
+    }
+}
+
+/// Takes the account online on a homeserver that takes a change (Synapse):
+/// with a classic `/sync` that asks for nothing and says so, which keeps the
+/// status message as it is and does not mind how slowly the homeserver
+/// answers, and then reads the account. Synapse says nothing when it lets
+/// one go for its limit of one in ten seconds: an account that is still not
+/// online is changed ([`change_state`]), with the status message just read,
+/// unless that read was slow or the homeserver limits changes. That change
+/// also finds a homeserver that keeps no presence. Whatever comes of it, the
+/// next read looks again ([`own_due`]).
+///
+/// `already` when the account was online before, by another client: whether
+/// Synapse took the sync does not show then, so it is said again
+/// ([`Own::raised`]).
+///
+/// The API has no conditional change, so a status message set elsewhere
+/// between the homeserver answering that read and taking the change is put
+/// back to the one read: about one round trip, and never for a read that
+/// took longer than [`FRESH_READ`], unless the account never had presence.
+async fn raise(active: &Active, already: bool) {
+    let presence = &active.presence;
+    if active.client.joined_rooms().is_empty() {
+        // Nobody can see the account's presence: nothing is told.
+        return;
+    }
+    turn(presence).await;
+    if still_wanted(active) != PresenceState::Online {
+        return;
+    }
+    if let Err(error) = empty_sync(active, "online").await {
+        own_failed(presence, error);
+        return;
+    }
+    let began = Instant::now();
+    turn(presence).await;
+    let asked = Instant::now();
+    let read = match fetch(&active.client, &active.user_id).await {
+        Ok(read) => read,
+        Err(error) if matches!(outcome_of_error(error.clone()), Outcome::Disabled) => {
+            presence.disabled();
+            return;
+        }
+        Err(error) => {
+            own_failed(presence, error);
+            return;
+        }
+    };
+    let now = Instant::now();
+    let quick = asked.elapsed() <= FRESH_READ;
+    let bare = read.presence == SdkPresence::Offline && known_of(read.clone()).says_nothing();
+    let state = read.presence.clone();
+    #[allow(deprecated)]
+    let status_msg = read.status_msg.clone().filter(|s| !s.is_empty());
+    own_answer(presence, &active.user_id, Outcome::Known(known_of(read)));
+    if state == SdkPresence::Online {
+        {
+            let mut own = presence.own.lock().unwrap();
+            own.raised(already);
+            own.probe = Probe::Done;
+            own.marked(now, now_ms());
+            own.taken();
+        }
+        presence
+            .own_shown
+            .send_modify(|own| own.presence = PresenceState::Online);
+        tracing::info!("the account taken online by a sync");
+        return;
+    }
+    let limited = {
+        let mut own = presence.own.lock().unwrap();
+        own.untaken(now);
+        own.changes_after.is_some_and(|until| until > now)
+    };
+    // Never had presence, so no status message either: nothing to put back.
+    let quick = quick || bare;
+    if quick && !limited && !set_by_hand(&state) && still_wanted(active) == PresenceState::Online {
+        change_state(active, PresenceState::Online, status_msg, began).await;
     }
 }
 
@@ -2278,12 +2734,12 @@ async fn change_state(
                 own.told = Some((state, began));
                 if state == PresenceState::Online {
                     own.kept = true;
-                    own.marked_at = Some(Instant::now());
-                    own.ours_idle = false;
+                    own.proven = true;
+                    own.marked(Instant::now(), now_ms());
                 } else {
                     own.idle_told = Some(Instant::now());
-                    own.ours_idle = true;
                 }
+                own.taken();
                 let probe = own.probes_after(state);
                 if probe {
                     own.probe = Probe::InFlight;
@@ -2298,8 +2754,18 @@ async fn change_state(
             }
             presence.wake.notify_one();
         }
-        Err(error) if error.matrix.as_ref().is_some_and(|m| m.status == 403) => {
+        Err(error) if matches!(outcome_of_error(error.clone()), Outcome::Disabled) => {
             presence.disabled();
+        }
+        // Synapse limits changes apart from everything else: only they wait,
+        // which may be for long, and its sync tells meanwhile.
+        Err(error)
+            if state == PresenceState::Online
+                && matches!(outcome_of_error(error.clone()), Outcome::Limited(_)) =>
+        {
+            if let Outcome::Limited(pause) = outcome_of_error(error) {
+                presence.own.lock().unwrap().changes_after = Some(Instant::now() + pause);
+            }
         }
         Err(error) => {
             // Read again, and change again, once the failure's pause is over.
@@ -2322,8 +2788,8 @@ async fn send_marker(active: &Active) {
         tracing::debug!("the account is in no room: no read marker");
         {
             let mut own = presence.own.lock().unwrap();
-            own.marked_at = Some(now);
-            own.told = Some((PresenceState::Online, now));
+            own.marked(now, now_ms());
+            own.taken();
         }
         // Shown as Dirac keeps it, though nobody sees it.
         presence
@@ -2344,16 +2810,27 @@ async fn send_marker(active: &Active) {
     .await;
     match sent {
         Ok(_) => {
-            {
+            let online = {
                 let mut own = presence.own.lock().unwrap();
-                own.marked_at = Some(now);
-                own.told = Some((PresenceState::Online, now));
-                own.failures = 0;
-                own.ours_idle = false;
+                let late = own.marked(Instant::now(), now_ms());
+                let change = own.teller == Some(Teller::Change);
+                if late && change {
+                    // Looked at at once: a device let go stays offline
+                    // whatever marker comes after.
+                    own.let_go();
+                    own.read_now = true;
+                }
+                let online = own.kept || !change;
+                if online {
+                    own.taken();
+                }
+                online
+            };
+            if online {
+                presence
+                    .own_shown
+                    .send_modify(|own| own.presence = PresenceState::Online);
             }
-            presence
-                .own_shown
-                .send_modify(|own| own.presence = PresenceState::Online);
         }
         Err(error) => {
             {
@@ -2363,7 +2840,7 @@ async fn send_marker(active: &Active) {
                     own.beat_room += 1;
                 }
                 // Read the account again before relying on this device.
-                own.kept = false;
+                own.let_go();
                 own.marked_at = Some(now);
             }
             own_failed(presence, error);
@@ -2392,9 +2869,59 @@ fn idle_untold(active: &Active) -> bool {
     true
 }
 
-/// What the idle sync asks for: nothing (no room, no presence, no account
-/// data), so that the homeserver answers at once with next to nothing.
-const IDLE_SYNC_FILTER: &str = r#"{"room":{"rooms":[],"account_data":{"not_types":["*"]}},"presence":{"not_types":["*"]},"account_data":{"not_types":["*"]}}"#;
+/// What the syncs that only say something of presence ask for: nothing (no
+/// room, no presence, no account data), so that the homeserver answers at
+/// once with next to nothing.
+const EMPTY_SYNC_FILTER: &str = r#"{"room":{"rooms":[],"account_data":{"not_types":["*"]}},"presence":{"not_types":["*"]},"account_data":{"not_types":["*"]}}"#;
+
+/// A classic `/sync` that asks for nothing and says `presence` of this
+/// device: only for a homeserver known not to be Continuwuity, which would
+/// take the device's queued room keys for it.
+async fn empty_sync(active: &Active, presence: &str) -> Result<Vec<u8>, BackendError> {
+    client_request_with(
+        &active.client,
+        matrix_sdk::reqwest::Method::GET,
+        &["sync"],
+        &[
+            ("timeout", "0"),
+            ("set_presence", presence),
+            ("filter", EMPTY_SYNC_FILTER),
+        ],
+        None,
+        OWN_TIMEOUT,
+    )
+    .await
+}
+
+/// Looks whether a homeserver found to keep no presence does now, with what
+/// found it out: the account told (on a homeserver that takes a change) and
+/// read. An answer that says anything begins presence again.
+async fn look_again(active: &Active) {
+    let presence = &active.presence;
+    let (wanted, teller) = (still_wanted(active), presence.own.lock().unwrap().teller);
+    if teller == Some(Teller::Change) && wanted != PresenceState::Offline {
+        let _ = empty_sync(active, sdk_state(wanted).as_str()).await;
+    }
+    let keeps = matches!(
+        fetch(&active.client, &active.user_id).await,
+        Ok(read) if !known_of(read.clone()).says_nothing()
+    );
+    {
+        let mut own = presence.own.lock().unwrap();
+        own.look_again = (!keeps).then(|| Instant::now() + OFF_LOOK_AGAIN);
+        if keeps {
+            own.read_at = None;
+            own.probe = Probe::Done;
+        }
+    }
+    if keeps {
+        tracing::info!("the homeserver keeps presence again");
+        presence.schedule.lock().unwrap().disabled = false;
+        presence.own_shown.send_modify(|own| own.disabled = false);
+        presence.wake.notify_one();
+        presence.own_wake.notify_one();
+    }
+}
 
 /// Takes this device idle with a classic sync that asks for nothing and
 /// says `unavailable` (Synapse): unlike a change, it keeps the status
@@ -2406,27 +2933,14 @@ async fn sync_idle(active: &Active) {
         return;
     }
     let now = Instant::now();
-    let sent = client_request_with(
-        &active.client,
-        matrix_sdk::reqwest::Method::GET,
-        &["sync"],
-        &[
-            ("timeout", "0"),
-            ("set_presence", "unavailable"),
-            ("filter", IDLE_SYNC_FILTER),
-        ],
-        None,
-        OWN_TIMEOUT,
-    )
-    .await;
-    match sent {
+    match empty_sync(active, "unavailable").await {
         Ok(_) => {
             {
                 let mut own = presence.own.lock().unwrap();
                 own.idle_told = Some(now);
                 own.told = Some((PresenceState::Unavailable, now));
-                own.failures = 0;
-                own.ours_idle = true;
+                own.let_go();
+                own.taken();
             }
             presence
                 .own_shown
@@ -2480,12 +2994,23 @@ async fn turn(presence: &Presence) {
 /// else is the account's presence, as for any user.
 async fn probe(active: &Active) {
     let presence = &active.presence;
-    let result = fetch(&active.client, &active.user_id).await;
     let told = presence.own.lock().unwrap().told.map(|(state, _)| state);
-    let (outcome, after) = read_back(told, result);
+    let mut looks = 1;
+    let (outcome, after) = loop {
+        let result = fetch(&active.client, &active.user_id).await;
+        // A refusal says plainly that presence is off; a bare `offline` may
+        // be a homeserver that has not caught up with what it was told.
+        let plain = result.is_err();
+        let read = read_back(told, result);
+        if plain || !matches!(read.0, Outcome::Disabled) || looks == OFF_READS {
+            break read;
+        }
+        looks += 1;
+        sleep(OFF_READ_AFTER).await;
+    };
     tracing::debug!(?outcome, ?after, "own presence read back");
     if matches!(outcome, Outcome::Disabled) {
-        tracing::info!("the homeserver keeps no presence; not asking again");
+        tracing::info!("the homeserver keeps no presence; not asking again for a while");
         presence.disabled();
     } else {
         own_answer(presence, &active.user_id, outcome);
@@ -2517,9 +3042,6 @@ fn read_back(
             }
         }
         Ok(response) => (Outcome::Known(known_of(response)), Probe::Done),
-        Err(error) if error.matrix.as_ref().is_some_and(|m| m.status == 403) => {
-            (Outcome::Disabled, Probe::Done)
-        }
         // A failure leaves it to be done again; a limit pauses the checks.
         Err(error) => {
             let outcome = outcome_of_error(error);
@@ -2541,10 +3063,12 @@ fn own_failed(presence: &Presence, error: BackendError) {
     tracing::debug!(%error, "could not tell the own presence");
     if let Outcome::Limited(pause) = outcome_of_error(error) {
         presence.schedule.lock().unwrap().limited(now + pause, now);
+        presence.own.lock().unwrap().untaken(now);
         presence.wake.notify_one();
     } else {
         let mut own = presence.own.lock().unwrap();
         own.failures = own.failures.saturating_add(1);
+        own.untaken(now);
         // Never longer than a beat: a pause past Synapse's half minute would
         // let the account go offline for as long.
         own.paused_until = Some(now + backoff(own.failures, FIRST_BACKOFF).min(OWN_BEAT));
@@ -2587,15 +3111,52 @@ fn active_in(updates: &matrix_sdk::sync::JoinedRoomUpdate) -> Vec<OwnedUserId> {
         .map(|e| e.sender)
         .collect();
     for event in &updates.ephemeral {
-        active.extend(ephemeral_users(event.json().get()));
+        active.extend(
+            ephemeral_users(event.json().get(), 0)
+                .into_iter()
+                .map(|(user, _)| user),
+        );
     }
     active.sort();
     active.dedup();
     active
 }
 
-/// The users named by a typing notice or a receipt.
-fn ephemeral_users(json: &str) -> Vec<OwnedUserId> {
+/// Who did something themselves in a sync's update of a room, and when:
+/// wrote, reacted or edited, types now, or read. `now` and the times are in
+/// milliseconds since the epoch.
+fn deeds_in(updates: &matrix_sdk::sync::JoinedRoomUpdate, now: u64) -> Vec<(OwnedUserId, u64)> {
+    let mut deeds: Vec<_> = updates
+        .timeline
+        .events
+        .iter()
+        .filter_map(|e| deed(e.raw().json().get()))
+        .collect();
+    for event in &updates.ephemeral {
+        deeds.extend(ephemeral_users(event.json().get(), now));
+    }
+    deeds
+}
+
+/// Who sent an event, and when, if it is something they did at a client. A
+/// state event is not: a join, a name or a room's setting may come from a
+/// homeserver or an administrator.
+fn deed(json: &str) -> Option<(OwnedUserId, u64)> {
+    #[derive(serde::Deserialize)]
+    struct Sent {
+        sender: OwnedUserId,
+        origin_server_ts: u64,
+        state_key: Option<serde::de::IgnoredAny>,
+    }
+    let sent: Sent = serde_json::from_str(json).ok()?;
+    sent.state_key
+        .is_none()
+        .then_some((sent.sender, sent.origin_server_ts))
+}
+
+/// The users named by a typing notice, at `now`, or by a receipt, at its
+/// time.
+fn ephemeral_users(json: &str, now: u64) -> Vec<(OwnedUserId, u64)> {
     #[derive(serde::Deserialize)]
     struct Ephemeral {
         #[serde(rename = "type")]
@@ -2606,14 +3167,15 @@ fn ephemeral_users(json: &str) -> Vec<OwnedUserId> {
     let Ok(event) = serde_json::from_str::<Ephemeral>(json) else {
         return Vec::new();
     };
-    let names: Vec<&str> = match event.event_type.as_str() {
+    let named: Vec<(&str, u64)> = match event.event_type.as_str() {
         "m.typing" => event.content["user_ids"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|u| u.as_str())
+            .map(|u| (u, now))
             .collect(),
-        // Event ID → receipt type → user ID.
+        // Event ID → receipt type → user ID → when.
         "m.receipt" => event
             .content
             .as_object()
@@ -2622,13 +3184,14 @@ fn ephemeral_users(json: &str) -> Vec<OwnedUserId> {
             .filter_map(|types| types.as_object())
             .flat_map(|types| types.values())
             .filter_map(|users| users.as_object())
-            .flat_map(|users| users.keys().map(String::as_str))
+            .flatten()
+            .map(|(user, receipt)| (user.as_str(), receipt["ts"].as_u64().unwrap_or(0)))
             .collect(),
         _ => Vec::new(),
     };
-    names
+    named
         .into_iter()
-        .filter_map(|u| OwnedUserId::try_from(u).ok())
+        .filter_map(|(user, at)| Some((OwnedUserId::try_from(user).ok()?, at)))
         .collect()
 }
 
@@ -2647,8 +3210,10 @@ mod tests {
             presence,
             status_msg: None,
             currently_active: false,
-            last_active_ts: None,
+            // A real answer says when: a bare `offline` says nothing.
+            last_active_ts: Some(1),
             checked_ts: 0,
+            last_active_is_theirs: true,
         })
     }
 
@@ -2991,15 +3556,15 @@ mod tests {
         let receipt = r#"{"type":"m.receipt","content":{"$e":{"m.read":{"@c:x.org":{"ts":1}},"m.read.private":{"@d:x.org":{}}}}}"#;
         let other = r#"{"type":"m.other","content":{"user_ids":["@e:x.org"]}}"#;
         let names = |json| -> Vec<String> {
-            ephemeral_users(json)
+            ephemeral_users(json, 7)
                 .into_iter()
-                .map(|u| u.to_string())
+                .map(|(user, at)| format!("{user} {at}"))
                 .collect()
         };
-        assert_eq!(names(typing), ["@a:x.org", "@b:x.org"]);
+        assert_eq!(names(typing), ["@a:x.org 7", "@b:x.org 7"]);
         let mut read = names(receipt);
         read.sort();
-        assert_eq!(read, ["@c:x.org", "@d:x.org"]);
+        assert_eq!(read, ["@c:x.org 1", "@d:x.org 0"]);
         assert!(names(other).is_empty());
         assert!(names("not json").is_empty());
     }
@@ -3244,7 +3809,7 @@ mod tests {
         assert!(schedule.pending.is_empty());
         // Found out later (the account's own presence read back): every
         // badge shown from before goes.
-        schedule.disable();
+        schedule.disable(Instant::now());
         let cleared: HashSet<_> = schedule.pending.iter().map(|p| p.user_id.clone()).collect();
         assert_eq!(cleared.len(), 3, "{cleared:?}");
         assert!(
@@ -3387,8 +3952,8 @@ mod tests {
             own_due(&own, PresenceState::Online, now),
             Some((now + MARKER_BEAT, Beat::Read))
         );
-        // Synapse: a marker every beat; a read every minute until this
-        // device is kept online, then every five.
+        // Synapse: a marker every beat; a read every twelve seconds until
+        // the account is kept online, then every minute.
         own.teller = Some(Teller::Change);
         assert_eq!(
             own_due(&own, PresenceState::Online, now),
@@ -3397,22 +3962,23 @@ mod tests {
         own.marked_at = Some(now);
         assert_eq!(
             own_due(&own, PresenceState::Online, now),
+            Some((now + OWN_RAISE_AGAIN, Beat::Read))
+        );
+        own.kept = true;
+        assert_eq!(
+            own_due(&own, PresenceState::Online, now),
             Some((now + OWN_BEAT, Beat::Marker))
         );
         let later = now + Duration::from_secs(55);
         own.marked_at = Some(later);
         assert_eq!(
             own_due(&own, PresenceState::Online, later),
-            Some((now + OWN_READ_UNSURE, Beat::Read))
-        );
-        own.kept = true;
-        assert_eq!(
-            own_due(&own, PresenceState::Online, later),
-            Some((later + OWN_BEAT, Beat::Marker))
+            Some((now + OWN_READ_KEPT, Beat::Read))
         );
         // Synapse forgets a device after 30 s, and looks every 5 s.
         assert!(OWN_BEAT + Duration::from_secs(5) < Duration::from_secs(30));
-        // A state set by hand: no marker, a read every minute.
+        assert!(OWN_BEAT < BEAT_LATE && BEAT_LATE < Duration::from_secs(30));
+        // A state set by hand: no marker, a read every half minute.
         own.deferring = true;
         assert_eq!(
             own_due(&own, PresenceState::Online, later),
@@ -3468,65 +4034,184 @@ mod tests {
     }
 
     #[test]
-    fn a_state_set_by_hand_is_left_as_it_is() {
-        let now = Instant::now();
-        let busy = SdkPresence::from("org.matrix.msc3026.busy");
-        for teller in [
-            None,
-            Some(Teller::Sync),
-            Some(Teller::Marker),
-            Some(Teller::Change),
+    fn only_a_state_the_spec_does_not_name_is_left_as_it_is() {
+        assert!(set_by_hand(&SdkPresence::from("org.matrix.msc3026.busy")));
+        // What a client nobody is at says, another Dirac of the account's
+        // among them, holds nothing back.
+        for state in [
+            SdkPresence::Online,
+            SdkPresence::Unavailable,
+            SdkPresence::Offline,
         ] {
-            assert!(!set_by_hand(&SdkPresence::Online, teller, None, false, now));
-            assert!(!set_by_hand(
-                &SdkPresence::Offline,
-                teller,
-                None,
-                false,
-                now
-            ));
-            assert!(set_by_hand(&busy, teller, None, false, now));
-            assert!(set_by_hand(&busy, teller, None, true, now));
-            assert!(set_by_hand(
-                &SdkPresence::Unavailable,
-                teller,
-                Some(now),
-                false,
-                now
-            ));
-            // Unless Dirac told it idle itself.
-            assert!(!set_by_hand(
-                &SdkPresence::Unavailable,
-                teller,
-                Some(now),
-                true,
-                now
-            ));
-            // Never a change over it.
-            assert!(!changes_after_read(
-                teller,
-                &SdkPresence::Unavailable,
-                Duration::ZERO
-            ));
-            assert!(!changes_after_read(teller, &busy, Duration::ZERO));
+            assert!(!set_by_hand(&state));
         }
-        // Continuwuity makes an account idle five minutes after the last
-        // marker: long after Dirac's last one, that is its idle timer.
-        let missed = now + MARKER_BEAT * 3;
-        assert!(!set_by_hand(
-            &SdkPresence::Unavailable,
-            Some(Teller::Marker),
-            Some(now),
-            false,
-            missed
+    }
+
+    #[test]
+    fn a_beat_that_came_late_may_have_lost_the_device() {
+        let now = Instant::now();
+        let mut own = Own::default();
+        assert!(!own.marked(now, 1_000_000));
+        assert!(!own.marked(now + OWN_BEAT, 1_020_000));
+        // Held up for long.
+        assert!(own.marked(now + OWN_BEAT * 3, 1_060_000));
+        // A computer that slept: the time that counts beats stood still.
+        assert!(own.marked(now + OWN_BEAT * 4, 9_000_000));
+    }
+
+    #[test]
+    fn a_device_behind_another_client_of_the_account_is_said_online_again() {
+        // The account came online by Dirac's sync: this device is there.
+        let mut own = Own::default();
+        own.raised(false);
+        assert!(own.kept && own.proven);
+        // Online by another client already: nothing shows whether the
+        // homeserver took the sync, so it is said a few times, soon.
+        own.let_go();
+        for _ in 1..RAISES_UNSEEN {
+            own.raised(true);
+            assert!(!own.kept);
+        }
+        own.raised(true);
+        assert!(own.kept && !own.proven);
+    }
+
+    #[test]
+    fn synapse_is_known_by_what_it_offers() {
+        let offers = |json: &str| synapse_s_own(&serde_json::from_str(json).unwrap());
+        assert!(offers(
+            r#"{"versions":["v1.1"],"unstable_features":{"io.element.e2ee_forced.public":false}}"#
         ));
-        assert!(set_by_hand(
-            &SdkPresence::Unavailable,
-            Some(Teller::Change),
-            Some(now),
-            false,
-            missed
+        assert!(!offers(
+            r#"{"versions":["v1.1"],"unstable_features":{"org.matrix.e2e_cross_signing":true}}"#
         ));
+        assert!(!offers(r#"{"versions":["v1.1"]}"#));
+    }
+
+    /// Someone's answer, last active at `last_active_ts`.
+    fn said(presence: PresenceState, last_active_ts: Option<u64>) -> Outcome {
+        Outcome::Known(Known {
+            presence,
+            status_msg: None,
+            currently_active: false,
+            last_active_ts,
+            checked_ts: 0,
+            last_active_is_theirs: true,
+        })
+    }
+
+    fn state_shown(schedule: &Schedule, n: usize, now: Instant) -> Option<PresenceState> {
+        schedule.shown(&user(n), now).map(|shown| shown.presence)
+    }
+
+    #[test]
+    fn a_bare_offline_shows_nobody_as_gone() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.answered(&user(0), said(PresenceState::Offline, None), now);
+        assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Unknown));
+        schedule.answered(&user(0), said(PresenceState::Offline, Some(5)), now);
+        assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Offline));
+    }
+
+    #[test]
+    fn someone_who_just_did_something_is_there_for_a_while() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.answered(&user(0), said(PresenceState::Offline, Some(5)), now);
+        // Long ago, as when a list catches up: nothing.
+        let old = now_ms() - ACTIVE_FOR.as_millis() as u64 - 1000;
+        assert!(schedule.seen_active([(user(0), old)], now).is_empty());
+        let shown = schedule.seen_active([(user(0), now_ms()), (user(1), now_ms())], now);
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().all(|s| s.presence == PresenceState::Online));
+        // The homeserver goes on as before: still there.
+        schedule.answered(&user(0), said(PresenceState::Offline, Some(5)), now);
+        assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Online));
+        // More of the same changes nothing on screen.
+        assert!(schedule.seen_active([(user(0), now_ms())], now).is_empty());
+        // Nothing more: the homeserver's answer again, or nothing known.
+        let later = now + ACTIVE_FOR + Duration::from_secs(1);
+        assert_eq!(schedule.let_go(later), None);
+        let gone: HashMap<_, _> = schedule
+            .pending
+            .drain(..)
+            .map(|shown| (shown.user_id, shown.presence))
+            .collect();
+        assert_eq!(gone[user(0).as_str()], PresenceState::Offline);
+        assert_eq!(gone[user(1).as_str()], PresenceState::Unknown);
+    }
+
+    #[test]
+    fn someone_the_homeserver_saw_there_goes_when_it_says_so() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        schedule.seen_active([(user(0), now_ms())], now);
+        schedule.answered(&user(0), said(PresenceState::Online, Some(5)), now);
+        schedule.answered(&user(0), said(PresenceState::Offline, Some(5)), now);
+        assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Offline));
+    }
+
+    #[test]
+    fn someone_offline_whose_last_activity_moves_is_there() {
+        let now = Instant::now();
+        let then = now_ms();
+        let mut schedule = Schedule::default();
+        let offline = |at| said(PresenceState::Offline, Some(at));
+        schedule.answered(&user(0), offline(then - 60_000), now);
+        // Worked out a little apart each time: the same moment.
+        schedule.answered(&user(0), offline(then - 59_000), now);
+        assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Offline));
+        schedule.answered(&user(0), offline(then), now);
+        assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Online));
+    }
+
+    #[test]
+    fn the_own_row_is_never_offline() {
+        let now = Instant::now();
+        let mut own = Own {
+            idle_after: Some(Duration::from_secs(600)),
+            ..Own::default()
+        };
+        assert_eq!(own.row(now), PresenceState::Unavailable);
+        own.last_input = Some(now);
+        assert_eq!(own.row(now), PresenceState::Online);
+        let mut schedule = Schedule::default();
+        // Before the homeserver answered, and whatever it answers.
+        assert!(schedule.set_own(&user(0), own.row(now), now).is_some());
+        for answer in [
+            said(PresenceState::Offline, Some(5)),
+            said(PresenceState::Offline, None),
+            Outcome::Failed,
+            Outcome::Disabled,
+        ] {
+            schedule.answered(&user(0), answer, now);
+            assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Online));
+        }
+        // Idle here, in use elsewhere.
+        let mut schedule = Schedule::default();
+        schedule.set_own(&user(0), PresenceState::Unavailable, now);
+        schedule.answered(&user(0), said(PresenceState::Online, Some(5)), now);
+        assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Online));
+        schedule.answered(&user(0), said(PresenceState::Offline, Some(5)), now);
+        assert_eq!(
+            state_shown(&schedule, 0, now),
+            Some(PresenceState::Unavailable)
+        );
+    }
+
+    #[test]
+    fn only_what_someone_did_at_a_client_counts() {
+        let message =
+            r#"{"type":"m.room.encrypted","sender":"@a:x.org","origin_server_ts":5,"content":{}}"#;
+        assert_eq!(
+            deed(message).map(|(user, at)| (user.to_string(), at)),
+            Some(("@a:x.org".to_owned(), 5))
+        );
+        let joined = r#"{"type":"m.room.member","sender":"@a:x.org","state_key":"@a:x.org","origin_server_ts":5,"content":{}}"#;
+        assert_eq!(deed(joined), None);
+        let topic = r#"{"type":"m.room.topic","sender":"@a:x.org","state_key":"","origin_server_ts":5,"content":{}}"#;
+        assert_eq!(deed(topic), None);
     }
 
     #[test]
@@ -3545,32 +4230,6 @@ mod tests {
             r#"{"currently_active":false,"last_active_ago":10005,"presence":"online"}"#
         )));
         assert!(!conduit_like(&answer(r#"{"presence":"offline"}"#)));
-    }
-
-    #[test]
-    fn a_change_follows_only_a_fresh_offline_read_on_a_homeserver_known_to_take_it() {
-        let quick = Duration::from_millis(5);
-        assert!(changes_after_read(
-            Some(Teller::Change),
-            &SdkPresence::Offline,
-            quick
-        ));
-        // Online already: nothing.
-        assert!(!changes_after_read(
-            Some(Teller::Change),
-            &SdkPresence::Online,
-            quick
-        ));
-        // A read that took long: its status message may be old by now.
-        assert!(!changes_after_read(
-            Some(Teller::Change),
-            &SdkPresence::Offline,
-            FRESH_READ + Duration::from_millis(1)
-        ));
-        // Tuwunel, Continuwuity, or a homeserver not known yet: never.
-        for teller in [None, Some(Teller::Sync), Some(Teller::Marker)] {
-            assert!(!changes_after_read(teller, &SdkPresence::Offline, quick));
-        }
     }
 
     #[test]

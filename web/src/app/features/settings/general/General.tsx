@@ -52,6 +52,7 @@ import {
 } from '../../../hooks/useTheme';
 import { stopPropagation } from '../../../utils/keyboard';
 import { useDateFormatItems } from '../../../hooks/useDateFormat';
+import { useOwnPresence } from '../../../hooks/useUserPresence';
 import { inZone, isKnownTimeZone } from '../../../utils/time';
 import { matchesTimeZone, systemTimeZone, timeZoneOptions } from '../../../utils/timeZones';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
@@ -881,6 +882,7 @@ function Editor() {
 
 function PresenceSetting() {
   const [showPresence, setShowPresence] = useSetting(settingsAtom, 'showPresence');
+  const own = useOwnPresence();
 
   return (
     <Box direction="Column" gap="100">
@@ -891,6 +893,13 @@ function PresenceSetting() {
           description="See who is active in member lists and profiles. Turned off, Dirac asks your homeserver nothing about other people's presence. Others still see yours."
           after={<Switch variant="Primary" value={showPresence} onChange={setShowPresence} />}
         />
+        {(own?.disabled || own?.untold) && (
+          <Text size="T200" priority="300" data-testid="presence-off-note">
+            {own.disabled
+              ? 'Your homeserver has presence turned off, so it tells nobody who is online.'
+              : 'Your homeserver is not accepting your status right now, so others may see you as offline.'}
+          </Text>
+        )}
       </SequenceCard>
     </Box>
   );

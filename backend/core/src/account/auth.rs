@@ -3792,10 +3792,10 @@ impl Inner {
             active.clone(),
         )));
         active.keep(spawn(super::presence::check_task(active.clone())));
+        active.keep(spawn(super::presence::activity_task(active.clone())));
         active.keep(spawn(super::presence::own_task(
             active.clone(),
-            self.host.clone(),
-            super::presence::idle_key(&self.slot),
+            self.host.idle_after(),
         )));
         // A change of recovery key that the last run left half done.
         let settling = active.clone();

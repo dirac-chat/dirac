@@ -25,6 +25,9 @@ mod prefetch;
 // The search index takes in every message of an encrypted room.
 #[path = "live/index_bursts.rs"]
 mod index_bursts;
+// Someone who uses Dirac is never offline for it.
+#[path = "live/whereabouts.rs"]
+mod whereabouts;
 // The runtime of every `#[tokio::test]` here: the apps' (see the module).
 use support::tokio;
 
@@ -26888,12 +26891,12 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
             },
         )
         .await;
-    // Answered for with a presence: right after the join, Synapse may still
-    // refuse (403) to tell about someone it does not see in a room yet.
+    // Answered for, with nothing known: the account never had presence, and
+    // right after the join Synapse may still refuse (403) to tell about
+    // someone it does not see in a room yet. The changes that are not
+    // measured come first (`presence_delays`).
     ui.wait(row, "the other account answered for", |r| {
-        presence_of(r, &other)
-            .filter(|p| p != "unknown")
-            .map(|_| ())
+        presence_of(r, &other).map(|_| ())
     })
     .await;
 
@@ -26935,9 +26938,9 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
         (presence_of(r, &other).as_deref() == Some("online")).then_some(())
     })
     .await;
-    // The viewer's own row shows it online, as the homeserver answers for
-    // it: on Tuwunel too, whose sync went out saying offline before the
-    // window showed the account.
+    // The viewer's own row shows it online from what its Dirac knows,
+    // without waiting for the homeserver to answer so (which it was asked
+    // about only every half minute: this wait failed now and then).
     ui.wait(list, "the list shows both members online", |r| {
         (presence_of(r, &other).as_deref() == Some("online")
             && presence_of(r, &viewer).as_deref() == Some("online"))
@@ -27299,14 +27302,22 @@ async fn a_homeserver_without_presence_costs_one_look() {
         while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
             ui.pump(left).await;
         }
-        // The account itself shows no presence: nothing made up from what
-        // it told stays once the homeserver is found to keep none.
+        // The account itself is in use here, whatever the homeserver keeps;
+        // of everyone else, nothing is known.
         let own = presence_of(ui.replica(shown), &viewer);
-        assert!(
-            own.as_deref().is_none_or(|p| p == "unknown"),
-            "{own:?} ({synapse_like}, {failing}): {:?}",
+        assert_eq!(
+            own.as_deref(),
+            Some("online"),
+            "({synapse_like}, {failing}): {:?}",
             proxy.lines("/presence/")
         );
+        for n in 0..8 {
+            let nobody = presence_of(ui.replica(shown), &format!("@nobody-{n}:{server}"));
+            assert!(
+                nobody.as_deref().is_none_or(|p| p == "unknown"),
+                "{nobody:?}"
+            );
+        }
         // Read the account's own twice (before and after the homeserver is
         // known), change it, read it back; or one refusal. Every failed
         // change costs a read and the change again. The checks of others
@@ -27506,8 +27517,8 @@ impl Drop for OtherClient {
 /// the homeserver cannot answer (404) is followed by no change; the beats
 /// change nothing (Tuwunel takes the state from the sync, Continuwuity from
 /// the read marker, and Synapse keeps the device online from it); after a
-/// lapse on Synapse, the one change carries the status just read, and never
-/// follows a read that failed; signing out tells nothing.
+/// lapse on Synapse, whatever brings the account back keeps the status;
+/// signing out tells nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_status_set_elsewhere_stays() {
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -27608,10 +27619,11 @@ async fn a_status_set_elsewhere_stays() {
         eprintln!("skipped: the homeserver keeps no presence");
         return;
     }
-    // Synapse alone took a change, once, when the window first showed the
-    // account; the account had no status message yet.
+    // Synapse alone may have taken a change, when its limit of one sync in
+    // ten seconds left out the one that says online; the account had no
+    // status message yet.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    assert_eq!(puts(), usize::from(synapse), "{told:?}");
+    assert!(puts() <= usize::from(synapse), "{told:?}");
 
     // Another client of the account sets a status, on the homeserver. For
     // longer than Synapse keeps the other client's device without hearing
@@ -27628,59 +27640,34 @@ async fn a_status_set_elsewhere_stays() {
     assert_eq!(seen["presence"], "online", "{seen}");
     assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
 
-    // A lapse: the beats fail for longer than Synapse keeps a device, and
-    // the reads come late meanwhile. A read answered late is followed by no
-    // change, though the account reads as offline: its status message may
-    // be old by then. Once the reads are quick again, the change Synapse
-    // needs carries the status just read; a read that fails is followed by
-    // none.
+    // The beats fail for longer than Synapse keeps a device, and the reads
+    // come late meanwhile. A read answered late is followed by no change:
+    // its status message may be old by then. The account is online all the
+    // same (Synapse takes it there from a sync, which carries no status),
+    // and the status stays, also once everything works again.
     block_beats.store(true, SeqCst);
     slow_reads.store(true, SeqCst);
     tokio::time::sleep(std::time::Duration::from_secs(75)).await;
     assert_eq!(puts(), from, "a change after a late read: {told:?}");
-    if synapse {
-        let seen = elsewhere.presence(&elsewhere.user_id).await;
-        assert_eq!(seen["presence"], "offline", "the lapse: {seen}");
-    }
     fail_read.store(true, SeqCst);
     slow_reads.store(false, SeqCst);
     block_beats.store(false, SeqCst);
-    if synapse {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(70);
-        while puts() == from {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "no change after the lapse"
-            );
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        }
-        let last = told.lock().unwrap().last().cloned().unwrap();
-        assert_eq!(last["presence"], "online", "{last}");
-        assert_eq!(last["status_msg"], "Out to lunch", "{last}");
-        let lines = proxy.lines("/presence/");
-        let windows: Vec<u128> = lines
-            .windows(2)
-            .filter(|pair| pair[0].1.starts_with("GET ") && pair[1].1.starts_with("PUT "))
-            .map(|pair| pair[1].0.duration_since(pair[0].0).as_millis())
-            .collect();
-        eprintln!("MEASURE read to change (ms): {windows:?}");
-    } else {
-        tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+    if !synapse {
         assert_eq!(puts(), from, "{told:?}");
     }
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    for change in told.lock().unwrap().iter().skip(from) {
+        assert_eq!(change["presence"], "online", "{change}");
+        assert_eq!(change["status_msg"], "Out to lunch", "{change}");
+    }
     let seen = elsewhere.presence(&elsewhere.user_id).await;
     assert_eq!(seen["presence"], "online", "{seen}");
     assert_eq!(seen["status_msg"], "Out to lunch", "{seen}");
 
-    // A state set by hand wins: Dirac quits for longer than Synapse keeps
-    // this device (a window closing no longer lets the account go: Dirac
-    // keeps it present while it runs), the other client sets the account
-    // unavailable, and Dirac starts again, with the user at it. Dirac reads
-    // it and stands back: no change, no read marker on Continuwuity, and
-    // Tuwunel's sync says offline, so the account stays unavailable, with
-    // its status. Dirac told the account online last, so the `unavailable`
-    // is not its own idle.
+    // Another client says the account is idle, with a status, while Dirac
+    // is closed for longer than Synapse keeps its device. Dirac starts
+    // again with its user at it: the account is online, as with Dirac 1.9's
+    // sync, and the status stays.
     let _ = window;
     drop(ui);
     backend.shutdown().await;
@@ -27706,7 +27693,7 @@ async fn a_status_set_elsewhere_stays() {
         );
         tokio::time::sleep(std::time::Duration::from_secs(11)).await;
     }
-    let (hand_puts, hand_markers) = (puts(), proxy.count("/read_markers"));
+    let back_puts = puts();
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let accounts = ui.subscribe::<p::Accounts>(None, Empty {}).await;
@@ -27717,21 +27704,10 @@ async fn a_status_set_elsewhere_stays() {
     let window = ui.window_in_use(&viewer).await;
     tokio::time::sleep(std::time::Duration::from_secs(20)).await;
     let seen = elsewhere.presence(&elsewhere.user_id).await;
-    assert_eq!(
-        seen["presence"], "unavailable",
-        "a state set by hand: {seen}"
-    );
+    assert_eq!(seen["presence"], "online", "in use again: {seen}");
     assert_eq!(seen["status_msg"], "In a meeting", "{seen}");
-    assert_eq!(puts(), hand_puts, "{told:?}");
-    if !synapse {
-        // Synapse's read markers keep only this device alive, which a state
-        // set on another device outranks while this one is not online.
-        assert_eq!(
-            proxy.count("/read_markers"),
-            hand_markers,
-            "{:?}",
-            proxy.lines("")
-        );
+    for change in told.lock().unwrap().iter().skip(back_puts) {
+        assert_eq!(change["status_msg"], "In a meeting", "{change}");
     }
     let _ = window;
 
@@ -27744,7 +27720,7 @@ async fn a_status_set_elsewhere_stays() {
     let seen = elsewhere.presence(&elsewhere.user_id).await;
     assert_eq!(seen["status_msg"], "In a meeting", "{seen}");
     // The account left as it was found: Tuwunel would keep the other
-    // client's state set by hand for its device for half an hour, and the
+    // client's state for its device for half an hour, and the
     // next test of the account would find it.
     elsewhere
         .set_presence(json!({ "presence": "offline" }))
@@ -27822,8 +27798,10 @@ async fn own_presence_is_idle_while_dirac_runs_unused_and_online_in_use() {
 
     // No window, nobody at Dirac (the tray, a server with no tab): idle,
     // and still idle well past the time Synapse keeps a device it does not
-    // hear from, with the status message as it was.
-    until("idle with no window", "unavailable", 90).await;
+    // hear from, with the status message as it was. (Tuwunel and
+    // Continuwuity keep the account as the test before left it for minutes.)
+    let left_behind = if tuwunel || continuwuity { 700 } else { 90 };
+    until("idle with no window", "unavailable", left_behind).await;
     tokio::time::sleep(std::time::Duration::from_secs(75)).await;
     let now = seen().await;
     assert_eq!(now["presence"], "unavailable", "held idle: {now}");
@@ -27974,7 +27952,7 @@ async fn presence_follows_a_row_in_view_of_a_big_room() {
         .await;
     let user = changer.user_id.clone();
     ui.wait(rows, "the changer answered for", |r| {
-        presence_of(r, &user).filter(|p| p != "unknown").map(|_| ())
+        presence_of(r, &user).map(|_| ())
     })
     .await;
     let delays = presence_delays(&mut ui, rows, &changer, 6).await;

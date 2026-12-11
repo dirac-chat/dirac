@@ -1,6 +1,7 @@
 import { Member } from '../../../backend/protocol.gen';
 import { MemberPowerTag } from '../../../types/matrix/room';
 import { memberName, userIdName } from '../../hooks/useMembers';
+import { Presence } from '../../hooks/presenceState';
 
 /** A way to narrow the member list down by membership. */
 export type MemberFilter = {
@@ -55,29 +56,65 @@ export const isMemberListHeader = (item: MemberListItem): item is MemberListHead
   !('userId' in item);
 
 const OFFLINE_TAG: MemberPowerTag = { name: 'Offline' };
+const UNKNOWN_TAG: MemberPowerTag = { name: 'Status unknown' };
+
+/** Where a member stands apart from everyone under the power tags, if so. */
+export type MemberGroup = 'offline' | 'unknown' | undefined;
+
+/**
+ * Whether the list is to stand apart those who are offline. Only a
+ * homeserver that says so of somebody else keeps presence for this room at
+ * all: until then, and where none does, the members stand under their power
+ * tags alone, and nobody under "Offline". It starts once everyone in view
+ * was answered for, so that the list is laid out once, and stays from then
+ * on (`already`), so that no row moves back for a presence that was read
+ * again.
+ */
+export const presenceSplitsMembers = (
+  presence: ReadonlyMap<string, Presence | undefined>,
+  inView: readonly string[],
+  ownUserId: string,
+  already: boolean
+): boolean =>
+  already ||
+  (inView.every((userId) => presence.has(userId)) &&
+    [...presence].some(([userId, state]) => userId !== ownUserId && state === Presence.Offline));
+
+/**
+ * Where a member stands by their presence once the list is split: under
+ * "Offline" only when the homeserver said that they are.
+ */
+export const memberGroup = (presence: Presence | undefined): MemberGroup => {
+  if (presence === undefined) return 'unknown';
+  return presence === Presence.Offline ? 'offline' : undefined;
+};
 
 /**
  * Lays the members out under their power tags, the most powerful first. The
- * members keep the order they come in within a tag. Given `isOffline`, the
- * members it picks follow everyone else under an "Offline" heading, in the
+ * members keep the order they come in within a tag. Given `groupOf`, the
+ * members it calls offline follow everyone else under an "Offline" heading,
+ * and then those nothing is known of under one of their own, both in the
  * chosen `order` (as before, also when a search ordered them by match).
  */
 export const memberListItems = (
   members: readonly Member[],
   creators: ReadonlySet<string>,
   getTag: (userId: string) => MemberPowerTag,
-  isOffline?: (userId: string) => boolean,
+  groupOf?: (userId: string) => MemberGroup,
   order?: (a: Member, b: Member) => number
 ): MemberListItem[] => {
-  if (isOffline) {
-    const offline = members.filter((member) => isOffline(member.userId));
-    if (offline.length > 0) {
-      const online = members.filter((member) => !isOffline(member.userId));
-      const items = memberListItems(online, creators, getTag);
-      if (order) offline.sort(order);
-      items.push({ ...OFFLINE_TAG, count: offline.length }, ...offline);
-      return items;
-    }
+  if (groupOf) {
+    const of = (group: MemberGroup) => members.filter((member) => groupOf(member.userId) === group);
+    const items = memberListItems(of(undefined), creators, getTag);
+    [
+      { tag: OFFLINE_TAG, apart: of('offline') },
+      { tag: UNKNOWN_TAG, apart: of('unknown') },
+    ].forEach(({ tag, apart }) => {
+      if (apart.length === 0) return;
+      if (order) apart.sort(order);
+      items.push({ ...tag, count: apart.length }, ...apart);
+    });
+    return items;
   }
 
   // Creators have no level of their own: they outrank every level.

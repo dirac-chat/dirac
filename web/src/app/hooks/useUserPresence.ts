@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAccount, useReplica, useSignIn } from '../../backend/hooks';
-import { KeyedStore, StoreFor, stableKey } from '../../backend/replica';
+import { KeyedStore, StoreFor, ValueStore, stableKey } from '../../backend/replica';
 import { StreamName } from '../../backend/client';
-import { Streams, UserPresence as BackendPresence } from '../../backend/protocol.gen';
+import { OwnPresence, Streams, UserPresence as BackendPresence } from '../../backend/protocol.gen';
 import { usePageVisible } from './usePageVisible';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
-import { Presence, UserPresence, currentPresence } from './presenceState';
+import { Presence, UserPresence, currentPresence, keepPresence } from './presenceState';
 
 /**
  * Whether presence is to be asked about now: while the page shows, unless
@@ -29,6 +29,7 @@ const PRESENCE_LINGER = 100;
 const NONE: readonly BackendPresence[] = [];
 const noSubscribe = () => () => {};
 const noItems = () => NONE;
+const noValue = () => undefined;
 
 /**
  * Keeps a presence stream open while `params` is given, and closes it soon
@@ -61,12 +62,26 @@ export const usePresenceStream = <S extends Extract<StreamName, 'presence' | 'ow
   return store;
 };
 
+const OWN = {};
+
+/**
+ * What the account's homeserver makes of its presence: that it keeps none,
+ * or does not take it. `undefined` until the backend said.
+ */
+export const useOwnPresence = (): OwnPresence | undefined => {
+  const store = usePresenceStream('ownPresence', OWN) as unknown as
+    | ValueStore<OwnPresence>
+    | undefined;
+  return useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.get ?? noValue);
+};
+
 const usePresenceStore = (params: Streams['presence']['params'] | undefined) =>
   usePresenceStream('presence', params) as unknown as KeyedStore<BackendPresence> | undefined;
 
 /**
  * A user's presence while it is on screen, as a profile shows it. Nothing is
- * asked while the page is hidden.
+ * asked while the page is hidden; what was last known stays until the next
+ * answer.
  */
 export const useUserPresence = (userId: string): UserPresence | undefined => {
   const wanted = usePresenceWanted();
@@ -76,7 +91,14 @@ export const useUserPresence = (userId: string): UserPresence | undefined => {
     [store, userId]
   );
   const get = useCallback(() => store?.get(userId), [store, userId]);
-  const item = useSyncExternalStore(subscribe, get);
+  const answer = useSyncExternalStore(subscribe, get);
+  const account = useAccount();
+  const last = useRef<{ account?: string; item?: BackendPresence }>({});
+  const kept = last.current.account === account ? last.current.item : undefined;
+  const item = answer ?? (kept?.userId === userId ? kept : undefined);
+  useEffect(() => {
+    last.current = { account, item };
+  }, [account, item]);
   return useMemo(() => {
     const presence = currentPresence(item);
     return item && presence
@@ -97,12 +119,14 @@ const SHOWN_SETTLE = 300;
  * The presence of a room's members while its member list is on screen:
  * every joined member is asked about, the ones in `shown` (the rows in view)
  * first, and the rows in view also when they are not joined. Members not
- * heard from yet are left out. Nothing is asked while the page is hidden.
+ * answered for yet are left out, and those answered for with nothing have no
+ * presence ([`keepPresence`]). Nothing is asked while the page is hidden:
+ * what was last known stays until the next answer.
  */
 export const useRoomPresence = (
   roomId: string,
   shown: readonly string[]
-): ReadonlyMap<string, Presence> => {
+): ReadonlyMap<string, Presence | undefined> => {
   const wanted = usePresenceWanted();
   const store = usePresenceStore(wanted ? { roomId } : undefined);
 
@@ -121,16 +145,23 @@ export const useRoomPresence = (
   // those in view who are not, such as invited members.
   const joined = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.all ?? noItems);
   const inView = useSyncExternalStore(rows?.subscribe ?? noSubscribe, rows?.all ?? noItems);
-  return useMemo(
-    () =>
-      new Map(
-        [...inView, ...joined].flatMap((item) => {
-          const presence = currentPresence(item);
-          return presence ? [[item.userId, presence] as const] : [];
-        })
-      ),
-    [joined, inView]
+  const account = useAccount();
+  const key = `${account}/${roomId}`;
+  const last = useRef<{ key: string; presence: ReadonlyMap<string, Presence | undefined> }>(
+    undefined
   );
+  const presence = useMemo(
+    () =>
+      keepPresence(last.current?.key === key ? last.current.presence : new Map(), [
+        ...inView,
+        ...joined,
+      ]),
+    [joined, inView, key]
+  );
+  useEffect(() => {
+    last.current = { key, presence };
+  }, [key, presence]);
+  return presence;
 };
 
 export const usePresenceLabel = (): Record<Presence, string> =>

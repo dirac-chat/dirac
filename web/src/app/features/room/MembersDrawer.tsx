@@ -48,20 +48,23 @@ import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PopOut } from '../../components/popout';
 import { useTypingUsers } from '../../hooks/useTypingUsers';
+import { useAccount } from '../../../backend/hooks';
 import { Member, RoomDetails } from '../../../backend/protocol.gen';
 import { memberName, useMembers } from '../../hooks/useMembers';
 import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useGetPowerTag } from '../../hooks/usePowerTags';
 import { AvatarPresence, PresenceBadge } from '../../components/presence';
-import { Presence, useRoomPresence } from '../../hooks/useUserPresence';
+import { Presence, useOwnPresence, useRoomPresence } from '../../hooks/useUserPresence';
 import { presenceForGrouping } from '../../hooks/presenceState';
 import {
   MEMBER_FILTERS,
   MEMBER_ORDERS,
   isMemberListHeader,
+  memberGroup,
   memberListItems,
   memberSearchStrings,
+  presenceSplitsMembers,
 } from './memberList';
 
 const FILTER_NAMES = MEMBER_FILTERS.map((filter) => filter.name);
@@ -117,17 +120,15 @@ function MemberDrawerHeader({ joinedCount, onClose }: MemberDrawerHeaderProps) {
 
 type MemberItemProps = {
   member: Member;
-  /** `undefined` until the homeserver said: shown as offline. */
+  /** `undefined` while nothing is known of it, which is not offline. */
   presence?: Presence;
-  /** Presence is turned off: nobody is shown as offline either. */
-  noPresence?: boolean;
   onClick: MouseEventHandler<HTMLButtonElement>;
   pressed?: boolean;
   typing?: boolean;
 };
-function MemberItem({ member, presence, noPresence, onClick, pressed, typing }: MemberItemProps) {
+function MemberItem({ member, presence, onClick, pressed, typing }: MemberItemProps) {
   const name = memberName(member, member.userId);
-  const offline = !noPresence && (!presence || presence === Presence.Offline);
+  const offline = presence === Presence.Offline;
 
   return (
     <MenuItem
@@ -234,8 +235,10 @@ function MemberList({
   // then every other joined member.
   const [inView, setInView] = useState<readonly string[]>(NOBODY);
   const presence = useRoomPresence(roomId, inView);
+  const ownPresence = useOwnPresence();
+  const ownUserId = useAccount();
   // As before, members are grouped by presence only in the list of joined
-  // members, where everyone not known to be online sits under "Offline".
+  // members.
   const [showPresence] = useSetting(settingsAtom, 'showPresence');
   // While the pointer is over the list, or it scrolled a moment ago, rows
   // keep their groups: a change of presence shows in the row's badge, and
@@ -271,23 +274,31 @@ function MemberList({
     }),
     [releaseSoon]
   );
-  const lastGrouped = useRef<ReadonlyMap<string, Presence> | undefined>(undefined);
+  const lastGrouped = useRef<typeof presence | undefined>(undefined);
   const grouping = presenceForGrouping(presence, held, lastGrouped.current);
   useEffect(() => {
     lastGrouped.current = grouping;
   }, [grouping]);
-  const isOffline = useMemo(
+  // Whether the list stands apart those who are offline, from when the
+  // homeserver first said so of someone until it turns out to keep none.
+  const hasSplit = useRef(false);
+  const split =
+    !ownPresence?.disabled && presenceSplitsMembers(grouping, inView, ownUserId, hasSplit.current);
+  useEffect(() => {
+    hasSplit.current = split;
+  }, [split]);
+  const groupOf = useMemo(
     () =>
-      showPresence && filter === MEMBER_FILTERS[0]
-        ? (userId: string) => (grouping.get(userId) ?? Presence.Offline) === Presence.Offline
+      split && showPresence && filter === MEMBER_FILTERS[0]
+        ? (userId: string) => memberGroup(grouping.get(userId))
         : undefined,
-    [showPresence, filter, grouping]
+    [split, showPresence, filter, grouping]
   );
 
   const shownMembers = result ? result.items : sortedMembers;
   const listItems = useMemo(
-    () => memberListItems(shownMembers, creators, getPowerTag, isOffline, order.compare),
-    [shownMembers, creators, getPowerTag, isOffline, order]
+    () => memberListItems(shownMembers, creators, getPowerTag, groupOf, order.compare),
+    [shownMembers, creators, getPowerTag, groupOf, order]
   );
 
   const virtualizer = useVirtualizer({
@@ -551,7 +562,6 @@ function MemberList({
                     <MemberItem
                       member={item}
                       presence={presence.get(item.userId)}
-                      noPresence={!showPresence}
                       onClick={handleMemberClick}
                       pressed={openProfileUserId === item.userId}
                       typing={typing.includes(item.userId)}

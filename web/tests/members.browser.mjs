@@ -417,7 +417,9 @@ const run = async (page) => {
   assert.equal(othersSince(offFrom), 0, 'presence checks with presence off');
   await page.keyboard.press('Escape');
   await setShowPresence(true);
-  await drawer.getByText('Offline — 1').waitFor(PRESENCE_PATIENCE);
+  // Loaded again, Dirac has only their last message to go by besides the
+  // homeserver: someone who wrote in the last five minutes counts as there.
+  await drawer.getByText('Offline — 1').waitFor({ timeout: 330_000 });
   await row(friend.userId).click();
   await presenceIn(profile, 'offline').waitFor(PRESENCE_PATIENCE);
 

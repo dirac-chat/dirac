@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Presence, currentPresence, presenceForGrouping, profileBadge } from './presenceState';
+import {
+  Presence,
+  currentPresence,
+  keepPresence,
+  presenceForGrouping,
+  profileBadge,
+} from './presenceState';
 
 test('the last answer shows until a newer one comes', () => {
   assert.equal(currentPresence({ presence: 'online', stale: false }), Presence.Online);
@@ -35,4 +41,26 @@ test('a held list groups as it last did, so that no row moves under the pointer'
   assert.equal(presenceForGrouping(now, false, before), now);
   // Nothing grouped yet: the current one.
   assert.equal(presenceForGrouping(now, true, undefined), now);
+});
+
+test('a member list keeps what it knew while its streams begin again', () => {
+  const answer = (userId: string, presence: 'online' | 'offline' | 'unknown') => ({
+    userId,
+    presence,
+    stale: false,
+  });
+  const first = keepPresence(new Map(), [
+    answer('@a:x.org', 'online'),
+    answer('@b:x.org', 'offline'),
+  ]);
+  // The page was hidden: no answer says nothing about anybody.
+  assert.deepEqual([...keepPresence(first, [])], [...first]);
+  const later = keepPresence(first, [answer('@b:x.org', 'online')]);
+  assert.equal(later.get('@a:x.org'), Presence.Online);
+  assert.equal(later.get('@b:x.org'), Presence.Online);
+  // Answered for with nothing: known to be unknown, not offline.
+  const unknown = keepPresence(later, [answer('@a:x.org', 'unknown')]);
+  assert.equal(unknown.has('@a:x.org'), true);
+  assert.equal(unknown.get('@a:x.org'), undefined);
+  assert.equal(unknown.has('@c:x.org'), false);
 });

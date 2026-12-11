@@ -70,6 +70,10 @@ pub struct PresenceParams {
 pub struct OwnPresence {
     pub presence: PresenceState,
     /// The homeserver keeps no presence: nobody sees anyone's, and the
-    /// backend no longer asks.
+    /// backend no longer asks, but now and then whether that changed.
     pub disabled: bool,
+    /// The homeserver has refused what the backend tells it about the
+    /// account, or not answered, or gone on as before, for minutes: others
+    /// may see the account as offline while it is in use.
+    pub untold: bool,
 }

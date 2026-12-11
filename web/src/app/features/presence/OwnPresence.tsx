@@ -24,7 +24,10 @@ const useInUse = () => {
       const now = performance.now();
       if (now - last < IN_USE_EVERY) return;
       last = now;
-      command('presence.inUse', {}).catch(() => undefined);
+      // Not told after all: the next input tells again.
+      command('presence.inUse', {}).catch(() => {
+        last = -Infinity;
+      });
     };
     // A window that starts hidden (the tray) is not the user at it.
     if (document.visibilityState !== 'hidden' && document.hasFocus()) tell();

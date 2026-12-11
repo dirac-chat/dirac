@@ -6,9 +6,12 @@ import {
   MEMBER_FILTERS,
   MEMBER_ORDERS,
   isMemberListHeader,
+  memberGroup,
   memberListItems,
   memberSearchStrings,
+  presenceSplitsMembers,
 } from './memberList';
+import { Presence } from '../../hooks/presenceState';
 
 const member = (userId: string, fields: Partial<Member> = {}): Member => ({
   userId,
@@ -140,18 +143,27 @@ test('a search matches the user ID only when the query looks like one', () => {
   ]);
 });
 
-test('offline members follow everyone else under their own heading', () => {
+test('offline members follow everyone else, and then those nothing is known of', () => {
   const members = [
     member('@kzt:example.org'),
     member('@wob:example.org', { powerLevel: 100 }),
     member('@yrr:example.org'),
     member('@plo:example.org', { powerLevel: 100 }),
+    member('@new:example.org'),
   ];
   const tag = (userId: string) =>
     userId === '@wob:example.org' || userId === '@plo:example.org' ? ADMIN : MEMBER;
-  const offline = new Set(['@wob:example.org', '@yrr:example.org']);
+  const presence = new Map<string, Presence | undefined>([
+    ['@kzt:example.org', Presence.Online],
+    ['@wob:example.org', Presence.Offline],
+    ['@yrr:example.org', Presence.Offline],
+    ['@plo:example.org', Presence.Unavailable],
+    ['@new:example.org', undefined],
+  ]);
   assert.deepEqual(
-    describe(memberListItems(members, new Set(), tag, (userId) => offline.has(userId))),
+    describe(
+      memberListItems(members, new Set(), tag, (userId) => memberGroup(presence.get(userId)))
+    ),
     [
       'Admin — 1',
       '@plo:example.org',
@@ -160,10 +172,12 @@ test('offline members follow everyone else under their own heading', () => {
       'Offline — 2',
       '@wob:example.org',
       '@yrr:example.org',
+      'Status unknown — 1',
+      '@new:example.org',
     ]
   );
   assert.deepEqual(
-    describe(memberListItems(members, new Set(), tag, () => false)),
+    describe(memberListItems(members, new Set(), tag, () => undefined)),
     describe(memberListItems(members, new Set(), tag))
   );
 });
@@ -176,10 +190,9 @@ test('offline members found by a search keep the chosen order', () => {
     member('@b2:example.org'),
     member('@r4:example.org'),
   ];
-  const online = new Set(['@b2:example.org']);
-  const isOffline = (userId: string) => !online.has(userId);
+  const groupOf = (userId: string) => (userId === '@b2:example.org' ? undefined : 'offline');
   const zToA = MEMBER_ORDERS[1].compare;
-  assert.deepEqual(describe(memberListItems(found, new Set(), () => MEMBER, isOffline, zToA)), [
+  assert.deepEqual(describe(memberListItems(found, new Set(), () => MEMBER, groupOf, zToA)), [
     'Member — 1',
     '@b2:example.org',
     'Offline — 3',
@@ -187,4 +200,45 @@ test('offline members found by a search keep the chosen order', () => {
     '@r4:example.org',
     '@d1:example.org',
   ]);
+});
+
+test('the list splits only once the homeserver said of someone else that they are offline', () => {
+  const me = '@me:example.org';
+  const ada = '@ada:example.org';
+  const bea = '@bea:example.org';
+  const splits = (
+    entries: [string, Presence | undefined][],
+    inView = entries.map(([userId]) => userId),
+    already = false
+  ) => presenceSplitsMembers(new Map(entries), inView, me, already);
+
+  assert.equal(splits([]), false);
+  // A homeserver without presence: the account itself, and whoever writes.
+  assert.equal(
+    splits([
+      [me, Presence.Online],
+      [ada, Presence.Online],
+      [bea, undefined],
+    ]),
+    false
+  );
+  // An answer about the account itself says nothing of anyone else.
+  assert.equal(
+    splits([
+      [me, Presence.Offline],
+      [ada, undefined],
+    ]),
+    false
+  );
+  assert.equal(
+    splits([
+      [me, Presence.Online],
+      [ada, Presence.Offline],
+    ]),
+    true
+  );
+  // Not while someone in view is still to be answered for.
+  assert.equal(splits([[ada, Presence.Offline]], [ada, bea]), false);
+  // Once split, it stays so: nobody moves back for an answer read again.
+  assert.equal(splits([[ada, Presence.Online]], [ada], true), true);
 });

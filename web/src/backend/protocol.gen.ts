@@ -1495,9 +1495,15 @@ export type NotifiedMessage = { roomId: string, eventId: string, threadRootId?: 
 export type OwnPresence = { presence: PresenceState,
 /**
  * The homeserver keeps no presence: nobody sees anyone's, and the
- * backend no longer asks.
+ * backend no longer asks, but now and then whether that changed.
  */
-disabled: boolean, };
+disabled: boolean,
+/**
+ * The homeserver has refused what the backend tells it about the
+ * account, or not answered, or gone on as before, for minutes: others
+ * may see the account as offline while it is in use.
+ */
+untold: boolean, };
 
 export type PaginateParams = { roomId: string, focus: Focus,
 /**
