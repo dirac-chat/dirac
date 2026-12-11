@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.5] - 2026-12-10
+
 - Messages from someone you ignore no longer show in a thread you open later, or in the pinned messages list. The pin itself stays, and the message comes back in its place if you stop ignoring them.
 - A browser without Web Locks is told that Dirac cannot run there, instead of letting an older and a newer version of Dirac in two tabs use the same account at once.
 - The pinned messages list changes in place when a message is pinned or unpinned, instead of emptying and loading again.
@@ -14,12 +16,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Search no longer says "No results" for a moment before its results show, while this device's search index is still opening or while a new search runs after one that found nothing: it says "Searching…" until the search answers.
 - The `@` suggestions in the composer list first the people who spoke in the room most recently, or whom you mentioned there in a message you sent, newest first, instead of putting someone who never says anything at the top. Names that start with what you typed still come before other matches. A suggestion you pick and then delete before sending does not count. Dirac keeps who spoke when on your device only.
 - Your presence follows whether you use Dirac: you show as online while you use it, and as idle once you have not used it for ten minutes. While Dirac runs, you are never shown as offline just because no window shows it: the desktop app closed to the tray, a minimized window and a hidden browser tab all show you as idle. You show as offline once Dirac quits or you sign out. On Android, the app in the background lets you go offline, so that it does not keep running only for your presence. A status message set in another app is kept.
-- Search shows its first results as soon as either this device's index or the homeserver answers, instead of waiting for the slower of the two. Results that come later go in where their order puts them without moving the one under your pointer or at the top of the list, and the header says "Searching…" until the first results arrive instead of "0+ total results".
 - After a web update moves an open tab to the new version, or the connection to a Dirac server comes back, Settings > Devices and the shields in the sidebar keep showing what they showed, marked while it is checked again, instead of going back to loading; the unverified-devices shield no longer appears for a moment while the list is read again.
 - Device verification no longer flickers to Unknown or “Checking…” after a reconnect or a change to your devices’ keys: Settings > Devices, the shield in the sidebar, the result of a verification and the Message Keys status keep what was last known, with a small mark while it is checked again, and Verify, Try Again and signing out wait for the new answer. A sign-out password you are typing is no longer lost when the device list refreshes. If the check does not answer, the status says it could not check and tries again, and Set Up Recovery explains when this device must be verified first instead of setting recovery up.
-
-## [v2.0.0-alpha.5] - 2026-12-10
-
 - Search shows its first results as soon as either this device's index or the homeserver answers, instead of waiting for the slower of the two. Results that come later go in where their order puts them without moving the one under your pointer or at the top of the list, and the header says "Searching…" until the first results arrive instead of "0+ total results".
 - The room's header, with its search bar, runs across the whole room above the member list and the search results, which start below it, instead of the search bar looking like the top of the member list.
 - The notifications inbox no longer drops a room's messages from the list, or turns their quoted replies back to loading, each time a new message or read receipt arrives in that room: what is listed stays in place, and a message leaves only once it is read, deleted, or its room left. The message you are looking at stays where it is when newer ones arrive above it.
