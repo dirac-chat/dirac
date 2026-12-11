@@ -176,7 +176,10 @@ const NEWEST_GAP_FILLS: usize = 8;
 /// gap between them and the sync's (see `RoomEventCache::hold`): a
 /// back-pagination goes on from the oldest loaded event, and does not reach
 /// what the gap left out. What was written while the device was off is right
-/// above the newest events, where the room opens.
+/// above the newest events, where the room opens. The gap can also be after
+/// every loaded event, when the sync brought none of what it skipped (the
+/// homeserver leaves out what an ignored user wrote last): then nothing on
+/// screen can mark it, and only this fills it.
 pub(super) async fn fill_newest_gap(
     cache: &matrix_sdk::event_cache::RoomEventCache,
     count: usize,
@@ -194,14 +197,11 @@ pub(super) async fn fill_newest_gap(
         if newest.events_after.len() >= count {
             return Ok(());
         }
-        let Some(first) = newest.events_after.first() else {
-            return Ok(());
-        };
         // `NoGap` when another fill (the UI's, another reader's) changed it
         // meanwhile: the gaps are read again.
         cache
             .pagination()
-            .fill_gap_before(first, batch)
+            .fill_gap(&newest.token, batch)
             .await
             .context("loading the missing messages")?;
         let _ = gaps_changed.send(cache.room_id().to_owned());
@@ -1736,6 +1736,14 @@ impl Active {
                     }
                 } => {
                     let recheck = match update {
+                        // A sync that skipped messages and brought none: no
+                        // row changes, but the gap is there to fill.
+                        Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update))
+                            if update.diffs.is_empty() =>
+                        {
+                            fill_short_gap(&inner_gaps().await);
+                            continue;
+                        }
                         Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update)) => {
                             let redacted: HashSet<String> = update
                                 .diffs

@@ -380,11 +380,11 @@ async fn read_target(room: &Room, threads: Option<&[OwnedEventId]>) -> Option<Ow
             .inner_gaps()
             .await
             .ok()
-            .and_then(|gaps| gaps.last()?.events_after.first().cloned());
-        if let Some(first) = newest_gap {
+            .and_then(|gaps| gaps.last().map(|gap| gap.token.clone()));
+        if let Some(token) = newest_gap {
             if cache
                 .pagination()
-                .fill_gap_before(&first, MAIN_PAGE)
+                .fill_gap(&token, MAIN_PAGE)
                 .await
                 .is_err()
             {

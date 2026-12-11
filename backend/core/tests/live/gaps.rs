@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use dirac_protocol::timeline::FillGapParams;
 
 use super::{
-    Focus, OtherClient, PaginateParams, Ui, Value, data_dir, json, json_of, live, live_timeline,
-    login, messages, p, start, tokio,
+    Focus, OtherClient, PaginateParams, Proxy, Ui, Value, Verdict, data_dir, json, json_of, live,
+    live_timeline, login, messages, p, start, tokio,
 };
 use dirac_protocol::{
     rooms::{JoinParams, UsersParams},
@@ -401,6 +401,103 @@ async fn an_open_room_keeps_its_rows_over_a_sync_started_again() {
         "a sync started again made a gap"
     );
     assert_eq!(shown(&replica.list), now);
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sync can tell that it skipped messages and bring none: the homeserver
+/// leaves out what someone ignored wrote last. Nothing on screen can mark what
+/// is missing then, so it comes in by itself, below the rows shown, which stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_room_fills_a_gap_after_its_newest_message_by_itself() {
+    const BEFORE: usize = 30;
+    // Written while the device does not sync, and left out of every answer
+    // from then on: more than a sync brings back.
+    const LEFT_OUT: usize = 120;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= GAP_ACCOUNTS.end,
+        "this test needs accounts {GAP_ACCOUNTS:?}"
+    );
+    let proxy = Proxy::start(&homeserver, move |request| {
+        let left_out = |event: &Value| event["content"]["body"] == "left out";
+        if request.path.ends_with("/sync") {
+            return Verdict::Edit(Box::new(move |status, mut body| {
+                if let Some(rooms) = body.get_mut("rooms").and_then(Value::as_object_mut) {
+                    for room in rooms.values_mut() {
+                        if let Some(timeline) =
+                            room.get_mut("timeline").and_then(Value::as_array_mut)
+                        {
+                            timeline.retain(|event| !left_out(event));
+                        }
+                    }
+                }
+                (status, body)
+            }));
+        }
+        if request.path.ends_with("/messages") {
+            return Verdict::Edit(Box::new(move |status, mut body| {
+                if let Some(chunk) = body.get_mut("chunk").and_then(Value::as_array_mut) {
+                    chunk.retain(|event| !left_out(event));
+                }
+                (status, body)
+            }));
+        }
+        Verdict::Forward
+    })
+    .await;
+    let writer = OtherClient::login(&homeserver, &accounts[GAP_ACCOUNTS.start]).await;
+    let dir = data_dir("gap-after");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let reader = login(&mut ui, &proxy.url, &accounts[GAP_ACCOUNTS.start + 2]).await;
+    let texts: Vec<_> = (0..BEFORE)
+        .map(|index| (&writer, format!("before {index}")))
+        .collect();
+    let (room_id, timeline, before) = open_room(&mut ui, &reader, &writer, &[], &texts).await;
+    let cleared = ui.replica(timeline).cleared;
+    let run = std::process::id();
+
+    backend.set_background(true);
+    ui.pump(std::time::Duration::from_secs(2)).await;
+    for index in 0..5 {
+        send(
+            &writer,
+            &room_id,
+            format!("away {index}"),
+            format!("gap-after-{run}-{index}"),
+        )
+        .await;
+    }
+    for index in 0..LEFT_OUT {
+        send(
+            &writer,
+            &room_id,
+            "left out".to_owned(),
+            format!("gap-after-out-{run}-{index}"),
+        )
+        .await;
+    }
+    backend.set_background(false);
+    let now = ui
+        .wait(timeline, "the messages the sync skipped", |r| {
+            let rows = shown(&r.list);
+            (rows.len() == BEFORE + 5).then_some(rows)
+        })
+        .await;
+    assert_eq!(&now[..BEFORE], &before[..], "the rows shown before stay");
+    let away: Vec<&str> = now[BEFORE..].iter().map(|(_, body)| &**body).collect();
+    assert_eq!(away, ["away 0", "away 1", "away 2", "away 3", "away 4"]);
+    assert_eq!(
+        ui.replica(timeline).cleared,
+        cleared,
+        "the timeline was cleared"
+    );
 
     drop(ui);
     backend.shutdown().await;
