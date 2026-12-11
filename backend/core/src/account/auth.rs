@@ -6267,6 +6267,85 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The service worker's renewal of a token it found refused never renews
+    /// twice: one asked while another renewal is under way waits for it,
+    /// and one asked once it ended finds the token replaced and sends
+    /// nothing. Between its look at the token and the refresh lock nothing
+    /// else runs (no await), so no renewal can end in between.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_media_renewal_never_renews_a_token_already_replaced() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let started = Arc::new(tokio::sync::Notify::new());
+        let received = started.clone();
+        let renewals = Arc::new(AtomicUsize::new(0));
+        let counted = renewals.clone();
+        let (answer, hold) = std::sync::mpsc::channel();
+        let hold = Mutex::new(hold);
+        let (account, active, dir, _) = signed_in_asking(
+            |request| {
+                (request.method == "POST" && request.path == "/_matrix/client/v3/login").then(
+                    || {
+                        (
+                            200,
+                            json!({
+                                "user_id": "@me:example.org",
+                                "device_id": "DEVICE",
+                                "access_token": "access-first",
+                                "refresh_token": "refresh-first",
+                            }),
+                        )
+                    },
+                )
+            },
+            move |request| {
+                if request.path != "/_matrix/client/v3/refresh" {
+                    return None;
+                }
+                let renewal = counted.fetch_add(1, Ordering::SeqCst);
+                if renewal == 0 {
+                    received.notify_one();
+                    hold.lock().unwrap().recv_timeout(WAIT).unwrap();
+                }
+                Some((
+                    200,
+                    json!({
+                        "access_token": format!("access-{renewal}"),
+                        "refresh_token": format!("refresh-{renewal}"),
+                    }),
+                ))
+            },
+        )
+        .await;
+        let client = active.client.clone();
+        let refreshing = tokio::spawn(async move { client.refresh_access_token().await });
+        tokio::time::timeout(WAIT, started.notified())
+            .await
+            .expect("the homeserver is renewing the session");
+
+        // Asked while the renewal is under way: it waits for that one.
+        let during = tokio::spawn(account.renew_media_session(None, "access-first".to_owned()));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!during.is_finished(), "it waits for the renewal under way");
+        answer.send(()).unwrap();
+        refreshing.await.unwrap().expect("renewed");
+        tokio::time::timeout(WAIT, during)
+            .await
+            .expect("it ends with the renewal")
+            .unwrap()
+            .expect("the media session is handed the new token");
+        assert_eq!(active.client.access_token().as_deref(), Some("access-0"));
+
+        // Asked after it, for the token it replaced: nothing is sent.
+        account
+            .renew_media_session(None, "access-first".to_owned())
+            .await
+            .expect("the media session is handed the new token");
+        assert_eq!(renewals.load(Ordering::SeqCst), 1, "renewed once");
+        assert_eq!(active.client.access_token().as_deref(), Some("access-0"));
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Before the process is ended from outside (Android's restart), a
     /// renewal under way is stored, and no other renewal goes out after it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
