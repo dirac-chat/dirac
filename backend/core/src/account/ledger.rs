@@ -198,6 +198,8 @@ pub(crate) struct Memory {
     receipts_seen: BTreeSet<Slot>,
     own_seen: HashSet<OwnedEventId>,
     server_read_seen: usize,
+    /// The newest event of the account's own met, for the room's record.
+    own_newest: Option<OwnedEventId>,
 }
 
 /// What one count of a room gives.
@@ -1784,6 +1786,16 @@ impl Book {
             return Some("other rules, name or kind");
         };
         restored.membership = membership;
+        // What read the room is as the record had it: a receipt, an event
+        // of the account's own or a read on the homeserver's list it did not
+        // have is a read, and a record's estimate made since the read before
+        // it holds the counts up as before the restart (`floor_of`).
+        let reads = self
+            .reads_last
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        restored.counting.reads = reads;
+        restored.counting.estimated_at = if restored.estimate_current { reads } else { 0 };
         // Under the room's lock and what the syncs applied, as a count: a
         // count of this run, or a sync of it taken in, comes first.
         let memory = self.memory(room_id);
@@ -1819,6 +1831,11 @@ impl Book {
                 .iter()
                 .map(|counted| (counted.id.clone(), counted.clone()))
                 .collect(),
+            reads,
+            last_reads: if restored.parts_current { reads } else { 0 },
+            receipts_seen: restored.counting.receipts.iter().cloned().collect(),
+            own_seen: restored.own_newest.iter().cloned().collect(),
+            own_newest: restored.own_newest.clone(),
             ..Memory::default()
         };
         {
@@ -1834,6 +1851,7 @@ impl Book {
                     .or_default()
                     .extend(restored.server_read);
             }
+            memory.server_read_seen = self.server_read(room_id).len();
             self.restored.lock().unwrap().insert(room_id.to_owned());
             published.insert(room_id.to_owned(), restored.counting);
         }
@@ -2035,6 +2053,8 @@ impl Book {
                         server_read: &server_read,
                         receipts: &counting.receipts,
                         marked_unread: room.is_marked_unread(),
+                        parts_current: memory.reads != 0 && memory.last_reads == memory.reads,
+                        own_newest: memory.own_newest.as_ref(),
                     },
                 ))
             }
@@ -2181,6 +2201,7 @@ impl Book {
         }
         if let Some(own) = &walk.own_newest {
             read_since |= memory.own_seen.insert(own.clone());
+            memory.own_newest = Some(own.clone());
         }
         if server_read.len() > memory.server_read_seen {
             memory.server_read_seen = server_read.len();

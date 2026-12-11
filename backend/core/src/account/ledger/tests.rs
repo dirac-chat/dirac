@@ -1245,6 +1245,55 @@ async fn r4_a_stale_sample_met_again_takes_nothing_back() {
     assert_eq!(counting.floor, None);
 }
 
+/// What the room showed outlasts a restart: the record keeps the floor, and
+/// the count after the restart, with the sample gone and its newest event
+/// not loaded, shows it until something reads the room.
+#[tokio::test(flavor = "multi_thread")]
+async fn r4_what_was_shown_outlasts_a_restart() {
+    let mut lab = Lab::on_disk_held("floor", owned_room_id!("!floor:example.org"), false).await;
+    lab.split(true);
+    let shown = |lab: &Lab, counting: &Counting| {
+        super::as_unread(&lab.rules, &lab.room(), counting).messages
+    };
+    // As in `r4_a_stale_sample_met_again_takes_nothing_back`: 5 shown, of
+    // which the sample met again only takes in 3.
+    let one = lab.message("$one");
+    lab.sync(vec![one.clone()], (3, 0)).await;
+    lab.sample("$one", Some((3, 0)), json!({}), vec![]).await;
+    assert_eq!(shown(&lab, &lab.count().await), 3);
+    let two = lab.message("$two");
+    let three = lab.message("$three");
+    lab.sync_with(vec![two, three], (3, 0), Some("gap"), None)
+        .await;
+    assert_eq!(shown(&lab, &lab.count().await), 5);
+    lab.history("gap", vec![one], Some("older")).await;
+    lab.page_back().await;
+    lab.page_back().await;
+    let counting = lab.count().await;
+    assert!(!counting.pending && !counting.provisional);
+    assert_eq!(counting.counts.notifications + counting.unknown.total, 3);
+    assert_eq!(shown(&lab, &counting), 5);
+    assert!(lab.keep().await);
+
+    lab.restart().await;
+    let restored = lab.book.published(&lab.room_id).expect("restored");
+    assert_eq!(shown(&lab, &restored), 5, "the record shows less");
+    // The first sync of this run, and a count from what the device holds:
+    // nothing read the room.
+    lab.sync(vec![], (3, 0)).await;
+    let counting = lab.count().await;
+    assert!(!lab.book.is_restored(&lab.room_id));
+    assert_eq!(
+        shown(&lab, &counting),
+        5,
+        "the count went down over a restart"
+    );
+    // A receipt reads it.
+    let receipt = lab.receipt("$three", None);
+    lab.sync_with(vec![], (3, 0), None, Some(receipt)).await;
+    assert_eq!(shown(&lab, &lab.count().await), 0);
+}
+
 /// After a read, the last sample's counts stand until the room is sampled
 /// again, and may still count what was read: the next sample's count is
 /// not held up by them.

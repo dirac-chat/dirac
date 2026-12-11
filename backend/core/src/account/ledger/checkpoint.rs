@@ -99,6 +99,21 @@ pub(crate) struct Record {
     receipts: Vec<Slot>,
     /// The user had marked the room unread.
     marked_unread: bool,
+    /// What the room showed at least (`Counting::floor`): it shows that
+    /// after a restart too, until something reads the room.
+    #[serde(default)]
+    floor: Option<(u32, u32, u32)>,
+    /// `unknown` and `parts` were estimated since the last read, and so
+    /// hold the counts after a restart up as they did before it
+    /// (`Counting::estimated_at`).
+    #[serde(default)]
+    estimate_current: bool,
+    #[serde(default)]
+    parts_current: bool,
+    /// The newest event of the account's own met in the room: one newer
+    /// after a restart is a read.
+    #[serde(default)]
+    own_newest: Option<OwnedEventId>,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -177,6 +192,10 @@ pub(crate) struct Restored {
     /// The account's name in the room is not known yet, and the record was
     /// made with its own display name (`Record::restore`).
     pub name_unconfirmed: bool,
+    /// The record's estimates were made since the last read before it.
+    pub estimate_current: bool,
+    pub parts_current: bool,
+    pub own_newest: Option<OwnedEventId>,
 }
 
 /// What a record is made of besides the count.
@@ -187,6 +206,9 @@ pub(crate) struct Stamp<'a> {
     pub server_read: &'a HashSet<OwnedEventId>,
     pub receipts: &'a BTreeSet<Slot>,
     pub marked_unread: bool,
+    /// `parts` were made since the last read.
+    pub parts_current: bool,
+    pub own_newest: Option<&'a OwnedEventId>,
 }
 
 /// The rules and the account's name a room is counted by (`policy`).
@@ -254,6 +276,12 @@ impl Record {
             server_read,
             receipts,
             marked_unread: stamp.marked_unread,
+            floor: counting
+                .floor
+                .map(|floor| (floor.messages, floor.notifications, floor.mentions)),
+            estimate_current: counting.reads != 0 && counting.estimated_at == counting.reads,
+            parts_current: stamp.parts_current,
+            own_newest: stamp.own_newest.cloned(),
         }
     }
 
@@ -331,10 +359,17 @@ impl Record {
                 receipts: receipts.clone(),
                 frontier: Some(receipts),
                 told: 0,
+                // Given by the book as it restores the record.
                 reads: 0,
                 estimated_at: 0,
                 exact: false,
-                floor: None,
+                floor: self
+                    .floor
+                    .map(|(messages, notifications, mentions)| super::Figures {
+                        messages,
+                        notifications,
+                        mentions,
+                    }),
             },
             membership,
             parts: self.parts.map(|(main, threads)| Parts {
@@ -343,6 +378,9 @@ impl Record {
             }),
             server_read: self.server_read.into_iter().collect(),
             name_unconfirmed,
+            estimate_current: self.estimate_current,
+            parts_current: self.parts_current,
+            own_newest: self.own_newest,
         })
     }
 
