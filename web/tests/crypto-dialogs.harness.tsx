@@ -105,8 +105,11 @@ backend.handle('verification.accept', () => hold('verification.accept'));
 backend.handle('verification.cancel', () => hold('verification.cancel'));
 backend.handle('verification.scan', () => hold('verification.scan'));
 backend.handle('verification.request', () => hold('verification.request'));
+backend.handle('crypto.requestDeviceVerification', (params) => {
+  api.deviceAsked = params;
+  return hold('crypto.requestDeviceVerification');
+});
 backend.handle('verification.requestUser', () => hold('verification.requestUser'));
-backend.handle('crypto.requestDeviceVerification', () => hold('crypto.requestDeviceVerification'));
 backend.handle('crypto.recover', () => hold('crypto.recover'));
 backend.handle('crypto.cancelReset', () => hold('crypto.cancelReset'));
 backend.handle('crypto.stagedRecoveryKey', () => hold('crypto.stagedRecoveryKey'));
@@ -244,6 +247,8 @@ const api = {
   holdManagement(held: boolean) {
     managementHeld = held;
   },
+  /** What the page last asked of one other device. */
+  deviceAsked: undefined as unknown,
   /** Whether the page asked for a new reset. */
   resetAsked: false,
   /**
@@ -317,6 +322,7 @@ function Page() {
     return (
       <MessageKeysProvider>
         <UnverifiedTab />
+        <AccountVerification named={false} />
       </MessageKeysProvider>
     );
   }

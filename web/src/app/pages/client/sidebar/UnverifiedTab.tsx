@@ -1,4 +1,5 @@
 import React, { useEffect, useReducer, useState } from 'react';
+import { useSetAtom } from 'jotai';
 import { color, Icon, Icons } from 'folds';
 import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
 import * as css from './UnverifiedTab.css';
@@ -21,6 +22,7 @@ import {
   unverifiedOtherDevices,
   verificationCheckDescription,
 } from '../../../features/recovery/recoveryNeed';
+import { openVerificationAtom, signInRequest } from '../../../state/verificationRequest';
 import { useMessageKeys } from '../../../features/recovery/MessageKeysProvider';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import { accountOpening } from '../../../state/backend';
@@ -135,20 +137,50 @@ const useOtherDevicesState = (account: string | undefined) => {
   const label =
     (status === 'error' && 'Could not load device keys.') ||
     (status === 'checking' && 'Device Verification · Loading') ||
-    'Unverified Devices';
+    'Other Devices to Verify';
   return { count, status, label };
 };
+
+/**
+ * Another device of the account asks this one to verify it, or asked and was
+ * not answered in time: opens that verification.
+ */
+function SignInMark({ expired, onClick }: { expired: boolean; onClick: () => void }) {
+  const label = expired ? 'New Sign-In Not Verified' : 'New Sign-In to Verify';
+  return (
+    <button
+      type="button"
+      className={railCss.OtherDevice}
+      data-testid="sign-in-request"
+      data-asks
+      data-expired={expired || undefined}
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+    >
+      <Icon size="50" src={Icons.Monitor} filled />
+    </button>
+  );
+}
 
 function UnverifiedOthersTab({ account }: { account: string | undefined }) {
   const { count, status, label } = useOtherDevicesState(account);
   const [settings, setSettings] = useState(false);
   const closeSettings = () => setSettings(false);
+  const openVerification = useSetAtom(openVerificationAtom);
+  const verification = useStreamValue('verification', {}, account);
+  const request = signInRequest(verification, account);
+  if (request && account && !settings) {
+    return (
+      <SignInMark expired={request === 'expired'} onClick={() => openVerification({ account })} />
+    );
+  }
   return (
     <>
       {(count > 0 || status) && (
         <button
           type="button"
-          className={railCss.Shield}
+          className={railCss.OtherDevice}
           data-testid="unverified-devices-tab"
           data-count={count}
           data-status={status}
@@ -157,7 +189,7 @@ function UnverifiedOthersTab({ account }: { account: string | undefined }) {
           title={count > 0 ? `${label}: ${count}` : label}
           onClick={() => setSettings(true)}
         >
-          <Icon size="50" src={Icons.ShieldUser} filled />
+          <Icon size="50" src={Icons.Monitor} filled />
         </button>
       )}
       {settings && (
@@ -315,6 +347,8 @@ export function AccountShieldMark({
 }
 
 function BackgroundAccountShield({ account, onClick }: { account: string; onClick: () => void }) {
+  const openVerification = useSetAtom(openVerificationAtom);
+  const request = signInRequest(useStreamValue('verification', {}, account), account);
   // Shown as last read, also while it is checked again: it only opens the
   // account.
   const session = useShownSessionVerification(account);
@@ -327,6 +361,17 @@ function BackgroundAccountShield({ account, onClick }: { account: string; onClic
   if (!need && checking && settled) {
     need = 'checking';
     label = verificationCheckDescription(session?.verificationError);
+  }
+  if (request && deviceVerification(session)) {
+    return (
+      <SignInMark
+        expired={request === 'expired'}
+        onClick={() => {
+          openVerification({ account });
+          onClick();
+        }}
+      />
+    );
   }
   if (!need || !label) return null;
   return (

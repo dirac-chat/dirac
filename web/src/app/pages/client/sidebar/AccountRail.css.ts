@@ -235,6 +235,24 @@ export const Shield = style({
   },
 });
 
+// In the shield's place, and not one: another device of the account to
+// verify, and nothing wrong with this one. Filled while it asks for it.
+export const OtherDevice = style([
+  Shield,
+  {
+    color: color.Secondary.Main,
+    selectors: {
+      '&[data-asks=true]': {
+        color: color.Primary.OnMain,
+        backgroundColor: color.Primary.Main,
+      },
+      '[data-active-group=true] > &[data-asks=true]': {
+        backgroundColor: color.Primary.Main,
+      },
+    },
+  },
+]);
+
 // Not known yet, or could not be checked: the shield, dimmed.
 globalStyle(`${Shield}[data-checking=true] > svg`, {
   opacity: 0.55,

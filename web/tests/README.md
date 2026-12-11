@@ -112,6 +112,7 @@ With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both c
 | crypto | `node tests/crypto.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | crypto-dialogs | `node tests/crypto-dialogs.browser.mjs` | 8099 | `CRYPTO_DIALOGS_TEST_URL` | `CRYPTO_DIALOGS_TEST_BROWSER` |
 | phone-pages | `node tests/phone-pages.browser.mjs` | 8099 | `CRYPTO_DIALOGS_TEST_URL` | `CRYPTO_DIALOGS_TEST_BROWSER` |
+| sign-in-request | `node tests/sign-in-request.browser.mjs` | 8099 | `CRYPTO_DIALOGS_TEST_URL` | `CRYPTO_DIALOGS_TEST_BROWSER` |
 | dialog-escape | `node tests/dialog-escape.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | dm-reads | `node tests/dm-reads.browser.mjs` | 8096 (and a free port for its proxy) | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (two) |
 | desktop | `node tests/desktop.webdriver.mjs` | 4444 (tauri-driver) | `WEBDRIVER_URL` | `DIRAC_APP`, `DIRAC_APP_DEV_URL`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_APP_LOG`, `DESKTOP_TEST_SCREENSHOTS`, `XDOTOOL`, `DIRAC_TRACE`, `DIRAC_HANG_DIAG` |
