@@ -66,14 +66,16 @@ pub struct Config {
 pub enum Calls {
     /// No calls, by the owner's explicit choice.
     Off,
-    /// The default: a call's media goes from the browser to the SFU
-    /// directly, as on any web client, so the SFU sees the device's
-    /// address. The call view says so.
+    /// By the owner's explicit choice: a call's media goes from the browser
+    /// to the SFU directly, as on any web client, so the SFU sees the
+    /// device's address. The call view says so.
     Direct,
-    /// Calls go through this server: Element Call's requests and its
-    /// signaling through the server's relay route, and its media through
-    /// the server's TURN relay, so that the call service and the SFU see
-    /// the server's address only.
+    /// The default: calls go through this server, Element Call's requests
+    /// and its signaling through the server's relay route, and its media
+    /// through the server's TURN relay, so that the call service and the SFU
+    /// see the server's address only. Browsers must reach the relay's UDP
+    /// port; a call that cannot fails and says why, never falling back to
+    /// [`Calls::Direct`].
     Relay,
 }
 
@@ -89,9 +91,9 @@ impl Calls {
 
     fn parse(value: Option<String>) -> Result<Self, String> {
         match value.as_deref().map(str::trim) {
-            None | Some("direct") => Ok(Calls::Direct),
+            None | Some("relay") => Ok(Calls::Relay),
+            Some("direct") => Ok(Calls::Direct),
             Some("off") => Ok(Calls::Off),
-            Some("relay") => Ok(Calls::Relay),
             Some(other) => Err(format!(
                 "DIRAC_SERVER_CALLS is direct, relay or off, not {other}"
             )),
@@ -333,8 +335,8 @@ mod tests {
     }
 
     #[test]
-    fn calls_are_direct_unless_the_owner_says_otherwise() {
-        assert_eq!(Calls::parse(None).unwrap(), Calls::Direct);
+    fn calls_go_through_the_server_unless_the_owner_says_otherwise() {
+        assert_eq!(Calls::parse(None).unwrap(), Calls::Relay);
         assert_eq!(Calls::parse(Some("off".into())).unwrap(), Calls::Off);
         assert_eq!(
             Calls::parse(Some(" direct ".into())).unwrap(),

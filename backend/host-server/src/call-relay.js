@@ -10,7 +10,12 @@
 //   the server's socket relay;
 // - with calls `relay`, a peer connection uses the server's TURN relay
 //   only, for every candidate (iceTransportPolicy "relay"), so that the
-//   call's server sees the server's address and never this device's;
+//   call's server sees the server's address and never this device's. As the
+//   frame loads, a probe asks that relay for an address; when none comes
+//   within PROBE_MS (its UDP port not published, or blocked on the way), the
+//   frame tells the app ("dirac-call-relay-unreachable"), which ends the
+//   call and says why, and no peer connection is made: the call never falls
+//   back to a direct one;
 // - with calls `direct`, the media goes to the call's server directly, which
 //   sees this device's address, but no STUN server elsewhere is asked for
 //   it: the call's server, which this device reaches anyway, learns it from
@@ -30,6 +35,12 @@
   }
   var turn = settings && settings.turn;
   var direct = !!settings && settings.media === "direct";
+  // How long the relay may take to give an address: one round trip, with
+  // room for a slow network's retries.
+  var PROBE_MS = 5000;
+  var unreachable = false;
+  var UNREACHABLE =
+    "This Dirac server's call relay cannot be reached from this device";
   var account = new URLSearchParams(window.location.search).get("userId") || "";
   var own = window.location.origin;
   var socketOrigin = own.replace(/^http/, "ws");
@@ -176,6 +187,7 @@
         throw new Error(
           "Calls go through the Dirac server, which gave no relay"
         );
+      if (unreachable) throw new Error(UNREACHABLE);
       var config = {};
       if (configuration) {
         Object.keys(configuration).forEach(function (key) {
@@ -212,5 +224,65 @@
     window.RTCPeerConnection = RelayedPeer;
     if (window.webkitRTCPeerConnection)
       window.webkitRTCPeerConnection = RelayedPeer;
+
+    // The probe: a relay candidate is the relay's answer to an allocation,
+    // so one arriving shows the relay reachable with these credentials.
+    if (!direct && turn) {
+      var port = (String(turn.urls[0]).match(/:(\d+)(?:\?|$)/) || [])[1];
+      var probe = new NativePeer({
+        iceServers: [
+          {
+            urls: turn.urls,
+            username: turn.username,
+            credential: turn.credential,
+          },
+        ],
+        iceTransportPolicy: "relay",
+      });
+      var settled = false;
+      var settle = function (reached) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          probe.close();
+        } catch (e) {
+          // Closed already.
+        }
+        if (reached) return;
+        unreachable = true;
+        try {
+          window.parent.postMessage(
+            {
+              type: "dirac-call-relay-unreachable",
+              port: port ? Number(port) : null,
+            },
+            own
+          );
+        } catch (e) {
+          // No app around the frame: its calls fail all the same.
+        }
+      };
+      var timer = setTimeout(function () {
+        settle(false);
+      }, PROBE_MS);
+      probe.onicecandidate = function (event) {
+        if (event.candidate && / typ relay /.test(event.candidate.candidate))
+          settle(true);
+      };
+      try {
+        probe.createDataChannel("dirac-relay-probe");
+        probe
+          .createOffer()
+          .then(function (offer) {
+            return probe.setLocalDescription(offer);
+          })
+          .catch(function () {
+            settle(false);
+          });
+      } catch (e) {
+        settle(false);
+      }
+    }
   }
 })();

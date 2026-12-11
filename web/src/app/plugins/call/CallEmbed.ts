@@ -120,6 +120,12 @@ export class CallEmbed {
 
   private readonly reconnectListeners = new Set<() => void>();
 
+  private readonly relayListeners = new Set<(port?: number) => void>();
+
+  // Set once the frame found the Dirac server's call relay out of reach: the
+  // UDP port it named, if any.
+  private relayUnreachable: { port?: number } | undefined;
+
   /**
    * EC turns the camera on by default once it has found one, unless the intent is a voice
    * one, and has no URL parameter for the initial mute state. So a call that should start
@@ -231,6 +237,19 @@ export class CallEmbed {
       onConnected: () => this.onConnected(),
     });
     container.append(iframe);
+
+    // On a Dirac server whose calls go through its relay, the frame's own
+    // script tells when this device cannot reach that relay.
+    const onFrameMessage = (event: MessageEvent) => {
+      if (event.source !== iframe.contentWindow || event.origin !== window.location.origin) return;
+      const data = event.data as { type?: unknown; port?: unknown } | null;
+      if (data?.type !== 'dirac-call-relay-unreachable' || this.relayUnreachable) return;
+      const unreachable = { port: typeof data.port === 'number' ? data.port : undefined };
+      this.relayUnreachable = unreachable;
+      this.relayListeners.forEach((listener) => listener(unreachable.port));
+    };
+    window.addEventListener('message', onFrameMessage);
+    this.disposables.push(() => window.removeEventListener('message', onFrameMessage));
 
     const controlState = initialControlState ?? new CallControlState(true, false, true);
     this.capture = callCapture();
@@ -403,6 +422,27 @@ export class CallEmbed {
     this.reconnectListeners.add(callback);
     return () => {
       this.reconnectListeners.delete(callback);
+    };
+  }
+
+  /**
+   * The frame found the Dirac server's call relay out of reach from this
+   * device (on UDP `port`): the call cannot connect, and never connects
+   * another way. Told also when that was before this.
+   */
+  public onRelayUnreachable(callback: (port?: number) => void): () => void {
+    const early = this.relayUnreachable;
+    let removed = false;
+    if (early) {
+      queueMicrotask(() => {
+        if (!removed) callback(early.port);
+      });
+    } else {
+      this.relayListeners.add(callback);
+    }
+    return () => {
+      removed = true;
+      this.relayListeners.delete(callback);
     };
   }
 

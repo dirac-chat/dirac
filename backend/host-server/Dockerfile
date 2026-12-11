@@ -57,6 +57,6 @@ ENV DIRAC_SERVER_LISTEN=0.0.0.0:8787 \
     DIRAC_SERVER_WEB=/srv/dirac-web
 USER dirac
 VOLUME /data
-EXPOSE 8787
+EXPOSE 8787 3478/udp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["dirac-server", "health"]
 ENTRYPOINT ["dirac-server"]

@@ -58,9 +58,13 @@ impl Turn {
         relay_ip: Option<IpAddr>,
         allow_private: bool,
     ) -> Result<Self, String> {
-        let socket = UdpSocket::bind(listen)
-            .await
-            .map_err(|e| format!("the call relay could not listen on UDP {listen}: {e}"))?;
+        let socket = UdpSocket::bind(listen).await.map_err(|e| {
+            format!(
+                "the call relay could not listen on UDP {listen}: {e}. Free that port or name \
+                     another with DIRAC_SERVER_TURN_LISTEN; or set DIRAC_SERVER_CALLS=direct (the \
+                     call's server then sees each device's address) or off"
+            )
+        })?;
         let port = socket
             .local_addr()
             .map_err(|e| format!("the call relay has no address: {e}"))?

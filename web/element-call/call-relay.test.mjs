@@ -20,7 +20,17 @@ const TURN = {
 
 /** Runs the script in a frame; gives the frame and what reached its natives. */
 const frame = (settings = { media: 'relay', turn: TURN }) => {
-  const calls = { fetch: [], open: [], beacon: [], sockets: [], peers: [], configured: [] };
+  const calls = {
+    fetch: [],
+    open: [],
+    beacon: [],
+    sockets: [],
+    peers: [],
+    configured: [],
+    instances: [],
+    posted: [],
+    timers: [],
+  };
   class NativeSocket {
     constructor(...args) {
       calls.sockets.push(args);
@@ -30,10 +40,28 @@ const frame = (settings = { media: 'relay', turn: TURN }) => {
   class NativePeer {
     constructor(config) {
       calls.peers.push(config);
+      calls.instances.push(this);
+      this.closed = false;
     }
 
     setConfiguration(config) {
       calls.configured.push(config);
+    }
+
+    createDataChannel() {
+      this.channel = true;
+    }
+
+    createOffer() {
+      return Promise.resolve({ type: 'offer', sdp: '' });
+    }
+
+    setLocalDescription() {
+      return Promise.resolve();
+    }
+
+    close() {
+      this.closed = true;
     }
   }
   NativePeer.generateCertificate = () => 'certificate';
@@ -79,10 +107,22 @@ const frame = (settings = { media: 'relay', turn: TURN }) => {
     XMLHttpRequest: NativeXhr,
     WebSocket: NativeSocket,
     RTCPeerConnection: NativePeer,
+    setTimeout: (run, ms) => calls.timers.push({ run, ms, cleared: false }),
+    clearTimeout: (id) => {
+      if (calls.timers[id - 1]) calls.timers[id - 1].cleared = true;
+    },
+    parent: {
+      postMessage: (data, origin) => calls.posted.push({ data, origin }),
+    },
   };
   window.window = window;
   vm.runInNewContext(SCRIPT, window);
-  return { window, calls, NativePeer };
+  // With calls through the relay, the frame's first peer connection is the
+  // probe of the relay; the tests below look at it apart.
+  const probe =
+    settings?.media !== 'direct' && settings?.turn ? calls.instances.shift() : undefined;
+  const probeConfig = probe ? calls.peers.shift() : undefined;
+  return { window, calls, NativePeer, probe, probeConfig };
 };
 
 const relayed = (url) =>
@@ -187,4 +227,55 @@ test('direct calls keep their media direct, but ask no STUN server elsewhere', a
   // Its requests and signaling still go through the server.
   await window.fetch('https://jwt.example.net/sfu/get', { method: 'POST', body: '{}' });
   assert.equal(calls.fetch[0].url, relayed('https://jwt.example.net/sfu/get'));
+});
+
+test('the frame asks the relay for an address as it loads, and a call goes on once it answers', async () => {
+  const { window, calls, probe, probeConfig } = frame();
+  assert.ok(probe, 'no probe');
+  assert.deepEqual(JSON.parse(JSON.stringify(probeConfig)), {
+    iceServers: [TURN],
+    iceTransportPolicy: 'relay',
+  });
+  assert.ok(probe.channel, 'the probe gathers nothing without a channel');
+  assert.equal(calls.timers.length, 1);
+  assert.equal(calls.timers[0].ms, 5000);
+  probe.onicecandidate({
+    candidate: { candidate: 'candidate:1 1 udp 41885439 203.0.113.5 50000 typ host' },
+  });
+  assert.equal(probe.closed, false, 'a candidate not from the relay counted');
+  probe.onicecandidate({
+    candidate: {
+      candidate: 'candidate:2 1 udp 16777215 198.51.100.7 49152 typ relay raddr 0.0.0.0 rport 0',
+    },
+  });
+  assert.equal(probe.closed, true);
+  assert.equal(calls.timers[0].cleared, true);
+  calls.timers[0].run();
+  assert.deepEqual(calls.posted, []);
+  new window.RTCPeerConnection();
+  assert.equal(calls.peers.length, 1);
+});
+
+test('no address from the relay in time ends the call, and no peer connection is made after', () => {
+  const { window, calls, probe } = frame();
+  calls.timers[0].run();
+  assert.equal(probe.closed, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.posted)), [
+    { data: { type: 'dirac-call-relay-unreachable', port: 3478 }, origin: OWN },
+  ]);
+  assert.throws(() => new window.RTCPeerConnection({}), /cannot be reached from this device/);
+  assert.equal(calls.peers.length, 0);
+  // Told once, however late the relay answers.
+  probe.onicecandidate({
+    candidate: { candidate: 'candidate:2 1 udp 1 198.51.100.7 1 typ relay' },
+  });
+  assert.equal(calls.posted.length, 1);
+});
+
+test('with direct calls, or calls off, nothing is probed', () => {
+  for (const settings of [{ media: 'direct', turn: null }, null]) {
+    const { calls } = frame(settings);
+    assert.equal(calls.instances.length, 0);
+    assert.equal(calls.timers.length, 0);
+  }
 });

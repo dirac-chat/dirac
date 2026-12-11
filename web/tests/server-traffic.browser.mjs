@@ -17,10 +17,10 @@
 // single sign-on through a stand-in provider), and DIRAC_TEST_RTC_FOCUS (a
 // JWT service of a LiveKit SFU) for the call. TRAFFIC_REPORT names a file
 // for the findings as JSON. The server takes its settings from the
-// environment: run it once as it comes (calls off) and once with
-// DIRAC_SERVER_CALLS=relay, DIRAC_SERVER_RELAY_PRIVATE=1 (the test's SFU is
-// on a private address) and DIRAC_SERVER_TURN_LISTEN on a free UDP port of
-// 127.0.0.1.
+// environment: run it as it comes (calls through its relay, which the suite
+// puts on a free UDP port of 127.0.0.1 and lets reach the test's SFU on a
+// private address), then with DIRAC_SERVER_CALLS=direct and with
+// DIRAC_SERVER_CALLS=off.
 
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -115,7 +115,7 @@ const browser = await chromium.launch({
 
 const errors = [];
 /** What the server says calls do: direct, relay or off. */
-let callMode = 'direct';
+let callMode = 'relay';
 /** Each step and whether it got through. */
 const steps = [];
 /** What a page of each step links to, shows or frames elsewhere. */
@@ -421,7 +421,7 @@ const run = async () => {
   await step(page, 'a call', async () => {
     await openRoom(plain, 'Traffic plain');
     const calls = await page.evaluate(
-      () => document.querySelector('meta[name="dirac-calls"]')?.getAttribute('content') ?? 'direct'
+      () => document.querySelector('meta[name="dirac-calls"]')?.getAttribute('content') ?? 'relay'
     );
     callMode = calls;
     const button = page.getByTestId('room-call');

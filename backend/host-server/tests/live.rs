@@ -95,6 +95,9 @@ impl Running {
             .env("DIRAC_SERVER_SECRET_FILE", dir.join("secret"))
             .env("DIRAC_SERVER_TRUSTED_PROXIES", "127.0.0.1")
             .env("DIRAC_SERVER_DEVICE_NAME", "Dirac server test")
+            // Calls go through the server by default: its relay on a port
+            // of its own, so that servers run side by side.
+            .env("DIRAC_SERVER_TURN_LISTEN", "127.0.0.1:0")
             .env(
                 "RUST_LOG",
                 std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".to_owned()),

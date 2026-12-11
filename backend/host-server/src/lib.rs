@@ -142,8 +142,9 @@ impl Server {
         };
         let turn = if config.calls == config::Calls::Relay {
             if config.proxy.is_some() {
-                return Err("calls through the server (DIRAC_SERVER_CALLS=relay) cannot go through DIRAC_SERVER_PROXY: \
-                     a call's media is UDP. Route the whole container instead, or turn calls off"
+                return Err("calls go through the server (DIRAC_SERVER_CALLS=relay, the default), and a call's media, \
+                     UDP, cannot go through DIRAC_SERVER_PROXY. Route the whole container instead, or set \
+                     DIRAC_SERVER_CALLS=off, or direct (the call's server then sees each device's address)"
                     .to_owned());
             }
             let turn = turn::Turn::start(
@@ -152,7 +153,29 @@ impl Server {
                 config.relay_private,
             )
             .await?;
-            tracing::info!(port = turn.port, "calls go through this server");
+            // In a container the port must be published, which the server
+            // cannot see from inside.
+            let published = if std::path::Path::new("/.dockerenv").exists() {
+                format!(
+                    " (from a container: publish {0}/udp, \"{0}:{0}/udp\" in compose.yaml)",
+                    turn.port
+                )
+            } else {
+                String::new()
+            };
+            tracing::info!(
+                port = turn.port,
+                "calls go through this server: browsers must reach UDP port {} at {}{published}; \
+                 a call that cannot fails and says so",
+                turn.port,
+                config
+                    .turn_host
+                    .as_deref()
+                    .unwrap_or("the host they open the server at"),
+            );
+            if let Some(warning) = turn_unreachable(&config, turn.port) {
+                tracing::warn!("{warning}");
+            }
             Some(turn)
         } else {
             None
@@ -619,4 +642,19 @@ pub async fn serve_tabs(
     axum::serve(listener, app)
         .with_graceful_shutdown(stop)
         .await
+}
+
+/// What the server can tell at start of browsers not reaching its call
+/// relay: it listens on loopback while the server takes browsers from
+/// elsewhere.
+fn turn_unreachable(config: &config::Config, port: u16) -> Option<String> {
+    (config.turn_listen.ip().is_loopback() && !config.listen.ip().is_loopback()).then(|| {
+        format!(
+            "the call relay listens on loopback ({}), which browsers on other devices cannot \
+             reach: their calls will fail and say so. Set DIRAC_SERVER_TURN_LISTEN to \
+             0.0.0.0:{port}, or set DIRAC_SERVER_CALLS=direct (the call's server then sees each \
+             device's address)",
+            config.turn_listen
+        )
+    })
 }

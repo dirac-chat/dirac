@@ -51,6 +51,10 @@ export const diracServer = async ({
         DIRAC_SERVER_WEB: web,
         DIRAC_SERVER_SECRET_FILE: secretFile,
         DIRAC_SERVER_DEVICE_NAME: deviceName,
+        // Calls go through the server by default: its relay on a free port of
+        // loopback, and to the test's SFU, which is on a private address.
+        DIRAC_SERVER_TURN_LISTEN: process.env.DIRAC_SERVER_TURN_LISTEN ?? '127.0.0.1:0',
+        DIRAC_SERVER_RELAY_PRIVATE: process.env.DIRAC_SERVER_RELAY_PRIVATE ?? '1',
         ...(storeKey ? { DIRAC_SERVER_STORE_KEY_FILE: keyFile } : {}),
         RUST_LOG: process.env.RUST_LOG ?? 'warn',
         ...env,

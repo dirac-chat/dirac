@@ -201,6 +201,20 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     };
   }, [callEmbed, setCallEmbed, setCallRefused]);
 
+  // The Dirac server's call relay is out of reach from this device: the call
+  // ends, is not retried, and the call view says why. Left properly once it
+  // has sent its membership, so that nobody sees it linger.
+  useEffect(
+    () =>
+      callEmbed?.onRelayUnreachable((port) => {
+        callRetry.cancel();
+        setCallRefused({ roomId: callEmbed.roomId, reason: 'relay', port });
+        if (callEmbed.connected) callEmbed.hangup();
+        else setCallEmbed(undefined);
+      }),
+    [callEmbed, callRetry, setCallEmbed, setCallRefused]
+  );
+
   // A failed EC shows its own error page (details, Reconnect, Close), which must be seen,
   // except while it is being retried.
   const retrying = callAttempt?.roomId === callEmbed?.roomId && callAttempt?.phase === 'retrying';

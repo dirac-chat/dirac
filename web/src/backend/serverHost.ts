@@ -24,14 +24,15 @@ export const desktopTabHost = (): boolean => hostMark() === 'desktop';
 
 /**
  * What calls do on a page of a Dirac server, as the server's owner set it:
- * `direct`, the default, where the call's media goes from this device to the
- * call's server, which then sees the device's address; `relay`, where it goes
- * through the Dirac server, so that the call's server sees the server's
- * address only; or `off`, no calls. Undefined on any other page, the desktop
- * app's tabs included: their calls are the app's own, as in its window.
+ * `relay`, the default, where the call's media goes through the Dirac server,
+ * so that the call's server sees the server's address only; `direct`, where
+ * it goes from this device to the call's server, which then sees the
+ * device's address; or `off`, no calls. Undefined on any other page, the
+ * desktop app's tabs included: their calls are the app's own, as in its
+ * window.
  */
 export const serverCalls = (): 'off' | 'relay' | 'direct' | undefined => {
   if (hostMark() !== 'server') return undefined;
   const value = document.querySelector('meta[name="dirac-calls"]')?.getAttribute('content');
-  return value === 'off' || value === 'relay' ? value : 'direct';
+  return value === 'off' || value === 'direct' ? value : 'relay';
 };

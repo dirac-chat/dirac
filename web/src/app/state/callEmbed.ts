@@ -26,8 +26,9 @@ export const callAttemptAtom = atom<CallAttempt | undefined>(undefined);
 /**
  * The call the backend last refused, until the next call starts: its room,
  * and why (`elsewhere`: the account is in a call in another window;
- * `ended`: the call it answered is over).
+ * `ended`: the call it answered is over; `relay`: the Dirac server's call
+ * relay, on UDP `port`, could not be reached from this device).
  */
-export const callRefusedAtom = atom<{ roomId: string; reason: 'elsewhere' | 'ended' } | undefined>(
-  undefined
-);
+export const callRefusedAtom = atom<
+  { roomId: string; reason: 'elsewhere' | 'ended' | 'relay'; port?: number } | undefined
+>(undefined);

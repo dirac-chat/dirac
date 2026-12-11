@@ -15,7 +15,7 @@ docker build -f backend/host-server/Dockerfile -t dirac-server \
 
 The image holds the server and the built web client. It runs as user 10001 and keeps everything in `/data`.
 
-`compose.yaml` here runs it behind [Caddy](https://caddyserver.com/), which gives it HTTPS; only Caddy is published. Copy `compose.yaml` and `Caddyfile` to a folder of their own and start it with the address or name browsers will use:
+`compose.yaml` here runs it behind [Caddy](https://caddyserver.com/), which gives it HTTPS; only Caddy and the server's call relay (UDP 3478) are published. Copy `compose.yaml` and `Caddyfile` to a folder of their own and start it with the address or name browsers will use:
 
 ```sh
 DIRAC_HOST=192.0.2.10 docker compose up -d
@@ -68,16 +68,16 @@ A browser that uses the server contacts the server and nothing else: everything 
 Three things still reach other hosts from the browser:
 
 - Single sign-on opens the homeserver's sign-in page in the browser, which the sign-in form says: the homeserver and its sign-in provider see the device's address while you sign in, and the homeserver learns the address the browser uses for this server. Signing in with a password goes through the server only.
-- A call's audio and video, with `DIRAC_SERVER_CALLS` at its default, `direct`: they go from the browser to the call's media server (the SFU), which sees the device's address, as with any web client, and the call view says so in one line. Element Call's requests and signaling still go through the server, and the browser asks no STUN server elsewhere for its address. With `relay` the media goes through the server too (below); with `off` the app makes no calls and says why.
+- A call's audio and video, only if you set `DIRAC_SERVER_CALLS=direct`: they then go from the browser to the call's media server (the SFU), which sees the device's address, as with any web client, and the call view says so in one line. Element Call's requests and signaling still go through the server, and the browser asks no STUN server elsewhere for its address. By default (`relay`) the media goes through the server too (below); with `off` the app makes no calls and says why.
 - Links you open, such as a link in a message, a location's map, or the homeserver's account page from Devices, open in the browser like any link.
 
 ## Calls through the server
 
-Unless calls are `off`, the server puts a script of its own first in Element Call's frame, and the frame's Content Security Policy lets it connect to the server only:
+Calls go through the server by default (`DIRAC_SERVER_CALLS=relay`), so browsers must reach its call relay on UDP port 3478: publish it beside Caddy's port, as `compose.yaml` does. Unless calls are `off`, the server puts a script of its own first in Element Call's frame, and the frame's Content Security Policy lets it connect to the server only:
 
 - Element Call's requests to the call service (the JWT service), to the homeserver's call endpoints and to the call's media server (the SFU), and the SFU's signaling WebSocket, go to the server, which sends them on from its own address. It passes only what a call needs: token requests, the account's own homeserver's call endpoints, and the SFU a token answer named.
 
-With `DIRAC_SERVER_CALLS: relay` a call reaches nothing but the server from the browser, its media included:
+With calls `relay`, the default, a call reaches nothing but the server from the browser, its media included:
 
 - The call's audio and video go through a TURN relay built into the server: the browser may use no other route (`iceTransportPolicy: relay`) and sends its media to the server only, which sends it on to the SFU. Each browser gets a user name and password for it with the call's page, good for a day and only for a signed-in browser.
 
@@ -91,11 +91,11 @@ In `compose.yaml`:
 
 ```yaml
   dirac:
-    environment:
-      DIRAC_SERVER_CALLS: relay
     ports:
       - "3478:3478/udp"
 ```
+
+A call never falls back to connecting directly. When a browser joins a call, the call's frame first asks the relay for an address; if none comes within 5 seconds (the port not published, or a firewall or network on the way blocking it), the call ends and the call view says so, with the port and what to do: publish it and let it through, or set `DIRAC_SERVER_CALLS=direct`, which lets the call's server see each device's address. At start the server logs the port browsers must reach, and warns when its relay listens on loopback while browsers come from other machines.
 
 The server reaches a private or loopback address for a call only for the account's own homeserver, the call services that homeserver names and the SFUs those name, so that a call service another participant names cannot make the server reach into the network it runs in. The TURN relay sends to public addresses only. `DIRAC_SERVER_RELAY_PRIVATE` allows private ones for both, for an SFU on your own network with calls `relay`. It names for itself the address of the interface the machine's default route leaves by; `DIRAC_SERVER_TURN_RELAY_IP` names another, such as the VPN's public address, which saves the SFU a step. `DIRAC_SERVER_PROXY` cannot carry a call's media, so the server refuses to start with both: route the whole container through a VPN instead.
 
@@ -116,7 +116,7 @@ services:
       VPN_SERVICE_PROVIDER: your-provider
       # ...the provider's own settings...
       # Caddy reaches the server through the VPN container's firewall,
-      # and browsers its call relay (with DIRAC_SERVER_CALLS: relay).
+      # and browsers its call relay.
       FIREWALL_INPUT_PORTS: "8787,3478"
     # Browsers reach the call relay here, not through Caddy.
     ports:

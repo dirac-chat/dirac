@@ -25,6 +25,7 @@ import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import { serverCalls } from '../../../backend/serverHost';
+import { RelayUnreachableMessage } from './CallEndedNotice';
 
 // Warning, not a block: joining stays the user's choice, but the proxy setting
 // promises to hide their IP and WebRTC media does not go through an HTTP/SOCKS
@@ -209,6 +210,9 @@ function CallPrescreen({ details, direct }: CallViewProps) {
             {noWebrtc && <NoWebrtcMessage />}
             {!noWebrtc && (refused === 'elsewhere' || inOtherWindow) && <InOtherWindowMessage />}
             {!noWebrtc && refused === 'ended' && !inOtherWindow && <CallEndedMessage />}
+            {!noWebrtc && refused === 'relay' && !inOtherWindow && (
+              <RelayUnreachableMessage port={refusal?.port} />
+            )}
             {!inOtherCall &&
               !refused &&
               !inOtherWindow &&

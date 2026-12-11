@@ -1,5 +1,6 @@
-# The Dirac server behind Caddy, which gives it HTTPS. Only Caddy is
-# published; the server is reachable from Caddy alone.
+# The Dirac server behind Caddy, which gives it HTTPS. Only Caddy and the
+# server's call relay (UDP) are published; the server's pages are reachable
+# from Caddy alone.
 #
 # Build the image first, from the repository root:
 #
@@ -29,12 +30,16 @@ services:
       # Caddy, on this network, says how browsers reached it.
       DIRAC_SERVER_TRUSTED_PROXIES: private
       # DIRAC_SERVER_STORE_KEY_FILE: /run/secrets/store-key
-      # Calls send their media from each browser to the call's server, which
-      # sees the device's address. "relay" sends it through this server,
-      # which then needs the UDP port below published; "off" allows no calls.
-      # DIRAC_SERVER_CALLS: relay
-    # ports:
-    #   - "3478:3478/udp"
+      # Calls send their media through this server's relay, on the UDP port
+      # below, so the call's server never sees a device's address. A call
+      # that cannot reach the relay fails and says so. "direct" sends the
+      # media from each browser to the call's server, which then sees the
+      # device's address; "off" allows no calls.
+      # DIRAC_SERVER_CALLS: direct
+    ports:
+      # Put the address before the port ("192.0.2.10:3478:3478/udp") to
+      # publish it on that network alone.
+      - "3478:3478/udp"
     # secrets: [store-key]
     volumes:
       - dirac-data:/data
