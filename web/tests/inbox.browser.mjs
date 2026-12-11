@@ -921,7 +921,9 @@ const checkRowsKept = async (me, friend) => {
     };
 
     await away();
-    await page.evaluate(() => document.activeElement?.blur());
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
     await toTop();
     const atTop = await mention(shed, 'Oars number 6 are drying');
     await row(atTop).waitFor({ state: 'attached', ...PATIENCE });
