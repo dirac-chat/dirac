@@ -162,7 +162,7 @@ const run = async () => {
     };
     requestAnimationFrame(sample);
     // eslint-disable-next-line no-underscore-dangle
-    window.__gapFrames = {
+    /** @type {any} */ (window).__gapFrames = {
       frames,
       rows: rows.length,
       stop: () => {
@@ -180,7 +180,7 @@ const run = async () => {
   await pause(5_000);
   const sampled = await page.evaluate(() => {
     // eslint-disable-next-line no-underscore-dangle
-    const { frames, rows, stop } = window.__gapFrames;
+    const { frames, rows, stop } = /** @type {any} */ (window).__gapFrames;
     stop();
     return { frames, rows };
   });
