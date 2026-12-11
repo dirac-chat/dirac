@@ -1504,6 +1504,23 @@ const run = async (page) => {
     );
     assert.equal(await mobile.evaluate(() => window.heldCount('timeline.edit')), 0);
   };
+  // An edit whose last word starts like a suggestion but brings none:
+  // Escape ends the edit, as it does for any other text.
+  await mobileComposer.click();
+  await mobile.keyboard.press('ArrowUp');
+  await editingShown.waitFor(PATIENCE);
+  await mobile.keyboard.press('End');
+  await mobile.keyboard.type(' :qqzzxx');
+  await mobile.waitForTimeout(500);
+  assert.equal(
+    await mobile.locator('[data-autocomplete-menu]').count(),
+    0,
+    'suggestions are shown for the word'
+  );
+  await mobile.keyboard.press('Escape');
+  await editingShown
+    .waitFor({ state: 'detached', ...PATIENCE })
+    .catch(() => assert.fail('Escape kept the edit open after a word with no suggestions'));
   await mobile.evaluate(() => window.held.add('timeline.edit'));
   await startSave(' and sand');
   await mobile.keyboard.press('Escape');
