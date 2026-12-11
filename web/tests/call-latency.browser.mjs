@@ -8,7 +8,9 @@
 // included), the jitter and loss of the audio and video it receives, and the
 // time from the second person's join to the first audio packet each end
 // receives. It prints each run and the medians, and fails only when a call
-// does not connect: it measures, it does not judge.
+// does not connect or its media took another route than its mode (through
+// the end's own relay with calls `relay`, never through it with `direct`):
+// it measures, it does not judge.
 //
 // It needs DIRAC_SERVER_BIN, DIRAC_SERVER_WEB, DIRAC_TEST_HOMESERVER, two
 // DIRAC_TEST_ACCOUNTS and DIRAC_TEST_RTC_FOCUS (a JWT service of a LiveKit
@@ -146,7 +148,14 @@ const sample = (page) =>
           const pair = stats.get(entry.selectedCandidatePairId);
           const local = pair && stats.get(pair.localCandidateId);
           if (pair?.currentRoundTripTime !== undefined) {
-            pairs.push({ rtt: pair.currentRoundTripTime, local: local?.candidateType });
+            // Chrome may call a relayed candidate prflx: its relay
+            // protocol and the TURN server's address say it is relayed.
+            const relayed = local?.candidateType === 'relay' || Boolean(local?.relayProtocol);
+            pairs.push({
+              rtt: pair.currentRoundTripTime,
+              local: local?.candidateType,
+              turn: relayed ? local?.url ?? 'turn' : undefined,
+            });
           }
         }
         if (entry.type === 'remote-inbound-rtp' && entry.roundTripTime !== undefined) {
@@ -191,7 +200,9 @@ const summarize = (samples, joinedAt) => {
     return received + lost > 0 ? (100 * lost) / (received + lost) : undefined;
   };
   return {
-    candidates: [...new Set(samples.flatMap((s) => s.pairs.map((p) => p.local)))].join(','),
+    candidates: [
+      ...new Set(samples.flatMap((s) => s.pairs.map((p) => `${p.local}${p.turn ? '/turn' : ''}`))),
+    ].join(','),
     pairRttMs: median(samples.flatMap((s) => s.pairs.map((p) => ms(p.rtt)))),
     rtcpRttMs: median(samples.flatMap((s) => s.rtcp.map((r) => ms(r.rtt)))),
     audioJitterMs: median(
@@ -313,6 +324,21 @@ const measure = async (mode, run) => {
       // eslint-disable-next-line no-await-in-loop
       await sleep(1000);
     }
+    // The media went the way the mode says: through this end's own relay
+    // with calls `relay`, and through no relay of the server's with `direct`.
+    taken.forEach((samples, index) => {
+      const own = `:${turnPort + index}`;
+      const routes = new Set(
+        samples.flatMap((s) => s.pairs.map((p) => (p.turn?.includes(own) ? 'relay' : 'direct')))
+      );
+      if (routes.size !== 1 || !routes.has(mode)) {
+        throw new Error(
+          `the ${index === 0 ? 'caller' : 'callee'}'s media went ${
+            [...routes].join(' and ') || 'nowhere'
+          } with calls ${mode}`
+        );
+      }
+    });
     return taken.map((samples, index) => ({
       mode,
       run,
