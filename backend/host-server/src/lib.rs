@@ -116,7 +116,7 @@ impl Server {
             Some(file) => Some(store_key::read(file)?),
             None => None,
         };
-        store_key::check(
+        let scheme_0_inside = store_key::check(
             &config.data_dir,
             store_key.as_ref(),
             config.store_key_file.as_deref(),
@@ -185,7 +185,8 @@ impl Server {
         let mut host = DirHost::new(&root, config.device_name.clone())
             .with_kind(HostKind::Bouncer)
             .with_proxy(config.proxy.clone())
-            .with_store_key(store_key)
+            .with_store_key(store_key.clone())
+            .with_scheme_0_inside(scheme_0_inside)
             .with_prefetch()?;
         // The live tests' accounts turn idle sooner than in use.
         if let Some(seconds) = std::env::var("DIRAC_TEST_IDLE_AFTER_SECS")
@@ -196,6 +197,10 @@ impl Server {
         }
         let host = Arc::new(host);
         host.take_root_lock(ROOT_LOCK_PATIENCE)?;
+        // Before anything opens the stores, and with the folder locked.
+        if let Some(key) = &store_key {
+            store_key::upgrade(&config.data_dir, &root, key)?;
+        }
         // The worker shuts itself in on Linux only
         // (`dirac_core::prefetch::thumbnail`): elsewhere none is started.
         // Started as this very program, which an upgrade of the file on

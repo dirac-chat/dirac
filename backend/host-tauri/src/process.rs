@@ -181,6 +181,9 @@ pub(crate) struct Process {
     /// What the page keeps between starts, kept with the data, where the
     /// data has a store key (`page_storage`).
     page_storage: OnceCell<Arc<PageStorage>>,
+    /// A desktop whose build does not encrypt here yet
+    /// (`store_key::ENCRYPTS_HERE`), with no `secrets`.
+    not_yet: bool,
     #[cfg(any(target_os = "android", test))]
     pub(crate) background: Mutex<Background>,
 }
@@ -230,6 +233,13 @@ impl Process {
         Ok(process)
     }
 
+    /// Says the data is not encrypted on this system yet, where this build
+    /// keeps no key there (`store_key::ENCRYPTS_HERE`).
+    pub(crate) fn not_encrypted_yet(mut self) -> Self {
+        self.not_yet = true;
+        self
+    }
+
     /// The backend on a host made elsewhere.
     pub(crate) fn with_host(host: DirHost, root: PathBuf) -> Self {
         Self {
@@ -243,6 +253,7 @@ impl Process {
             encryption: Mutex::new(Encryption::Pending),
             preparing: tokio::sync::Mutex::new(()),
             page_storage: OnceCell::new(),
+            not_yet: false,
             #[cfg(any(target_os = "android", test))]
             background: Mutex::default(),
         }
@@ -251,6 +262,7 @@ impl Process {
     /// How the data on this device is kept, as far as the start found out.
     pub(crate) fn encryption(&self) -> Encryption {
         match &self.secrets {
+            None if self.not_yet => Encryption::NotYet,
             None => Encryption::NotOffered,
             Some(_) => self.encryption.lock().unwrap().clone(),
         }
@@ -602,6 +614,67 @@ mod tests {
         );
         let android = Process::new(test_dir(), "test".into(), None, None).unwrap();
         assert!(android.page_storage().await.unwrap().is_none());
+    }
+
+    /// Where this build does not encrypt yet (Windows, macOS), the start
+    /// leaves a folder kept in the clear exactly as it is: no key, no
+    /// conversion, no page storage, no marker; the settings say why.
+    #[tokio::test]
+    async fn a_system_this_build_does_not_encrypt_on_keeps_its_data_as_it_is() {
+        let dir = test_dir();
+        let values = dir.join("values");
+        std::fs::create_dir_all(&values).unwrap();
+        std::fs::write(values.join("accounts.json"), "[\"slot\"]").unwrap();
+        let slot = dir.join("stores").join("slot");
+        std::fs::create_dir_all(&slot).unwrap();
+        dirac_core::store_conversion::open_database(&slot.join("state.sqlite3"), None)
+            .unwrap()
+            .execute_batch("CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('in the clear');")
+            .unwrap();
+        let before = files_in(&dir);
+        let secrets = if crate::store_key::ENCRYPTS_HERE {
+            None
+        } else {
+            #[cfg(desktop)]
+            {
+                crate::store_key::system_secret_store("chat.dirac.test-unused")
+            }
+            #[cfg(not(desktop))]
+            {
+                None
+            }
+        };
+        assert!(secrets.is_none(), "this build keeps no key here");
+        let process = Process::new(dir.clone(), "test".into(), None, secrets)
+            .unwrap()
+            .not_encrypted_yet()
+            .with_lock_patience(std::time::Duration::ZERO);
+        assert!(process.page_storage().await.unwrap().is_none());
+        assert_eq!(process.encryption(), Encryption::NotYet);
+        assert!(process.set_aside_unreadable().await.is_err());
+        process.prepare_store_key().await.unwrap();
+        assert!(process.host.store_key().is_none());
+        assert_eq!(files_in(&dir), before);
+        assert!(!dir.join(dirac_core::store_conversion::MARKER).exists());
+        assert!(!dir.join(dirac_core::page_storage::DIR).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every file under `dir` (the lock aside), with what it holds.
+    fn files_in(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        let mut left = vec![dir.to_owned()];
+        while let Some(at) = left.pop() {
+            for entry in std::fs::read_dir(&at).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    left.push(path);
+                } else if !path.file_name().unwrap().to_string_lossy().contains("lock") {
+                    files.insert(path.clone(), std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        files
     }
 
     #[test]

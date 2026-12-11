@@ -560,7 +560,9 @@ async fn page_storage_write(
         return Err("the page keeps its storage in the webview".to_owned());
     };
     let root = state.process.root().to_owned();
+    let writing = webview_storage::PAGE_WRITES.start();
     tauri::async_runtime::spawn_blocking(move || {
+        let _writing = writing;
         storage.write(clear, &changes)?;
         webview_storage::note_moved(&root);
         Ok(())
@@ -924,7 +926,9 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             // WebView2 keeps the data folder it is given (by default the
             // app's local data folder) under `EBWebView`.
             #[cfg(windows)]
-            if let Ok(webview_data) = app.path().app_local_data_dir() {
+            if store_key::ENCRYPTS_HERE
+                && let Ok(webview_data) = app.path().app_local_data_dir()
+            {
                 webview_storage::clear_old(
                     &root,
                     &webview_storage::webview2_local_storage(&webview_data),
@@ -950,8 +954,10 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     .unwrap_or_else(default_device_name);
                 // The key of the stores, in the system's secret store under
                 // the app's identifier: the test app's is its own.
+                // Where this build does not encrypt yet (`ENCRYPTS_HERE`) there
+                // is none, and the data stays as it is.
                 #[cfg(desktop)]
-                let secrets = Some(store_key::SystemSecretStore::for_app(&app.config().identifier));
+                let secrets = store_key::system_secret_store(&app.config().identifier);
                 #[cfg(not(desktop))]
                 let secrets = None;
                 let process = process::Process::new(
@@ -960,6 +966,12 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     options.proxy.clone(),
                     secrets,
                 )?;
+                #[cfg(desktop)]
+                let process = if store_key::ENCRYPTS_HERE {
+                    process
+                } else {
+                    process.not_encrypted_yet()
+                };
                 #[cfg(target_os = "android")]
                 let process = match tls {
                     Ok(()) => process,
@@ -1100,6 +1112,10 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 }
             }
             RunEvent::Exit => {
+                // What the page wrote just before its window closed is kept.
+                if !webview_storage::PAGE_WRITES.wait(std::time::Duration::from_secs(3)) {
+                    tracing::warn!("a write of the page's storage was still under way as the app ended");
+                }
                 let state = app.state::<HostState>();
                 if let Some(backend) = state.process.started().cloned() {
                     // A session renewal under way is let finish and be

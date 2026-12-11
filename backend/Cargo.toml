@@ -1,8 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["protocol", "index", "index-web", "core", "host-web", "host-tauri", "host-server"]
-# matrix-rust-sdk, our fork as a submodule; see README.md.
-exclude = ["sdk"]
+# matrix-rust-sdk, our fork as a submodule; see README.md. `vendor` holds
+# crates kept here with a change of ours, each under its own license.
+exclude = ["sdk", "vendor"]
 
 [workspace.package]
 version = "0.0.0"

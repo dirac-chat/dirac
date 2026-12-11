@@ -1348,8 +1348,6 @@ dependencies = [
 [[package]]
 name = "dbus-secret-service"
 version = "4.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f09471353f53b2f583ca422638cfe48a375050cdcb9e46a442b04123e74163f5"
 dependencies = [
  "aes 0.8.4",
  "block-padding 0.3.3",
@@ -1646,7 +1644,6 @@ dependencies = [
  "apple-native-keyring-store",
  "base64 0.23.1",
  "core-foundation 0.10.1",
- "dbus",
  "dbus-secret-service",
  "dirac-core",
  "dirac-host-server",

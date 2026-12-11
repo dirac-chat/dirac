@@ -141,6 +141,21 @@ test('the webview keeps only the theme of the settings', () => {
   assert.equal(themeOnly('not json'), undefined);
 });
 
+test('a write that failed goes again at once when the window closes', async () => {
+  const writes: Change[][] = [];
+  let failing = true;
+  const backend = new BackendStorage([], async (_clear, changes) => {
+    if (failing) throw new Error('the disk is busy');
+    writes.push(changes);
+  });
+  asStorage(backend).setItem('draft', 'last words');
+  await backend.flush();
+  assert.equal(writes.length, 0);
+  failing = false;
+  await backend.flush();
+  assert.deepEqual(writes, [[['draft', 'last words']]]);
+});
+
 test('a write that fails is said, kept and sent again ahead of the next', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const writes: Array<{ clear: boolean; changes: Change[] }> = [];

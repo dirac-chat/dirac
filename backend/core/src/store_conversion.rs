@@ -44,9 +44,11 @@ const VALUES: &str = "values";
 
 /// How data is encrypted with a store key now: SQLite files whole with
 /// SQLCipher, values sealed under their names on disk (`value_name`). Data
-/// keyed in another way, as the server kept it before (values sealed under
-/// their keys, the SDK's stores with a passphrase of their own), is refused
-/// with that said, rather than met with files that do not open.
+/// keyed in another way is refused with that said, rather than met with
+/// files that do not open; but for what the server kept before there were
+/// schemes (scheme 0: values sealed under their keys, the SDK's stores
+/// encrypting the values inside them), which it brings to this one
+/// (`upgrade_folder`, `Marker::from_scheme_0`).
 pub const SCHEME: u32 = 1;
 
 /// How the data in a folder is kept.
@@ -65,6 +67,12 @@ pub struct Marker {
     /// started and has not finished.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub converting: bool,
+    /// Whether the data was kept under scheme 0 before (`upgrade_folder`):
+    /// the SDK's stores also encrypt the values inside them with the store
+    /// key, and values saved then are sealed under their keys, not their
+    /// names on disk. Both still open so (`Host::stores_seal_values`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_scheme_0: bool,
 }
 
 impl Marker {
@@ -75,6 +83,7 @@ impl Marker {
             scheme: SCHEME,
             check: Some(key.check_value()),
             converting,
+            from_scheme_0: false,
         }
     }
 
@@ -179,7 +188,8 @@ pub struct Converted {
 /// and records in its marker that it is kept with the key. The caller holds
 /// the folder's lock (`lock_root`): nothing else has a file open there.
 /// Takes up where an earlier conversion stopped. Fails without changing
-/// anything when the marker says the data is kept with another key.
+/// anything when the marker says the data is kept with another key, or
+/// under another scheme.
 pub fn encrypt_folder(root: &Path, key: &StoreKey) -> Result<Converted, String> {
     encrypt_folder_with(root, key, &mut |_| Ok(()))
 }
@@ -192,55 +202,96 @@ pub fn encrypt_folder_with(
     key: &StoreKey,
     at: &mut dyn FnMut(Step) -> Result<(), String>,
 ) -> Result<Converted, String> {
-    if let Some(marker) = read_marker(root)? {
-        marker.check_scheme()?;
-        if marker.keyed && !marker.is_key(key) {
-            return Err("the data in this folder is encrypted with another key".to_owned());
+    convert_folder(root, root, key, false, at)
+}
+
+/// Brings the server's data folder `root`, whose marker is in `marker_dir`,
+/// from the first scheme the server kept it under (`Marker::from_scheme_0`)
+/// to this one, with the same key: its SDK stores become SQLCipher files,
+/// as a folder in the clear's do, keeping their values encrypted inside as
+/// they were, and its values stay sealed as they are. Crash-safe as
+/// `encrypt_folder`, which this is with the marker apart; a conversion cut
+/// short is finished by the next call. Nothing to do for data kept under
+/// this scheme already.
+pub fn upgrade_folder(marker_dir: &Path, root: &Path, key: &StoreKey) -> Result<Converted, String> {
+    upgrade_folder_with(marker_dir, root, key, &mut |_| Ok(()))
+}
+
+/// `upgrade_folder`, stopped as `encrypt_folder_with` is.
+pub fn upgrade_folder_with(
+    marker_dir: &Path,
+    root: &Path,
+    key: &StoreKey,
+    at: &mut dyn FnMut(Step) -> Result<(), String>,
+) -> Result<Converted, String> {
+    match read_marker(marker_dir)? {
+        Some(marker) if marker.keyed && (marker.scheme == 0 || marker.converting) => {
+            convert_folder(marker_dir, root, key, true, at)
         }
+        _ => Ok(Converted::default()),
     }
-    let mut files = Vec::new();
-    for dir in DATA_DIRS {
-        let dir = root.join(dir);
-        if dir.is_dir() {
-            walk(&dir, &mut files).map_err(|e| format!("could not list {}: {e}", dir.display()))?;
+}
+
+/// Converts what is left in the clear in `root`, recording it in the marker
+/// in `marker_dir`; `upgrade` takes data kept under scheme 0 too.
+fn convert_folder(
+    marker_dir: &Path,
+    root: &Path,
+    key: &StoreKey,
+    upgrade: bool,
+    at: &mut dyn FnMut(Step) -> Result<(), String>,
+) -> Result<Converted, String> {
+    let from_scheme_0 = match read_marker(marker_dir)? {
+        Some(marker) if marker.keyed && marker.scheme == 0 && upgrade => {
+            if !marker.is_key(key) {
+                return Err("the data in this folder is encrypted with another key".to_owned());
+            }
+            true
         }
-    }
-    check_space(root, &files)?;
-    write_marker(root, &Marker::keyed(key, true))?;
+        Some(marker) => {
+            marker.check_scheme()?;
+            if marker.keyed && !marker.is_key(key) {
+                return Err("the data in this folder is encrypted with another key".to_owned());
+            }
+            marker.from_scheme_0
+        }
+        None => false,
+    };
+    // A database the last conversion could not encrypt is tried alone
+    // first: one that still cannot be does not make every start copy all
+    // the others again.
+    retry_refused(root, key)?;
+    let plan = plan(root)?;
+    check_space(root, plan.bytes)?;
+    let marker = |converting| Marker {
+        from_scheme_0,
+        ..Marker::keyed(key, converting)
+    };
+    write_marker(marker_dir, &marker(true))?;
     at(Step::Started)?;
-    let mut converted = Converted::default();
-    let database_key = key.sdk_stores();
-    let index_key = key.search_index();
+    let mut converted = Converted {
+        other: plan.other,
+        ..Converted::default()
+    };
     // Every encrypted copy is made before any takes its file's place: what
     // fails meanwhile (a database the export refuses, a full disk) leaves
     // every file in the clear, and the folder can go on so
     // (`undo_if_untouched`).
     let mut copies = Vec::new();
-    for path in &files {
-        let relative = path.strip_prefix(root).unwrap_or(path);
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.starts_with(MARKER) || name.ends_with(ENCRYPTING) || is_sqlite_side_file(name) {
-            continue;
-        }
-        if relative.starts_with(VALUES) {
-            if let Some(copy) = seal_copy(path, key, at)? {
-                copies.push((copy, path, false));
+    for (path, work) in &plan.work {
+        match work {
+            Work::Seal => {
+                if let Some(copy) = seal_copy(path, key, at)? {
+                    copies.push((copy, path, false));
+                }
             }
-            continue;
-        }
-        match sqlite_state(path)? {
-            FileState::Plain => {
-                // The search index has a key of its own; every other database
-                // is one of the SDK's stores.
-                let db_key = if name == crate::account::search::FILE {
-                    &index_key
-                } else {
-                    &database_key
-                };
-                copies.push((encrypt_copy(path, db_key, at)?, path, true));
-            }
-            FileState::Encrypted | FileState::Empty => {}
-            FileState::Other => converted.other.push(relative.display().to_string()),
+            Work::Encrypt => match encrypt_copy(path, &database_key(path, key), at) {
+                Ok(copy) => copies.push((copy, path, true)),
+                Err(why) => {
+                    record_refused(root, path);
+                    return Err(why);
+                }
+            },
         }
     }
     for (copy, path, database) in copies {
@@ -253,15 +304,123 @@ pub fn encrypt_folder_with(
     }
     // What an earlier conversion left half made, and side files of
     // databases no longer there, go now that everything is in place.
-    for path in &files {
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if name.ends_with(ENCRYPTING) {
-            remove_if_there(path)?;
-        }
+    for path in &plan.left_over {
+        remove_if_there(path)?;
     }
     at(Step::FilesDone)?;
-    write_marker(root, &Marker::keyed(key, false))?;
+    write_marker(marker_dir, &marker(false))?;
     Ok(converted)
+}
+
+/// What a conversion does to a file.
+enum Work {
+    /// A value in the clear, sealed.
+    Seal,
+    /// A database in the clear, encrypted.
+    Encrypt,
+}
+
+/// What a conversion of a folder has to do, found before it does any.
+struct Plan {
+    work: Vec<(PathBuf, Work)>,
+    /// What it needs free beside the data: room for an encrypted copy of
+    /// every file it converts, which all exist beside them before any takes
+    /// its place. Files already encrypted (a conversion resumed) need none.
+    bytes: u64,
+    /// Copies an earlier conversion left.
+    left_over: Vec<PathBuf>,
+    /// Files neither a database nor a value, left as they are.
+    other: Vec<String>,
+}
+
+fn plan(root: &Path) -> Result<Plan, String> {
+    let mut files = Vec::new();
+    for dir in DATA_DIRS {
+        let dir = root.join(dir);
+        if dir.is_dir() {
+            walk(&dir, &mut files).map_err(|e| format!("could not list {}: {e}", dir.display()))?;
+        }
+    }
+    let mut plan = Plan {
+        work: Vec::new(),
+        bytes: 0,
+        left_over: Vec::new(),
+        other: Vec::new(),
+    };
+    let size = |path: &Path| fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    for path in files {
+        let relative = path.strip_prefix(root).unwrap_or(&path).to_owned();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name.ends_with(ENCRYPTING) {
+            plan.left_over.push(path);
+            continue;
+        }
+        if name.starts_with(MARKER) || is_sqlite_side_file(name) {
+            continue;
+        }
+        if relative.starts_with(VALUES) {
+            let bytes =
+                fs::read(&path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+            if !is_sealed(&bytes) {
+                plan.bytes += bytes.len() as u64;
+                plan.work.push((path, Work::Seal));
+            }
+            continue;
+        }
+        match sqlite_state(&path)? {
+            FileState::Plain => {
+                // A database's log is counted with it: the copy takes it in.
+                plan.bytes += sqlite_files(&path)
+                    .iter()
+                    .take(2)
+                    .map(|f| size(f))
+                    .sum::<u64>();
+                plan.work.push((path, Work::Encrypt));
+            }
+            FileState::Encrypted | FileState::Empty => {}
+            FileState::Other => plan.other.push(relative.display().to_string()),
+        }
+    }
+    Ok(plan)
+}
+
+/// The key of the database at `path`: the search index has a key of its
+/// own; every other database is one of the SDK's stores.
+fn database_key(path: &Path, key: &StoreKey) -> zeroize::Zeroizing<[u8; 32]> {
+    if path.file_name().and_then(|n| n.to_str()) == Some(crate::account::search::FILE) {
+        key.search_index()
+    } else {
+        key.sdk_stores()
+    }
+}
+
+/// Names, in the data folder, the database a conversion could not encrypt.
+const REFUSED: &str = "store-key-refused";
+
+/// Notes that the database at `path` could not be encrypted, for the next
+/// conversion to try it alone first (`retry_refused`).
+fn record_refused(root: &Path, path: &Path) {
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    if let Err(error) = replace_file(&root.join(REFUSED), relative.to_string_lossy().as_bytes()) {
+        tracing::warn!(%error, "could not note which database could not be encrypted");
+    }
+}
+
+/// Tries alone the database the last conversion could not encrypt, if any:
+/// fails, changing nothing, while it still cannot be.
+fn retry_refused(root: &Path, key: &StoreKey) -> Result<(), String> {
+    let record = root.join(REFUSED);
+    let Ok(relative) = fs::read_to_string(&record) else {
+        return Ok(());
+    };
+    let path = root.join(relative.trim());
+    if path.is_file() && matches!(sqlite_state(&path)?, FileState::Plain) {
+        let copy = encrypt_copy(&path, &database_key(&path, key), &mut |_| Ok(()))?;
+        for file in sqlite_files(&copy) {
+            remove_if_there(&file)?;
+        }
+    }
+    remove_if_there(&record)
 }
 
 /// Every regular file under `dir`, links not followed, in the order of
@@ -280,27 +439,17 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-/// What a conversion needs free beside the data: room for an encrypted copy
-/// of every file, which all exist beside them before any takes its place,
-/// and some to spare. A database's log is counted with it: the copy takes
-/// it in.
-fn space_needed(files: &[PathBuf]) -> u64 {
+/// What a conversion that copies `bytes` needs free: the copies and some to
+/// spare.
+fn space_needed(bytes: u64) -> u64 {
     const SPARE: u64 = 64 * 1024 * 1024;
-    let total: u64 = files
-        .iter()
-        .filter(|path| {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            !name.ends_with(ENCRYPTING)
-        })
-        .map(|path| fs::metadata(path).map(|m| m.len()).unwrap_or(0))
-        .sum();
-    total + total / 10 + SPARE
+    bytes + bytes / 10 + SPARE
 }
 
 /// Fails, saying how much is missing, when the disk of `root` has too little
 /// free for the conversion: before it changes anything.
-fn check_space(root: &Path, files: &[PathBuf]) -> Result<(), String> {
-    let needed = space_needed(files);
+fn check_space(root: &Path, bytes: u64) -> Result<(), String> {
+    let needed = space_needed(bytes);
     #[cfg(test)]
     let free = tests::FREE_SPACE
         .with(|free| free.get())
@@ -373,7 +522,8 @@ pub fn undo_if_untouched(root: &Path) -> Result<bool, String> {
     let Some(marker) = read_marker(root)? else {
         return Ok(true);
     };
-    if marker.keyed && !marker.converting {
+    // Data upgraded from scheme 0 was encrypted before it began.
+    if marker.keyed && (!marker.converting || marker.from_scheme_0) {
         return Ok(false);
     }
     let mut files = Vec::new();
@@ -391,7 +541,9 @@ pub fn undo_if_untouched(root: &Path) -> Result<bool, String> {
             copies.push(path);
             continue;
         }
-        if is_sqlite_side_file(name) || name.ends_with(".tmp") {
+        // A value's write cut short (`.tmp`) counts as any value does: the
+        // conversion seals it too.
+        if is_sqlite_side_file(name) {
             continue;
         }
         let encrypted = if relative.starts_with(VALUES) {
@@ -507,6 +659,8 @@ fn encrypt_copy(
     let failed = |what: &str, e: &dyn std::fmt::Display| {
         format!("could not encrypt {} ({what}): {e}", path.display())
     };
+    #[cfg(test)]
+    tests::COPIES.with(|copies| copies.set(copies.get() + 1));
     let mut copy_name = path.file_name().expect("a file").to_os_string();
     copy_name.push(ENCRYPTING);
     let copy = path.with_file_name(copy_name);
@@ -732,6 +886,8 @@ mod tests {
         /// The free space a conversion on this thread finds, for a test.
         pub(super) static FREE_SPACE: std::cell::Cell<Option<u64>> =
             const { std::cell::Cell::new(None) };
+        /// How many encrypted copies of databases this thread began.
+        pub(super) static COPIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     /// What the data holds that must never be found in the clear on disk.
@@ -1214,6 +1370,294 @@ mod tests {
             reads_back(&root, &key).await;
             let _ = fs::remove_dir_all(&root);
         }
+    }
+
+    /// The files under the data folders and what they come to: all of them,
+    /// and those still in the clear (with a database's log).
+    fn sizes(root: &Path) -> (u64, u64) {
+        let mut files = Vec::new();
+        for dir in DATA_DIRS {
+            if root.join(dir).is_dir() {
+                walk(&root.join(dir), &mut files).unwrap();
+            }
+        }
+        let (mut all, mut clear) = (0, 0);
+        for file in files {
+            let bytes = fs::read(&file).unwrap();
+            all += bytes.len() as u64;
+            let name = file.to_string_lossy().into_owned();
+            let main = name.strip_suffix("-wal").unwrap_or(&name);
+            let plain = if file.starts_with(root.join(VALUES)) {
+                !is_sealed(&bytes)
+            } else {
+                fs::read(main).is_ok_and(|b| b.starts_with(SQLITE_HEADER))
+                    && !name.ends_with("-shm")
+            };
+            if plain {
+                clear += bytes.len() as u64;
+            }
+        }
+        (all, clear)
+    }
+
+    /// A conversion resumed after some files were encrypted needs room only
+    /// for what is left: one that counted the whole folder could refuse
+    /// every start, with the data neither encrypted nor openable.
+    #[tokio::test]
+    async fn a_resumed_conversion_needs_room_only_for_what_is_left() {
+        let root = plain_folder("resumed");
+        let key = StoreKey::generate().unwrap();
+        let mut done = 0;
+        assert!(
+            encrypt_folder_with(&root, &key, &mut |at| {
+                if at == Step::DatabaseDone {
+                    done += 1;
+                    if done == 2 {
+                        return Err("stopped".to_owned());
+                    }
+                }
+                Ok(())
+            })
+            .is_err()
+        );
+        let (all, clear) = sizes(&root);
+        let free = space_needed(clear) + 1;
+        assert!(free < space_needed(all), "{clear} of {all} is left");
+        FREE_SPACE.with(|space| space.set(Some(free)));
+        let resumed = encrypt_folder(&root, &key);
+        FREE_SPACE.with(|space| space.set(None));
+        resumed.unwrap();
+        assert_eq!(in_the_clear(&root), Vec::<String>::new());
+        reads_back(&root, &key).await;
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A database the export refuses fails the conversion, and the next one
+    /// tries it alone first rather than copying every other database again;
+    /// once it is gone, or fixed, the conversion goes through.
+    #[tokio::test]
+    async fn a_database_that_cannot_be_encrypted_is_tried_alone_next_time() {
+        let root = plain_folder("refused");
+        let broken = root.join("stores").join("slot").join("zz-broken.sqlite3");
+        let mut bytes = SQLITE_HEADER.to_vec();
+        bytes.extend(std::iter::repeat_n(0xa5u8, 8192));
+        fs::write(&broken, &bytes).unwrap();
+        let key = StoreKey::generate().unwrap();
+        COPIES.with(|copies| copies.set(0));
+        let why = encrypt_folder(&root, &key).unwrap_err();
+        assert!(why.contains("zz-broken"), "{why}");
+        assert!(COPIES.with(|copies| copies.get()) > 1);
+        assert!(undo_if_untouched(&root).unwrap());
+        for _ in 0..2 {
+            COPIES.with(|copies| copies.set(0));
+            let again = encrypt_folder(&root, &key).unwrap_err();
+            assert!(again.contains("zz-broken"), "{again}");
+            assert_eq!(
+                COPIES.with(|copies| copies.get()),
+                1,
+                "only the refused one"
+            );
+            assert!(undo_if_untouched(&root).unwrap());
+            assert!(!in_the_clear(&root).is_empty(), "as it was");
+        }
+        fs::remove_file(&broken).unwrap();
+        encrypt_folder(&root, &key).unwrap();
+        assert!(!root.join(REFUSED).exists());
+        assert_eq!(in_the_clear(&root), Vec::<String>::new());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A value's write cut short that the conversion sealed counts as
+    /// encrypted: the folder is not said to be in the clear over it.
+    #[tokio::test]
+    async fn a_sealed_write_cut_short_counts_as_encrypted() {
+        let root = plain_folder("sealed-tmp");
+        let key = StoreKey::generate().unwrap();
+        write_marker(&root, &Marker::keyed(&key, true)).unwrap();
+        fs::write(
+            root.join(VALUES).join("session_slot.tmp"),
+            key.seal("session_slot", b"cut short").unwrap(),
+        )
+        .unwrap();
+        assert!(!undo_if_untouched(&root).unwrap());
+        assert_eq!(read_marker(&root).unwrap(), Some(Marker::keyed(&key, true)));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A server data folder as the server kept it under the first scheme:
+    /// values sealed under their keys, the SDK's stores in plain files with
+    /// their values encrypted with the store key, the search index SQLCipher
+    /// under its own key, and the marker beside the folder.
+    async fn scheme_0_folder(key: &StoreKey) -> (PathBuf, PathBuf) {
+        let marker_dir = temp("scheme-0");
+        let root = marker_dir.join("backend");
+        fs::create_dir_all(root.join(VALUES)).unwrap();
+        for (name, value) in [
+            (
+                "session/slot",
+                json!({ "accessToken": SECRETS[0] }).to_string(),
+            ),
+            ("accounts", "[\"slot\"]".to_owned()),
+        ] {
+            fs::write(
+                root.join(VALUES).join(format!("{}.json", value_name(name))),
+                key.seal(name, value.as_bytes()).unwrap(),
+            )
+            .unwrap();
+        }
+        let location = login_dir(&root);
+        {
+            let server = MatrixMockServer::new().await;
+            let store = location.clone();
+            let sdk_key = key.sdk_stores();
+            let client = server
+                .client_builder()
+                .on_builder(move |builder| {
+                    builder.sqlite_store_with_config_and_cache_path(
+                        SqliteStoreConfig::new(&store).key(Some(&sdk_key[..])),
+                        None::<&str>,
+                    )
+                })
+                .build()
+                .await;
+            let room_id = room_id!("!secret-room:example.org");
+            server
+                .mock_sync()
+                .ok_json(json!({
+                    "next_batch": "first",
+                    "rooms": { "join": { room_id: {
+                        "state": { "events": [{
+                            "type": "m.room.name", "event_id": "$name", "state_key": "",
+                            "sender": "@writer:example.org", "origin_server_ts": 1,
+                            "content": { "name": SECRETS[2] },
+                        }] },
+                    } } }
+                }))
+                .mock_once()
+                .mount()
+                .await;
+            client.sync_once(SyncSettings::default()).await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            drop(client);
+        }
+        let mut index = dirac_index::Index::open_keyed(
+            &location.join(crate::account::search::FILE),
+            dirac_index::Journal::Wal,
+            Some(&key.search_index()),
+        )
+        .unwrap();
+        assert!(index.claim(SECRETS[3]).unwrap());
+        drop(index);
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let old = Marker {
+            scheme: 0,
+            ..Marker::keyed(key, false)
+        };
+        write_marker(&marker_dir, &old).unwrap();
+        (marker_dir, root)
+    }
+
+    /// The server's data under the first scheme is brought to this one in
+    /// place, also after a stop part way, and reads as before: the stores'
+    /// files are SQLCipher files, with their values still encrypted inside.
+    #[tokio::test]
+    async fn data_the_server_kept_under_the_first_scheme_is_upgraded() {
+        let key = StoreKey::generate().unwrap();
+        let (marker_dir, root) = scheme_0_folder(&key).await;
+        let plain_files = |root: &Path| {
+            let mut files = Vec::new();
+            walk(&root.join("stores"), &mut files).unwrap();
+            files
+                .into_iter()
+                .filter(|f| fs::read(f).unwrap().starts_with(SQLITE_HEADER))
+                .count()
+        };
+        assert!(plain_files(&root) >= 2, "the stores' files are plain");
+        // Another key changes nothing.
+        let other = StoreKey::generate().unwrap();
+        assert!(upgrade_folder(&marker_dir, &root, &other).is_err());
+        // The desktop's conversion does not take it.
+        assert!(encrypt_folder(&marker_dir, &key).is_err());
+        // Stopped after its first database, as a crash would.
+        assert!(
+            upgrade_folder_with(&marker_dir, &root, &key, &mut |at| {
+                if at == Step::DatabaseDone {
+                    Err("stopped".to_owned())
+                } else {
+                    Ok(())
+                }
+            })
+            .is_err()
+        );
+        let halfway = read_marker(&marker_dir).unwrap().unwrap();
+        assert!(halfway.converting && halfway.from_scheme_0 && halfway.scheme == SCHEME);
+        assert!(
+            !undo_if_untouched(&marker_dir).unwrap(),
+            "never said to be in the clear"
+        );
+        let converted = upgrade_folder(&marker_dir, &root, &key).unwrap();
+        assert!(converted.databases >= 1, "{converted:?}");
+        assert_eq!(converted.values, 0, "the values stay as they are");
+        assert_eq!(plain_files(&root), 0);
+        assert_eq!(
+            read_marker(&marker_dir).unwrap(),
+            Some(Marker {
+                from_scheme_0: true,
+                ..Marker::keyed(&key, false)
+            })
+        );
+        assert_eq!(
+            upgrade_folder(&marker_dir, &root, &key).unwrap(),
+            Converted::default(),
+            "done is done"
+        );
+        // It reads back as the server reads it.
+        let host = DirHost::new(&root, "Dirac test")
+            .with_store_key(Some(key.clone()))
+            .with_scheme_0_inside(true);
+        assert!(
+            host.load("session/slot")
+                .await
+                .unwrap()
+                .unwrap()
+                .contains(SECRETS[0])
+        );
+        assert_eq!(
+            host.load("accounts").await.unwrap().as_deref(),
+            Some("[\"slot\"]")
+        );
+        host.save("accounts", "[\"slot\",\"other\"]").await.unwrap();
+        assert_eq!(
+            host.load("accounts").await.unwrap().as_deref(),
+            Some("[\"slot\",\"other\"]")
+        );
+        let client = Client::builder()
+            .homeserver_url("http://localhost:1")
+            .sqlite_store_with_config_and_cache_path(
+                crate::account::store_config(&host, login_dir(&root)),
+                None::<&str>,
+            )
+            .build()
+            .await
+            .expect("the upgraded stores open");
+        use matrix_sdk::StateStoreExt as _;
+        let name = client
+            .state_store()
+            .get_state_event_static::<matrix_sdk::ruma::events::room::name::RoomNameEventContent>(
+                &matrix_sdk::ruma::OwnedRoomId::try_from(ROOM).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(name.is_some(), "the room's state is still there");
+        drop(client);
+        let mut index = dirac_index::Index::open_keyed(
+            &login_dir(&root).join(crate::account::search::FILE),
+            dirac_index::Journal::Wal,
+            Some(&key.search_index()),
+        )
+        .unwrap();
+        assert!(index.claim(SECRETS[3]).unwrap(), "same owner as before");
+        let _ = fs::remove_dir_all(&marker_dir);
     }
 
     /// Run by `a_conversion_killed_anywhere_finishes_on_the_next_start` in

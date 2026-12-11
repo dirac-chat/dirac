@@ -143,3 +143,5 @@ matrix-rust-sdk comes from our fork, [dirac-chat/matrix-rust-sdk](https://github
 
 - To change the SDK, commit on `dirac` in `sdk/`, push the fork, and commit the new submodule revision here together with the change that needs it. Each source file our commits change says so in its first line.
 - Upstream is merged into `dirac` deliberately, never as a matter of course, and every backend suite runs on every homeserver before the new revision is committed here.
+
+`vendor/` holds published crates kept here with a change of ours, each under its own license and with its change listed at the top of its `CHANGELOG.md`: `dbus-secret-service`, for a constructor that bounds both its connection and its prompts (`host-tauri`'s store key on Linux).

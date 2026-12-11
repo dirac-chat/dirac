@@ -106,8 +106,12 @@ export class BackendStorage {
     this.onSet?.(THEME_KEY, null);
   }
 
-  /** Resolves once every change made so far is written. */
+  /**
+   * Resolves once every change made so far is written. A batch whose write
+   * failed goes again now, not after `RETRY_MS`: the window may be closing.
+   */
   flush(): Promise<void> {
+    if (this.failed) this.scheduled = true;
     if (this.scheduled) this.send();
     return this.writing;
   }

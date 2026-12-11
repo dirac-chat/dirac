@@ -29,6 +29,7 @@ test('the settings say how the data is kept, never more', () => {
     /^Not encrypted: .*\(no session bus\)/
   );
   assert.equal(storeEncryptionText({ state: 'notOffered' }), undefined);
+  assert.match(storeEncryptionText({ state: 'notYet' }) ?? '', /^Not encrypted on this system yet/);
   assert.equal(storeEncryptionText({ state: 'pending' }), undefined);
   assert.equal(storeEncryptionText(undefined), undefined);
 });

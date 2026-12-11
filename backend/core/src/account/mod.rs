@@ -3,6 +3,8 @@
 //! hosts every account lives in the same process.
 
 mod auth;
+#[cfg(all(test, not(target_family = "wasm")))]
+pub(crate) use auth::store_config;
 mod backup;
 mod cache;
 mod call;

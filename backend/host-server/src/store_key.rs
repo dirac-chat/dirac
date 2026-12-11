@@ -39,12 +39,14 @@ pub fn make(path: &Path) -> Result<(), String> {
 
 /// Checks that `key` is the key the data in `data_dir` was made with, or
 /// that there is none on both sides, and records it for data that is new.
-/// `key_file` only names the file in what is said.
+/// `key_file` only names the file in what is said. Answers whether the data
+/// was kept under the first scheme (`Marker::from_scheme_0`): the host opens
+/// it so, and `upgrade` brings it to this one.
 pub fn check(
     data_dir: &Path,
     key: Option<&StoreKey>,
     key_file: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let marker_path = data_dir.join(MARKER);
     let marker = match std::fs::read_to_string(&marker_path) {
         Ok(text) => Some(
@@ -73,8 +75,12 @@ pub fn check(
         {
             (fresh, true)
         }
+        // Data kept under the first scheme is brought to this one once the
+        // folder is locked (`upgrade`); any other is not this version's.
         Some(marker) => {
-            if let Err(why) = marker.check_scheme() {
+            if marker.scheme != 0
+                && let Err(why) = marker.check_scheme()
+            {
                 return Err(format!(
                     "{why}. Start this server with an empty data folder (every account then \
                      signs in again), or run the version that encrypted it"
@@ -115,7 +121,35 @@ pub fn check(
         crate::auth::write_private(&marker_path, &format!("{text}\n"), !recorded)
             .map_err(|e| format!("could not write {}: {e}", marker_path.display()))?;
     }
-    Ok(())
+    Ok(marker.keyed && (marker.scheme == 0 || marker.from_scheme_0))
+}
+
+/// Brings data `check` found kept under the first scheme to this one, in
+/// place and crash-safe (`store_conversion::upgrade_folder`), with the data
+/// folder `root` locked; nothing to do otherwise. A failure changes nothing
+/// that a later start cannot finish, and says so.
+pub fn upgrade(data_dir: &Path, root: &Path, key: &StoreKey) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    match dirac_core::store_conversion::upgrade_folder(data_dir, root, key) {
+        Ok(converted) => {
+            if converted.databases + converted.values > 0 {
+                tracing::info!(
+                    databases = converted.databases,
+                    ms = started.elapsed().as_millis() as u64,
+                    "the data kept under the earlier encryption is upgraded"
+                );
+            }
+            for other in &converted.other {
+                tracing::warn!(file = %other, "a file in the data folder is not encrypted");
+            }
+            Ok(())
+        }
+        Err(why) => Err(format!(
+            "could not bring the data in {} to this version's encryption: {why}. Nothing was \
+             lost, and the next start tries again",
+            data_dir.display()
+        )),
+    }
 }
 
 /// Whether the backend has kept anything in `data_dir` yet.
@@ -202,7 +236,9 @@ mod tests {
     }
 
     /// A folder keyed before there were schemes: recorded anew while it
-    /// holds nothing, refused with that said once it holds data.
+    /// holds nothing, opened as kept so, to be upgraded, once it holds data;
+    /// never with another key. A scheme this version does not know is
+    /// refused with that said.
     #[test]
     fn data_keyed_under_an_earlier_scheme() {
         let dir = folder("scheme");
@@ -223,6 +259,31 @@ mod tests {
         let values = dir.join("backend").join("values");
         std::fs::create_dir_all(&values).unwrap();
         std::fs::write(values.join("accounts.json"), "sealed").unwrap();
+        assert!(
+            check(&dir, Some(&key), None).unwrap(),
+            "kept under scheme 0"
+        );
+        assert_eq!(
+            serde_json::from_str::<Marker>(&std::fs::read_to_string(dir.join(MARKER)).unwrap())
+                .unwrap(),
+            old,
+            "as it was until the upgrade"
+        );
+        let other = StoreKey::generate().unwrap();
+        assert!(
+            check(&dir, Some(&other), None)
+                .unwrap_err()
+                .contains("is not the key")
+        );
+        assert!(
+            check(&dir, None, None)
+                .unwrap_err()
+                .contains("none is given")
+        );
+        write(&Marker {
+            scheme: 2,
+            ..Marker::keyed(&key, false)
+        });
         let why = check(&dir, Some(&key), None).unwrap_err();
         assert!(why.contains("another version of Dirac"), "{why}");
         std::fs::remove_dir_all(&dir).unwrap();

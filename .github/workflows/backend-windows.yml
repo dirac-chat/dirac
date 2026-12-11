@@ -48,5 +48,5 @@ jobs:
         run: cargo clippy -p dirac-host-tauri --all-targets -- -D warnings
       - name: Store key and conversion tests
         run: |
-          cargo test -p dirac-host-tauri --lib store_key -- --include-ignored
+          cargo test -p dirac-host-tauri --lib -- --include-ignored store_key webview_storage process::tests::a_system_this_build
           cargo test -p dirac-core --lib store_

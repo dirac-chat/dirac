@@ -32,6 +32,28 @@ use dirac_core::{
 };
 use serde::Serialize;
 
+/// Whether this build encrypts the data on this system. Off where the app
+/// has not been proven to keep the key safely yet; there it runs on the data
+/// in the clear exactly as before: no key is made or read, nothing is
+/// converted, the page keeps its storage in the webview, and the settings
+/// say the data is not encrypted on this system yet
+/// (`Encryption::NotYet`).
+///
+/// - Windows: off until the `backend-windows.yml` job is green on the
+///   hosted runner; then add `windows`.
+/// - macOS: off until the app is signed with a Developer ID. An unsigned
+///   build's signature changes with every update, so the Keychain asks
+///   again for each one, and cannot ask while the screen sleeps; then add
+///   `target_os = "macos"`.
+pub(crate) const ENCRYPTS_HERE: bool = cfg!(target_os = "linux");
+
+/// The system's secret store for the app `identifier`, where this build
+/// encrypts the data (`ENCRYPTS_HERE`), or None.
+#[cfg(desktop)]
+pub(crate) fn system_secret_store(identifier: &str) -> Option<Arc<dyn SecretStore>> {
+    ENCRYPTS_HERE.then(|| SystemSecretStore::for_app(identifier))
+}
+
 /// The name of the key's entry in the secret store, under the app's
 /// identifier (`chat.dirac`, or `chat.dirac.dev` for the test app, whose
 /// data is apart too).
@@ -109,6 +131,9 @@ pub enum Encryption {
     },
     /// This build keeps no key (Android: the app's sandbox protects it).
     NotOffered,
+    /// This build does not encrypt the data on this system yet
+    /// (`ENCRYPTS_HERE`): it is kept in the clear, as before.
+    NotYet,
 }
 
 /// Why the backend may not start on the data as it is.
@@ -142,6 +167,17 @@ pub(crate) fn prepare(
     root: &Path,
     secrets: &dyn SecretStore,
 ) -> Result<(Option<StoreKey>, Encryption), Refusal> {
+    // A set-aside the user confirmed and that was cut short is finished
+    // first: what is left of the data it moved belongs with the rest.
+    if root.join(ASIDE_RECORD).exists() {
+        move_aside(root, &mut |_| Ok(())).map_err(|why| {
+            Refusal::KeyLost(format!(
+                "Dirac could not finish moving the data it cannot open aside: {why}. Dirac's \
+                 data folder is {}",
+                root.display()
+            ))
+        })?;
+    }
     let store = secrets.name();
     let marker = store_conversion::read_marker(root).map_err(Refusal::StoreUnreachable)?;
     let has_data = store_conversion::has_data(root);
@@ -155,11 +191,19 @@ pub(crate) fn prepare(
         let lost = |why: String| {
             Refusal::KeyLost(format!("{why}. Dirac's data folder is {}", root.display()))
         };
-        marker.check_scheme().map_err(Refusal::NotConverted)?;
+        // Data this version cannot read is no different, for the user, from
+        // data whose key is gone: it may be set aside for a new sign-in.
+        marker.check_scheme().map_err(lost)?;
         return match secrets.get() {
             Lookup::Found(kept) => {
                 let entries = kept.len();
-                let found = kept.into_iter().find(|kept| marker.is_key(&kept.key));
+                // Of two copies of the key, the one that lasts: the other
+                // would be copied where it lasts at every start.
+                let (lasting, passing): (Vec<Kept>, Vec<Kept>) = kept
+                    .into_iter()
+                    .filter(|kept| marker.is_key(&kept.key))
+                    .partition(|kept| kept.lasting.is_ok());
+                let found = lasting.into_iter().chain(passing).next();
                 let Some(Kept { key, lasting }) = found else {
                     return Err(lost(format!(
                         "{store} holds {} than the one the data on this device is encrypted \
@@ -185,9 +229,12 @@ pub(crate) fn prepare(
                 "{store} holds another key than the one the data on this device is encrypted with"
             ))),
             Lookup::Missing => match secrets.locked() {
-                // The key may be in it: nothing is lost until it is opened.
-                Some(locked) => Err(Refusal::StoreUnreachable(format!(
-                    "{store} has {locked}, which may hold the key: unlock it, then try again"
+                // The key may be in it: the page says to unlock it and try
+                // again, and still offers a new sign-in, after a confirm,
+                // for a keyring that cannot be unlocked.
+                Some(locked) => Err(lost(format!(
+                    "{store} holds no key for Dirac where it can look, and has {locked}, which \
+                     may hold it: unlock it, then try again"
                 ))),
                 None => Err(lost(format!(
                     "{store} answered and holds no key for Dirac. If the key is kept in another \
@@ -369,10 +416,22 @@ fn set_aside_with(
     secrets: &dyn SecretStore,
     before: &mut dyn FnMut(&str) -> Result<(), String>,
 ) -> Result<PathBuf, String> {
-    match prepare_check(root, secrets) {
-        Some(Refusal::KeyLost(_)) => {}
-        _ => return Err("the data on this device opens: nothing is set aside".to_owned()),
+    // A move cut short is the user's confirmed choice still under way.
+    if !root.join(ASIDE_RECORD).exists() {
+        match prepare_check(root, secrets) {
+            Some(Refusal::KeyLost(_)) => {}
+            _ => return Err("the data on this device opens: nothing is set aside".to_owned()),
+        }
     }
+    move_aside(root, before)
+}
+
+/// Moves the data aside, into the folder a move cut short named, or a new
+/// one: the user said so.
+fn move_aside(
+    root: &Path,
+    before: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<PathBuf, String> {
     let record = root.join(ASIDE_RECORD);
     let aside = match std::fs::read_to_string(&record) {
         Ok(text) if !text.trim().is_empty() => PathBuf::from(text.trim()),
@@ -441,11 +500,11 @@ fn prepare_check(root: &Path, secrets: &dyn SecretStore) -> Option<Refusal> {
     if !(marker.keyed && store_conversion::has_data(root)) {
         return None;
     }
+    if marker.check_scheme().is_err() {
+        return Some(Refusal::KeyLost(String::new()));
+    }
     match secrets.get() {
         Lookup::Found(kept) if kept.iter().any(|kept| marker.is_key(&kept.key)) => None,
-        Lookup::Missing if secrets.locked().is_some() => {
-            Some(Refusal::StoreUnreachable(String::new()))
-        }
         Lookup::Found(_) | Lookup::Unusable(_) | Lookup::Missing => {
             Some(Refusal::KeyLost(String::new()))
         }
@@ -601,11 +660,21 @@ mod linux {
     /// hold the start: it counts as no Secret Service.
     const PATIENCE: Duration = Duration::from_secs(5);
 
+    /// How long a prompt of the Secret Service (to unlock a keyring, or to
+    /// allow Dirac in) may wait for the user before it is dismissed: the
+    /// start waits for it, with the data folder locked, and a prompter that
+    /// never shows must not hold it for good. Dismissed, it is as if the
+    /// user had said no.
+    #[cfg(not(test))]
+    const PROMPT_PATIENCE_SECONDS: u64 = 180;
+    #[cfg(test)]
+    const PROMPT_PATIENCE_SECONDS: u64 = 3;
+
     /// Where GNOME Keyring keeps its session collection.
     const SESSION_PATH: &str = "/org/freedesktop/secrets/collection/session";
 
     fn connect() -> Result<SecretService, String> {
-        SecretService::connect_with_connection_timeout(EncryptionType::Dh, PATIENCE)
+        SecretService::connect_with_timeouts(EncryptionType::Dh, PATIENCE, PROMPT_PATIENCE_SECONDS)
             .map_err(|e| format!("no secret store could be used: {e}"))
     }
 
@@ -634,13 +703,15 @@ mod linux {
     }
 
     /// Which program answers for the Secret Service on the session bus,
-    /// as people know it, made once.
+    /// as people know it, made once. Asked over the Secret Service's own
+    /// connection, made with a time limit: a bus that never answers names
+    /// none.
     fn provider() -> Option<&'static str> {
         static PROVIDER: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
         PROVIDER
             .get_or_init(|| {
-                let bus = dbus::blocking::Connection::new_session().ok()?;
-                let proxy = bus.with_proxy(
+                let service = connect().ok()?;
+                let proxy = service.connection().with_proxy(
                     "org.freedesktop.DBus",
                     "/org/freedesktop/DBus",
                     Duration::from_secs(2),
@@ -1229,15 +1300,114 @@ pub(crate) mod tests {
         prepare(&root, &secrets).unwrap();
         let locked = FakeStore::default();
         *locked.locked.lock().unwrap() = Some("a locked keyring (\"Passwords\")".to_owned());
+        // The page says to unlock it and try again, and a new sign-in stays
+        // open, after a confirm, for a keyring that cannot be unlocked.
         match prepare(&root, &locked).unwrap_err() {
-            Refusal::StoreUnreachable(why) => assert!(why.contains("Passwords"), "{why}"),
+            Refusal::KeyLost(why) => {
+                assert!(
+                    why.contains("Passwords") && why.contains("unlock it"),
+                    "{why}"
+                )
+            }
             other => panic!("{other:?}"),
         }
-        assert!(set_aside(&root, &locked).is_err());
-        assert!(matches!(
-            prepare(&root, &FakeStore::default()).unwrap_err(),
-            Refusal::KeyLost(_)
-        ));
+        assert!(
+            prepare(&root, &secrets).unwrap().0.is_some(),
+            "unlocked, it opens"
+        );
+        let aside = set_aside(&root, &locked).unwrap();
+        assert!(aside.join("values").join("accounts.json").exists());
+    }
+
+    /// Data lost as a start finds it: encrypted, with its key gone.
+    fn lost_data(root: &Path) {
+        plain_data(root);
+        let secrets = FakeStore::default();
+        prepare(root, &secrets).unwrap();
+        dirac_core::page_storage::PageStorage::open(
+            root,
+            Some(&secrets.key().unwrap().sdk_stores()),
+        )
+        .unwrap();
+    }
+
+    /// A set-aside cut short before the marker moved is finished by the next
+    /// start, before it decides anything: the marker goes with its data, and
+    /// a later set-aside does not trip over what is left.
+    #[test]
+    fn a_set_aside_cut_short_is_finished_before_a_start() {
+        let root = folder("aside-start");
+        lost_data(&root);
+        let gone = FakeStore::default();
+        assert!(
+            set_aside_with(
+                &root,
+                &gone,
+                &mut |part| if part == store_conversion::MARKER {
+                    Err("cut short".to_owned())
+                } else {
+                    Ok(())
+                }
+            )
+            .is_err()
+        );
+        let aside = PathBuf::from(
+            std::fs::read_to_string(root.join(ASIDE_RECORD))
+                .unwrap()
+                .trim(),
+        );
+        assert!(root.join(store_conversion::MARKER).exists());
+        let old = store_conversion::read_marker(&root).unwrap().unwrap();
+        let fresh = FakeStore::default();
+        assert!(prepare(&root, &fresh).unwrap().0.is_some());
+        assert_eq!(store_conversion::read_marker(&aside).unwrap(), Some(old));
+        assert!(!root.join(ASIDE_RECORD).exists());
+        // Data under the new key, which is gone in its turn.
+        plain_data(&root);
+        let again = set_aside(&root, &gone).unwrap();
+        assert_ne!(again, aside);
+        assert!(again.join(store_conversion::MARKER).exists());
+    }
+
+    /// Of two copies of the data's key, the one that lasts is taken: the
+    /// other is not copied where it lasts again at every start.
+    #[test]
+    fn of_two_copies_of_the_key_the_lasting_one_is_taken() {
+        let root = folder("two-copies");
+        plain_data(&root);
+        let secrets = FakeStore::default();
+        let key = prepare(&root, &secrets).unwrap().0.unwrap();
+        *secrets.entries.lock().unwrap() = vec![
+            (key.clone(), Some("session".to_owned())),
+            (key.clone(), None),
+        ];
+        *secrets.sets.lock().unwrap() = 0;
+        assert!(prepare(&root, &secrets).unwrap().0.is_some());
+        assert_eq!(*secrets.sets.lock().unwrap(), 0, "nothing is copied");
+    }
+
+    /// Data encrypted under a scheme this version cannot read is offered
+    /// the same way out as data whose key is gone.
+    #[test]
+    fn data_under_a_scheme_this_version_cannot_read_may_be_set_aside() {
+        let root = folder("scheme-aside");
+        plain_data(&root);
+        let secrets = FakeStore::default();
+        let key = prepare(&root, &secrets).unwrap().0.unwrap();
+        store_conversion::write_marker(
+            &root,
+            &Marker {
+                scheme: 0,
+                ..Marker::keyed(&key, false)
+            },
+        )
+        .unwrap();
+        match prepare(&root, &secrets).unwrap_err() {
+            Refusal::KeyLost(why) => assert!(why.contains("another version"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        let aside = set_aside(&root, &secrets).unwrap();
+        assert!(aside.join("values").join("accounts.json").exists());
     }
 
     /// Data a conversion fails on before it changed anything (a database the
@@ -1407,6 +1577,220 @@ pub(crate) mod tests {
         assert_eq!(linux::known_as("kwalletd6"), "KWallet");
         assert_eq!(linux::known_as("keepassxc"), "KeePassXC");
         assert_eq!(linux::known_as("other"), "other");
+    }
+
+    /// The tests that point the session bus elsewhere, one at a time.
+    #[cfg(target_os = "linux")]
+    static SESSION_BUS: Mutex<()> = Mutex::new(());
+
+    /// Runs `calls` on the app's Secret Service with the session bus at
+    /// `address`, and answers what it gave, or None when it did not end
+    /// within `limit`.
+    #[cfg(target_os = "linux")]
+    fn with_session_bus<T: Send + 'static>(
+        address: &str,
+        limit: std::time::Duration,
+        calls: impl FnOnce(&dyn SecretStore) -> T + Send + 'static,
+    ) -> Option<T> {
+        // SAFETY: the tests that read or change it hold `SESSION_BUS`.
+        unsafe { std::env::set_var("DBUS_SESSION_BUS_ADDRESS", address) };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let store = SystemSecretStore::for_app("chat.dirac.test-bus");
+            let _ = sender.send(calls(store.as_ref()));
+        });
+        receiver.recv_timeout(limit).ok()
+    }
+
+    /// A session bus that takes connections and never answers holds no
+    /// keyring call for long, naming the store included: each counts as no
+    /// Secret Service.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_bus_that_never_answers_holds_nothing() {
+        let _bus = SESSION_BUS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "dirac-silent-bus-{}",
+            dirac_core::util::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("bus");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for connection in listener.incoming() {
+                held.push(connection);
+            }
+        });
+        let answered = with_session_bus(
+            &format!("unix:path={}", socket.display()),
+            std::time::Duration::from_secs(90),
+            |store| {
+                let name = store.name();
+                let get = store.get();
+                let locked = store.locked();
+                let persistent = store.persistent();
+                let set = store.set(&StoreKey::generate().unwrap());
+                (name, get, locked, persistent, set)
+            },
+        );
+        let (name, get, locked, persistent, set) =
+            answered.expect("every keyring call ends on a bus that never answers");
+        // Named as the provider an earlier test found, if one did.
+        assert!(name.starts_with("the Secret Service"), "{name}");
+        assert!(matches!(get, Lookup::Unavailable(_)), "{get:?}");
+        assert!(locked.is_none());
+        assert!(persistent.is_err());
+        assert!(set.is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A prompt to unlock the keyring the key is in, which nobody answers
+    /// (a prompter that never shows), is dismissed after a while, and the
+    /// key counts as out of reach: the start does not wait for it for good.
+    /// Needs `dbus-daemon`; says so and passes where there is none.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_prompt_nobody_answers_ends() {
+        let _bus = SESSION_BUS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(bus) = fake_secret_service::start() else {
+            eprintln!("no dbus-daemon here: the prompt's limit is not tried");
+            return;
+        };
+        let started = std::time::Instant::now();
+        let answered =
+            with_session_bus(&bus.address, std::time::Duration::from_secs(60), |store| {
+                store.get()
+            });
+        let get = answered.expect("a prompt nobody answers ends");
+        assert!(
+            matches!(&get, Lookup::Unavailable(why) if why.contains("locked")),
+            "{get:?}"
+        );
+        assert!(bus.prompted(), "the keyring was asked to unlock");
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
+
+    /// A Secret Service on a bus of its own whose one item is locked, and
+    /// whose prompt to unlock it never completes.
+    #[cfg(target_os = "linux")]
+    mod fake_secret_service {
+        use std::{
+            io::BufRead as _,
+            process::{Child, Command, Stdio},
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+            time::Duration,
+        };
+
+        use dbus::{
+            Message, Path,
+            arg::Variant,
+            blocking::Connection,
+            channel::{Channel, MatchingReceiver as _},
+            message::MatchRule,
+        };
+
+        pub(super) struct Bus {
+            pub(super) address: String,
+            daemon: Child,
+            prompted: Arc<AtomicBool>,
+            stop: Arc<AtomicBool>,
+        }
+
+        impl Bus {
+            pub(super) fn prompted(&self) -> bool {
+                self.prompted.load(Ordering::SeqCst)
+            }
+        }
+
+        impl Drop for Bus {
+            fn drop(&mut self) {
+                self.stop.store(true, Ordering::SeqCst);
+                let _ = self.daemon.kill();
+                let _ = self.daemon.wait();
+            }
+        }
+
+        const ITEM: &str = "/org/freedesktop/secrets/collection/login/1";
+        const PROMPT: &str = "/org/freedesktop/secrets/prompt/p1";
+
+        pub(super) fn start() -> Option<Bus> {
+            let mut daemon = Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address"])
+                .stdout(Stdio::piped())
+                .spawn()
+                .ok()?;
+            let mut address = String::new();
+            std::io::BufReader::new(daemon.stdout.take()?)
+                .read_line(&mut address)
+                .ok()?;
+            let address = address.trim().to_owned();
+            let prompted = Arc::new(AtomicBool::new(false));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (ready, wait) = std::sync::mpsc::channel();
+            {
+                let address = address.clone();
+                let prompted = prompted.clone();
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut channel = Channel::open_private(&address).unwrap();
+                    channel.register().unwrap();
+                    let connection = Connection::from(channel);
+                    connection
+                        .request_name("org.freedesktop.secrets", false, true, true)
+                        .unwrap();
+                    connection.start_receive(
+                        MatchRule::new_method_call(),
+                        Box::new(move |call, connection| {
+                            answer(&call, connection, &prompted);
+                            true
+                        }),
+                    );
+                    let _ = ready.send(());
+                    while !stop.load(Ordering::SeqCst) {
+                        let _ = connection.process(Duration::from_millis(100));
+                    }
+                });
+            }
+            wait.recv_timeout(Duration::from_secs(10)).ok()?;
+            Some(Bus {
+                address,
+                daemon,
+                prompted,
+                stop,
+            })
+        }
+
+        fn answer(call: &Message, connection: &Connection, prompted: &AtomicBool) {
+            use dbus::channel::Sender as _;
+            let member = call.member().map(|m| m.to_string()).unwrap_or_default();
+            let reply = match member.as_str() {
+                "OpenSession" => call.method_return().append2(
+                    Variant(vec![7u8; 128]),
+                    Path::from("/org/freedesktop/secrets/session/s1"),
+                ),
+                "SearchItems" => call
+                    .method_return()
+                    .append2(Vec::<Path>::new(), vec![Path::from(ITEM)]),
+                "Unlock" => call
+                    .method_return()
+                    .append2(Vec::<Path>::new(), Path::from(PROMPT)),
+                "Prompt" => {
+                    prompted.store(true, Ordering::SeqCst);
+                    call.method_return()
+                }
+                "Dismiss" | "Close" => call.method_return(),
+                _ => Message::error(
+                    call,
+                    &"org.freedesktop.DBus.Error.UnknownMethod".into(),
+                    &std::ffi::CString::new("not in this fake").unwrap(),
+                ),
+            };
+            let _ = connection.send(reply);
+        }
     }
 
     #[test]

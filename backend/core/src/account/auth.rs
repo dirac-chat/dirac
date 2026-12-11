@@ -759,6 +759,23 @@ fn never_reached_key(slot: &str) -> String {
     format!("never-reached/{slot}")
 }
 
+/// How the SDK's stores at `location` are opened on `host`: their files
+/// encrypted whole with the store key, if it has one, and the values inside
+/// them encrypted with it too where the data was kept so before
+/// (`Host::stores_seal_values`).
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn store_config(
+    host: &dyn Host,
+    location: impl AsRef<std::path::Path>,
+) -> matrix_sdk::SqliteStoreConfig {
+    let key = host.store_key().map(|key| key.sdk_stores());
+    let config = matrix_sdk::SqliteStoreConfig::new(location).database_key(key.as_deref());
+    match &key {
+        Some(key) if host.stores_seal_values() => config.key(Some(&key[..])),
+        _ => config,
+    }
+}
+
 /// Whether the session stored for `slot` is one this device can never end
 /// on its homeserver ([`never_reached`]), or was, for a removal that
 /// stopped part way after deleting it.
@@ -1299,16 +1316,11 @@ pub(crate) async fn open_retired_keys(
     }
     let location = host.store_location(slot, named);
     #[cfg(not(target_family = "wasm"))]
-    let store = {
-        // Kept as the login's own stores are: under the store key, if any.
-        let key = host.store_key().map(|key| key.sdk_stores());
-        matrix_sdk::SqliteCryptoStore::open_with_config(
-            &matrix_sdk::SqliteStoreConfig::new(&location).database_key(key.as_deref()),
-        )
+    // Kept as the login's own stores are: under the store key, if any.
+    let store = matrix_sdk::SqliteCryptoStore::open_with_config(&store_config(host, &location))
         .await
-    }
-    .map(|store| store.into_crypto_store())
-    .map_err(|error| error.to_string());
+        .map(|store| store.into_crypto_store())
+        .map_err(|error| error.to_string());
     #[cfg(target_family = "wasm")]
     let store = matrix_sdk_indexeddb::IndexeddbCryptoStore::open_with_name(&location)
         .await
@@ -2158,13 +2170,10 @@ impl Inner {
         // (SQLCipher), as a folder kept in the clear is once converted
         // (`store_conversion`).
         #[cfg(not(target_family = "wasm"))]
-        let builder = {
-            let key = self.host.store_key().map(|key| key.sdk_stores());
-            builder.sqlite_store_with_config_and_cache_path(
-                matrix_sdk::SqliteStoreConfig::new(location).database_key(key.as_deref()),
-                None::<&str>,
-            )
-        };
+        let builder = builder.sqlite_store_with_config_and_cache_path(
+            store_config(self.host.as_ref(), location),
+            None::<&str>,
+        );
         #[cfg(target_family = "wasm")]
         let builder = builder.indexeddb_store(location, None);
         builder

@@ -339,6 +339,15 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         None
     }
 
+    /// Whether the SDK's stores also encrypt the values inside them with
+    /// the store key, and values saved before were sealed under their keys:
+    /// data the server kept under the first scheme
+    /// (`store_conversion::Marker::from_scheme_0`).
+    #[cfg(not(target_family = "wasm"))]
+    fn stores_seal_values(&self) -> bool {
+        false
+    }
+
     /// The media pre-fetch of this host, on one that offers it: the desktop
     /// app and the server, and only with a store key, since everything it
     /// keeps is encrypted with it.
@@ -420,6 +429,8 @@ pub mod native {
         store_key: OnceLock<StoreKey>,
         /// The media pre-fetch (`with_prefetch`).
         prefetch: Option<Arc<crate::prefetch::Service>>,
+        /// Data kept under the first scheme (`with_scheme_0_inside`).
+        scheme_0_inside: bool,
     }
 
     impl DirHost {
@@ -437,6 +448,7 @@ pub mod native {
                 locking: Mutex::new(()),
                 store_key: OnceLock::new(),
                 prefetch: None,
+                scheme_0_inside: false,
             }
         }
 
@@ -470,6 +482,31 @@ pub mod native {
                 let _ = self.store_key.set(key);
             }
             self
+        }
+
+        /// Opens data the server kept under the first scheme, upgraded
+        /// since (`store_conversion::upgrade_folder`): the SDK's stores
+        /// encrypt the values inside them with the store key too, and a
+        /// value saved then opens sealed under its key.
+        pub fn with_scheme_0_inside(mut self, inside: bool) -> Self {
+            self.scheme_0_inside = inside;
+            self
+        }
+
+        /// What a value saved under `key` holds, from its `bytes` on disk,
+        /// opened with `store_key`: sealed under its name on disk, or, in
+        /// data kept under the first scheme, under its key.
+        fn open_value(
+            &self,
+            store_key: &StoreKey,
+            key: &str,
+            bytes: &[u8],
+        ) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+            let name = crate::store_conversion::value_name(key);
+            match store_key.open(&name, bytes) {
+                Err(_) if self.scheme_0_inside && name != key => store_key.open(key, bytes),
+                opened => opened,
+            }
         }
 
         /// Gives a host made without a store key its key, before anything
@@ -698,10 +735,9 @@ pub mod native {
             };
             // Sealed under the file's name, which a conversion of values
             // saved in the clear knows too (`store_conversion`).
-            let name = crate::store_conversion::value_name(key);
             match self.store_key.get() {
                 Some(store_key) => {
-                    let value = store_key.open(&name, &bytes)?;
+                    let value = self.open_value(store_key, key, &bytes)?;
                     String::from_utf8(value.to_vec())
                         .map(Some)
                         .map_err(|e| e.to_string())
@@ -759,8 +795,8 @@ pub mod native {
                 // A write cut short may have left anything: what is not text,
                 // or does not open with the key, is nothing to take in.
                 Ok(bytes) => Ok(Some(match self.store_key.get() {
-                    Some(store_key) => store_key
-                        .open(&crate::store_conversion::value_name(key), &bytes)
+                    Some(store_key) => self
+                        .open_value(store_key, key, &bytes)
                         .map(|value| String::from_utf8_lossy(&value).into_owned())
                         .unwrap_or_default(),
                     None => String::from_utf8_lossy(&bytes).into_owned(),
@@ -809,6 +845,10 @@ pub mod native {
 
         fn idle_after(&self) -> Duration {
             self.idle_after
+        }
+
+        fn stores_seal_values(&self) -> bool {
+            self.scheme_0_inside && self.store_key.get().is_some()
         }
 
         async fn fill_file(&self, id: &str, data: Vec<u8>) -> Result<(), String> {

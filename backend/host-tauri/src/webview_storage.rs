@@ -17,6 +17,52 @@
 
 use std::path::{Path, PathBuf};
 
+/// Writes of the page's storage under way (`page_storage_write`). The app's
+/// end waits for them, for a moment: a change the page made just before its
+/// window closed reaches the disk.
+pub(crate) static PAGE_WRITES: InFlight = InFlight::new();
+
+/// Work under way, which may be waited for.
+pub(crate) struct InFlight {
+    count: std::sync::Mutex<usize>,
+    done: std::sync::Condvar,
+}
+
+/// One piece of work under way, until dropped.
+pub(crate) struct Working(&'static InFlight);
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        *self.0.count.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.done.notify_all();
+    }
+}
+
+impl InFlight {
+    pub(crate) const fn new() -> Self {
+        Self {
+            count: std::sync::Mutex::new(0),
+            done: std::sync::Condvar::new(),
+        }
+    }
+
+    pub(crate) fn start(&'static self) -> Working {
+        *self.count.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Working(self)
+    }
+
+    /// Waits up to `patience` for the work under way to end: answers
+    /// whether it did.
+    pub(crate) fn wait(&self, patience: std::time::Duration) -> bool {
+        let count = self.count.lock().unwrap_or_else(|e| e.into_inner());
+        let (_count, waited) = self
+            .done
+            .wait_timeout_while(count, patience, |count| *count > 0)
+            .unwrap_or_else(|e| e.into_inner());
+        !waited.timed_out()
+    }
+}
+
 /// Written in the page's storage folder once the page has written to it:
 /// what the webview held has moved.
 const MOVED: &str = "webview-moved";
@@ -74,6 +120,28 @@ pub(crate) fn clear_old(root: &Path, old: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The app's end waits for a write under way, and for no longer than
+    /// it may.
+    #[test]
+    fn the_end_waits_for_a_write_under_way() {
+        static WRITES: InFlight = InFlight::new();
+        let short = std::time::Duration::from_millis(50);
+        assert!(WRITES.wait(short), "nothing under way");
+        let writing = WRITES.start();
+        let started = std::time::Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(writing);
+        });
+        assert!(WRITES.wait(std::time::Duration::from_secs(5)));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(250));
+        let _stuck = WRITES.start();
+        assert!(
+            !WRITES.wait(short),
+            "a write that never ends does not hold the end"
+        );
+    }
 
     #[test]
     fn the_webview_s_old_storage_goes_once_the_page_s_has_moved() {

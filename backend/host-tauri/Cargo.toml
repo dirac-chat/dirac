@@ -58,10 +58,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Secret Service, used directly: which keyring each entry is in, and
-# whether it outlives the session (`store_key::linux`). And the session bus,
-# to name the program that answers for it.
-dbus-secret-service = { version = "4.2", features = ["crypto-rust"] }
-dbus = "0.9.12"
+# whether it outlives the session (`store_key::linux`). Kept in `vendor` for a
+# constructor that bounds both the connection and the prompts.
+dbus-secret-service = { path = "../vendor/dbus-secret-service", features = ["crypto-rust"] }
 # NSS, the certificate store of Chromium browsers, is the system's own.
 libloading = "0.8"
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
@@ -90,3 +89,7 @@ tauri-plugin = { version = "~2.7", features = ["build"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+# A Secret Service of the tests' own, on a bus of its own.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+dbus = "0.9.12"
