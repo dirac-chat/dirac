@@ -17,6 +17,7 @@ import { RegisterPathSearchParams } from '../../paths';
 import { REGISTER_STAGES } from '../../../components/uia';
 import { tryAgainIn } from '../tryAgainIn';
 import { AuthLayoutError, AuthLayoutLoading } from '../AuthLayout';
+import { desktopTabHost } from '../../../../backend/serverHost';
 
 const useRegisterSearchParams = (searchParams: URLSearchParams): RegisterPathSearchParams =>
   useMemo(
@@ -131,7 +132,10 @@ export function Register() {
           <span data-spacing-node />
         </>
       )}
-      {sso && !backend.capabilities.includes('ssoLoopback') && (
+      {/* Single sign-on that comes back to this page: never in a tab of the
+          desktop app, whose address is its secret name (the app's backend
+          signs on through the system's browser instead). */}
+      {sso && !backend.capabilities.includes('ssoLoopback') && !desktopTabHost() && (
         <>
           <SSOLogin
             providers={sso.providers.length > 0 ? sso.providers : undefined}

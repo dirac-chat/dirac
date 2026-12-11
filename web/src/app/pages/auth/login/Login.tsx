@@ -14,6 +14,7 @@ import { useClientConfig } from '../../../hooks/useClientConfig';
 import { usablePendingAccount } from './loginUtil';
 import { useAuthFlow } from '../authFlow';
 import { consumeSsoReturn, peekSsoRefusal, peekSsoReturn } from '../ssoReturn';
+import { desktopTabHost } from '../../../../backend/serverHost';
 
 /** What the login page says of a token it was sent back with but did not ask for. */
 const NOT_HERE =
@@ -105,7 +106,10 @@ export function Login() {
           <span data-spacing-node />
         </>
       )}
-      {info.sso && !backend.capabilities.includes('ssoLoopback') && (
+      {/* Single sign-on that comes back to this page: never in a tab of the
+          desktop app, whose address is its secret name (the app's backend
+          signs on through the system's browser instead). */}
+      {info.sso && !backend.capabilities.includes('ssoLoopback') && !desktopTabHost() && (
         <>
           <SSOLogin
             providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
