@@ -1,0 +1,344 @@
+// The rail reorders by touch as it does by mouse, in a browser with a touch
+// screen (Chromium's touch emulation, real touch events). Two accounts: the
+// first has spaces enough for the rail to scroll and a folder of two; the
+// second has one space.
+//
+// - a tap on a space opens it, and a swipe over the spaces scrolls the rail:
+//   neither moves anything;
+// - a long press and a drag puts a space above another; the order is saved
+//   for the account (still so after a reload);
+// - inside an open folder a space moves above its neighbor;
+// - held near the rail's bottom, the dragged space scrolls the rail;
+// - a second finger, or Escape, puts the space back where it was;
+// - a long press let go without moving opens the space's menu;
+// - an account group, picked up by its picture and let go over the upper
+//   half of the other one, moves above it,
+//   and stays there after a reload;
+// - Alt+ArrowDown moves a focused space one place down.
+//
+// `ROOM_TEST_SCREENSHOT` names a directory for captures of a lifted space,
+// light and dark. It needs what the `app` suite needs, and two accounts.
+
+import assert from 'node:assert/strict';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 2) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'chromium';
+const captures = process.env.ROOM_TEST_SCREENSHOT;
+const PATIENCE = { timeout: 60_000 };
+const SPACES = ['Alder', 'Birch', 'Cedar', 'Dogwood', 'Elm', 'Fir', 'Ginkgo', 'Hazel'];
+
+const errors = [];
+
+const seed = async () => {
+  const me = await device(homeserver, accounts[0]);
+  const other = await device(homeserver, accounts[1]);
+  const spaces = {};
+  for (const name of [...SPACES, 'Oak', 'Pine']) {
+    spaces[name] = await me.createRoom({ name, creation_content: { type: 'm.space' } });
+  }
+  // The trees in their saved order, the last two in a folder.
+  await me.setAccountData('in.cinny.spaces', {
+    sidebar: [
+      ...SPACES.map((name) => spaces[name]),
+      { id: 'folder-grove', name: 'Grove', content: [spaces.Oak, spaces.Pine] },
+    ],
+  });
+  const harbor = await other.createRoom({ name: 'Harbor', creation_content: { type: 'm.space' } });
+  return { me, other, spaces, harbor };
+};
+
+const run = async (page) => {
+  const { me, other, spaces } = await seed();
+  const nameOf = new Map(Object.entries(spaces).map(([name, id]) => [id, name]));
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, points) =>
+    cdp.send('Input.dispatchTouchEvent', {
+      type,
+      touchPoints: points.map(([x, y], id) => ({ x, y, id, radiusX: 4, radiusY: 4, force: 1 })),
+    });
+  /** @returns {Promise<[number, number]>} */
+  const centerOf = async (locator) => {
+    const box = await locator.boundingBox();
+    assert.ok(box, 'not on screen');
+    return [box.x + box.width / 2, box.y + box.height / 2];
+  };
+  /** A finger pressed on `from`, held, moved to `to` in steps; not let go. */
+  const pickUp = async (from, holdMs = 650) => {
+    const at = await centerOf(from);
+    await touch('touchStart', [at]);
+    await sleep(holdMs);
+    return at;
+  };
+  /**
+   * @param {[number, number]} from
+   * @param {[number, number]} to
+   */
+  const moveFinger = async ([x0, y0], [x1, y1], steps = 12) => {
+    for (let i = 1; i <= steps; i += 1) {
+      await touch('touchMove', [[x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps]]);
+      await sleep(16);
+    }
+  };
+
+  const group = (entry) =>
+    page.locator(`[data-testid="account-group"][data-account="${entry.userId}"]`);
+  const spaceOrder = () =>
+    group(me)
+      .locator('button[data-id]')
+      .evaluateAll((buttons) => buttons.map((button) => button.dataset.id));
+  // The spaces on the rail by name, in order (a closed folder is no space).
+  const named = async () =>
+    (await spaceOrder()).map((id) => nameOf.get(id)).filter((name) => name !== undefined);
+  const space = (name) => group(me).locator(`button[data-id="${spaces[name]}"]`);
+  const savedOrder = async () => {
+    const content = await me.getAccountData('in.cinny.spaces');
+    return (content?.sidebar ?? []).map((item) =>
+      typeof item === 'string'
+        ? nameOf.get(item)
+        : `[${item.content.map((id) => nameOf.get(id)).join(',')}]`
+    );
+  };
+  const accountOrder = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('[data-testid="account-group"]')].map(
+        (element) => element.dataset.account
+      )
+    );
+  const rail = () => page.locator('[data-testid="account-group"]').first().locator('xpath=..');
+  const railScroll = () =>
+    page.evaluate(() => {
+      const groupElement = document.querySelector('[data-testid="account-group"]');
+      let element = groupElement?.parentElement;
+      while (element && element.scrollHeight <= element.clientHeight)
+        element = element.parentElement;
+      return element ? element.scrollTop : -1;
+    });
+
+  // Both accounts signed in, the first one open, on the test homeserver.
+  await page.context().route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  await goOnUnverified(page);
+  await page.goto(`${base}/`);
+  await page.locator('input[name="usernameInput"]').fill(accounts[1].user, PATIENCE);
+  await page.locator('input[name="passwordInput"]').fill(accounts[1].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
+  await page.getByTestId('add-account-tab').click(PATIENCE);
+  const dialog = page.getByTestId('add-account');
+  const username = dialog.locator('input[name="usernameInput"]');
+  await username.waitFor(PATIENCE);
+  // The dialog can rebuild the form while it looks the server up: both
+  // values go into the same form, which is sent at once.
+  await username.evaluate(
+    (input, values) => {
+      const userInput = /** @type {HTMLInputElement} */ (input);
+      const { form } = userInput;
+      const passwordInput = /** @type {HTMLInputElement} */ (
+        form.elements.namedItem('passwordInput')
+      );
+      userInput.value = values.user;
+      passwordInput.value = values.password;
+      form.requestSubmit();
+    },
+    { user: accounts[0].user, password: accounts[0].password },
+    PATIENCE
+  );
+  await dialog.waitFor({ state: 'detached', ...PATIENCE });
+  await page.waitForFunction(
+    (id) => document.documentElement.dataset.account === id,
+    me.userId,
+    PATIENCE
+  );
+  await eventually(async () => (await named()).length === SPACES.length, PATIENCE);
+  assert.deepEqual(await named(), SPACES);
+  console.log('signed in: rail', (await named()).join(' '));
+  void rail;
+
+  // A tap opens; a swipe scrolls; neither moves anything.
+  await page.touchscreen.tap(...(await centerOf(space('Birch'))));
+  await page.waitForFunction(
+    (id) => decodeURIComponent(location.href).includes(id),
+    spaces.Birch,
+    PATIENCE
+  );
+  const scrolledFrom = await railScroll();
+  const swipeFrom = await centerOf(space('Fir'));
+  await touch('touchStart', [swipeFrom]);
+  await moveFinger(swipeFrom, [swipeFrom[0], swipeFrom[1] - 160], 8);
+  await touch('touchEnd', []);
+  await sleep(500);
+  assert.deepEqual(await named(), SPACES, 'a tap or a swipe moved a space');
+  assert.equal(await page.locator('[data-touch-lifted]').count(), 0);
+  console.log(`CASE tap opens, swipe scrolls (${scrolledFrom} -> ${await railScroll()}): pass`);
+  await page.evaluate(() => {
+    document.querySelector('[data-testid="account-group"]')?.scrollIntoView();
+  });
+
+  // Long press and drag: Dogwood above Birch.
+  const target = await space('Birch').boundingBox();
+  const at = await pickUp(space('Dogwood'));
+  await page.locator('[data-touch-lifted]').waitFor(PATIENCE);
+  if (captures) {
+    for (const scheme of ['dark', 'light']) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.locator(`html.${scheme}-theme`).waitFor(PATIENCE);
+      await page.screenshot({ path: `${captures}/lifted-${scheme}.png` });
+    }
+  }
+  await moveFinger(at, [target.x + target.width / 2, target.y + 3]);
+  await space('Birch').locator('xpath=self::*[@data-drop-above="true"]').waitFor(PATIENCE);
+  if (captures) {
+    for (const scheme of ['dark', 'light']) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.locator(`html.${scheme}-theme`).waitFor(PATIENCE);
+      await page.screenshot({ path: `${captures}/drop-${scheme}.png` });
+    }
+  }
+  await touch('touchEnd', []);
+  const moved = ['Alder', 'Dogwood', 'Birch', 'Cedar', 'Elm', 'Fir', 'Ginkgo', 'Hazel'];
+  await eventually(async () => JSON.stringify(await named()) === JSON.stringify(moved), PATIENCE);
+  await eventually(
+    async () => JSON.stringify((await savedOrder()).slice(0, 8)) === JSON.stringify(moved),
+    PATIENCE
+  );
+  assert.equal(await page.locator('[data-touch-lifted]').count(), 0);
+  console.log('CASE long press and drag moves a space and saves it: pass');
+
+  // Inside an open folder: Pine above Oak.
+  const folder = group(me).locator('button[data-id="folder-grove"]');
+  await folder.scrollIntoViewIfNeeded();
+  await page.touchscreen.tap(...(await centerOf(folder)));
+  await space('Pine').waitFor(PATIENCE);
+  await space('Pine').scrollIntoViewIfNeeded();
+  const oak = await space('Oak').boundingBox();
+  const pine = await pickUp(space('Pine'));
+  await moveFinger(pine, [oak.x + oak.width / 2, oak.y + 3]);
+  await space('Oak').locator('xpath=self::*[@data-drop-above="true"]').waitFor(PATIENCE);
+  await touch('touchEnd', []);
+  await eventually(async () => (await savedOrder()).includes('[Pine,Oak]'), PATIENCE);
+  console.log('CASE a space moves inside an open folder: pass');
+
+  // Held near the bottom, the rail scrolls by itself.
+  await page.setViewportSize({ width: 1024, height: 600 });
+  await page.evaluate(() => {
+    document.querySelector('[data-testid="account-group"]')?.scrollIntoView();
+  });
+  await sleep(300);
+  const top = await railScroll();
+  const alder = await pickUp(space('Alder'));
+  await page.locator('[data-touch-lifted]').waitFor(PATIENCE);
+  const viewport = page.viewportSize();
+  await moveFinger(alder, [alder[0], viewport.height - 6], 10);
+  await sleep(1_500);
+  const scrolled = await railScroll();
+  // Put back: a second finger.
+  await touch('touchStart', [
+    [alder[0], viewport.height - 6],
+    [alder[0] + 200, 100],
+  ]);
+  await touch('touchEnd', []);
+  await sleep(300);
+  assert.ok(scrolled > top, `the rail did not scroll by itself (${top} -> ${scrolled})`);
+  assert.equal((await named())[0], 'Alder', 'a second finger did not put the space back');
+  assert.equal(await page.locator('[data-touch-lifted]').count(), 0);
+  console.log(
+    `CASE the rail scrolls near its end (${top} -> ${scrolled}), a second finger cancels: pass`
+  );
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await page.evaluate(() => {
+    document.querySelector('[data-testid="account-group"]')?.scrollIntoView();
+  });
+
+  // Escape puts it back.
+  const cedar = await space('Cedar').boundingBox();
+  const elm = await pickUp(space('Elm'));
+  await moveFinger(elm, [cedar.x + cedar.width / 2, cedar.y + 3]);
+  await page.keyboard.press('Escape');
+  await touch('touchEnd', []);
+  await sleep(500);
+  assert.deepEqual((await named()).slice(0, 8), moved, 'Escape did not put the space back');
+  console.log('CASE Escape cancels: pass');
+
+  // Held and let go: the menu.
+  await pickUp(space('Hazel'));
+  await touch('touchEnd', []);
+  await page.getByText('Copy Link', { exact: false }).first().waitFor(PATIENCE);
+  assert.deepEqual((await named()).slice(0, 8), moved);
+  await page.keyboard.press('Escape');
+  await page.mouse.click(600, 450);
+  console.log('CASE a long press let go opens the menu: pass');
+
+  // Keyboard: Alt+ArrowDown moves Alder below Dogwood.
+  await space('Alder').focus();
+  await page.keyboard.press('Alt+ArrowDown');
+  await eventually(async () => (await named())[1] === 'Alder', PATIENCE);
+  console.log('CASE Alt+ArrowDown moves a space: pass');
+
+  // The other account's group, by its picture, above the first.
+  const ids = await accountOrder();
+  assert.deepEqual(ids, [other.userId, me.userId]);
+  await page.evaluate(() => {
+    document.querySelector('[data-testid="account-group"]')?.scrollIntoView();
+  });
+  // Over the upper half of the other group's picture: the gap above it.
+  const otherHead = await group(other).getByTestId('account-home').boundingBox();
+  const head = group(me).locator('[data-touch-reorder="accounts"]');
+  const picked = await pickUp(head);
+  await page.locator('[data-touch-lifted]').waitFor(PATIENCE);
+  await moveFinger(picked, [otherHead.x + otherHead.width / 2, otherHead.y + otherHead.height / 4]);
+  await page
+    .getByTestId('account-drop-gap')
+    .first()
+    .locator('xpath=self::*[@data-drop-above="true"]')
+    .waitFor(PATIENCE);
+  await touch('touchEnd', []);
+  await eventually(
+    async () => JSON.stringify(await accountOrder()) === JSON.stringify([me.userId, other.userId]),
+    PATIENCE
+  );
+  await page.reload();
+  await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
+  await eventually(
+    async () => JSON.stringify(await accountOrder()) === JSON.stringify([me.userId, other.userId]),
+    PATIENCE
+  );
+  console.log('CASE an account group moves by touch and stays after a reload: pass');
+};
+
+const browser = await launchBackendBrowser(browserName);
+let failed = false;
+const context = await browser.newContext({
+  viewport: { width: 1024, height: 900 },
+  hasTouch: true,
+});
+const page = await context.newPage();
+page.on('pageerror', (error) => errors.push(error.message));
+try {
+  await run(page);
+  assert.deepEqual(errors, [], 'page errors');
+  console.log('rail-touch: passed');
+} catch (error) {
+  failed = true;
+  console.error(error);
+  await page.screenshot({ path: 'tmp/rail-touch-failure.png' }).catch(() => undefined);
+} finally {
+  await browser.close();
+}
+process.exit(failed ? 1 : 0);

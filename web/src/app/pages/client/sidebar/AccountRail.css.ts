@@ -32,6 +32,10 @@ export const Head = style({
   margin: `0 ${toRem(6)}`,
   borderRadius: `${toRem(16)} ${toRem(16)} 0 0`,
   selectors: {
+    // Picked up by a finger (`touchReorder`): dimmed as a dragged tile is.
+    '&[data-lifted=true]': {
+      opacity: config.opacity.P300,
+    },
     '&:has(> [data-testid="recovery-tab"][data-variant=tile])': {
       height: 'auto',
       flexDirection: 'column',

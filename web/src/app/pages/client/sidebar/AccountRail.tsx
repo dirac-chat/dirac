@@ -74,6 +74,13 @@ import {
   readOpenedSidebarFolders,
   writeOpenedSidebarFolders,
 } from '../../../state/openedSidebarFolder';
+import {
+  TouchDropKind,
+  touchItem,
+  touchTarget,
+  useTouchDrag,
+  useTouchReorder,
+} from './touchReorder';
 import * as css from './AccountRail.css';
 
 const COLLAPSED_KEY = 'dirac-rail-collapsed';
@@ -110,9 +117,17 @@ function AccountPicture({ summary, own = true }: { summary: AccountSummary; own?
 
 const isAccountDrag = (data: Record<string, unknown>) => data.type === 'account-group';
 
+/** The scope of the account groups' touch reordering (`touchReorder`). */
+const TOUCH_SCOPE = 'accounts';
+const gapKey = (before?: string) => `gap:${before ?? ''}`;
+const groupKey = (account: string) => `group:${account}`;
+/** The account a group, or its picture, stands for. */
+const groupOf = (key: string) => (key.startsWith('group:') ? key.slice(6) : key);
+
 function AccountDropGap({ before }: { before?: string }) {
   const ref = useRef<HTMLDivElement>(null);
   const [over, setOver] = useState(false);
+  const touch = useTouchDrag(TOUCH_SCOPE, gapKey(before));
   useEffect(() => {
     const element = ref.current;
     if (!element) return undefined;
@@ -130,7 +145,8 @@ function AccountDropGap({ before }: { before?: string }) {
       ref={ref}
       className={css.DropGap}
       data-testid="account-drop-gap"
-      data-drop-above={over}
+      data-drop-above={over || touch.drop !== undefined}
+      {...touchTarget(TOUCH_SCOPE, gapKey(before))}
       aria-hidden
     />
   );
@@ -162,6 +178,7 @@ function AccountGroup({
 }: GroupProps) {
   const name = nameOf(summary);
   const handle = useRef<HTMLButtonElement>(null);
+  const touch = useTouchDrag(TOUCH_SCOPE, summary.account);
   useEffect(() => {
     const element = handle.current;
     if (!element) return undefined;
@@ -171,8 +188,19 @@ function AccountGroup({
     });
   }, [summary.account]);
   return (
-    <div data-testid="account-group" data-account={summary.account} data-active={active}>
-      <div className={css.Head} data-active-group={active} data-collapsed={collapsed}>
+    <div
+      data-testid="account-group"
+      data-account={summary.account}
+      data-active={active}
+      {...touchTarget(TOUCH_SCOPE, groupKey(summary.account))}
+    >
+      <div
+        className={css.Head}
+        data-active-group={active}
+        data-collapsed={collapsed}
+        data-lifted={touch.lifted || undefined}
+        {...touchItem(TOUCH_SCOPE, summary.account)}
+      >
         {head(handle)}
       </div>
       <div
@@ -525,6 +553,38 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
   useEffect(() => {
     accountsRef.current = accounts;
   }, [accounts]);
+  /** Moves `account` to just above `before` (the end without it), and saves the order. */
+  const moveAccount = useCallback(
+    (account: unknown, before: unknown) => {
+      if (saving.current) return;
+      const current = accountsRef.current.map((entry) => entry.account);
+      if (typeof account !== 'string' || !current.includes(account) || account === before) {
+        return;
+      }
+      const next = current.filter((entry) => entry !== account);
+      const index = typeof before === 'string' ? next.indexOf(before) : next.length;
+      if (index < 0) return;
+      next.splice(index, 0, account);
+      if (next.every((entry, i) => entry === current[i])) return;
+      saving.current = true;
+      setPending(next);
+      backend
+        .request('accounts.reorder', { accounts: next })
+        .then(() => {
+          // Give the accounts stream time to acknowledge the save. Another
+          // window may already have superseded it.
+          window.setTimeout(
+            () => setPending((value) => (value === next ? undefined : value)),
+            2000
+          );
+        })
+        .catch(() => setPending(undefined))
+        .finally(() => {
+          saving.current = false;
+        });
+    },
+    [backend]
+  );
   const order = JSON.stringify(saved.map(({ account }) => account));
   useEffect(() => {
     if (pending && order === JSON.stringify(accounts.map(({ account }) => account))) {
@@ -540,38 +600,56 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
         canMonitor: ({ source }) => isAccountDrag(source.data),
         onDrop: ({ source, location }) => {
           const target = location.current.dropTargets[0];
-          if (!target || !element.contains(target.element) || saving.current) return;
-          const { account } = source.data;
-          const { before } = target.data;
-          const current = accountsRef.current.map((entry) => entry.account);
-          if (typeof account !== 'string' || !current.includes(account) || account === before) {
-            return;
-          }
-          const next = current.filter((entry) => entry !== account);
-          const index = typeof before === 'string' ? next.indexOf(before) : next.length;
-          if (index < 0) return;
-          next.splice(index, 0, account);
-          if (next.every((entry, i) => entry === current[i])) return;
-          saving.current = true;
-          setPending(next);
-          backend
-            .request('accounts.reorder', { accounts: next })
-            .then(() => {
-              // Give the accounts stream time to acknowledge the save. Another
-              // window may already have superseded it.
-              window.setTimeout(
-                () => setPending((value) => (value === next ? undefined : value)),
-                2000
-              );
-            })
-            .catch(() => setPending(undefined))
-            .finally(() => {
-              saving.current = false;
-            });
+          if (!target || !element.contains(target.element)) return;
+          moveAccount(source.data.account, target.data.before);
         },
       })
     );
-  }, [backend, scrollRef]);
+  }, [moveAccount, scrollRef]);
+  // The same moves by touch and pen (onto the gaps between the groups), and
+  // by keyboard.
+  useTouchReorder({
+    scope: TOUCH_SCOPE,
+    scrollRef,
+    kinds: (target, source) => {
+      const listed = accountsRef.current.map((entry) => entry.account);
+      const at = listed.indexOf(source);
+      // The gaps just above and below the group itself move nothing.
+      const moves = (before: string) =>
+        before !== source && (before === '' ? at !== listed.length - 1 : listed[at + 1] !== before);
+      if (target.startsWith('gap:')) return moves(target.slice(4)) ? ['reorder-above'] : [];
+      // A whole group, its picture or the spaces in it, stands for the gaps
+      // above and below it: a gap is too thin for a finger to find.
+      const group = groupOf(target);
+      const index = listed.indexOf(group);
+      if (index < 0) return [];
+      const found: TouchDropKind[] = [];
+      if (moves(group)) found.push('reorder-above');
+      if (moves(listed[index + 1] ?? '')) found.push('reorder-below');
+      return found;
+    },
+    place: (target, kind) => {
+      if (target.startsWith('gap:')) return { target, kind };
+      const listed = accountsRef.current.map((entry) => entry.account);
+      const group = groupOf(target);
+      const before = kind === 'reorder-below' ? listed[listed.indexOf(group) + 1] ?? '' : group;
+      return { target: gapKey(before), kind: 'reorder-above' };
+    },
+    onDrop: (source, target) => {
+      const before = target.slice(4);
+      moveAccount(source, before === '' ? undefined : before);
+    },
+    onKeyboardMove: (source, direction) => {
+      const listed = accountsRef.current.map((entry) => entry.account);
+      const at = listed.indexOf(source);
+      if (at < 0) return;
+      if (direction === 'up') {
+        if (at > 0) moveAccount(source, listed[at - 1]);
+        return;
+      }
+      if (at < listed.length - 1) moveAccount(source, listed[at + 2]);
+    },
+  });
   const open = useAccount();
   const [collapsed, setCollapsed] = useState(readCollapsed);
   // Groups the user toggled in this session slide; the first render and the

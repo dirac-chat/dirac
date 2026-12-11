@@ -87,6 +87,13 @@ import { useRoomsUnread } from '../../../state/hooks/unread';
 import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
 import { copyToClipboard } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
+import {
+  TouchDropKind,
+  touchItem,
+  touchTarget,
+  useTouchDrag,
+  useTouchReorder,
+} from './touchReorder';
 import { getMatrixToRoom } from '../../../plugins/matrix-to';
 import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
 import { mobileOrTablet } from '../../../utils/user-agent';
@@ -248,6 +255,20 @@ type SidebarDraggable = string | FolderDraggable;
 const SIDEBAR_DRAG_TYPE = 'sidebar-item';
 const isSidebarDragSource = (data: Record<string, unknown>): boolean =>
   data.type === SIDEBAR_DRAG_TYPE;
+
+/** The scope of the spaces' touch reordering (`touchReorder`). */
+const TOUCH_SCOPE = 'spaces';
+/** How a finger names a sidebar item (`touchReorder`). */
+const touchKeyOf = (item: SidebarDraggable): string => {
+  if (typeof item === 'string') return `s:${item}`;
+  if (item.spaceId) return `f:${item.folder.id}/s:${item.spaceId}`;
+  return `f:${item.folder.id}`;
+};
+/** What may be dropped on an item, as its mouse drop target allows. */
+const dropKindsOf = (item: SidebarDraggable): TouchDropKind[] =>
+  typeof item === 'object' && item.spaceId
+    ? ['reorder-above', 'reorder-below']
+    : ['reorder-above', 'reorder-below', 'make-child'];
 
 const useDraggableItem = (
   item: SidebarDraggable,
@@ -447,7 +468,9 @@ function SpaceTabView({
 
   useDraggableItem(spaceDraggable, targetRef, onDragging);
   const dropState = useDropTarget(spaceDraggable, targetRef);
-  const dropType = dropState?.type;
+  const touchKey = touchKeyOf(spaceDraggable);
+  const touch = useTouchDrag(TOUCH_SCOPE, touchKey);
+  const dropType = dropState?.type ?? touch.drop;
 
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
@@ -473,7 +496,8 @@ function SpaceTabView({
         targetRef.current = node;
       }}
       aria-label={space.name}
-      aria-disabled={disabled}
+      aria-disabled={disabled || touch.lifted}
+      {...touchItem(TOUCH_SCOPE, touchKey)}
       data-drop-child={dropType === 'make-child'}
       data-drop-above={dropType === 'reorder-above'}
       data-drop-below={dropType === 'reorder-below'}
@@ -561,21 +585,31 @@ function OpenedSpaceFolder({ folder, onClose, children }: OpenedSpaceFolderProps
 
   const orderAbove = useDropTargetInstruction(spaceDraggable, aboveTargetRef, 'reorder-above');
   const orderBelow = useDropTargetInstruction(spaceDraggable, belowTargetRef, 'reorder-below');
+  const touchAbove = useTouchDrag(TOUCH_SCOPE, `o:${folder.id}:above`).drop;
+  const touchBelow = useTouchDrag(TOUCH_SCOPE, `o:${folder.id}:below`).drop;
 
   return (
     <SidebarFolder
       state="Open"
-      data-drop-above={orderAbove === 'reorder-above'}
-      data-drop-below={orderBelow === 'reorder-below'}
+      data-drop-above={orderAbove === 'reorder-above' || touchAbove === 'reorder-above'}
+      data-drop-below={orderBelow === 'reorder-below' || touchBelow === 'reorder-below'}
     >
-      <SidebarFolderDropTarget ref={aboveTargetRef} position="Top" />
+      <SidebarFolderDropTarget
+        ref={aboveTargetRef}
+        position="Top"
+        {...touchTarget(TOUCH_SCOPE, `o:${folder.id}:above`)}
+      />
       <SidebarAvatar size="300">
         <IconButton data-id={folder.id} size="300" variant="Background" onClick={onClose}>
           <Icon size="400" src={Icons.ChevronTop} filled />
         </IconButton>
       </SidebarAvatar>
       {children}
-      <SidebarFolderDropTarget ref={belowTargetRef} position="Bottom" />
+      <SidebarFolderDropTarget
+        ref={belowTargetRef}
+        position="Bottom"
+        {...touchTarget(TOUCH_SCOPE, `o:${folder.id}:below`)}
+      />
     </SidebarFolder>
   );
 }
@@ -602,7 +636,9 @@ function ClosedSpaceFolder({
   const spaceDraggable: FolderDraggable = useMemo(() => ({ folder }), [folder]);
   useDraggableItem(spaceDraggable, handlerRef, onDragging);
   const dropState = useDropTarget(spaceDraggable, handlerRef);
-  const dropType = dropState?.type;
+  const touchKey = touchKeyOf(spaceDraggable);
+  const touch = useTouchDrag(TOUCH_SCOPE, touchKey);
+  const dropType = dropState?.type ?? touch.drop;
 
   const tooltipName =
     folder.name ?? folder.content.map((i) => rooms.get(i)?.name ?? '').join(', ') ?? 'Unnamed';
@@ -617,7 +653,8 @@ function ClosedSpaceFolder({
         handlerRef.current = node;
       }}
       aria-label={tooltipName}
-      aria-disabled={disabled}
+      aria-disabled={disabled || touch.lifted}
+      {...touchItem(TOUCH_SCOPE, touchKey)}
       data-drop-child={dropType === 'make-child'}
       data-drop-above={dropType === 'reorder-above'}
       data-drop-below={dropType === 'reorder-below'}
@@ -687,136 +724,180 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
   const [openedFolder, setOpenedFolder] = useAtom(useOpenedSidebarFolderAtom());
   const [draggingItem, setDraggingItem] = useState<SidebarDraggable>();
 
-  useDnDMonitor(
-    scrollRef,
-    setDraggingItem,
-    useCallback(
-      (item, containerItem, instructionType) => {
-        const newItems: SidebarItems = [];
+  const reorder = useCallback(
+    (item: SidebarDraggable, containerItem: SidebarDraggable, instructionType: InstructionType) => {
+      const newItems: SidebarItems = [];
 
-        const matchDest = (sI: TSidebarItem, dI: SidebarDraggable): boolean => {
-          if (typeof sI === 'string' && typeof dI === 'string') {
-            return sI === dI;
-          }
-          if (typeof sI === 'object' && typeof dI === 'object') {
-            return sI.id === dI.folder.id;
-          }
-          return false;
-        };
-        const itemAsFolderContent = (i: SidebarDraggable): string[] => {
-          if (typeof i === 'string') {
-            return [i];
-          }
-          if (i.spaceId) {
-            return [i.spaceId];
-          }
-          return [...i.folder.content];
-        };
+      const matchDest = (sI: TSidebarItem, dI: SidebarDraggable): boolean => {
+        if (typeof sI === 'string' && typeof dI === 'string') {
+          return sI === dI;
+        }
+        if (typeof sI === 'object' && typeof dI === 'object') {
+          return sI.id === dI.folder.id;
+        }
+        return false;
+      };
+      const itemAsFolderContent = (i: SidebarDraggable): string[] => {
+        if (typeof i === 'string') {
+          return [i];
+        }
+        if (i.spaceId) {
+          return [i.spaceId];
+        }
+        return [...i.folder.content];
+      };
 
-        sidebarItems.forEach((i) => {
-          const sameFolders =
-            typeof item === 'object' &&
-            typeof containerItem === 'object' &&
-            item.folder.id === containerItem.folder.id;
+      sidebarItems.forEach((i) => {
+        const sameFolders =
+          typeof item === 'object' &&
+          typeof containerItem === 'object' &&
+          item.folder.id === containerItem.folder.id;
 
-          // remove draggable space from current position or folder
-          if (!sameFolders && matchDest(i, item)) {
-            if (typeof item === 'object' && item.spaceId) {
-              const folderContent = item.folder.content.filter((s) => s !== item.spaceId);
-              if (folderContent.length === 0) {
-                // remove open state from local storage
-                setOpenedFolder({ type: 'DELETE', id: item.folder.id });
-                return;
-              }
-              newItems.push({
-                ...item.folder,
-                content: folderContent,
-              });
-            }
-            return;
-          }
-          if (matchDest(i, containerItem)) {
-            // we can make child only if
-            // container item is space or closed folder
-            if (instructionType === 'make-child') {
-              const child: string[] = itemAsFolderContent(item);
-              if (typeof containerItem === 'string') {
-                const folder: ISidebarFolder = {
-                  id: randomStr(),
-                  content: [containerItem].concat(child),
-                };
-                newItems.push(folder);
-                return;
-              }
-              newItems.push({
-                ...containerItem.folder,
-                content: containerItem.folder.content.concat(child),
-              });
+        // remove draggable space from current position or folder
+        if (!sameFolders && matchDest(i, item)) {
+          if (typeof item === 'object' && item.spaceId) {
+            const folderContent = item.folder.content.filter((s) => s !== item.spaceId);
+            if (folderContent.length === 0) {
+              // remove open state from local storage
+              setOpenedFolder({ type: 'DELETE', id: item.folder.id });
               return;
             }
-
-            // drop inside opened folder
-            // or reordering inside same folder
-            if (typeof containerItem === 'object' && containerItem.spaceId) {
-              const child = itemAsFolderContent(item);
-              const newContent: string[] = [];
-              containerItem.folder.content
-                .filter((sId) => !child.includes(sId))
-                .forEach((sId) => {
-                  if (sId === containerItem.spaceId) {
-                    if (instructionType === 'reorder-below') {
-                      newContent.push(sId, ...child);
-                    }
-                    if (instructionType === 'reorder-above') {
-                      newContent.push(...child, sId);
-                    }
-                    return;
-                  }
-                  newContent.push(sId);
-                });
-              const folder = {
-                ...containerItem.folder,
-                content: newContent,
+            newItems.push({
+              ...item.folder,
+              content: folderContent,
+            });
+          }
+          return;
+        }
+        if (matchDest(i, containerItem)) {
+          // we can make child only if
+          // container item is space or closed folder
+          if (instructionType === 'make-child') {
+            const child: string[] = itemAsFolderContent(item);
+            if (typeof containerItem === 'string') {
+              const folder: ISidebarFolder = {
+                id: randomStr(),
+                content: [containerItem].concat(child),
               };
-
               newItems.push(folder);
               return;
             }
-
-            // drop above or below space or closed/opened folder
-            if (typeof item === 'string') {
-              if (instructionType === 'reorder-below') newItems.push(i);
-              newItems.push(item);
-              if (instructionType === 'reorder-above') newItems.push(i);
-            } else if (item.spaceId) {
-              if (instructionType === 'reorder-above') {
-                newItems.push(item.spaceId);
-              }
-              if (sameFolders && typeof i === 'object') {
-                // remove from folder if placing around itself
-                const newI = { ...i, content: i.content.filter((sId) => sId !== item.spaceId) };
-                if (newI.content.length > 0) newItems.push(newI);
-              } else {
-                newItems.push(i);
-              }
-              if (instructionType === 'reorder-below') {
-                newItems.push(item.spaceId);
-              }
-            } else {
-              if (instructionType === 'reorder-below') newItems.push(i);
-              newItems.push(item.folder);
-              if (instructionType === 'reorder-above') newItems.push(i);
-            }
+            newItems.push({
+              ...containerItem.folder,
+              content: containerItem.folder.content.concat(child),
+            });
             return;
           }
-          newItems.push(i);
-        });
 
-        saveSidebar(newItems, localEchoSidebarItem);
-      },
-      [sidebarItems, setOpenedFolder, localEchoSidebarItem, saveSidebar]
-    )
+          // drop inside opened folder
+          // or reordering inside same folder
+          if (typeof containerItem === 'object' && containerItem.spaceId) {
+            const child = itemAsFolderContent(item);
+            const newContent: string[] = [];
+            containerItem.folder.content
+              .filter((sId) => !child.includes(sId))
+              .forEach((sId) => {
+                if (sId === containerItem.spaceId) {
+                  if (instructionType === 'reorder-below') {
+                    newContent.push(sId, ...child);
+                  }
+                  if (instructionType === 'reorder-above') {
+                    newContent.push(...child, sId);
+                  }
+                  return;
+                }
+                newContent.push(sId);
+              });
+            const folder = {
+              ...containerItem.folder,
+              content: newContent,
+            };
+
+            newItems.push(folder);
+            return;
+          }
+
+          // drop above or below space or closed/opened folder
+          if (typeof item === 'string') {
+            if (instructionType === 'reorder-below') newItems.push(i);
+            newItems.push(item);
+            if (instructionType === 'reorder-above') newItems.push(i);
+          } else if (item.spaceId) {
+            if (instructionType === 'reorder-above') {
+              newItems.push(item.spaceId);
+            }
+            if (sameFolders && typeof i === 'object') {
+              // remove from folder if placing around itself
+              const newI = { ...i, content: i.content.filter((sId) => sId !== item.spaceId) };
+              if (newI.content.length > 0) newItems.push(newI);
+            } else {
+              newItems.push(i);
+            }
+            if (instructionType === 'reorder-below') {
+              newItems.push(item.spaceId);
+            }
+          } else {
+            if (instructionType === 'reorder-below') newItems.push(i);
+            newItems.push(item.folder);
+            if (instructionType === 'reorder-above') newItems.push(i);
+          }
+          return;
+        }
+        newItems.push(i);
+      });
+
+      saveSidebar(newItems, localEchoSidebarItem);
+    },
+    [sidebarItems, setOpenedFolder, localEchoSidebarItem, saveSidebar]
   );
+  useDnDMonitor(scrollRef, setDraggingItem, reorder);
+
+  // The same moves by touch and pen, and by keyboard: every item by the key
+  // a finger names it by, with what may be dropped on it.
+  const touchPlaces = useMemo(() => {
+    const places = new Map<string, { item: SidebarDraggable; kinds: TouchDropKind[] }>();
+    const add = (item: SidebarDraggable) =>
+      places.set(touchKeyOf(item), { item, kinds: dropKindsOf(item) });
+    sidebarItems.forEach((entry) => {
+      if (typeof entry === 'string') {
+        add(entry);
+        return;
+      }
+      add({ folder: entry });
+      entry.content.forEach((spaceId) => add({ folder: entry, spaceId }));
+      const open = { folder: entry, open: true };
+      places.set(`o:${entry.id}:above`, { item: open, kinds: ['reorder-above'] });
+      places.set(`o:${entry.id}:below`, { item: open, kinds: ['reorder-below'] });
+    });
+    return places;
+  }, [sidebarItems]);
+  useTouchReorder({
+    scope: TOUCH_SCOPE,
+    scrollRef,
+    kinds: (target, source) => {
+      const place = touchPlaces.get(target);
+      const moved = touchPlaces.get(source);
+      if (!place || !moved || place.item === moved.item) return [];
+      return place.kinds;
+    },
+    onDrop: (source, target, kind) => {
+      const moved = touchPlaces.get(source)?.item;
+      const place = touchPlaces.get(target)?.item;
+      if (moved && place && moved !== place) reorder(moved, place, kind);
+    },
+    onKeyboardMove: (source, direction) => {
+      const keys = Array.from(
+        scrollRef.current?.querySelectorAll<HTMLElement>(`[data-touch-reorder="${TOUCH_SCOPE}"]`) ??
+          []
+      ).map((element) => element.dataset.touchKey ?? '');
+      const at = keys.indexOf(source);
+      const next = keys[direction === 'up' ? at - 1 : at + 1];
+      const moved = touchPlaces.get(source)?.item;
+      const place = next ? touchPlaces.get(next)?.item : undefined;
+      if (at < 0 || !moved || !place) return;
+      reorder(moved, place, direction === 'up' ? 'reorder-above' : 'reorder-below');
+    },
+  });
 
   const selectedSpaceId = useSelectedSpace();
 
