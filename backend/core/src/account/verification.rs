@@ -19,6 +19,8 @@
 //! or it times out. Two devices that answer at the same moment can both go
 //! on with it, see the SDK's `verification::requests`.
 
+mod pending;
+
 use std::{
     collections::{HashMap, HashSet},
     pin::pin,
@@ -55,7 +57,8 @@ use matrix_sdk::{
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             key::verification::{
-                VerificationMethod, cancel::CancelCode,
+                VerificationMethod,
+                cancel::{CancelCode, ToDeviceKeyVerificationCancelEvent},
                 request::ToDeviceKeyVerificationRequestEvent,
             },
             relation::RelationType,
@@ -573,6 +576,9 @@ pub(crate) struct Verifications {
     /// they were taken in, by room and event ID, for as long as they could be
     /// answered, see `read_answers_once`.
     answers_read: Mutex<Remembered<(OwnedRoomId, OwnedEventId)>>,
+    /// The request the user has not answered yet, as it is kept on the
+    /// device, see `pending`.
+    pending: Mutex<Option<pending::Pending>>,
 }
 
 impl Verifications {
@@ -589,6 +595,7 @@ impl Verifications {
             shown: Mutex::new(Shown(Remembered::new())),
             flow_ids: Mutex::new(FlowIds(HashMap::new())),
             answers_read: Mutex::new(Remembered::new()),
+            pending: Mutex::new(None),
         })
     }
 
@@ -605,6 +612,9 @@ impl Verifications {
         let this = self.clone();
         let client = active.client.clone();
         active.keep(spawn(async move { this.follow_announced(&client).await }));
+        let this = self.clone();
+        let client = active.client.clone();
+        active.keep(spawn(async move { this.resume_request(&client).await }));
     }
 
     /// Follows the requests the SDK announces as it takes them in. The
@@ -655,6 +665,9 @@ impl Verifications {
         while let Some(update) = devices.next().await {
             if !update.new.is_empty() || !update.changed.is_empty() {
                 self.look_again(client, None);
+                // The device whose request ran out may be known, verified or
+                // gone now.
+                self.tell_expired(client).await;
             }
         }
     }
@@ -829,16 +842,22 @@ impl Verifications {
                 let this = this.upgrade();
                 async move {
                     let Some(this) = this else { return };
+                    if client.user_id() == Some(&*event.sender)
+                        && client.device_id() != Some(&event.content.from_device)
+                    {
+                        this.take_device_request(&client, &event.content).await;
+                    }
                     let request = client
                         .encryption()
                         .get_verification_request(&event.sender, &event.content.transaction_id)
                         .await;
                     match request {
                         Some(request) => this.follow(request, true, false),
-                        // The SDK drops a request from a device whose keys it
-                        // has not seen, and a device that just logged in can
-                        // ask before the homeserver has said that it exists.
-                        // With the account's keys fetched, asking again works.
+                        // The SDK sets a request from a device whose keys it
+                        // has not seen aside, and a device that just logged in
+                        // can ask before the homeserver has said that it
+                        // exists. Once the account's keys are fetched, the
+                        // request is announced, see `follow_announced`.
                         None if client.user_id() == Some(&*event.sender) => {
                             this.keep(spawn(async move {
                                 if let Err(error) = client
@@ -851,6 +870,18 @@ impl Verifications {
                             }));
                         }
                         None => {}
+                    }
+                }
+            },
+        );
+
+        let this = Arc::downgrade(self);
+        client.add_event_handler(
+            move |event: ToDeviceKeyVerificationCancelEvent, client: Client| {
+                let this = this.upgrade();
+                async move {
+                    if let Some(this) = this {
+                        this.device_request_cancelled(&client, &event).await;
                     }
                 }
             },
@@ -1056,6 +1087,8 @@ impl Verifications {
                 (Some(replaces), Some(flow)) if flow.request.flow_id() == replaces => {
                     (reserved, (!flow.over()).then(|| flow.request.clone()))
                 }
+                // A request that ran out before it could be asked has no flow.
+                (Some(replaces), None) if self.tells_expired(replaces) => (reserved, None),
                 (Some(_), _) => {
                     return Err(BackendError::not_found(
                         "another verification is under way now",
@@ -1228,10 +1261,20 @@ impl Verifications {
                 crossed: false,
                 asked_device: asked_device.map(|device| device.to_string()),
                 answer_failed: None,
+                expired: false,
+                expires_at: sent_at(&request).map(|sent| sent + REQUEST_LIFETIME),
             }));
         }
         if let Some(room_id) = request.room_id() {
+            if incoming {
+                self.keep_room_request(&request, room_id);
+            }
             self.hold_room(&request, room_id.to_string());
+        }
+        if !incoming {
+            // A request of this device's own takes the place of any asked of
+            // it.
+            self.settle_any();
         }
 
         let this = self.clone();
@@ -1300,6 +1343,25 @@ impl Verifications {
             }
         }));
         true
+    }
+
+    /// Keeps a request another user sent in a room until it is answered.
+    fn keep_room_request(self: &Arc<Self>, request: &VerificationRequest, room_id: &RoomId) {
+        let Some(active) = self.active.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let Ok(event_id) = EventId::parse(request.flow_id()) else {
+            return;
+        };
+        let kept = pending::Pending::Room {
+            room_id: room_id.to_owned(),
+            event_id,
+            sent: sent_at(request).unwrap_or_else(now),
+        };
+        let this = self.clone();
+        self.keep(spawn(async move {
+            this.keep_request(&active.client, kept).await
+        }));
     }
 
     /// Has the account's end stop `task`, which holds what a verification
@@ -1558,7 +1620,7 @@ impl Verifications {
     /// says so: the request, the comparison and the QR code each call this
     /// when they end, but only a method knows that what it verified is
     /// stored, so a method's word alone decides.
-    fn finish(&self, request: &VerificationRequest) {
+    fn finish(self: &Arc<Self>, request: &VerificationRequest) {
         let verified = {
             let mut flow = self.flow.lock().unwrap();
             match flow
@@ -1580,6 +1642,7 @@ impl Verifications {
             return;
         };
         self.release_room(request);
+        self.settle_soon(request.flow_id());
         // The flow is over: what it verified is in `verified`.
         let _ = self.done.send(());
         if active.client.user_id() == Some(request.other_user_id()) {
@@ -1630,19 +1693,24 @@ impl Verifications {
     /// account did with it, if that ended it in the SDK, or why it was
     /// canceled. The request, the comparison and the QR code each call this
     /// when they end, and say the same.
-    fn ended(&self, request: &VerificationRequest, info: &CancelInfo) -> bool {
+    fn ended(self: &Arc<Self>, request: &VerificationRequest, info: &CancelInfo) -> bool {
         // Read with the end itself, under the request's lock; an end of the
         // method alone does not carry it.
         let elsewhere = info
             .ended_elsewhere()
             .cloned()
             .or_else(|| request.ended_elsewhere());
-        self.update(request, |v| {
+        let told = self.update(request, |v| {
             unless_ended(v, |v| match elsewhere {
                 Some(elsewhere) => ended_elsewhere(v, &elsewhere),
                 None => cancelled(v, info),
             })
-        })
+        });
+        // One that ran out is told until the user closes it or asks in turn.
+        if !self.tells_expired(request.flow_id()) {
+            self.settle_soon(request.flow_id());
+        }
+        told
     }
 
     /// Lets the room a verification went through go, once it is over.
@@ -1765,6 +1833,12 @@ fn cancel_reason(code: &CancelCode) -> Option<&'static str> {
 }
 
 fn cancelled_with(verification: &mut Verification, code: &CancelCode, by_us: bool) {
+    // Another device of the account asked, and nobody answered in time: it
+    // can be asked in turn. (With another user, they ask again in the room.)
+    verification.expired = *code == CancelCode::Timeout
+        && verification.incoming
+        && verification.room_id.is_none()
+        && verification.phase == VerificationPhase::Requested;
     verification.phase = VerificationPhase::Cancelled;
     verification.cancel_reason = cancel_reason(code).map(ToOwned::to_owned);
     verification.cancelled_here = by_us;
@@ -2048,7 +2122,11 @@ impl Active {
             .request
             .accept_with_methods(methods(params.can_scan))
             .await
-            .context("accepting the verification")
+            .context("accepting the verification")?;
+        self.verifications
+            .settle_request(&self.client, &params.flow_id)
+            .await;
+        Ok(())
     }
 
     /// Compares emoji instead of scanning a QR code.
@@ -2142,6 +2220,14 @@ impl Active {
     }
 
     pub(super) async fn cancel_verification(&self, params: CancelVerificationParams) -> Result<()> {
+        // Answered either way: a cancel that does not get through can be sent
+        // again, but the request is not asked again by the next run.
+        self.verifications
+            .settle_request(&self.client, &params.flow_id)
+            .await;
+        if self.verifications.take_back_expired(&params.flow_id) {
+            return Ok(());
+        }
         let handles = self.verifications.request(&params.flow_id)?;
         // The method under way cancels, and a cancel repeated after the first
         // one may not have reached the other side sends that one again: the
@@ -2440,6 +2526,8 @@ mod tests {
             crossed: false,
             asked_device: None,
             answer_failed: None,
+            expired: false,
+            expires_at: None,
         };
         let ready = |v: &mut Verification| {
             v.phase = VerificationPhase::Ready;
@@ -2572,6 +2660,8 @@ mod tests {
             crossed: false,
             asked_device: None,
             answer_failed: None,
+            expired: false,
+            expires_at: None,
         }
     }
 

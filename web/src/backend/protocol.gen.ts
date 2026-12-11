@@ -141,8 +141,9 @@ replacedSignIns?: Array<string>,
 cleaning?: Cleaning, };
 
 /**
- * What a notifier took for good: notifications by event ID, and
- * `readElsewhere` values by `seq`.
+ * What a notifier took for good: notifications by event ID, verification
+ * requests by flow ID (among `eventIds`), and `readElsewhere` values by
+ * `seq`.
  */
 export type AckParams = { eventIds: Array<string>, readElsewhere: number[], };
 
@@ -3310,7 +3311,20 @@ askedDevice?: string,
  * to it did not reach the other side. Every view of the verification
  * offers to send it again (`verification.scan` once more).
  */
-answerFailed?: string, };
+answerFailed?: string,
+/**
+ * In the `cancelled` phase of a request another device of the account
+ * sent to this one: it ran out before it was answered, also while the
+ * app was not running, and `otherDeviceId` can be asked in turn with
+ * `crypto.requestDeviceVerification`, replacing this one. Shown until
+ * that, or until `verification.cancel`.
+ */
+expired: boolean,
+/**
+ * When a request can no longer be answered, in milliseconds since the
+ * epoch, where its event says when it was sent.
+ */
+expiresAt?: number, };
 
 /**
  * One of the seven emoji both devices show.

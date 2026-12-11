@@ -90,8 +90,9 @@ pub struct CanDeliverParams {
     pub event_id: String,
 }
 
-/// What a notifier took for good: notifications by event ID, and
-/// `readElsewhere` values by `seq`.
+/// What a notifier took for good: notifications by event ID, verification
+/// requests by flow ID (among `eventIds`), and `readElsewhere` values by
+/// `seq`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AckParams {

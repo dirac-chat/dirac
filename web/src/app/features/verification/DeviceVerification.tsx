@@ -205,7 +205,12 @@ export function AccountVerification({ named }: { named: boolean }) {
     }
   }, [flowId, live, verifier, verifiedHere]);
 
-  const askedDevice = verification?.askedDevice;
+  // A request that ran out before it was answered, perhaps while the app was
+  // not running: the device that sent it is asked in turn, by this one if it
+  // is verified, else with the others.
+  const expired = verification?.expired === true;
+  const askedDevice =
+    verification?.askedDevice ?? (expired && verifiedHere ? verification.otherDeviceId : undefined);
   const [state, act] = useAsyncCallback<void, unknown, [Action, string]>(
     useCallback(
       async (action, flow) => {
@@ -270,7 +275,7 @@ export function AccountVerification({ named }: { named: boolean }) {
   );
 
   if (!verification || !flowId || dismissed === flowId) return null;
-  if (!live && seen !== flowId) return null;
+  if (!live && !expired && seen !== flowId) return null;
   if (hidden === flowId && live) {
     return (
       <Box
@@ -326,7 +331,11 @@ export function AccountVerification({ named }: { named: boolean }) {
   let waitingText: React.ReactNode = 'Waiting for this device to be verified…';
   if (shownCheckingRole) waitingText = verificationCheckDescription(shown?.verificationError);
   else if (shown?.identityReplaced) waitingText = IDENTITY_REPLACED_NOTICE;
-  const dismiss = () => setDismissed(flowId);
+  const dismiss = () => {
+    setDismissed(flowId);
+    // Told until it is closed, also by the next run of the app.
+    if (expired) command('verification.cancel', { flowId, mismatch: false }).catch(() => undefined);
+  };
   // Closing only takes the dialog out of sight: the verification goes on,
   // and Cancel or Decline end it.
   const close = () => {
@@ -421,7 +430,7 @@ export function AccountVerification({ named }: { named: boolean }) {
   else if (phase === 'done') {
     const proven = !waitingForTrust && (!verifiesOtherDevice || otherProven);
     picture = proven ? { icon: Icons.Check, tone: 'Success' } : {};
-  } else if (phase === 'cancelled' && verification.endedElsewhere) picture = {};
+  } else if (phase === 'cancelled' && (expired || verification.endedElsewhere)) picture = {};
   else if (phase === 'deviceOnly' || phase === 'cancelled') {
     picture = {
       icon: Icons.Warning,
@@ -737,7 +746,30 @@ export function AccountVerification({ named }: { named: boolean }) {
           </Actions>
         </>
       )}
+      {phase === 'cancelled' && expired && (
+        <>
+          <Text size="T300" data-testid="verification-expired">
+            <b>{other}</b>{' '}
+            {verifiedHere
+              ? 'asked to be verified, but the request ran out before you answered. If that was you, verify it now.'
+              : 'asked to verify this device, but the request ran out before you answered.'}
+          </Text>
+          <Actions>
+            <Button
+              variant="Primary"
+              disabled={busy || verifiedHere === undefined}
+              onClick={() => run('again')}
+            >
+              <Text size="B400">{verifiedHere ? 'Verify' : 'Ask Again'}</Text>
+            </Button>
+            <Button variant="Secondary" fill="Soft" onClick={dismiss}>
+              <Text size="B400">Close</Text>
+            </Button>
+          </Actions>
+        </>
+      )}
       {phase === 'cancelled' &&
+        !expired &&
         !verification.keysMismatched &&
         !verification.endedElsewhere &&
         !verification.crossed && (

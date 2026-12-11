@@ -183,6 +183,18 @@ pub struct Verification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub answer_failed: Option<String>,
+    /// In the `cancelled` phase of a request another device of the account
+    /// sent to this one: it ran out before it was answered, also while the
+    /// app was not running, and `otherDeviceId` can be asked in turn with
+    /// `crypto.requestDeviceVerification`, replacing this one. Shown until
+    /// that, or until `verification.cancel`.
+    #[serde(default)]
+    pub expired: bool,
+    /// When a request can no longer be answered, in milliseconds since the
+    /// epoch, where its event says when it was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub expires_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

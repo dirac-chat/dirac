@@ -19,6 +19,9 @@ mod support;
 mod gaps;
 #[path = "live/push.rs"]
 mod push;
+// Verification requests that came while the app was closed.
+#[path = "live/pending_verification.rs"]
+mod pending_verification;
 // The media pre-fetch.
 #[path = "live/prefetch.rs"]
 mod prefetch;
