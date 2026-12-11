@@ -10,7 +10,8 @@
 //! thrown away, never reaches `m.mentions` of a sent event and counts for
 //! nothing. Messages sent from the account's other devices count as well.
 //! Joins, profile changes, reactions, deletions, receipts and typing are
-//! not speaking. The first time a room's record is read, what the room's
+//! not speaking. A message this device cannot read (yet) counts for its
+//! sender as it comes: the sender and time are in the clear. The first time a room's record is read, what the room's
 //! event cache holds is added to it.
 //!
 //! Records are kept in the account's state store, which never leaves the
@@ -54,6 +55,8 @@ const SPEAKING: &[&str] = &[
     "org.matrix.msc3381.poll.start",
 ];
 
+const ENCRYPTED: &str = "m.room.encrypted";
+
 /// One user's times in a room.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Times {
@@ -85,7 +88,18 @@ impl Record {
         let Some(kind) = event.get("type").and_then(Value::as_str) else {
             return false;
         };
-        if !SPEAKING.contains(&kind) || event["unsigned"].get("redacted_because").is_some() {
+        // An event still sealed is someone speaking all the same: its sender
+        // and time are in the clear, and what is encrypted is a message, a
+        // sticker or a poll but for a reaction, whose relation shows. Only
+        // the account's own mentions need the content, so its own sealed
+        // events count for nothing until they read.
+        let sealed = kind == ENCRYPTED;
+        if sealed && event["content"]["m.relates_to"]["rel_type"] == "m.annotation" {
+            return false;
+        }
+        if !(sealed || SPEAKING.contains(&kind))
+            || event["unsigned"].get("redacted_because").is_some()
+        {
             return false;
         }
         let (Some(sender), Some(ts)) = (
@@ -104,6 +118,9 @@ impl Record {
         };
         if sender != me {
             return raise(&mut self.users.entry(sender.to_owned()).or_default().spoke);
+        }
+        if sealed {
+            return false;
         }
         let mentioned: BTreeSet<&str> = event["content"]["m.mentions"]["user_ids"]
             .as_array()
@@ -441,7 +458,6 @@ mod tests {
             "m.reaction",
             "m.room.member",
             "m.room.redaction",
-            "m.room.encrypted",
             "m.receipt",
             "m.typing",
         ] {
@@ -456,6 +472,41 @@ mod tests {
         assert_eq!(
             record.users.keys().collect::<Vec<_>>(),
             ["@ann:example.org", "@bo:example.org", "@cy:example.org"]
+        );
+    }
+
+    /// A message this device cannot decrypt counts for its sender as it
+    /// comes; an encrypted reaction does not, nor the account's own sealed
+    /// event, whose mentions are unknown.
+    #[test]
+    fn an_undecryptable_message_counts_for_its_sender() {
+        let sealed = |sender: &str, ts: u64, relates: Value| {
+            let mut content = json!({
+                "algorithm": "m.megolm.v1.aes-sha2",
+                "ciphertext": "AwgAEnB4",
+                "session_id": "sess",
+                "device_id": "DEV",
+            });
+            if !relates.is_null() {
+                content["m.relates_to"] = relates;
+            }
+            event("m.room.encrypted", sender, ts, content)
+        };
+        let mut record = Record::default();
+        assert!(record.note(&sealed("@ann:example.org", 40, Value::Null), ME));
+        assert_eq!(record.users["@ann:example.org"].spoke, Some(40));
+        assert!(!record.note(
+            &sealed(
+                "@bo:example.org",
+                41,
+                json!({ "rel_type": "m.annotation", "event_id": "$e40", "key": "x" })
+            ),
+            ME
+        ));
+        assert!(!record.note(&sealed(ME, 42, Value::Null), ME));
+        assert_eq!(
+            record.users.keys().collect::<Vec<_>>(),
+            ["@ann:example.org"]
         );
     }
 

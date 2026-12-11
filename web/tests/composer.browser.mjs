@@ -391,7 +391,7 @@ const run = async (page) => {
     await message('anyone here?').waitFor(PATIENCE);
     const menu = page.locator('[data-autocomplete-menu]');
     // What the empty composer shows: its placeholder.
-    const empty = await composer.innerText();
+    let empty = await composer.innerText();
     const clearComposer = () =>
       eventually(async () => {
         await composer.click();
@@ -442,7 +442,23 @@ const run = async (page) => {
     await message('still here').waitFor(PATIENCE);
     await orderIs('a', [talker.userId, named.userId, quiet.userId]);
     await orderIs('', [talker.userId, named.userId, quiet.userId]);
+    // The thread's composer suggests in the same order.
     await clearComposer();
+    await message('still here').click({ button: 'right', ...PATIENCE });
+    await page.getByText('Reply in Thread', { exact: true }).click(PATIENCE);
+    await composer.click();
+    await page.keyboard.type('over here');
+    await page.keyboard.press('Enter');
+    await page.getByTestId('thread-header').waitFor(PATIENCE);
+    assert.equal(await composer.count(), 1, 'one composer in the thread view');
+    // The thread's composer, just sent from, shows its own placeholder.
+    await eventually(async () => !(await composer.innerText()).includes('over here'));
+    empty = await composer.innerText();
+    await orderIs('a', [talker.userId, named.userId, quiet.userId]);
+    await clearComposer();
+    await page.getByRole('button', { name: 'Back to the room' }).click();
+    await page.getByTestId('thread-header').waitFor({ state: 'detached', ...PATIENCE });
+    done.threadMentionOrder = true;
     done.mentionOrderByRecency = true;
     done.unsentCompletionCountsForNothing = true;
   }
