@@ -1,5 +1,5 @@
 /**
- * What the tab saw of its media and its connection, kept in memory so that
+ * What the tab saw of its media, its connection and its reads, kept in memory so that
  * Settings > Developer Tools can copy it ("Copy Diagnostics") when something
  * went wrong: no console script, no reload that would lose it.
  *
@@ -55,6 +55,29 @@ const push = (entry: Omit<DiagnosticsEntry, 't'>) => {
     ring.splice(0, ring.length - DIAGNOSTICS_RING_SIZE);
     dropped += 1;
   }
+};
+
+/** What a room's count says, for a line about reading it. */
+export type ReadCount = {
+  dot: boolean;
+  messages: number;
+  notifications: number;
+  provisional: boolean;
+  markedUnread: boolean;
+};
+
+/** How long after a read went through its room is looked at again. */
+const READ_LOOK_MS = 3000;
+
+/** What was answered to a read that was refused: never the message's text. */
+const refusal = (error: unknown): string => {
+  const { code, matrix } = (error ?? {}) as {
+    code?: unknown;
+    matrix?: { status?: unknown; errcode?: unknown };
+  };
+  return [code, matrix?.status, matrix?.errcode]
+    .filter((part) => typeof part === 'string' || typeof part === 'number')
+    .join(' ');
 };
 
 const bump = (counts: Counts, key: string) => {
@@ -147,6 +170,42 @@ export const diagnostics = {
   /** An account's sync changed state. */
   connection(account: string, sync: string): void {
     push({ kind: 'sync', account: pseudonym(account), sync });
+  },
+  /**
+   * A read of a room: what asked for it (`seen`, the newest message in view,
+   * or `asked`, the user's Mark as Read), on what kind of row, how it was
+   * answered, and what its count says a moment later. `count` gives the
+   * room's count at any time.
+   */
+  async read(
+    by: 'seen' | 'asked',
+    roomId: string,
+    newest: string | undefined,
+    count: () => ReadCount | undefined,
+    answer: Promise<unknown>
+  ): Promise<void> {
+    const room = pseudonym(roomId);
+    const at = Date.now();
+    const before = count();
+    const refused = await answer.then(
+      () => undefined,
+      (error) => refusal(error) || 'refused'
+    );
+    const line = { room, by, newest, ms: Date.now() - at, answer: refused ?? 'ok' };
+    bump(counters, refused === undefined ? 'read' : 'read-refused');
+    push({ kind: 'read', ...line, unreadBefore: before?.dot, provisional: before?.provisional });
+    if (refused !== undefined) return;
+    setTimeout(() => {
+      const after = count();
+      if (!after?.dot) return;
+      bump(counters, 'read-still-unread');
+      push({ kind: 'read-still-unread', room, by, ...after });
+    }, READ_LOOK_MS);
+  },
+  /** An unread room in front of the user is not read, and why. */
+  readHeld(roomId: string, why: string, newest: string | undefined): void {
+    bump(counters, `read-held-${why}`);
+    push({ kind: 'read-held', room: pseudonym(roomId), why, newest });
   },
   /** Anything else worth a line: no IDs or text in `fields`. */
   note(kind: string, fields: Record<string, string | number | boolean | undefined> = {}): void {

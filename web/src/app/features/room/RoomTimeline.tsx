@@ -5,6 +5,7 @@ import React, {
   RefObject,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useImperativeHandle,
   useLayoutEffect,
@@ -65,7 +66,11 @@ import { replyDraftOf } from './message/replyDraft';
 import { makeStateEventParser, humanizeEventType, StateEventLike } from './stateEventParser';
 import { parseMembership, parseProfileChange } from './memberEventParser';
 import * as css from './RoomTimeline.css';
+import { markAsReadFailure, roomSetKey } from '../../utils/markRoomsRead';
+import { ReadFailuresContext } from './NoticeToasts';
 import { timeDayMonYear, today, yesterday } from '../../utils/time';
+import { diagnostics } from '../../utils/diagnostics';
+import { onUserReturn, userAtWindow } from '../../utils/userAtWindow';
 import { createMentionElement, isEmptyEditor, moveCursor } from '../../components/editor';
 import { isEditorLocked } from '../../components/editor/lock';
 import { draftKey, roomIdToReplyDraftAtomFamily } from '../../state/room/roomInputDrafts';
@@ -98,6 +103,7 @@ import {
   useSignIn,
   useStreamList,
   useStreamStatus,
+  useStreamValue,
 } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import { OwnPermissions } from '../../hooks/useRoomDetails';
@@ -189,6 +195,10 @@ const UNREAD_LOOK_DELAY = 800;
  * is added once counted, without moving what is on screen.
  */
 const OPENING_COUNT_WAIT_MS = 300;
+/** How long a room on screen waits for its count before it is read without. */
+const COUNT_WAIT_MS = 3000;
+/** How long a room is on screen before it is read. */
+const OPENING_READ_MS = 600;
 const TIMELINE_CONTENT = '[data-item-id], [data-room-intro]';
 /** How long a thread's seek, at the thread's start, waits for the thread's
  * root before it shows the event in the room anyway. */
@@ -1052,7 +1062,21 @@ export function RoomTimeline({
   // count this device has is the one there is.
   const countSettled = !room.unread.provisional;
   const syncCounting = isConnected(useConnectionState());
-  const countKnown = countSettled || !syncCounting;
+  // Whether a sync of this run has been answered: such a stream sends its first
+  // value then (`null` for no such event). The sync's state cannot say so: it
+  // is running before the first answer, and for a while through refusals.
+  const synced =
+    useStreamValue('accountData', { type: 'm.direct', afterSync: true }, account) !== undefined;
+  // The count holds back the line and the first read of the room only once,
+  // and for `COUNT_WAIT_MS` at most from there: it turns provisional again
+  // whenever the homeserver counts something this device does not know of, and
+  // can stay so, and a room in front of the user is read all the same. Before
+  // that the count is the last run's, and nothing is read on its say.
+  const [counted, setCounted] = useState(countSettled);
+  useEffect(() => {
+    if (countSettled) setCounted(true);
+  }, [countSettled]);
+  const countKnown = countSettled || counted || !syncCounting;
   const opening = useMemo((): DividerBoundary | null | undefined => {
     if (!mainTimeline || visitDivider !== undefined || status !== 'ready') return undefined;
     if (!countKnown) return undefined;
@@ -1063,8 +1087,7 @@ export function RoomTimeline({
   const visitOrOpening = visitDivider !== undefined ? visitDivider : opening;
   const rowDivider = mainTimeline ? visitOrOpening ?? null : undefined;
   // While a sync is about to count the room, the room is not placed or shown
-  // (the previous view stays), for `OPENING_COUNT_WAIT_MS` at most; nothing
-  // reads a room on a provisional count either.
+  // (the previous view stays), for `OPENING_COUNT_WAIT_MS` at most.
   const deciding =
     mainTimeline &&
     status === 'ready' &&
@@ -1847,6 +1870,11 @@ export function RoomTimeline({
   });
 
   const [painted, setPainted] = useState(false);
+  useEffect(() => {
+    if (!painted || counted || !synced) return undefined;
+    const timer = window.setTimeout(() => setCounted(true), COUNT_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [painted, counted, synced]);
   const paintedRef = useRef(false);
   const paintFrameRef = useRef<number>(undefined);
   const onPaintedRef = useRef(onPainted);
@@ -2027,12 +2055,11 @@ export function RoomTimeline({
   const markedRef = useRef<string>(undefined);
   const hasUnreadRef = useRef(hasUnread);
   hasUnreadRef.current = hasUnread;
-  // The room's count is still its record from the last run, or what the
-  // SDK counted before the room was: it shows, but the room is not marked
-  // read on its say until this run has counted it.
   const { provisional } = room.unread;
-  const provisionalRef = useRef(provisional);
-  provisionalRef.current = provisional;
+  // Until the room's count was known once, what it opens with is not decided,
+  // and the room is not read (`counted`).
+  const countedRef = useRef(counted);
+  countedRef.current = counted;
 
   // Where reading stopped, when the room opens with unread messages and that
   // place is more than a screen above what is shown: the user is offered to
@@ -2089,13 +2116,7 @@ export function RoomTimeline({
     return element.getBoundingClientRect().bottom > view.top - view.height;
   }, []);
   useEffect(() => {
-    if (
-      !painted ||
-      focus.t !== 'live' ||
-      status !== 'ready' ||
-      provisional ||
-      unreadLookedRef.current
-    )
+    if (!painted || focus.t !== 'live' || status !== 'ready' || !counted || unreadLookedRef.current)
       return undefined;
     // The first snapshot can leave the marker just outside the loaded page.
     // Wait for the opening history changes to settle before looking for it.
@@ -2119,7 +2140,7 @@ export function RoomTimeline({
     fullyReadEventId,
     dismissKey,
     rowNear,
-    provisional,
+    counted,
   ]);
   const dismissUnreadTarget = useCallback(() => {
     if (!paintedRef.current) return;
@@ -2199,16 +2220,22 @@ export function RoomTimeline({
    * is at its bottom, its newest row that shows anything is in view to its
    * end, nothing is over that row (a dialog, the image viewer, a sheet, the
    * phone's room list, the previous room's frame, a loading state), and the
-   * window has focus. `covered` means only something over it is missing.
+   * window has focus and somebody at it. `covered` means only something over it is missing.
    */
+  // What the last look missed, for the diagnostics.
+  const unseenWhyRef = useRef('');
   const lookAtNewest = useCallback((): 'seen' | 'covered' | 'unseen' => {
+    const unseen = (why: string) => {
+      unseenWhyRef.current = why;
+      return 'unseen' as const;
+    };
     const scroll = scrollRef.current;
     const content = contentRef.current;
     const all = allRowsRef.current;
-    if (!scroll || !content || all.length === 0) return 'unseen';
-    if (rangeRef.current.end !== all.length) return 'unseen';
+    if (!scroll || !content || all.length === 0) return unseen('empty');
+    if (rangeRef.current.end !== all.length) return unseen('scrolled');
     if (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight >= BOTTOM_SLACK) {
-      return 'unseen';
+      return unseen('scrolled');
     }
     // The newest row that shows anything: a row can render nothing (a call
     // membership refresh with hidden events shown, a change of pins that
@@ -2218,19 +2245,24 @@ export function RoomTimeline({
       const id = CSS.escape(all[index].item.id);
       element = content.querySelector<HTMLElement>(`[data-item-id="${id}"]`);
       // Not rendered yet: what it shows is still to come.
-      if (!element && !content.querySelector(`[data-empty-row="${id}"]`)) return 'unseen';
+      if (!element && !content.querySelector(`[data-empty-row="${id}"]`)) {
+        return unseen('not-rendered');
+      }
     }
-    if (!element) return 'unseen';
+    if (!element) return unseen('not-rendered');
     const view = scroll.getBoundingClientRect();
     const box = element.getBoundingClientRect();
-    if (!rowEndInView(box, view.top, view.bottom)) return 'unseen';
+    if (!rowEndInView(box, view.top, view.bottom)) return unseen('out-of-view');
     if (scroll.hasAttribute('data-timeline-loading')) return 'covered';
     const shown = coverProbes(box, view).some(({ x, y }) => {
       const hit = document.elementFromPoint(x, y);
       return !!hit && (scroll.contains(hit) || !!hit.closest('[data-timeline-float]'));
     });
     if (!shown) return 'covered';
-    if (!document.hasFocus() || document.visibilityState !== 'visible') return 'unseen';
+    if (!document.hasFocus() || document.visibilityState !== 'visible') return unseen('no-focus');
+    // A window left in focus with nobody at it reads nothing: the user's
+    // other devices go on telling of what comes.
+    if (!userAtWindow()) return unseen('away');
     return 'seen';
   }, []);
   newestSeenRef.current = () => lookAtNewest() === 'seen';
@@ -2249,6 +2281,32 @@ export function RoomTimeline({
     };
   }, []);
 
+  // For the diagnostics: what the newest row is, and the room's count.
+  const unreadRef = useRef(room.unread);
+  unreadRef.current = room.unread;
+  const newestKind = useCallback(() => {
+    const all = itemsRef.current;
+    for (let index = all.length - 1; index >= 0; index -= 1) {
+      const entry = all[index];
+      if (entry.kind === 'event' && entry.eventId) return entry.body.t;
+    }
+    return undefined;
+  }, []);
+  // An unread room whose newest message is not read is noted once for each
+  // message and reason.
+  const heldNoteRef = useRef<string>(undefined);
+  const noteHeld = useCallback(
+    (why: string) => {
+      const newest = latestEventIdRef.current;
+      if (!hasUnreadRef.current || markedRef.current === newest) return;
+      const note = `${newest} ${why}`;
+      if (heldNoteRef.current === note) return;
+      heldNoteRef.current = note;
+      diagnostics.readHeld(params.roomId, why, newestKind());
+    },
+    [params, newestKind]
+  );
+
   // A seen message read while another read was on its way, to read next.
   const queuedReadRef = useRef<{ eventId: string; offered: boolean }>(undefined);
   // `sendRead`, set below.
@@ -2260,7 +2318,13 @@ export function RoomTimeline({
   const sendRead = useCallback(
     (target: string, offered: boolean) => {
       readingRef.current = target;
-      command('timeline.markRead', { ...params, private: hideActivity, upTo: target })
+      const answer = command('timeline.markRead', {
+        ...params,
+        private: hideActivity,
+        upTo: target,
+      });
+      diagnostics.read('seen', params.roomId, newestKind(), () => unreadRef.current, answer);
+      answer
         .then(() => {
           readingRef.current = undefined;
           markedRef.current = target;
@@ -2294,7 +2358,7 @@ export function RoomTimeline({
           }, delay);
         });
     },
-    [command, params, hideActivity, inThread, visit]
+    [command, params, hideActivity, inThread, visit, newestKind]
   );
   sendReadRef.current = sendRead;
 
@@ -2314,8 +2378,14 @@ export function RoomTimeline({
       // the newest up to the one seen that is not the root or removed.
       if (markedRef.current === latestEventId) return;
     } else {
-      if (provisionalRef.current) return;
-      if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
+      if (!countedRef.current) {
+        noteHeld('count');
+        return;
+      }
+      if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) {
+        noteHeld('opening');
+        return;
+      }
       // The room's count can say read while its read marker, which places
       // the "New Messages" line and where the room opens, is still behind:
       // another client sent only a receipt, or the user's own message came
@@ -2345,7 +2415,7 @@ export function RoomTimeline({
     // The event seen is named: the backend reads up to it, not up to
     // whatever came in since.
     sendReadRef.current(latestEventId, offered);
-  }, [inThread, focus, latestEventId]);
+  }, [inThread, focus, latestEventId, noteHeld]);
 
   // While something stays over the timeline, it is looked at again less and
   // less often (up to every few seconds), and at once when a dialog, menu or
@@ -2360,6 +2430,7 @@ export function RoomTimeline({
     covered.timer = undefined;
     if (!paintedRef.current || !live || !latestEventId) return;
     const lookAgainIfCovered = (look: 'seen' | 'covered' | 'unseen') => {
+      if (look !== 'seen') noteHeld(look === 'covered' ? look : unseenWhyRef.current);
       if (look !== 'covered') {
         covered.delay = COVERED_LOOK_MS;
         return;
@@ -2390,7 +2461,7 @@ export function RoomTimeline({
         else markSeen();
       });
     });
-  }, [live, inThread, latestEventId, lookAtNewest, markSeen]);
+  }, [live, inThread, latestEventId, lookAtNewest, markSeen, noteHeld]);
   useLayoutEffect(() => {
     const covered = coveredRef.current;
     const portal = document.getElementById('portalContainer');
@@ -2406,13 +2477,26 @@ export function RoomTimeline({
     };
   }, []);
   markReadCheckRef.current = tryMarkAsRead;
+  useEffect(() => onUserReturn(() => markReadCheckRef.current()), []);
 
+  // When the room came on screen.
+  const openedAtRef = useRef<number>(undefined);
   useEffect(() => {
     if (!painted || status !== 'ready') return undefined;
     // Give the view a moment: opening a room and leaving at once reads
-    // nothing. A thread is read at once.
-    const timer = window.setTimeout(tryMarkAsRead, inThread ? 0 : 600);
-    return () => window.clearTimeout(timer);
+    // nothing. From then on what comes in view is read at once, so that the
+    // user's other devices do not tell of it. A thread is read at once.
+    openedAtRef.current ??= performance.now();
+    const left = inThread ? 0 : openedAtRef.current + OPENING_READ_MS - performance.now();
+    const timer = window.setTimeout(tryMarkAsRead, Math.max(0, left));
+    // Looked at again once the view has settled, if that came too early.
+    const again = window.setTimeout(() => {
+      if (markedRef.current !== latestEventIdRef.current) tryMarkAsRead();
+    }, Math.max(0, left) + OPENING_READ_MS);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(again);
+    };
   }, [
     painted,
     status,
@@ -2422,7 +2506,7 @@ export function RoomTimeline({
     // What is mounted changed: the newest row may have come into view.
     rows,
     hasUnread,
-    provisional,
+    counted,
     unreadTarget,
     unreadLooked,
     // The room's read marker moved (or came): it may be behind now.
@@ -2523,18 +2607,29 @@ export function RoomTimeline({
     };
   }, [visitDivider, checkDividerPassed, rows, hasUnread]);
 
+  const reportReadFailure = useContext(ReadFailuresContext);
   const handleMarkAsRead = () => {
     if (!paintedRef.current) return;
     const offer = unreadTargetRef.current;
     const acted = { line: visit.divider };
-    command('timeline.markRead', { ...params, private: hideActivity })
-      .then(() => {
-        dismissDivider(acted);
-        if (unreadTargetRef.current === offer) dismissUnreadTarget();
-      })
-      .catch((error) => {
-        console.error('[RoomTimeline] Failed to mark the room as read:', error);
-      });
+    const mark = () => {
+      const answer = command('timeline.markRead', { ...params, private: hideActivity });
+      diagnostics.read('asked', roomId, newestKind(), () => unreadRef.current, answer);
+      answer
+        .then(() => {
+          reportReadFailure(roomSetKey([roomId]), undefined);
+          dismissDivider(acted);
+          if (unreadTargetRef.current === offer) dismissUnreadTarget();
+        })
+        .catch((error) => {
+          console.error('[RoomTimeline] Failed to mark the room as read:', error);
+          reportReadFailure(roomSetKey([roomId]), {
+            message: markAsReadFailure(1, 1),
+            retry: mark,
+          });
+        });
+    };
+    mark();
   };
 
   useDocumentFocusChange(

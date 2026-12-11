@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useCommand } from '../../../backend/hooks';
+import { USER_INPUT } from '../../utils/userAtWindow';
 import { usePresenceStream } from '../../hooks/useUserPresence';
 
 const SHOWS_THE_ACCOUNT = {};
@@ -9,9 +10,6 @@ const SHOWS_THE_ACCOUNT = {};
  * account turns idle ten minutes after the last time it was told.
  */
 const IN_USE_EVERY = 60_000;
-
-/** What counts as the user being at the window. */
-const INPUT = ['keydown', 'pointerdown', 'pointermove', 'wheel', 'touchstart', 'focus'] as const;
 
 /**
  * Tells the backend when the user gives input in this window, and when the
@@ -31,12 +29,12 @@ const useInUse = () => {
     // A window that starts hidden (the tray) is not the user at it.
     if (document.visibilityState !== 'hidden' && document.hasFocus()) tell();
     const options = { capture: true, passive: true };
-    INPUT.forEach((type) => window.addEventListener(type, tell, options));
+    USER_INPUT.forEach((type) => window.addEventListener(type, tell, options));
     // Brought to the front (from the tray, the Android app opened again),
     // which may fire no focus event.
     document.addEventListener('visibilitychange', tell);
     return () => {
-      INPUT.forEach((type) => window.removeEventListener(type, tell, options));
+      USER_INPUT.forEach((type) => window.removeEventListener(type, tell, options));
       document.removeEventListener('visibilitychange', tell);
     };
   }, [command]);

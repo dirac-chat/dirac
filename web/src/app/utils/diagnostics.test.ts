@@ -59,3 +59,37 @@ test('media failures are told apart by cause', () => {
   assert.equal(mediaFailureCause(new TypeError('Failed to fetch')), 'network');
   assert.equal(mediaFailureCause(new Error('Image decode timed out')), 'undecodable');
 });
+
+test('a read is kept with its answer, and a room still unread after it is told of', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  resetDiagnostics();
+  const count = {
+    dot: true,
+    messages: 2,
+    notifications: 1,
+    provisional: false,
+    markedUnread: false,
+  };
+  const room = '!room:example.org';
+  await diagnostics.read('seen', room, 'message', () => count, Promise.resolve());
+  t.mock.timers.tick(3000);
+  const refused = Object.assign(new Error('@writer:example.org said no'), {
+    code: 'matrix',
+    matrix: { status: 403, errcode: 'M_FORBIDDEN' },
+  });
+  await diagnostics.read('asked', room, undefined, () => count, Promise.reject(refused));
+  diagnostics.readHeld(room, 'no-focus', 'message');
+  const report = diagnosticsReport();
+  assert.deepEqual(
+    report.entries.map(({ kind, by, answer, why }) => [kind, by ?? why, answer]),
+    [
+      ['read', 'seen', 'ok'],
+      ['read-still-unread', 'seen', undefined],
+      ['read', 'asked', 'matrix 403 M_FORBIDDEN'],
+      ['read-held', 'no-focus', undefined],
+    ]
+  );
+  assert.equal(report.entries[1].messages, 2);
+  assert.equal(new Set(report.entries.map((entry) => entry.room)).size, 1);
+  assert.equal(JSON.stringify(report).includes('example.org'), false, 'no ID and no message');
+});

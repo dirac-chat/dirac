@@ -19,7 +19,7 @@ import { getMediaCacheStats } from '../../../utils/media-cache';
 import { copyToClipboard } from '../../../utils/dom';
 
 /**
- * What Copy Diagnostics copies: the tab's media and connection record
+ * What Copy Diagnostics copies: the tab's media, connection and read record
  * (`utils/diagnostics`), with what its media caches hold now. No message
  * text, token or ID in the clear.
  */
@@ -154,7 +154,7 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                     )}
                     <SettingTile
                       title="Diagnostics"
-                      description="Copy what this tab recorded of its media and connection, for a bug report. It holds no messages, tokens or IDs."
+                      description="Copy what this tab recorded of its media, its connection and the rooms it marked as read, for a bug report. It holds no messages, tokens or IDs."
                       after={
                         <Button
                           onClick={copyDiagnostics}

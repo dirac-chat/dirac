@@ -1,0 +1,41 @@
+/**
+ * How long after the last input a window in focus still has somebody at it.
+ * The account's presence turns idle after the same time (`OwnPresence`).
+ */
+export const AWAY_AFTER_MS = 10 * 60_000;
+
+/** What counts as the user being at the window. */
+export const USER_INPUT = [
+  'keydown',
+  'pointerdown',
+  'pointermove',
+  'wheel',
+  'touchstart',
+  'focus',
+] as const;
+
+// A window counts as in use from when it is opened.
+let lastInputAt = Date.now();
+const returned = new Set<() => void>();
+
+/** Whether the user gave input in this window lately. */
+export const userAtWindow = (now = Date.now()): boolean => now - lastInputAt < AWAY_AFTER_MS;
+
+const onInput = () => {
+  const wasHere = userAtWindow();
+  lastInputAt = Date.now();
+  if (!wasHere) Array.from(returned).forEach((tell) => tell());
+};
+
+if (typeof window !== 'undefined') {
+  const options = { capture: true, passive: true };
+  USER_INPUT.forEach((type) => window.addEventListener(type, onInput, options));
+}
+
+/** Calls back with the first input after the user was away from the window. */
+export const onUserReturn = (tell: () => void): (() => void) => {
+  returned.add(tell);
+  return () => {
+    returned.delete(tell);
+  };
+};
