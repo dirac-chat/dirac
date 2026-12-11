@@ -17,7 +17,6 @@ import {
   Menu,
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   RectCords,
   Spinner,
   Text,
@@ -25,6 +24,7 @@ import {
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import { Link } from 'react-router-dom';
+import { OverlayCenter } from '../../../components/OverlayCenter';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,

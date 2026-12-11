@@ -1,6 +1,7 @@
 import React, { ComponentProps, ReactNode, useRef } from 'react';
 import { FocusTrap } from 'focus-trap-react';
-import { Dialog, Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
+import { Dialog, Modal, Overlay, OverlayBackdrop } from 'folds';
+import { OverlayCenter } from '../OverlayCenter';
 
 import { Drawer } from './Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';

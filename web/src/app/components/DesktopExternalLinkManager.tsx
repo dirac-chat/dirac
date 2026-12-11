@@ -11,9 +11,9 @@ import {
   Icons,
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   Text,
 } from 'folds';
+import { OverlayCenter } from './OverlayCenter';
 import { useDesktopExternalLinks } from '../hooks/useDesktopExternalLinks';
 import { useElementSizeObserver } from '../hooks/useElementSizeObserver';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
@@ -145,10 +145,7 @@ export function DesktopExternalLinkManager() {
                 <Text size="T200" priority="300">
                   Destination
                 </Text>
-                <Text
-                  size="T300"
-                  style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}
-                >
+                <Text size="T300" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>
                   {pendingUrl.toString()}
                 </Text>
               </Box>

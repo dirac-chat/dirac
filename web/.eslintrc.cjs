@@ -65,7 +65,21 @@ module.exports = {
     "@typescript-eslint/no-unused-vars": ["error", { caughtErrors: "none" }],
     "@typescript-eslint/no-explicit-any": "warn",
     "@typescript-eslint/no-non-null-assertion": "warn",
-    "@typescript-eslint/no-shadow": "error"
+    "@typescript-eslint/no-shadow": "error",
+
+    // Folds' own draws what it centers under the system bars of a phone.
+    "no-restricted-imports": [
+      "error",
+      {
+        paths: [
+          {
+            name: "folds",
+            importNames: ["OverlayCenter"],
+            message: "Import it from components/OverlayCenter.",
+          },
+        ],
+      },
+    ],
   },
   overrides: [
     {

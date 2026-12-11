@@ -10,7 +10,6 @@ import {
   MenuItem,
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   RectCords,
   Spinner,
   Text,
@@ -28,6 +27,7 @@ import React, {
   useSyncExternalStore,
 } from 'react';
 import { Navigate, useBlocker, useLocation, useNavigate } from 'react-router-dom';
+import { OverlayCenter } from '../../components/OverlayCenter';
 import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
 import {
   drawerAwareAllowOutsideClick,

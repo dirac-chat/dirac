@@ -1,6 +1,7 @@
 import React, { ReactNode, useRef } from 'react';
 import { FocusTrap } from 'focus-trap-react';
-import { Modal, Overlay, OverlayBackdrop, OverlayCenter } from 'folds';
+import { Modal, Overlay, OverlayBackdrop } from 'folds';
+import { OverlayCenter } from './OverlayCenter';
 import { stopPropagation } from '../utils/keyboard';
 
 type Modal500Props = {

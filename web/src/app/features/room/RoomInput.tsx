@@ -21,7 +21,6 @@ import {
   Line,
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   Scroll,
   Text,
   config,
@@ -29,6 +28,7 @@ import {
 } from 'folds';
 import { monitorForElements } from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter';
 import { extractClosestEdge } from '@atlaskit/pragmatic-drag-and-drop-hitbox/closest-edge/extract-closest-edge';
+import { OverlayCenter } from '../../components/OverlayCenter';
 import { PackImageReader } from '../../plugins/custom-emoji';
 
 import {

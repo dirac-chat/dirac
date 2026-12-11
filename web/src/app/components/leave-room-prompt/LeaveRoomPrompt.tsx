@@ -3,7 +3,6 @@ import { FocusTrap } from 'focus-trap-react';
 import {
   Dialog,
   Overlay,
-  OverlayCenter,
   OverlayBackdrop,
   Header,
   config,
@@ -16,6 +15,7 @@ import {
   Button,
   Spinner,
 } from 'folds';
+import { OverlayCenter } from '../OverlayCenter';
 import { useCommand } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';

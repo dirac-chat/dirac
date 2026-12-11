@@ -10,7 +10,6 @@ import React, {
 import {
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   Box,
   Header,
   config,
@@ -31,6 +30,7 @@ import {
 } from 'folds';
 import { isKeyHotkey } from 'is-hotkey';
 import { FocusTrap } from 'focus-trap-react';
+import { OverlayCenter } from '../OverlayCenter';
 import { stopPropagation } from '../../utils/keyboard';
 import { useDirectUsers } from '../../hooks/useDirectUsers';
 import { getMxIdLocalPart, getMxIdServer, isUserId } from '../../utils/matrix';

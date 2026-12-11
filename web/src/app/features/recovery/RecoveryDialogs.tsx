@@ -1,4 +1,5 @@
 import React, {
+  ComponentProps,
   FormEventHandler,
   ReactNode,
   useCallback,
@@ -6,7 +7,6 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import * as ModalDialog from '@radix-ui/react-dialog';
 import { FocusTrap } from 'focus-trap-react';
 import {
   Box,
@@ -19,19 +19,26 @@ import {
   Icons,
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   Spinner,
   Text,
   color,
   config,
 } from 'folds';
+import { OverlayCenter } from '../../components/OverlayCenter';
 import { deviceVerification, recoveryNeed, verificationCheckDescription } from './recoveryNeed';
 import { PasswordInput } from '../../components/password-input';
 import { UiaStep, useUia } from '../../components/uia';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { setOverlayBackHandler } from '../../pages/client/androidBack';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { HiddenTitle } from '../../components/FullScreenView.css';
+import {
+  Actions,
+  PhonePage,
+  PhonePageProps,
+  Submit,
+  pageEnd,
+  pageFill,
+} from '../../components/PhonePage';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { copyText } from '../../utils/dom';
 import { saveFile } from '../../utils/desktop';
@@ -68,7 +75,7 @@ function useBackupTurnedOff(): boolean | undefined {
   return backupChoice(keyBackup, unstable);
 }
 
-type RecoveryDialogProps = {
+export type RecoveryDialogProps = {
   title: string;
   /** Without it the dialog can only be left through what it shows. */
   onClose?: () => void;
@@ -77,15 +84,18 @@ type RecoveryDialogProps = {
   /** Told to the tests, for a dialog that goes through phases. */
   phase?: string;
   aboveClient?: boolean;
+  /** Drawn large on the phone's page; the dialog has no room for it. */
+  icon?: PhonePageProps['icon'];
+  tone?: PhonePageProps['tone'];
 };
-export function RecoveryDialog({
+function DesktopRecoveryDialog({
   title,
   onClose,
   children,
-  testId = 'recovery-dialog',
+  testId,
   phase,
   aboveClient = false,
-}: RecoveryDialogProps) {
+}: Omit<RecoveryDialogProps, 'icon' | 'tone'>) {
   // The focus trap keeps the options it was first given, while a dialog that
   // goes through phases changes whether and how it can be closed.
   const onCloseRef = useRef(onClose);
@@ -110,7 +120,6 @@ export function RecoveryDialog({
       return dismissed.current;
     },
   }));
-  const screenSize = useScreenSizeContext();
   useEffect(() => {
     if (!aboveClient) return undefined;
     return setOverlayBackHandler(
@@ -121,7 +130,6 @@ export function RecoveryDialog({
       { beforeModalHistory: true }
     );
   }, [aboveClient]);
-  const mobileDialog = aboveClient && screenSize === ScreenSize.Mobile;
   const dialog = (
     <Dialog
       tabIndex={-1}
@@ -132,7 +140,6 @@ export function RecoveryDialog({
       data-testid={testId}
       data-phase={phase}
     >
-      {mobileDialog && <ModalDialog.Title className={HiddenTitle}>{title}</ModalDialog.Title>}
       <Header
         style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
         variant="Surface"
@@ -156,35 +163,65 @@ export function RecoveryDialog({
   return (
     <Overlay
       open
-      container={mobileDialog ? document.body : undefined}
-      style={
-        aboveClient ? { zIndex: 10000, ...(mobileDialog && { position: 'fixed' }) } : undefined
-      }
+      style={aboveClient ? { zIndex: 10000 } : undefined}
       backdrop={<OverlayBackdrop />}
     >
       <OverlayCenter>
-        {mobileDialog ? (
-          <ModalDialog.Root
-            open
-            onOpenChange={(open) => {
-              if (!open) onClose?.();
-            }}
-          >
-            <ModalDialog.Content
-              asChild
-              aria-describedby={undefined}
-              onOpenAutoFocus={(event) => event.preventDefault()}
-              onCloseAutoFocus={(event) => event.preventDefault()}
-            >
-              {dialog}
-            </ModalDialog.Content>
-          </ModalDialog.Root>
-        ) : (
-          <FocusTrap focusTrapOptions={focusTrapOptions}>{dialog}</FocusTrap>
-        )}
+        <FocusTrap focusTrapOptions={focusTrapOptions}>{dialog}</FocusTrap>
       </OverlayCenter>
     </Overlay>
   );
+}
+
+/**
+ * One step of verifying or recovering: a dialog where there is room for one,
+ * a full page on the phone.
+ */
+export function RecoveryDialog(props: RecoveryDialogProps) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  const {
+    title,
+    onClose,
+    children,
+    testId = 'recovery-dialog',
+    phase,
+    aboveClient = false,
+    icon = Icons.ShieldUser,
+    tone,
+  } = props;
+  if (phone) {
+    return (
+      <PhonePage
+        title={title}
+        scope="recovery"
+        onClose={onClose}
+        icon={icon}
+        tone={tone}
+        above={aboveClient}
+        testId={testId}
+        phase={phase}
+      >
+        {children}
+      </PhonePage>
+    );
+  }
+  return (
+    <DesktopRecoveryDialog
+      title={title}
+      onClose={onClose}
+      testId={testId}
+      phase={phase}
+      aboveClient={aboveClient}
+    >
+      {children}
+    </DesktopRecoveryDialog>
+  );
+}
+
+/** The field of a recovery key or passphrase, told apart from a page as from a dialog. */
+function SecretInput(props: ComponentProps<typeof PasswordInput>) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
+  return <PasswordInput {...props} variant={phone ? 'SurfaceVariant' : 'Background'} />;
 }
 
 const recoverFailure = (error: unknown): string => {
@@ -246,7 +283,7 @@ export const CONTINUE_FOR_NOW = 'Continue for now';
 
 function ContinueForNow({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
   return (
-    <Box direction="Column" gap="100">
+    <Box className={pageEnd} direction="Column" gap="100">
       <Button
         type="button"
         variant="Secondary"
@@ -279,6 +316,9 @@ export function VerifyWithRecovery({
   const command = useCommand();
   const backupOff = useBackupTurnedOff();
   const account = useAccount();
+  // The phone's keyboard would cover the other way to verify, so it opens
+  // only once the field is touched.
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const session = useSessionVerification(account);
   const replaced = session?.identityReplaced === true;
   const verified = deviceVerification(session);
@@ -320,14 +360,22 @@ export function VerifyWithRecovery({
 
   if (succeeded) {
     return (
-      <RecoveryDialog title="Device Verified" phase="done" onClose={onClose}>
+      <RecoveryDialog
+        title="Device Verified"
+        phase="done"
+        onClose={onClose}
+        icon={Icons.Check}
+        tone="Success"
+      >
         <Text size="T300" role="status">
           {messageKeysDescription(keys.status, keys.error, keys.partial)}
         </Text>
         {keys.progress && <BackupProgress {...keys.progress} />}
-        <Button variant="Primary" onClick={onClose}>
-          <Text size="B400">Done</Text>
-        </Button>
+        <Actions>
+          <Button variant="Primary" onClick={onClose}>
+            <Text size="B400">Done</Text>
+          </Button>
+        </Actions>
       </RecoveryDialog>
     );
   }
@@ -340,7 +388,7 @@ export function VerifyWithRecovery({
       }
       onClose={recovering ? undefined : onClose}
     >
-      <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
+      <Box as="form" className={pageFill} onSubmit={handleSubmit} direction="Column" gap="400">
         {replaced && (
           <Text size="T300" data-testid="identity-replaced">
             <b>{IDENTITY_REPLACED_NOTICE}</b>
@@ -379,7 +427,13 @@ export function VerifyWithRecovery({
           ))}
         <Box direction="Column" gap="100">
           <Text size="L400">Recovery Key or Passphrase</Text>
-          <PasswordInput name="keyInput" size="400" autoFocus required readOnly={loading} />
+          <SecretInput
+            name="keyInput"
+            size="400"
+            autoFocus={!phone || onlyKeys}
+            required
+            readOnly={loading}
+          />
           {state.status === AsyncStatus.Error && (
             <Text size="T200" style={{ color: color.Critical.Main }}>
               <b>{recoverFailure(state.error)}</b>
@@ -391,14 +445,16 @@ export function VerifyWithRecovery({
             </Text>
           )}
         </Box>
-        <Button
-          type="submit"
-          variant="Primary"
-          disabled={loading}
-          before={recovering && <Spinner size="200" variant="Primary" fill="Solid" />}
-        >
-          <Text size="B400">{onlyKeys ? 'Recover' : 'Verify'}</Text>
-        </Button>
+        <Submit>
+          <Button
+            type="submit"
+            variant="Primary"
+            disabled={loading}
+            before={recovering && <Spinner size="200" variant="Primary" fill="Solid" />}
+          >
+            <Text size="B400">{onlyKeys ? 'Recover' : 'Verify'}</Text>
+          </Button>
+        </Submit>
         {!onlyKeys && !checking && (
           <>
             <Text size="T300">
@@ -453,32 +509,34 @@ export function MessageKeysDialog({
             : unverified)}
       </Text>
       {verified && progress && <BackupProgress {...progress} />}
-      {canRetry && (
+      <Actions>
+        {canRetry && (
+          <Button
+            variant="Secondary"
+            disabled={retrying || held}
+            before={retrying && <Spinner size="200" variant="Secondary" fill="Solid" />}
+            onClick={() => {
+              retry().catch(() => undefined);
+            }}
+          >
+            <Text size="B400">Try Again</Text>
+          </Button>
+        )}
+        {needsHelp && !canRetry && (
+          <Button variant="Secondary" onClick={incomplete ? () => setRecover(true) : openDevices}>
+            <Text size="B400">{incomplete ? 'Enter Recovery Key' : 'Open Devices'}</Text>
+          </Button>
+        )}
         <Button
-          variant="Secondary"
-          disabled={retrying || held}
-          before={retrying && <Spinner size="200" variant="Secondary" fill="Solid" />}
+          variant="Primary"
           onClick={() => {
-            retry().catch(() => undefined);
+            acknowledge?.();
+            onClose();
           }}
         >
-          <Text size="B400">Try Again</Text>
+          <Text size="B400">Done</Text>
         </Button>
-      )}
-      {needsHelp && !canRetry && (
-        <Button variant="Secondary" onClick={incomplete ? () => setRecover(true) : openDevices}>
-          <Text size="B400">{incomplete ? 'Enter Recovery Key' : 'Open Devices'}</Text>
-        </Button>
-      )}
-      <Button
-        variant="Primary"
-        onClick={() => {
-          acknowledge?.();
-          onClose();
-        }}
-      >
-        <Text size="B400">Done</Text>
-      </Button>
+      </Actions>
     </RecoveryDialog>
   );
 }
@@ -543,7 +601,7 @@ function RecoveryKeyDisplay({
   };
 
   return (
-    <Box direction="Column" gap="400">
+    <Box className={pageFill} direction="Column" gap="400">
       {notice && (
         <Text size="T300" data-testid="recovery-key-reset-notice">
           <b>{notice}</b>
@@ -590,7 +648,7 @@ function RecoveryKeyDisplay({
           </Chip>
         </Box>
       </Box>
-      <Box direction="Column" gap="200">
+      <Box className={pageEnd} direction="Column" gap="200">
         <Button onClick={handleCopy}>
           <Text size="B400">Copy</Text>
         </Button>
@@ -708,13 +766,15 @@ function NewKeyDialog({
   if (failed && failed instanceof BackendError && failed.code === 'conflict') {
     return (
       <RecoveryDialog title={title} onClose={onClose} testId={testId} phase={phase}>
-        <Box direction="Column" gap="400">
+        <Box className={pageFill} direction="Column" gap="400">
           <Text size="T300" data-testid="recovery-key-kept-elsewhere">
             {failed.message}
           </Text>
-          <Button onClick={onClose} variant="Secondary" fill="Soft">
-            <Text size="B400">Close</Text>
-          </Button>
+          <Actions>
+            <Button onClick={onClose} variant="Secondary" fill="Soft">
+              <Text size="B400">Close</Text>
+            </Button>
+          </Actions>
         </Box>
       </RecoveryDialog>
     );
@@ -722,14 +782,16 @@ function NewKeyDialog({
   if (failed && keyChangeReplaced(failed)) {
     return (
       <RecoveryDialog title={title} onClose={onClose} testId={testId} phase={phase}>
-        <Box direction="Column" gap="400">
+        <Box className={pageFill} direction="Column" gap="400">
           <Text size="T300" data-testid="recovery-key-replaced">
             <b>This Recovery Key does not work: do not rely on it.</b>{' '}
             {failed instanceof Error && failed.message}
           </Text>
-          <Button onClick={onClose} variant="Secondary" fill="Soft">
-            <Text size="B400">Close</Text>
-          </Button>
+          <Actions>
+            <Button onClick={onClose} variant="Secondary" fill="Soft">
+              <Text size="B400">Close</Text>
+            </Button>
+          </Actions>
         </Box>
       </RecoveryDialog>
     );
@@ -744,28 +806,30 @@ function NewKeyDialog({
         phase="discard"
         onClose={finishing ? onClose : undefined}
       >
-        <Box direction="Column" gap="400">
+        <Box className={pageFill} direction="Column" gap="400">
           <Text size="T300">
             Discard the new <b>Recovery Key</b>? Your old Recovery Key then keeps working for your
             old key backup only: it no longer verifies devices, as your identity was reset. Settings
             offers to finish setting up recovery with a new key later.
           </Text>
-          <Button
-            variant="Critical"
-            onClick={() => drop().catch(() => undefined)}
-            disabled={finishing}
-            before={finishing && <Spinner size="200" variant="Critical" fill="Solid" />}
-          >
-            <Text size="B400">Discard the New Key</Text>
-          </Button>
-          <Button
-            variant="Secondary"
-            fill="Soft"
-            onClick={() => setDiscarding(false)}
-            disabled={finishing}
-          >
-            <Text size="B400">Back</Text>
-          </Button>
+          <Actions>
+            <Button
+              variant="Critical"
+              onClick={() => drop().catch(() => undefined)}
+              disabled={finishing}
+              before={finishing && <Spinner size="200" variant="Critical" fill="Solid" />}
+            >
+              <Text size="B400">Discard the New Key</Text>
+            </Button>
+            <Button
+              variant="Secondary"
+              fill="Soft"
+              onClick={() => setDiscarding(false)}
+              disabled={finishing}
+            >
+              <Text size="B400">Back</Text>
+            </Button>
+          </Actions>
         </Box>
       </RecoveryDialog>
     );
@@ -876,22 +940,24 @@ export function SetUpRecovery({ onClose, afterReset = false }: SetUpRecoveryProp
         <Text size="T300" role="status">
           {text}
         </Text>
-        {need ? (
-          <Button variant="Primary" onClick={() => setNext(need)}>
-            <Text size="B400">{need === 'damaged' ? 'Reset' : 'Verify This Device'}</Text>
-          </Button>
-        ) : (
-          <Button variant="Primary" onClick={onClose}>
-            <Text size="B400">Close</Text>
-          </Button>
-        )}
+        <Actions>
+          {need ? (
+            <Button variant="Primary" onClick={() => setNext(need)}>
+              <Text size="B400">{need === 'damaged' ? 'Reset' : 'Verify This Device'}</Text>
+            </Button>
+          ) : (
+            <Button variant="Primary" onClick={onClose}>
+              <Text size="B400">Close</Text>
+            </Button>
+          )}
+        </Actions>
       </RecoveryDialog>
     );
   }
 
   return (
     <RecoveryDialog title="Set Up Recovery" onClose={loading ? undefined : onClose}>
-      <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
+      <Box as="form" className={pageFill} onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
           {backupOff === undefined && (
             <>
@@ -917,16 +983,8 @@ export function SetUpRecovery({ onClose, afterReset = false }: SetUpRecoveryProp
         </Text>
         <Box direction="Column" gap="100">
           <Text size="L400">Passphrase (Optional)</Text>
-          <PasswordInput name="passphraseInput" size="400" readOnly={loading} />
+          <SecretInput name="passphraseInput" size="400" readOnly={loading} />
         </Box>
-        <Button
-          type="submit"
-          variant="Primary"
-          disabled={loading || held}
-          before={loading && <Spinner size="200" variant="Primary" fill="Solid" />}
-        >
-          <Text size="B400">Continue</Text>
-        </Button>
         {held && checking && (
           <Text size="T200" priority="300" role="status">
             {verificationCheckDescription(session?.verificationError)}
@@ -937,6 +995,16 @@ export function SetUpRecovery({ onClose, afterReset = false }: SetUpRecoveryProp
             <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
           </Text>
         )}
+        <Actions>
+          <Button
+            type="submit"
+            variant="Primary"
+            disabled={loading || held}
+            before={loading && <Spinner size="200" variant="Primary" fill="Solid" />}
+          >
+            <Text size="B400">Continue</Text>
+          </Button>
+        </Actions>
       </Box>
     </RecoveryDialog>
   );
@@ -985,7 +1053,7 @@ export function FinishReset({ onClose }: FinishResetProps) {
   if (state.status === AsyncStatus.Error || (failedOnce && reading)) {
     return (
       <RecoveryDialog title="Finish Setting Up Recovery" onClose={onClose} testId="finish-reset">
-        <Box direction="Column" gap="400">
+        <Box className={pageFill} direction="Column" gap="400">
           {state.status === AsyncStatus.Error && (
             <Text size="T200" style={{ color: color.Critical.Main }}>
               <b>
@@ -994,15 +1062,17 @@ export function FinishReset({ onClose }: FinishResetProps) {
               </b>
             </Text>
           )}
-          <Button
-            variant="Secondary"
-            fill="Soft"
-            disabled={reading}
-            before={reading && <Spinner size="200" variant="Secondary" fill="Soft" />}
-            onClick={() => load().catch(() => undefined)}
-          >
-            <Text size="B400">Try Again</Text>
-          </Button>
+          <Actions>
+            <Button
+              variant="Secondary"
+              fill="Soft"
+              disabled={reading}
+              before={reading && <Spinner size="200" variant="Secondary" fill="Soft" />}
+              onClick={() => load().catch(() => undefined)}
+            >
+              <Text size="B400">Try Again</Text>
+            </Button>
+          </Actions>
         </Box>
       </RecoveryDialog>
     );
@@ -1192,7 +1262,7 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
       onClose={loading ? undefined : onClose}
       testId="change-recovery-key"
     >
-      <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
+      <Box as="form" className={pageFill} onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
           Generate a new <b>Recovery Key</b>. Once you have saved it, your old Recovery Key and
           passphrase stop working; your encrypted messages and your devices stay as they are.
@@ -1200,21 +1270,23 @@ export function ChangeRecoveryKey({ onClose }: ChangeRecoveryKeyProps) {
         </Text>
         <Box direction="Column" gap="100">
           <Text size="L400">Passphrase (Optional)</Text>
-          <PasswordInput name="passphraseInput" size="400" readOnly={loading} />
+          <SecretInput name="passphraseInput" size="400" readOnly={loading} />
         </Box>
-        <Button
-          type="submit"
-          variant="Primary"
-          disabled={loading}
-          before={loading && <Spinner size="200" variant="Primary" fill="Solid" />}
-        >
-          <Text size="B400">Continue</Text>
-        </Button>
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
             <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
           </Text>
         )}
+        <Actions>
+          <Button
+            type="submit"
+            variant="Primary"
+            disabled={loading}
+            before={loading && <Spinner size="200" variant="Primary" fill="Solid" />}
+          >
+            <Text size="B400">Continue</Text>
+          </Button>
+        </Actions>
       </Box>
     </RecoveryDialog>
   );
@@ -1279,11 +1351,12 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
   return (
     <RecoveryDialog
       title="Delete Message Backup"
+      tone="Critical"
       onClose={onClose}
       testId="delete-message-backup"
       phase={phase}
     >
-      <Box direction="Column" gap="400">
+      <Box className={pageFill} direction="Column" gap="400">
         {deleted && (
           <Text size="T300" data-testid="backup-deleted">
             {backupOff === true
@@ -1322,6 +1395,11 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
             another Matrix app, or leave it.
           </Text>
         )}
+        {state.status === AsyncStatus.Error && (
+          <Text size="T200" style={{ color: color.Critical.Main }}>
+            <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
+          </Text>
+        )}
         {!deleted && confirmed && (phase === 'confirm' || phase === 'changed') && (
           <>
             {changed && (
@@ -1339,25 +1417,24 @@ export function DeleteMessageBackup({ onClose }: DeleteMessageBackupProps) {
               have your Recovery Key, reset your identity. A device may create another backup
               automatically. Closing this dialog lets deletion continue.
             </Text>
-            <Button
-              variant="Critical"
-              disabled={loading || reading}
-              onClick={() => deleteBackup().catch(() => undefined)}
-              before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
-            >
-              <Text size="B400">Delete Backup</Text>
-            </Button>
+            <Actions>
+              <Button
+                variant="Critical"
+                disabled={loading || reading}
+                onClick={() => deleteBackup().catch(() => undefined)}
+                before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+              >
+                <Text size="B400">Delete Backup</Text>
+              </Button>
+            </Actions>
           </>
         )}
-        {state.status === AsyncStatus.Error && (
-          <Text size="T200" style={{ color: color.Critical.Main }}>
-            <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
-          </Text>
-        )}
         {(deleted || phase === 'none' || phase === 'unreadable') && (
-          <Button variant="Secondary" fill="Soft" onClick={onClose}>
-            <Text size="B400">Close</Text>
-          </Button>
+          <Actions>
+            <Button variant="Secondary" fill="Soft" onClick={onClose}>
+              <Text size="B400">Close</Text>
+            </Button>
+          </Actions>
         )}
       </Box>
     </RecoveryDialog>
@@ -1392,25 +1469,27 @@ export function SetUpMessageBackup({ onClose }: SetUpMessageBackupProps) {
 
   return (
     <RecoveryDialog title="Set Up Message Backup" onClose={onClose} testId="set-up-message-backup">
-      <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
+      <Box as="form" className={pageFill} onSubmit={handleSubmit} direction="Column" gap="400">
         <Text size="T300">
           Back up the keys of your encrypted messages on the server again. Enter your{' '}
           <b>Recovery Key</b> or passphrase: the new backup&apos;s key is kept with your recovery.
         </Text>
-        <PasswordInput name="keyInput" size="400" readOnly={loading} required />
-        <Button
-          type="submit"
-          variant="Primary"
-          disabled={loading}
-          before={loading && <Spinner size="200" variant="Primary" fill="Solid" />}
-        >
-          <Text size="B400">Set Up</Text>
-        </Button>
+        <SecretInput name="keyInput" size="400" readOnly={loading} required />
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
             <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
           </Text>
         )}
+        <Actions>
+          <Button
+            type="submit"
+            variant="Primary"
+            disabled={loading}
+            before={loading && <Spinner size="200" variant="Primary" fill="Solid" />}
+          >
+            <Text size="B400">Set Up</Text>
+          </Button>
+        </Actions>
       </Box>
     </RecoveryDialog>
   );
@@ -1553,7 +1632,13 @@ export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: Re
 
   if (!confirmed) {
     return (
-      <RecoveryDialog title={title} onClose={onClose} testId="reset-dialog" phase="warning">
+      <RecoveryDialog
+        title={title}
+        onClose={onClose}
+        testId="reset-dialog"
+        phase="warning"
+        tone="Critical"
+      >
         <Box direction="Column" gap="200">
           <Text size="H1">✋🧑‍🚒🤚</Text>
           <Text size="T300">Resetting device verification is permanent.</Text>
@@ -1567,9 +1652,11 @@ export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: Re
             Your other devices stay signed in, and each has to be verified again.
           </Text>
         </Box>
-        <Button variant="Critical" onClick={() => setConfirmed(true)}>
-          <Text size="B400">Reset</Text>
-        </Button>
+        <Actions>
+          <Button variant="Critical" onClick={() => setConfirmed(true)}>
+            <Text size="B400">Reset</Text>
+          </Button>
+        </Actions>
       </RecoveryDialog>
     );
   }
@@ -1595,36 +1682,38 @@ export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: Re
   };
   return (
     <RecoveryDialog title={title} onClose={close} testId="reset-dialog" phase="setup">
-      <Box as="form" onSubmit={handleSetup} direction="Column" gap="400">
+      <Box as="form" className={pageFill} onSubmit={handleSetup} direction="Column" gap="400">
         <Text size="T300">
           Generate a new <b>Recovery Key</b> for verifying identity if you do not have access to
           other devices. Additionally, setup a passphrase as a memorable alternative.
         </Text>
         <Box direction="Column" gap="100">
           <Text size="L400">Passphrase (Optional)</Text>
-          <PasswordInput name="passphraseInput" size="400" readOnly={loading} />
+          <SecretInput name="passphraseInput" size="400" readOnly={loading} />
         </Box>
-        {finish ? (
-          <Button
-            variant="Primary"
-            onClick={() => {
-              handingOver.current = true;
-              setFinishing(true);
-            }}
-          >
-            <Text size="B400">Finish Setting Up Recovery</Text>
-          </Button>
-        ) : (
-          <Button
-            type="submit"
-            variant="Critical"
-            disabled={loading || pending}
-            before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
-          >
-            <Text size="B400">Continue</Text>
-          </Button>
-        )}
         {failureText}
+        <Actions>
+          {finish ? (
+            <Button
+              variant="Primary"
+              onClick={() => {
+                handingOver.current = true;
+                setFinishing(true);
+              }}
+            >
+              <Text size="B400">Finish Setting Up Recovery</Text>
+            </Button>
+          ) : (
+            <Button
+              type="submit"
+              variant="Critical"
+              disabled={loading || pending}
+              before={loading && <Spinner size="200" variant="Critical" fill="Solid" />}
+            >
+              <Text size="B400">Continue</Text>
+            </Button>
+          )}
+        </Actions>
       </Box>
     </RecoveryDialog>
   );
@@ -1656,20 +1745,22 @@ export function DamagedIdentityNotice({
   if (resetting) return <ResetIdentity onClose={onClose} onlyIfDamaged />;
   if (!damaged) return null;
   return (
-    <RecoveryDialog title="Damaged Identity" onClose={onClose}>
+    <RecoveryDialog title="Damaged Identity" onClose={onClose} tone="Critical">
       <Text size="T300" data-testid="identity-damaged">
         {DAMAGED_IDENTITY_NOTICE}
       </Text>
-      <Button onClick={() => setResetting(true)} variant="Critical" fill="Soft">
-        <Text size="B400">Reset</Text>
-      </Button>
-      {atSignIn ? (
-        <ContinueForNow onClick={onClose} />
-      ) : (
-        <Button onClick={onClose} variant="Secondary" fill="Soft">
-          <Text size="B400">Close</Text>
+      <Actions>
+        <Button onClick={() => setResetting(true)} variant="Critical" fill="Soft">
+          <Text size="B400">Reset</Text>
         </Button>
-      )}
+        {atSignIn ? (
+          <ContinueForNow onClick={onClose} />
+        ) : (
+          <Button onClick={onClose} variant="Secondary" fill="Soft">
+            <Text size="B400">Close</Text>
+          </Button>
+        )}
+      </Actions>
     </RecoveryDialog>
   );
 }
@@ -1698,13 +1789,15 @@ export function UnverifiedNotice({ onClose, atSignIn = false, onSetUp }: Unverif
         <Text size="T300" role="status">
           {verificationCheckDescription(session?.verificationError)}
         </Text>
-        {atSignIn ? (
-          <ContinueForNow onClick={onClose} />
-        ) : (
-          <Button onClick={onClose} variant="Secondary" fill="Soft">
-            <Text size="B400">Close</Text>
-          </Button>
-        )}
+        <Actions>
+          {atSignIn ? (
+            <ContinueForNow onClick={onClose} />
+          ) : (
+            <Button onClick={onClose} variant="Secondary" fill="Soft">
+              <Text size="B400">Close</Text>
+            </Button>
+          )}
+        </Actions>
       </RecoveryDialog>
     );
   }
@@ -1718,28 +1811,30 @@ export function UnverifiedNotice({ onClose, atSignIn = false, onSetUp }: Unverif
         <Text size="T300">
           Set it up now: you get a <b>Recovery Key</b> to verify your other devices with.
         </Text>
-        <Button
-          variant="Primary"
-          onClick={() => {
-            onSetUp?.();
-            setSettingUp(true);
-          }}
-          data-testid="first-setup-start"
-        >
-          <Text size="B400">Set Up</Text>
-        </Button>
-        {atSignIn ? (
-          <ContinueForNow onClick={onClose} />
-        ) : (
-          <Button onClick={onClose} variant="Secondary" fill="Soft">
-            <Text size="B400">Close</Text>
+        <Actions>
+          <Button
+            variant="Primary"
+            onClick={() => {
+              onSetUp?.();
+              setSettingUp(true);
+            }}
+            data-testid="first-setup-start"
+          >
+            <Text size="B400">Set Up</Text>
           </Button>
-        )}
+          {atSignIn ? (
+            <ContinueForNow onClick={onClose} />
+          ) : (
+            <Button onClick={onClose} variant="Secondary" fill="Soft">
+              <Text size="B400">Close</Text>
+            </Button>
+          )}
+        </Actions>
       </RecoveryDialog>
     );
   }
   return (
-    <RecoveryDialog title="Unverified Device" onClose={onClose}>
+    <RecoveryDialog title="Unverified Device" onClose={onClose} tone="Warning">
       <Text size="T300">
         This device is not verified, and your account has no recovery key to verify it with.
         Encrypted messages from before this login cannot be read here.
@@ -1748,14 +1843,16 @@ export function UnverifiedNotice({ onClose, atSignIn = false, onSetUp }: Unverif
         Verify it with a device of yours that is verified already: both show a few emoji, and you
         say whether they are the same.
       </Text>
-      <UseAnotherDevice onAsked={onClose} />
-      {atSignIn ? (
-        <ContinueForNow onClick={onClose} />
-      ) : (
-        <Button onClick={onClose} variant="Secondary" fill="Soft">
-          <Text size="B400">Close</Text>
-        </Button>
-      )}
+      <Actions>
+        <UseAnotherDevice onAsked={onClose} />
+        {atSignIn ? (
+          <ContinueForNow onClick={onClose} />
+        ) : (
+          <Button onClick={onClose} variant="Secondary" fill="Soft">
+            <Text size="B400">Close</Text>
+          </Button>
+        )}
+      </Actions>
     </RecoveryDialog>
   );
 }

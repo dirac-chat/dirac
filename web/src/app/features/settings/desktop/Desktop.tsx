@@ -10,7 +10,6 @@ import {
   Icons,
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   Scroll,
   Spinner,
   Switch,
@@ -18,6 +17,7 @@ import {
   color,
   config,
 } from 'folds';
+import { OverlayCenter } from '../../../components/OverlayCenter';
 import { stopPropagation } from '../../../utils/keyboard';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';

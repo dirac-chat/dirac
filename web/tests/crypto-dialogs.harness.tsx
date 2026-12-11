@@ -12,6 +12,9 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Text, configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
+import '@fontsource/inter/variable.css';
+import '../src/index.css';
+import '../src/colors.css';
 import { AccountVerification } from '../src/app/features/verification/DeviceVerification';
 import {
   DeleteMessageBackup,
@@ -27,6 +30,7 @@ import { markSignIn, signInToAsk } from '../src/app/features/recovery/signInVeri
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT } from '../src/app/features/recovery/backupChoice';
 import { Devices } from '../src/app/features/settings/devices';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
+import { ThemeKind, getTheme } from '../src/app/hooks/useTheme';
 import { UnverifiedTab } from '../src/app/pages/client/sidebar/UnverifiedTab';
 import { useAccount, useStreamValue } from '../src/backend/hooks';
 import type {
@@ -48,7 +52,16 @@ import {
 } from './support/mockBackend';
 
 document.body.classList.add(configClass, varsClass);
-const view = new URLSearchParams(window.location.search).get('view') ?? 'verification';
+const params = new URLSearchParams(window.location.search);
+const view = params.get('view') ?? 'verification';
+// `phone` shows the phone's pages in place of the dialogs, `theme` one of the
+// app's, and the suite sets the system bars' insets as Android does.
+const phone = params.has('phone');
+const theme = params.get('theme');
+if (theme)
+  document.body.classList.add(
+    getTheme(undefined, theme === 'light' ? ThemeKind.Light : ThemeKind.Dark).id
+  );
 
 const backend = new MockBackend({ account: '@me:example.org' });
 const baseSession: Session = {
@@ -319,7 +332,7 @@ function Page() {
 
 createRoot(document.getElementById('root') as HTMLElement).render(
   <MockBackendProvider backend={backend}>
-    <ScreenSizeProvider value={ScreenSize.Desktop}>
+    <ScreenSizeProvider value={phone ? ScreenSize.Mobile : ScreenSize.Desktop}>
       <Page />
     </ScreenSizeProvider>
   </MockBackendProvider>

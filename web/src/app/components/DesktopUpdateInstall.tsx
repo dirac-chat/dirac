@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
-import { Box, config, Dialog, Overlay, OverlayBackdrop, OverlayCenter, Spinner, Text } from 'folds';
+import { Box, config, Dialog, Overlay, OverlayBackdrop, Spinner, Text } from 'folds';
+import { OverlayCenter } from './OverlayCenter';
 import { followUpdateInstall } from '../utils/desktop';
 
 /**

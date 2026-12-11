@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Box, Button, Spinner, Text, color, config, toRem } from 'folds';
+import { Box, Button, Icons, Spinner, Text, color, config, toRem } from 'folds';
 import { deviceVerification, verificationCheckDescription } from '../recovery/recoveryNeed';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import {
   AccountProvider,
@@ -12,7 +13,8 @@ import {
   useShownSessionVerification,
 } from '../../../backend/hooks';
 import { AccountSummary, EndedElsewhere, Verification } from '../../../backend/protocol.gen';
-import { RecoveryDialog } from '../recovery/RecoveryDialogs';
+import { RecoveryDialog, RecoveryDialogProps } from '../recovery/RecoveryDialogs';
+import { Actions } from '../../components/PhonePage';
 import { BackupProgress } from '../recovery/BackupProgress';
 import { IDENTITY_REPLACED_NOTICE, messageKeysDescription } from '../recovery/messageKeys';
 import { MessageKeysProvider, useMessageKeys } from '../recovery/MessageKeysProvider';
@@ -33,6 +35,7 @@ type Action = 'accept' | 'confirm' | 'cancel' | 'mismatch' | 'again' | 'emoji';
 
 function Emojis({ verification }: { verification: Verification }) {
   const { emojis, decimals } = verification;
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   if (emojis) {
     return (
       <Box
@@ -48,12 +51,15 @@ function Emojis({ verification }: { verification: Verification }) {
             // The same emoji can come up twice; the position tells them apart.
             // eslint-disable-next-line react/no-array-index-key
             key={index}
-            style={{ width: toRem(64) }}
+            style={{ width: toRem(phone ? 72 : 64) }}
             direction="Column"
             alignItems="Center"
             gap="100"
           >
-            <Text as="span" style={{ fontSize: toRem(32), lineHeight: toRem(40) }}>
+            <Text
+              as="span"
+              style={{ fontSize: toRem(phone ? 40 : 32), lineHeight: toRem(phone ? 52 : 40) }}
+            >
               {emoji.symbol}
             </Text>
             <Text as="span" size="T200" align="Center">
@@ -105,11 +111,14 @@ function OtherDeviceOutcome({
   deviceId,
   deviceKey,
   name,
+  onProven,
 }: {
   account: string;
   deviceId: string | undefined;
   deviceKey: string | undefined;
   name: string;
+  /** Told whether the device is proven verified, as it is shown. */
+  onProven: (proven: boolean) => void;
 }) {
   const list = useStreamValue('devices', {}, account);
   const ready = useStreamStatus('devices', {}, account) === 'ready' && list?.status === 'ready';
@@ -126,7 +135,9 @@ function OtherDeviceOutcome({
     const timer = setTimeout(() => setOverdue(true), OUTCOME_SETTLING_MS);
     return () => clearTimeout(timer);
   }, []);
-  if (proven ?? kept) {
+  const verified = proven ?? kept;
+  useEffect(() => onProven(verified), [onProven, verified]);
+  if (verified) {
     return (
       <>
         <b>{name}</b> is verified. It can now receive the keys to your encrypted messages.
@@ -164,6 +175,7 @@ export function AccountVerification({ named }: { named: boolean }) {
   const { status: messageKeys, progress, error: messageKeysError, partial } = useMessageKeys();
   const command = useCommand();
   const canScan = useCanScan();
+  const [otherProven, setOtherProven] = useState(false);
   const [scanning, setScanning] = useState<string>();
 
   // The end of a verification is shown only to who saw it under way: the
@@ -264,8 +276,8 @@ export function AccountVerification({ named }: { named: boolean }) {
       <Box
         style={{
           position: 'fixed',
-          right: config.space.S400,
-          bottom: config.space.S400,
+          right: `calc(var(--safe-area-right) + ${config.space.S400})`,
+          bottom: `calc(var(--safe-area-bottom) + ${config.space.S400})`,
           zIndex: 1,
         }}
       >
@@ -333,9 +345,11 @@ export function AccountVerification({ named }: { named: boolean }) {
   // Until the other side's answer is in, the user can still stop; once the
   // result is being stored, the backend ends nothing.
   const cancelButton = (
-    <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
-      <Text size="B400">Cancel</Text>
-    </Button>
+    <Actions>
+      <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
+        <Text size="B400">Cancel</Text>
+      </Button>
+    </Actions>
   );
 
   const error = failed ? state.error : undefined;
@@ -381,15 +395,43 @@ export function AccountVerification({ named }: { named: boolean }) {
   );
   // Both sides are in, and a QR code can be shown or scanned: the user picks.
   const choosing = phase === 'ready' && (!!qrCode || verification.canScan);
-  const waiting = (text: string) => (
+  const waiting = (text: React.ReactNode) => (
     <Box alignItems="Center" gap="300">
       <Spinner size="200" variant="Secondary" />
       <Text size="T300">{text}</Text>
     </Box>
   );
 
+  let scanAnswered: React.ReactNode = 'Sending your answer...';
+  if (!answering) {
+    scanAnswered = otherUser ? (
+      <>
+        The scan worked. Now <b>{other}</b> has to confirm.
+      </>
+    ) : (
+      <>
+        The scan worked. Now confirm on <b>{other}</b>.
+      </>
+    );
+  }
+  // What the phone's page draws above its text; what is compared or scanned
+  // is its own picture.
+  let picture: Pick<RecoveryDialogProps, 'icon' | 'tone'> = { icon: null };
+  if (phase === 'requested' || (phase === 'ready' && !choosing)) picture = {};
+  else if (phase === 'done') {
+    const proven = !waitingForTrust && (!verifiesOtherDevice || otherProven);
+    picture = proven ? { icon: Icons.Check, tone: 'Success' } : {};
+  } else if (phase === 'cancelled' && verification.endedElsewhere) picture = {};
+  else if (phase === 'deviceOnly' || phase === 'cancelled') {
+    picture = {
+      icon: Icons.Warning,
+      tone: verification.keysMismatched ? 'Critical' : 'Warning',
+    };
+  }
+
   return (
     <RecoveryDialog
+      {...picture}
       title={
         // eslint-disable-next-line no-nested-ternary
         incoming && phase === 'requested'
@@ -430,14 +472,14 @@ export function AccountVerification({ named }: { named: boolean }) {
               )
             )}
           </Text>
-          <Box direction="Column" gap="200">
+          <Actions>
             <Button variant="Primary" disabled={busy || checkingRole} onClick={() => run('accept')}>
               <Text size="B400">Accept</Text>
             </Button>
             <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
               <Text size="B400">Decline</Text>
             </Button>
-          </Box>
+          </Actions>
         </>
       )}
       {phase === 'requested' && !incoming && (
@@ -456,14 +498,14 @@ export function AccountVerification({ named }: { named: boolean }) {
             )}
           </Text>
           {waiting(otherUser ? `Waiting for ${other}...` : 'Waiting for your other device...')}
-          <Box direction="Column" gap="200">
+          <Actions>
             <Button variant="Secondary" fill="Soft" disabled={busy} onClick={() => run('again')}>
               <Text size="B400">Ask Again</Text>
             </Button>
             <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
               <Text size="B400">Cancel</Text>
             </Button>
-          </Box>
+          </Actions>
         </>
       )}
       {phase === 'ready' && !choosing && waiting('Getting ready to compare...')}
@@ -487,7 +529,7 @@ export function AccountVerification({ named }: { named: boolean }) {
               {scanFailure}
             </>
           )}
-          <Box direction="Column" gap="200">
+          <Actions>
             {verification.canScan && !scannerOpen && (
               <Button
                 variant="Primary"
@@ -520,17 +562,17 @@ export function AccountVerification({ named }: { named: boolean }) {
             <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
               <Text size="B400">Cancel</Text>
             </Button>
-          </Box>
+          </Actions>
         </>
       )}
       {phase === 'compare' && scannedCode === 'ours' && (
         <>
           <Text size="T300">
-            <b>{other}</b> scanned your code. Does it show that the verification worked?
+            Does <b>{other}</b> {otherUser ? 'see' : 'show'} that the scan worked?
           </Text>
-          <Box direction="Column" gap="200">
+          <Actions>
             <Button variant="Primary" disabled={busy} onClick={() => run('confirm')}>
-              <Text size="B400">Yes, It Worked</Text>
+              <Text size="B400">Yes</Text>
             </Button>
             <Button variant="Critical" fill="Soft" disabled={busy} onClick={() => run('mismatch')}>
               <Text size="B400">No</Text>
@@ -538,15 +580,12 @@ export function AccountVerification({ named }: { named: boolean }) {
             <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
               <Text size="B400">Cancel</Text>
             </Button>
-          </Box>
+          </Actions>
         </>
       )}
       {phase === 'confirmed' && scannedCode === 'ours' && waiting(`Finishing with ${other}...`)}
       {phase === 'confirmed' && scannedCode === 'theirs' && (
         <>
-          <Text size="T300">
-            You scanned the code of <b>{other}</b>, and it is right.
-          </Text>
           {answerFailed ? (
             <Box direction="Column" gap="200" data-testid="verification-answer-failure">
               <Text size="T200" style={{ color: color.Critical.Main }}>
@@ -564,14 +603,7 @@ export function AccountVerification({ named }: { named: boolean }) {
               </Button>
             </Box>
           ) : (
-            waiting(
-              // eslint-disable-next-line no-nested-ternary
-              answering
-                ? 'Sending your answer...'
-                : otherUser
-                ? `Waiting for ${other} to confirm...`
-                : 'Waiting for your other device to confirm...'
-            )
+            waiting(scanAnswered)
           )}
           {cancelButton}
         </>
@@ -583,7 +615,7 @@ export function AccountVerification({ named }: { named: boolean }) {
           </Text>
           <Emojis verification={verification} />
           {phase === 'compare' ? (
-            <Box direction="Column" gap="200">
+            <Actions>
               <Button variant="Primary" disabled={busy} onClick={() => run('confirm')}>
                 <Text size="B400">They Match</Text>
               </Button>
@@ -598,7 +630,7 @@ export function AccountVerification({ named }: { named: boolean }) {
               <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
                 <Text size="B400">Cancel</Text>
               </Button>
-            </Box>
+            </Actions>
           ) : (
             <>
               {waiting(
@@ -630,6 +662,7 @@ export function AccountVerification({ named }: { named: boolean }) {
                   deviceId={verification.otherDeviceId}
                   deviceKey={verification.otherDeviceKey}
                   name={other}
+                  onProven={setOtherProven}
                 />
               ) : (
                 messageKeysDescription(messageKeys, messageKeysError, partial)
@@ -639,9 +672,11 @@ export function AccountVerification({ named }: { named: boolean }) {
           {!otherUser && !verifiesOtherDevice && shownHere && progress && (
             <BackupProgress {...progress} />
           )}
-          <Button variant="Primary" onClick={dismiss}>
-            <Text size="B400">Done</Text>
-          </Button>
+          <Actions>
+            <Button variant="Primary" onClick={dismiss}>
+              <Text size="B400">Done</Text>
+            </Button>
+          </Actions>
         </>
       )}
       {phase === 'deviceOnly' && (
@@ -650,9 +685,11 @@ export function AccountVerification({ named }: { named: boolean }) {
             {notVouchedSummary(other, verification.deviceVerified)}
           </Text>
           <Text size="T300">{deviceOnlyAdvice(verification.deviceOnly)}</Text>
-          <Button variant="Primary" onClick={dismiss}>
-            <Text size="B400">Close</Text>
-          </Button>
+          <Actions>
+            <Button variant="Primary" onClick={dismiss}>
+              <Text size="B400">Close</Text>
+            </Button>
+          </Actions>
         </>
       )}
       {phase === 'cancelled' && verification.keysMismatched && (
@@ -666,17 +703,21 @@ export function AccountVerification({ named }: { named: boolean }) {
             Someone may be standing between you. Do not trust{' '}
             {otherUser ? 'this user' : 'that device'} until you know why, and try again in person.
           </Text>
-          <Button variant="Secondary" fill="Soft" onClick={dismiss}>
-            <Text size="B400">Close</Text>
-          </Button>
+          <Actions>
+            <Button variant="Secondary" fill="Soft" onClick={dismiss}>
+              <Text size="B400">Close</Text>
+            </Button>
+          </Actions>
         </>
       )}
       {phase === 'cancelled' && !verification.keysMismatched && verification.endedElsewhere && (
         <>
           <Text size="T300">{ENDED_ELSEWHERE[verification.endedElsewhere]}</Text>
-          <Button variant="Secondary" fill="Soft" onClick={dismiss}>
-            <Text size="B400">Close</Text>
-          </Button>
+          <Actions>
+            <Button variant="Secondary" fill="Soft" onClick={dismiss}>
+              <Text size="B400">Close</Text>
+            </Button>
+          </Actions>
         </>
       )}
       {phase === 'cancelled' && verification.crossed && (
@@ -686,14 +727,14 @@ export function AccountVerification({ named }: { named: boolean }) {
               ? `${other} may have answered on another device first. Start over?`
               : 'Another of your devices may have answered first. Start over?'}
           </Text>
-          <Box direction="Column" gap="200">
+          <Actions>
             <Button variant="Primary" disabled={busy} onClick={() => run('again')}>
               <Text size="B400">Ask Again</Text>
             </Button>
             <Button variant="Secondary" fill="Soft" onClick={dismiss}>
               <Text size="B400">Close</Text>
             </Button>
-          </Box>
+          </Actions>
         </>
       )}
       {phase === 'cancelled' &&
@@ -714,14 +755,16 @@ export function AccountVerification({ named }: { named: boolean }) {
                 {verification.cancelReason}
               </Text>
             )}
-            {!incoming && (
-              <Button variant="Primary" disabled={busy} onClick={() => run('again')}>
-                <Text size="B400">Ask Again</Text>
+            <Actions>
+              {!incoming && (
+                <Button variant="Primary" disabled={busy} onClick={() => run('again')}>
+                  <Text size="B400">Ask Again</Text>
+                </Button>
+              )}
+              <Button variant="Secondary" fill="Soft" onClick={dismiss}>
+                <Text size="B400">Close</Text>
               </Button>
-            )}
-            <Button variant="Secondary" fill="Soft" onClick={dismiss}>
-              <Text size="B400">Close</Text>
-            </Button>
+            </Actions>
           </>
         )}
       {failure}

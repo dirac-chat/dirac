@@ -110,6 +110,7 @@ With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both c
 | composer | `node tests/composer.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | crypto | `node tests/crypto.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | crypto-dialogs | `node tests/crypto-dialogs.browser.mjs` | 8099 | `CRYPTO_DIALOGS_TEST_URL` | `CRYPTO_DIALOGS_TEST_BROWSER` |
+| phone-pages | `node tests/phone-pages.browser.mjs` | 8099 | `CRYPTO_DIALOGS_TEST_URL` | `CRYPTO_DIALOGS_TEST_BROWSER` |
 | dialog-escape | `node tests/dialog-escape.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | desktop | `node tests/desktop.webdriver.mjs` | 4444 (tauri-driver) | `WEBDRIVER_URL` | `DIRAC_APP`, `DIRAC_APP_DEV_URL`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_APP_LOG`, `DESKTOP_TEST_SCREENSHOTS`, `XDOTOOL`, `DIRAC_TRACE`, `DIRAC_HANG_DIAG` |
 | desktop-tabs | `node tests/desktop-tabs.webdriver.mjs` | 4444 (tauri-driver), the app's own port | `WEBDRIVER_URL` | `DIRAC_APP`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `DIRAC_TEST_OPENED_URLS`, `PW_WS`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `DESKTOP_TEST_SCREENSHOTS` |

@@ -8,7 +8,6 @@ import {
   Modal,
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   Scroll,
   Text,
   color,
@@ -16,6 +15,7 @@ import {
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import { NavigationType, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
+import { OverlayCenter } from '../../components/OverlayCenter';
 import { useAppBackend } from '../../components/BackendLoader';
 import { FullScreenView } from '../../components/FullScreenView';
 import {

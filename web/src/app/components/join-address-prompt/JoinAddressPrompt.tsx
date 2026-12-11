@@ -3,7 +3,6 @@ import { FocusTrap } from 'focus-trap-react';
 import {
   Dialog,
   Overlay,
-  OverlayCenter,
   OverlayBackdrop,
   Header,
   config,
@@ -17,6 +16,7 @@ import {
   color,
   Scroll,
 } from 'folds';
+import { OverlayCenter } from '../OverlayCenter';
 import { stopPropagation } from '../../utils/keyboard';
 import { isRoomAlias, isRoomId } from '../../utils/matrix';
 import { parseMatrixToRoom, parseMatrixToRoomEvent, testMatrixTo } from '../../plugins/matrix-to';

@@ -13,11 +13,11 @@ import {
   Input,
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   Text,
   config,
   Scroll,
 } from 'folds';
+import { OverlayCenter } from '../../../components/OverlayCenter';
 import {
   NavCategory,
   NavCategoryHeader,

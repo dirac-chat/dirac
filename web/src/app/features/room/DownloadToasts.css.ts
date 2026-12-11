@@ -13,7 +13,7 @@ export const ReadToasts = style([
   {
     position: 'fixed',
     insetInline: 0,
-    bottom: config.space.S300,
+    bottom: `calc(var(--safe-area-bottom) + ${config.space.S300})`,
     maxWidth: toRem(480),
     marginInline: 'auto',
     zIndex: config.zIndex.Max,

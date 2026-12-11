@@ -6,13 +6,13 @@ import {
   Input,
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   Spinner,
   Text,
   color,
   config,
 } from 'folds';
 import { useNavigate } from 'react-router-dom';
+import { OverlayCenter } from '../../../components/OverlayCenter';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAuthServer } from '../../../hooks/useAuthServer';
 import { useServerInfo } from '../../../hooks/useServerInfo';

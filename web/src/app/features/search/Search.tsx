@@ -10,7 +10,6 @@ import {
   MenuItem,
   Modal,
   Overlay,
-  OverlayCenter,
   Scroll,
   Text,
   toRem,
@@ -28,6 +27,7 @@ import React, {
 } from 'react';
 import { isKeyHotkey } from 'is-hotkey';
 import { useAtom, useAtomValue } from 'jotai';
+import { OverlayCenter } from '../../components/OverlayCenter';
 import { normalize } from '../../utils/AsyncSearch';
 import { guessBestParent } from '../../utils/bestParent';
 import { useAccount, useReplica, useSignIn, useStreamItems } from '../../../backend/hooks';

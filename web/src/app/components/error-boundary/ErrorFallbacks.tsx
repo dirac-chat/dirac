@@ -11,11 +11,11 @@ import {
   Icons,
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   Text,
   color,
   config,
 } from 'folds';
+import { OverlayCenter } from '../OverlayCenter';
 import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
 import { formatErrorDetails, getErrorMessage } from './errorReport';

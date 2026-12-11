@@ -27,7 +27,7 @@ export function BackendFrozenNotice({ client }: BackendFrozenNoticeProps) {
       gap="300"
       style={{
         position: 'fixed',
-        top: config.space.S200,
+        top: `calc(var(--safe-area-top) + ${config.space.S200})`,
         left: '50%',
         transform: 'translateX(-50%)',
         zIndex: 1000,

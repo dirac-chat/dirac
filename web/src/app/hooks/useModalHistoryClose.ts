@@ -44,6 +44,23 @@ export const isModalHistoryEntry = (state: unknown): boolean =>
 
 let navigationPending = false;
 
+// A surface that closed gives its entry back with an asynchronous
+// history.back(). A surface opened before that lands, the same one again or
+// another that takes its place, waits for it: its own entry, pushed at once,
+// would be the one taken off, and it would close with it.
+let pendingPop: Promise<void> | null = null;
+
+const giveEntryBack = (): void => {
+  const pop = new Promise<void>((resolve) => {
+    window.addEventListener('popstate', () => resolve(), { once: true });
+  });
+  const landed = pop.then(() => {
+    if (pendingPop === landed) pendingPop = null;
+  });
+  pendingPop = landed;
+  window.history.back();
+};
+
 /** Consume temporary surface entries before committing a route navigation. */
 export const navigateAfterModalHistory = (navigate: () => void): void => {
   if (navigationPending) return;
@@ -71,9 +88,6 @@ export const navigateAfterModalHistory = (navigate: () => void): void => {
 export const useModalHistoryClose = (scope: string, onClose: () => void, enabled = true): void => {
   const onCloseRef = useRef(onClose);
   const tokenRef = useRef<string | null>(null);
-  // A surface can reopen before its previous asynchronous history.back() lands.
-  // Don't register a replacement token until that traversal finishes.
-  const pendingPopRef = useRef<Promise<void> | null>(null);
 
   onCloseRef.current = onClose;
 
@@ -135,23 +149,11 @@ export const useModalHistoryClose = (scope: string, onClose: () => void, enabled
         tokenRef.current = null;
 
         const state = window.history.state as ModalHistoryState | null;
-        if (state?.[MODAL_HISTORY_TOKEN] === token) {
-          pendingPopRef.current = new Promise<void>((resolve) => {
-            window.addEventListener(
-              'popstate',
-              () => {
-                pendingPopRef.current = null;
-                resolve();
-              },
-              { once: true }
-            );
-          });
-          window.history.back();
-        }
+        if (state?.[MODAL_HISTORY_TOKEN] === token) giveEntryBack();
       };
     };
 
-    if (pendingPopRef.current) pendingPopRef.current.then(register);
+    if (pendingPop) pendingPop.then(register);
     else register();
 
     return () => {

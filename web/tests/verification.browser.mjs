@@ -145,6 +145,15 @@ const dialogOf = (page) => page.getByTestId('verification-dialog');
 const inPhase = (page, phase) =>
   page.locator(`[data-testid="verification-dialog"][data-phase="${phase}"]`);
 
+/** On a phone the step is a page over the whole window, not a dialog. */
+const assertFullPage = async (page) => {
+  await eventually(async () => {
+    const { width, height } = page.viewportSize();
+    const box = await dialogOf(page).boundingBox();
+    return box && box.x === 0 && box.y === 0 && box.width === width && box.height === height;
+  }, PATIENCE);
+};
+
 /**
  * Waits for the emoji of a verification that was accepted. Where both
  * devices could scan a code (headless WebKit reports a camera on every page),
@@ -391,12 +400,15 @@ const run = async () => {
   // unverified.
   const third = await newDevice();
   const desktopViewport = second.viewportSize();
-  await second.evaluate(() => { window.location.hash = '#/home/'; });
+  await second.evaluate(() => {
+    window.location.hash = '#/home/';
+  });
   await second.waitForURL(/#\/home\/$/, PATIENCE);
   await second.setViewportSize({ width: 320, height: 720 });
   await second.getByTestId('account-tab').click();
   await second.getByRole('button', { name: 'Devices', exact: true }).click();
   await ask(third, second);
+  await assertFullPage(second);
   await dialogOf(second).getByRole('button', { name: 'Decline' }).click();
   await dialogOf(second).waitFor({ state: 'detached', ...PATIENCE });
   await inPhase(third, 'cancelled').getByText('was canceled').waitFor(PATIENCE);
@@ -414,7 +426,9 @@ const run = async () => {
     .getByTestId('verify-device');
   await verifyThird.waitFor(PATIENCE);
   assert.equal(await verifyThird.count(), 1);
-  const deviceId = await verifyThird.evaluate((button) => button.closest('[data-device-id]').dataset.deviceId);
+  const deviceId = await verifyThird.evaluate(
+    (button) => button.closest('[data-device-id]').dataset.deviceId
+  );
   const row = second.locator(`[data-device-id="${deviceId}"]`);
   await row.getByRole('button', { name: 'Rename', exact: true }).click();
   const deviceName = 'Dirac Web (Brave on Windows) · silver-heron';
@@ -426,7 +440,10 @@ const run = async () => {
   const assertRowFits = async () => {
     assert.ok((await name.boundingBox()).width > 100, 'device name has room to wrap in words');
     if (await activity.count()) {
-      assert.ok((await activity.boundingBox()).width > 100, 'last activity has room to wrap in words');
+      assert.ok(
+        (await activity.boundingBox()).width > 100,
+        'last activity has room to wrap in words'
+      );
     }
     const { height } = await row.boundingBox();
     assert.ok(height < 300, `device row fits within 300 px (got ${height})`);
@@ -437,7 +454,9 @@ const run = async () => {
     }
   };
   await assertRowFits();
-  await second.evaluate(() => { document.documentElement.style.fontSize = '130%'; });
+  await second.evaluate(() => {
+    document.documentElement.style.fontSize = '130%';
+  });
   await assertRowFits();
   const captures = process.env.ROOM_TEST_SCREENSHOT;
   if (captures) {
@@ -446,18 +465,24 @@ const run = async () => {
     await row.scrollIntoViewIfNeeded();
     await second.screenshot({ path: join(captures, 'devices-after-320-130-dark.png') });
   }
-  await second.evaluate(() => { document.documentElement.style.fontSize = ''; });
+  await second.evaluate(() => {
+    document.documentElement.style.fontSize = '';
+  });
   if (captures) {
     await second.setViewportSize({ width: 360, height: 720 });
     await row.scrollIntoViewIfNeeded();
     await second.screenshot({ path: join(captures, 'devices-after-360-dark.png') });
   }
+  // Both are phones from here: the one that verifies and the one verified.
+  await third.setViewportSize({ width: 360, height: 720 });
   await verifyThird.click();
   await inPhase(third, 'requested').getByText('asks to verify this device').waitFor(PATIENCE);
   await inPhase(second, 'requested')
     .getByText('Accept the request on your other device')
     .waitFor(PATIENCE);
   if (captures) await second.screenshot({ path: join(captures, 'verification-over-settings.png') });
+  await assertFullPage(second);
+  await assertFullPage(third);
   await dialogOf(third).getByRole('button', { name: 'Close', exact: true }).click();
   await dialogOf(third).waitFor({ state: 'detached', ...PATIENCE });
   await third.getByTestId('verification-reopen').click();
@@ -468,6 +493,7 @@ const run = async () => {
     await third.getByTestId('verification-emojis').innerText(),
     await second.getByTestId('verification-emojis').innerText()
   );
+  await assertFullPage(third);
   await dialogOf(third).getByRole('button', { name: 'They Match' }).click();
   await dialogOf(second).getByRole('button', { name: 'They Match' }).click();
   await inPhase(second, 'done').getByText('is verified').waitFor(PATIENCE);
@@ -517,17 +543,17 @@ const run = async () => {
     await inPhase(fourth, 'ready').getByTestId('verification-scan').click();
     const unreached = inPhase(fourth, 'confirmed').getByTestId('verification-answer-failure');
     await unreached.getByText('Could not reach the other device').waitFor(PATIENCE);
-    assert.equal(await dialogOf(first).getByText('scanned your code').count(), 0);
+    assert.equal(await dialogOf(first).getByText('show that the scan worked?').count(), 0);
     await dialogOf(fourth).getByTestId('verification-answer-again').click();
     await unreached.waitFor({ state: 'detached', ...PATIENCE });
 
     // The fourth knows the code is right and waits; the first is asked
     // whether the fourth shows that, and says so. Both are done.
-    await inPhase(fourth, 'confirmed').getByText('and it is right').waitFor(PATIENCE);
-    await inPhase(first, 'compare').getByText('scanned your code').waitFor(PATIENCE);
+    await inPhase(fourth, 'confirmed').getByText('The scan worked.').waitFor(PATIENCE);
+    await inPhase(first, 'compare').getByText('show that the scan worked?').waitFor(PATIENCE);
     const heldBefore = encryptedHeld;
     secrets = holdRequests();
-    await dialogOf(first).getByRole('button', { name: 'Yes, It Worked' }).click();
+    await dialogOf(first).getByRole('button', { name: 'Yes' }).click();
     await inPhase(first, 'done').getByText('is verified').waitFor(PATIENCE);
     await inPhase(fourth, 'done').getByText('This device is verified').waitFor(PATIENCE);
     const qrDone = Date.now();

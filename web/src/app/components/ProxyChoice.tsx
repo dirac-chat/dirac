@@ -1,16 +1,7 @@
 import React, { ReactNode } from 'react';
 import { FocusTrap } from 'focus-trap-react';
-import {
-  Box,
-  Button,
-  Dialog,
-  Header,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
-  Text,
-  config,
-} from 'folds';
+import { Box, Button, Dialog, Header, Overlay, OverlayBackdrop, Text, config } from 'folds';
+import { OverlayCenter } from './OverlayCenter';
 import { stopPropagation } from '../utils/keyboard';
 
 type ProxyChoiceProps = {

@@ -1,16 +1,7 @@
 import React from 'react';
 import { FocusTrap } from 'focus-trap-react';
-import {
-  Box,
-  Button,
-  Dialog,
-  Header,
-  Overlay,
-  OverlayBackdrop,
-  OverlayCenter,
-  Text,
-  config,
-} from 'folds';
+import { Box, Button, Dialog, Header, Overlay, OverlayBackdrop, Text, config } from 'folds';
+import { OverlayCenter } from '../../components/OverlayCenter';
 import { useModalHistoryClose } from '../../hooks/useModalHistoryClose';
 import { stopPropagation } from '../../utils/keyboard';
 import type { RefusedItem } from '../../utils/shareTarget';

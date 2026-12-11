@@ -8,12 +8,12 @@ import {
   Input,
   Overlay,
   OverlayBackdrop,
-  OverlayCenter,
   Spinner,
   Text,
   color,
   config,
 } from 'folds';
+import { OverlayCenter } from '../../../components/OverlayCenter';
 import { PasswordInput } from '../../../components/password-input';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';

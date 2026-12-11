@@ -3,7 +3,6 @@ import { FocusTrap } from 'focus-trap-react';
 import {
   Dialog,
   Overlay,
-  OverlayCenter,
   OverlayBackdrop,
   Header,
   config,
@@ -18,6 +17,7 @@ import {
   Chip,
   RectCords,
 } from 'folds';
+import { OverlayCenter } from '../../../components/OverlayCenter';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
