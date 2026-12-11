@@ -40,6 +40,11 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'accounts.setLabel': 'repeat',
   'accounts.setActive': 'repeat',
   'push.setToken': 'repeat',
+  'prefetch.state': 'read',
+  // Replaces the settings, and cleaning to a smaller size again changes nothing.
+  'prefetch.setSettings': 'repeat',
+  // Deleting what was pre-fetched twice leaves it deleted.
+  'prefetch.clear': 'repeat',
   'auth.discover': 'read',
   // A login makes a session on the homeserver: twice, two.
   'auth.loginPassword': 'once',
@@ -78,6 +83,8 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   // A second leave, kick, ban, unban, invite or forget is refused for the
   // first having been done.
   'room.leave': 'once',
+  'prefetch.roomChoice': 'read',
+  'prefetch.setRoomChoice': 'repeat',
   'room.forget': 'once',
   'room.invite': 'once',
   'room.shareHistory': 'repeat',
