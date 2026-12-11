@@ -40,6 +40,9 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// The version of the schema this code writes.
 const SCHEMA: i64 = 8;
+/// Set once the rooms not picked were read again for what syncs skipped
+/// (`Index::read_live_gaps_again`).
+const LIVE_GAPS_READ: &str = "live_gaps_read";
 /// How often a checkpoint that is kept busy is tried (`Index::scrub`).
 const CHECKPOINT_TRIES: u64 = 50;
 /// From how many messages, at least, a deleted room's words leave the word
@@ -300,6 +303,7 @@ impl Index {
             opened_choice: 0,
         };
         index.migrate()?;
+        index.read_live_gaps_again()?;
         index.opened_choice = index.meta_number(CHOICE)?;
         // Words of a deleted message leave the word index at once, instead
         // of at its next merge. The setting is kept in the table.
@@ -312,6 +316,31 @@ impl Index {
         let _ = index.finish_removal(false);
         let _ = index.prune_sealed();
         Ok(index)
+    }
+
+    /// Once per index: before, a room not picked took only what each sync
+    /// brought of it, and where a sync skipped part of it (several messages
+    /// between two syncs) only the newest went in. Each such room is read
+    /// again, from its newest event back to when this device was made. A
+    /// mark in `meta` rather than a schema version: an older build opening
+    /// the index after this one hands such a stretch to no one, and goes on.
+    fn read_live_gaps_again(&mut self) -> Result<()> {
+        if self.meta_number(LIVE_GAPS_READ)? > 0 {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        let rooms: Vec<String> = tx
+            .prepare(
+                "SELECT room_id FROM rooms WHERE picked = 0 AND messages > 0 \
+                 AND room_id NOT IN (SELECT room_id FROM closed)",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_>>()?;
+        for room in &rooms {
+            insert_gap(&tx, room, None)?;
+        }
+        set_meta_in(&tx, LIVE_GAPS_READ, "1")?;
+        tx.commit()
     }
 
     fn migrate(&mut self) -> Result<()> {
@@ -517,8 +546,12 @@ impl Index {
             }
             Op::Forget { room_id } => Reply::Count(self.forget(&room_id, false)?),
             Op::Reset { keep_picks } => Reply::Count(self.reset(keep_picks)?),
-            Op::AddGap { room_id, token } => {
-                self.add_gap(&room_id, token.as_deref())?;
+            Op::AddGap {
+                room_id,
+                token,
+                brought,
+            } => {
+                self.add_gap(&room_id, token.as_deref(), &brought)?;
                 Reply::Done
             }
             Op::NextJob { now } => Reply::Job(self.next_job(now)?),
@@ -569,6 +602,8 @@ impl Index {
                 let cut = self.meta_number("cut_seq")?;
                 self.conn.execute("DELETE FROM meta", [])?;
                 self.set_meta("cut_seq", &cut.to_string())?;
+                // Nothing is left to read again.
+                self.set_meta(LIVE_GAPS_READ, "1")?;
                 cut_in(&self.conn, None)?;
                 self.finish_removal(true)?;
                 Reply::Done
@@ -610,7 +645,7 @@ impl Index {
             return Ok(current == owner);
         }
         let used: bool = self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq', 'removals', 'scrub_pending', 'choice_epoch')) \
+            "SELECT EXISTS (SELECT 1 FROM meta WHERE key NOT IN ('cut_seq', 'reset_seq', 'removals', 'scrub_pending', 'choice_epoch', 'live_gaps_read')) \
              OR EXISTS (SELECT 1 FROM rooms) \
              OR EXISTS (SELECT 1 FROM messages) OR EXISTS (SELECT 1 FROM sealed) \
              OR EXISTS (SELECT 1 FROM redacted) OR EXISTS (SELECT 1 FROM gaps)",
@@ -743,7 +778,7 @@ impl Index {
                 let room: Option<String> = tx
                     .query_row(
                         "SELECT g.room_id FROM gaps g JOIN rooms r \
-                         ON r.room_id = g.room_id WHERE g.id = ?1 AND r.picked = 1",
+                         ON r.room_id = g.room_id WHERE g.id = ?1",
                         [id],
                         |r| r.get(0),
                     )
@@ -801,9 +836,10 @@ impl Index {
             if !enabled || cut_since(&tx, &head.room_id)? || is_closed(&tx, &head.room_id)? {
                 continue;
             }
+            ensure_room(&tx, &head.room_id)?;
             tx.execute(
                 "UPDATE rooms SET head_event = ?2, head_ts = ?3 \
-                 WHERE room_id = ?1 AND picked = 1 AND (head_ts IS NULL OR head_ts <= ?3)",
+                 WHERE room_id = ?1 AND (head_ts IS NULL OR head_ts <= ?3)",
                 params![head.room_id, head.event_id, head.ts as i64],
             )?;
         }
@@ -896,9 +932,15 @@ impl Index {
              WHERE room_id = ?1",
             params![room_id, picked],
         )?;
-        if picked {
-            // What arrived while the room was not picked is fetched, back to
-            // where the index had the room complete.
+        // What arrived while the room was not picked is fetched, back to
+        // where the index had the room complete; a room whose history was
+        // never fetched has it all fetched, from its newest event.
+        let fetched: bool = tx.query_row(
+            "SELECT back_state > 0 FROM rooms WHERE room_id = ?1",
+            [room_id],
+            |r| r.get(0),
+        )?;
+        if picked && fetched {
             insert_gap(&tx, room_id, None)?;
         }
         tx.commit()?;
@@ -927,9 +969,20 @@ impl Index {
         Ok(cut)
     }
 
-    fn add_gap(&mut self, room_id: &str, token: Option<&str>) -> Result<()> {
+    fn add_gap(&mut self, room_id: &str, token: Option<&str>, brought: &[String]) -> Result<()> {
         let tx = self.conn.transaction()?;
-        insert_gap(&tx, room_id, token)?;
+        let head: Option<String> = tx
+            .query_row(
+                "SELECT head_event FROM rooms WHERE room_id = ?1",
+                [room_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        // The sync brought the head again: nothing between was skipped.
+        if !head.is_some_and(|head| brought.contains(&head)) {
+            insert_gap(&tx, room_id, token)?;
+        }
         tx.commit()
     }
 
@@ -945,8 +998,8 @@ impl Index {
             [room_id],
         )?;
         tx.execute("UPDATE rooms SET picked = 0 WHERE room_id = ?1", [room_id])?;
-        // Its gaps stay, handed out to no one while it is not picked: joined
-        // and picked again, what an earlier sync skipped is still fetched.
+        // Its gaps stay, handed out to no one while it is left: joined again,
+        // what an earlier sync skipped is still fetched.
         // The sealed events let go count as missing: the room's history is
         // not shown as complete without them, if it is joined again.
         tx.execute(
@@ -1216,9 +1269,10 @@ impl Index {
         let gap = self
             .conn
             .query_row(
-                "SELECT g.id, g.room_id, g.token, g.stop_event, g.stop_ts FROM gaps g \
+                "SELECT g.id, g.room_id, g.token, g.stop_event, g.stop_ts, r.picked FROM gaps g \
                  JOIN rooms r ON r.room_id = g.room_id \
-                 WHERE r.picked = 1 AND r.retry_at <= ?1 ORDER BY r.turn, g.id LIMIT 1",
+                 WHERE r.retry_at <= ?1 AND g.room_id NOT IN (SELECT room_id FROM closed) \
+                 ORDER BY r.turn, g.id LIMIT 1",
                 [now as i64],
                 |r| {
                     Ok(Job::Gap {
@@ -1228,6 +1282,7 @@ impl Index {
                         stop_event: r.get(3)?,
                         stop_ts: r.get::<_, i64>(4)? as u64,
                         epoch,
+                        live_only: !r.get::<_, bool>(5)?,
                     })
                 },
             )
@@ -1256,8 +1311,9 @@ impl Index {
     pub fn next_retry(&self) -> Result<Option<u64>> {
         self.conn
             .query_row(
-                "SELECT MIN(retry_at) FROM rooms WHERE picked = 1 AND retry_at > 0 \
-                 AND (back_state < 2 OR room_id IN (SELECT room_id FROM gaps))",
+                "SELECT MIN(retry_at) FROM rooms WHERE retry_at > 0 \
+                 AND ((picked = 1 AND back_state < 2) OR room_id IN (SELECT room_id FROM gaps)) \
+                 AND room_id NOT IN (SELECT room_id FROM closed)",
                 [],
                 |r| r.get::<_, Option<i64>>(0),
             )
@@ -1982,26 +2038,29 @@ fn ensure_room(tx: &Transaction<'_>, room_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// A stretch to fetch for a picked room, from `token` (or its newest event)
-/// back to its head. Nothing for a room without a head: its walk back has
-/// not begun, and begins at its newest event.
+/// A stretch to fetch for a room, from `token` (or its newest event) back
+/// to its head. A picked room without a head records none: its walk back
+/// has not begun, and begins at its newest event. A room not picked without
+/// one is read back to when this device was made (`Job::Gap::live_only`),
+/// with no event to stop at.
 fn insert_gap(tx: &Transaction<'_>, room_id: &str, token: Option<&str>) -> Result<()> {
-    let head: Option<(Option<String>, Option<i64>)> = tx
-        .query_row(
-            "SELECT head_event, head_ts FROM rooms WHERE room_id = ?1 AND picked = 1",
-            [room_id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    let Some((Some(head_event), Some(head_ts))) = head else {
-        return Ok(());
+    ensure_room(tx, room_id)?;
+    let (picked, head_event, head_ts): (bool, Option<String>, Option<i64>) = tx.query_row(
+        "SELECT picked, head_event, head_ts FROM rooms WHERE room_id = ?1",
+        [room_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let (stop_event, stop_ts) = match (head_event, head_ts) {
+        (Some(event), Some(ts)) => (event, ts),
+        _ if picked => return Ok(()),
+        _ => (String::new(), 0),
     };
     // One stretch from the newest event back to a head covers every other,
     // and the same stretch asked for twice is one.
     let pending: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM gaps WHERE room_id = ?1 AND token IS ?2 \
          AND stop_event = ?3)",
-        params![room_id, token, head_event],
+        params![room_id, token, stop_event],
         |r| r.get(0),
     )?;
     if pending {
@@ -2009,7 +2068,7 @@ fn insert_gap(tx: &Transaction<'_>, room_id: &str, token: Option<&str>) -> Resul
     }
     tx.execute(
         "INSERT INTO gaps (room_id, token, stop_event, stop_ts) VALUES (?1, ?2, ?3, ?4)",
-        params![room_id, token, head_event, head_ts],
+        params![room_id, token, stop_event, stop_ts],
     )?;
     Ok(())
 }

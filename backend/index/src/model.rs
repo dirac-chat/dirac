@@ -154,8 +154,8 @@ pub enum Progress {
     },
 }
 
-/// The newest event the index knows of a picked room, from where a stretch
-/// a sync skips is filled back to.
+/// The newest event the index knows of a room, from where a stretch a
+/// sync skips is filled back to.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Head {
     pub room_id: String,
@@ -188,6 +188,10 @@ pub enum Job {
         stop_ts: u64,
         #[serde(default)]
         epoch: u64,
+        /// The room is not picked: the stretch is read only back to when
+        /// this device was made, and only what came since goes in, as live.
+        #[serde(default)]
+        live_only: bool,
     },
 }
 
@@ -343,11 +347,16 @@ pub enum Op {
     Reset {
         keep_picks: bool,
     },
-    /// Records that a sync skipped part of a picked room: what lies between
-    /// its head and `token` (or the room's newest event) is fetched.
+    /// Records that a sync skipped part of a room: what lies between its
+    /// head and `token` (or the room's newest event) is fetched; for a room
+    /// not picked only what came since this device was made (`Job::Gap`).
+    /// Nothing is skipped when `brought`, the events the sync did bring,
+    /// holds the head: as when a new sync session sends every room again.
     AddGap {
         room_id: String,
         token: Option<String>,
+        #[serde(default)]
+        brought: Vec<String>,
     },
     /// The next stretch of history to fetch, if one is due at `now`.
     NextJob {

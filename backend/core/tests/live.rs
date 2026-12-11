@@ -22,6 +22,9 @@ mod push;
 // The media pre-fetch.
 #[path = "live/prefetch.rs"]
 mod prefetch;
+// The search index takes in every message of an encrypted room.
+#[path = "live/index_bursts.rs"]
+mod index_bursts;
 // The runtime of every `#[tokio::test]` here: the apps' (see the module).
 use support::tokio;
 

@@ -1429,6 +1429,7 @@ impl SearchIndex {
                 .change(Op::AddGap {
                     room_id,
                     token: None,
+                    brought: Vec::new(),
                 })
                 .await;
             // Not recorded: tried again at the next turn, or the room would
@@ -3357,13 +3358,23 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                 // move it, in the same write: a limited timeline with no
                 // events still leaves its mark. If it cannot be, the head
                 // stays where it was, and what is missing is fetched from
-                // there.
-                let mut moves_head = picked;
-                if picked && update.timeline.limited {
+                // there. A room not picked has its gaps too: a sync that
+                // brings only the newest of several messages (sliding sync
+                // often does) leaves the others to be fetched, back to the
+                // head or to when this device was made.
+                let mut moves_head = true;
+                if update.timeline.limited {
+                    let brought = update
+                        .timeline
+                        .events
+                        .iter()
+                        .filter_map(|event| event.event_id().map(|id| id.to_string()))
+                        .collect();
                     let recorded = search
                         .change(Op::AddGap {
                             room_id: room_id.to_owned(),
                             token: update.timeline.prev_batch.clone(),
+                            brought,
                         })
                         .await;
                     if recorded.is_err() {
@@ -3908,7 +3919,15 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
     };
     // A homeserver that hands out the same page again will not move past
     // it: as a token it refuses.
-    let walked = walk(job, page, response.end).map_err(|message| FetchFailure {
+    let live_since = matches!(
+        job,
+        Job::Gap {
+            live_only: true,
+            ..
+        }
+    )
+    .then(|| active.search.cutoff());
+    let walked = walk(job, page, response.end, live_since).map_err(|message| FetchFailure {
         refused: true,
         ..FetchFailure::from(message)
     })?;
@@ -3959,10 +3978,14 @@ struct Walked {
 /// ends only where the homeserver gives no `end`: a page can be empty with
 /// more behind it. A stretch to fill ends at the event it was to reach,
 /// never by time: the times of a room's events need not follow its order.
+/// With `live_since` (a room not picked, `Job::Gap::live_only`) what was
+/// sent before it is left out as in the live feed, and the stretch ends with
+/// the page that reaches that far back.
 fn walk(
     job: &Job,
     page: Vec<(Value, Option<Change>)>,
     end: Option<String>,
+    live_since: Option<u64>,
 ) -> std::result::Result<Walked, String> {
     let (token, stop_event) = match job {
         Job::Back { token, .. } => (token, None),
@@ -3975,14 +3998,23 @@ fn walk(
     }
     let mut changes = Vec::new();
     let mut reached = false;
+    let mut past = false;
     for (event, change) in page {
         if stop_event.is_some() && event.get("event_id").and_then(Value::as_str) == stop_event {
             reached = true;
             break;
         }
-        changes.extend(change);
+        if let Some(cutoff) = live_since {
+            let ts = event.get("origin_server_ts").and_then(Value::as_u64);
+            if is_history(ts, cutoff) {
+                past = true;
+            }
+            changes.extend(change.filter(|change| taken_live(change, ts, false, cutoff)));
+        } else {
+            changes.extend(change);
+        }
     }
-    let done = reached || end.is_none();
+    let done = reached || past || end.is_none();
     Ok(Walked {
         changes,
         token: if done { None } else { end },
@@ -4410,12 +4442,12 @@ mod tests {
             epoch: 1,
         };
         // An empty page with more behind it is not the end.
-        let walked = walk(&back(Some("t1")), Vec::new(), Some("t2".to_owned())).unwrap();
+        let walked = walk(&back(Some("t1")), Vec::new(), Some("t2".to_owned()), None).unwrap();
         assert_eq!((walked.done, walked.token.as_deref()), (false, Some("t2")));
-        let walked = walk(&back(Some("t2")), page(&[("$a", 1)]), None).unwrap();
+        let walked = walk(&back(Some("t2")), page(&[("$a", 1)]), None, None).unwrap();
         assert_eq!((walked.done, walked.token), (true, None));
         // The same place again is a failure, retried later, not the end.
-        assert!(walk(&back(Some("t2")), Vec::new(), Some("t2".to_owned())).is_err());
+        assert!(walk(&back(Some("t2")), Vec::new(), Some("t2".to_owned()), None).is_err());
     }
 
     #[test]
@@ -4427,12 +4459,14 @@ mod tests {
             stop_event: "$head".to_owned(),
             stop_ts: 10_000_000,
             epoch: 1,
+            live_only: false,
         };
         // Times out of order, far before the head's: the walk goes on.
         let walked = walk(
             &gap,
             page(&[("$new", 10_000_100), ("$federated", 5)]),
             Some("t1".to_owned()),
+            None,
         )
         .unwrap();
         assert_eq!(ids(&walked), ["$new", "$federated"]);
@@ -4441,9 +4475,43 @@ mod tests {
             &gap,
             page(&[("$late", 7), ("$head", 10_000_000), ("$old", 1)]),
             Some("t2".to_owned()),
+            None,
         )
         .unwrap();
         assert_eq!(ids(&walked), ["$late"]);
+        assert_eq!((walked.done, walked.token), (true, None));
+    }
+
+    #[test]
+    fn a_room_not_picked_is_read_back_to_when_the_device_was_made() {
+        let gap = Job::Gap {
+            id: 1,
+            room_id: "!r:x".to_owned(),
+            token: None,
+            stop_event: String::new(),
+            stop_ts: 0,
+            epoch: 1,
+            live_only: true,
+        };
+        // All sent since: the walk goes on.
+        let walked = walk(
+            &gap,
+            page(&[("$c", 3_000), ("$b", 2_000)]),
+            Some("t1".to_owned()),
+            Some(1_000),
+        )
+        .unwrap();
+        assert_eq!(ids(&walked), ["$c", "$b"]);
+        assert_eq!((walked.done, walked.token.as_deref()), (false, Some("t1")));
+        // What was sent before stays out, and the stretch ends there.
+        let walked = walk(
+            &gap,
+            page(&[("$a", 1_500), ("$old", 999)]),
+            Some("t2".to_owned()),
+            Some(1_000),
+        )
+        .unwrap();
+        assert_eq!(ids(&walked), ["$a"]);
         assert_eq!((walked.done, walked.token), (true, None));
     }
 

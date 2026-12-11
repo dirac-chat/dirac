@@ -18,6 +18,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A browser without Web Locks is told that Dirac cannot run there, instead of letting an older and a newer version of Dirac in two tabs use the same account at once.
 - The pinned messages list changes in place when a message is pinned or unpinned, instead of emptying and loading again.
 - A room opened on one message (a jump or a link) keeps the messages it shows when you ignore someone: only theirs go.
+- Search on this device finds every message of an encrypted room, also when several arrived at once or while Dirac was closed: before, on some homeservers only the newest of them went into the device's search index. Messages missed this way since this device signed in are fetched again by themselves.
 - In the web client, what a tab was loading or saving when a new version opened in another tab is now finished on the new version instead of failing. Only an action that must not happen twice, such as creating a room, says that it may or may not have been done.
 - A room you have open keeps the messages you were reading when Dirac catches up after time away or a dropped connection: the view no longer jumps to the newest messages and pictures no longer load again. Messages that arrived while you were away and were not caught up load in place as you scroll to them.
 - Ignoring someone takes their messages out of the rooms you have open where they are, instead of reloading those rooms.

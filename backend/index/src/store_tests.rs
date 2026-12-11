@@ -852,7 +852,7 @@ fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
     );
     // A sync skipped messages: the stretch from its token back to the head
     // comes before the walk back.
-    index.add_gap(ROOM, Some("s5")).unwrap();
+    index.add_gap(ROOM, Some("s5"), &[]).unwrap();
     let Some(Job::Gap {
         id,
         token,
@@ -1229,6 +1229,7 @@ fn a_request_asked_twice_counts_once() {
         Op::AddGap {
             room_id: ROOM.to_owned(),
             token: Some("t1".to_owned()),
+            brought: Vec::new(),
         },
         Op::SealedTried {
             events: vec![SealedRef {
@@ -1696,6 +1697,7 @@ fn a_gap_outlasts_a_leave_and_is_fetched_once_picked_again() {
         .handle(Op::AddGap {
             room_id: ROOM.to_owned(),
             token: Some("skipped".to_owned()),
+            brought: Vec::new(),
         })
         .unwrap();
     assert_eq!(index_room(&index).progress.pending_gaps, 1);
@@ -2744,7 +2746,7 @@ fn a_refused_page_starts_its_job_again_from_the_newest_event() {
 
     // A stretch to fill whose token is refused starts from the newest
     // event, back to the same head.
-    index.add_gap(ROOM, Some("gone")).unwrap();
+    index.add_gap(ROOM, Some("gone"), &[]).unwrap();
     let Some(Job::Gap { id, token, .. }) = index.next_job(0).unwrap() else {
         panic!("a stretch to fill");
     };
@@ -2912,5 +2914,148 @@ fn a_key_is_refused_where_sqlite_cannot_encrypt() {
         .err()
         .expect("refused");
     assert!(error.to_string().contains("cannot encrypt"), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A room not picked takes in what syncs bring of it; where one skipped part
+/// (several messages between two syncs), the stretch is fetched too, back to
+/// its head, taking only what came since this device was made.
+#[test]
+fn a_room_not_picked_fills_what_syncs_skip() {
+    let mut index = Index::in_memory().unwrap();
+    let gap = |token: &str, brought: &[&str]| Op::AddGap {
+        room_id: ROOM.to_owned(),
+        token: Some(token.to_owned()),
+        brought: brought.iter().map(|id| (*id).to_owned()).collect(),
+    };
+    let gaps = |index: &Index| -> i64 {
+        index
+            .conn
+            .query_row("SELECT COUNT(*) FROM gaps", [], |r| r.get(0))
+            .unwrap()
+    };
+    // No head yet: read back to when this device was made.
+    index.handle(gap("s1", &["$2"])).unwrap();
+    let Some(Job::Gap {
+        id,
+        token,
+        stop_event,
+        live_only,
+        epoch,
+        ..
+    }) = index.next_job(0).unwrap()
+    else {
+        panic!("a stretch to fill");
+    };
+    assert_eq!(
+        (token.as_deref(), stop_event.as_str(), live_only),
+        (Some("s1"), "", true)
+    );
+    index
+        .apply(
+            &[Change::Message(message("$2", ROOM, ALICE, 2, "two"))],
+            &[Head {
+                room_id: ROOM.to_owned(),
+                event_id: "$2".to_owned(),
+                ts: 2,
+            }],
+            Some(&Progress::Gap {
+                id,
+                token: None,
+                done: true,
+                epoch,
+            }),
+        )
+        .unwrap();
+    assert_eq!(gaps(&index), 0);
+    assert_eq!(
+        index_room(&index).progress.head_event.as_deref(),
+        Some("$2")
+    );
+    // A sync that brings the head again skipped nothing.
+    index.handle(gap("s2", &["$2", "$3"])).unwrap();
+    assert_eq!(gaps(&index), 0);
+    assert_eq!(index.next_job(0).unwrap(), None);
+    // One that does not: the stretch back to the head.
+    index.handle(gap("s3", &["$9"])).unwrap();
+    let Some(Job::Gap {
+        token,
+        stop_event,
+        live_only,
+        ..
+    }) = index.next_job(0).unwrap()
+    else {
+        panic!("a stretch to fill");
+    };
+    assert_eq!(
+        (token.as_deref(), stop_event.as_str(), live_only),
+        (Some("s3"), "$2", true)
+    );
+}
+
+/// An index written before rooms not picked had their gaps fetched is read
+/// again for them once: what the syncs skipped before comes in.
+#[test]
+fn rooms_not_picked_are_read_again_once() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-gaps-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let gaps = |index: &Index| -> Vec<(String, String)> {
+        index
+            .conn
+            .prepare("SELECT room_id, stop_event FROM gaps ORDER BY room_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap()
+    };
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        index.pick(OTHER, true).unwrap();
+        apply(
+            &mut index,
+            vec![
+                Change::Message(message("$1", ROOM, ALICE, 1, "newest only")),
+                Change::Message(message("$2", OTHER, ALICE, 1, "picked")),
+            ],
+        );
+        // Nothing to read again in a new index.
+        assert_eq!(gaps(&index), Vec::new());
+        // As an index of an earlier build left it.
+        index
+            .conn
+            .execute("DELETE FROM meta WHERE key = ?1", [LIVE_GAPS_READ])
+            .unwrap();
+    }
+    {
+        let mut index = Index::open(&path, Journal::Wal).unwrap();
+        assert_eq!(gaps(&index), vec![(ROOM.to_owned(), String::new())]);
+        let Some(Job::Gap {
+            id,
+            live_only,
+            epoch,
+            ..
+        }) = index.next_job(0).unwrap()
+        else {
+            panic!("a stretch to fill");
+        };
+        assert!(live_only);
+        index
+            .apply(
+                &[],
+                &[],
+                Some(&Progress::Gap {
+                    id,
+                    token: None,
+                    done: true,
+                    epoch,
+                }),
+            )
+            .unwrap();
+    }
+    let index = Index::open(&path, Journal::Wal).unwrap();
+    assert_eq!(gaps(&index), Vec::new());
+    drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
 }
