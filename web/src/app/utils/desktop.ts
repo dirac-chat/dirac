@@ -492,7 +492,7 @@ export type ShellNotificationClick = {
   /** The account the notification was for. */
   account: string;
   /** What the page's own notification of the kind opens. */
-  opens: 'notifications' | 'invites';
+  opens: 'notifications' | 'invites' | 'verification';
   roomId?: string;
 };
 
@@ -551,6 +551,10 @@ export const setShellNotificationPicture = (
 /** Asks the desktop app to show how many new invitations `account` has. */
 export const showShellInviteNotification = (account: string): Promise<void> =>
   invoke('show_invite_notification', { account });
+
+/** Asks the desktop app to show the verification request another device of `account` sent. */
+export const showShellSignInNotification = (account: string): Promise<void> =>
+  invoke('show_sign_in_notification', { account });
 
 /** Calls `handler` when a notification the app showed is clicked. */
 export const onShellNotificationClick = (

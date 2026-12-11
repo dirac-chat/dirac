@@ -20,6 +20,7 @@ class DiracPushWorkTest {
     private fun event(tag: String, id: Int, room: String = "!room:example.test") =
         DiracPushPayload(tag, room, "event-$id", 1)
     private fun clear(tag: String) = DiracPushPayload(tag, null, null, 0)
+    private fun wake(tag: String) = DiracPushPayload(tag, null, null, null)
     private fun journal() = File(folder.newFolder(), "pending-pushes.journal")
     private fun DiracPendingPushes.add(payload: DiracPushPayload) = record(payload, false, 0).push
     // A new store on the same journal: what a process started after a stop reads.
@@ -42,6 +43,27 @@ class DiracPushWorkTest {
         assertEquals(listOf(second), again.ready(emptySet(), emptySet()))
         again.acknowledge(second)
         assertEquals(listOf(third), reopened(journal).ready(emptySet(), emptySet()))
+    }
+
+    @Test
+    fun aPushToLookForARequestIsItsOwnKindAndHoldsNothing() {
+        assertEquals(wake("account"), DiracPushPayload.fromFields("account", null, null, null, wake = true))
+        assertEquals(null, DiracPushPayload.fromFields("account", null, null, null))
+        assertEquals(null, DiracPushPayload.fromFields("account", "!room", "event", null, wake = true))
+        assertEquals(null, DiracPushPayload.fromFields("account", null, null, 0, wake = true))
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
+        val looks = store.record(wake("account"), true, 1)
+        assertTrue(looks.added)
+        assertTrue(looks.push.isWake)
+        assertFalse("it closes nothing", looks.push.isClear)
+        assertFalse("one that waits looks for both", store.record(wake("account"), true, 2).added)
+        store.handing(looks.push.key)
+        assertTrue(store.record(wake("account"), true, 3).added)
+        val alert = store.add(event("account", 1))
+        // Alerts do not wait for it, and it is read back as it was.
+        assertEquals(listOf(alert), store.ready(emptySet(), store.all().filter { it.isWake }.map { it.key }.toSet()))
+        assertEquals(2, reopened(journal).all().count { it.isWake })
     }
 
     @Test

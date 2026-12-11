@@ -52,7 +52,7 @@ pub(crate) const MAX_LIVE: usize = 10;
 #[serde(rename_all = "camelCase")]
 struct Clicked {
     account: String,
-    /// `notifications` or `invites`.
+    /// `notifications`, `invites` or `verification`.
     opens: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     room_id: Option<String>,
@@ -69,6 +69,11 @@ impl From<&Key> for Clicked {
             Key::Invites { account } => Clicked {
                 account: account.clone(),
                 opens: "invites",
+                room_id: None,
+            },
+            Key::SignIn { account } => Clicked {
+                account: account.clone(),
+                opens: "verification",
                 room_id: None,
             },
         }
@@ -417,6 +422,9 @@ impl Output for LinuxNotifications {
                     "Invitation".to_owned(),
                     invites_body(new.len()),
                 ),
+                Shown::SignIn { request, .. } => {
+                    (shown.key(), request.title().to_owned(), request.text())
+                }
                 Shown::Test => return Err("the page tests notifications here".to_owned()),
             };
             let key = key.ok_or_else(|| "nothing to show".to_owned())?;

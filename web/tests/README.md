@@ -90,6 +90,7 @@ With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both c
 | session-ended | `node tests/session-ended.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (one), `SESSION_ENDED_ONLY`, `SESSION_ENDED_WAIT_MS` |
 | connection-flap | `node tests/connection-flap.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (two), `CONNECTION_FLAP_ONLY` |
 | media-outage | `node tests/media-outage.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (two), `MEDIA_OUTAGE_ONLY`, `MEDIA_OUTAGE_KEEP_GOING`, `BUILT` |
+| android-verification | `node tests/android.verification.mjs` | (adb), and a browser server | `BACKEND_TEST_URL` | `PW_WS`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (two), `ANDROID_SERIAL`, `ANDROID_TEST_PACKAGE`, `ANDROID_TEST_GATEWAY`, `ANDROID_TEST_SCREENSHOTS` |
 | android-rail-touch | `node tests/android.rail-touch.mjs` | (adb) | | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (one), `ANDROID_SERIAL`, `ANDROID_TEST_PACKAGE`, `ANDROID_TEST_SCREENSHOTS` |
 | rail-touch | `node tests/rail-touch.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (two), `ROOM_TEST_SCREENSHOT` |
 | account-ownership | `node tests/account-ownership.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |

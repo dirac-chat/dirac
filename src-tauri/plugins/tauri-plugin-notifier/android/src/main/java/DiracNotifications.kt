@@ -54,6 +54,7 @@ object DiracNotifications {
   const val CHANNEL_ROOMS = "messages_rooms"
   const val CHANNEL_SILENT = "messages_silent"
   const val CHANNEL_INVITATIONS = "invitations"
+  const val CHANNEL_SIGN_INS = "sign_ins"
   const val CHANNEL_CALLS = "calls"
   const val CHANNEL_BACKGROUND = "background"
 
@@ -64,7 +65,7 @@ object DiracNotifications {
   const val EXTRA_EVENT_ID = "chat.dirac.extra.EVENT_ID"
   /** Which picture of its sender a shown message has ([mark]); none for the initial. */
   private const val EXTRA_PICTURE = "chat.dirac.extra.PICTURE"
-  /** `room`, `invites` or `account`. */
+  /** `room`, `invites`, `verification` or `account`. */
   const val EXTRA_OPENS = "chat.dirac.extra.OPENS"
   /** Which tap this is: one taken is not taken again (`TapsTaken`). */
   const val EXTRA_TAP_ID = "chat.dirac.extra.TAP_ID"
@@ -88,6 +89,7 @@ object DiracNotifications {
 
   /** The ID of the notification a foreground service shows while it fetches pushed messages. */
   const val ID_SERVICE = 5
+  private const val ID_SIGN_IN = 6
 
   /** How many messages a room's notification keeps. */
   private const val KEEP_MESSAGES = 6
@@ -163,6 +165,8 @@ object DiracNotifications {
         "Messages your settings deliver without a sound", null, null),
       channel(CHANNEL_INVITATIONS, "Invitations", NotificationManager.IMPORTANCE_DEFAULT,
         "Invitations to rooms and chats", inviteSound, notification),
+      channel(CHANNEL_SIGN_INS, "New sign-ins", NotificationManager.IMPORTANCE_HIGH,
+        "A new sign-in of yours asks this device to verify it", inviteSound, notification),
       channel(CHANNEL_CALLS, "Calls", NotificationManager.IMPORTANCE_HIGH,
         "Incoming calls", RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE), ringing),
       channel(CHANNEL_BACKGROUND, "Receiving messages", NotificationManager.IMPORTANCE_MIN,
@@ -190,6 +194,7 @@ object DiracNotifications {
       when (request.optString("kind")) {
         "message" -> postMessage(context, request)
         "invites" -> postInvites(context, request)
+        "signIn" -> postSignIn(context, request)
         "test" -> postTest(context, request)
         else -> false
       }
@@ -205,8 +210,9 @@ object DiracNotifications {
 
   /**
    * Removes notifications: those of the rooms `roomIds` of `account`, its
-   * invitations (`invites`), every one of `account`, or every one of Dirac's
-   * without an account. With `keep`, the account's room notifications for
+   * invitations (`invites`), its verification request (`signIn`), all but
+   * that (`read`), every one of `account`, or every one of Dirac's without an
+   * account. With `keep`, the account's room notifications for
    * rooms not in it that were posted before `before` (an earlier run's).
    * Returns once Android no longer lists them: whether it does not.
    */
@@ -251,6 +257,9 @@ object DiracNotifications {
           // What an earlier run left: posted before this one began.
           keep != null -> shown.id == ID_ROOM && room !in keep && shown.postTime < before
           request.optBoolean("invites") -> shown.id == ID_INVITES
+          // Read elsewhere: a verification request is nothing to read.
+          request.optBoolean("read") -> shown.id != ID_SIGN_IN
+          request.optBoolean("signIn") -> shown.id == ID_SIGN_IN
           else -> true
         }
         if (goes) gone.add(shown.tag to shown.id)
@@ -261,7 +270,7 @@ object DiracNotifications {
       val summaries = after.filter { shown ->
         val of = shown.notification.extras.getString(EXTRA_ACCOUNT)
         shown.id == ID_SUMMARY && of != null && (account == null || of == account) &&
-          after.none { it.id != ID_SUMMARY && it.id != ID_TEST && it.notification.extras.getString(EXTRA_ACCOUNT) == of }
+          after.none { it.id != ID_SUMMARY && it.id != ID_TEST && it.id != ID_SIGN_IN && it.notification.extras.getString(EXTRA_ACCOUNT) == of }
       }
       gate(context).withdraw(summaries.map { it.tag to it.id }) && withdrawn
     }
@@ -444,10 +453,11 @@ object DiracNotifications {
     }
   }
 
-  /** The account's notifications besides its summary. */
+  /** The account's grouped notifications besides the group's summary. */
   private fun members(context: Context, account: String) =
     standing(context).orEmpty().filter {
-      it.id != ID_SUMMARY && it.id != ID_TEST && it.notification.extras.getString(EXTRA_ACCOUNT) == account
+      it.id != ID_SUMMARY && it.id != ID_TEST && it.id != ID_SIGN_IN &&
+        it.notification.extras.getString(EXTRA_ACCOUNT) == account
     }
 
   /**
@@ -578,6 +588,7 @@ object DiracNotifications {
 
   private fun roomTag(account: String, room: String) = "room|$account|$room"
   private fun invitesTag(account: String) = "invites|$account"
+  private fun signInTag(account: String) = "sign-in|$account"
   private fun summaryTag(account: String) = "summary|$account"
   private fun group(account: String) = "dirac|$account"
 
@@ -767,6 +778,43 @@ object DiracNotifications {
     return true
   }
 
+  /**
+   * A device of the account asks this one to verify with it. It goes by
+   * itself when the request can no longer be answered, also if the app does
+   * not run then.
+   */
+  private fun postSignIn(context: Context, request: JSONObject): Boolean {
+    val account = request.getString("account")
+    val channel = request.optString("channel", CHANNEL_SIGN_INS)
+    val left = request.optLong("expiresAt", 0).let { if (it > 0) it - System.currentTimeMillis() else 0 }
+    if (request.has("expiresAt") && left <= 0) return true
+    val label = request.optString("accountLabel").takeIf { request.has("accountLabel") && it.isNotBlank() && it != "null" }
+    val tag = signInTag(account)
+    val title = request.getString("title")
+    val text = request.getString("text")
+    val open = tap(context, tag, "verification", account, null, null)
+    val public = NotificationCompat.Builder(context, channel)
+      .setSmallIcon(R.drawable.dirac_notification)
+      .setContentTitle("Verification request")
+      .setContentIntent(open)
+      .build()
+    val builder = NotificationCompat.Builder(context, channel)
+      .setSmallIcon(R.drawable.dirac_notification)
+      .setContentTitle(title)
+      .setContentText(text)
+      .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+      .setCategory(NotificationCompat.CATEGORY_STATUS)
+      .setSubText(label)
+      .setPriority(priority(channel))
+      .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+      .setPublicVersion(public)
+      .setContentIntent(open)
+      .setAutoCancel(true)
+      .addExtras(extras(account, null, null, title))
+    if (left > 0) builder.setTimeoutAfter(left)
+    return send(context, tag, ID_SIGN_IN, builder.build())
+  }
+
   /** The account's group: its name, and its rooms in the collapsed view. */
   private fun postSummary(context: Context, account: String, accountName: String, channel: String, posted: String, title: CharSequence) {
     // The notification just posted may not be listed yet.
@@ -822,7 +870,7 @@ object DiracNotifications {
 
   // Android before 8 takes the priority from each notification, not its channel.
   private fun priority(channel: String) = when (channel) {
-    CHANNEL_DIRECT, CHANNEL_MENTIONS, CHANNEL_CALLS -> NotificationCompat.PRIORITY_HIGH
+    CHANNEL_DIRECT, CHANNEL_MENTIONS, CHANNEL_SIGN_INS, CHANNEL_CALLS -> NotificationCompat.PRIORITY_HIGH
     CHANNEL_SILENT -> NotificationCompat.PRIORITY_LOW
     CHANNEL_BACKGROUND -> NotificationCompat.PRIORITY_MIN
     else -> NotificationCompat.PRIORITY_DEFAULT

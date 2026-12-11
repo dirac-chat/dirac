@@ -86,6 +86,10 @@ const UNREAD_KEPT: usize = 64;
 /// How long a push waits for a running sync to judge its event before it
 /// fetches the event itself.
 const SYNC_GRACE: Duration = Duration::from_secs(4);
+/// How long a push to look for a verification request has it looked for, and
+/// how many answers of the homeserver are read when none of them held one.
+const LOOK_FOR_REQUEST: Duration = Duration::from_secs(20);
+const LOOKS_FOR_REQUEST: usize = 2;
 
 /// How long an event fetched again, once its key arrived, may take.
 const REFETCH_PATIENCE: Duration = Duration::from_secs(15);
@@ -929,6 +933,11 @@ impl Active {
             if push.unread == Some(0) {
                 return self.clear(deadline).await;
             }
+            // Neither an event nor a count: another device of the account
+            // asks this one to look for its verification request.
+            if push.unread.is_none() {
+                return self.look_for_request(deadline).await;
+            }
             return PushOutcome::Nothing;
         };
         let Ok(event_id) = OwnedEventId::try_from(event_id.as_str()) else {
@@ -1014,6 +1023,76 @@ impl Active {
                 ErrorCode::Timeout,
                 "the pushed event was not fetched in time",
             ),
+        }
+    }
+
+    /// Fetches the verification request another device of the account sent
+    /// to this one, which a push said to look for (see
+    /// `verification::wake`), and has the notifier tell it.
+    async fn look_for_request(self: &Arc<Self>, deadline: Instant) -> PushOutcome {
+        let looked_until = deadline.min(Instant::now() + LOOK_FOR_REQUEST);
+        let client = match notification_client(self).await {
+            Ok(client) => client,
+            Err(outcome) => return outcome,
+        };
+        // In a task of the account's own, as a pushed event is fetched: what
+        // the sync began is finished when the caller stops waiting.
+        let active = self.clone();
+        let looking = async move {
+            let looked = std::sync::atomic::AtomicUsize::new(0);
+            let synced = client
+                .sync_encryption_until(|| {
+                    let times = looked.fetch_add(1, Ordering::SeqCst) + 1;
+                    let verifications = &active.verifications;
+                    verifications.asked_by_own_device().is_some()
+                        || Instant::now() >= looked_until
+                        // Sent before the push was: the first answers hold
+                        // it, and it then waits for its device's keys.
+                        || (times >= LOOKS_FOR_REQUEST && !verifications.keeps_open_request())
+                })
+                .await;
+            if let Err(error) = synced {
+                tracing::debug!(%error, "could not look for a verification request");
+            }
+        };
+        let (sender, looked) = tokio::sync::oneshot::channel();
+        self.tasks.spawn_tracked(async move {
+            looking.await;
+            let _ = sender.send(());
+        });
+        let mut state = self.verifications.changes();
+        let patience = looked_until.saturating_duration_since(Instant::now());
+        let _ = matrix_sdk::timeout::timeout(looked, patience).await;
+        // With the sync running, or the keys of the device still coming, the
+        // request shows a moment later.
+        let settled = looked_until.min(Instant::now() + SYNC_GRACE);
+        let flow_id = loop {
+            if let Some(flow_id) = self.verifications.asked_by_own_device() {
+                break flow_id;
+            }
+            let left = settled.saturating_duration_since(Instant::now());
+            match matrix_sdk::timeout::timeout(state.changed(), left).await {
+                Ok(Ok(())) => {}
+                _ => return PushOutcome::Nothing,
+            }
+        };
+        let told = self
+            .pushes
+            .until(deadline, || {
+                self.pushes.acked_event(&flow_id)
+                    || self.verifications.asked_by_own_device().is_none()
+            })
+            .await;
+        if self.pushes.acked_event(&flow_id) {
+            PushOutcome::Notified
+        } else if told {
+            // Answered or given up meanwhile.
+            PushOutcome::Nothing
+        } else {
+            failed(
+                ErrorCode::Timeout,
+                "nothing acknowledged the verification request",
+            )
         }
     }
 

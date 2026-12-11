@@ -402,6 +402,28 @@ pub async fn show_invite_notification(
     }
 }
 
+/// Shows the verification request another device of `account` sent, as the
+/// app's own notification on Linux.
+#[tauri::command]
+pub async fn show_sign_in_notification(
+    app: AppHandle,
+    webview: tauri::Webview,
+    account: String,
+) -> Result<(), String> {
+    from_main_window(&webview)?;
+    #[cfg(target_os = "linux")]
+    {
+        app.state::<std::sync::Arc<dirac_host_tauri::notifier::Notifier>>()
+            .show_sign_in(&account)
+            .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, account);
+        Err(PAGE_NOTIFIES.to_owned())
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 const PAGE_NOTIFIES: &str = "the page shows its own notifications on this system";
 

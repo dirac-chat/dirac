@@ -11,6 +11,7 @@ pub const CHANNEL_MENTIONS: &str = "messages_mentions";
 pub const CHANNEL_ROOMS: &str = "messages_rooms";
 pub const CHANNEL_SILENT: &str = "messages_silent";
 pub const CHANNEL_INVITATIONS: &str = "invitations";
+pub const CHANNEL_SIGN_INS: &str = "sign_ins";
 
 /// The channel a notification goes to: its sound and how it interrupts are
 /// the channel's, which the user tunes in the system's settings.
@@ -35,6 +36,8 @@ pub fn channel(shown: &Shown, settings: Settings) -> &'static str {
         }
         Shown::Invites { .. } if settings.sound => CHANNEL_INVITATIONS,
         Shown::Invites { .. } => CHANNEL_SILENT,
+        Shown::SignIn { .. } if settings.sound => CHANNEL_SIGN_INS,
+        Shown::SignIn { .. } => CHANNEL_SILENT,
         Shown::Test if settings.sound => CHANNEL_DIRECT,
         Shown::Test => CHANNEL_SILENT,
     }
@@ -100,6 +103,24 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
             "rooms": new,
             "channel": channel,
         }),
+        Shown::SignIn {
+            account,
+            account_label,
+            request,
+        } => {
+            let mut json = json!({
+                "kind": "signIn",
+                "account": account,
+                "accountLabel": account_label,
+                "title": request.title(),
+                "text": request.text(),
+                "channel": channel,
+            });
+            if let Some(at) = request.expires_at {
+                json["expiresAt"] = json!(at);
+            }
+            json
+        }
         Shown::Test => json!({ "kind": "test", "channel": channel }),
     }
 }
@@ -109,6 +130,8 @@ pub fn cancel(close: &Close) -> Value {
     match close {
         Close::Rooms { account, room_ids } => json!({ "account": account, "roomIds": room_ids }),
         Close::Invites { account } => json!({ "account": account, "invites": true }),
+        Close::SignIn { account } => json!({ "account": account, "signIn": true }),
+        Close::Read { account } => json!({ "account": account, "read": true }),
         Close::Account { account } => json!({ "account": account }),
         Close::Event {
             account,
@@ -264,6 +287,37 @@ mod tests {
             replaces: false,
         };
         assert_eq!(post(&warned, Settings::default())["text"], "New message");
+    }
+
+    #[test]
+    fn a_sign_in_s_request_has_its_own_channel_and_says_when_it_goes() {
+        let shown = Shown::SignIn {
+            account: "@ana:example.org".into(),
+            account_label: None,
+            request: super::super::SignInRequest {
+                flow_id: "flow".into(),
+                device_name: Some("Dirac Web".into()),
+                verifies: true,
+                expires_at: Some(1_700),
+            },
+        };
+        let on = Settings::default();
+        let request = post(&shown, on);
+        assert_eq!(request["kind"], "signIn");
+        assert_eq!(request["channel"], CHANNEL_SIGN_INS);
+        assert_eq!(request["expiresAt"], 1_700);
+        assert!(request["text"].as_str().unwrap().starts_with("Dirac Web"));
+        let quiet = Settings { sound: false, ..on };
+        assert_eq!(channel(&shown, quiet), CHANNEL_SILENT);
+        let account = || "@ana:example.org".to_owned();
+        assert_eq!(
+            cancel(&Close::SignIn { account: account() }),
+            json!({"account": account(), "signIn": true})
+        );
+        assert_eq!(
+            cancel(&Close::Read { account: account() }),
+            json!({"account": account(), "read": true})
+        );
     }
 
     #[test]

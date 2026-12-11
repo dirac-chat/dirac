@@ -6,6 +6,8 @@
 
 For each device in a notify request, FCM receives only the account tag the app registered with its pusher, the room ID, the event ID and the unread count. The message body, the sender, the event type and everything else a homeserver sends are dropped, even when a homeserver ignores `event_id_only`. A `prio: low` event is sent with Android's normal priority, anything else with high priority.
 
+A verification request goes from device to device, and homeservers send no push for that. The device that asks, where it runs Dirac, therefore calls the gateway itself with `wake: "verification"` in the notification and no room, event or count, for the account's own pushers, which the homeserver lists to it. FCM receives the account tag and `wake`, and expires it after ten minutes; the phone then fetches the request from its homeserver. A web client sends this as a simple cross-origin request, so the gateway's answers may be read from any origin.
+
 An event waits in FCM for up to 24 hours for an offline phone. A count-only push with an unread count of zero clears the account's notifications and expires after ten minutes; a count-only push with a positive count is acknowledged and dropped. If FCM fails transiently (a network error, a timeout, a quota error or an HTTP 5xx), the Worker tries that device once more after one second. A request can list up to 24 devices, so the OAuth call and two attempts per device stay within the Workers Free subrequest limit.
 
 ## What it answers the homeserver
@@ -30,7 +32,7 @@ The Worker never logs a request or notification body, a device token, an account
 
 ## Protection against floods
 
-The gateway's address is public and every homeserver is a legitimate caller, so it cannot ask for credentials. It protects itself in two layers.
+The gateway's address is public and every homeserver (and every signed-in Dirac) is a legitimate caller, so it cannot ask for credentials. It protects itself in two layers.
 
 ### In the Worker
 

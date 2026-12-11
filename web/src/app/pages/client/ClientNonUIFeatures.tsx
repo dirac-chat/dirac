@@ -16,11 +16,15 @@ import {
   shellNotifications,
   showShellInviteNotification,
   showShellNotification,
+  showShellSignInNotification,
 } from '../../utils/desktop';
 import { useSetting } from '../../state/hooks/settings';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { settingsAtom } from '../../state/settings';
 import { useSwitchAccount } from '../../hooks/useSwitchAccount';
+import { useOpenVerification } from '../../hooks/useOpenVerification';
+import { signInNotice, signInRequest } from '../../state/verificationRequest';
+import { deviceVerification } from '../../features/recovery/recoveryNeed';
 import { useAlive } from '../../hooks/useAlive';
 import { accountDeliveryLedger } from '../../notifications/delivery';
 import { claimNotification } from '../../notifications/backend';
@@ -29,12 +33,17 @@ import {
   useAccount,
   useCommand,
   useReplica,
+  useShownSessionVerification,
   useSignIn,
   useStreamItems,
   useStreamStatus,
   useStreamValue,
 } from '../../../backend/hooks';
-import { AccountSummary, Notification as BackendNotification } from '../../../backend/protocol.gen';
+import {
+  AccountSummary,
+  Notification as BackendNotification,
+  Verification,
+} from '../../../backend/protocol.gen';
 import { useRoomIdForAlias, useRooms } from '../../hooks/useRooms';
 import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
 import { makeMediaClient } from '../../utils/media/mediaClient';
@@ -479,6 +488,79 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
   );
 }
 
+/**
+ * The request of a new sign-in of the account to be verified by this device:
+ * the open account's page shows it where the user looks; one that comes while
+ * the window is away, or for another account, is told by a notification,
+ * which opens it.
+ */
+function SignInNotifications({ shown }: { shown?: string }) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const account = useAccount();
+  const verification = useStreamValue('verification', {}, account) ?? undefined;
+  const verifiedHere = deviceVerification(useShownSessionVerification(account));
+  const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
+  const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
+  const open = useOpenVerification(shown);
+  const alive = useAlive();
+  const notificationRef = useRef<Notification>(undefined);
+  const close = useCallback(() => {
+    notificationRef.current?.close();
+    notificationRef.current = undefined;
+  }, []);
+
+  const waits = signInRequest(verification, account) === 'waiting';
+  const flowId = waits && verifiedHere !== undefined ? verification?.flowId : undefined;
+  const current = { verification, verifiedHere, showNotifications, notificationSound, shown };
+  const stateRef = useRef(current);
+  stateRef.current = current;
+
+  // It goes once it was answered, given up or ran out.
+  useEffect(() => (waits ? close : undefined), [waits, close]);
+  useEffect(() => {
+    if (!flowId) return;
+    const tell = (asked: Verification, verified: boolean) => {
+      const { title, body } = signInNotice(asked, verified);
+      const noti = new window.Notification(title, {
+        icon: AppIconSVG,
+        badge: LogoSVG,
+        body,
+        silent: true,
+        tag: `dirac-verification:${account}`,
+      });
+      noti.onclick = () => {
+        if (!window.closed) {
+          window.focus();
+          open(account).catch(notificationFailed);
+        }
+        noti.close();
+      };
+      close();
+      notificationRef.current = noti;
+    };
+    claimNotification(`verification:${account}:${flowId}`, () => {
+      const now = stateRef.current;
+      // Another tab may still take it.
+      if (!alive() || now.verification?.flowId !== flowId) return undefined;
+      // The page in front of the user shows the request itself.
+      if (now.shown === account && document.hasFocus()) return true;
+      if (now.notificationSound) audioRef.current?.play().catch(() => undefined);
+      if (now.showNotifications && mayNotify()) {
+        if (shellNotifications()) showShellSignInNotification(account).catch(notificationFailed);
+        else tell(now.verification, now.verifiedHere === true);
+      }
+      return true;
+    }).catch(notificationFailed);
+  }, [account, flowId, alive, open, close]);
+
+  return (
+    // eslint-disable-next-line jsx-a11y/media-has-caption
+    <audio ref={audioRef} style={{ display: 'none' }}>
+      <source src={InviteSound} type="audio/ogg" />
+    </audio>
+  );
+}
+
 /** Keeps delivery attached to each sign-in while the page switches accounts. */
 export function AccountNotifications({
   accounts,
@@ -492,6 +574,7 @@ export function AccountNotifications({
   return accounts.filter(showableAccount).map(({ account, signIn, slot }) => (
     <AccountProvider key={signIn ?? slot} account={account} signIn={signIn}>
       <InviteNotifications />
+      <SignInNotifications shown={shown} />
       <MessageNotifications slot={slot} shown={shown === account} />
     </AccountProvider>
   ));

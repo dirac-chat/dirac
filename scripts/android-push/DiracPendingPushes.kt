@@ -25,7 +25,10 @@ internal data class DiracPendingPush(
     val catchUp: Map<String, Int>? = null,
 ) {
     /** A count-only push saying that nothing of the account is unread. */
-    val isClear: Boolean get() = catchUp == null && payload.eventId == null
+    val isClear: Boolean get() = catchUp == null && payload.eventId == null && !payload.isWake
+
+    /** Another device of the account asks to look for its verification request. */
+    val isWake: Boolean get() = catchUp == null && payload.isWake
 
     /** Alerts of the account collapsed into one: the backend catches up. */
     val isCatchUp: Boolean get() = catchUp != null
@@ -75,6 +78,11 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
             queued?.values?.firstOrNull {
                 it.isEvent && it.payload.eventId == payload.eventId && it.payload.roomId == payload.roomId
             }?.let { return DiracRecorded(it, false) }
+        } else if (payload.isWake) {
+            // One not with the backend yet looks for every request.
+            queued?.values?.firstOrNull { it.isWake && it.key !in handing }?.let {
+                return DiracRecorded(it, false)
+            }
         } else {
             // A clear waiting behind a waiting clear closes nothing more: the
             // first one is handled later than now, so it covers this one.
@@ -385,6 +393,7 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
             DiracPushPayload.fromFields(
                 decode(fields[2]), decode(fields[3]).ifEmpty { null }, decode(fields[4]).ifEmpty { null },
                 fields[5].takeUnless { it == "-" }?.toInt(),
+                wake = fields[4].isEmpty() && fields[5] == "-",
             )?.let { DiracPendingPush(fields[1], it, fields[6] == "1", fields[7].toLong()) }
         } else null
     } catch (_: RuntimeException) {

@@ -23,6 +23,7 @@ class DiracDebugPushReceiver : BroadcastReceiver() {
             intent.getStringExtra("room_id"),
             intent.getStringExtra("event_id"),
             if (intent.hasExtra("unread")) intent.getIntExtra("unread", -1) else null,
+            intent.getStringExtra("wake") == "verification",
         ) ?: return
         val recorded = DiracPushWork.receive(
             context.applicationContext, push, intent.getBooleanExtra("high_priority", true),

@@ -17,7 +17,10 @@
 //! - a room's notification goes when the room is read (it had something
 //!   unread and has nothing now) or left, or a push says it was read
 //!   elsewhere; an account's when it signs out; every one when notifications
-//!   go off. The backend announces an event only while it is unread, by the
+//!   go off. A verification request another device of the account sent is
+//!   shown by the notifier on every platform whose output shows them, once,
+//!   and goes when it was answered, given up or ran out. The backend
+//!   announces an event only while it is unread, by the
 //!   account's receipts, and checks it again before it tells it again.
 
 #[cfg(target_os = "android")]
@@ -46,6 +49,7 @@ use dirac_protocol::{
     push::ReadElsewhere,
     rooms::{Membership, RoomSummary},
     session::Session,
+    verification::{Verification, VerificationPhase},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -77,8 +81,14 @@ const SEALED: &str = "m.room.encrypted";
 
 /// The streams the notifier follows for each account, and in Native mode
 /// the ones it follows besides.
-const PAGE_STREAMS: &[&str] = &["rooms", "notifications"];
-const NATIVE_STREAMS: &[&str] = &["rooms", "notifications", "session", "readElsewhere"];
+const PAGE_STREAMS: &[&str] = &["rooms", "notifications", "verification", "session"];
+const NATIVE_STREAMS: &[&str] = &[
+    "rooms",
+    "notifications",
+    "verification",
+    "session",
+    "readElsewhere",
+];
 
 /// What receives everything the backend sends the notifier.
 pub type Sink = Arc<dyn Fn(Down) + Send + Sync>;
@@ -88,18 +98,22 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub type Connect =
     Box<dyn Fn(Sink) -> BoxFuture<'static, Result<NativeConnection, String>> + Send + Sync>;
 
-/// What one notification stands for: one per room, and one for each
-/// account's invitations.
+/// What one notification stands for: one per room, one for each account's
+/// invitations, and one for the verification request another device of the
+/// account sent.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
     Room { account: String, room_id: String },
     Invites { account: String },
+    SignIn { account: String },
 }
 
 impl Key {
     pub fn account(&self) -> &str {
         match self {
-            Key::Room { account, .. } | Key::Invites { account } => account,
+            Key::Room { account, .. } | Key::Invites { account } | Key::SignIn { account } => {
+                account
+            }
         }
     }
 }
@@ -114,6 +128,12 @@ pub enum Close {
     },
     /// The account's invitations: none is left.
     Invites { account: String },
+    /// The account's verification request: it was answered, given up or ran
+    /// out.
+    SignIn { account: String },
+    /// The account's that can be read: it was read elsewhere. Its
+    /// verification request stays.
+    Read { account: String },
     /// The account's: it signed out or stopped.
     Account { account: String },
     /// One event's message in its room's notification: it turned out not
@@ -154,6 +174,10 @@ impl Close {
                 },
             ) => a == account && room_ids.contains(room_id),
             (Close::Invites { account }, Key::Invites { account: a }) => a == account,
+            (Close::SignIn { account }, Key::SignIn { account: a }) => a == account,
+            (Close::Read { account }, key) => {
+                key.account() == account && !matches!(key, Key::SignIn { .. })
+            }
             _ => false,
         }
     }
@@ -189,8 +213,67 @@ pub enum Shown {
         /// such notification.
         new: Vec<String>,
     },
+    /// Another device of the account asks this one to verify with it.
+    SignIn {
+        account: String,
+        account_label: Option<String>,
+        request: SignInRequest,
+    },
     /// The notification Settings shows when asked to test.
     Test,
+}
+
+/// The verification request another device of the account sent to this one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignInRequest {
+    pub flow_id: String,
+    /// What the device that asks calls itself.
+    pub device_name: Option<String>,
+    /// Whether this device is verified, and so verifies the other; else the
+    /// other verifies this one.
+    pub verifies: bool,
+    /// When it can no longer be answered, in milliseconds since the epoch.
+    pub expires_at: Option<u64>,
+}
+
+impl SignInRequest {
+    /// The request of `verification` that waits for the user, if there is
+    /// one.
+    fn waiting(verification: Option<&Verification>, verifies: bool, now: u64) -> Option<Self> {
+        let verification = verification?;
+        let waits = verification.incoming
+            && verification.room_id.is_none()
+            && verification.phase == VerificationPhase::Requested
+            && verification.expires_at.is_none_or(|at| at > now);
+        waits.then(|| SignInRequest {
+            flow_id: verification.flow_id.clone(),
+            device_name: verification
+                .other_device_name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| verification.other_device_id.clone()),
+            verifies,
+            expires_at: verification.expires_at,
+        })
+    }
+
+    /// What the notification says.
+    pub fn title(&self) -> &'static str {
+        if self.verifies {
+            "New sign-in to verify"
+        } else {
+            "Verify this device"
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let device = self.device_name.as_deref().unwrap_or("Another device");
+        if self.verifies {
+            format!("{device} signed in to your account. If it is you, verify it.")
+        } else {
+            format!("{device} asks to verify this device.")
+        }
+    }
 }
 
 impl Shown {
@@ -205,6 +288,9 @@ impl Shown {
                 room_id: notification.room_id.clone(),
             }),
             Shown::Invites { account, .. } => Some(Key::Invites {
+                account: account.clone(),
+            }),
+            Shown::SignIn { account, .. } => Some(Key::SignIn {
                 account: account.clone(),
             }),
             Shown::Test => None,
@@ -376,6 +462,12 @@ struct AccountKnown {
     seen_invites: HashSet<String>,
     rooms_known: bool,
     recent: VecDeque<Notification>,
+    /// Whether this device is verified, as the backend said last.
+    verified: Option<bool>,
+    /// The account's verification, as the backend shows it.
+    verification: Option<Verification>,
+    /// The flow ID of the verification request shown last in this run.
+    sign_in_shown: Option<String>,
     /// The first sync of this run was applied.
     loaded: bool,
     /// Per room, the newest event it held each time it was read, the
@@ -677,6 +769,18 @@ fn account_label(state: &State, account: &str) -> Option<String> {
         account.to_owned()
     } else {
         name.clone()
+    })
+}
+
+/// The notification for the verification request of `account` that waits for
+/// the user, once it is known whether this device is verified.
+fn sign_in_request(state: &State, account: &str, now: u64) -> Option<Shown> {
+    let known = state.accounts.get(account)?;
+    let request = SignInRequest::waiting(known.verification.as_ref(), known.verified?, now)?;
+    Some(Shown::SignIn {
+        account: account.to_owned(),
+        account_label: account_label(state, account),
+        request,
     })
 }
 
@@ -1090,7 +1194,8 @@ impl Notifier {
                         };
                         self.announced_event(&account, notification).await;
                     }
-                    "session" => self.session(&account, data),
+                    "verification" => self.verification(&account, data).await,
+                    "session" => self.session(&account, data).await,
                     "readElsewhere" => {
                         let Some(Ok(Some(read))) =
                             data.map(serde_json::from_value::<Option<ReadElsewhere>>)
@@ -1348,11 +1453,26 @@ impl Notifier {
         }
     }
 
-    fn session(self: &Arc<Self>, account: &str, data: Option<Value>) {
+    async fn session(self: &Arc<Self>, account: &str, data: Option<Value>) {
         // A value stream sends its value whole each time.
         let Some(Ok(session)) = data.map(serde_json::from_value::<Session>) else {
             return;
         };
+        let role_known = {
+            let mut state = self.state.lock().unwrap();
+            let Some(known) = state.accounts.get_mut(account) else {
+                return;
+            };
+            let before = known.verified;
+            known.verified = session.verified.or(before);
+            before.is_none() && known.verified.is_some()
+        };
+        if role_known {
+            self.sign_in_changed(account).await;
+        }
+        if self.trigger == Trigger::Page {
+            return;
+        }
         if !session.room_list_loaded {
             return;
         }
@@ -1398,6 +1518,136 @@ impl Notifier {
             };
             let _ = this.output.close(&close).await;
         });
+    }
+
+    /// The account's verification changed: a request that waits for the user
+    /// is told, one that no longer does goes.
+    async fn verification(self: &Arc<Self>, account: &str, data: Option<Value>) {
+        let Some(Ok(verification)) = data.map(serde_json::from_value::<Option<Verification>>)
+        else {
+            return;
+        };
+        {
+            let mut state = self.state.lock().unwrap();
+            let Some(known) = state.accounts.get_mut(account) else {
+                return;
+            };
+            known.verification = verification;
+        }
+        self.sign_in_changed(account).await;
+    }
+
+    /// Takes the account's request down where it waits no more; on Android
+    /// shows one that does, unless it was shown, or the account is in front
+    /// of the user, whose page shows it.
+    async fn sign_in_changed(self: &Arc<Self>, account: &str) {
+        self.announced.notify_waiters();
+        let _turn = self.turn.lock().await;
+        let now = now_ms();
+        let (waiting, shown) = {
+            let mut state = self.state.lock().unwrap();
+            let Some(known) = state.accounts.get_mut(account) else {
+                return;
+            };
+            let waiting = SignInRequest::waiting(known.verification.as_ref(), true, now);
+            let shown = waiting.is_none() && known.sign_in_shown.take().is_some();
+            (waiting, shown)
+        };
+        // One an earlier run left stays until the backend has taken it up
+        // again; it goes by itself when it runs out.
+        if shown {
+            let close = Close::SignIn {
+                account: account.to_owned(),
+            };
+            let _ = self.output.close(&close).await;
+        }
+        let Some(SignInRequest {
+            flow_id,
+            expires_at,
+            ..
+        }) = waiting
+        else {
+            return;
+        };
+        if self.trigger == Trigger::Page {
+            return;
+        }
+        let in_front = self.output.in_front();
+        let (shown, slot) = {
+            let state = self.state.lock().unwrap();
+            let Some(known) = state.accounts.get(account) else {
+                return;
+            };
+            let slot = known.slot.clone();
+            if known.sign_in_shown.as_ref() == Some(&flow_id)
+                || state.ledger.get(&slot, &flow_id, now).is_some()
+                || !state.settings.enabled
+                || (in_front && state.focus.account.as_deref() == Some(account))
+            {
+                (None, slot)
+            } else if known.verified.is_none() {
+                // Told once it is known which of the two is verified.
+                return;
+            } else {
+                (sign_in_request(&state, account, now), slot)
+            }
+        };
+        if let Some(shown) = shown {
+            let settings = self.settings();
+            if let Err(error) = self.output.show(&shown, settings).await {
+                tracing::warn!("a verification request was not shown: {error}");
+                return;
+            }
+            self.record(&slot, &flow_id, now, false);
+            if let Some(expires_at) = expires_at {
+                self.sign_in_expires(account, expires_at.saturating_sub(now));
+            }
+        }
+        if let Some(known) = self.state.lock().unwrap().accounts.get_mut(account) {
+            known.sign_in_shown = Some(flow_id.clone());
+        }
+        self.ack(account, vec![flow_id], Vec::new());
+    }
+
+    /// Looks at the account's request again once it ran out.
+    fn sign_in_expires(self: &Arc<Self>, account: &str, left: u64) {
+        let this = Arc::downgrade(self);
+        let account = account.to_owned();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(left + 1)).await;
+            if let Some(this) = this.upgrade() {
+                let again: BoxFuture<'_, ()> = Box::pin(this.sign_in_changed(&account));
+                again.await;
+            }
+        });
+    }
+
+    /// Shows the verification request of `account` that waits for the user,
+    /// as the page asks (the Linux app).
+    pub async fn show_sign_in(self: &Arc<Self>, account: &str) -> Result<(), String> {
+        if !self.settings().enabled {
+            return Err("notifications are off".to_owned());
+        }
+        let lookup = || sign_in_request(&self.state.lock().unwrap(), account, now_ms());
+        let none = || "the account has no verification request".to_owned();
+        wait_for_announcement(&self.announced, lookup)
+            .await
+            .ok_or_else(none)?;
+        let _turn = self.turn.lock().await;
+        let settings = self.settings();
+        // Looked up again in its turn: it may have been answered meanwhile.
+        let shown = lookup().ok_or_else(none)?;
+        self.output.show(&shown, settings).await?;
+        let Shown::SignIn { request, .. } = shown else {
+            return Ok(());
+        };
+        if let Some(known) = self.state.lock().unwrap().accounts.get_mut(account) {
+            known.sign_in_shown = Some(request.flow_id);
+        }
+        if let Some(expires_at) = request.expires_at {
+            self.sign_in_expires(account, expires_at.saturating_sub(now_ms()));
+        }
+        Ok(())
     }
 
     async fn announced_event(&self, account: &str, notification: Notification) {
@@ -1450,7 +1700,7 @@ impl Notifier {
                 }
                 (None, _) if read.unread_rooms.is_empty() => {
                     known.recent.clear();
-                    Close::Account {
+                    Close::Read {
                         account: account.to_owned(),
                     }
                 }

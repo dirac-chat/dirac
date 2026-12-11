@@ -20,7 +20,10 @@ pub struct Push {
     pub tag: String,
     /// The room of the event, when the push names one.
     pub room_id: Option<String>,
-    /// The event it is for; absent from a push that only updates the count.
+    /// The event it is for; absent from a push that only updates the count,
+    /// and, with the count, from one that asks this device to look for a
+    /// verification request of another device of the account
+    /// (`verification::wake`).
     pub event_id: Option<String>,
     /// The homeserver's count of what the account has unread (the push's
     /// `counts.unread`), when the push has `counts`: the spec leaves a zero

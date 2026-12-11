@@ -20,6 +20,7 @@
 //! on with it, see the SDK's `verification::requests`.
 
 mod pending;
+mod wake;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -1892,7 +1893,17 @@ impl Active {
                 BackendError::internal(format!("asking the other devices: {error}"))
             })?;
         self.verifications
-            .follow_asked(request, params.can_scan, None, reserved)
+            .follow_asked(request, params.can_scan, None, reserved)?;
+        self.wake_phones(None);
+        Ok(())
+    }
+
+    /// Wakes the account's phones for the request just sent, see `wake`.
+    fn wake_phones(&self, asked: Option<OwnedDeviceId>) {
+        let client = self.client.clone();
+        self.keep(spawn(async move {
+            wake::wake_phones(&client, asked.as_deref()).await
+        }));
     }
 
     fn other_user(&self, user_id: &str) -> Result<OwnedUserId> {
@@ -2002,8 +2013,14 @@ impl Active {
             .request_verification_with_methods(methods(params.can_scan))
             .await
             .map_err(|error| BackendError::internal(format!("asking the device: {error}")))?;
-        self.verifications
-            .follow_asked(request, params.can_scan, Some(device_id), reserved)
+        self.verifications.follow_asked(
+            request,
+            params.can_scan,
+            Some(device_id.clone()),
+            reserved,
+        )?;
+        self.wake_phones(Some(device_id));
+        Ok(())
     }
 
     /// Whether the account vouches for a user's identity, read again

@@ -137,6 +137,21 @@ test('delivers room and account read clears and acknowledges positive badge-only
   assert.equal(JSON.parse(messages[2].data.payload).unread, undefined);
 });
 
+test('wakes the phones of an account for its verification request, with nothing but the tag', async () => {
+  const { notify, messages } = setup();
+  const answer = await notify({ devices: [device], wake: 'verification' });
+  assert.equal(answer.status, 200);
+  // The web client asks from its own origin.
+  assert.equal(answer.headers.get('access-control-allow-origin'), '*');
+  assert.deepEqual(JSON.parse(messages[0].data.payload), { tag: 'test-tag', wake: 'verification' });
+  assert.equal(messages[0].android.ttl, '600s');
+  assert.equal(messages[0].android.priority, 'high');
+  // Nothing else goes by that name, nor with it.
+  assert.equal((await notify({ devices: [device], wake: 'other' })).status, 400);
+  assert.equal((await notify({ ...notification, wake: 'verification' })).status, 400);
+  assert.equal(messages.length, 1);
+});
+
 test('returns only confirmed unregistered pushkeys to the homeserver', async () => {
   const invalid = 'old-token';
   const { notify } = setup((message) => message.token === invalid ? Response.json({

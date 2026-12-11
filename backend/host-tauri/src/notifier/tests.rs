@@ -811,8 +811,12 @@ fn in_the_linux_app_only_what_the_page_names_is_shown_and_nothing_is_kept() {
             json!([room("!a", "Alpha", 1)]),
         )
         .await;
-        // No session stream: nothing is closed by what an earlier run left.
-        assert_eq!(try_sub_of(&notifier, "session", ANA), None);
+        // The session stream only tells whether this device is verified:
+        // nothing is closed by what an earlier run left.
+        let sessions = sub_of(&notifier, "session", ANA);
+        notifier.take_in(snap(sessions, session_value(true))).await;
+        tokio::time::sleep(LEFT_OVER_DELAY + Duration::from_millis(200)).await;
+        assert!(recorder.closed.lock().unwrap().is_empty());
         let notifications = sub_of(&notifier, "notifications", ANA);
         notifier
             .take_in(snap(
@@ -1213,7 +1217,7 @@ fn a_room_read_elsewhere_closes_its_notification_and_a_clear_spares_rooms_told_s
         notifier.take_in(snap(read, json!({"seq": 2}))).await;
         assert_eq!(
             recorder.closed.lock().unwrap().last(),
-            Some(&Close::Account {
+            Some(&Close::Read {
                 account: ANA.into()
             })
         );
@@ -1248,7 +1252,7 @@ fn a_count_only_clear_does_not_hide_a_new_announcement_from_a_slow_clock() {
         notifier.take_in(snap(read, json!({"seq": 1}))).await;
         assert_eq!(
             recorder.closed.lock().unwrap().last(),
-            Some(&Close::Account {
+            Some(&Close::Read {
                 account: ANA.into()
             })
         );
@@ -1904,4 +1908,197 @@ fn the_page_s_switches_are_kept_even_when_they_match_what_the_run_assumed() {
     );
     assert!(next.settings().content);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn verification_value(flow_id: &str, phase: &str, expires_at: Option<u64>) -> Value {
+    let mut value = json!({
+        "flowId": flow_id,
+        "incoming": true,
+        "otherUserId": ANA,
+        "otherDeviceId": "LAPTOP",
+        "otherDeviceName": "Dirac Web",
+        "phase": phase,
+    });
+    if let Some(at) = expires_at {
+        value["expiresAt"] = json!(at);
+    }
+    value
+}
+
+/// Says the request of a new sign-in as the output showed it last: its title
+/// and text.
+fn sign_ins(recorder: &Recorder) -> Vec<(String, String)> {
+    recorder
+        .shown
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|shown| match shown {
+            Shown::SignIn { request, .. } => Some((request.title().to_owned(), request.text())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sign_in_closes(recorder: &Recorder) -> usize {
+    let closed = recorder.closed.lock().unwrap();
+    closed
+        .iter()
+        .filter(|close| matches!(close, Close::SignIn { .. }))
+        .count()
+}
+
+#[test]
+fn a_new_sign_in_s_request_is_shown_once_and_goes_when_it_is_answered() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        following(&notifier, vec![account(ANA, "ready")], json!([])).await;
+        let verification = sub_of(&notifier, "verification", ANA);
+        let session = sub_of(&notifier, "session", ANA);
+        notifier.take_in(snap(verification, Value::Null)).await;
+        assert_eq!(sign_in_closes(&recorder), 0);
+        let later = now_ms() + 600_000;
+        let asked = verification_value("flow-1", "requested", Some(later));
+        notifier.take_in(snap(verification, asked.clone())).await;
+        // Which of the two is verified is not known yet.
+        assert!(sign_ins(&recorder).is_empty());
+        let mut verified = session_value(true);
+        verified["verified"] = json!(true);
+        notifier.take_in(snap(session, verified)).await;
+        notifier.take_in(snap(verification, asked.clone())).await;
+        assert_eq!(
+            sign_ins(&recorder),
+            [(
+                "New sign-in to verify".to_owned(),
+                "Dirac Web signed in to your account. If it is you, verify it.".to_owned()
+            )]
+        );
+        assert!(acked(&notifier).0.contains(&"flow-1".to_owned()));
+        // Answered here, or ended by the other side.
+        for phase in ["ready", "done"] {
+            let value = verification_value("flow-1", phase, Some(later));
+            notifier.take_in(snap(verification, value)).await;
+        }
+        assert_eq!(sign_in_closes(&recorder), 1);
+        // Another request is news again; one that ran out is not.
+        let another = verification_value("flow-2", "requested", Some(later));
+        notifier.take_in(snap(verification, another)).await;
+        assert_eq!(sign_ins(&recorder).len(), 2);
+        let old = verification_value("flow-3", "requested", Some(now_ms() - 1));
+        notifier.take_in(snap(verification, old)).await;
+        assert_eq!(sign_ins(&recorder).len(), 2);
+        assert_eq!(sign_in_closes(&recorder), 2);
+        // Nor is one of another user, in a room, or one this device sent.
+        let mut in_room = verification_value("$flow-4", "requested", Some(later));
+        in_room["roomId"] = json!("!dm:example.org");
+        in_room["otherUserId"] = json!(BO);
+        let mut own = verification_value("flow-5", "requested", Some(later));
+        own["incoming"] = json!(false);
+        for value in [in_room, own] {
+            notifier.take_in(snap(verification, value)).await;
+        }
+        assert_eq!(sign_ins(&recorder).len(), 2);
+    });
+}
+
+#[test]
+fn a_request_in_front_of_the_user_or_with_notifications_off_is_not_notified() {
+    for (in_front, focus, enabled, shown) in [
+        (true, ANA, true, 0),
+        (true, BO, true, 1),
+        (false, ANA, true, 1),
+        (false, ANA, false, 0),
+    ] {
+        let recorder = Arc::new(Recorder::default());
+        recorder
+            .in_front
+            .store(in_front, std::sync::atomic::Ordering::SeqCst);
+        let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+        tauri::async_runtime::block_on(async {
+            notifier.set_enabled(enabled).await;
+            notifier.set_focus(Focus {
+                account: Some(focus.into()),
+                ..Focus::default()
+            });
+            following(&notifier, vec![account(ANA, "ready")], json!([])).await;
+            let session = sub_of(&notifier, "session", ANA);
+            notifier.take_in(snap(session, session_value(true))).await;
+            let verification = sub_of(&notifier, "verification", ANA);
+            let asked = verification_value("flow", "requested", None);
+            notifier.take_in(snap(verification, asked)).await;
+            assert_eq!(
+                sign_ins(&recorder).len(),
+                shown,
+                "{in_front} {focus} {enabled}"
+            );
+            // Taken for good either way: a push of it is done with.
+            assert_eq!(acked(&notifier).0, ["flow"]);
+        });
+    }
+}
+
+#[test]
+fn a_request_told_before_the_app_stopped_is_not_told_again_and_goes_when_it_ends() {
+    let dir = temp_dir("sign-in-again");
+    let later = now_ms() + 600_000;
+    for (run, shown) in [(1, 1), (2, 0)] {
+        let recorder = Arc::new(Recorder::default());
+        let notifier = Notifier::new(recorder.clone(), Trigger::Native, Some(dir.clone()));
+        tauri::async_runtime::block_on(async {
+            following(&notifier, vec![account(ANA, "ready")], json!([])).await;
+            let session = sub_of(&notifier, "session", ANA);
+            notifier.take_in(snap(session, session_value(true))).await;
+            let verification = sub_of(&notifier, "verification", ANA);
+            // Nothing yet: what the earlier run showed stays.
+            notifier.take_in(snap(verification, Value::Null)).await;
+            assert_eq!(sign_in_closes(&recorder), 0, "run {run}");
+            let asked = verification_value("flow", "requested", Some(later));
+            notifier.take_in(snap(verification, asked)).await;
+            assert_eq!(sign_ins(&recorder).len(), shown, "run {run}");
+            if run == 2 {
+                let ended = verification_value("flow", "cancelled", Some(later));
+                notifier.take_in(snap(verification, ended)).await;
+                assert_eq!(sign_in_closes(&recorder), 1);
+            }
+        });
+    }
+}
+
+#[test]
+fn in_the_linux_app_a_request_is_shown_when_the_page_asks_and_closed_when_it_runs_out() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Page, None);
+    tauri::async_runtime::block_on(async {
+        notifier.set_enabled(true).await;
+        following(&notifier, vec![account(ANA, "ready")], json!([])).await;
+        let session = sub_of(&notifier, "session", ANA);
+        notifier.take_in(snap(session, session_value(true))).await;
+        let verification = sub_of(&notifier, "verification", ANA);
+        let asked = verification_value("flow", "requested", Some(now_ms() + 400));
+        notifier.take_in(snap(verification, asked)).await;
+        assert!(sign_ins(&recorder).is_empty());
+        notifier.show_sign_in(ANA).await.unwrap();
+        // This device is not verified: the other verifies it.
+        assert_eq!(
+            sign_ins(&recorder),
+            [(
+                "Verify this device".to_owned(),
+                "Dirac Web asks to verify this device.".to_owned()
+            )]
+        );
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(sign_in_closes(&recorder), 1);
+        assert!(notifier.show_sign_in(ANA).await.is_err());
+    });
+}
+
+#[test]
+fn what_is_read_elsewhere_leaves_a_request_to_answer() {
+    let account = || ANA.to_owned();
+    let request = Key::SignIn { account: account() };
+    assert!(!Close::Read { account: account() }.matches(&request));
+    assert!(Close::Read { account: account() }.matches(&Key::Invites { account: account() }));
+    assert!(Close::SignIn { account: account() }.matches(&request));
+    assert!(Close::Account { account: account() }.matches(&request));
 }

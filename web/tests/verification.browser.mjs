@@ -277,6 +277,32 @@ const run = async () => {
     return version && version.count > 0;
   }, PATIENCE);
 
+  // From here on the first device is verified, whatever other devices the
+  // account gets: what is noted if it ever says otherwise.
+  const needsOfFirst = () =>
+    first.evaluate(() => {
+      const page = /** @type {any} */ (window);
+      page.__needs ??= [];
+      const needs = page.__needs;
+      const look = () => {
+        for (const mark of document.querySelectorAll('[data-testid="recovery-tab"]')) {
+          if (!needs.includes(mark.dataset.need)) needs.push(mark.dataset.need);
+        }
+      };
+      if (!page.__needsWatched) {
+        page.__needsWatched = true;
+        new MutationObserver(look).observe(document, {
+          subtree: true,
+          childList: true,
+          attributeFilter: ['data-need'],
+        });
+      }
+      look();
+      return needs;
+    });
+  await first.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
+  assert.deepEqual(await needsOfFirst(), []);
+
   // A second device cannot read the message. Instead of the recovery key it
   // asks the first device.
   const second = await newDevice();
@@ -290,6 +316,9 @@ const run = async () => {
   // The first device says who asks, and accepts. Both show the same seven
   // emoji.
   await dialogOf(first).getByText('asks to be verified').waitFor(PATIENCE);
+  // Beside the account: a new sign-in to verify, and nothing about this one.
+  await first.getByTestId('sign-in-request').waitFor({ state: 'attached', ...PATIENCE });
+  assert.equal(await first.getByTestId('unverified-devices-tab').count(), 0);
   await dialogOf(first).getByRole('button', { name: 'Accept' }).click();
   await toEmoji(first);
   await inPhase(second, 'compare').waitFor(PATIENCE);
@@ -310,6 +339,9 @@ const run = async () => {
   await dialogOf(second).getByRole('button', { name: 'Done' }).click();
   await dialogOf(first).waitFor({ state: 'detached', ...PATIENCE });
   await dialogOf(second).waitFor({ state: 'detached', ...PATIENCE });
+
+  assert.deepEqual(await needsOfFirst(), [], 'the first device stayed verified throughout');
+  await first.getByTestId('sign-in-request').waitFor({ state: 'detached', ...PATIENCE });
 
   await checkWaitingForKeys(second, 'Emoji', sasDone, 0, true);
 
@@ -398,23 +430,101 @@ const run = async () => {
 
   // A third device asks too, and is turned down: it says so, and stays
   // unverified.
-  const third = await newDevice();
+  // The account has a phone too, which push reaches: asking wakes it, through
+  // the push gateway.
+  const gateway = 'https://push.dirac.chat/_matrix/push/v1/notify';
+  const phone = { app_id: 'chat.dirac', pushkey: 'a-phone-push-token' };
+  await outside.post('/pushers/set', {
+    ...phone,
+    kind: 'http',
+    app_display_name: 'Dirac',
+    device_display_name: 'PHONE',
+    lang: 'en',
+    append: true,
+    data: { url: gateway, format: 'event_id_only', tag: 'a-random-tag' },
+  });
+  const third = await newDevice(browser, { seen: true });
+  const wakes = [];
+  await third.context().route(gateway, (route) => {
+    wakes.push(JSON.parse(route.request().postData()));
+    return route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: { rejected: [] },
+    });
+  });
   const desktopViewport = second.viewportSize();
   await second.evaluate(() => {
     window.location.hash = '#/home/';
   });
   await second.waitForURL(/#\/home\/$/, PATIENCE);
   await second.setViewportSize({ width: 320, height: 720 });
-  await second.getByTestId('account-tab').click();
-  await second.getByRole('button', { name: 'Devices', exact: true }).click();
-  await ask(third, second);
+  // The second is closed while the third asks. Opened again, in a window the
+  // user does not look at, it has the request, and tells of it.
+  await second.addInitScript(() => {
+    const page = /** @type {any} */ (window);
+    page.__told = [];
+    class RecordedNotification {
+      static permission = 'granted';
+
+      static requestPermission = async () => 'granted';
+
+      constructor(title, options) {
+        Object.assign(this, { title, body: options?.body });
+        page.__told.push(this);
+      }
+
+      close() {
+        /** @type {any} */ (this).closed = true;
+      }
+    }
+    page.Notification = RecordedNotification;
+    document.hasFocus = () => false;
+  });
+  const reopenAt = second.url();
+  await second.goto('about:blank');
+  await signInPrompt(third).getByRole('button', { name: 'Use Another Device' }).click(PATIENCE);
+  await inPhase(third, 'requested').getByText('Waiting for your other device').waitFor(PATIENCE);
+  await eventually(async () => wakes.length > 0, PATIENCE);
+  assert.deepEqual(wakes, [
+    {
+      notification: {
+        wake: 'verification',
+        devices: [{ ...phone, data: { tag: 'a-random-tag' } }],
+      },
+    },
+  ]);
+  await outside.post('/pushers/set', { ...phone, kind: null });
+  await second.goto(reopenAt);
+  await inPhase(second, 'requested').getByText('asks to be verified').waitFor(PATIENCE);
   await assertFullPage(second);
+  const told = () =>
+    second.evaluate(() =>
+      /** @type {any} */ (window).__told
+        .filter(({ title }) => title === 'New sign-in to verify')
+        .map(({ body, closed }) => ({ body, closed: closed === true }))
+    );
+  await eventually(async () => (await told()).length > 0, PATIENCE);
+  const [{ body: toldBody, closed: toldClosed }, ...toldAgain] = await told();
+  assert.match(toldBody, /signed in to your account\. If it is you, verify it\.$/);
+  assert.equal(toldClosed, false);
+  assert.equal(toldAgain.length, 0, 'one notification tells of the request');
+  // A press on it brings the request back over what is open.
+  await dialogOf(second).getByRole('button', { name: 'Close', exact: true }).click();
+  await dialogOf(second).waitFor({ state: 'detached', ...PATIENCE });
+  await second.evaluate(() => {
+    const { __told: shown } = /** @type {any} */ (window);
+    shown.find(({ title }) => title === 'New sign-in to verify').onclick();
+  });
+  await inPhase(second, 'requested').waitFor(PATIENCE);
   await dialogOf(second).getByRole('button', { name: 'Decline' }).click();
   await dialogOf(second).waitFor({ state: 'detached', ...PATIENCE });
   await inPhase(third, 'cancelled').getByText('was canceled').waitFor(PATIENCE);
   await dialogOf(third).getByText('Close', { exact: true }).click();
   await dialogOf(third).waitFor({ state: 'detached', ...PATIENCE });
   await third.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
+  await eventually(async () => (await told()).every(({ closed }) => closed), PATIENCE);
+  await second.getByTestId('account-tab').click();
+  await second.getByRole('button', { name: 'Devices', exact: true }).click();
 
   // The second device then verifies the third from its settings, which ask
   // that device alone. The third closes the dialog while it is asked: that

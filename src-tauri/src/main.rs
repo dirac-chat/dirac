@@ -89,6 +89,7 @@ fn main() {
             desktop::show_notification,
             desktop::set_notification_picture,
             desktop::show_invite_notification,
+            desktop::show_sign_in_notification,
             desktop::set_sends_in_hand,
             desktop::update_install_blocked,
             desktop::set_proxy_url,

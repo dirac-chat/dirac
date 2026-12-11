@@ -76,6 +76,11 @@ const NOTIFY_PATH: &str = "/_matrix/push/v1/notify";
 /// The app's IDs: the app's, and its test builds'.
 const APP_IDS: [&str; 2] = ["chat.dirac", "chat.dirac.dev"];
 
+/// Whether `app_id` is the app's, or its test builds'.
+pub(super) fn is_app_id(app_id: &str) -> bool {
+    APP_IDS.contains(&app_id)
+}
+
 /// Whether this build may name a gateway of its own, or an app ID other
 /// than the app's: a test build, never a shipped one.
 pub(crate) fn overrides_allowed() -> bool {

@@ -92,6 +92,7 @@ import { isStaleClientEntry, markClientEntry, retireClientHistory } from './clie
 import { AccountSummary } from '../../../backend/protocol.gen';
 import { ReadFailureToasts } from '../../features/room/NoticeToasts';
 import { MessageKeysProvider } from '../../features/recovery/MessageKeysProvider';
+import { useOpenVerification } from '../../hooks/useOpenVerification';
 import { useAndroidNotificationTaps } from '../../hooks/useAndroidNotificationTaps';
 import { DeviceVerification } from '../../features/verification/DeviceVerification';
 import { AccountNotifications } from './ClientNonUIFeatures';
@@ -586,9 +587,10 @@ function reportNotificationError(error: unknown) {
  * Notifications the Linux shell shows itself: a click opens its account at
  * the view the page's own notification of the kind opens.
  */
-function useShellNotifications() {
+function useShellNotifications(active: string | undefined) {
   const [enabled] = useSetting(settingsAtom, 'showNotifications');
   const switchTo = useSwitchAccount();
+  const openVerification = useOpenVerification(active);
 
   useEffect(() => {
     if (!shellNotifications()) return;
@@ -598,13 +600,17 @@ function useShellNotifications() {
   useEffect(() => {
     if (!shellNotifications()) return undefined;
     return onShellNotificationClick((click) => {
-      switchTo(click.account, {
-        kind: click.opens === 'invites' ? 'invites' : 'notifications',
-      }).then((outcome) => {
-        if (outcome.status === 'failed') reportNotificationError(outcome.message);
+      const opened =
+        click.opens === 'verification'
+          ? openVerification(click.account)
+          : switchTo(click.account, {
+              kind: click.opens === 'invites' ? 'invites' : 'notifications',
+            });
+      opened.then((outcome) => {
+        if (outcome?.status === 'failed') reportNotificationError(outcome.message);
       }, reportNotificationError);
     });
-  }, [switchTo]);
+  }, [switchTo, openVerification]);
 }
 
 /** Lets the browser suites of a development build switch accounts. */
@@ -831,9 +837,9 @@ export function ClientRoot({ children }: ClientRootProps) {
   const active = pickActiveAccount(accounts, preferred);
   useUnavailableAccountHistory(backend, active?.account);
   useWarmAccounts(accounts, active?.account);
-  useShellNotifications();
+  useShellNotifications(active?.account);
   // A tap on one of the Android app's notifications opens its account there.
-  useAndroidNotificationTaps(accountsStatus === 'ready' && active !== undefined);
+  useAndroidNotificationTaps(accountsStatus === 'ready' && active !== undefined, active?.account);
   useSwitchForTests();
   // An account removed in another tab leaves this tab's list: what this tab
   // kept for it goes too.

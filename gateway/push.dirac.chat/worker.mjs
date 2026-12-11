@@ -35,7 +35,11 @@ function tooMany() {
 }
 
 function reply(status, body, headers = {}) {
-  return Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } });
+  return Response.json(body, {
+    status,
+    // Dirac's web client asks too, and may read how it went.
+    headers: { 'cache-control': 'no-store', 'access-control-allow-origin': '*', ...headers },
+  });
 }
 
 async function readJson(request) {
@@ -55,7 +59,7 @@ function isText(value, maxLength) {
 }
 
 function prepareMessages(notification) {
-  const { devices, event_id, room_id, counts, prio } = notification ?? {};
+  const { devices, event_id, room_id, counts, prio, wake } = notification ?? {};
   if (!Array.isArray(devices) || devices.length > maxDevices) return null;
   if (counts !== undefined && (!counts || typeof counts !== 'object' || Array.isArray(counts))) {
     return null;
@@ -67,8 +71,13 @@ function prepareMessages(notification) {
   }
   if (room_id !== undefined && !isText(room_id, 1024)) return null;
   if (event_id !== undefined && (!room_id || !isText(event_id, 1024))) return null;
+  // Not from a homeserver: a device of the account asks its phones to look for
+  // its verification request, which no homeserver pushes.
+  if (wake !== undefined && (wake !== 'verification' || room_id !== undefined || counts !== undefined)) {
+    return null;
+  }
   // A positive badge count alone cannot wake a room; a zero clears the account.
-  const shouldSend = event_id !== undefined || unread === 0;
+  const shouldSend = event_id !== undefined || unread === 0 || wake !== undefined;
   const messages = [];
   const rejected = new Set();
   const validPushkeys = new Set();
@@ -85,7 +94,7 @@ function prepareMessages(notification) {
     if (!shouldSend) continue;
 
     // A future version can carry ciphertext under the same payload key.
-    const payload = JSON.stringify({ tag, room_id, event_id, unread });
+    const payload = JSON.stringify({ tag, room_id, event_id, unread, wake });
     const data = { v: '1', payload };
     if (utf8.encode(payload).byteLength > 4_000) continue;
     messages.push({

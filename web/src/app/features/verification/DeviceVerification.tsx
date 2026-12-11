@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useAtomValue } from 'jotai';
 import { Box, Button, Icons, Spinner, Text, color, config, toRem } from 'folds';
 import { deviceVerification, verificationCheckDescription } from '../recovery/recoveryNeed';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -20,6 +21,7 @@ import { IDENTITY_REPLACED_NOTICE, messageKeysDescription } from '../recovery/me
 import { MessageKeysProvider, useMessageKeys } from '../recovery/MessageKeysProvider';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { deviceOnlyAdvice, isLive, notVouchedSummary, otherDeviceLabel } from './verification';
+import { openVerificationAtom } from '../../state/verificationRequest';
 import { QrCodeView, QrScanner, useCanScan } from './qr';
 import { BackendError } from '../../../backend/client';
 import { showableAccount } from '../../state/backend';
@@ -185,6 +187,11 @@ export function AccountVerification({ named }: { named: boolean }) {
   // Closed while under way: out of sight, not ended. Its end shows again.
   const [hidden, setHidden] = useState<string>();
   const flowId = verification?.flowId;
+  // Asked for from its notification or from the mark beside the account.
+  const asked = useAtomValue(openVerificationAtom);
+  useEffect(() => {
+    if (asked?.account === account) setHidden(undefined);
+  }, [asked, account]);
   // The last action, with the verification it was for: what it waits for
   // and how it failed are shown only while that verification is, and Try
   // Again acts on it alone.
