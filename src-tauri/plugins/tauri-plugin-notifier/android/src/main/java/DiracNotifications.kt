@@ -21,6 +21,9 @@ import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -36,6 +39,10 @@ import org.json.JSONObject
  * messages; an account's invitations have one. Each account's are grouped
  * under a summary that names the account. On the lock screen a notification
  * names the room only, never what was said.
+ *
+ * Android draws a conversation's pictures only for a notification that names
+ * a shortcut of the app: without one it shows the app's icon alone. Each
+ * room told of has one ([conversation]), until its account signs out.
  */
 // Every post first checks that the user lets the app notify (`allowed`).
 @SuppressLint("MissingPermission")
@@ -55,6 +62,8 @@ object DiracNotifications {
   const val EXTRA_ACCOUNT = "chat.dirac.extra.ACCOUNT"
   const val EXTRA_ROOM_ID = "chat.dirac.extra.ROOM_ID"
   const val EXTRA_EVENT_ID = "chat.dirac.extra.EVENT_ID"
+  /** Which picture of its sender a shown message has ([mark]); none for the initial. */
+  private const val EXTRA_PICTURE = "chat.dirac.extra.PICTURE"
   /** `room`, `invites` or `account`. */
   const val EXTRA_OPENS = "chat.dirac.extra.OPENS"
   /** Which tap this is: one taken is not taken again (`TapsTaken`). */
@@ -63,7 +72,6 @@ object DiracNotifications {
   private const val EXTRA_PUBLIC_NAME = "chat.dirac.extra.PUBLIC_NAME"
   /** Which version of a notification this is (`PostGate`). */
   private const val EXTRA_VERSION = "chat.dirac.extra.VERSION"
-  private const val EXTRA_ARTWORK_TOKEN = "chat.dirac.extra.ARTWORK_TOKEN"
 
   /** What [post] answers: Android lists the notification. */
   const val POSTED = 1
@@ -222,6 +230,11 @@ object DiracNotifications {
       val keep = request.optJSONArray("keep")?.let { strings(it) }
       val except = request.optJSONArray("except")?.let { strings(it) }
       val before = request.optLong("before", 0)
+      if (except != null) {
+        forgetConversations(context) { id -> except.none { id.startsWith(roomTag(it, "")) } }
+      } else if (account != null && rooms == null && keep == null && !request.optBoolean("invites")) {
+        forgetConversations(context) { id -> id.startsWith(roomTag(account, "")) }
+      }
       val gone = mutableListOf<Pair<String, Int>>()
       val now = standing(context) ?: return@synchronized false
       for (shown in now) {
@@ -318,30 +331,29 @@ object DiracNotifications {
     style.messages.addAll(hidden)
   }
 
-  /** Changes only the artwork of a message still in the shade. */
+  /**
+   * Changes only the artwork of a message still in the shade: [POSTED] once
+   * Android lists the change, [NOT_POSTED] when it has to be tried again (a
+   * newer post took the notification's place meanwhile, or Android did not
+   * answer), [TURNED_OFF] when there is nothing to change.
+   */
   @JvmStatic
-  fun updateArtwork(context: Context, json: String) {
+  fun updateArtwork(context: Context, json: String): Int {
     val request = JSONObject(json)
     val sender = NotificationArtwork.picture(request.optString("senderIcon"))
     val conversation = NotificationArtwork.picture(request.optString("conversationIcon"))
-    if (sender == null && conversation == null) return
-    synchronized(lock) {
+    if (sender == null && conversation == null) return TURNED_OFF
+    return synchronized(lock) {
       val tag = roomTag(request.getString("account"), request.getString("roomId"))
-      val shown = standing(context)?.firstOrNull { it.tag == tag && it.id == ID_ROOM } ?: return
-      val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown.notification) ?: return
+      val shown = (standing(context) ?: return NOT_POSTED).firstOrNull { it.tag == tag && it.id == ID_ROOM }
+        ?: return TURNED_OFF
+      val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown.notification)
+        ?: return TURNED_OFF
       val event = request.getString("eventId")
-      val token = request.getString("artworkToken")
-      val index = style.messages.indexOfFirst {
-        it.extras.getString(EXTRA_EVENT_ID) == event && it.extras.getString(EXTRA_ARTWORK_TOKEN) == token
-      }
-      if (index < 0) return
+      val index = style.messages.indexOfFirst { it.extras.getString(EXTRA_EVENT_ID) == event }
+      if (index < 0) return TURNED_OFF
       val before = style.messages[index]
-      if (sender != null && before.person != null) {
-        val person = before.person!!.toBuilder().setIcon(sender).build()
-        val updated = NotificationCompat.MessagingStyle.Message(before.text, before.timestamp, person)
-        updated.extras.putAll(before.extras)
-        style.messages[index] = updated
-      }
+      if (sender != null) before.person?.let { pictured(style, it, sender, mark(request)) }
       // Older messages can change their own person icon. The conversation's
       // icon belongs to the newest one.
       val icon = if (style.isGroupConversation) conversation else sender
@@ -350,9 +362,85 @@ object DiracNotifications {
         .setOnlyAlertOnce(true)
         .setSilent(true)
         .setLargeIcon(shown.notification.getLargeIcon())
-      if (index == style.messages.lastIndex && icon != null) update.setLargeIcon(icon.toIcon(context))
-      else if (sender == null) return
-      gate(context).post(tag, ID_ROOM, update.build(), shown.notification.extras.getLong(EXTRA_VERSION))
+      if (index == style.messages.lastIndex && icon != null) {
+        update.setLargeIcon(icon.toIcon(context))
+        val extras = shown.notification.extras
+        val account = extras.getString(EXTRA_ACCOUNT)
+        val room = extras.getString(EXTRA_ROOM_ID)
+        val name = extras.getString(EXTRA_PUBLIC_NAME)
+        if (account != null && room != null && name != null) {
+          update.setShortcutId(
+            conversation(context, account, room, name, icon, style.messages[index].person.takeIf { !style.isGroupConversation })
+          )
+        }
+      } else if (sender == null) return TURNED_OFF
+      val version = shown.notification.extras.getLong(EXTRA_VERSION)
+      if (gate(context).post(tag, ID_ROOM, update.build(), version)) POSTED else NOT_POSTED
+    }
+  }
+
+  /**
+   * Gives every message of `person` in `style` the picture `icon`. Android
+   * draws one picture for what one person said in a row, the oldest
+   * message's: a tile that stood in for the picture then would stay.
+   *
+   * A shade that drew a message before keeps it, picture included, while its
+   * name, text and time are the same. One whose picture changes is given
+   * another time, a millisecond later, and is drawn again.
+   */
+  private fun pictured(style: NotificationCompat.MessagingStyle, person: Person, icon: IconCompat, mark: String) {
+    val updated = style.messages.map { before ->
+      val by = before.person?.takeIf { it.key == person.key } ?: return@map before
+      if (before.extras.getString(EXTRA_PICTURE) == mark) return@map before
+      NotificationCompat.MessagingStyle.Message(before.text, before.timestamp + 1, by.toBuilder().setIcon(icon).build()).also {
+        it.extras.putAll(before.extras)
+        it.extras.putString(EXTRA_PICTURE, mark)
+      }
+    }
+    style.messages.clear()
+    style.messages.addAll(updated)
+  }
+
+  /** Tells the sender's picture in `request` from another. */
+  private fun mark(request: JSONObject) = request.optString("senderIcon").hashCode().toString()
+
+  /**
+   * The shortcut that makes the room's notification a conversation to
+   * Android, which then draws `icon` beside it, and the sender's picture
+   * beside each message. The launcher lists the latest few too; one opens
+   * its room. Null where Android knows no conversations or takes none now:
+   * the notification shows without its pictures then.
+   */
+  private fun conversation(context: Context, account: String, room: String, name: String, icon: IconCompat, person: Person?): String? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+    val id = roomTag(account, room)
+    val shortcut = ShortcutInfoCompat.Builder(context, id)
+      // Android refuses a shortcut without a name.
+      .setShortLabel(name.ifBlank { room })
+      .setLongLived(true)
+      .setIcon(icon)
+      .setIntent(open(context, id, "room", account, room, null))
+      .apply { person?.let { setPerson(it) } }
+      .build()
+    return try {
+      if (ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)) id else null
+    } catch (error: RuntimeException) {
+      // Before the first unlock after a start, for one.
+      null
+    }
+  }
+
+  /** Takes away the conversations whose shortcut `goes`: those of an account that signed out. */
+  private fun forgetConversations(context: Context, goes: (String) -> Boolean) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+    try {
+      val gone = ShortcutManagerCompat
+        .getShortcuts(context, ShortcutManagerCompat.FLAG_MATCH_DYNAMIC or ShortcutManagerCompat.FLAG_MATCH_CACHED)
+        .map { it.id }
+        .filter { it.startsWith("room|") && goes(it) }
+      if (gone.isNotEmpty()) ShortcutManagerCompat.removeLongLivedShortcuts(context, gone)
+    } catch (error: RuntimeException) {
+      // Not answered before the first unlock: asked again with the next list.
     }
   }
 
@@ -502,20 +590,8 @@ object DiracNotifications {
 
   /** What a tap sends the activity: open `account` at `room` and `event`. */
   private fun tap(context: Context, tag: String, opens: String, account: String, room: String?, event: String?): PendingIntent {
-    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
-    val intent = Intent(ACTION_OPEN).apply {
-      component = launch?.component
-      setPackage(context.packageName)
-      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-      // Tells one notification's intent from every other's (the request
-      // code alone can be the same for two tags).
-      data = Uri.Builder().scheme("dirac-notification").opaquePart(tag).build()
-      putExtra(EXTRA_OPENS, opens)
-      putExtra(EXTRA_ACCOUNT, account)
-      putExtra(EXTRA_TAP_ID, java.util.UUID.randomUUID().toString())
-      room?.let { putExtra(EXTRA_ROOM_ID, it) }
-      event?.let { putExtra(EXTRA_EVENT_ID, it) }
-    }
+    val intent = open(context, tag, opens, account, room, event)
+      .putExtra(EXTRA_TAP_ID, java.util.UUID.randomUUID().toString())
     // The request code tells one notification's intent from another's, whose
     // extras would otherwise take its place.
     return PendingIntent.getActivity(
@@ -524,6 +600,22 @@ object DiracNotifications {
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
+  }
+
+  private fun open(context: Context, tag: String, opens: String, account: String, room: String?, event: String?): Intent {
+    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)
+    return Intent(ACTION_OPEN).apply {
+      component = launch?.component
+      setPackage(context.packageName)
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      // Tells one notification's intent from every other's (the request
+      // code alone can be the same for two tags).
+      data = Uri.Builder().scheme("dirac-notification").opaquePart(tag).build()
+      putExtra(EXTRA_OPENS, opens)
+      putExtra(EXTRA_ACCOUNT, account)
+      room?.let { putExtra(EXTRA_ROOM_ID, it) }
+      event?.let { putExtra(EXTRA_EVENT_ID, it) }
+    }
   }
 
   private fun postMessage(context: Context, request: JSONObject): Boolean {
@@ -548,24 +640,32 @@ object DiracNotifications {
     val title = roomName ?: senderName
 
     val me = Person.Builder().setName("You").setKey(account).build()
-    val senderIcon = NotificationArtwork.picture(request.optString("senderIcon"))
-      ?: NotificationArtwork.initial(context, account, senderName)
-    val conversationIcon = if (direct) senderIcon else
-      NotificationArtwork.picture(request.optString("conversationIcon"))
-        ?: NotificationArtwork.initial(context, account, title)
-    val sender = Person.Builder().setName(senderName).setKey(request.optString("sender")).setIcon(senderIcon).build()
     // The messages already shown for the room stay, newest last.
     // Unknown what the room's notification holds: built on nothing, it would
     // drop the messages it shows.
     val previous = (standing(context) ?: return false).firstOrNull { it.tag == tag && it.id == ID_ROOM }
     val style = previous?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it.notification) }
       ?: NotificationCompat.MessagingStyle(me)
+    val senderPicture = NotificationArtwork.picture(request.optString("senderIcon"))
+    // Until the picture comes, what the sender's messages show already.
+    val earlier = style.messages.lastOrNull { it.person?.key == request.optString("sender") }
+    val senderIcon = senderPicture
+      ?: earlier?.person?.icon
+      ?: NotificationArtwork.initial(context, account, senderName)
+    val conversationIcon = if (direct) senderIcon else
+      NotificationArtwork.picture(request.optString("conversationIcon"))
+        ?: NotificationArtwork.initial(context, account, title)
+    val sender = Person.Builder().setName(senderName).setKey(request.optString("sender")).setIcon(senderIcon).build()
+    if (senderPicture != null) pictured(style, sender, senderPicture, mark(request))
     if (!content) withoutText(style)
     style.conversationTitle = if (direct) null else title
     style.isGroupConversation = !direct
     val message = NotificationCompat.MessagingStyle.Message(text, time, sender)
     message.extras.putString(EXTRA_EVENT_ID, event)
-    message.extras.putString(EXTRA_ARTWORK_TOKEN, request.optString("artworkToken"))
+    message.extras.putString(
+      EXTRA_PICTURE,
+      if (senderPicture != null) mark(request) else earlier?.extras?.getString(EXTRA_PICTURE),
+    )
     // What an event says, in place of the "Encrypted message" shown for it,
     // only while that is still shown: one read or dismissed stays away.
     val replaced = if (replaces) style.messages.indexOfFirst { it.extras.getString(EXTRA_EVENT_ID) == event } else -1
@@ -592,12 +692,17 @@ object DiracNotifications {
       .setGroup(group(account))
       .setContentIntent(tap(context, tag, "room", account, room, event))
       .build()
+    // An older message told anew leaves the newest one's pictures.
+    val older = replaced >= 0 && replaced != style.messages.lastIndex
     val notification = NotificationCompat.Builder(context, channel)
       .setSmallIcon(R.drawable.dirac_notification)
       .setStyle(style)
+      .setShortcutId(
+        if (older) previous?.notification?.shortcutId
+        else conversation(context, account, room, title, conversationIcon, sender.takeIf { direct }),
+      )
       .setLargeIcon(
-        if (replaced >= 0 && replaced != style.messages.lastIndex) previous?.notification?.getLargeIcon()
-        else conversationIcon.toIcon(context),
+        if (older) previous?.notification?.getLargeIcon() else conversationIcon.toIcon(context),
       )
       .setContentTitle(title)
       .setContentText(text)

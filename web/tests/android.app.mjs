@@ -28,6 +28,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _android as android, chromium } from 'playwright-core';
+import { pictureDrawn } from './support/drawnNotification.mjs';
 import { allowCalls, device, eventually, png } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.mjs';
@@ -1919,6 +1920,22 @@ const run = async () => {
       body: `${me.userId} ${text}`,
       'm.mentions': { user_ids: [me.userId] },
     });
+  // Pictures of one color each, which the shade has to draw.
+  /** @type {[number, number, number]} */
+  const friendColor = [235, 190, 18];
+  /** @type {[number, number, number]} */
+  const talkColor = [191, 55, 231];
+  const [friendPicture, talkPicture] = await Promise.all(
+    [friendColor, talkColor].map((color) => friend.upload(png(96, color)))
+  );
+  const friendMember = await friend.get(
+    `/rooms/${encodeURIComponent(talk)}/state/m.room.member/${encodeURIComponent(friend.userId)}`
+  );
+  await friend.setState(talk, 'm.room.member', friend.userId, {
+    ...friendMember,
+    avatar_url: friendPicture,
+  });
+  await me.setState(talk, 'm.room.avatar', '', { url: talkPicture });
   // Nothing for the room the user has in front of them. (After the
   // presence steps: reading the room is the user's own activity, which
   // Tuwunel counts for minutes.)
@@ -1956,6 +1973,15 @@ const run = async () => {
     'more than one notification for one room'
   );
   console.log(`notification: ${scrub(both.split('\n').slice(0, 3).join(' ').trim())}`);
+  const screen = {
+    serial: phone.serial(),
+    save: shots ? (image) => writeFileSync(`${shots}/notification-pictures.png`, image) : undefined,
+  };
+  await pictureDrawn(screen, 'or at one?', talkColor);
+  await pictureDrawn(screen, 'or at one?', friendColor, { expand: true });
+  console.log("notification: Android draws the room's picture and the sender's");
+  await friend.setState(talk, 'm.room.member', friend.userId, friendMember);
+  await me.setState(talk, 'm.room.avatar', '', {});
   // Read on another device of the account, it goes.
   await reopen();
   await row.waitFor(PATIENCE);

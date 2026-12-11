@@ -2,14 +2,7 @@
 //! over JNI with the application context, which the activity or the
 //! headless start keeps for the process (`crate::android`).
 
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use jni::{
@@ -48,8 +41,7 @@ impl Output for Android {
         Box::pin(async move {
             let mut request = wire::post(shown, settings);
             let mut pending = start_artwork(shown);
-            if let Some((token, pictures)) = &mut pending {
-                request["artworkToken"] = json!(token);
+            if let Some(pictures) = &mut pending {
                 for (kind, bytes) in artwork::before_post(pictures).await {
                     put_picture(&mut request, kind, &bytes);
                 }
@@ -71,7 +63,7 @@ impl Output for Android {
             })
             .await?;
             if answer == 1
-                && let Some((token, mut pictures)) = pending
+                && let Some(mut pictures) = pending
                 && let Shown::Message {
                     account,
                     notification,
@@ -82,7 +74,6 @@ impl Output for Android {
                     "account": account,
                     "roomId": notification.room_id,
                     "eventId": notification.event_id,
-                    "artworkToken": token,
                 });
                 tauri::async_runtime::spawn(async move {
                     while let Some((kind, bytes)) = pictures.recv().await {
@@ -90,22 +81,7 @@ impl Output for Android {
                         while let Ok((kind, bytes)) = pictures.try_recv() {
                             put_picture(&mut update, kind, &bytes);
                         }
-                        let request = update.to_string();
-                        // Pictures are optional. The message is already
-                        // listed and its acknowledgement need not wait.
-                        let _ = blocking(move || {
-                            call(|env, class, context| {
-                                let json = env.new_string(&request)?;
-                                env.call_static_method(
-                                    class,
-                                    jni_str!("updateArtwork"),
-                                    jni_sig!("(Landroid/content/Context;Ljava/lang/String;)V"),
-                                    &[JValue::Object(context), JValue::Object(&json)],
-                                )?;
-                                Ok(())
-                            })
-                        })
-                        .await;
+                        update_artwork(update.to_string()).await;
                         if let Some(fields) = update.as_object_mut() {
                             fields.remove("senderIcon");
                             fields.remove("conversationIcon");
@@ -172,6 +148,39 @@ impl Output for Android {
     }
 }
 
+/// Puts pictures that came after the post into it. The message is listed
+/// already and its acknowledgement does not wait for this; a change Android
+/// did not take is made again on what it lists then.
+async fn update_artwork(request: String) {
+    const TRIES: u32 = 4;
+    for tried in 1..=TRIES {
+        let request = request.clone();
+        let answer = blocking(move || {
+            call(|env, class, context| {
+                let json = env.new_string(&request)?;
+                env.call_static_method(
+                    class,
+                    jni_str!("updateArtwork"),
+                    jni_sig!("(Landroid/content/Context;Ljava/lang/String;)I"),
+                    &[JValue::Object(context), JValue::Object(&json)],
+                )?
+                .i()
+            })
+        })
+        .await;
+        match answer {
+            Ok(0) | Err(_) if tried < TRIES => {
+                tracing::info!(?answer, tried, "a notification's picture is put in again");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            answer => {
+                tracing::info!(?answer, "a notification's picture came after it");
+                return;
+            }
+        }
+    }
+}
+
 fn put_picture(request: &mut Value, kind: artwork::Icon, bytes: &[u8]) {
     let field = match kind {
         artwork::Icon::Sender => "senderIcon",
@@ -180,9 +189,8 @@ fn put_picture(request: &mut Value, kind: artwork::Icon, bytes: &[u8]) {
     request[field] = json!(STANDARD.encode(bytes));
 }
 
-fn start_artwork(shown: &Shown) -> Option<(String, mpsc::UnboundedReceiver<artwork::Picture>)> {
+fn start_artwork(shown: &Shown) -> Option<mpsc::UnboundedReceiver<artwork::Picture>> {
     static FETCHES: Semaphore = Semaphore::const_new(8);
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     const FETCH_WAIT: Duration = Duration::from_secs(8);
     let Shown::Message {
         account,
@@ -207,26 +215,21 @@ fn start_artwork(shown: &Shown) -> Option<(String, mpsc::UnboundedReceiver<artwo
         let send = send.clone();
         tauri::async_runtime::spawn(async move {
             let _permit = permit;
-            if let Ok(Some(bytes)) = tokio::time::timeout(
-                FETCH_WAIT,
-                backend.notification_avatar(&account, &sign_in, &room, sender.as_deref()),
-            )
-            .await
-            {
+            let found = |bytes| {
                 let _ = send.send((kind, bytes));
-            }
+            };
+            let _ = tokio::time::timeout(
+                FETCH_WAIT,
+                backend.notification_avatar(&account, &sign_in, &room, sender.as_deref(), found),
+            )
+            .await;
         });
     };
     fetch(artwork::Icon::Sender, Some(notification.sender.clone()));
     if !direct {
         fetch(artwork::Icon::Conversation, None);
     }
-    let time = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()?
-        .as_nanos();
-    let token = format!("{time}-{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    Some((token, receiver))
+    Some(receiver)
 }
 
 /// What `DiracNotifications.post` answered, for `shown`: listed by Android

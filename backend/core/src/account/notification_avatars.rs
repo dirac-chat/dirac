@@ -5,7 +5,7 @@ use matrix_sdk::{
         MediaFormat, MediaRequestParameters, MediaThumbnailSettings,
         store::IgnoreMediaRetentionPolicy,
     },
-    ruma::{OwnedMxcUri, RoomId, events::room::MediaSource, media::Method},
+    ruma::{OwnedMxcUri, RoomId, UserId, events::room::MediaSource, media::Method},
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -19,40 +19,75 @@ const MAX_BYTES: u64 = 256 * 1024;
 const SIZE: u32 = 96;
 
 impl AccountBackend {
+    /// Hands `found` the picture kept from an earlier notification at once,
+    /// if there is one, then the current one when it is another.
     pub(crate) async fn notification_avatar(
         &self,
         sign_in: &str,
         room: &str,
         sender: Option<&str>,
         http: &reqwest::Client,
-    ) -> Option<Vec<u8>> {
-        let room = RoomId::parse(room).ok()?;
-        let sender = match sender {
-            Some(sender) => Some(matrix_sdk::ruma::UserId::parse(sender).ok()?),
-            None => None,
+        mut found: impl FnMut(Vec<u8>),
+    ) {
+        let Ok(room) = RoomId::parse(room) else {
+            return;
         };
-        let active = self
-            .inner
-            .bound(&self.inner.bind(Some(sign_in)))
-            .await
-            .ok()?;
+        let Ok(sender) = sender.map(UserId::parse).transpose() else {
+            return;
+        };
+        let Ok(active) = self.inner.bound(&self.inner.bind(Some(sign_in))).await else {
+            return;
+        };
         if self.inner.closing() {
-            return None;
+            return;
         }
         let session = Session::new(self.inner.phase.subscribe(), &active);
         let (kind, key) = match &sender {
             Some(sender) => ("m.room.member", sender.as_str()),
             None => ("m.room.avatar", ""),
         };
+        let pictures = async {
+            let kept = active.kept_thumbnail(&room, sender.as_deref()).await;
+            if let Some(kept) = &kept {
+                found(kept.clone());
+            }
+            let current = active.state_thumbnail(http, &room, kind, key).await;
+            if let Some(current) = current
+                && kept.as_ref() != Some(&current)
+            {
+                found(current);
+            }
+        };
         tokio::select! {
             biased;
-            _ = session.ended() => None,
-            picture = active.state_thumbnail(http, &room, kind, key) => picture,
+            _ = session.ended() => {}
+            _ = pictures => {}
         }
     }
 }
 
 impl Active {
+    /// The thumbnail kept for the picture the store knows, without asking
+    /// the homeserver anything.
+    async fn kept_thumbnail(&self, room: &RoomId, sender: Option<&UserId>) -> Option<Vec<u8>> {
+        let room = self.client.get_room(room)?;
+        let uri = match sender {
+            Some(sender) => room
+                .get_member_no_sync(sender)
+                .await
+                .ok()??
+                .avatar_url()?
+                .to_owned(),
+            None => room.avatar_url()?,
+        };
+        let request = cache_request(&MediaSource::Plain(uri), &thumbnail_settings())?;
+        self.client
+            .media()
+            .get_cached_media_content(&request)
+            .await
+            .ok()?
+    }
+
     async fn state_thumbnail(
         &self,
         http: &reqwest::Client,
@@ -88,7 +123,7 @@ impl Active {
         }
         let content: Value = serde_json::from_slice(&bytes).ok()?;
         let source = avatar_source(&content, kind == "m.room.member")?;
-        let settings = MediaThumbnailSettings::with_method(Method::Crop, SIZE.into(), SIZE.into());
+        let settings = thumbnail_settings();
         // Use the sign-in's existing bounded media store. Give notification
         // entries their own keys, including all key/hash data for encrypted
         // files, so an address alone cannot select previously decrypted data.
@@ -110,6 +145,10 @@ impl Active {
         }
         Some(bytes)
     }
+}
+
+fn thumbnail_settings() -> MediaThumbnailSettings {
+    MediaThumbnailSettings::with_method(Method::Crop, SIZE.into(), SIZE.into())
 }
 
 fn avatar_source(content: &Value, member: bool) -> Option<MediaSource> {
@@ -179,7 +218,7 @@ mod tests {
         let member =
             avatar_source(&json!({"avatar_url": "mxc://example.org/photo"}), true).unwrap();
         let room = avatar_source(&json!({"url": "mxc://example.org/photo"}), false).unwrap();
-        let settings = MediaThumbnailSettings::with_method(Method::Crop, SIZE.into(), SIZE.into());
+        let settings = thumbnail_settings();
         let cached = |source| cache_request(source, &settings).unwrap().uri().to_owned();
         assert_eq!(cached(&member), cached(&room));
         let changed = avatar_source(&json!({"avatar_url": "mxc://example.org/new"}), true).unwrap();
@@ -203,14 +242,18 @@ mod tests {
         let fetch = |account: AccountBackend, sign_in: String| {
             let http = http.clone();
             async move {
+                let mut found = Vec::new();
                 account
                     .notification_avatar(
                         &sign_in,
                         "!room:example.org",
                         Some("@sender:example.org"),
                         &http,
+                        |picture| found.push(picture),
                     )
-                    .await
+                    .await;
+                assert!(found.len() <= 1, "one picture is handed out once");
+                found.pop()
             }
         };
         let (first, session, _, log) = request("first").await;
@@ -246,5 +289,71 @@ mod tests {
             fetch(second, session.sign_in.clone()).await.as_deref(),
             Some(b"\"second\"".as_slice()),
         );
+    }
+
+    /// The picture of the last notification comes at once from the device,
+    /// also when the homeserver says nothing of it this time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_picture_kept_from_before_needs_no_homeserver() {
+        let down = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let answers = down.clone();
+        let (account, active, _, log) = signed_in(move |received| {
+            if received.path.contains("/sync") {
+                return Some((
+                    200,
+                    json!({"next_batch": "one", "rooms": {"join": {"!room:example.org": {"state": {"events": [{
+                        "type": "m.room.member",
+                        "state_key": "@sender:example.org",
+                        "sender": "@sender:example.org",
+                        "event_id": "$member",
+                        "origin_server_ts": 1,
+                        "content": {"membership": "join", "avatar_url": "mxc://example.org/current"},
+                    }]}}}}}),
+                ));
+            }
+            if answers.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            if received.path.contains("/state/m.room.member/") {
+                return Some((200, json!({"avatar_url": "mxc://example.org/current"})));
+            }
+            received
+                .path
+                .contains("/client/v1/media/thumbnail/")
+                .then(|| (200, json!("picture")))
+        })
+        .await;
+        active
+            .client
+            .sync_once(matrix_sdk::config::SyncSettings::default())
+            .await
+            .unwrap();
+        let http = crate::transport::notification_media_client(None).unwrap();
+        let fetch = async || {
+            let mut found = Vec::new();
+            account
+                .notification_avatar(
+                    &active.sign_in,
+                    "!room:example.org",
+                    Some("@sender:example.org"),
+                    &http,
+                    |picture| found.push(picture),
+                )
+                .await;
+            found
+        };
+        let picture = vec![b"\"picture\"".to_vec()];
+        assert_eq!(fetch().await, picture);
+        // The same picture again is not handed out twice.
+        assert_eq!(fetch().await, picture);
+        down.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(fetch().await, picture);
+        let thumbnails = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|url| url.contains("/media/thumbnail/"))
+            .count();
+        assert_eq!(thumbnails, 1);
     }
 }

@@ -7,7 +7,10 @@
 // - the device idle (Doze);
 // - after a reboot, before the app was opened again;
 // - two accounts, each told of its own direct chat;
-// - the actual sender and conversation icons, including an initial tile;
+// - the picture Android draws beside a message, of the sender in a direct
+//   chat, and of a group room and each sender in it, read from the screen;
+// - with ANDROID_TEST_NOTIFICATION_ARTWORK, the sender and conversation
+//   icons the notification holds, including an initial tile;
 // - a mention in a group room;
 // - an encrypted message the phone cannot read: told without its text;
 // - with ANDROID_TEST_SENDER (the built `push_test_sender` example of
@@ -32,9 +35,11 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { createServer } from 'node:http';
+import { writeFileSync } from 'node:fs';
+import { createServer, request as httpRequest } from 'node:http';
 import { createInterface } from 'node:readline';
 import { _android as android } from 'playwright-core';
+import { pictureDrawn } from './support/drawnNotification.mjs';
 import { continueForNow, device, png, signInPrompt } from './support/homeserver.mjs';
 import { scrubber } from './support/scrub.mjs';
 
@@ -177,7 +182,7 @@ const pushLog = () =>
   adb('logcat', '-d')
     .split('\n')
     .filter((line) =>
-      /a push was handled|Failed to decrypt|FirebaseInstanceIdReceiver|DiracPushWakeService|notification was not/.test(
+      /a push was handled|a notification's picture|Failed to decrypt|FirebaseInstanceIdReceiver|DiracPushWakeService|notification was not/.test(
         line
       )
     )
@@ -243,6 +248,18 @@ const expectArtwork = async (label, account, room, sender, conversation) => {
   return actual.key;
 };
 
+/** The picture is on the screen: one the notification only holds shows no one anything. */
+const expectDrawn = async (label, text, color, options) => {
+  const shots = process.env.ANDROID_TEST_SCREENSHOTS;
+  const name = `${shots}/drawn-${label.replace(/\W+/g, '-')}.png`;
+  const save = shots ? (screen) => writeFileSync(name, screen) : undefined;
+  const count = await pictureDrawn({ serial, save }, text, color, options).catch((error) => {
+    console.log(`what the phone did:\n${pushLog() || '(nothing)'}`);
+    throw error;
+  });
+  passed(`drawn: ${label} (${count} pixels)`);
+};
+
 /** Ends the app's process the way Android does for an app in the background. */
 const close = async () => {
   shell('input keyevent KEYCODE_HOME');
@@ -272,6 +289,53 @@ const reversePort = new URL(homeserver).port;
 const awake = () => {
   shell('input keyevent KEYCODE_WAKEUP');
   shell('wm dismiss-keyguard');
+};
+
+/**
+ * Between the phone and the homeserver: passes everything on, thumbnails
+ * only after `wait`, so that a picture comes well after its message.
+ */
+const latePictures = async (wait) => {
+  const target = new URL(homeserver);
+  const counted = { late: 0 };
+  const server = createServer((request, response) => {
+    const pass = () => {
+      const onward = httpRequest(
+        {
+          host: target.hostname,
+          port: target.port,
+          method: request.method,
+          path: request.url,
+          headers: request.headers,
+        },
+        (answer) => {
+          response.writeHead(answer.statusCode, answer.headers);
+          answer.pipe(response);
+        }
+      );
+      onward.on('error', () => response.destroy());
+      response.on('close', () => onward.destroy());
+      request.pipe(onward);
+    };
+    if (request.url.includes('/media/thumbnail/')) {
+      counted.late += 1;
+      setTimeout(pass, wait);
+    } else pass();
+  });
+  await new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve(undefined));
+  });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object', 'the proxy listens');
+  adb('reverse', `tcp:${reversePort}`, `tcp:${address.port}`);
+  return {
+    counted,
+    close: () => {
+      adb('reverse', `tcp:${reversePort}`, `tcp:${reversePort}`);
+      server.close();
+      server.closeAllConnections();
+    },
+  };
 };
 
 /**
@@ -675,6 +739,18 @@ const checkCompatibility = async () => {
     invite: [mine.userId],
   });
   await mine.join(notificationRoom);
+  /** @type {[number, number, number]} */
+  const roomColor = [191, 55, 231];
+  /** @type {[number, number, number]} */
+  const senderColor = [235, 190, 18];
+  await writer.setState(notificationRoom, 'm.room.avatar', '', {
+    url: await writer.upload(png(96, roomColor)),
+  });
+  await writer.setState(notificationRoom, 'm.room.member', writer.userId, {
+    membership: 'join',
+    displayname: 'Trail guide',
+    avatar_url: await writer.upload(png(96, senderColor)),
+  });
 
   shell(`pm clear ${pkg}`);
   if (Number(shell('getprop ro.build.version.sdk')) >= 33) {
@@ -734,6 +810,9 @@ const checkCompatibility = async () => {
   });
   await shown('a message with the app closed', saying(incoming));
   passed(`closed: notification shown (push: ${priority()} priority)`);
+  // Android 10 draws who said it; later ones the room itself.
+  const sdk = Number(shell('getprop ro.build.version.sdk'));
+  await expectDrawn('room', incoming, sdk < 30 ? senderColor : roomColor);
   await tapInShade(incoming);
   const opened = await attach();
   await opened.waitForFunction(
@@ -842,26 +921,24 @@ const cases = async (holder, sender) => {
   const secondColor = [17, 195, 115];
   /** @type {[number, number, number]} */
   const roomColor = [191, 55, 231];
+  // The icons the notification holds need the receiver of a debug build;
+  // what Android draws is read from the screen of any.
   const withArtwork = testArtwork || artworkOnly;
-  let firstAvatar;
   const memberAvatar = (room, avatarUrl) =>
     writer.setState(room, 'm.room.member', writer.userId, {
       membership: 'join',
       displayname: 'Trail guide',
       ...(avatarUrl ? { avatar_url: avatarUrl } : {}),
     });
-  if (withArtwork) {
-    const [first, secondPicture, roomPicture] = await Promise.all(
-      [firstColor, secondColor, roomColor].map((color) => writer.upload(png(96, color)))
-    );
-    firstAvatar = first;
-    await Promise.all([
-      memberAvatar(direct, first),
-      memberAvatar(directOther, secondPicture),
-      memberAvatar(group),
-      writer.setState(group, 'm.room.avatar', '', { url: roomPicture }),
-    ]);
-  }
+  const [firstAvatar, secondPicture, roomPicture] = await Promise.all(
+    [firstColor, secondColor, roomColor].map((color) => writer.upload(png(96, color)))
+  );
+  await Promise.all([
+    memberAvatar(direct, firstAvatar),
+    memberAvatar(directOther, secondPicture),
+    memberAvatar(group),
+    writer.setState(group, 'm.room.avatar', '', { url: roomPicture }),
+  ]);
   // The app takes in the new rooms before it goes.
   await sleep(8_000);
   if (upgradeTo) {
@@ -874,6 +951,7 @@ const cases = async (holder, sender) => {
   await writer.send(direct, 'Are you coming to the trailhead?');
   await shown('a message with the app closed', saying('Are you coming to the trailhead?'));
   passed(`closed: shown (push: ${priority()} priority)`);
+  await expectDrawn('direct chat', 'Are you coming to the trailhead?', firstColor);
   if (withArtwork) {
     await expectArtwork('artwork: first account direct chat', me, direct, firstColor, firstColor);
   }
@@ -915,11 +993,17 @@ const cases = async (holder, sender) => {
   }
 
   // Two accounts: the second is told of its own chat, under its own tag.
+  // Its sender's picture comes seconds after the message, which waits for
+  // nothing and shows the picture once it is there.
   await closeIfRunning();
+  const late = await latePictures(3_000);
   await writer.send(directOther, 'Did you get the map?');
   const forOther = await shown('a message for the second account', saying('Did you get the map?'));
   assert.ok(roomRecord(other, directOther)(forOther), 'told under the second account');
   passed(`two accounts: shown for each (push: ${priority()} priority)`);
+  await expectDrawn('direct chat of the second account, late', 'Did you get the map?', secondColor);
+  assert.ok(late.counted.late > 0, 'the picture came through the slow way');
+  late.close();
   if (withArtwork) {
     await expectArtwork(
       'artwork: second account direct chat',
@@ -940,6 +1024,8 @@ const cases = async (holder, sender) => {
   const mention = await shown('a mention', saying('can you lead the hike?'));
   assert.match(mention, /channel=messages_mentions/);
   passed(`mention: shown in Mentions and keywords (push: ${priority()} priority)`);
+  await expectDrawn('group room', 'can you lead the hike?', roomColor);
+  let groupKey;
   if (withArtwork) {
     const colors = [
       [44, 97, 150],
@@ -966,21 +1052,24 @@ const cases = async (holder, sender) => {
     const hash = me.split('').reduce((value, char) => (31 * value + char.charCodeAt(0)) | 0, 0);
     const night = shell('am get-config').includes('-night');
     const fallback = (night ? nightColors : colors)[Math.abs(hash) % colors.length];
-    const key = await expectArtwork(
+    groupKey = await expectArtwork(
       'artwork: group picture and sender initial',
       me,
       group,
       fallback,
       roomColor
     );
-    await closeIfRunning();
-    await memberAvatar(group, firstAvatar);
-    await writer.sendEvent(group, 'm.room.message', {
-      msgtype: 'm.text',
-      body: `${mine.userId} see you there`,
-      'm.mentions': { user_ids: [mine.userId] },
-    });
-    await shown('the message after the picture changed', saying('see you there'));
+  }
+  await closeIfRunning();
+  await memberAvatar(group, firstAvatar);
+  await writer.sendEvent(group, 'm.room.message', {
+    msgtype: 'm.text',
+    body: `${mine.userId} see you there`,
+    'm.mentions': { user_ids: [mine.userId] },
+  });
+  await shown('the message after the picture changed', saying('see you there'));
+  await expectDrawn('group room, opened out', 'see you there', firstColor, { expand: true });
+  if (withArtwork) {
     const updated = await expectArtwork(
       'artwork: current sender picture',
       me,
@@ -988,7 +1077,7 @@ const cases = async (holder, sender) => {
       firstColor,
       roomColor
     );
-    assert.equal(updated, key, 'the conversation keeps its notification key');
+    assert.equal(updated, groupKey, 'the conversation keeps its notification key');
   }
   if (artworkOnly) return;
 
@@ -1157,6 +1246,22 @@ const cases = async (holder, sender) => {
   await tapInShade('And one more while away');
   await opensAt(page, directOther, later, 'And one more while away');
   await isRead(page, other, directOther, later, 'tap, in the background');
+
+  // Android knows the accounts' chats as conversations, which the launcher
+  // lists too. Those of an account that signs out go.
+  const conversations = (user) => shell('dumpsys shortcut').includes(`room|${user}|`);
+  if (Number(shell('getprop ro.build.version.sdk')) >= 30) {
+    assert.ok(conversations(me) && conversations(other), "both accounts' chats are conversations");
+    await page.getByTestId('account-tab').click({ timeout: PATIENCE });
+    await page.getByRole('button', { name: 'Logout', exact: true }).click({ timeout: PATIENCE });
+    await page
+      .getByTestId('logout-dialog')
+      .getByRole('button', { name: 'Logout', exact: true })
+      .click({ timeout: PATIENCE });
+    await until("the signed-out account's conversations to go", async () => !conversations(other));
+    assert.ok(conversations(me), "the other account's conversations stay");
+    passed('signed out: its conversations are gone from Android');
+  }
 };
 
 const run = async () => {

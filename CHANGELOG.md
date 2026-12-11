@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- On Android, a message notification shows its picture wherever the notification is drawn, not only in some when opened out: the other person's avatar in a direct chat, the room's in a room, and each sender's beside their messages. An avatar that is not on the device yet is fetched and put into the notification, and the initial stands in only until then or where there is none. The launcher's menu on Dirac's icon lists your latest chats with it.
 - A browser tab of the desktop app no longer shows the Dirac server's note about single sign-on on the sign-in form: the tab and the app are the same computer.
 - In a browser, Dirac no longer keeps a copy of a picture or file you sent once it is uploaded. Nothing read that copy again, and it could stay behind when the message was deleted.
 - In the desktop app and on a Dirac server, the picture or file of a message deleted while it runs is no longer fetched again when something asks for it: its address answers that it is gone, the thumbnail a Dirac server made of it included.

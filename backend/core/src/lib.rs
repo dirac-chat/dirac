@@ -334,7 +334,9 @@ impl Backend {
     }
 
     /// Artwork for a native notification, bound to the sign-in which
-    /// received it. With no sender, this is the room's own artwork.
+    /// received it. With no sender, this is the room's own artwork. `found`
+    /// gets the picture kept from before at once, then the current one if
+    /// it is another.
     #[cfg(not(target_family = "wasm"))]
     pub async fn notification_avatar(
         &self,
@@ -342,16 +344,22 @@ impl Backend {
         sign_in: &str,
         room: &str,
         sender: Option<&str>,
-    ) -> Option<Vec<u8>> {
-        let account = self.inner.account(Some(account)).ok()?;
+        found: impl FnMut(Vec<u8>),
+    ) {
+        let Ok(account) = self.inner.account(Some(account)) else {
+            return;
+        };
         let client = &self.inner.notification_media;
-        if client.get().is_none() {
-            let _ = client
-                .set(crate::transport::notification_media_client(self.inner.host.proxy()).ok()?);
+        if client.get().is_none()
+            && let Ok(made) = crate::transport::notification_media_client(self.inner.host.proxy())
+        {
+            let _ = client.set(made);
         }
-        account
-            .notification_avatar(sign_in, room, sender, client.get()?)
-            .await
+        if let Some(client) = client.get() {
+            account
+                .notification_avatar(sign_in, room, sender, client, found)
+                .await;
+        }
     }
 
     /// Starts a download of a whole file of an account, named by its MXID, a
