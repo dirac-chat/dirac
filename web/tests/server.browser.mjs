@@ -206,13 +206,17 @@ const run = async () => {
         }
       }, href);
 
+    // The server gives the length the homeserver gives, and none when it
+    // gives none: never the event's, which the sender wrote.
+    const length = await me.mediaLength(mediaServer, mediaId);
+    assert.ok(length === 0 || length === plaintext.length, `the homeserver's length is ${length}`);
     const right = address(sealed(createHash('sha256').update(ciphertext).digest()), 'whole.bin');
     const whole = await save(right);
     assert.equal(whole.failure, null);
     assert.ok((await readFile(whole.path)).equals(plaintext), 'the downloaded file differs');
     assert.deepEqual(await read(right), {
       bytes: plaintext.length,
-      length: plaintext.length,
+      length,
       failed: false,
     });
 
@@ -221,7 +225,7 @@ const run = async () => {
     assert.ok(damaged.failure, 'a file whose hash differs was saved');
     const cut = await read(wrong);
     assert.ok(cut.failed, 'the damaged file read as complete');
-    assert.equal(cut.length, plaintext.length);
+    assert.equal(cut.length, length);
     assert.ok(cut.bytes < plaintext.length, `all ${cut.bytes} bytes of the damaged file came`);
     console.log(
       `damaged download: the browser says ${damaged.failure}; a page got ${cut.bytes} of ${plaintext.length} bytes`

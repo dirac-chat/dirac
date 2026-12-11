@@ -137,6 +137,21 @@ export const device = async (homeserver, { user, password }) => {
       if (!response.ok) throw new Error(`download: ${response.status}`);
       return response.text();
     },
+    /**
+     * The length the homeserver gives a file with, uncompressed: 0 when it
+     * gives none (Tuwunel and Continuwuity send media chunked).
+     */
+    mediaLength: async (server, mediaId) => {
+      const response = await fetch(
+        `${homeserver}/_matrix/client/v1/media/download/${encodeURIComponent(
+          server
+        )}/${encodeURIComponent(mediaId)}`,
+        { headers: { Authorization: `Bearer ${token}`, 'Accept-Encoding': 'identity' } }
+      );
+      if (!response.ok) throw new Error(`download: ${response.status}`);
+      await response.body?.cancel();
+      return Number(response.headers.get('content-length'));
+    },
   };
 };
 
