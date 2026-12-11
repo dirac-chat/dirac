@@ -397,7 +397,9 @@ async fn an_open_room_keeps_its_rows_over_a_sync_started_again() {
 }
 
 /// Ignoring someone takes their rows out of the open room, in place: the
-/// other rows stay with their IDs and the timeline is not cleared.
+/// other rows stay with their IDs and the timeline is not cleared. The same
+/// holds for a timeline focused on an event, when it is the room's only one
+/// open.
 #[tokio::test(flavor = "multi_thread")]
 async fn ignoring_someone_takes_their_rows_out_of_an_open_room_in_place() {
     let Some((homeserver, accounts)) = live() else {
@@ -423,7 +425,7 @@ async fn ignoring_someone_takes_their_rows_out_of_an_open_room_in_place() {
             }
         })
         .collect();
-    let (_room_id, timeline, before) =
+    let (room_id, timeline, before) =
         open_room(&mut ui, &reader, &writer, &[&ignored], &texts).await;
     let cleared = ui.replica(timeline).cleared;
 
@@ -471,6 +473,81 @@ async fn ignoring_someone_takes_their_rows_out_of_an_open_room_in_place() {
         cleared,
         "the timeline was cleared"
     );
+
+    // A timeline focused on an event, the only one of the room left open
+    // (a jump to a message), loses the ignored rows in place too: it is not
+    // emptied and loaded again.
+    let middle = &kept[kept.len() / 2];
+    let event_id = ui
+        .replica(timeline)
+        .list
+        .iter()
+        .find(|item| item["id"].as_str() == Some(middle.0.as_str()))
+        .and_then(|item| item["eventId"].as_str())
+        .expect("the middle row has an event ID")
+        .to_owned();
+    let focused = ui
+        .subscribe::<p::Timeline>(
+            Some(&reader),
+            super::TimelineParams {
+                room_id: room_id.clone(),
+                focus: Focus::Event {
+                    event_id: event_id.clone(),
+                },
+                show_hidden: false,
+            },
+        )
+        .await;
+    let around = ui
+        .wait(
+            focused,
+            "the rows around the message, ignored ones too",
+            |r| {
+                let rows = shown(&r.list);
+                (rows.iter().any(|(_, body)| body == &middle.1)
+                    && rows.iter().any(|(_, body)| body.starts_with("ignored")))
+                .then_some(rows)
+            },
+        )
+        .await;
+    ui.unsubscribe(timeline);
+    ui.pump(std::time::Duration::from_secs(2)).await;
+    let focused_cleared = ui.replica(focused).cleared;
+    ui.request::<p::UserIgnore>(
+        Some(&reader),
+        UsersParams {
+            user_ids: vec![ignored.user_id.clone()],
+        },
+    )
+    .await;
+    let around_kept: Vec<(String, String)> = around
+        .iter()
+        .filter(|(_, body)| !body.starts_with("ignored"))
+        .cloned()
+        .collect();
+    let now = ui
+        .wait(focused, "the ignored rows gone around the message", |r| {
+            let rows = shown(&r.list);
+            rows.iter()
+                .all(|(_, body)| !body.starts_with("ignored"))
+                .then_some(rows)
+        })
+        .await;
+    ui.pump(std::time::Duration::from_secs(2)).await;
+    assert_eq!(now, around_kept, "the other rows stay, with their IDs");
+    assert_eq!(shown(&ui.replica(focused).list), around_kept);
+    assert_eq!(
+        ui.replica(focused).cleared,
+        focused_cleared,
+        "the focused timeline was cleared"
+    );
+    ui.request::<p::UserUnignore>(
+        Some(&reader),
+        UsersParams {
+            user_ids: vec![ignored.user_id.clone()],
+        },
+    )
+    .await;
 
     drop(ui);
     backend.shutdown().await;

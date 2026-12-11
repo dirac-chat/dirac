@@ -1533,16 +1533,20 @@ impl Active {
             },
             None => (Vec::new(), None),
         };
-        // The room's loaded events stay while the live timeline is shown: a
+        // The room's loaded events stay while any of its timelines is shown: a
         // sync with a gap keeps them and the gap between them and the new
         // events (`gapBefore`), instead of the SDK's unloading all but the
         // newest (a clear the UI would show as the history going and every row
-        // coming again).
-        let held = matches!(params.focus, Focus::Live);
+        // coming again). The room is held for every focus, because a clear of
+        // the room (when the ignored users change, or once it is let go after
+        // one) also empties its pinned and event-focused timelines and loads
+        // them again; held, those change in place.
         let _hold = match &cache {
-            Some((cache, _)) if held => cache.hold().await.ok(),
-            _ => None,
+            Some((cache, _)) => cache.hold().await.ok(),
+            None => None,
         };
+        // Only the live timeline marks its gaps.
+        let marks_gaps = matches!(params.focus, Focus::Live);
         // A thread shown keeps its loaded replies the same way; its
         // back-pagination loads what a gap left out, newest gap first.
         let _thread_hold = match (&params.focus, self.client.event_cache()) {
@@ -1559,7 +1563,7 @@ impl Active {
         let (mut items, mut diffs) = timeline.subscribe().await;
         let inner_gaps = || async {
             match &cache {
-                Some((cache, _)) if held => cache.inner_gaps().await.unwrap_or_default(),
+                Some((cache, _)) if marks_gaps => cache.inner_gaps().await.unwrap_or_default(),
                 _ => Vec::new(),
             }
         };
@@ -1892,7 +1896,7 @@ impl Active {
     /// see `timeline.fillGap`.
     pub(super) async fn fill_gap(&self, params: FillGapParams) -> Result<GapFilled> {
         let room = self.room(&params.room_id)?;
-        // Only the live timeline is held and marks gaps.
+        // Only the live timeline marks gaps.
         if !matches!(params.focus, Focus::Live) {
             return Ok(GapFilled { closed: true });
         }
