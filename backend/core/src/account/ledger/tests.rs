@@ -1186,6 +1186,125 @@ async fn r4_a_sample_counts_while_its_newest_event_is_held() {
     assert!(!lab.count().await.pending);
 }
 
+/// The count never goes back down while nothing reads the room. A sample
+/// taken before a burst, met again once the burst is held, takes the burst
+/// for part of what it counted: the room showed the burst on top of the
+/// sample while the sample's newest event was unloaded by a gap, and keeps
+/// showing it once that event is loaded again, until the room is sampled
+/// again. A message redacted takes its own part off, and a receipt the
+/// rest.
+#[tokio::test]
+async fn r4_a_stale_sample_met_again_takes_nothing_back() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let shown = |lab: &Lab, counting: &Counting| {
+        super::as_unread(&lab.rules, &lab.room(), counting).messages
+    };
+    // The homeserver counts 3: this message and 2 older ones not held.
+    let one = lab.message("$one");
+    lab.sync(vec![one.clone()], (3, 0)).await;
+    lab.sample("$one", Some((3, 0)), json!({}), vec![]).await;
+    let counting = lab.count().await;
+    assert_eq!(shown(&lab, &counting), 3);
+    // A burst after a gap: the sample's newest event is unloaded, and the
+    // last sample's counts stand for what is not held.
+    let two = lab.message("$two");
+    let three = lab.message("$three");
+    lab.sync_with(vec![two, three], (3, 0), Some("gap"), None)
+        .await;
+    let counting = lab.count().await;
+    assert!(counting.pending);
+    assert_eq!(shown(&lab, &counting), 5);
+    // Paged back to the sample's newest event, not to the older ones: the
+    // sample counts again, and takes the burst for part of its 3.
+    lab.history("gap", vec![one], Some("older")).await;
+    // The first page finds only what the store holds, which the next one
+    // loads from there.
+    lab.page_back().await;
+    lab.page_back().await;
+    let counting = lab.count().await;
+    assert!(!counting.pending);
+    assert_eq!(ids(&counting), ["$one", "$two", "$three"]);
+    assert_eq!(
+        counting.counts.notifications + counting.unknown.total,
+        3,
+        "the sample no longer takes the burst in"
+    );
+    assert_eq!(shown(&lab, &counting), 5, "the count went back down");
+    // A message redacted takes its own part off, and only that.
+    let redaction = lab.redaction("$gone", "$two");
+    lab.sync(vec![redaction], (3, 0)).await;
+    let counting = lab.count().await;
+    assert_eq!(ids(&counting), ["$one", "$three"]);
+    assert_eq!(shown(&lab, &counting), 4);
+    // A receipt reads the rest, whatever the sample says.
+    let receipt = lab.receipt("$three", None);
+    lab.sync_with(vec![], (3, 0), None, Some(receipt)).await;
+    let counting = lab.count().await;
+    assert_eq!(shown(&lab, &counting), 0);
+    assert_eq!(counting.floor, None);
+}
+
+/// After a read, the last sample's counts stand until the room is sampled
+/// again, and may still count what was read: the next sample's count is
+/// not held up by them.
+#[tokio::test]
+async fn r4_an_estimate_from_before_a_read_holds_nothing_up() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let shown = |lab: &Lab, counting: &Counting| {
+        super::as_unread(&lab.rules, &lab.room(), counting).messages
+    };
+    // The homeserver counts 4: these two and two older ones not held.
+    let one = lab.message("$one");
+    let two = lab.message("$two");
+    lab.sync_with(vec![one, two], (4, 0), Some("older"), None)
+        .await;
+    lab.sample("$two", Some((4, 0)), json!({}), vec![]).await;
+    assert_eq!(shown(&lab, &lab.count().await), 4);
+    // Read on another device up to a message this one does not hold: the
+    // last sample's counts stand until the room is sampled again.
+    let receipt = lab.receipt("$older", Some("main"));
+    lab.sync_with(vec![], (4, 0), None, Some(receipt.clone()))
+        .await;
+    let counting = lab.count().await;
+    assert_eq!(shown(&lab, &counting), 4);
+    assert_ne!(counting.estimated_at, counting.reads);
+    // Sampled with the read in: the older ones were read.
+    lab.sample("$two", Some((2, 0)), json!({}), vec![receipt])
+        .await;
+    let counting = lab.count().await;
+    assert!(!counting.pending);
+    assert_eq!(shown(&lab, &counting), 2);
+}
+
+/// A count that estimates nothing stands as it is: with the history held
+/// back to the room's start, every unread message is counted one by one,
+/// and what the homeserver's count said of what was not held goes.
+#[tokio::test]
+async fn r4_an_exact_count_replaces_the_estimate() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let shown = |lab: &Lab, counting: &Counting| {
+        super::as_unread(&lab.rules, &lab.room(), counting).messages
+    };
+    // The homeserver counts 3, of which the device holds 1.
+    let one = lab.message("$one");
+    lab.sync_with(vec![one], (3, 0), Some("older"), None).await;
+    lab.sample("$one", Some((3, 0)), json!({}), vec![]).await;
+    assert_eq!(shown(&lab, &lab.count().await), 3);
+    // There was only one more: paged back to the room's start.
+    let zero = lab.message("$zero");
+    lab.history("older", vec![zero], None).await;
+    lab.page_back().await;
+    let counting = lab.count().await;
+    assert!(counting.exact);
+    let mut held = ids(&counting);
+    held.sort();
+    assert_eq!(held, ["$one", "$zero"]);
+    assert_eq!(shown(&lab, &counting), 2);
+}
+
 /// A sample whose receipts are not the ones held (the receipt it counted
 /// from has not come in here yet) does not count until they are.
 #[tokio::test]

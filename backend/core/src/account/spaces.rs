@@ -323,6 +323,7 @@ fn has_unread(count: &ledger::Counting) -> bool {
         || !count.entries.is_empty()
         || count.counts != unread::Counts::default()
         || count.unknown != unread::Unknown::default()
+        || count.floor.is_some()
         || count.server.notifications.unwrap_or_default() > 0
         || count.server.highlights.unwrap_or_default() > 0
 }

@@ -331,6 +331,10 @@ impl Record {
                 receipts: receipts.clone(),
                 frontier: Some(receipts),
                 told: 0,
+                reads: 0,
+                estimated_at: 0,
+                exact: false,
+                floor: None,
             },
             membership,
             parts: self.parts.map(|(main, threads)| Parts {
