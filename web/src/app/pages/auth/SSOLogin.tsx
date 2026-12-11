@@ -1,7 +1,7 @@
 import { Avatar, AvatarImage, Box, Button, Text, color } from 'folds';
 import React, { useEffect, useRef, useState } from 'react';
 import { noteSsoDeparture } from './authHistory';
-import { serverHostAvailable } from '../../../backend/serverHost';
+import { desktopTabHost, serverHostAvailable } from '../../../backend/serverHost';
 
 /** The window single sign-on runs in, where it has one of its own. */
 const SIGN_ON_WINDOW = 'popup,width=520,height=720';
@@ -113,7 +113,7 @@ export function SSOLogin({
 
   return (
     <Box direction="Column" gap="400">
-      {serverHostAvailable() && <SsoFromThisDevice />}
+      {serverHostAvailable() && !desktopTabHost() && <SsoFromThisDevice />}
       {blocked && (
         <Text size="T300" style={{ color: color.Critical.Main }} data-testid="sso-window-blocked">
           The sign-in window could not open. Allow pop-up windows for this site, then try again.
