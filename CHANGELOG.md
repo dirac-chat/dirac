@@ -31,6 +31,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With several accounts signed in, a request to verify comes up whichever account is open and wherever you are in the app, and says which account it is for. Before, it came up only while that account was the open one.
 - In browser tabs of the desktop app and on a Dirac server, closing a tab while its pictures were loading no longer stops the pictures of every other tab until Dirac is restarted.
 - On a Dirac server and in browser tabs of the desktop app, a file whose sending is broken off, as by closing the tab, no longer stays on the disk until the next start.
+- Once a new device is verified, the shield in the sidebar goes away and stays away. Message keys that are still loading, or are checked again, no longer bring it back: Settings > Devices shows how far they are. The shield returns only when something needs you, such as your Recovery Key or verifying the device again.
+- Settings > Devices no longer says that a new device is done while message keys are still missing. Loading a large key backup could be cut off after 30 seconds and looked finished until it was tried again later; it now gets the time it needs and shows as loading until every key is here.
+- A message whose key could not be fetched, because the homeserver did not answer or because another of your devices uploads the key only later, is asked for again by itself and turns readable where it stands.
 
 ## [v2.0.0-alpha.5] - 2026-12-10
 

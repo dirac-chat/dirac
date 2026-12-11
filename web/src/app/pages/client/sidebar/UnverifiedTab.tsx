@@ -1,9 +1,8 @@
-import React, { useEffect, useReducer, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useSetAtom } from 'jotai';
 import { color, Icon, Icons } from 'folds';
 import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
 import * as css from './UnverifiedTab.css';
-import { onSignInsChanged } from '../../../state/signIns';
 import * as railCss from './AccountRail.css';
 import { useAccount, useShownSessionVerification, useStreamValue } from '../../../../backend/hooks';
 import { SettingsModal } from '../../../components/SettingsModal';
@@ -20,11 +19,11 @@ import {
   deviceVerification,
   recoveryNeed,
   unverifiedOtherDevices,
-  verificationCheckDescription,
 } from '../../../features/recovery/recoveryNeed';
 import { openVerificationAtom, signInRequest } from '../../../state/verificationRequest';
 import { useMessageKeys } from '../../../features/recovery/MessageKeysProvider';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
+import { railNeed } from './railNeed';
 import { accountOpening } from '../../../state/backend';
 
 // A fresh login takes a moment to give a new account its identity; the device
@@ -38,59 +37,6 @@ const TOOLTIP: Record<RecoveryNeed, string> = {
   setup: 'Set Up Recovery',
 };
 
-// What stays unknown about other devices claims the rail for this long at
-// most, while the backend checks again several times; Settings > Devices
-// keeps showing it. Nothing the user does can resolve it from the rail.
-const GIVE_UP_MS = 120_000;
-
-/**
- * Since when the other devices of each account have been unresolved, and
- * what was unresolved then (their IDs, or `pending` for a list without a
- * ready snapshot to name them): kept across remounts of the rail, so that
- * the period does not start over with them.
- */
-const unresolvedSince = new Map<string, { key: string; since: number }>();
-
-/**
- * Whether the other devices named by `unresolved` (empty when nothing is
- * unresolved) have been unresolved long enough to be shown, and not so long
- * that showing them stopped: a change of what is unresolved starts over.
- * Read at render from the time it started, so that a change never shows
- * the phase of what was unresolved before.
- */
-function useBoundedAttention(account: string | undefined, unresolved: string) {
-  const id = account ?? '';
-  let entry = unresolvedSince.get(id);
-  if (!unresolved) {
-    unresolvedSince.delete(id);
-    entry = undefined;
-  } else if (entry?.key !== unresolved) {
-    entry = { key: unresolved, since: Date.now() };
-    unresolvedSince.set(id, entry);
-  }
-  const since = entry?.since;
-  const [, rerender] = useReducer((n: number) => n + 1, 0);
-  useEffect(() => {
-    if (since === undefined) return undefined;
-    const now = Date.now();
-    const timers = [since + SETTLE_MS, since + GIVE_UP_MS]
-      .filter((at) => at > now)
-      .map((at) => window.setTimeout(rerender, at - now));
-    return () => timers.forEach((timer) => window.clearTimeout(timer));
-  }, [since]);
-  if (since === undefined) return false;
-  const age = Date.now() - since;
-  return age >= SETTLE_MS && age < GIVE_UP_MS;
-}
-
-// What was unresolved for a sign-in that ended goes, in every view: a later
-// sign-in of the same user starts its own period.
-onSignInsChanged(({ ended }) =>
-  ended.forEach(({ account }) => {
-    unresolvedSince.delete(account);
-  })
-);
-
 function useSettled(account: string | undefined, waiting: boolean) {
   const [settled, setSettled] = useState(false);
   useEffect(() => {
@@ -101,45 +47,6 @@ function useSettled(account: string | undefined, waiting: boolean) {
   }, [account, waiting]);
   return settled;
 }
-
-/**
- * Once this device needs nothing, points to the other devices of the account
- * that are not verified, with their count, and opens Settings > Devices.
- */
-const useOtherDevicesState = (account: string | undefined) => {
-  // The rows as last read, with their trust, also while the list is read
-  // again (the store keeps them, see `keptTrust`): only a sign-in whose list
-  // has said nothing yet is pending.
-  const list = useStreamValue('devices', {}, account);
-  const unknown = list
-    ? list.devices.filter(
-        (device) =>
-          !device.current &&
-          (device.verificationError ||
-            (device.hasKeys !== false && deviceVerification(device) === undefined))
-      )
-    : [];
-  const count = list ? unverifiedOtherDevices(list.devices) : 0;
-  const failed =
-    list?.status === 'error' ||
-    list?.devices.some((device) => !device.current && device.verificationError);
-  const checking =
-    !list ||
-    unknown.some((device) => device.hasKeys !== false && deviceVerification(device) === undefined);
-  const unresolved = list
-    ? unknown
-        .map((device) => device.deviceId)
-        .sort()
-        .join(' ')
-    : 'pending';
-  const shown = useBoundedAttention(account, checking || failed ? unresolved : '');
-  const status = (shown && failed && 'error') || (shown && checking && 'checking') || undefined;
-  const label =
-    (status === 'error' && 'Could not load device keys.') ||
-    (status === 'checking' && 'Device Verification · Loading') ||
-    'Other Devices to Verify';
-  return { count, status, label };
-};
 
 /**
  * Another device of the account asks this one to verify it, or asked and was
@@ -163,8 +70,17 @@ function SignInMark({ expired, onClick }: { expired: boolean; onClick: () => voi
   );
 }
 
+/**
+ * Once this device needs nothing, points to the other devices of the account
+ * that are not verified, with their count, and opens Settings > Devices.
+ * Devices whose trust is not known are told only there.
+ */
 function UnverifiedOthersTab({ account }: { account: string | undefined }) {
-  const { count, status, label } = useOtherDevicesState(account);
+  // The rows as last read, with their trust, also while the list is read
+  // again (the store keeps them, see `keptTrust`).
+  const list = useStreamValue('devices', {}, account);
+  const count = list ? unverifiedOtherDevices(list.devices) : 0;
+  const label = `Other Devices to Verify: ${count}`;
   const [settings, setSettings] = useState(false);
   const closeSettings = () => setSettings(false);
   const openVerification = useSetAtom(openVerificationAtom);
@@ -177,16 +93,14 @@ function UnverifiedOthersTab({ account }: { account: string | undefined }) {
   }
   return (
     <>
-      {(count > 0 || status) && (
+      {count > 0 && (
         <button
           type="button"
           className={railCss.OtherDevice}
           data-testid="unverified-devices-tab"
           data-count={count}
-          data-status={status}
-          data-checking={status === 'checking' || undefined}
-          aria-label={count > 0 ? `${label}: ${count}` : label}
-          title={count > 0 ? `${label}: ${count}` : label}
+          aria-label={label}
+          title={label}
           onClick={() => setSettings(true)}
         >
           <Icon size="50" src={Icons.Monitor} filled />
@@ -215,13 +129,8 @@ export function UnverifiedTab() {
   const verified = deviceVerification(session);
   const { status: keys, acknowledged } = useMessageKeys();
 
-  const checking = verified === undefined;
-  const settled = useSettled(account, checking || current === 'unverified');
-  const visibleNeed = current === 'unverified' && !settled ? undefined : current;
-  const need =
-    (keys && !acknowledged && 'keys') ||
-    visibleNeed ||
-    (checking && settled ? 'checking' : undefined);
+  const settled = useSettled(account, current === 'unverified');
+  const need = railNeed(current, keys, settled, acknowledged);
 
   // The dialog outlives the need: setting recovery up ends the need while
   // the dialog is still showing the key.
@@ -234,16 +143,10 @@ export function UnverifiedTab() {
     setSettingUp(false);
   };
 
-  const critical =
-    need !== 'setup' && need !== 'keys' && (need !== 'checking' || session?.verificationError);
-  let label = need && need !== 'keys' && need !== 'checking' ? TOOLTIP[need] : undefined;
+  const critical = need !== 'setup' && need !== 'keys';
+  let label = need && need !== 'keys' ? TOOLTIP[need] : undefined;
   if (need === 'keys') {
-    label =
-      keys === 'stalled' || keys === 'failed'
-        ? 'Device Verified · Message Keys Need Attention'
-        : 'Device Verified · Loading Message Keys';
-  } else if (need === 'checking') {
-    label = verificationCheckDescription(session?.verificationError);
+    label = 'Device Verified · Message Keys Need Attention';
   } else if (session?.identityReplaced && (need === 'verify' || need === 'unverified')) {
     label = 'Verify This Device Again';
   }
@@ -258,14 +161,13 @@ export function UnverifiedTab() {
         <button
           type="button"
           className={railCss.Shield}
-          data-checking={need === 'checking' || undefined}
           aria-label={label}
           title={label}
           data-testid="recovery-tab"
           data-variant="shield"
           data-need={need}
           data-keys={keys}
-          onClick={() => setDialog(need === 'checking' ? 'devices' : need)}
+          onClick={() => setDialog(need)}
         >
           <Icon size="50" src={Icons.ShieldUser} filled />
         </button>
@@ -281,7 +183,7 @@ export function UnverifiedTab() {
           data-variant="tile"
           data-need={need}
           data-keys={keys}
-          onClick={() => setDialog(need === 'checking' ? 'devices' : need)}
+          onClick={() => setDialog(need)}
         >
           <SidebarItemTooltip tooltip={label}>
             {(triggerRef) => (
@@ -312,8 +214,7 @@ export function UnverifiedTab() {
 
 /**
  * The shield of an account that is not the open one, read from its session
- * alone with the open account's rules: what this device needs for it, or
- * that its verification could not be checked or is still being checked.
+ * alone with the open account's rules: what this device needs for it.
  * Its other devices are counted once it is opened (that needs its device
  * list, which is not kept for an account off the screen).
  */
@@ -353,15 +254,8 @@ function BackgroundAccountShield({ account, onClick }: { account: string; onClic
   // account.
   const session = useShownSessionVerification(account);
   const current = recoveryNeed(session);
-  const checking = deviceVerification(session) === undefined;
-  const settled = useSettled(account, checking || current === 'unverified');
-  let need: RecoveryNeed | 'checking' | undefined =
-    current === 'unverified' && !settled ? undefined : current;
-  let label = need ? TOOLTIP[need as RecoveryNeed] : undefined;
-  if (!need && checking && settled) {
-    need = 'checking';
-    label = verificationCheckDescription(session?.verificationError);
-  }
+  const settled = useSettled(account, current === 'unverified');
+  const need = railNeed(current, undefined, settled);
   if (request && deviceVerification(session)) {
     return (
       <SignInMark
@@ -373,13 +267,13 @@ function BackgroundAccountShield({ account, onClick }: { account: string; onClic
       />
     );
   }
-  if (!need || !label) return null;
+  if (!need || need === 'keys') return null;
+  const label = TOOLTIP[need];
   return (
     <button
       type="button"
       className={railCss.Shield}
       data-damaged={need === 'damaged'}
-      data-checking={need === 'checking' || undefined}
       data-testid="account-shield"
       data-need={need}
       title={label}

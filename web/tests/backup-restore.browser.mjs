@@ -21,6 +21,7 @@ import {
   say,
   signInPrompt,
 } from './support/homeserver.mjs';
+import { keysState, openDevices, restoreOver, watchShield } from './support/messageKeys.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -215,34 +216,24 @@ const run = async () => {
   await eventually(async () => secretStarted !== undefined, PATIENCE);
   const completed = second.locator('[data-testid="recovery-dialog"][data-phase="done"]');
   await completed.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
-  const keysTab = second.locator('[data-testid="recovery-tab"][data-need="keys"]');
-  await keysTab.waitFor(PATIENCE);
-  console.log(
-    'Recovery Key: verified rail after the backup secret was requested (ms)',
-    Date.now() - secretStarted
-  );
   // The prompt is the dialog that says so, without "Continue for now".
   await completed.getByRole('button', { name: 'Done', exact: true }).click();
-  await keysTab.click();
-  const status = second.getByTestId('message-keys-dialog');
-  await status.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
-  assert.equal(await status.getByRole('button', { name: 'Verify', exact: true }).count(), 0);
-  await status.getByRole('button', { name: 'Done', exact: true }).click();
+  // Keys that are on their way are told in Devices, never on the rail.
+  await second.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
+  const rail = await watchShield(second);
+  await openDevices(second, PATIENCE);
+  assert.equal(await keysState(second), 'waiting');
   secret.release();
 
   await eventually(async () => whole.length > 0, PATIENCE);
   await second.reload();
-  await keysTab.waitFor(PATIENCE);
-  await keysTab.click();
-  await status.getByText('Message keys are still loading', { exact: false }).waitFor(PATIENCE);
-  await status.getByRole('button', { name: 'Done', exact: true }).click();
-  await second.getByTestId('account-tab').click();
-  await second.getByRole('button', { name: 'Devices', exact: true }).click();
+  await openDevices(second, PATIENCE);
   const security = second.getByTestId('device-security');
   await security.getByText('Verified', { exact: true }).waitFor(PATIENCE);
   await security.getByText('Message keys are still loading', { exact: false }).waitFor(PATIENCE);
   assert.equal(await security.getByRole('button', { name: 'Verify', exact: true }).count(), 0);
   await second.getByTestId('backup-restore-progress').waitFor(PATIENCE);
+  assert.equal(await keysState(second), 'loading');
   await second.keyboard.press('Escape');
 
   // Inspect a real encrypted row while its key is still in the held backup.
@@ -290,7 +281,7 @@ const run = async () => {
   download.release();
 
   const version = (await outside.get('/room_keys/version')).version;
-  await keysTab.waitFor({ state: 'detached', ...PATIENCE });
+  await restoreOver(second, PATIENCE);
   assert.ok(
     whole.some((asked) => asked.answered),
     'the backup was fetched'
@@ -387,7 +378,7 @@ const run = async () => {
     .click(PATIENCE);
   await security.getByText(firstFailure, { exact: true }).waitFor(PATIENCE);
   await second.keyboard.press('Escape');
-  assert.equal(await second.locator('[data-testid="recovery-tab"][data-keys="failed"]').count(), 0);
+  assert.deepEqual(rail.shields(), [], 'the rail shows no shield once the device is verified');
   await second.getByTestId('timeline').getByText(MESSAGES[0], { exact: true }).waitFor(PATIENCE);
   assert.equal((await outside.get('/room_keys/version')).version, version);
   replaceDownload = undefined;

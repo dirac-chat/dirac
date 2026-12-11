@@ -32,6 +32,7 @@ use matrix_sdk::{
     },
     sleep::sleep,
 };
+use matrix_sdk_ui::sync_service::State as SyncState;
 
 /// The custom value of the state store that holds the version of the backup
 /// Set Up Message Backup made and has not saved the key of to recovery yet.
@@ -42,9 +43,17 @@ const BACKUP_SETUP: &[u8] = b"dirac.backup_setup";
 const BACKUP_RESTORED: &[u8] = b"dirac.backup_restored";
 
 /// How long the automatic restore waits before it tries again after a
-/// failure, at first and at most; the wait doubles with each failure.
-const RESTORE_RETRY_FIRST: Duration = Duration::from_secs(30);
-const RESTORE_RETRY_MOST: Duration = Duration::from_secs(30 * 60);
+/// failure, at first and at most; the wait doubles with each failure. A sync
+/// that runs again (the network is back, the app is in front) ends a wait
+/// longer than `RESTORE_RETRY_RUNNING`.
+const RESTORE_RETRY_FIRST: Duration = Duration::from_secs(5);
+const RESTORE_RETRY_MOST: Duration = Duration::from_secs(10 * 60);
+const RESTORE_RETRY_RUNNING: Duration = Duration::from_secs(30);
+
+/// How many restores in a row may end because the backup changed under them
+/// or its answer was cut short before that is told as a failure: the restore
+/// starts over by itself, and the next one is as good as ever.
+const CUT_SHORT_UNTOLD: u32 = 2;
 
 /// How long the upload of room keys to the backup waits before it is tried
 /// again after a failure, one wait after the other; the last one repeats.
@@ -203,6 +212,27 @@ pub struct Restoring {
     /// Whether the last upload of room keys to the backup failed, see
     /// `upload_watch_task`.
     upload_failed: SharedObservable<bool>,
+    /// Whether a key backup was restored to its end in this sign-in, see
+    /// `KeyBackup::restored`. Never goes back: what the automatic restore
+    /// does afterwards (a new backup, a look that fails) is not shown.
+    complete: SharedObservable<bool>,
+    /// Whether the automatic restore looked at the backup in use and has
+    /// nothing to do with it: restored, or not one it may restore. Until
+    /// then the first restore is shown as under way, also between two tries.
+    nothing_due: SharedObservable<bool>,
+    /// How many restores in a row were cut short, see `CUT_SHORT_UNTOLD`.
+    cut_short: std::sync::atomic::AtomicU32,
+    /// See `KeyBackup::recovering`.
+    recovering: SharedObservable<bool>,
+}
+
+/// While it is held, a Recovery Key is opening recovery.
+pub(super) struct Recovering<'a>(&'a SharedObservable<bool>);
+
+impl Drop for Recovering<'_> {
+    fn drop(&mut self) {
+        self.0.set_if_not_eq(false);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,11 +281,95 @@ impl Default for Restoring {
             availability: SharedObservable::new(BackupAvailability::Unknown),
             availability_changed: Default::default(),
             upload_failed: SharedObservable::new(false),
+            complete: SharedObservable::new(false),
+            nothing_due: SharedObservable::new(false),
+            cut_short: Default::default(),
+            recovering: SharedObservable::new(false),
         }
     }
 }
 
 impl Restoring {
+    pub(super) fn recovering(&self) -> Recovering<'_> {
+        self.recovering.set_if_not_eq(true);
+        Recovering(&self.recovering)
+    }
+
+    /// The restore as the stream shows it: the one running, if it is shown,
+    /// or, until a first one came to its end, the one that is due, so that
+    /// nothing between two tries looks like the end.
+    fn shown(&self, state: BackupState) -> Option<RestoreProgress> {
+        match self.status.get() {
+            RestoreStatus::Loading(progress) => Some(progress),
+            RestoreStatus::Idle
+                if state == BackupState::Enabled
+                    && !self.complete.get()
+                    && !self.nothing_due.get() =>
+            {
+                Some(RestoreProgress::default())
+            }
+            _ => None,
+        }
+    }
+
+    /// Takes in what a restore came to. One nobody `asked` for tells
+    /// nothing once a restore came to its end before, and of what it meets
+    /// before that only what asking again does not mend.
+    fn conclude(
+        &self,
+        asked: bool,
+        restore: &std::result::Result<BackupRestore, RestoreError>,
+        recorded: &Result<()>,
+    ) {
+        use std::sync::atomic::Ordering;
+        let status = restore_status(restore, recorded);
+        let through = restore.is_ok() && recorded.is_ok();
+        let cut_short = match restore {
+            Err(
+                RestoreError::Changed
+                | RestoreError::Incomplete { .. }
+                | RestoreError::Malformed(_),
+            ) => self.cut_short.fetch_add(1, Ordering::SeqCst) < CUT_SHORT_UNTOLD,
+            _ => {
+                self.cut_short.store(0, Ordering::SeqCst);
+                false
+            }
+        };
+        let told_before = self.complete.get();
+        if through {
+            // First, so that no value shows the end as another start.
+            self.complete.set_if_not_eq(true);
+        }
+        if asked {
+            self.status.set(status);
+        } else if told_before {
+            self.settled();
+        } else if through {
+            self.status.set(status);
+        } else {
+            // A failure told stays until a restore comes through.
+            let failed = matches!(self.status.get(), RestoreStatus::Failed(_));
+            // Another backup than this device can use took its place: what is
+            // missing then is the key, which the session's state tells.
+            let not_ours = matches!(
+                restore,
+                Err(RestoreError::NoBackup
+                    | RestoreError::NoKey
+                    | RestoreError::WrongKey
+                    | RestoreError::Untrusted)
+            );
+            match status {
+                RestoreStatus::Failed(_) if !cut_short && !not_ours => {
+                    self.status.set(status);
+                }
+                _ if failed => {}
+                _ => {
+                    self.status.set(RestoreStatus::Idle);
+                }
+            }
+        }
+    }
+
     pub(super) fn clear_recovery_error(&self) {
         self.recovery_error.set_if_not_eq(None);
     }
@@ -373,7 +487,9 @@ pub(super) async fn auto_restore_task(active: Arc<Active>) {
         boxed(backups.state_stream().map(|_| ())),
         boxed(encryption.verification_state().map(|_| ())),
     ]);
+    let mut running = active.sync.state();
     let mut retry = RESTORE_RETRY_FIRST;
+    active.load_restored().await;
     loop {
         let wait = match Box::pin(active.restore_new_backup()).await {
             AutoRestore::Again => continue,
@@ -389,7 +505,21 @@ pub(super) async fn auto_restore_task(active: Arc<Active>) {
         };
         let later = async {
             match wait {
-                Some(wait) => sleep(wait).await,
+                Some(wait) => {
+                    sleep(wait.min(RESTORE_RETRY_RUNNING)).await;
+                    let runs = async {
+                        while let Some(state) = running.next().await {
+                            if matches!(state, SyncState::Running) {
+                                return;
+                            }
+                        }
+                        future::pending::<()>().await
+                    };
+                    tokio::select! {
+                        () = sleep(wait.saturating_sub(RESTORE_RETRY_RUNNING)) => {}
+                        () = runs => {}
+                    }
+                }
                 None => future::pending::<()>().await,
             }
         };
@@ -527,12 +657,18 @@ impl Active {
             boxed(backups.state_stream().map(|_| Change::Other)),
             boxed(self.restoring.status.subscribe().map(|_| Change::Other)),
             boxed(
-                self.restoring
-                    .upload_failed
-                    .subscribe()
-                    .map(|_| Change::Other),
+                select_all([
+                    self.restoring.upload_failed.subscribe(),
+                    self.restoring.complete.subscribe(),
+                    self.restoring.nothing_due.subscribe(),
+                    self.restoring.recovering.subscribe(),
+                ])
+                .map(|_| Change::Other),
             ),
         ]);
+        // Known before anything is shown: a start of the app never shows a
+        // device that has its keys as one that is fetching them.
+        self.load_restored().await;
         let mut upload = Upload::default();
         let mut last = None;
         loop {
@@ -546,10 +682,9 @@ impl Active {
                 state: backup_state(backups.state()),
                 waiting: upload.waiting,
                 upload_failed: self.restoring.upload_failed.get(),
-                restore: match restore {
-                    RestoreStatus::Loading(progress) => Some(progress),
-                    _ => None,
-                },
+                restore: self.restoring.shown(backups.state()),
+                restored: self.restoring.complete.get(),
+                recovering: self.restoring.recovering.get(),
                 restore_failed: matches!(&restore, RestoreStatus::Failed(_)),
                 restore_error: match &restore {
                     RestoreStatus::Failed(message) => message.clone(),
@@ -757,15 +892,42 @@ impl Active {
         Ok(value.and_then(|value| String::from_utf8(value).ok()))
     }
 
+    /// Takes from the store whether a backup was restored in this sign-in,
+    /// see `Restoring::complete`.
+    async fn load_restored(&self) {
+        if self.restoring.complete.get() {
+            return;
+        }
+        match self.restored_backup().await {
+            Ok(Some(_)) => {
+                self.restoring.complete.set_if_not_eq(true);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(error = %error.message, "could not read which key backup was restored");
+            }
+        }
+    }
+
     /// Restores the homeserver's current key backup in the background,
     /// unless this device restored that version before: only one this
     /// device can use, whose key it holds and whose signature it trusts.
     /// The SDK checks the version it restores again, as it downloads it.
     pub(super) async fn restore_new_backup(&self) -> AutoRestore {
-        let backups = self.client.encryption().backups();
-        if backups.state() != BackupState::Enabled {
+        let nothing_due = &self.restoring.nothing_due;
+        if self.client.encryption().backups().state() != BackupState::Enabled {
+            nothing_due.set_if_not_eq(false);
             return AutoRestore::Idle;
         }
+        let outcome = self.look_at_backup().await;
+        if outcome == AutoRestore::Idle {
+            nothing_due.set_if_not_eq(true);
+        }
+        outcome
+    }
+
+    async fn look_at_backup(&self) -> AutoRestore {
+        let backups = self.client.encryption().backups();
         let mut current = match backups.current_backup().await {
             Ok(Some(current)) => current,
             Ok(None) => return AutoRestore::Idle,
@@ -821,10 +983,13 @@ impl Active {
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(error = %error.message, "could not read which key backup was restored");
-                self.restoring.failed(error.message);
+                if !self.restoring.complete.get() {
+                    self.restoring.failed(error.message);
+                }
                 return AutoRestore::Failed;
             }
         }
+        self.restoring.nothing_due.set_if_not_eq(false);
         tracing::info!(version = current.version, "restoring the key backup");
         let run = self.run_restore(RestorePolicy::Trusted).await;
         match (run.restore, run.recorded) {
@@ -853,7 +1018,8 @@ impl Active {
                 tracing::warn!(error = %error.message, "could not restore the key backup");
                 AutoRestore::Failed
             }
-            // Nothing this device may restore by itself now.
+            // Nothing this device may restore by itself now: no backup, or
+            // none it can open or trusts any longer.
             (Err(_), _) => AutoRestore::Idle,
         }
     }
@@ -865,13 +1031,24 @@ impl Active {
     async fn run_restore(&self, policy: RestorePolicy) -> Run {
         let backups = self.client.encryption().backups();
         let status = &self.restoring.status;
-        status.set(RestoreStatus::Loading(RestoreProgress::default()));
+        // What nobody asked for shows its way only until a first restore came
+        // to its end, and never in place of a failure that is told.
+        let asked = policy == RestorePolicy::MatchingKey;
+        let shown = asked
+            || (!self.restoring.complete.get()
+                && !matches!(status.get(), RestoreStatus::Failed(_)));
+        if shown {
+            status.set(RestoreStatus::Loading(RestoreProgress::default()));
+        }
         if let Err(error) = backups.follow_server().await {
             tracing::warn!(%error, "could not compare the backup with the server's");
         }
         // The stream is told about every hundredth of the keys, not each one.
         let last = std::sync::atomic::AtomicUsize::new(0);
         let progress = |done: usize, total: usize| {
+            if !shown {
+                return;
+            }
             let step = (total / 100).max(1);
             let previous = last.load(std::sync::atomic::Ordering::Relaxed);
             if done == total || done < previous || done - previous >= step {
@@ -887,7 +1064,7 @@ impl Active {
             Ok(restore) => self.remember_restore(restore).await,
             Err(_) => Ok(()),
         };
-        status.set(restore_status(&restore, &recorded));
+        self.restoring.conclude(asked, &restore, &recorded);
         let retry = !matches!(
             restore,
             Err(RestoreError::NoBackup
@@ -1124,7 +1301,8 @@ fn restore_status(
         }),
         // The homeserver did not answer, was renewing the session, was busy
         // or failing: nothing wrong with the keys, and the automatic restore
-        // tries again later.
+        // tries again later. Until a first restore came to its end, the
+        // stream goes on showing it as under way (`Restoring::shown()`).
         (Err(RestoreError::Sdk(matrix_sdk::Error::Http(error))), _) if homeserver_failed(error) => {
             RestoreStatus::Idle
         }
@@ -1261,6 +1439,95 @@ fn an_answer_that_cannot_be_read_is_told() {
         ),
         RestoreStatus::Failed(Some(UNREADABLE_ANSWER.to_owned()))
     );
+}
+
+#[cfg(test)]
+fn restored(failed: usize) -> std::result::Result<BackupRestore, RestoreError> {
+    Ok(BackupRestore {
+        version: "1".to_owned(),
+        total: 3,
+        failed,
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn the_first_restore_shows_as_under_way_until_it_came_to_its_end() {
+    let restoring = Restoring::default();
+    let unanswered = || {
+        Err(RestoreError::Sdk(
+            matrix_sdk::HttpError::Transport("cut".to_owned()).into(),
+        ))
+    };
+    // Due, though nothing runs yet, and only once the backup can be used.
+    assert!(restoring.shown(BackupState::Enabled).is_some());
+    assert!(restoring.shown(BackupState::Unknown).is_none());
+    // A download that failed, or was cut short a few times, is not the end.
+    for attempt in [
+        unanswered(),
+        Err(RestoreError::Changed),
+        Err(RestoreError::Incomplete { read: 1, listed: 3 }),
+    ] {
+        restoring
+            .status
+            .set(RestoreStatus::Loading(RestoreProgress {
+                done: 1,
+                total: 3,
+            }));
+        restoring.conclude(false, &attempt, &Ok(()));
+        assert_eq!(restoring.status.get(), RestoreStatus::Idle);
+        assert!(restoring.shown(BackupState::Enabled).is_some());
+        assert!(!restoring.complete.get());
+    }
+    restoring.conclude(false, &restored(0), &Ok(()));
+    assert!(restoring.complete.get());
+    assert!(restoring.shown(BackupState::Enabled).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn after_the_first_restore_nothing_done_by_itself_shows() {
+    let restoring = Restoring::default();
+    restoring.conclude(false, &restored(0), &Ok(()));
+    restoring.nothing_due.set(false);
+    for attempt in [
+        Err(RestoreError::Changed),
+        Err(RestoreError::Changed),
+        Err(RestoreError::Changed),
+        Err(RestoreError::Untrusted),
+        restored(1),
+        restored(0),
+    ] {
+        restoring.conclude(false, &attempt, &Ok(()));
+        assert_eq!(restoring.status.get(), RestoreStatus::Idle);
+        assert!(restoring.shown(BackupState::Enabled).is_none());
+        assert!(restoring.complete.get());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_backup_cut_short_again_and_again_is_told() {
+    let restoring = Restoring::default();
+    let cut = || Err(RestoreError::Incomplete { read: 1, listed: 3 });
+    for _ in 0..CUT_SHORT_UNTOLD {
+        restoring.conclude(false, &cut(), &Ok(()));
+        assert_eq!(restoring.status.get(), RestoreStatus::Idle);
+    }
+    restoring.conclude(false, &cut(), &Ok(()));
+    assert!(matches!(restoring.status.get(), RestoreStatus::Failed(_)));
+    // Told until a restore comes through, not only until the next try.
+    restoring.conclude(
+        false,
+        &Err(RestoreError::Sdk(
+            matrix_sdk::HttpError::Transport("cut".to_owned()).into(),
+        )),
+        &Ok(()),
+    );
+    assert!(matches!(restoring.status.get(), RestoreStatus::Failed(_)));
+    restoring.conclude(false, &restored(0), &Ok(()));
+    assert_eq!(restoring.status.get(), RestoreStatus::Idle);
 }
 
 #[cfg(test)]

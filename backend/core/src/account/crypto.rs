@@ -649,6 +649,7 @@ impl Active {
         // Under the lock a reset's commands hold, from the import on: a reset
         // is never finished for an identity this recovery puts in use.
         let _resetting = self.resetting.lock().await;
+        let _recovering = self.restoring.recovering();
         self.restoring.clear_recovery_error();
         let backup = self.recovery_backup().await;
         let result = self.open_recovery(&params.key).await;

@@ -38,7 +38,6 @@ const browser = engines[browserName]
   : await chromium.launch({ channel: browserName, headless: true });
 const PATIENCE = { timeout: 10_000 };
 // The rail gives verification and device lookups time to settle on sign-in.
-const RAIL_PATIENCE = { timeout: 20_000 };
 const NETWORK = { code: 'network', message: 'no answer' };
 
 /** A verification as the backend shows it. */
@@ -781,112 +780,51 @@ try {
   await currentRow.getByText('Unverified', { exact: true }).waitFor(PATIENCE);
   assert.equal(await securityBadge.innerText(), 'Unverified');
 
-  const rail = await open('rail');
-  await rail.evaluate(() => window.cryptoDialogs.session({ verified: undefined }));
-  await rail
-    .getByRole('button', { name: 'Checking this device’s verification.' })
-    .waitFor(RAIL_PATIENCE);
-  await rail.evaluate(() => window.cryptoDialogs.session({ verificationError: true }));
-  await rail
-    .getByRole('button', { name: 'Could not check this device’s verification.' })
-    .waitFor(PATIENCE);
-  await rail.evaluate(() => {
-    window.cryptoDialogs.session({ verified: true, verificationError: false });
-    window.cryptoDialogs.device('PHONE', { verified: undefined });
-    window.cryptoDialogs.device('TABLET', { verified: false });
-  });
-  const otherReminder = rail.getByTestId('unverified-devices-tab');
-  const oneUnverifiedDevice = otherReminder.and(rail.locator('[data-count="1"]'));
-  await oneUnverifiedDevice.waitFor(PATIENCE);
-  await rail.evaluate(() => window.cryptoDialogs.device('PHONE', { verificationError: true }));
-  await oneUnverifiedDevice
-    .and(rail.getByRole('button', { name: 'Could not load device keys.' }))
-    .waitFor(RAIL_PATIENCE);
-
-  // What stays unknown stops claiming the rail after its bounded recheck,
-  // and Settings > Devices keeps showing it; an unverified device still
-  // claims it, and a device that becomes unknown later does again. The
-  // page's clock, installed before it loads, is advanced until each state
-  // shows.
-  const bounded = await open('rail', { clock: true });
-  const shield = (attributes) =>
-    bounded.locator(`[data-testid="unverified-devices-tab"]${attributes}`);
-  const advanceUntil = async (what, done, step) => {
-    for (let elapsed = 0; elapsed <= 300_000; elapsed += step) {
-      // eslint-disable-next-line no-await-in-loop
-      if (await done()) return elapsed;
-      // eslint-disable-next-line no-await-in-loop
-      await bounded.clock.runFor(step);
-    }
-    throw new Error(`${what}: not within 300 s of the page's clock`);
-  };
+  // The rail points only to what is known and needs the user: not to a check
+  // of this device or another that runs, or that failed. The page's clock,
+  // installed before it loads, is advanced past every wait of the shield.
+  const rail = await open('rail', { clock: true });
+  const ownShield = rail.getByTestId('recovery-tab');
+  const othersShield = rail.getByTestId('unverified-devices-tab');
   /** Advances the clock by `ms`, checking at every second that `check` holds. */
   const holdFor = async (what, ms, check) => {
     for (let elapsed = 0; elapsed < ms; elapsed += 1_000) {
       // eslint-disable-next-line no-await-in-loop
       assert.ok(await check(), `${what}, after ${elapsed} ms`);
       // eslint-disable-next-line no-await-in-loop
-      await bounded.clock.runFor(1_000);
+      await rail.clock.runFor(1_000);
     }
   };
-  const status = (value) => () =>
-    bounded.evaluate((v) => window.cryptoDialogs.devicesStatus(v), value);
-  const noStatus = async () => (await shield('[data-status]').count()) === 0;
-  await bounded.evaluate(() => {
-    window.cryptoDialogs.device('PHONE', { verified: undefined, verificationError: true });
-    window.cryptoDialogs.device('TABLET', { verified: false });
+  const nothing = async () => (await ownShield.count()) + (await othersShield.count()) === 0;
+  await rail.evaluate(() => {
+    window.cryptoDialogs.device('PHONE', { verified: true });
+    window.cryptoDialogs.device('TABLET', { verified: true });
+    window.cryptoDialogs.session({ verified: undefined });
   });
-  await advanceUntil(
-    'the unknown device shown',
-    async () => (await shield('[data-status="error"][data-count="1"]').count()) === 1,
-    1_000
-  );
-  // A refresh passes through a list that is not ready: the count stays, and
-  // the period goes on.
-  await status('checking')();
-  await holdFor(
-    'the count kept while the list refreshes',
-    5_000,
-    async () => (await shield('[data-count="1"]').count()) === 1
-  );
-  await status('ready')();
-  const givenUp = await advanceUntil('the unknown device given up', noStatus, 1_000);
-  assert.ok(
-    givenUp >= 100_000 && givenUp < 112_000,
-    `given up ${givenUp} ms after it was shown, a refresh included`
-  );
-  assert.equal(await shield('[data-count="1"]').count(), 1, 'the unverified device still counts');
-  // The same failure, alternating between a failed and a loading list, does
-  // not come back.
-  const alternating = ['error', 'checking', 'error', 'ready'];
-  for (let i = 0; i < alternating.length; i += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    await status(alternating[i])();
-    // eslint-disable-next-line no-await-in-loop
-    await holdFor(`nothing shown again (${alternating[i]})`, 15_000, noStatus);
-  }
-  await bounded.evaluate(() => window.cryptoDialogs.device('TABLET', { verified: true }));
-  await advanceUntil('the shield gone', async () => (await shield('').count()) === 0, 1_000);
-  await bounded.evaluate(() => window.cryptoDialogs.device('TABLET', { verified: undefined }));
-  await advanceUntil(
-    'a device unknown later shown',
-    async () => (await shield('[data-status="error"]').count()) === 1,
-    1_000
-  );
-  // A list read again after one that left nothing unresolved keeps showing
-  // that: nothing claims the rail while the list, or its stream, starts over.
-  const nothing = async () => (await shield('').count()) === 0;
-  await bounded.evaluate(() => {
-    window.cryptoDialogs.device('PHONE', { verified: true, verificationError: false });
+  await rail.clock.runFor(1_000);
+  await holdFor('nothing shown while this device is checked', 15_000, nothing);
+  await rail.evaluate(() => window.cryptoDialogs.session({ verificationError: true }));
+  await holdFor('nothing shown after the check failed', 15_000, nothing);
+  await rail.evaluate(() => {
+    window.cryptoDialogs.session({ verified: true, verificationError: false });
+    window.cryptoDialogs.device('PHONE', { verified: undefined, verificationError: true });
+  });
+  await holdFor('nothing shown for a device that could not be checked', 15_000, nothing);
+  await rail.evaluate(() => window.cryptoDialogs.device('TABLET', { verified: false }));
+  await rail.clock.runFor(1_000);
+  const oneUnverified = async () =>
+    (await othersShield.and(rail.locator('[data-count="1"]')).count()) === 1;
+  await holdFor('one unverified device counted', 3_000, oneUnverified);
+  await rail.evaluate(() => window.cryptoDialogs.devicesStatus('checking'));
+  await holdFor('the count kept while the list refreshes', 5_000, oneUnverified);
+  await rail.evaluate(() => {
+    window.cryptoDialogs.devicesStatus('ready');
     window.cryptoDialogs.device('TABLET', { verified: true });
   });
-  await advanceUntil('nothing to show', nothing, 1_000);
-  await status('checking')();
-  await holdFor('nothing shown while the list is read again', 15_000, nothing);
-  await bounded.evaluate(() => window.cryptoDialogs.gap('devices'));
+  await rail.clock.runFor(1_000);
+  await rail.evaluate(() => window.cryptoDialogs.gap('devices'));
   await holdFor('nothing shown while the stream starts over', 15_000, nothing);
-  await bounded.evaluate(() => window.cryptoDialogs.resume('devices'));
-  await status('ready')();
+  await rail.evaluate(() => window.cryptoDialogs.resume('devices'));
 
   const signIn = await open('sign-in');
   const damage = signIn.getByTestId('identity-damaged');

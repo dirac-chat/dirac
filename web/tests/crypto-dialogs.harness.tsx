@@ -143,7 +143,14 @@ const devices = backend.value(
 const backup = backend.value(
   'keyBackup',
   {},
-  { state: 'enabled', waiting: 0, uploadFailed: false, restoreFailed: false }
+  {
+    state: 'enabled',
+    waiting: 0,
+    uploadFailed: false,
+    restoreFailed: false,
+    restored: false,
+    recovering: false,
+  }
 );
 backend.handle('crypto.backupInfo', () =>
   Promise.resolve({

@@ -29,9 +29,31 @@ test('backup restore has its own status during download, import, and failure', (
   const importing = { ...enabled, restore: { done: 10, total: 100 } };
   assert.equal(messageKeysStatus(recovered, downloading), 'loading');
   assert.equal(messageKeysStatus(recovered, importing), 'loading');
-  assert.equal(messageKeysStatus(recovered, importing, true), 'stalled');
+  assert.equal(messageKeysStatus(recovered, importing, true), 'loading');
   assert.equal(messageKeysStatus(recovered, { ...enabled, restoreFailed: true }), 'failed');
   assert.equal(messageKeysStatus(recovered, enabled), undefined);
+});
+
+test('message keys once restored never show as loading or waiting again', () => {
+  const restored = { ...enabled, backupAvailable: true, restored: true } as const;
+  for (const session of [recovered, waiting])
+    for (const state of ['unknown', 'enabling', 'resuming', 'downloading', 'enabled'] as const)
+      for (const restore of [undefined, { done: 0, total: 0 }, { done: 3, total: 9 }])
+        assert.equal(messageKeysStatus(session, { ...restored, state, restore }), undefined);
+  assert.equal(messageKeysStatus(recovered, { ...restored, restoreFailed: true }), undefined);
+  // A new backup whose key did not come needs the user again.
+  assert.equal(messageKeysStatus(waiting, { ...restored, state: 'unknown' }, true), 'stalled');
+  assert.equal(messageKeysStatus(waiting, { ...restored, state: 'enabled' }, true), undefined);
+});
+
+test('a Recovery Key being opened is waited for, however long it takes', () => {
+  const opening = {
+    ...enabled,
+    state: 'unknown',
+    backupAvailable: true,
+    recovering: true,
+  } as const;
+  assert.equal(messageKeysStatus(waiting, opening, true), 'waiting');
 });
 
 const failedRecovery = {

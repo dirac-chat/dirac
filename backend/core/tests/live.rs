@@ -3429,7 +3429,9 @@ async fn each_key_backup_is_restored_once_by_itself() {
         json!(newest),
         "the newest backup is the homeserver's"
     );
-    restore_over(&mut second, &me).await;
+    // What is restored by itself after the first one shows nowhere: it gets
+    // the time for the few keys there are.
+    second.pump(std::time::Duration::from_secs(15)).await;
 
     // Neither is restored again after a restart.
     drop(second);
@@ -3438,6 +3440,124 @@ async fn each_key_backup_is_restored_once_by_itself() {
     let (second_backend, second) = restart(&second_dir, &me).await;
     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
     assert_eq!(gate.whole_backup_asked().len(), 4, "restored again");
+
+    drop(second);
+    second_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// The first restore of the key backup on a device is shown as under way
+/// until every key is here: while the homeserver takes longer than half a
+/// minute to send the backup, which is asked for once, and after a
+/// connection lost on the way, which is made up for by itself. Once it is
+/// over the device stays so: another backup that takes the place of the
+/// first is restored without a word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_backup_is_shown_restored_only_once_it_is_and_stays_so() {
+    use std::time::Duration;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = accounts
+        .get(17)
+        .expect("the eighteenth account is reserved for the backup restore tests");
+    let _turn = BACKUP_ACCOUNT.lock().await;
+
+    let first_dir = data_dir("restore-slow-first");
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let me = login(&mut first, &homeserver, account).await;
+    delete_every_backup(&mut first, &me).await;
+    let recovery_key = hold_recovery(&mut first, &me, &account.password).await;
+    let room_id = diary(&mut first, &me).await;
+    every_key_backed_up(&mut first, &me).await;
+    drop(first);
+    first_backend.shutdown().await;
+    drop(first_backend);
+
+    // The second device gets its keys only from the whole backup. The
+    // first request for it loses its connection, the next one is answered
+    // late.
+    let gate = UploadGate::start(&homeserver).await;
+    gate.refuse_single_keys(true);
+    gate.cut_whole_backup(1);
+    gate.hold_whole_backup(true);
+    let second_dir = data_dir("restore-slow-second");
+    let second_backend = start(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
+    assert_eq!(login(&mut second, &gate.url, account).await, me);
+    let backup = second
+        .subscribe::<p::KeyBackupStream>(Some(&me), Empty {})
+        .await;
+    second
+        .request::<p::CryptoRecover>(
+            Some(&me),
+            RecoverParams {
+                key: recovery_key.clone(),
+            },
+        )
+        .await;
+    // What the stream said since the restore first showed, without the
+    // values that show it under way.
+    let shown_over = |ui: &Ui| -> Vec<Value> {
+        ui.replica(backup)
+            .values
+            .iter()
+            .skip_while(|value| !value["restore"].is_object())
+            .filter(|value| !value["restore"].is_object())
+            .cloned()
+            .collect()
+    };
+    gate.wait_whole_backup_asked(2).await;
+    let since = tokio::time::Instant::now();
+    while since.elapsed() < Duration::from_secs(45) {
+        second.pump(Duration::from_millis(500)).await;
+    }
+    assert_eq!(
+        shown_over(&second),
+        Vec::<Value>::new(),
+        "the restore shows as over before the keys came"
+    );
+    assert_eq!(
+        gate.whole_backup_asked().len(),
+        2,
+        "a slow answer is waited for, not asked for again"
+    );
+    gate.hold_whole_backup(false);
+    restore_over(&mut second, &me).await;
+    read_diary(&mut second, &me, &room_id).await;
+    assert_eq!(gate.whole_backup_asked().len(), 2);
+
+    // A new backup takes the place of the first: its restore, which the
+    // homeserver answers late, shows nowhere, after a restart either.
+    let over = |value: &Value| value["restore"].is_null() && value["restored"] == true;
+    gate.hold_whole_backup(true);
+    let before = second.replica(backup).values.len();
+    replace_backup(&mut second, &me, &recovery_key).await;
+    gate.wait_whole_backup_asked(3).await;
+    second.pump(Duration::from_secs(2)).await;
+    let later = second.replica(backup).values[before..].to_vec();
+    assert!(
+        later.iter().all(over),
+        "a restored device shows a restore: {later:?}"
+    );
+    drop(second);
+    second_backend.shutdown().await;
+    drop(second_backend);
+    let (second_backend, mut second) = restart(&second_dir, &me).await;
+    let backup = second
+        .subscribe::<p::KeyBackupStream>(Some(&me), Empty {})
+        .await;
+    gate.wait_whole_backup_asked(4).await;
+    second.pump(Duration::from_secs(2)).await;
+    let values = second.replica(backup).values.clone();
+    assert!(
+        !values.is_empty() && values.iter().all(over),
+        "a restored device shows a restore after a restart: {values:?}"
+    );
+    gate.hold_whole_backup(false);
 
     drop(second);
     second_backend.shutdown().await;
@@ -5641,7 +5761,9 @@ async fn restore_over(ui: &mut Ui, user: &str) {
         .subscribe::<p::KeyBackupStream>(Some(user), Empty {})
         .await;
     ui.wait(backup, "the restore to be over", |r| {
-        (r.value.get("restore").is_none_or(Value::is_null) && r.value["state"] == "enabled")
+        (r.value.get("restore").is_none_or(Value::is_null)
+            && r.value["restored"] == true
+            && r.value["state"] == "enabled")
             .then_some(())
     })
     .await;
@@ -22099,6 +22221,9 @@ async fn raw_get(ui: &mut Ui, account: &str, path: String) -> Value {
 }
 
 /// Deletes every key backup version of the account, newest first.
+/// One may be the backup this device made as it signed in: the restore looks
+/// at the homeserver, so that the device knows it is gone and recovery makes
+/// another, before an upload finds out and turns the backup off.
 async fn delete_every_backup(ui: &mut Ui, account: &str) {
     let mut backup = backup_and_recovery(ui, account).await.0;
     for _ in 0..20 {
@@ -22118,6 +22243,9 @@ async fn delete_every_backup(ui: &mut Ui, account: &str) {
         backup = backup_and_recovery(ui, account).await.0;
     }
     assert!(backup.is_null(), "every key backup is deleted: {backup}");
+    let _ = ui
+        .try_request::<p::CryptoRestoreBackup>(Some(account), Empty {})
+        .await;
 }
 
 /// What a reset replaces besides the identity: the key backup and the
@@ -23734,6 +23862,9 @@ struct UploadGate {
     /// passed.
     whole_backup_held: tokio::sync::watch::Sender<bool>,
     whole_backup_answer: Arc<std::sync::Mutex<Option<String>>>,
+    /// How many more requests for every room key of a backup lose their
+    /// connection, as on a network that goes away.
+    whole_backup_cuts: Arc<std::sync::atomic::AtomicU32>,
     /// The backup versions every room key was asked for of, in order.
     whole_backup_asked: tokio::sync::watch::Sender<Vec<String>>,
     /// What the gate answers for the homeserver's account management
@@ -23776,6 +23907,7 @@ impl UploadGate {
             single_keys_refused: Default::default(),
             whole_backup_held: tokio::sync::watch::channel(false).0,
             whole_backup_answer: Default::default(),
+            whole_backup_cuts: Default::default(),
             whole_backup_asked: tokio::sync::watch::channel(Vec::new()).0,
             auth_metadata: Default::default(),
             backup_version_refused: Default::default(),
@@ -23936,6 +24068,13 @@ impl UploadGate {
         self.whole_backup_held.send_replace(held);
     }
 
+    /// Ends the connection of the next `count` requests for every room key
+    /// of a backup without an answer.
+    fn cut_whole_backup(&self, count: u32) {
+        self.whole_backup_cuts
+            .store(count, std::sync::atomic::Ordering::SeqCst);
+    }
+
     fn answer_whole_backup(&self, body: Option<Value>) {
         *self.whole_backup_answer.lock().unwrap() = body.map(|body| body.to_string());
     }
@@ -24084,6 +24223,14 @@ impl UploadGate {
                     .to_owned();
                 self.whole_backup_asked
                     .send_modify(|asked| asked.push(version));
+                let cut = self.whole_backup_cuts.try_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |cuts| cuts.checked_sub(1),
+                );
+                if cut.is_ok() {
+                    return Ok(());
+                }
                 let mut held = self.whole_backup_held.subscribe();
                 if held.wait_for(|held| !*held).await.is_err() {
                     return Ok(());

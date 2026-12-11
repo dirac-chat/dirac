@@ -172,10 +172,23 @@ pub struct KeyBackup {
     pub waiting: u64,
     /// The last upload failed. It is tried again when new keys arrive.
     pub upload_failed: bool,
-    /// How far the restore of the key backup has come, while it runs.
+    /// How far the first restore of the key backup on this device has come,
+    /// or one that was asked for: there from the moment the first one is due
+    /// until every key is here, also while a try that failed on its way
+    /// waits for the next (0 of 0). What is restored by itself later does not
+    /// show here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub restore: Option<RestoreProgress>,
+    /// A key backup was restored to its end since this device signed in. It
+    /// stays so: a new backup is restored by itself, and the key of a
+    /// message that cannot be read is fetched on its own.
+    #[serde(default)]
+    pub restored: bool,
+    /// A Recovery Key is opening the account's recovery now: the backup's
+    /// key may still be on its way.
+    #[serde(default)]
+    pub recovering: bool,
     /// The last restore or check for a restorable backup failed.
     #[serde(default)]
     pub restore_failed: bool,

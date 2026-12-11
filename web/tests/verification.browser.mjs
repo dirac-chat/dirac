@@ -23,6 +23,7 @@ import {
   signInPrompt,
   waitForLinkPreviewsOff,
 } from './support/homeserver.mjs';
+import { closeDevices, keysState, openDevices } from './support/messageKeys.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -202,28 +203,27 @@ const ask = async (from, to, { fromSidebar = false } = {}) => {
   return asked;
 };
 
-const checkWaitingForKeys = async (page, method, done, heldBefore, checkStall = false) => {
-  const keysTab = page.locator('[data-testid="recovery-tab"][data-need="keys"]');
-  await keysTab.waitFor(PATIENCE);
-  console.log(
-    `${method}: verified rail after the verification dialog said Done (ms)`,
-    Date.now() - done
-  );
+/**
+ * While the key of the backup is on its way, Devices says so and the rail
+ * shows nothing. `checkStall`: once it has not come for two minutes, the
+ * rail asks for the Recovery Key.
+ */
+const checkWaitingForKeys = async (page, heldBefore, checkStall = false) => {
+  await page.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
   await eventually(async () => encryptedHeld > heldBefore, PATIENCE);
+  await openDevices(page, PATIENCE);
+  assert.equal(await keysState(page), 'waiting');
+  await closeDevices(page, PATIENCE);
+  assert.equal(await page.getByTestId('recovery-tab').count(), 0);
   if (checkStall) {
-    await page.locator('[data-testid="recovery-tab"][data-keys="stalled"]').waitFor(PATIENCE);
-  }
-  await keysTab.click();
-  const status = page.getByTestId('message-keys-dialog');
-  if (checkStall) {
-    await status.getByText('taking longer than expected', { exact: false }).waitFor(PATIENCE);
+    await page
+      .locator('[data-testid="recovery-tab"][data-keys="stalled"]')
+      .click({ timeout: 180_000 });
+    const status = page.getByTestId('message-keys-dialog');
+    await status.getByText('has not arrived', { exact: false }).waitFor(PATIENCE);
     await status.getByRole('button', { name: 'Enter Recovery Key', exact: true }).waitFor(PATIENCE);
-  } else {
-    await status
-      .getByText('Waiting for the keys needed to read your messages', { exact: false })
-      .waitFor(PATIENCE);
+    await status.getByRole('button', { name: 'Done', exact: true }).click();
   }
-  await status.getByRole('button', { name: 'Done', exact: true }).click();
   releaseSecrets();
 };
 
@@ -334,7 +334,6 @@ const run = async () => {
   await dialogOf(first).getByRole('button', { name: 'They Match' }).click();
   await inPhase(first, 'done').getByText('is verified').waitFor(PATIENCE);
   await inPhase(second, 'done').getByText('This device is verified').waitFor(PATIENCE);
-  const sasDone = Date.now();
   await dialogOf(first).getByRole('button', { name: 'Done' }).click();
   await dialogOf(second).getByRole('button', { name: 'Done' }).click();
   await dialogOf(first).waitFor({ state: 'detached', ...PATIENCE });
@@ -343,7 +342,7 @@ const run = async () => {
   assert.deepEqual(await needsOfFirst(), [], 'the first device stayed verified throughout');
   await first.getByTestId('sign-in-request').waitFor({ state: 'detached', ...PATIENCE });
 
-  await checkWaitingForKeys(second, 'Emoji', sasDone, 0, true);
+  await checkWaitingForKeys(second, 0, true);
 
   // The second device takes the account's secrets and reads the message
   // where it stands.
@@ -666,11 +665,10 @@ const run = async () => {
     await dialogOf(first).getByRole('button', { name: 'Yes' }).click();
     await inPhase(first, 'done').getByText('is verified').waitFor(PATIENCE);
     await inPhase(fourth, 'done').getByText('This device is verified').waitFor(PATIENCE);
-    const qrDone = Date.now();
     assert.equal(answers.length, 2, `${answers}`);
     assert.equal(answers[0], answers[1], 'the answer went again as it was');
     await dialogOf(fourth).getByRole('button', { name: 'Done' }).click();
-    await checkWaitingForKeys(fourth, 'QR', qrDone, heldBefore);
+    await checkWaitingForKeys(fourth, heldBefore);
     await fourth.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
     await openVault(fourth);
     await fourth.getByTestId('timeline').getByText(SECRET).waitFor(PATIENCE);

@@ -21,6 +21,7 @@ import {
   say,
   signInPrompt,
 } from './support/homeserver.mjs';
+import { restoreOver } from './support/messageKeys.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -151,6 +152,12 @@ const run = async () => {
       { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
     ],
   });
+  // Shown at once, the message reaches the homeserver a moment later.
+  const sealedEvent = (room) =>
+    eventually(
+      async () => (await outside.latest(room)).find((event) => event.type === 'm.room.encrypted'),
+      PATIENCE
+    );
   const roomRow = (page) =>
     page.locator(`[data-room-id="${vault}"]:not([data-testid])`).getByText('Tide log', {
       exact: true,
@@ -172,8 +179,7 @@ const run = async () => {
   await first.getByTestId('room-title').getByText('Tide log', { exact: true }).waitFor(PATIENCE);
   await say(first, QUESTION);
   await first.getByTestId('timeline').getByText(QUESTION, { exact: true }).waitFor(PATIENCE);
-  const sealed = (await outside.latest(vault)).find((event) => event.type === 'm.room.encrypted');
-  assert.ok(sealed, 'the question has an encrypted server event');
+  const sealed = await sealedEvent(vault);
   // A second question in another room, under a key of its own.
   await first
     .locator(`[data-room-id="${pier}"]:not([data-testid])`)
@@ -182,8 +188,7 @@ const run = async () => {
   await first.getByTestId('room-title').getByText('Pier log', { exact: true }).waitFor(PATIENCE);
   await say(first, QUESTION2);
   await first.getByTestId('timeline').getByText(QUESTION2, { exact: true }).waitFor(PATIENCE);
-  const sealed2 = (await outside.latest(pier)).find((event) => event.type === 'm.room.encrypted');
-  assert.ok(sealed2, 'the second question has an encrypted server event');
+  const sealed2 = await sealedEvent(pier);
   await eventually(async () => {
     const version = await outside.get('/room_keys/version').catch(() => undefined);
     return version && version.count > 1;
@@ -245,9 +250,7 @@ const run = async () => {
   await second.getByTestId('room-title').getByText('Pier log', { exact: true }).waitFor(PATIENCE);
   await eventually(async () => heldFetches > 0, PATIENCE);
   download.release();
-  await second
-    .locator('[data-testid="recovery-tab"][data-need="keys"]')
-    .waitFor({ state: 'detached', ...PATIENCE });
+  await restoreOver(second, PATIENCE);
 
   // The fetch answers after the keys came: its line shows the question,
   // without the room being opened again.

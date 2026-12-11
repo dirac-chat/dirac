@@ -253,11 +253,6 @@ export const OtherDevice = style([
   },
 ]);
 
-// Not known yet, or could not be checked: the shield, dimmed.
-globalStyle(`${Shield}[data-checking=true] > svg`, {
-  opacity: 0.55,
-});
-
 // The account's own avatar, "framed": squarer corners than a space and a
 // hairline drawn over the inside of its edge.
 export const AccountAvatar = style({

@@ -11,7 +11,6 @@
 // never used encryption; see the README.
 
 import assert from 'node:assert/strict';
-import crypto from 'node:crypto';
 import http from 'node:http';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import {
@@ -22,6 +21,8 @@ import {
   say,
   signInPrompt,
 } from './support/homeserver.mjs';
+import { extraKeys } from './support/backupKeys.mjs';
+import { closeDevices, keysState, openDevices, watchShield } from './support/messageKeys.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -48,66 +49,6 @@ const UNREADABLE =
 const errors = [];
 const consoleLines = [];
 const pages = [];
-
-const unpadded = (bytes) => Buffer.from(bytes).toString('base64').replace(/=+$/, '');
-const publicBytes = (key) => key.export({ format: 'der', type: 'spki' }).subarray(-32);
-const X25519_PREFIX = Buffer.from('302a300506032b656e032100', 'hex');
-
-/**
- * Backup entries for `count` new Megolm sessions spread over `rooms`,
- * encrypted to the backup's `publicKey` as the spec's
- * `m.megolm_backup.v1.curve25519-aes-sha2` says, keyed by room.
- */
-const extraKeys = (publicKey, rooms, count) => {
-  const backupKey = crypto.createPublicKey({
-    key: Buffer.concat([X25519_PREFIX, Buffer.from(publicKey, 'base64')]),
-    format: 'der',
-    type: 'spki',
-  });
-  const ephemeral = crypto.generateKeyPairSync('x25519');
-  const shared = crypto.diffieHellman({ privateKey: ephemeral.privateKey, publicKey: backupKey });
-  const keys = Buffer.from(crypto.hkdfSync('sha256', shared, Buffer.alloc(1), Buffer.alloc(0), 80));
-  const [aesKey, macKey, iv] = [keys.subarray(0, 32), keys.subarray(32, 64), keys.subarray(64)];
-  const sessionData = (plaintext) => {
-    const cipher = crypto.createCipheriv('aes-256-cbc', aesKey, iv);
-    return {
-      ephemeral: unpadded(publicBytes(ephemeral.publicKey)),
-      ciphertext: unpadded(Buffer.concat([cipher.update(plaintext), cipher.final()])),
-      // The MAC of the scheme covers an empty message.
-      mac: unpadded(crypto.createHmac('sha256', macKey).digest().subarray(0, 8)),
-    };
-  };
-  const senderKey = unpadded(publicBytes(crypto.generateKeyPairSync('x25519').publicKey));
-  const claimed = unpadded(publicBytes(crypto.generateKeyPairSync('ed25519').publicKey));
-  const entries = {};
-  for (let i = 0; i < count; i += 1) {
-    // An exported session: version 1, index 0, a ratchet, its signing key,
-    // whose public half is the session's ID.
-    const signing = publicBytes(crypto.generateKeyPairSync('ed25519').publicKey);
-    const exported = Buffer.concat([
-      Buffer.from([1, 0, 0, 0, 0]),
-      crypto.randomBytes(128),
-      signing,
-    ]);
-    const room = rooms[i % rooms.length];
-    entries[room] ??= { sessions: {} };
-    entries[room].sessions[unpadded(signing)] = {
-      first_message_index: 0,
-      forwarded_count: 0,
-      is_verified: false,
-      session_data: sessionData(
-        JSON.stringify({
-          algorithm: 'm.megolm.v1.aes-sha2',
-          sender_key: senderKey,
-          session_key: unpadded(exported),
-          sender_claimed_keys: { ed25519: claimed },
-          forwarding_curve25519_key_chain: [],
-        })
-      ),
-    };
-  }
-  return entries;
-};
 
 /**
  * A gate in front of the homeserver, for the second device: the whole
@@ -348,26 +289,24 @@ const run = async () => {
   const completed = second.locator('[data-testid="recovery-dialog"][data-phase="done"]');
   await completed.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
   await completed.getByRole('button', { name: 'Done', exact: true }).click();
+  await second.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
+  const rail = await watchShield(second);
   await eventually(async () => downloads.length > 0, PATIENCE);
-  const loading = second.locator('[data-testid="recovery-tab"][data-need="keys"]');
 
-  // The keys stored so far, as the Message Keys dialog shows them.
+  // The keys stored so far, as Devices shows them.
   const storedNow = async () => {
     const text = await second
-      .getByTestId('message-keys-dialog')
+      .getByTestId('backup-restore-progress')
+      .first()
       .innerText({ timeout: 1000 })
       .catch(() => '');
     const restoring = /Restoring:\s*\d+%\s*([\d,]+)\s*\//.exec(text);
     return restoring ? Number(restoring[1].replace(/,/g, '')) : undefined;
   };
-  const openStatus = async () => {
-    if ((await second.getByTestId('message-keys-dialog').count()) > 0) return;
-    await loading.click({ timeout: 2000 }).catch(() => undefined);
-  };
+  await openDevices(second, PATIENCE);
   let before = 0;
   await eventually(
     async () => {
-      await openStatus();
       before = (await storedNow()) ?? before;
       return before > ADDED_KEYS / 2;
     },
@@ -382,52 +321,26 @@ const run = async () => {
   await second.reload();
   await eventually(async () => asked > 1, PATIENCE);
   // The status is opened while the backup's answer waits; then it is sent.
-  await eventually(async () => {
-    await openStatus();
-    return (await second.getByTestId('message-keys-dialog').count()) > 0;
-  }, PATIENCE);
+  await openDevices(second, PATIENCE);
+  assert.equal(await keysState(second), 'loading');
   holding = undefined;
   release();
   await eventually(async () => downloads.length > 1, PATIENCE);
   const seen = [];
   await eventually(
     async () => {
-      if ((await loading.count()) === 0) return true;
-      await openStatus();
+      if ((await keysState(second)) === 'complete') return true;
       const stored = await storedNow();
       if (stored !== undefined) seen.push(stored);
       return false;
     },
     { timeout: 300_000, every: 100 }
   );
-  await second.keyboard.press('Escape');
+  await closeDevices(second, PATIENCE);
   console.log('Resume: progress after the reload', JSON.stringify(seen.slice(0, 12)));
   const climbed = seen.filter((stored) => stored > 1000 && stored < before / 2);
   assert.deepEqual(climbed, [], 'the restore did not start over after the reload');
   assert.ok(seen.length > 0, 'the restore showed its progress after the reload');
-  // The status ends by itself. If it does not, what it says is printed, so
-  // that a run that meets it leaves its state behind.
-  await eventually(async () => (await loading.count()) === 0, {
-    timeout: 300_000,
-    every: 500,
-  }).catch(async () => {
-    const tab = second.getByTestId('recovery-tab');
-    const state = {
-      need: await tab.getAttribute('data-need', { timeout: 1000 }).catch(() => null),
-      keys: await tab.getAttribute('data-keys', { timeout: 1000 }).catch(() => null),
-    };
-    await tab.click({ timeout: 2000 }).catch(() => undefined);
-    const dialog = await second
-      .getByTestId('message-keys-dialog')
-      .innerText({ timeout: 2000 })
-      .catch(() => '');
-    assert.fail(
-      `the message keys status stayed after the restore: ${JSON.stringify(state)} ${dialog.replace(
-        /\s+/g,
-        ' '
-      )}`
-    );
-  });
   console.log('Resume: restore over after the download (ms)', Date.now() - downloads[0]);
 
   // Each room, opened for the first time, is readable on that visit.
@@ -457,7 +370,9 @@ const run = async () => {
   await second.getByTestId('account-tab').waitFor(PATIENCE);
   await second.waitForTimeout(15_000);
   assert.equal(downloads.length, 2, 'no third restore after a reload');
-  assert.equal(await loading.count(), 0, 'no message keys status after a reload');
+  await openDevices(second, PATIENCE);
+  assert.equal(await keysState(second), 'complete', 'no message keys status after a reload');
+  assert.deepEqual(rail.shields(), [], 'the rail shows no shield once the device is verified');
   assert.deepEqual(errors, []);
 };
 

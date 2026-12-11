@@ -14,11 +14,47 @@ import {
   useStreamValue,
   useShownSessionVerification,
 } from '../../../backend/hooks';
-import { MessageKeysStatus, messageKeysStatus } from './messageKeys';
+import { MessageKeysStatus, backupKeyMissing, messageKeysStatus } from './messageKeys';
 
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupChoice } from './backupChoice';
 
-const STALL_MS = 30_000;
+// The key of the backup comes from another device while this one syncs: the
+// user is asked for the Recovery Key once it has not come for so long.
+const STALL_TICK_MS = 5_000;
+const STALL_TICKS = 24;
+// How many ticks each sign-in has waited, kept across account switches.
+const waitedTicks = new Map<string, number>();
+
+/** Whether `missing` has lasted for two minutes of syncing. */
+function useStalled(id: string, known: boolean, missing: boolean, syncing: boolean) {
+  const [stalledFor, setStalledFor] = useState<string | undefined>(() =>
+    (waitedTicks.get(id) ?? 0) >= STALL_TICKS ? id : undefined
+  );
+  useEffect(() => {
+    if (known && !missing) {
+      waitedTicks.delete(id);
+      setStalledFor(undefined);
+      return undefined;
+    }
+    const waited = waitedTicks.get(id) ?? 0;
+    if (waited >= STALL_TICKS) {
+      setStalledFor(id);
+      return undefined;
+    }
+    if (!missing || !syncing) return undefined;
+    const timer = window.setInterval(() => {
+      const ticks = (waitedTicks.get(id) ?? 0) + 1;
+      waitedTicks.set(id, ticks);
+      if (ticks >= STALL_TICKS) {
+        setStalledFor(id);
+        window.clearInterval(timer);
+      }
+    }, STALL_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [id, known, missing, syncing]);
+  return stalledFor === id;
+}
+
 // The provider remounts on account switches. Keep the last acknowledgment
 // for each account while its failure remains on the backend's stream.
 const acknowledgedFailures = new Map<string, string>();
@@ -49,20 +85,14 @@ export function MessageKeysProvider({ children }: { children: ReactNode }) {
   const choice = useStreamValue('accountData', { type: KEY_BACKUP_EVENT }, account);
   const oldChoice = useStreamValue('accountData', { type: BACKUP_DISABLED_EVENT }, account);
   const off = backupChoice(choice, oldChoice) ?? true;
-  const status = messageKeysStatus(session, backup, false, off);
-  const waiting = status === 'waiting' || status === 'loading';
-  const done = backup?.restore?.done;
-  const total = backup?.restore?.total;
-  const backupState = backup?.state;
-  const [stalled, setStalled] = useState(false);
-  useEffect(() => {
-    setStalled(false);
-    if (!waiting) return undefined;
-    const timer = window.setTimeout(() => setStalled(true), STALL_MS);
-    return () => window.clearTimeout(timer);
-  }, [account, waiting, status, done, total, backupState]);
+  const stalled = useStalled(
+    `${account} ${signIn}`,
+    typeof backup?.backupAvailable === 'boolean' && session?.verified === true,
+    backupKeyMissing(session, backup, off),
+    session?.sync === 'running'
+  );
   const shown = messageKeysStatus(session, backup, stalled, off);
-  const progress = shown === 'loading' || shown === 'stalled' ? backup?.restore : undefined;
+  const progress = shown === 'loading' ? backup?.restore : undefined;
   const error = shown === 'failed' ? backup?.recoveryError ?? backup?.restoreError : undefined;
   const partial = off ? undefined : backup?.restorePartial;
   const failure =
