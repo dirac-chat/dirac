@@ -18,6 +18,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - On a Dirac server that pre-fetches, an encrypted picture sent without a thumbnail gets one made on the server, so the timeline loads a small picture instead of the whole file. It is made in a separate process with no access to files or the network, kept encrypted like the rest, deleted with its message, and never sent to the homeserver. A picture that cannot be made smaller is shown as it is and not tried again.
 - On a Dirac server that pre-fetches, a picture in an encrypted room that arrives before the key to read it is now fetched once the key comes, instead of not at all.
+- In the web client, pictures are asked for again more gently when the homeserver is overloaded: one request checks whether it answers again before the others try, and a picture you scrolled away from is no longer fetched again.
 - A file that was uploading when the homeserver ended your session for a moment is sent once the session comes back, instead of failing, or in the browser being lost.
 - Messages from someone you ignore no longer show in a thread you open later, or in the pinned messages list. The pin itself stays, and the message comes back in its place if you stop ignoring them.
 - A browser without Web Locks is told that Dirac cannot run there, instead of letting an older and a newer version of Dirac in two tabs use the same account at once.
