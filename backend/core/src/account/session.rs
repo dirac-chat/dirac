@@ -1197,12 +1197,15 @@ mod tests {
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_fetch_under_way_does_not_undo_a_name_changed_here() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         use serde_json::json;
 
         let slow = Arc::new(AtomicBool::new(false));
         let held = slow.clone();
+        // Reads that reached the homeserver while it is slow.
+        let slow_reads = Arc::new(AtomicUsize::new(0));
+        let reads = slow_reads.clone();
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |r| {
             if !r.path.starts_with("/_matrix/client/v3/profile/") {
                 return None;
@@ -1210,6 +1213,7 @@ mod tests {
             match r.method.as_str() {
                 "GET" => {
                     if held.load(Ordering::SeqCst) {
+                        reads.fetch_add(1, Ordering::SeqCst);
                         // Under way while the name changes.
                         std::thread::sleep(Duration::from_millis(1500));
                     }
@@ -1234,7 +1238,15 @@ mod tests {
             let active = active.clone();
             tokio::spawn(async move { active.refresh_profile().await })
         };
-        sleep(Duration::from_millis(300)).await;
+        // The read must be under way before the name changes; under load
+        // a fixed pause can end before it was even sent.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while slow_reads.load(Ordering::SeqCst) == 0 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the read reached the homeserver");
         // The user's change, as `profile.setDisplayName` makes it.
         let name = active
             .set_display_name(dirac_protocol::profile::SetDisplayNameParams {
