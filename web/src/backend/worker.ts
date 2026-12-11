@@ -505,8 +505,9 @@ const { locks } = scope.navigator;
 /** Takes the worker's lock, and runs the backend while it holds it. */
 const takeOver = () => {
   if (!locks) {
-    // Without Web Locks nothing tells two builds apart; the old way. Nor
-    // two tabs' dedicated workers of the same account.
+    // Without Web Locks no tab starts a worker (`claimBackend`): nothing
+    // would tell two builds apart, nor two tabs' dedicated workers of the
+    // same account. Kept for a worker started some other way.
     run('onconnect' in scope)
       .then(started, failed)
       .finally(started);

@@ -973,10 +973,13 @@ export class WebTransport implements Transport {
 
 /**
  * Whether this tab may run the backend: `mine` when it does, `taken` when
- * another tab already does, `unsupported` when this browser can keep the
- * backend to one tab neither by sharing it (shared workers) nor by taking
- * turns (Web Locks): two tabs would each run an account, and each renew its
- * sign-in in turn with a token the other already used.
+ * another tab already does, `unsupported` when this browser has no Web
+ * Locks. Without them, two tabs' dedicated workers would each run an
+ * account, and each renew its sign-in in turn with a token the other already
+ * used; and even with shared workers, an older build's worker and a newer
+ * one's would run the same account at once (a shared worker is one per
+ * script), each writing to its stores and each finding there what the other
+ * wrote. Every browser the build is made for has Web Locks.
  */
 export type BackendClaim = 'mine' | 'taken' | 'unsupported';
 
@@ -984,13 +987,13 @@ export type BackendClaim = 'mine' | 'taken' | 'unsupported';
 let claimed: Promise<BackendClaim> | undefined;
 
 /**
- * For browsers without shared workers: whether this tab may run the backend.
+ * Whether this tab may run the backend; with shared workers, every tab may.
  * The claim lasts as long as the tab, so a start after a failed one (Retry)
  * finds this tab holding it already.
  */
 export const claimBackend = (): Promise<BackendClaim> => {
-  if (sharedWorkersAvailable()) return Promise.resolve('mine');
   if (!navigator.locks) return Promise.resolve('unsupported');
+  if (sharedWorkersAvailable()) return Promise.resolve('mine');
   if (!claimed) {
     const claim = new Promise<BackendClaim>((resolve) => {
       navigator.locks.request('dirac-backend-owner', { ifAvailable: true }, (lock) => {

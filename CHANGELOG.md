@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Messages from someone you ignore no longer show in a thread you open later, or in the pinned messages list. The pin itself stays, and the message comes back in its place if you stop ignoring them.
+- A browser without Web Locks is told that Dirac cannot run there, instead of letting an older and a newer version of Dirac in two tabs use the same account at once.
 - The pinned messages list changes in place when a message is pinned or unpinned, instead of emptying and loading again.
 - A room opened on one message (a jump or a link) keeps the messages it shows when you ignore someone: only theirs go.
 - In the web client, what a tab was loading or saving when a new version opened in another tab is now finished on the new version instead of failing. Only an action that must not happen twice, such as creating a room, says that it may or may not have been done.
