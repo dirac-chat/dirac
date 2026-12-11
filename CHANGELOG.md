@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Search shows its first results as soon as either this device's index or the homeserver answers, instead of waiting for the slower of the two. Results that come later go in where their order puts them without moving the one under your pointer or at the top of the list, and the header says "Searching…" until the first results arrive instead of "0+ total results".
+
 ## [v2.0.0-alpha.5] - 2026-12-10
 
 - The room's header, with its search bar, runs across the whole room above the member list and the search results, which start below it, instead of the search bar looking like the top of the member list.

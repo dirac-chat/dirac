@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, ReactNode, useCallback, useMemo, useState } from 'react';
+import React, { MouseEventHandler, ReactNode, memo, useCallback, useMemo, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import {
@@ -232,7 +232,7 @@ function ResultReply({
   );
 }
 
-export function SearchResultGroup({
+function SearchResultGroupView({
   room,
   direct,
   highlights,
@@ -650,3 +650,7 @@ export function SearchResultGroup({
     </Box>
   );
 }
+
+// Drawn again only when its own props change: a list of many groups is
+// not drawn anew as a search runs beside it.
+export const SearchResultGroup = memo(SearchResultGroupView);

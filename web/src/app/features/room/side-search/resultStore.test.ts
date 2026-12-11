@@ -95,11 +95,29 @@ test('oldest first and by relevance keep their own order', () => {
   oldest.merge([row('!a', '$5', 5), row('!a', '$1', 1)]);
   oldest.merge([row('!a', '$3', 3)]);
   assert.deepEqual(ids(oldest), ['$1', '$3', '$5']);
+  // By relevance: one from each search in turn, the slower one's rows put
+  // in their turn as they come.
   const rank = new ResultStore('q', 'rank');
-  rank.merge([row('!a', '$1', 1), row('!b', '$9', 9, 1)]);
-  rank.merge([row('!a', '$5', 5)]);
-  // By relevance, as the rows were released: later rows go below.
-  assert.deepEqual(ids(rank), ['$1', '$9', '$5']);
+  rank.merge([
+    { ...row('!a', '$1', 1), place: 0 },
+    { ...row('!a', '$5', 5), place: 1 },
+  ]);
+  assert.deepEqual(ids(rank), ['$1', '$5']);
+  rank.merge([
+    { ...row('!b', '$9', 9, 1), place: 0 },
+    { ...row('!b', '$8', 8, 1), place: 1 },
+  ]);
+  assert.deepEqual(ids(rank), ['$1', '$9', '$5', '$8']);
+});
+
+test('the slower search never holds the list back: its rows go in where their time puts them', () => {
+  const store = new ResultStore('q', 'newest');
+  // This device's index answers first.
+  store.merge([row('!v', '$6', 6), row('!v', '$2', 2)]);
+  assert.deepEqual(ids(store), ['$6', '$2']);
+  // The homeserver, seconds later: newer, between and older rows.
+  store.merge([row('!q', '$9', 9, 1), row('!q', '$4', 4, 1), row('!q', '$1', 1, 1)]);
+  assert.deepEqual(ids(store), ['$9', '$6', '$4', '$2', '$1']);
 });
 
 test('an edit found stands for the message it edits', () => {

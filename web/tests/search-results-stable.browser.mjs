@@ -207,12 +207,26 @@ const run = async () => {
     sent.push({ id, roomId, who });
     return id;
   };
+  // The words of the late homeserver's step first, on their own: a room's
+  // latest message is the one this device surely indexes at once.
+  // eslint-disable-next-line no-restricted-syntax
+  for (const roomId of encryptedRooms) {
+    // eslint-disable-next-line no-await-in-loop
+    await friend.send(roomId, 'lantern in the vault');
+  }
+  await p.waitForTimeout(3_000);
   // eslint-disable-next-line no-restricted-syntax
   for (const roomId of encryptedRooms) {
     // eslint-disable-next-line no-await-in-loop
     await say(friend, roomId, 'beacon in the vault');
     // eslint-disable-next-line no-await-in-loop
     await say(me, roomId, 'beacon answered from the vault');
+  }
+  // Newer than those of the vaults: the homeserver's rows go above them.
+  // eslint-disable-next-line no-restricted-syntax
+  for (const roomId of publicRooms.slice(0, 6)) {
+    // eslint-disable-next-line no-await-in-loop
+    await friend.send(roomId, 'lantern on the quay');
   }
 
   await p.locator(`[data-id="${space}"]`).first().click();
@@ -247,11 +261,13 @@ const run = async () => {
 
   // Messages keep coming, in rooms of both kinds, while the faults change.
   let talking = true;
+  // Held while a step times the search itself.
+  let quiet = false;
   const talk = (async () => {
     for (let n = 0; talking; n += 1) {
       const roomId = n % 3 === 0 ? encryptedRooms[n % ENCRYPTED_ROOMS] : publicRooms[n % 24];
       // eslint-disable-next-line no-await-in-loop
-      await say(n % 2 ? me : friend, roomId, `beacon live ${n}`).catch(() => {});
+      if (!quiet) await say(n % 2 ? me : friend, roomId, `beacon live ${n}`).catch(() => {});
       // eslint-disable-next-line no-await-in-loop
       await new Promise((resolve) => {
         setTimeout(resolve, 700);
@@ -351,9 +367,95 @@ const run = async () => {
   const columnRoot = '[data-testid="search-column"]';
   await sampleList('beside the room', columnRoot, scrollIn(columnRoot));
 
+  // The slower search never holds the list back: with the homeserver's
+  // answer 5 s late, the rows of this device's index show at once (within
+  // a second on the development server, which draws far slower than a build),
+  // and the homeserver's, newer, go in above them without moving the row
+  // on screen. Timed with no message coming meanwhile, after what the
+  // steps before set going has settled.
+  quiet = true;
+  await p.waitForTimeout(3_000);
+  proxy.faults = { delayMs: [5_000, 5_000], paths: /\/search/ };
+  await p.mouse.move(5, 5);
+  await bar().click();
+  await bar().fill('lantern');
+  await p.evaluate((vaults) => {
+    const state = { first: null, kind: null };
+    /** @type {any} */ (window).__lantern = state;
+    const start = performance.now();
+    const look = () => {
+      const rows = [
+        ...document.querySelectorAll('[data-testid="search-column"] [data-testid="search-result"]'),
+      ].filter((row) => row.textContent?.includes('lantern'));
+      if (rows.length > 0) {
+        state.first = Math.round(performance.now() - start);
+        state.kind = rows.some((row) =>
+          vaults.includes(row.closest('[data-room-id]')?.getAttribute('data-room-id'))
+        )
+          ? 'index'
+          : 'homeserver';
+        return;
+      }
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  }, encryptedRooms);
+  await bar().press('Enter');
+  await eventually(
+    async () => (await p.evaluate(() => /** @type {any} */ (window).__lantern.first)) !== null,
+    PATIENCE
+  );
+  const firstRows = await p.evaluate(() => ({ .../** @type {any} */ (window).__lantern }));
+  check(
+    firstRows.first <= 1_000 && firstRows.kind === 'index',
+    "the index's rows show within a second while the homeserver is late",
+    firstRows
+  );
+  const lanternRow = (kind) =>
+    p.evaluate(
+      ({ vaults, want }) => {
+        const rows = [
+          ...document.querySelectorAll(
+            '[data-testid="search-column"] [data-testid="search-result"]'
+          ),
+        ].filter((row) => row.textContent?.includes('lantern'));
+        const row = rows.find(
+          (candidate) =>
+            vaults.includes(candidate.closest('[data-room-id]')?.getAttribute('data-room-id')) ===
+            (want === 'index')
+        );
+        return row
+          ? {
+              id: row.getAttribute('data-event-id'),
+              top: Math.round(row.getBoundingClientRect().top),
+            }
+          : null;
+      },
+      { vaults: encryptedRooms, want: kind }
+    );
+  await p.waitForTimeout(300);
+  const held = await lanternRow('index');
+  await eventually(async () => (await lanternRow('homeserver')) !== null, PATIENCE).catch(() => {});
+  await p.waitForTimeout(300);
+  const after = await p.evaluate((id) => {
+    const row = document.querySelector(
+      `[data-testid="search-column"] [data-testid="search-result"][data-event-id="${id}"]`
+    );
+    return row ? Math.round(row.getBoundingClientRect().top) : null;
+  }, held?.id);
+  const late = await lanternRow('homeserver');
+  check(
+    held !== null && late !== null && after !== null && Math.abs(after - held.top) <= 2,
+    'the late rows go in without moving the row on screen',
+    { held, after, late }
+  );
+  proxy.faults = {};
+  quiet = false;
+
   // A failed search says so beside the rows it keeps, and Retry reads it again.
   proxy.faults = { tooManyShare: 1, paths: /\/search/ };
   await bar().click();
+  await bar().fill('beacon');
   await bar().press('Enter');
   const missing = column.getByTestId('search-some-missing');
   const said = await missing.waitFor({ timeout: 30_000 }).then(

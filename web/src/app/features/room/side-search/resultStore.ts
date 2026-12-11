@@ -43,7 +43,7 @@ export const rowKey = (item: ResultItem): string => {
     : item.event.event_id;
 };
 
-type Entry = { row: StoredRow; ts: number; seq: number };
+type Entry = { row: StoredRow; ts: number; seq: number; place: number };
 
 export class ResultStore {
   /** The query the store holds the results of. */
@@ -195,6 +195,7 @@ export class ResultStore {
         row: { key, roomId: incoming.roomId, item: incoming.item, side: incoming.side },
         ts: incoming.item.event.origin_server_ts,
         seq: this.#seq,
+        place: incoming.place ?? Number.MAX_SAFE_INTEGER,
       };
       this.#entries.set(key, entry);
       this.#ordered.splice(this.#placeOf(entry), 0, entry);
@@ -283,7 +284,12 @@ export class ResultStore {
   /** Where a new entry goes: after every entry its order puts before it. */
   #placeOf(entry: Entry): number {
     const before = (a: Entry, b: Entry): boolean => {
-      if (this.order === 'rank') return a.seq < b.seq;
+      // By relevance: each search's best first, one from each in turn.
+      if (this.order === 'rank') {
+        if (a.place !== b.place) return a.place < b.place;
+        if (a.row.side !== b.row.side) return a.row.side < b.row.side;
+        return a.seq < b.seq;
+      }
       if (a.ts !== b.ts) return this.order === 'newest' ? a.ts > b.ts : a.ts < b.ts;
       return a.seq < b.seq;
     };

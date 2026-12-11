@@ -1,5 +1,6 @@
 import React, {
   RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -30,6 +31,7 @@ import { PageHero, PageHeroEmpty, PageHeroSection } from '../../../components/pa
 import { Settings, SettingsPages } from '../../settings';
 import {
   MessageSearchParams,
+  ResultItem,
   SearchOrderBy,
   SearchOrderOldest,
   historyFilling,
@@ -437,6 +439,15 @@ export function MergedSearch({
   const shown = current.answered || !before ? current : before;
   const shownVersion = useSyncExternalStore(shown.subscribe, shown.getVersion);
   const stale = shown !== current;
+  // The query whose rows are on screen, as their groups are given it: kept
+  // with its store, so that a new query's words do not draw them again.
+  const queries = useRef(
+    new WeakMap<ResultStore, { term?: string; debugFilter: typeof debugFilter }>()
+  );
+  [current, shown].forEach((store) => {
+    if (!queries.current.has(store)) queries.current.set(store, { term, debugFilter });
+  });
+  const shownQuery = queries.current.get(shown) ?? { term, debugFilter };
   useLayoutEffect(() => showStore(list, shown), [list, shown]);
 
   // Where this list was left, when it is shown again with its store still
@@ -486,10 +497,20 @@ export function MergedSearch({
   // cannot apply left out page after page): read further when asked.
   const lastPublic = publicData?.pages[publicData.pages.length - 1];
   const publicPaused = !!lastPublic?.bounded && !!homeserver.hasNextPage;
-  // The rows of the answers that can go into the store now: a row is let in
-  // once nothing still unread on either side can come before it, so that
-  // rows come in at the end (or, new messages, at the top) rather than
-  // among rows already shown.
+  // Every row either search answered goes into the store at once, where
+  // its order puts it: the list never waits for the slower search. The
+  // merge of the two answers says only which search to read further.
+  const arrived = useMemo(
+    () =>
+      answers.flatMap((data, side) =>
+        (data?.pages.flatMap((page) => page.groups) ?? [])
+          .flatMap((group) => group.items.map((item) => ({ roomId: group.roomId, item, side })))
+          // By relevance, a row's turn: its place among its own search's.
+          .map((row, place) => ({ ...row, place }))
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [encryptedData, publicData]
+  );
   const released = useMemo(
     () => {
       const mergeSides = sides.map((side, index) => {
@@ -538,7 +559,7 @@ export function MergedSearch({
   // of its rooms the homeserver checked its rows.
   useLayoutEffect(() => {
     current.merge(
-      released.rows,
+      arrived,
       answers.flatMap((data) => data?.pages.flatMap((page) => page.highlights) ?? [])
     );
     if (encryptedData) {
@@ -688,6 +709,21 @@ export function MergedSearch({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [again]);
 
+  /** The row the list keeps where it stands on the screen as rows come in. */
+  const heldRow = useRef<PlaceAnchor | undefined>(undefined);
+  /** The row under the pointer, when it is over the list. */
+  const pointedRow = useRef<string | undefined>(undefined);
+  const rowToHold = (scroll: HTMLElement): PlaceAnchor | undefined => {
+    const pointed = pointedRow.current && rowOf(scroll, pointedRow.current);
+    if (pointed) {
+      return {
+        eventId: pointedRow.current as string,
+        offset: pointed.getBoundingClientRect().top - scroll.getBoundingClientRect().top,
+      };
+    }
+    return topRow(scroll);
+  };
+
   // Where the list is: written into the address as the cursor once
   // scrolling has rested, and kept for the way back to it.
   const placeNow = useRef<{ scrollTop: number; anchor?: PlaceAnchor }>({
@@ -709,6 +745,7 @@ export function MergedSearch({
     };
     const onScroll = () => {
       placeNow.current = { scrollTop: scroll.scrollTop, anchor: topRow(scroll) };
+      if (!holding.current) heldRow.current = rowToHold(scroll);
       clearTimeout(timer);
       timer = setTimeout(settled, CURSOR_SETTLE_MS);
     };
@@ -719,15 +756,35 @@ export function MergedSearch({
     };
   }, [scrollRef, bound]);
 
-  // Rows that come in above the top row on screen (new messages, at the top
-  // of a list newest first) leave it where it stands: the list is moved by
-  // as much as they pushed it down, before the browser paints.
+  // Rows that come in above or below the row being looked at (the one under
+  // the pointer, else the first one on screen) leave it where it stands on
+  // the screen: the list is moved by as much as they pushed it, before the
+  // browser paints. Nothing shown is taken out or put in another order.
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return undefined;
+    const point = (event: PointerEvent) => {
+      const row = (event.target as Element | null)?.closest?.('[data-testid="search-result"]');
+      pointedRow.current = row?.getAttribute('data-event-id') ?? undefined;
+      if (!holding.current) heldRow.current = rowToHold(scroll);
+    };
+    const leave = () => {
+      pointedRow.current = undefined;
+      if (!holding.current) heldRow.current = rowToHold(scroll);
+    };
+    scroll.addEventListener('pointermove', point, { passive: true });
+    scroll.addEventListener('pointerleave', leave);
+    return () => {
+      scroll.removeEventListener('pointermove', point);
+      scroll.removeEventListener('pointerleave', leave);
+    };
+  }, [scrollRef, bound]);
   const placedStore = useRef(shown);
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return;
-    const { anchor } = placeNow.current;
-    if (placedStore.current === shown && anchor && !holding.current && scroll.scrollTop > 8) {
+    const anchor = heldRow.current;
+    if (placedStore.current === shown && anchor && !holding.current) {
       const row = rowOf(scroll, anchor.eventId);
       if (row) {
         const off =
@@ -736,6 +793,7 @@ export function MergedSearch({
       }
     }
     if (!holding.current) {
+      heldRow.current = rowToHold(scroll);
       placeNow.current = {
         scrollTop: scroll.scrollTop,
         anchor: scroll.scrollTop > 8 ? topRow(scroll) : undefined,
@@ -806,9 +864,48 @@ export function MergedSearch({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const runKeys = useMemo(() => new Map<string, string>(), [shown]);
   const shownRows = shown.rows;
+  // A group whose rows did not change keeps its list of them, so that it is
+  // not drawn again when rows come in elsewhere.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const runItems = useMemo(() => new Map<string, ResultItem[]>(), [shown]);
   const runs = useMemo(
-    () => runsOf(shownRows, runKeys).map((run) => ({ ...run, items: run.rows.map((r) => r.item) })),
-    [shownRows, runKeys]
+    () =>
+      runsOf(shownRows, runKeys).map((run) => {
+        const items = run.rows.map((r) => r.item);
+        const had = runItems.get(run.key);
+        const kept =
+          had && had.length === items.length && had.every((item, i) => item === items[i])
+            ? had
+            : items;
+        runItems.set(run.key, kept);
+        return { ...run, items: kept };
+      }),
+    [shownRows, runKeys, runItems]
+  );
+  // A result opened: the room at it, and the list's place kept for the way
+  // back. One function for every group, so that none is drawn again for it.
+  const open = useRef<(roomId: string, eventId: string, threadRootId?: string) => void>(undefined);
+  open.current = (roomId, eventId, threadRootId) => {
+    const scroll = scrollRef.current;
+    if (scroll) {
+      placeNow.current = {
+        scrollTop: scroll.scrollTop,
+        anchor: topRow(scroll, eventId),
+      };
+    }
+    // Back, or a reload, comes to it.
+    writeCursor(eventId);
+    if (asPage) navigateRoom(roomId, eventId, undefined, threadRootId);
+    else {
+      navigateRoom(roomId, eventId, undefined, threadRootId, {
+        search: sideSearchCarried(location.search, eventId),
+      });
+    }
+  };
+  const onOpen = useCallback(
+    (roomId: string, eventId: string, threadRootId?: string) =>
+      open.current?.(roomId, eventId, threadRootId),
+    []
   );
   const nothingSearched = !encryptedOn && !publicOn;
   const nothingAsked = !term && !filtered;
@@ -1033,26 +1130,10 @@ export function MergedSearch({
               room={room}
               direct={mDirects.has(run.roomId)}
               highlights={shown.highlights}
-              searchTerm={term}
+              searchTerm={shownQuery.term}
               items={run.items}
-              onOpen={(roomId, eventId, threadRootId) => {
-                const scroll = scrollRef.current;
-                if (scroll) {
-                  placeNow.current = {
-                    scrollTop: scroll.scrollTop,
-                    anchor: topRow(scroll, eventId),
-                  };
-                }
-                // Back, or a reload, comes to it.
-                writeCursor(eventId);
-                if (asPage) navigateRoom(roomId, eventId, undefined, threadRootId);
-                else {
-                  navigateRoom(roomId, eventId, undefined, threadRootId, {
-                    search: sideSearchCarried(location.search, eventId),
-                  });
-                }
-              }}
-              debugFilter={debugFilter}
+              onOpen={onOpen}
+              debugFilter={shownQuery.debugFilter}
               showReplyContext
               compactHeader={!asPage}
               narrow={!asPage}

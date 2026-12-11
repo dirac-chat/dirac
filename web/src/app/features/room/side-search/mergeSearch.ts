@@ -5,7 +5,13 @@
 import type { ResultGroup, ResultItem } from '../../message-search/useMessageSearch';
 import type { StoredRow } from './resultStore';
 
-export type MergeRow = { roomId: string; item: ResultItem; side: number };
+export type MergeRow = {
+  roomId: string;
+  item: ResultItem;
+  side: number;
+  /** By relevance: the row's place among its own search's rows. */
+  place?: number;
+};
 
 export type MergeSide = {
   /** The pages loaded so far, newest first. */
