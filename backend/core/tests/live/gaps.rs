@@ -14,6 +14,11 @@ use dirac_protocol::{
     timeline::Direction,
 };
 
+/// The accounts only these tests use: the presence tests count what reaches
+/// theirs (`PRESENCE_ACCOUNTS`), and these tests sign in, join rooms and
+/// ignore users. The first two tests share a writer.
+const GAP_ACCOUNTS: std::ops::Range<usize> = 39..45;
+
 /// What the timeline shows: (item ID, message text), oldest first.
 fn shown(list: &[Value]) -> Vec<(String, String)> {
     messages(list)
@@ -154,12 +159,15 @@ async fn an_open_room_keeps_its_rows_over_a_gap_and_fills_it_in_place() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 30, "this test needs its own two accounts");
-    let writer = OtherClient::login(&homeserver, &accounts[29]).await;
+    assert!(
+        accounts.len() >= GAP_ACCOUNTS.end,
+        "this test needs accounts {GAP_ACCOUNTS:?}"
+    );
+    let writer = OtherClient::login(&homeserver, &accounts[GAP_ACCOUNTS.start]).await;
     let dir = data_dir("gap-kept");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let reader = login(&mut ui, &homeserver, &accounts[28]).await;
+    let reader = login(&mut ui, &homeserver, &accounts[GAP_ACCOUNTS.start + 1]).await;
 
     let created = json_of(
         writer
@@ -344,12 +352,15 @@ async fn an_open_room_keeps_its_rows_over_a_sync_started_again() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 30, "this test needs its own two accounts");
-    let writer = OtherClient::login(&homeserver, &accounts[29]).await;
+    assert!(
+        accounts.len() >= GAP_ACCOUNTS.end,
+        "this test needs accounts {GAP_ACCOUNTS:?}"
+    );
+    let writer = OtherClient::login(&homeserver, &accounts[GAP_ACCOUNTS.start]).await;
     let dir = data_dir("gap-restart");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let reader = login(&mut ui, &homeserver, &accounts[17]).await;
+    let reader = login(&mut ui, &homeserver, &accounts[GAP_ACCOUNTS.start + 2]).await;
     let texts: Vec<_> = (0..BEFORE)
         .map(|index| (&writer, format!("before {index}")))
         .collect();
@@ -407,15 +418,15 @@ async fn ignoring_someone_takes_their_rows_out_of_an_open_room_in_place() {
         return;
     };
     assert!(
-        accounts.len() >= 31,
-        "this test needs its own three accounts"
+        accounts.len() >= GAP_ACCOUNTS.end,
+        "this test needs accounts {GAP_ACCOUNTS:?}"
     );
-    let writer = OtherClient::login(&homeserver, &accounts[27]).await;
-    let ignored = OtherClient::login(&homeserver, &accounts[30]).await;
+    let writer = OtherClient::login(&homeserver, &accounts[GAP_ACCOUNTS.start + 3]).await;
+    let ignored = OtherClient::login(&homeserver, &accounts[GAP_ACCOUNTS.start + 4]).await;
     let dir = data_dir("gap-ignore");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let reader = login(&mut ui, &homeserver, &accounts[26]).await;
+    let reader = login(&mut ui, &homeserver, &accounts[GAP_ACCOUNTS.start + 5]).await;
     let texts: Vec<_> = (0..20)
         .map(|index| {
             if index % 3 == 1 {

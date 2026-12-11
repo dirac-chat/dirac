@@ -8,6 +8,11 @@
 
 use super::tokio;
 use super::*;
+
+/// The accounts only these tests use. The presence tests count what reaches
+/// theirs (`PRESENCE_ACCOUNTS`), and a Dirac signed in here tells presence
+/// and joins rooms, so these tests keep to accounts of their own.
+const PREFETCH_ACCOUNTS: std::ops::Range<usize> = 34..39;
 use dirac_core::{
     host::Host as _,
     prefetch::{Format, Pool, Service, Settings, meter::Period},
@@ -149,15 +154,23 @@ async fn media_others_post_is_prefetched_as_it_arrives() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 28, "this test needs accounts 26 and 27");
+    assert!(
+        accounts.len() >= PREFETCH_ACCOUNTS.end,
+        "this test needs accounts {PREFETCH_ACCOUNTS:?}"
+    );
     let sender_dir = data_dir("prefetch-sender");
     let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
     let mut sender_ui = Ui::connect(&sender_backend);
-    let sender = login(&mut sender_ui, &homeserver, &accounts[27]).await;
+    let sender = login(
+        &mut sender_ui,
+        &homeserver,
+        &accounts[PREFETCH_ACCOUNTS.start + 1],
+    )
+    .await;
     let dir = data_dir("prefetch");
     let (backend, host, service) = start_prefetching(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let me = login(&mut ui, &homeserver, &accounts[26]).await;
+    let me = login(&mut ui, &homeserver, &accounts[PREFETCH_ACCOUNTS.start]).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
 
     // A plain room: a picture with its own thumbnail, and one without,
@@ -418,7 +431,10 @@ async fn a_homeserver_that_asks_to_wait_is_given_the_time() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 30, "this test needs accounts 28 and 29");
+    assert!(
+        accounts.len() >= PREFETCH_ACCOUNTS.end,
+        "this test needs accounts {PREFETCH_ACCOUNTS:?}"
+    );
     let refusing = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let rule_refusing = refusing.clone();
     let proxy = Proxy::start(&homeserver, move |seen| {
@@ -438,11 +454,16 @@ async fn a_homeserver_that_asks_to_wait_is_given_the_time() {
     let sender_dir = data_dir("prefetch-429-sender");
     let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
     let mut sender_ui = Ui::connect(&sender_backend);
-    let sender = login(&mut sender_ui, &homeserver, &accounts[29]).await;
+    let sender = login(
+        &mut sender_ui,
+        &homeserver,
+        &accounts[PREFETCH_ACCOUNTS.start + 3],
+    )
+    .await;
     let dir = data_dir("prefetch-429");
     let (backend, _host, service) = start_prefetching(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let me = login(&mut ui, &proxy.url, &accounts[28]).await;
+    let me = login(&mut ui, &proxy.url, &accounts[PREFETCH_ACCOUNTS.start + 2]).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     let room_id = joined_from_invitation(
         &mut sender_ui,
@@ -534,7 +555,10 @@ async fn a_homeserver_that_does_not_answer_is_not_pressed() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 31, "this test needs accounts 30 and 29");
+    assert!(
+        accounts.len() >= PREFETCH_ACCOUNTS.end,
+        "this test needs accounts {PREFETCH_ACCOUNTS:?}"
+    );
     let silent = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let rule_silent = silent.clone();
     let proxy = Proxy::start(&homeserver, move |seen| {
@@ -547,11 +571,16 @@ async fn a_homeserver_that_does_not_answer_is_not_pressed() {
     let sender_dir = data_dir("prefetch-silent-sender");
     let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
     let mut sender_ui = Ui::connect(&sender_backend);
-    let sender = login(&mut sender_ui, &homeserver, &accounts[29]).await;
+    let sender = login(
+        &mut sender_ui,
+        &homeserver,
+        &accounts[PREFETCH_ACCOUNTS.start + 3],
+    )
+    .await;
     let dir = data_dir("prefetch-silent");
     let (backend, _host, service) = start_prefetching(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let me = login(&mut ui, &proxy.url, &accounts[30]).await;
+    let me = login(&mut ui, &proxy.url, &accounts[PREFETCH_ACCOUNTS.start + 4]).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     let room_id = joined_from_invitation(
         &mut sender_ui,

@@ -4,8 +4,9 @@
 //! set (see `backend/README.md`), with accounts made for the purpose: most
 //! tests create rooms and devices and never clean them up. The presence
 //! tests and the test of a removed account reserve `PRESENCE_ACCOUNTS` and
-//! leave them as they found them. The key export and backup restore tests
-//! each use a dedicated account, including when both run together.
+//! leave them as they found them; the pre-fetch and gap tests keep to
+//! `PREFETCH_ACCOUNTS` and `GAP_ACCOUNTS`. The key export and backup restore tests each use a
+//! dedicated account, including when both run together.
 
 // The SDK's futures nest deeply; matrix-sdk itself raises the limit too.
 #![recursion_limit = "256"]
