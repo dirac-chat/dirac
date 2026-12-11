@@ -18,7 +18,13 @@
 // private ones). CALL_LATENCY_SECONDS is how long each call is sampled (20),
 // CALL_LATENCY_PORT the first of the servers' ports (8621), and
 // CALL_LATENCY_TURN_PORT the first of their relays' UDP ports (34791).
-// LATENCY_REPORT names a file for the numbers as JSON.
+// LATENCY_REPORT names a file for the numbers as JSON. To put a network
+// between the browsers and the servers, CALL_LATENCY_BROWSER_WS names a
+// Playwright browser server elsewhere (launched with fake media, and with
+// the servers' address treated as secure, which only Chromium's new headless
+// mode honors: `channel: 'chromium'`) and CALL_LATENCY_HOST the address
+// it reaches the servers by, which they then listen on with their relays,
+// over plain HTTP.
 
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
@@ -44,14 +50,20 @@ const runs = Number(process.env.CALL_LATENCY_RUNS ?? 3);
 const seconds = Number(process.env.CALL_LATENCY_SECONDS ?? 20);
 const port = Number(process.env.CALL_LATENCY_PORT ?? 8621);
 const turnPort = Number(process.env.CALL_LATENCY_TURN_PORT ?? 34791);
+const host = process.env.CALL_LATENCY_HOST;
+const listenOn = host ? '0.0.0.0' : '127.0.0.1';
 const PATIENCE = { timeout: 60_000 };
 
 const rtc = await startRtcProxy({ homeserver, focus, port: 0, frontJwt: true });
 const appHomeserver = `http://127.0.0.1:${rtc.port}`;
-const browser = await chromium.launch({
-  headless: true,
-  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
-});
+const browser = process.env.CALL_LATENCY_BROWSER_WS
+  ? await chromium.connect(process.env.CALL_LATENCY_BROWSER_WS)
+  : await chromium.launch({
+      headless: true,
+      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+    });
+/** The address the browsers open a server at. */
+const pageBase = (server) => (host ? server.base.replace('127.0.0.1', host) : server.base);
 
 /**
  * Keeps every peer connection of every frame, and in Element Call's frame
@@ -121,8 +133,8 @@ const signIn = async (server, account, userId) => {
         .catch(() => undefined);
     })
     .catch(() => undefined);
-  await signInToServer(page, server.base);
-  await page.goto(`${server.base}/#/login/${encodeURIComponent(appHomeserver)}/`);
+  await signInToServer(page, pageBase(server));
+  await page.goto(`${pageBase(server)}/#/login/${encodeURIComponent(appHomeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -214,7 +226,30 @@ const summarize = (samples, joinedAt) => {
     audioLossPct: loss('audio'),
     videoLossPct: loss('video'),
     firstAudioMs: last.firstAudio ? Math.max(0, last.firstAudio - joinedAt) : undefined,
+    // Every sample, for the percentiles over all runs of a mode.
+    raw: {
+      pairRttMs: samples.flatMap((s) => s.pairs.map((p) => ms(p.rtt))),
+      audioRtcpRttMs: samples.flatMap((s) =>
+        s.rtcp.filter((r) => r.kind === 'audio').map((r) => ms(r.rtt))
+      ),
+      videoRtcpRttMs: samples.flatMap((s) =>
+        s.rtcp.filter((r) => r.kind === 'video').map((r) => ms(r.rtt))
+      ),
+      audioJitterMs: samples.flatMap((s) =>
+        s.inbound.filter((i) => i.kind === 'audio').map((i) => ms(i.jitter))
+      ),
+      videoJitterMs: samples.flatMap((s) =>
+        s.inbound.filter((i) => i.kind === 'video').map((i) => ms(i.jitter))
+      ),
+    },
   };
+};
+
+/** The `p`th percentile (0 to 100) of `values`, by nearest rank. */
+const percentile = (values, p) => {
+  const sorted = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
+  if (sorted.length === 0) return undefined;
+  return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
 };
 
 const caller = await device(homeserver, accounts[0]);
@@ -239,7 +274,11 @@ const measure = async (mode, run) => {
       env: {
         DIRAC_SERVER_CALLS: mode,
         DIRAC_SERVER_RELAY_PRIVATE: '1',
-        DIRAC_SERVER_TURN_LISTEN: `127.0.0.1:${turnPort + index}`,
+        DIRAC_SERVER_TURN_LISTEN: `${listenOn}:${turnPort + index}`,
+        // Plain HTTP across the network: a test LAN with no proxy in front.
+        ...(host
+          ? { DIRAC_SERVER_LISTEN: `${listenOn}:${port + index}`, DIRAC_SERVER_ALLOW_HTTP: '1' }
+          : {}),
       },
     })
   );
@@ -410,8 +449,48 @@ const medians = Object.fromEntries(
   })
 );
 console.log(`medians: ${JSON.stringify(medians)}`);
+
+// Over every sample of every run: the median and the 95th percentile of
+// each mode, and what `relay` adds. A round trip crosses the relay twice,
+// so the added one-way delay is half the added round-trip time; jitter is
+// already one way.
+const spread = Object.fromEntries(
+  ['pairRttMs', 'audioRtcpRttMs', 'videoRtcpRttMs', 'audioJitterMs', 'videoJitterMs'].map((key) => {
+    const of = (mode) => results.filter((r) => r.mode === mode).flatMap((r) => r.raw[key]);
+    const direct = of('direct');
+    const relay = of('relay');
+    const half = key.includes('Rtt') ? 0.5 : 1;
+    const added = (p) => {
+      const [a, b] = [percentile(direct, p), percentile(relay, p)];
+      return a === undefined || b === undefined ? undefined : (b - a) * half;
+    };
+    return [
+      key,
+      {
+        samples: [direct.length, relay.length],
+        direct: [percentile(direct, 50), percentile(direct, 95)],
+        relay: [percentile(relay, 50), percentile(relay, 95)],
+        addedOneWay: [added(50), added(95)],
+      },
+    ];
+  })
+);
+console.log('over all samples (ms)   direct p50/p95   relay p50/p95   added one way p50/p95');
+Object.entries(spread).forEach(([key, row]) =>
+  console.log(
+    [
+      key.padEnd(22),
+      `${fixed(row.direct[0])}/${fixed(row.direct[1])}`.padStart(16),
+      `${fixed(row.relay[0])}/${fixed(row.relay[1])}`.padStart(15),
+      `${fixed(row.addedOneWay[0], 2)}/${fixed(row.addedOneWay[1], 2)}`.padStart(22),
+    ].join(' ')
+  )
+);
 if (process.env.LATENCY_REPORT) {
-  await writeFile(process.env.LATENCY_REPORT, JSON.stringify({ results, medians }, null, 2));
+  await writeFile(
+    process.env.LATENCY_REPORT,
+    JSON.stringify({ results, medians, spread }, null, 2)
+  );
 }
 if (failures.length > 0) {
   console.log(`page errors:\n  ${[...new Set(pageErrors)].slice(0, 20).join('\n  ')}`);
