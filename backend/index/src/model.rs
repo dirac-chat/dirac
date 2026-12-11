@@ -195,6 +195,22 @@ pub enum Job {
     },
 }
 
+impl Job {
+    /// A read of a room not picked with no event to stop at: back to when
+    /// this device was made, which can take many pages. Such jobs come last
+    /// and are paced (see `next_job`).
+    pub fn is_long(&self) -> bool {
+        matches!(
+            self,
+            Job::Gap {
+                live_only: true,
+                stop_event,
+                ..
+            } if stop_event.is_empty()
+        )
+    }
+}
+
 /// The choice to index a write was read under (`Op::Apply::choice`): the
 /// number `Op::Choice` answered, or `None` before the backend knew it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

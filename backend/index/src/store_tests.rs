@@ -3031,16 +3031,28 @@ fn rooms_not_picked_are_read_again_once() {
     {
         let mut index = Index::open(&path, Journal::Wal).unwrap();
         assert_eq!(gaps(&index), vec![(ROOM.to_owned(), String::new())]);
-        let Some(Job::Gap {
-            id,
-            live_only,
-            epoch,
-            ..
-        }) = index.next_job(0).unwrap()
-        else {
+        // The picked room's walk back goes first.
+        let back = index.next_job(0).unwrap();
+        assert!(matches!(back, Some(Job::Back { .. })), "{back:?}");
+        let epoch = index.epoch().unwrap();
+        index
+            .apply(
+                &[],
+                &[],
+                Some(&Progress::Back {
+                    room_id: OTHER.to_owned(),
+                    token: None,
+                    done: true,
+                    epoch,
+                    from: None,
+                }),
+            )
+            .unwrap();
+        let job = index.next_job(0).unwrap();
+        assert!(job.as_ref().is_some_and(Job::is_long), "{job:?}");
+        let Some(Job::Gap { id, epoch, .. }) = job else {
             panic!("a stretch to fill");
         };
-        assert!(live_only);
         index
             .apply(
                 &[],
@@ -3058,4 +3070,54 @@ fn rooms_not_picked_are_read_again_once() {
     assert_eq!(gaps(&index), Vec::new());
     drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A long read of a room not picked (no head to stop at) waits for every
+/// other job, and of those the room with the newest message goes first.
+#[test]
+fn long_reads_come_last_newest_room_first() {
+    const THIRD: &str = "!c:example.org";
+    let mut index = Index::in_memory().unwrap();
+    let job_room = |job: Option<Job>| match job {
+        Some(Job::Gap { room_id, .. } | Job::Back { room_id, .. }) => room_id,
+        None => panic!("a job"),
+    };
+    // Two rooms not picked with messages and no head: long reads.
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$old", OTHER, ALICE, 1_000, "older room")),
+            Change::Message(message("$new", THIRD, ALICE, 9_000, "newer room")),
+        ],
+    );
+    for room in [OTHER, THIRD] {
+        index
+            .handle(Op::AddGap {
+                room_id: room.to_owned(),
+                token: Some("s1".to_owned()),
+                brought: Vec::new(),
+            })
+            .unwrap();
+    }
+    // A picked room whose walk back has not begun.
+    index.pick(ROOM, true).unwrap();
+    let first = index.next_job(0).unwrap();
+    assert!(matches!(first, Some(Job::Back { .. })), "{first:?}");
+    assert!(!first.as_ref().unwrap().is_long());
+    index
+        .apply(
+            &[],
+            &[],
+            Some(&Progress::Back {
+                room_id: ROOM.to_owned(),
+                token: None,
+                done: true,
+                epoch: index.epoch().unwrap(),
+                from: None,
+            }),
+        )
+        .unwrap();
+    let next = index.next_job(0).unwrap();
+    assert!(next.as_ref().unwrap().is_long());
+    assert_eq!(job_room(next), THIRD, "the newest room first");
 }

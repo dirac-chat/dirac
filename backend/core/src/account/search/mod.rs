@@ -73,6 +73,11 @@ const PAGE_LIMIT: u32 = 100;
 /// back-off, so that one room's trouble does not hold up the others.
 const PAGE_DEADLINE: Duration = Duration::from_secs(60);
 const PAGE_PAUSE: Duration = Duration::from_millis(250);
+/// The least time between two pages of a long read (`Job::is_long`): what
+/// syncs skipped in rooms not picked, back to when this device was made,
+/// at most 1,200 pages an hour, so that it never weighs on the homeserver
+/// however many rooms it covers.
+const LONG_PAUSE: Duration = Duration::from_secs(3);
 /// How long a Recent Mentions scan waits for a deletion in its room to be
 /// applied (`Active::mention_shown`), and how often it looks.
 const MENTION_SCAN_WAIT: Duration = Duration::from_secs(10);
@@ -4031,6 +4036,8 @@ async fn history(active: Arc<Active>) {
     // The soonest retry this fetcher set: idle, it wakes for it rather than
     // after a minute.
     let mut soonest: Option<u64> = None;
+    // When the last page of a long read was asked for (`LONG_PAUSE`).
+    let mut last_long: Option<u64> = None;
     let server = active.client.homeserver().to_string();
     loop {
         if !(*enabled.borrow_and_update() && *settled.borrow_and_update()) {
@@ -4050,6 +4057,25 @@ async fn history(active: Arc<Active>) {
             // The index cannot be used: nothing to fetch for.
             _ => None,
         };
+        // A long read waits out its own pace; anything else that comes
+        // meanwhile goes first.
+        if let Some(job) = &job
+            && job.is_long()
+            && let Some(at) = last_long
+        {
+            let left =
+                LONG_PAUSE.saturating_sub(Duration::from_millis(now_ms().saturating_sub(at)));
+            if !left.is_zero() {
+                tokio::select! {
+                    _ = search.wake.notified() => {}
+                    _ = sleep(left) => {}
+                }
+                continue;
+            }
+        }
+        if job.as_ref().is_some_and(Job::is_long) {
+            last_long = Some(now_ms());
+        }
         let Some(job) = job else {
             let idle = match soonest.take() {
                 Some(at) if at > now => {

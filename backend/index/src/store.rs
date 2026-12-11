@@ -336,8 +336,15 @@ impl Index {
             )?
             .query_map([], |r| r.get(0))?
             .collect::<Result<_>>()?;
+        // Back to when this device was made, whatever head the room has: a
+        // room picked once and let go has one from long ago.
         for room in &rooms {
-            insert_gap(&tx, room, None)?;
+            tx.execute(
+                "INSERT INTO gaps (room_id, token, stop_event, stop_ts) \
+                 SELECT ?1, NULL, '', 0 WHERE NOT EXISTS (SELECT 1 FROM gaps \
+                 WHERE room_id = ?1 AND token IS NULL AND stop_event = '')",
+                [room],
+            )?;
         }
         set_meta_in(&tx, LIVE_GAPS_READ, "1")?;
         tx.commit()
@@ -1264,33 +1271,43 @@ impl Index {
             .map(|ts| ts.map(|ts| ts.max(0) as u64))
     }
 
+    /// The next page to fetch. First the stretches of picked rooms and the
+    /// short ones of the others (back to their head), then the walks back of
+    /// picked rooms, and last the long reads of rooms not picked that have
+    /// no head to stop at (`Job::is_long`), the room with the newest message
+    /// first: they can take many pages, and go at their own pace.
     fn next_job(&self, now: u64) -> Result<Option<Job>> {
         let epoch = self.epoch()?;
-        let gap = self
-            .conn
-            .query_row(
-                "SELECT g.id, g.room_id, g.token, g.stop_event, g.stop_ts, r.picked FROM gaps g \
-                 JOIN rooms r ON r.room_id = g.room_id \
-                 WHERE r.retry_at <= ?1 AND g.room_id NOT IN (SELECT room_id FROM closed) \
-                 ORDER BY r.turn, g.id LIMIT 1",
-                [now as i64],
-                |r| {
-                    Ok(Job::Gap {
-                        id: r.get(0)?,
-                        room_id: r.get(1)?,
-                        token: r.get(2)?,
-                        stop_event: r.get(3)?,
-                        stop_ts: r.get::<_, i64>(4)? as u64,
-                        epoch,
-                        live_only: !r.get::<_, bool>(5)?,
-                    })
-                },
-            )
-            .optional()?;
-        if gap.is_some() {
-            return Ok(gap);
+        let gap = |filter: &str, order: &str| -> Result<Option<Job>> {
+            self.conn
+                .query_row(
+                    &format!(
+                        "SELECT g.id, g.room_id, g.token, g.stop_event, g.stop_ts, r.picked \
+                         FROM gaps g JOIN rooms r ON r.room_id = g.room_id \
+                         WHERE r.retry_at <= ?1 \
+                         AND g.room_id NOT IN (SELECT room_id FROM closed) AND ({filter}) \
+                         ORDER BY {order} LIMIT 1"
+                    ),
+                    [now as i64],
+                    |r| {
+                        Ok(Job::Gap {
+                            id: r.get(0)?,
+                            room_id: r.get(1)?,
+                            token: r.get(2)?,
+                            stop_event: r.get(3)?,
+                            stop_ts: r.get::<_, i64>(4)? as u64,
+                            epoch,
+                            live_only: !r.get::<_, bool>(5)?,
+                        })
+                    },
+                )
+                .optional()
+        };
+        if let Some(job) = gap("r.picked = 1 OR g.stop_event <> ''", "r.turn, g.id")? {
+            return Ok(Some(job));
         }
-        self.conn
+        let back = self
+            .conn
             .query_row(
                 "SELECT room_id, back_token FROM rooms \
                  WHERE picked = 1 AND back_state < 2 AND retry_at <= ?1 \
@@ -1304,7 +1321,14 @@ impl Index {
                     })
                 },
             )
-            .optional()
+            .optional()?;
+        if back.is_some() {
+            return Ok(back);
+        }
+        gap(
+            "r.picked = 0 AND g.stop_event = ''",
+            "r.newest IS NULL, r.newest DESC, g.id",
+        )
     }
 
     /// When the next job falls due, if one is waiting for a retry.
