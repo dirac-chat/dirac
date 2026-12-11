@@ -63,12 +63,31 @@ impl Tabs {
         }
     }
 
+    /// The tabs' name and port, as a browser names them in `Host`.
+    fn host(&self) -> String {
+        format!(
+            "{}:{}",
+            self.server.tabs().unwrap().name(),
+            self.addr.port()
+        )
+    }
+
     fn url(&self, path: &str) -> String {
-        format!("http://{}{path}", self.addr)
+        format!("http://{}{path}", self.host())
     }
 
     fn origin(&self) -> String {
-        format!("http://{}", self.addr)
+        self.server.tabs().unwrap().origin()
+    }
+
+    /// A client that reaches the tabs' name here, as a browser resolves
+    /// every `.localhost` name to loopback by itself.
+    fn client(&self) -> reqwest::Client {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve(self.server.tabs().unwrap().name(), self.addr)
+            .build()
+            .unwrap()
     }
 
     async fn stop(mut self) {
@@ -105,9 +124,8 @@ async fn socket(
     if let Some(cookie) = cookie {
         headers.insert("cookie", cookie.parse().unwrap());
     }
-    if let Some(host) = host {
-        headers.insert("host", host.parse().unwrap());
-    }
+    let host = host.map_or_else(|| tabs.host(), str::to_owned);
+    headers.insert("host", host.parse().unwrap());
     match tokio_tungstenite::connect_async(request).await {
         Ok((_, response)) => Ok(response.status().as_u16()),
         Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
@@ -123,7 +141,8 @@ async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
     let backend = Backend::start(host.clone()).await.unwrap();
     let tabs = Tabs::start(&backend, &host, &dir, 0).await;
     let port = tabs.addr.port();
-    let client = http();
+    let name = tabs.server.tabs().unwrap().name().to_owned();
+    let client = tabs.client();
 
     // Not let in: the page says how to open Dirac here, the app gets
     // nothing.
@@ -171,17 +190,20 @@ async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
     let tabs_state = tabs.server.tabs().unwrap();
     let token = tabs_state.mint();
     let address = tabs_state.opening_address(&token);
-    assert!(address.starts_with(&format!("http://127.0.0.1:{port}/")));
+    assert!(address.starts_with(&format!("http://{name}:{port}/")));
+    assert!(name.starts_with("dirac-") && name.ends_with(".localhost"));
     let opened = client.get(&address).send().await.unwrap();
     assert_eq!(opened.status(), 303);
     assert_eq!(opened.headers()["location"], "/");
     let cookie = cookie_of(&opened).expect("a session cookie");
-    assert!(cookie.starts_with(&format!("dirac-desktop-{port}=")));
+    assert!(cookie.starts_with("dirac-desktop="));
     let set = opened.headers()["set-cookie"].to_str().unwrap().to_owned();
+    // Kept for the tabs' name alone: no Domain, which would share it.
     assert!(
         set.contains("HttpOnly")
             && set.contains("SameSite=Lax")
             && set.contains("Max-Age=34560000")
+            && !set.to_ascii_lowercase().contains("domain")
     );
     let again = client.get(&address).send().await.unwrap();
     assert_eq!(again.status(), 403, "a used token is refused");
@@ -206,6 +228,56 @@ async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
         socket(&tabs, Some(&cookie), &tabs.origin(), None).await,
         Ok(101)
     );
+
+    // A cookie of the same name that another page set (Safari sends one a
+    // page of another `.localhost` name set for `Domain=localhost`) does
+    // not hide this browser's own, before or after it.
+    for tossed in [
+        format!("dirac-desktop=not-a-session; {cookie}"),
+        format!("{cookie}; dirac-desktop=not-a-session"),
+    ] {
+        let session = client
+            .get(tabs.url("/_dirac/session"))
+            .header("cookie", &tossed)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(session.status(), 204, "{tossed}");
+    }
+    let tossed_only = client
+        .get(tabs.url("/_dirac/session"))
+        .header("cookie", "dirac-desktop=not-a-session")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(tossed_only.status(), 401);
+
+    // Loopback by address or as `localhost`, whose cookies every port of
+    // this machine gets: refused with the cookie, and nothing is set there.
+    for host in [
+        format!("127.0.0.1:{port}"),
+        format!("localhost:{port}"),
+        format!("[::1]:{port}"),
+    ] {
+        let refused = http()
+            .get(format!("http://{}/_dirac/session", tabs.addr))
+            .header("host", &host)
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 421, "{host}");
+        assert!(cookie_of(&refused).is_none());
+        let token = tabs.server.tabs().unwrap().mint();
+        let opened = http()
+            .get(format!("http://{}/_dirac/open?token={token}", tabs.addr))
+            .header("host", &host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(opened.status(), 421, "{host}");
+        assert!(cookie_of(&opened).is_none());
+    }
 
     // Another site's page: refused with this browser's cookie (the browser
     // sends it with a socket a page of any site opens).
@@ -267,6 +339,11 @@ async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
             .is_err()
     );
     let tabs = Tabs::start(&backend, &host, &dir, port).await;
+    assert_eq!(
+        tabs.server.tabs().unwrap().name(),
+        name,
+        "the tabs keep their name"
+    );
     let session = client
         .get(tabs.url("/_dirac/session"))
         .header("cookie", &cookie)

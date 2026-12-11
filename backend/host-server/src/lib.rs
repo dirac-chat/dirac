@@ -227,6 +227,7 @@ impl Server {
         // folder, and a new one (turning the tabs off and on) ends them.
         let secret_file = dir.join("secret");
         let secret = auth::load_or_make_secret(&secret_file)?;
+        let name = tabs::load_or_make_name(&dir.join("name"))?;
         let auth = auth::Auth::new(&secret, dir.join("sessions.json"));
         let stage = stage::Staging::new(dir.join("staging"))?;
         // Element Call's requests and signaling go through the app, as on a
@@ -261,7 +262,7 @@ impl Server {
                 host,
                 auth,
                 config,
-                Mode::Tabs(tabs::Tabs::new(port)),
+                Mode::Tabs(tabs::Tabs::new(name, port)),
                 web,
                 stage,
             )
@@ -269,20 +270,24 @@ impl Server {
     }
 
     /// The `Set-Cookie` value that keeps a session, or with `None` ends it.
-    /// The desktop app's tabs have a cookie of their own port: cookies are
-    /// kept by host name alone, shared by every port of 127.0.0.1, and
-    /// another Dirac there (a server, a second app) must not take this one.
+    /// The desktop app's tabs keep theirs for their own name
+    /// (`tabs::Tabs::origin`), which no other port of this machine has.
     pub fn set_cookie(&self, token: Option<&str>, https: bool) -> String {
         match self.tabs() {
-            Some(tabs) => auth::set_named_cookie(&tabs.cookie_name(), token, false),
+            Some(tabs) => auth::set_named_cookie(tabs.cookie_name(), token, false),
             None => auth::set_cookie(token, https),
         }
     }
 
-    fn cookie_value<'a>(&self, header: &'a str) -> Option<&'a str> {
+    /// Every value a `Cookie` header gives the session's cookie: a browser
+    /// may send more than one of a name (another `.localhost` page can set
+    /// one for `Domain=localhost` in Safari), and the first is not the one
+    /// to trust.
+    fn cookie_values<'a>(&self, header: &'a str) -> Vec<&'a str> {
         match self.tabs() {
-            Some(tabs) => auth::named_cookie_value(header, &[&tabs.cookie_name()]),
-            None => auth::cookie_value(header),
+            Some(tabs) => auth::named_cookie_values(header, &[tabs.cookie_name()]).collect(),
+            None => auth::named_cookie_values(header, &[auth::SECURE_COOKIE, auth::PLAIN_COOKIE])
+                .collect(),
         }
     }
 
@@ -390,7 +395,7 @@ impl Server {
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok())
-            .filter_map(|header| self.cookie_value(header))
+            .flat_map(|header| self.cookie_values(header))
             .find_map(|token| Some((token.to_owned(), self.auth.live(token)?)))
     }
 

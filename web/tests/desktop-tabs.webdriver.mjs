@@ -1,8 +1,11 @@
 // Drives the desktop app in browser tabs (backend/host-tauri/src/browser.rs):
 // nothing listens before Open in Browser is used; Open in Browser in
 // Settings lets one browser in through a one-time token, refused when it is
-// used again or missing; a page of another site or a name rebound to
-// 127.0.0.1 is refused; two tabs and the window show the same account and
+// used again or missing; the tabs are reached by a name of their own under
+// `.localhost`, never as 127.0.0.1 or `localhost`, and their cookie never
+// reaches another port of this machine under any other name; a page of
+// another site or a name rebound to 127.0.0.1 is refused; two tabs and the
+// window show the same account and
 // each other's messages; the tabs say Dirac is not running while the app is
 // quit and connect again by themselves when it starts; turning the tabs off
 // stops the listener and forgets every browser.
@@ -24,7 +27,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
@@ -124,10 +127,16 @@ const LOOPBACK_V6 = '00000000000000000000000001000000';
 const openedUrls = () =>
   existsSync(opened) ? readFileSync(opened, 'utf8').trim().split('\n').filter(Boolean) : [];
 
+/** Resolves every name to loopback, as browsers do `.localhost` names. */
+const loopback = (_name, options, callback) =>
+  options?.all
+    ? callback(null, [{ address: '127.0.0.1', family: 4 }])
+    : callback(null, '127.0.0.1', 4);
+
 /** A request of our own making, with any `Host` header. */
 const get = (url, headers = {}) =>
   new Promise((resolve, reject) => {
-    const req = request(url, { headers }, (response) => {
+    const req = request(url, { headers, lookup: loopback }, (response) => {
       let body = '';
       response.on('data', (chunk) => {
         body += chunk;
@@ -141,9 +150,10 @@ const get = (url, headers = {}) =>
   });
 
 /** Opens a socket as a page would, and says how the server answered. */
-const socketAnswer = (port, headers) =>
+const socketAnswer = (base, headers) =>
   new Promise((resolve, reject) => {
-    const req = request(`http://127.0.0.1:${port}/_dirac/ws`, {
+    const req = request(`${base}/_dirac/ws`, {
+      lookup: loopback,
       headers: {
         Connection: 'Upgrade',
         Upgrade: 'websocket',
@@ -167,6 +177,7 @@ const socketAnswer = (port, headers) =>
 const startSession = () =>
   wd.session({ browserName: 'wry', 'tauri:options': { application: app } });
 
+/** @type {Awaited<ReturnType<typeof startSession>> | undefined} */
 let session;
 const js = (script, ...args) => session.execute(script, ...args);
 const exists = (css) => js('return !!document.querySelector(arguments[0])', css);
@@ -295,8 +306,21 @@ const run = async () => {
   await captureSettings('settings-browser-light-on');
   console.log(`PASS Open in Browser listens on loopback port ${port}: ${listeners.join(', ')}`);
 
+  // The tabs' own name, kept with their sessions: never loopback by address
+  // or as `localhost`, whose cookies every port of this machine gets.
+  const { hostname: name } = new URL(first);
+  assert.match(name, /^dirac-[a-z2-7]{26}\.localhost$/);
+  assert.equal(readFileSync(join(browserDir, 'name'), 'utf8').trim(), name);
+  const base = `http://${name}:${port}`;
+  for (const other of [`127.0.0.1:${port}`, `localhost:${port}`]) {
+    // eslint-disable-next-line no-await-in-loop
+    const refused = await get(first.replace(`${name}:${port}`, other));
+    assert.equal(refused.status, 421, other);
+    assert.equal(refused.headers['set-cookie'], undefined);
+  }
+  console.log('PASS the tabs are reached by their own name alone');
+
   // The token: once, and never missing.
-  const base = `http://127.0.0.1:${port}`;
   const missing = await get(`${base}/_dirac/open`);
   assert.equal(missing.status, 403);
   assert.equal(missing.headers['set-cookie'], undefined);
@@ -305,16 +329,16 @@ const run = async () => {
   const letIn = await get(first);
   assert.equal(letIn.status, 303);
   const cookie = letIn.headers['set-cookie'][0].split(';')[0];
-  assert.ok(cookie.startsWith(`dirac-desktop-${port}=`), cookie);
+  assert.ok(cookie.startsWith('dirac-desktop='), cookie);
   const reused = await get(first);
   assert.equal(reused.status, 403, 'a used token let a browser in');
   assert.equal(reused.headers['set-cookie'], undefined);
   console.log('PASS the token is refused when missing, forged or used again');
 
   // Another site: its page's socket and a name rebound to 127.0.0.1.
-  assert.equal(await socketAnswer(port, { Origin: base, Cookie: cookie }), 101);
-  assert.equal(await socketAnswer(port, { Origin: 'http://evil.example', Cookie: cookie }), 403);
-  assert.equal(await socketAnswer(port, { Origin: base }), 401);
+  assert.equal(await socketAnswer(base, { Origin: base, Cookie: cookie }), 101);
+  assert.equal(await socketAnswer(base, { Origin: 'http://evil.example', Cookie: cookie }), 403);
+  assert.equal(await socketAnswer(base, { Origin: base }), 401);
   const rebound = await get(`${base}/`, { Host: `evil.example:${port}`, Cookie: cookie });
   assert.equal(rebound.status, 421);
   console.log('PASS a foreign Origin, a rebound name and a missing cookie are refused');
@@ -330,6 +354,44 @@ const run = async () => {
     '',
     'the token stayed in the address'
   );
+
+  // The browser keeps the cookie for the tabs' name alone: another program
+  // listening on loopback, which the browser is sent to under any other
+  // name, never gets it. (Under the tabs' own name it would, on any port:
+  // cookies know no port. That name is what no other program knows.)
+  const kept = await context.cookies();
+  assert.deepEqual(
+    kept.filter((each) => each.name === 'dirac-desktop').map((each) => each.domain),
+    [name],
+    'the session cookie is kept for another name'
+  );
+  const seen = [];
+  const listener = createServer((req, res) => {
+    seen.push({ host: req.headers.host, cookie: req.headers.cookie ?? '' });
+    res.end('another program');
+  });
+  await new Promise((resolve) => {
+    listener.listen({ port: 0, host: '127.0.0.1' }, () => resolve(undefined));
+  });
+  const { port: otherPort } = /** @type {import('node:net').AddressInfo} */ (listener.address());
+  const probe = await context.newPage();
+  for (const host of [
+    `127.0.0.1:${otherPort}`,
+    `localhost:${otherPort}`,
+    `dirac-other.localhost:${otherPort}`,
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    await probe.goto(`http://${host}/`).catch(() => undefined);
+  }
+  await probe.close();
+  listener.close();
+  assert.equal(seen.length, 3, `the other program was asked ${seen.length} times`);
+  assert.deepEqual(
+    seen.filter((each) => each.cookie.includes('dirac-desktop')),
+    [],
+    'another port got the session cookie'
+  );
+  console.log('PASS another port of this machine never gets the session cookie');
   const two = await context.newPage();
   await two.goto(`${base}/#/home/`);
   for (const page of [one, two]) {

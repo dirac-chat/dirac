@@ -340,9 +340,15 @@ pub fn cookie_value(header: &str) -> Option<&str> {
 
 /// The value of the first cookie in a `Cookie` header with one of `names`.
 pub fn named_cookie_value<'a>(header: &'a str, names: &[&str]) -> Option<&'a str> {
-    header.split(';').map(str::trim).find_map(|pair| {
+    named_cookie_values(header, names).next()
+}
+
+/// Every value `header` gives a cookie of one of `names`, in order.
+pub fn named_cookie_values<'a>(header: &'a str, names: &[&str]) -> impl Iterator<Item = &'a str> {
+    let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    header.split(';').map(str::trim).filter_map(move |pair| {
         let (name, value) = pair.split_once('=')?;
-        names.contains(&name).then_some(value)
+        names.iter().any(|n| n == name).then_some(value)
     })
 }
 
@@ -508,6 +514,14 @@ mod tests {
         );
         assert_eq!(cookie_value("dirac-server=abc"), Some("abc"));
         assert_eq!(cookie_value("other=1"), None);
+        assert_eq!(
+            named_cookie_values(
+                "x=1; dirac-desktop=a; y=2; dirac-desktop=b",
+                &["dirac-desktop"]
+            )
+            .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
         assert!(set_cookie(Some("t"), true).starts_with("__Host-dirac-server=t; Path=/; HttpOnly"));
         assert!(set_cookie(None, false).contains("Max-Age=0"));
         assert!(set_cookie(Some("t"), false).contains("Max-Age=34560000"));
