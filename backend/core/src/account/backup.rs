@@ -78,13 +78,23 @@ pub(super) fn not_the_keys(error: &BackendError) -> bool {
 }
 
 /// Whether the homeserver or the network failed a request, rather than
-/// refused it: no answer, an answer that is no Matrix answer, a token being
-/// renewed, too many requests, a server or a gateway failing.
+/// refused it: no answer, a token being renewed, too many requests, a server
+/// or a gateway failing. An answer that could not be read is none of these:
+/// asked again, it is likely the same, and it is told.
 fn homeserver_failed(error: &matrix_sdk::HttpError) -> bool {
-    error
-        .as_client_api_error()
-        .is_none_or(|answer| matches!(answer.status_code.as_u16(), 401 | 429 | 500..))
+    use matrix_sdk::HttpError;
+    if let Some(answer) = error.as_client_api_error() {
+        return matches!(answer.status_code.as_u16(), 401 | 429 | 500..);
+    }
+    match error {
+        HttpError::Api(_) | HttpError::IntoHttp(_) => false,
+        HttpError::Cached(error) => homeserver_failed(error),
+        _ => true,
+    }
 }
+
+/// What is told of an answer about the key backup that could not be read.
+const UNREADABLE_ANSWER: &str = "The homeserver's answer about the key backup could not be read";
 
 fn backup_state(state: BackupState) -> KeyBackupState {
     match state {
@@ -1118,6 +1128,13 @@ fn restore_status(
         (Err(RestoreError::Sdk(matrix_sdk::Error::Http(error))), _) if homeserver_failed(error) => {
             RestoreStatus::Idle
         }
+        // Answered with what is no answer of the request: said, and the
+        // automatic restore still tries again later.
+        (Err(RestoreError::Sdk(matrix_sdk::Error::Http(error))), _)
+            if error.as_client_api_error().is_none() =>
+        {
+            RestoreStatus::Failed(Some(UNREADABLE_ANSWER.to_owned()))
+        }
         // Refused: the homeserver's words are no reason to tell.
         (Err(RestoreError::Sdk(matrix_sdk::Error::Http(_))), _) => RestoreStatus::Failed(None),
         (Err(error), _) => RestoreStatus::Failed(Some(error.to_string())),
@@ -1224,6 +1241,26 @@ fn unreadable_entries_are_reported_without_failing_the_restore() {
         ),
         RestoreStatus::Failed(_)
     ));
+}
+
+#[cfg(test)]
+#[test]
+fn an_answer_that_cannot_be_read_is_told() {
+    use matrix_sdk::ruma::api::error::{DeserializationError, FromHttpResponseError};
+    let unreadable = serde_json::from_str::<serde_json::Value>("<html>").unwrap_err();
+    let unreadable = matrix_sdk::HttpError::Api(Box::new(FromHttpResponseError::Deserialization(
+        DeserializationError::from(unreadable),
+    )));
+    assert!(!homeserver_failed(&unreadable));
+    assert_eq!(
+        restore_status(
+            &Err(RestoreError::Sdk(matrix_sdk::Error::Http(Box::new(
+                unreadable
+            )))),
+            &Ok(())
+        ),
+        RestoreStatus::Failed(Some(UNREADABLE_ANSWER.to_owned()))
+    );
 }
 
 #[cfg(test)]
