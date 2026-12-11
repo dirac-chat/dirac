@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.5] - 2026-12-10
+
 - The room's header, with its search bar, runs across the whole room above the member list and the search results, which start below it, instead of the search bar looking like the top of the member list.
 - The notifications inbox no longer drops a room's messages from the list, or turns their quoted replies back to loading, each time a new message or read receipt arrives in that room: what is listed stays in place, and a message leaves only once it is read, deleted, or its room left. The message you are looking at stays where it is when newer ones arrive above it.
 - With developer tools on, Settings > General has a Time Zone setting: every time and date Dirac shows on this device (beside messages, date lines, Today and Yesterday, search and its date filters, the inbox, devices, Jump to Time) can follow a zone you pick instead of your system's. It stays in effect when developer tools are turned off, and System goes back to your system's zone. It is kept on this device only and never sent anywhere.
@@ -25,12 +27,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An account no longer occasionally stays shown as signed out or as still loading right after you log in or open Dirac, and its name, picture, and unread counts no longer occasionally miss an update.
 - Dirac can run as a server you host yourself, in Docker: it stays signed in to your accounts and keeps syncing while no tab is open, and you use it from browser tabs that sign in to it with the server's secret.
 - The Dirac server can encrypt everything it keeps about your accounts (their stores, search indexes and sign-ins) with a key you keep apart from its data.
+- A browser signed in to a Dirac server stays signed in, also across restarts and updates of the server, until you sign it out with Sign Out of This Server in Settings, General.
 - A browser that uses a Dirac server contacts that server and nothing else, and refuses on its own anything else a page would ask: link previews there show the homeserver's preview instead of YouTube's player or fxTwitter's, and pictures from elsewhere on the web are not loaded. Single sign-on, which opens the homeserver's page in the browser, says so on the sign-in form.
 - Calls on a Dirac server send their requests and signaling through the server, and their media from your device to the call's server, which the call view says in one line. Its owner can send the media through the server too (`DIRAC_SERVER_CALLS=relay`), so that the call service sees only the server's address, or turn calls off.
 - A file downloaded through a Dirac server that turns out damaged at its end now always fails as a download: the browser never gets the whole of it.
 - Fetching a room’s older messages for search tries again by itself when the connection to the homeserver drops, and a request that fails for want of a connection now says so in words (“The connection to the homeserver was lost.”) instead of an error naming the server’s address.
 - Escape in a room takes the Jump to Unread and Mark as Read buttons away along with the New Messages line, and it marks the room as read at the first press when the last word in the message box starts with `:`, `@`, `#` or `/` but no suggestions are shown. A room read on another device also loses those buttons.
-- In the web client, an update button appears at the bottom of the left rail when a new version is out, and turns amber when the version you have open can no longer load all of its parts. Clicking it reloads every open tab into the new version, keeping your open rooms, drafts, replies, attached files, a message you were editing and where you were reading; it waits for messages and files still being sent.
+- In the web client, an update button appears at the bottom of the left rail when a new version is out; it names the new version, or for a new build of the version you have, when it was built. It turns amber when the version you have open can no longer load all of its parts. Clicking it reloads every open tab into the new version, keeping your open rooms, drafts, replies, attached files, a message you were editing and where you were reading; it waits for messages and files still being sent.
 - In the web client, opening a new version in one tab no longer replaces your other open tabs with an "Update Ready" screen: they keep working on the new version's backend and show the update button until you choose to reload. A message or file still being sent in one of them finishes first. If the new version cannot work beside them, the new tab waits instead and offers to update the others.
 - The version on the About page no longer breaks across lines on phones.
 - On phones, room and space settings show the picture above the name, and an emoji pack's Delete button beside View.
@@ -41,7 +44,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A deleted pinned message or replied-to message no longer shows its text again after Dirac stopped while reading a room whose messages are not in the search index.
 - Turning off message indexing while Dirac is starting stays off, also when the search index is reset afterwards.
 - On Android, the notification for an edit of a deleted message is taken down even when the deletion becomes known only after Dirac was offline for a long time.
-- A homeserver that is down or slow can no longer sign you out: Dirac signs in without a session that has to be renewed, as v1.9.x did.
+- A homeserver that is down or slow can no longer sign you out: Dirac signs in without a session that has to be renewed, as v1.9.x did. An account that is already signed in with a session that has to be renewed keeps renewing it until you sign in again on that device.
 - An account whose homeserver refused its sign-in once while renewing it reconnects by itself instead of staying disconnected.
 - On Android, reopening Dirac while it renews a sign-in waits for the renewal to be saved, however long the homeserver takes to answer, so the sign-in is not lost; notifications that arrive meanwhile are still shown, and Android does not report Dirac as not responding.
 - On the desktop, quitting Dirac while it renews a sign-in waits for the renewal to be saved, so the sign-in is not lost; opening Dirac again meanwhile opens it, and it connects once the renewal is saved.
@@ -58,9 +61,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When the homeserver goes on turning the sync away (overloaded, or down behind a server that answers for it), “Connection Lost” shows after about ten seconds and stays until the homeserver answers again, instead of coming and going or showing only after half a minute.
 - Submitting the login, registration, or password reset form twice before it finishes no longer sends a duplicate request or discards a completed sign-in.
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
-- Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.
+- Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device, instead of deleting this device’s data for the account.
 - The Message Keys warning no longer appears when your homeserver briefly fails to answer a check of your key backup, and no longer stays until you restart Dirac.
-- After you log in again, this device keeps only the message keys of the device that was replaced, deletes them after 30 days, and keeps them for at most three replaced devices. Signing out or removing the account deletes them.
+- After you log in again, this device keeps the message keys of the device that was replaced, for at most three replaced devices, and deletes them at the latest 30 days later. Signing out or removing the account deletes them.
 - The Message Keys warning no longer shows your homeserver's error messages, and no longer appears when your homeserver fails to send your key backup for a moment: Dirac tries again.
 - The Message Keys warning no longer flickers when your homeserver sends updated device keys.
 - Dirac no longer loses the connection when several requests find your session expired at the same time.
