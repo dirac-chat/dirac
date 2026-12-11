@@ -449,7 +449,7 @@ const run = async () => {
       await roundTrip('thread result, room filter', threaded);
       // Encrypted search, from this device's index.
       await openSearch('mode=encrypted&term=cipher', 'cipher note');
-      await eventually(async () => (await shown(p)).count === `${CIPHERS} total results`, {
+      await eventually(async () => (await shown(p)).count === `${CIPHERS} results`, {
         timeout: 60_000,
       }).catch(() => loadRows(CIPHERS));
       await loadRows(CIPHERS);

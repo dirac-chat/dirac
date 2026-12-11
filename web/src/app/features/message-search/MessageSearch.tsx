@@ -138,6 +138,7 @@ export function MessageSearch({
             allowOldest={someEncrypted}
             rankNote={rankNote}
             oldestNote={oldestNote}
+            asButton
           />
         </Box>
       ) : (

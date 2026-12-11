@@ -90,7 +90,7 @@ const startSampler = (p, root) =>
       if (ids.size === 0 && state.maxRows > 0) state.emptyFrames += 1;
       state.maxRows = Math.max(state.maxRows, ids.size);
       const text = list?.querySelector('[data-testid="search-result-count"]')?.textContent ?? '';
-      const count = Number.parseInt(text, 10);
+      const count = text === 'No results' ? 0 : Number.parseInt(text, 10);
       if (Number.isFinite(count)) {
         if (count === 0 && state.maxCount > 0) state.zeroCounts += 1;
         if (count < state.maxCount - state.deleted.size) {

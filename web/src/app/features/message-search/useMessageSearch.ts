@@ -207,7 +207,7 @@ export const historyFilling = (state: IndexState | undefined, rooms: string[]): 
  * pages load and is exact once the end is reached.
  */
 export const resultCountText = (rows: number, more: boolean): string =>
-  more ? `${rows}+ total results` : `${rows} total result${rows === 1 ? '' : 's'}`;
+  more ? `${rows}+ results` : `${rows} result${rows === 1 ? '' : 's'}`;
 
 /** How long a room's changes stay followed after a search read it. */
 const WATCH_LINGER_MS = 30_000;

@@ -117,6 +117,8 @@ type OrderButtonProps = {
   rankNote?: string;
   /** What oldest first leaves out here, where it needs saying. */
   oldestNote?: string;
+  /** A button like the Filters button beside it, instead of a chip among chips. */
+  asButton?: boolean;
 };
 /**
  * Said in a picker whose latest read failed: what it showed stays, and the
@@ -141,6 +143,7 @@ export function OrderButton({
   allowOldest,
   rankNote,
   oldestNote,
+  asButton,
 }: OrderButtonProps) {
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const rankOrder = order === SearchOrderBy.Rank;
@@ -239,14 +242,29 @@ export function OrderButton({
         </FocusTrap>
       }
     >
-      <Chip
-        variant="SurfaceVariant"
-        radii="Pill"
-        after={<Icon size="50" src={Icons.Sort} />}
-        onClick={handleOpenMenu}
-      >
-        <Text size="T200">{orderLabel}</Text>
-      </Chip>
+      {asButton ? (
+        // Beside the Filters button above results: the same kind of button.
+        <Button
+          size="300"
+          radii="300"
+          variant="Secondary"
+          fill="Soft"
+          before={<Icon size="100" src={Icons.Sort} />}
+          onClick={handleOpenMenu}
+          aria-pressed={!!menuAnchor}
+        >
+          <Text size="B300">{orderLabel}</Text>
+        </Button>
+      ) : (
+        <Chip
+          variant="SurfaceVariant"
+          radii="Pill"
+          after={<Icon size="50" src={Icons.Sort} />}
+          onClick={handleOpenMenu}
+        >
+          <Text size="T200">{orderLabel}</Text>
+        </Chip>
+      )}
     </PopOut>
   );
 }

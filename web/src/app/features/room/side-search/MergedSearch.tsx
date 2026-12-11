@@ -71,6 +71,7 @@ import { mergeNewest, mergeTurns, runsOf } from './mergeSearch';
 import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './resultStore';
 import { useStoreRemovals } from './useStoreRemovals';
 import { ColumnFilters } from './ColumnFilters';
+import * as css from './MergedSearch.css';
 import { FILTERS_PARAM, sideSearchCarried } from './sideSearch';
 
 /** How long scrolling rests before the cursor in the address follows it. */
@@ -215,6 +216,46 @@ export function FiltersButton({ count, onClick }: { count: number; onClick: () =
     >
       <Text size="B300">Filters</Text>
     </Button>
+  );
+}
+
+/**
+ * The line under a search's title: "Searching…" until rows show, then their
+ * count; a spinner after the count while more is fetched, in a slot of its
+ * own so the count never moves.
+ */
+function SearchStatus({
+  rows,
+  more,
+  finalEmpty,
+  fetching,
+}: {
+  rows: number;
+  more: boolean;
+  finalEmpty: boolean;
+  fetching: boolean;
+}) {
+  if (rows === 0 && !finalEmpty) {
+    return (
+      <Box alignItems="Center" gap="100">
+        <span className={css.SearchStatusSlot}>
+          <Spinner size="50" variant="Secondary" />
+        </span>
+        <Text size="T200" priority="300" data-testid="search-result-count">
+          Searching…
+        </Text>
+      </Box>
+    );
+  }
+  return (
+    <Box alignItems="Center" gap="100">
+      <Text size="T200" priority="300" data-testid="search-result-count">
+        {rows === 0 ? 'No results' : resultCountText(rows, more)}
+      </Text>
+      <span className={css.SearchStatusSlot} aria-hidden={!fetching}>
+        {fetching && rows > 0 && <Spinner size="50" variant="Secondary" />}
+      </span>
+    </Box>
   );
 }
 
@@ -506,9 +547,9 @@ export function MergedSearch({
     if (publicData) current.answer(1, { more: !!homeserver.hasNextPage, filling: false });
     publicData?.pages.forEach((page) => current.checkedUpTo(page, page.seen));
     if (
-      (encryptedOn || publicOn
+      encryptedOn || publicOn
         ? on.every((isOn, index) => !isOn || answers[index] !== undefined || failedSides[index])
-        : decided)
+        : decided
     ) {
       current.settle();
     }
@@ -823,35 +864,27 @@ export function MergedSearch({
               {term ? `Results for "${term}"` : 'Results'}
             </Text>
             {(!nothingSearched || stale) && (
-              <Box alignItems="Center" gap="100">
-                <Text size="T200" priority="300" data-testid="search-result-count">
-                  {resultCountText(shown.size, shown.more || !shown.settled)}
-                </Text>
-                {searching && <Spinner size="50" variant="Secondary" />}
-              </Box>
+              <SearchStatus
+                rows={shown.size}
+                more={shown.more || !shown.settled}
+                finalEmpty={saysNothing}
+                fetching={searching}
+              />
             )}
           </Box>
-          {onFullPage && (
-            <IconButton
-              size="300"
-              radii="300"
-              variant="SurfaceVariant"
-              aria-label="Open the full search"
-              onClick={onFullPage}
-            >
-              <Icon size="100" src={Icons.External} />
-            </IconButton>
-          )}
-          {onClose && (
-            <IconButton
-              size="300"
-              radii="300"
-              variant="SurfaceVariant"
-              aria-label="Close the search"
-              onClick={onClose}
-            >
-              <Icon size="100" src={Icons.Cross} />
-            </IconButton>
+          {(onFullPage || onClose) && (
+            <Box shrink="No" alignItems="Center" gap="200">
+              {onFullPage && (
+                <IconButton fill="None" aria-label="Open the full search" onClick={onFullPage}>
+                  <Icon size="400" src={Icons.External} />
+                </IconButton>
+              )}
+              {onClose && (
+                <IconButton fill="None" aria-label="Close the search" onClick={onClose}>
+                  <Icon size="400" src={Icons.Cross} />
+                </IconButton>
+              )}
+            </Box>
           )}
         </Box>
       )}
@@ -869,6 +902,7 @@ export function MergedSearch({
             allowOldest={allowOldest}
             rankNote={encryptedRooms.length > 0 && otherRooms.length > 0 ? RANK_NOTE : undefined}
             oldestNote={otherRooms.length > 0 ? HOMESERVER_NO_OLDEST : undefined}
+            asButton
           />
         </Box>
       )}
@@ -929,24 +963,25 @@ export function MergedSearch({
         </Box>
       )}
       {indexState !== undefined && notIndexed > 0 && !unavailableReason && (
-        <Box alignItems="Center" gap="200" data-testid="side-search-not-indexed">
-          <Box grow="Yes">
-            <Text size="T200" priority="300">
-              {notIndexed === 1
-                ? '1 encrypted room is not indexed on this device'
-                : `${notIndexed} encrypted rooms are not indexed on this device`}
-            </Text>
-          </Box>
-          <Button
-            style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
-            size="300"
-            radii="300"
-            variant="Secondary"
-            fill="None"
-            onClick={() => setSettingsOpen(true)}
-          >
-            <Text size="B300">Choose rooms</Text>
-          </Button>
+        <Box
+          className={css.SearchNotice}
+          alignItems="Start"
+          gap="200"
+          data-testid="side-search-not-indexed"
+        >
+          <Icon className={css.SearchNoticeIcon} size="100" src={Icons.Info} />
+          <Text size="T200" priority="300">
+            {notIndexed === 1
+              ? '1 encrypted room is not indexed on this device.'
+              : `${notIndexed} encrypted rooms are not indexed on this device.`}{' '}
+            <button
+              type="button"
+              className={css.SearchNoticeAction}
+              onClick={() => setSettingsOpen(true)}
+            >
+              Choose rooms
+            </button>
+          </Text>
         </Box>
       )}
       {homeserverNote && (

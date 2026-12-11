@@ -323,7 +323,7 @@ const run = async () => {
     await page.locator('input[name="searchInput"]').press('Enter');
     return (await results.count()) === 1;
   }, PATIENCE);
-  await page.getByText('1 total result', { exact: true }).waitFor(PATIENCE);
+  await page.getByText('1 result', { exact: true }).waitFor(PATIENCE);
   assert.equal(await own.count(), 1);
   await me.setAccountData('m.ignored_user_list', { ignored_users: {} });
   await eventually(async () => (await results.count()) === 2, PATIENCE);
@@ -382,7 +382,7 @@ const run = async () => {
         () => true,
         () => false
       );
-      if (ended && (await countText.textContent()) === '42 total results') return true;
+      if (ended && (await countText.textContent()) === '42 results') return true;
       await page.locator('input[name="searchInput"]').press('Enter');
       return false;
     },
@@ -396,12 +396,14 @@ const run = async () => {
   await counts.dispose();
   let before = 0;
   seenCounts.forEach(({ text, rows }) => {
+    // Before any row the line says "Searching…": no count yet.
+    if (text === 'Searching…') return;
     const shown = Number.parseInt(text, 10);
     assert.ok(shown >= before, `the count went down: ${JSON.stringify(seenCounts)}`);
     before = shown;
     // The list draws only the groups near the screen: never more rows
     // than the count, which counts every row loaded.
-    assert.match(text, /^\d+(\+ total results| total results?)$/);
+    assert.match(text, /^\d+(\+ results| results?)$/);
     assert.ok(shown >= rows, `more rows than the count: ${JSON.stringify(seenCounts)}`);
   });
   assert.ok(

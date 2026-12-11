@@ -222,7 +222,7 @@ try {
     await page.locator('input[name="searchInput"]').press('Enter');
     return (await coldIndexedRows.count()) === 3 && (await ignoredRow.count()) === 0;
   }, PATIENCE);
-  await page.getByText('3 total results', { exact: true }).waitFor(PATIENCE);
+  await page.getByText('3 results', { exact: true }).waitFor(PATIENCE);
   await first.setAccountData('m.ignored_user_list', { ignored_users: {} });
   await eventually(async () => (await coldIndexedRows.count()) === 4, PATIENCE);
   await page.reload();

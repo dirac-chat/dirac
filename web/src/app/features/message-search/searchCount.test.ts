@@ -4,12 +4,12 @@ import type { IndexState, IndexedRoom } from '../../../backend/protocol.gen';
 import { historyFilling, resultCountText } from './useMessageSearch';
 
 test('the count is the rows loaded, with a plus while more can load', () => {
-  assert.equal(resultCountText(20, true), '20+ total results');
-  assert.equal(resultCountText(1, true), '1+ total results');
+  assert.equal(resultCountText(20, true), '20+ results');
+  assert.equal(resultCountText(1, true), '1+ results');
   // The end is reached: exact.
-  assert.equal(resultCountText(23, false), '23 total results');
-  assert.equal(resultCountText(1, false), '1 total result');
-  assert.equal(resultCountText(0, false), '0 total results');
+  assert.equal(resultCountText(23, false), '23 results');
+  assert.equal(resultCountText(1, false), '1 result');
+  assert.equal(resultCountText(0, false), '0 results');
 });
 
 test('a count never goes down as pages load', () => {
@@ -24,7 +24,7 @@ test('a count never goes down as pages load', () => {
     assert.ok(shown >= previous, `${shown} after ${previous}`);
     previous = shown;
   });
-  assert.equal(resultCountText(loaded, false), '40 total results');
+  assert.equal(resultCountText(loaded, false), '40 results');
 });
 
 const room = (roomId: string, history: IndexedRoom['history']): IndexedRoom =>

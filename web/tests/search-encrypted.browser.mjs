@@ -338,7 +338,7 @@ const run = async () => {
       await scrollResultsToEnd(first);
       return (
         (await first.getByTestId('search-result-count').textContent()) ===
-        `${archivedMessages} total results`
+        `${archivedMessages} results`
       );
     },
     { timeout: 240_000, every: 500 }
@@ -351,12 +351,14 @@ const run = async () => {
   await counts.dispose();
   let before = 0;
   seenCounts.forEach(({ text, rows }) => {
+    // Before any row the line says "Searching…": no count yet.
+    if (text === 'Searching…') return;
     const shown = Number.parseInt(text, 10);
     assert.ok(shown >= before, `the count went down: ${JSON.stringify(seenCounts)}`);
     before = shown;
     // The list draws only the groups near the screen: never more rows
     // than the count, which counts every row loaded.
-    assert.match(text, /^\d+(\+ total results| total results?)$/);
+    assert.match(text, /^\d+(\+ results| results?)$/);
     assert.ok(shown >= rows, `more rows than the count: ${JSON.stringify(seenCounts)}`);
   });
   assert.ok(
@@ -415,7 +417,7 @@ const run = async () => {
     await noResults.textContent(),
     'No results so far for "lantern". Dirac is still fetching older messages, and more results can appear.'
   );
-  await second.getByText('0 total results', { exact: true }).waitFor({ state: 'detached' });
+  await second.getByText('No results', { exact: true }).waitFor({ state: 'detached' });
   const said = await second.evaluateHandle(() => {
     const seen = [];
     const observer = new MutationObserver(() => {
@@ -429,7 +431,7 @@ const run = async () => {
   history.release();
   // Without asking again: the search reads the index again as it fills.
   await eventually(async () => (await results(second).count()) === 2, PATIENCE);
-  await second.getByText('2 total results', { exact: true }).waitFor(PATIENCE);
+  await second.getByText('2 results', { exact: true }).waitFor(PATIENCE);
   const saidTexts = await said.evaluate(({ seen, observer }) => {
     observer.disconnect();
     return seen;
