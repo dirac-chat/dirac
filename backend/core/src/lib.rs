@@ -50,11 +50,13 @@ pub use conn::{Connection, Emitter, Sink};
 pub use dirac_protocol as protocol;
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
-    AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command, PrefetchClear,
-    PrefetchGetState, PrefetchSetSettings, PushSetToken, Request, Scope, Subscribe, Up,
+    AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command, PushSetToken, Request,
+    Scope, Subscribe, Up,
     accounts::{BeginLogin, Removed},
     push::SetPushTokenParams,
 };
+#[cfg(not(target_family = "wasm"))]
+use dirac_protocol::{PrefetchClear, PrefetchGetState, PrefetchSetSettings};
 pub use host::{Host, MediaSession};
 use matrix_sdk::executor::spawn;
 use serde_json::Value;
