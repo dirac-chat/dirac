@@ -9,7 +9,7 @@ import { crc32, deflateSync } from 'node:zlib';
  * watched reacting to it.
  */
 export const device = async (homeserver, { user, password }) => {
-  const call = async (method, path, body, token) => {
+  const call = async (method, path, body, token, tries = 0) => {
     const response = await fetch(`${homeserver}/_matrix/client/v3${path}`, {
       method,
       headers: {
@@ -19,6 +19,14 @@ export const device = async (homeserver, { user, password }) => {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const json = await response.json();
+    // A homeserver that limits how fast one account sends (Synapse behind
+    // MAS does) says when to come back.
+    if (response.status === 429 && json.errcode === 'M_LIMIT_EXCEEDED' && tries < 10) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, Math.min(json.retry_after_ms ?? 1_000, 10_000));
+      });
+      return call(method, path, body, token, tries + 1);
+    }
     if (!response.ok) throw new Error(`${method} ${path}: ${JSON.stringify(json)}`);
     return json;
   };

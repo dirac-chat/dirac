@@ -7,6 +7,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
+import { imageDecodes, useObjectUrl } from '../../../utils/media/objectUrls';
 
 export type ThumbnailContentProps = {
   info: IThumbnailContent;
@@ -25,7 +26,9 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
   const requestKey = `${thumbMxcUrl ?? ''}|${mimeType}|${
     useAuthentication ? 'auth' : 'anon'
   }|${encInfoKey}`;
-  const [resolved, setResolved] = useState<{ key: string; src: string }>();
+  // The thumbnail's bytes (the component holds their object URL while it
+  // shows them), or a plain address.
+  const [resolved, setResolved] = useState<{ key: string; src: Blob | string }>();
 
   const [thumbSrcState, loadThumbSrc] = useAsyncCallback(
     useCallback(async () => {
@@ -42,14 +45,18 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
           encInfo,
           mx.getAccessToken()
         );
-        return URL.createObjectURL(await receivedImage(fileContent, mimeType));
+        const thumbnail = await receivedImage(fileContent, mimeType);
+        await imageDecodes(thumbnail);
+        return thumbnail;
       }
 
       if (useAuthentication || isAppMediaUrl(mediaUrl)) {
         const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-        return URL.createObjectURL(await receivedImage(fileContent, mimeType));
+        const thumbnail = await receivedImage(fileContent, mimeType);
+        await imageDecodes(thumbnail);
+        return thumbnail;
       }
-      return mediaUrl;
+      return mediaUrl as Blob | string;
     }, [mx, shownUrls, thumbMxcUrl, useAuthentication, mimeType, encInfo])
   );
 
@@ -70,15 +77,16 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
     });
   }, [thumbSrcState, requestKey]);
 
-  const resolvedForCurrent = resolved?.key === requestKey ? resolved.src : undefined;
-  if (resolvedForCurrent) return renderImage(resolvedForCurrent);
+  const objectUrl = useObjectUrl(resolved?.src instanceof Blob ? resolved.src : undefined);
+  const shown = resolved?.src instanceof Blob ? objectUrl : resolved?.src;
+  if (shown && resolved?.key === requestKey) return renderImage(shown);
 
   const hasPrevious = !!resolved && resolved.key !== requestKey;
   const inProgress =
     thumbSrcState.status === AsyncStatus.Loading || thumbSrcState.status === AsyncStatus.Idle;
 
   if (inProgress && renderLoading) return renderLoading();
-  if (hasPrevious) return renderImage(resolved.src);
+  if (hasPrevious && shown) return renderImage(shown);
 
   return null;
 }

@@ -14,6 +14,7 @@ import { importEmojiUsageOfAccounts } from '../plugins/emoji-usage-import';
 import { onSignInsChanged, watchSignIns } from './signIns';
 import { dropAccountQueries } from './accountQueries';
 import { noteBackendGone, noteWebReloadRequired } from './webUpdate';
+import { watchSyncDiagnostics } from '../utils/diagnostics';
 
 /**
  * `otherTab`: this browser cannot share the backend between tabs, and
@@ -268,6 +269,11 @@ const start = async (forget: () => void): Promise<AppBackend> => {
     })
   );
   watchSignIns(
+    () => accounts.all(),
+    (listener) => accounts.subscribe(listener)
+  );
+  // Each account's sync state, as it changes, for Copy Diagnostics.
+  watchSyncDiagnostics(
     () => accounts.all(),
     (listener) => accounts.subscribe(listener)
   );

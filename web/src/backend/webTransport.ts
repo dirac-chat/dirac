@@ -1,4 +1,5 @@
 import type { Transport } from './client';
+import { diagnostics } from '../app/utils/diagnostics';
 import { AccountSummary, COMMANDS, Down, FileRef, KeyedOp, STREAMS, Up } from './protocol.gen';
 import { repeatOf } from './repeat';
 import { BUILD, INDEX_PORT_PROTOCOL, WorkerControl, isWorkerControl } from './workerControl';
@@ -379,6 +380,7 @@ export class WebTransport implements Transport {
     };
     // The worker's script could not load or run.
     const onError = () => {
+      diagnostics.note('worker-failed');
       if (current())
         this.receive(worker, { t: 'fatal', error: 'the worker failed', assetLoadFailed: true });
     };
@@ -508,6 +510,7 @@ export class WebTransport implements Transport {
         const replace = () => {
           if (this.indexRunning.get(slot) !== release) return;
           const restarts = this.indexRestarts.get(slot) ?? 0;
+          diagnostics.note('index-worker-replaced');
           if (restarts < INDEX_RESTARTS) {
             this.indexRestarts.set(slot, restarts + 1);
             release('again');
@@ -785,6 +788,7 @@ export class WebTransport implements Transport {
    */
   private moveTo(script: string) {
     if (this.closed || this.movedTo === script) return;
+    diagnostics.note('workers-moved');
     this.movedTo = script;
     // The index worker of a build moved away from is of no use any more.
     this.indexScripts.clear();

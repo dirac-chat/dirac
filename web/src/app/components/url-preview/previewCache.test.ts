@@ -4,20 +4,28 @@ import type { AccountSummary } from '../../../backend/protocol.gen';
 import {
   cachedPreviewImage,
   cachedUrlPreview,
+  dropPreviewImage,
   imageKey,
   keepPreviewImage,
   keepTwitter,
   loadUrlPreview,
+  onPreviewImageDropped,
   previewOwner,
   twitterKey,
   twitterStatusCache,
   type PreviewCommand,
 } from './previewCache';
 import { retireSignIn, watchSignIns } from '../../state/signIns';
+import { holdObjectUrl, objectUrlAlive, objectUrlFor } from '../../utils/media/objectUrls';
 
 const revoked: string[] = [];
 URL.revokeObjectURL = (url: string) => {
   revoked.push(url);
+};
+let made = 0;
+URL.createObjectURL = () => {
+  made += 1;
+  return `blob:test/${made}`;
 };
 
 const USER = '@reader:example.org';
@@ -51,7 +59,7 @@ const listChange = (before: AccountSummary[], after: AccountSummary[]) => {
 };
 
 const summary = (signIn: string, slot: string) =>
-  ({ account: USER, slot, signIn, phase: 'ready' }) as AccountSummary;
+  ({ account: USER, slot, signIn, phase: 'ready' } as AccountSummary);
 
 test('a new sign-in of the same user asks its homeserver again after a removal', async () => {
   const first = previewOwner(USER, 'sign-in-1');
@@ -98,13 +106,52 @@ test('the X and image caches of a sign-in go when it ends', () => {
   const status = twitterKey(owner, 'https://api.fxtwitter.com/status/1');
   keepTwitter(twitterStatusCache, status, { text: 'Hello' });
   const image = imageKey(owner, 'https://one.example.org/_matrix/media/thumb', null);
-  assert.equal(keepPreviewImage(image, 'blob:kept'), true);
+  assert.equal(keepPreviewImage(image, new Blob(['kept'])), true);
 
   listChange([summary('sign-in-x', 'slot-x')], []);
 
   assert.equal(twitterStatusCache.has(status), false);
   assert.equal(cachedPreviewImage(image), undefined);
-  assert.ok(revoked.includes('blob:kept'), 'its blob URL is revoked');
+  // A card still showing it keeps its own object URL: nothing is revoked here.
+  assert.deepEqual(revoked, []);
   // An image that arrives afterward is not kept.
-  assert.equal(keepPreviewImage(image, 'blob:late'), false);
+  assert.equal(keepPreviewImage(image, new Blob(['late'])), false);
+});
+
+test('an image the cache makes room past keeps the object URL a card shows it by', () => {
+  const owner = previewOwner(USER, 'sign-in-full');
+  const shown = new Blob(['shown']);
+  const first = imageKey(owner, 'https://one.example.org/_matrix/media/first', null);
+  assert.equal(keepPreviewImage(first, shown), true);
+  // A card shows it by an object URL it holds.
+  const url = objectUrlFor(shown);
+  const release = holdObjectUrl(url);
+  // A room full of links: the first image leaves the cache.
+  for (let i = 0; i < 120; i += 1) {
+    keepPreviewImage(
+      imageKey(owner, `https://one.example.org/_matrix/media/${i}`, null),
+      new Blob([`${i}`])
+    );
+  }
+  assert.equal(cachedPreviewImage(first), undefined);
+  assert.equal(revoked.includes(url), false, 'the shown URL is not revoked');
+  assert.equal(objectUrlAlive(url), true);
+  release();
+});
+
+test('an image that could not be shown is dropped, and the cards showing it hear it', () => {
+  const owner = previewOwner(USER, 'sign-in-drop');
+  const bad = new Blob(['not a picture']);
+  const key = imageKey(owner, 'https://one.example.org/_matrix/media/bad', null);
+  keepPreviewImage(key, bad);
+  let heard = 0;
+  const stop = onPreviewImageDropped(key, () => {
+    heard += 1;
+  });
+  dropPreviewImage(new Blob(['another']));
+  assert.equal(heard, 0);
+  dropPreviewImage(bad);
+  assert.equal(heard, 1);
+  assert.equal(cachedPreviewImage(key), undefined);
+  stop();
 });

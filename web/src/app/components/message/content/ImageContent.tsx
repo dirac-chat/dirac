@@ -1,4 +1,4 @@
-import React, { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Box,
@@ -40,7 +40,15 @@ import {
   downloadMedia,
   mxcUrlToHttp,
 } from '../../../utils/matrix';
-import { buildMediaCacheKey, loadCachedMedia, MediaPool } from '../../../utils/media-cache';
+import {
+  buildMediaCacheKey,
+  invalidateCachedMedia,
+  loadCachedMedia,
+  MediaPool,
+} from '../../../utils/media-cache';
+import { imageDecodes, objectUrlAlive, useObjectUrl } from '../../../utils/media/objectUrls';
+import { useMediaRetry } from '../../../hooks/useMediaRetry';
+import { diagnostics, mediaFailureCause, mediaFailureLasting } from '../../../utils/diagnostics';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
 import {
   decodeHeicToDisplayBlob,
@@ -81,10 +89,16 @@ export type ImageThumbnailPreference = {
   resizeMethod?: string;
 };
 
+/**
+ * What a picture resolved to: the bytes to show (the view makes and holds
+ * their object URL), or a plain address an image loads itself.
+ */
 type ImageContentResolvedSrc = {
-  src: string;
-  owned: boolean;
+  blob?: Blob;
+  src?: string;
   bytes?: number;
+  /** Where the bytes are kept in the media cache, to drop them if they do not show. */
+  cacheKey?: string;
 };
 
 type ImageContentSource = {
@@ -271,12 +285,10 @@ export const ImageContent = as<'div', ImageContentProps>(
     const { blurred } = visibility;
     const [autoLoadedKey, setAutoLoadedKey] = useState<string>();
     const [pendingKey, setPendingKey] = useState<string>();
-    const [resolved, setResolved] = useState<{
-      key: string;
-      src: string;
-      owned: boolean;
-      bytes?: number;
-    }>();
+    const [resolved, setResolved] = useState<ImageContentResolvedSrc & { key: string }>();
+    // The address an image could not show: the image is not drawn with it,
+    // so that no broken picture shows while it is fetched again.
+    const [broken, setBroken] = useState<string>();
 
     // Which in-memory pool (see ../../../utils/media-cache) this render's
     // bytes belong to: a thumbnail_file/generated-thumbnail source is small
@@ -317,7 +329,12 @@ export const ImageContent = as<'div', ImageContentProps>(
             return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
           });
           const display = await receivedImage(cached, preferredSource.mimeType);
-          return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
+          // Bytes that are no picture are dropped, and fetched again.
+          await imageDecodes(display).catch((undecodable) => {
+            invalidateCachedMedia(cacheKey);
+            throw undecodable;
+          });
+          return { blob: display, bytes: display.size, cacheKey };
         }
         if (useAuthentication || isAppMediaUrl(mediaUrl)) {
           const cacheKey = buildMediaCacheKey({
@@ -329,7 +346,12 @@ export const ImageContent = as<'div', ImageContentProps>(
             return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
           });
           const display = await receivedImage(cached, preferredSource.mimeType);
-          return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
+          // Bytes that are no picture are dropped, and fetched again.
+          await imageDecodes(display).catch((undecodable) => {
+            invalidateCachedMedia(cacheKey);
+            throw undecodable;
+          });
+          return { blob: display, bytes: display.size, cacheKey };
         }
         // Anonymous media: only fetch bytes when we must decode HEIC ourselves;
         // otherwise hand the plain URL straight to the <img>.
@@ -342,33 +364,18 @@ export const ImageContent = as<'div', ImageContentProps>(
             const response = await fetch(mediaUrl);
             return decodeHeicToDisplayBlob(await response.blob());
           });
-          return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
+          return { blob: display, bytes: display.size, cacheKey };
         }
-        return { src: mediaUrl, owned: false };
+        return { src: mediaUrl };
       }, [mx, shownUrls, preferredSource, useAuthentication, encInfoKey, mediaPool])
     );
 
-    const handleLoad = () => {
-      setLoad(true);
-    };
-    const handleError = () => {
-      if (generatedThumbnail) {
-        setGeneratedThumbnailFailed(true);
-        return;
-      }
-      setLoad(false);
-      setError(true);
-    };
-
-    const handleRetry = () => {
-      if (cachedPack) {
-        loadPackDisplay();
-        return;
-      }
-      setError(false);
+    const reloadSrc = useCallback(() => {
       setPendingKey(requestKey);
       loadSrc().catch(() => undefined);
-    };
+    }, [requestKey, loadSrc]);
+    const retry = useMediaRetry(requestKey, reloadSrc);
+    const mediaKind = preferredSource.kind === 'thumbnail' ? 'thumbnail' : 'image';
 
     const loadCurrentSrc = useCallback(() => {
       if (cachedPack) {
@@ -382,6 +389,7 @@ export const ImageContent = as<'div', ImageContentProps>(
     useEffect(() => {
       setLoad(false);
       setError(false);
+      setBroken(undefined);
     }, [requestKey]);
 
     useEffect(() => {
@@ -407,40 +415,29 @@ export const ImageContent = as<'div', ImageContentProps>(
 
     useEffect(() => {
       if (srcState.status !== AsyncStatus.Success || !pendingKey) return;
+      diagnostics.mediaLoaded(mediaKind);
+      // New bytes, or the same address again: the image tries them.
+      setBroken(undefined);
       setResolved((current) => {
         if (
           current?.key === pendingKey &&
           current.src === srcState.data.src &&
-          current.owned === srcState.data.owned
+          current.blob === srcState.data.blob
         ) {
           return current;
         }
-        if (current?.owned) {
-          URL.revokeObjectURL(current.src);
-        }
-        return {
-          key: pendingKey,
-          src: srcState.data.src,
-          owned: srcState.data.owned,
-          bytes: srcState.data.bytes,
-        };
+        return { key: pendingKey, ...srcState.data };
       });
-    }, [srcState, pendingKey]);
+    }, [srcState, pendingKey, mediaKind]);
 
-    useEffect(
-      () => () => {
-        if (resolved?.owned) {
-          URL.revokeObjectURL(resolved.src);
-        }
-      },
-      [resolved]
-    );
-
-    const resolvedForCurrent = resolved?.key === requestKey ? resolved.src : undefined;
-    const successForCurrent =
-      pendingKey === requestKey && srcState.status === AsyncStatus.Success
-        ? srcState.data.src
-        : undefined;
+    // The bytes shown: their object URL lives while this picture shows them
+    // (`useObjectUrl`), whatever a cache drops meanwhile.
+    let currentResolved: ImageContentResolvedSrc | undefined;
+    if (pendingKey === requestKey && srcState.status === AsyncStatus.Success) {
+      currentResolved = srcState.data;
+    } else if (resolved?.key === requestKey) currentResolved = resolved;
+    const objectSrc = useObjectUrl(currentResolved?.blob);
+    const resolvedSrc = objectSrc ?? currentResolved?.src;
     const requestInFlight =
       !cachedPack && pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
     const requestFailed = cachedPack
@@ -456,6 +453,57 @@ export const ImageContent = as<'div', ImageContentProps>(
         setGeneratedThumbnailFailed(true);
       }
     }, [requestFailed, generatedThumbnail, tooLargeToShow]);
+    // A picture that could not be had is asked for again by itself, a few
+    // times, unless the homeserver said it never will be (gone, refused,
+    // too large); then Retry is offered.
+    const failure =
+      !cachedPack && pendingKey === requestKey && srcState.status === AsyncStatus.Error
+        ? srcState.error
+        : undefined;
+    const retryRef = useRef(retry);
+    retryRef.current = retry;
+    useEffect(() => {
+      // Once per failure.
+      if (failure === undefined || generatedThumbnail) return;
+      const cause = mediaFailureCause(failure);
+      diagnostics.mediaFailed(mediaKind, cause, retryRef.current.tries);
+      if (!mediaFailureLasting(cause)) retryRef.current.schedule();
+    }, [failure, generatedThumbnail, mediaKind]);
+
+    const handleLoad = () => {
+      setLoad(true);
+      if (retry.tries > 0) diagnostics.mediaHealed(mediaKind, retry.tries);
+      retry.reset();
+    };
+    const handleRetry = () => {
+      if (cachedPack) {
+        loadPackDisplay();
+        return;
+      }
+      retry.reset();
+      setError(false);
+      setBroken(undefined);
+      if (currentResolved?.cacheKey) invalidateCachedMedia(currentResolved.cacheKey);
+      reloadSrc();
+    };
+    const handleError = (failedSrc: string) => {
+      if (generatedThumbnail) {
+        setGeneratedThumbnailFailed(true);
+        return;
+      }
+      setLoad(false);
+      if (cachedPack) {
+        setError(true);
+        return;
+      }
+      // Never left showing a broken picture: the image is taken away, the
+      // bytes that did not show are dropped, and they are fetched again.
+      const revoked = failedSrc.startsWith('blob:') && !objectUrlAlive(failedSrc);
+      diagnostics.imageBroken(mediaKind, revoked ? 'revoked' : 'undecodable', retry.tries);
+      setBroken(failedSrc);
+      if (currentResolved?.cacheKey) invalidateCachedMedia(currentResolved.cacheKey);
+      if (!retry.schedule()) setError(true);
+    };
     // The picture itself is asked for at once when its thumbnail was asked
     // for by hand.
     useEffect(() => {
@@ -463,11 +511,13 @@ export const ImageContent = as<'div', ImageContentProps>(
       if (pendingKey === undefined || pendingKey === requestKey) return;
       loadCurrentSrc();
     }, [generatedThumbnailFailed, autoPlay, pendingKey, requestKey, loadCurrentSrc]);
-    const srcForCurrent = cachedPack ? packDisplay.src : successForCurrent ?? resolvedForCurrent;
+    const unbroken = resolvedSrc !== undefined && resolvedSrc === broken ? undefined : resolvedSrc;
+    const srcForCurrent = cachedPack ? packDisplay.src : unbroken;
+    // Fetching again by itself after a failure: said on the picture.
+    const retrying =
+      !cachedPack && !srcForCurrent && (retry.waiting || (retry.tries > 0 && requestInFlight));
     const resolvedBytesForCurrent =
-      resolved?.key === requestKey && typeof resolved.bytes === 'number'
-        ? resolved.bytes
-        : undefined;
+      typeof currentResolved?.bytes === 'number' ? currentResolved.bytes : undefined;
     const metadataSizeForCurrent = useMemo(() => {
       if (!info) return undefined;
       if (preferredSource.kind === 'thumbnail') {
@@ -607,7 +657,7 @@ export const ImageContent = as<'div', ImageContentProps>(
                 if (cachedPack) setPackReady(srcForCurrent);
               },
               onError: () => {
-                handleError();
+                handleError(srcForCurrent);
                 if (cachedPack) packDisplay.onError(srcForCurrent);
               },
               onClick: () => {
@@ -657,9 +707,17 @@ export const ImageContent = as<'div', ImageContentProps>(
             </TooltipProvider>
           </Box>
         )}
-        {requestInFlight && !load && !blurred && !srcForCurrent && (
-          <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
+        {(requestInFlight || retrying) && !load && !blurred && !srcForCurrent && (
+          <Box
+            className={css.AbsoluteContainer}
+            direction="Column"
+            alignItems="Center"
+            justifyContent="Center"
+            gap="200"
+            data-media-retrying={retrying || undefined}
+          >
             <Spinner variant="Secondary" />
+            {retrying && <Text size="T200">Trying again…</Text>}
           </Box>
         )}
         {tooLargeToShow && !srcForCurrent && (
@@ -667,7 +725,7 @@ export const ImageContent = as<'div', ImageContentProps>(
             <Text size="T300">Too large to preview</Text>
           </Box>
         )}
-        {(error || requestFailed) && !tooLargeToShow && !srcForCurrent && (
+        {(error || requestFailed) && !retrying && !tooLargeToShow && !srcForCurrent && (
           <Box className={css.AbsoluteContainer} alignItems="Center" justifyContent="Center">
             <TooltipProvider
               tooltip={

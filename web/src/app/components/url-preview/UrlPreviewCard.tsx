@@ -26,15 +26,24 @@ import { serverHostAvailable } from '../../../backend/serverHost';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { MediaClient } from '../../utils/media/mediaClient';
+import {
+  blobOfObjectUrl,
+  imageDecodes,
+  objectUrlAlive,
+  useObjectUrl,
+} from '../../utils/media/objectUrls';
+import { diagnostics, mediaFailureCause } from '../../utils/diagnostics';
 import { useAccount, useCommand, useSignIn } from '../../../backend/hooks';
 import {
   cachedPreviewImage,
   cachedUrlPreview,
+  dropPreviewImage,
   keepBounded,
   imageKey,
   keepPreviewImage,
   keepTwitter,
   loadUrlPreview,
+  onPreviewImageDropped,
   previewOwner,
   twitterKey,
   twitterProfileCache,
@@ -266,10 +275,16 @@ function buildTranslationLabel(translation: TwitterTranslation): string {
 }
 
 /**
- * Hook to load an image via fetch with auth headers, returning a blob URL
- * (`null` while it loads, `false` once it could not be fetched).
- * For authenticated media endpoints, <img src> can't send Bearer tokens,
- * so we fetch manually and create a blob URL.
+ * How many times a card fetches again by itself an image whose bytes an
+ * element could not show, before it gives the picture up.
+ */
+const PREVIEW_IMAGE_HEALS = 2;
+
+/**
+ * Hook to load an image via fetch with auth headers, returning an object URL
+ * the card holds while it shows it (`null` while it loads, `false` once it
+ * could not be fetched). For authenticated media endpoints, <img src> can't
+ * send Bearer tokens, so we fetch manually.
  */
 function useAuthenticatedImgSrc(
   httpUrl: string | null,
@@ -281,7 +296,7 @@ function useAuthenticatedImgSrc(
   const baseUrl = mx.getHomeserverUrl();
   // What can be shown without waiting: a plain URL, or an image already
   // fetched for this sign-in.
-  const ready = (): string | null => {
+  const ready = (): Blob | string | null => {
     if (!httpUrl) return null;
     const mustFetch = isAppMediaUrl(httpUrl);
     // A page of a Dirac server shows only what comes through the server.
@@ -292,9 +307,11 @@ function useAuthenticatedImgSrc(
       cachedPreviewImage(imageKey(owner, httpUrl, useAuthentication ? token : undefined)) ?? null
     );
   };
-  const [blobUrl, setBlobUrl] = useState<string | null>(ready);
+  const [image, setImage] = useState<Blob | string | null>(ready);
   // The address whose picture could not be fetched, tries again included.
   const [failedFor, setFailedFor] = useState<string | null>(null);
+  // Bytes an element could not show were dropped: fetched again, a few times.
+  const [heals, setHeals] = useState(0);
 
   useEffect(() => {
     // A picture given up before is looked for afresh (revealed again, say).
@@ -302,7 +319,7 @@ function useAuthenticatedImgSrc(
     if (!httpUrl) {
       // Gated again (Re-hide): the stale URL must not survive to be handed
       // to an <img> later.
-      setBlobUrl(null);
+      setImage(null);
       return undefined;
     }
     // Only homeserver media needs (or may see) the token. Third-party image
@@ -314,49 +331,66 @@ function useAuthenticatedImgSrc(
     // A page of a Dirac server contacts nothing but the server: a picture
     // elsewhere on the web is not shown at all.
     if (!mustFetch && serverHostAvailable()) {
-      setBlobUrl(null);
+      setImage(null);
       setFailedFor(httpUrl);
       return undefined;
     }
     if (!mustFetch && (!useAuthentication || !token)) {
-      setBlobUrl(httpUrl);
+      setImage(httpUrl);
       return undefined;
     }
     const key = imageKey(owner, httpUrl, useAuthentication ? token : undefined);
-    const cached = cachedPreviewImage(key);
-    if (cached) {
-      setBlobUrl(cached);
-      return undefined;
-    }
-
     let stopped = false;
     let retry: number | undefined;
+    const stopHearing = onPreviewImageDropped(key, () => {
+      if (stopped) return;
+      if (heals >= PREVIEW_IMAGE_HEALS) {
+        setImage(null);
+        setFailedFor(httpUrl);
+        return;
+      }
+      setHeals((value) => value + 1);
+    });
+    const cached = cachedPreviewImage(key);
+    if (cached) {
+      setImage(cached);
+      return () => {
+        stopped = true;
+        stopHearing();
+      };
+    }
+
     // A fetch that fails is tried twice more, a while apart; then the
-    // picture is given up (`false`), and no place is kept for it.
+    // picture is given up (`false`), and no place is kept for it. What was
+    // shown meanwhile stays.
     const attempt = (left: number, delay: number) => {
       downloadMedia(httpUrl, useAuthentication ? token : undefined)
         .then((blob) => receivedImage(blob))
+        .then(async (blob) => {
+          // Bytes that are no picture are not kept or shown: tried again.
+          if (blob.size > 0) await imageDecodes(blob);
+          return blob;
+        })
         .then((blob) => {
           if (blob.size === 0) return;
-          const objectUrl = cachedPreviewImage(key) ?? URL.createObjectURL(blob);
+          diagnostics.mediaLoaded('preview');
+          const kept = cachedPreviewImage(key) ?? blob;
           // Its sign-in ended meanwhile: the image is neither kept nor shown.
-          if (!keepPreviewImage(key, objectUrl)) {
-            URL.revokeObjectURL(objectUrl);
-            return;
-          }
-          if (!stopped) setBlobUrl(objectUrl);
+          if (!keepPreviewImage(key, kept)) return;
+          if (!stopped) setImage(kept);
         })
-        .catch(() => {
+        .catch((error) => {
           if (stopped) return;
+          diagnostics.mediaFailed('preview', mediaFailureCause(error), 2 - left);
           if (!mustFetch) {
-            setBlobUrl(httpUrl);
+            setImage(httpUrl);
             return;
           }
           if (left > 0) {
             retry = window.setTimeout(() => attempt(left - 1, delay * 3), delay);
             return;
           }
-          setBlobUrl(null);
+          setImage(null);
           setFailedFor(httpUrl);
         });
     };
@@ -364,12 +398,33 @@ function useAuthenticatedImgSrc(
 
     return () => {
       stopped = true;
+      stopHearing();
       window.clearTimeout(retry);
     };
-  }, [httpUrl, useAuthentication, accessToken, baseUrl, owner]);
+    // `heals` only fetches again; its count is read when the next drop comes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [httpUrl, useAuthentication, accessToken, baseUrl, owner, heals]);
 
-  return failedFor !== null && failedFor === httpUrl ? false : blobUrl;
+  const objectUrl = useObjectUrl(image instanceof Blob ? image : undefined);
+  if (failedFor !== null && failedFor === httpUrl) return false;
+  return image instanceof Blob ? objectUrl ?? null : image;
 }
+
+/**
+ * An element could not show the preview image at `src`: if its bytes are a
+ * kept image, they are dropped, and the cards showing it fetch it again.
+ * Whether that happens (else the caller gives the picture up).
+ */
+const previewImageBroken = (src: string): boolean => {
+  const blob = blobOfObjectUrl(src);
+  diagnostics.imageBroken(
+    'preview',
+    src.startsWith('blob:') && !objectUrlAlive(src) ? 'revoked' : 'undecodable'
+  );
+  if (!blob) return false;
+  dropPreviewImage(blob);
+  return true;
+};
 
 /**
  * How large each preview image was drawn, by its address, for as long as
@@ -406,6 +461,10 @@ function AuthImg({
 }) {
   const blobSrc = useAuthenticatedImgSrc(src || null, useAuth, accessToken);
   const [errored, setErrored] = useState(false);
+  // Bytes fetched again after the last ones did not show get to try.
+  useEffect(() => {
+    setErrored(false);
+  }, [blobSrc]);
   if (errored || blobSrc === false) return null;
   if (!blobSrc) {
     // An image shown before whose copy is being fetched again (its cached
@@ -431,7 +490,10 @@ function AuthImg({
       {...imgProps}
       src={blobSrc}
       alt={alt}
-      onError={() => setErrored(true)}
+      onError={() => {
+        previewImageBroken(blobSrc);
+        setErrored(true);
+      }}
       onLoad={(evt) => {
         imgProps.onLoad?.(evt);
         const box = evt.currentTarget.getBoundingClientRect();
@@ -873,7 +935,8 @@ function TwitterEmbed({
     mx.getAccessToken()
   );
   const usefulTitle = hasUsefulTitle(previewTitle, url);
-  const [imgErrored, setImgErrored] = useState(false);
+  // Why the image is not drawn: its bytes are fetched again, or it is given up.
+  const [imgErrored, setImgErrored] = useState<false | 'healing' | 'gone'>(false);
   // A load failure belongs to one src; a fresh src (after a media re-gate and
   // reveal) gets to try again.
   useEffect(() => {
@@ -925,7 +988,7 @@ function TwitterEmbed({
         <img
           src={imgSrc}
           alt={previewTitle || 'Image preview'}
-          onError={() => setImgErrored(true)}
+          onError={() => setImgErrored(previewImageBroken(imgSrc) ? 'healing' : 'gone')}
           onLoad={(evt) => {
             const box = evt.currentTarget.getBoundingClientRect();
             if (fullImgUrl && box.width > 0 && box.height > 0) keepShownImageSize(fullImgUrl, box);
@@ -944,7 +1007,12 @@ function TwitterEmbed({
         />
       </button>
     );
-  } else if (fullImgUrl && !imgErrored && imgSrc !== false && shownImageSize(fullImgUrl)) {
+  } else if (
+    fullImgUrl &&
+    imgErrored !== 'gone' &&
+    imgSrc !== false &&
+    shownImageSize(fullImgUrl)
+  ) {
     // Shown before, its copy being fetched again: its place is kept.
     const shown = shownImageSize(fullImgUrl);
     mediaNode = (
@@ -1000,7 +1068,7 @@ function TwitterEmbed({
               src={imgSrc}
               alt={previewTitle || 'X profile avatar'}
               onResolvedClick={onImageClick}
-              onError={() => setImgErrored(true)}
+              onError={() => setImgErrored('gone')}
               style={{
                 width: '56px',
                 height: '56px',

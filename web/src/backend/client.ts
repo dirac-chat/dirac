@@ -1,4 +1,5 @@
 /* eslint-disable max-classes-per-file */
+import { diagnostics } from '../app/utils/diagnostics';
 import type {
   Asks,
   AskKind,
@@ -222,6 +223,7 @@ export class BackendClient {
    */
   private reattached() {
     if (this.frozen) return;
+    diagnostics.note('backend-reattached');
     Array.from(this.asks.keys()).forEach((id) => this.dropAsk(id));
     const open = Array.from(this.streams.values());
     this.streams.clear();
@@ -269,6 +271,7 @@ export class BackendClient {
    */
   freeze(message: string): void {
     if (this.frozen) return;
+    diagnostics.note('backend-frozen');
     this.frozen = new BackendError({ code: 'cancelled', message });
     const error = this.frozen;
     this.parked.clear();

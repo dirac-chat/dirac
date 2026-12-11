@@ -137,21 +137,46 @@ export const loadUrlPreview = (
 /**
  * Authenticated preview images, fetched once per session and sign-in (and
  * token, where the page holds one): a card shown again shows its image at
- * once. An image dropped from here has its blob URL revoked.
+ * once. The bytes are kept, never an object URL: a card makes and holds its
+ * own (`useObjectUrl`), so that an image dropped from here stays shown
+ * wherever it is shown.
  */
 const IMAGE_CACHE_LIMIT = 100;
-const imageCache = new Map<string, string>();
+const imageCache = new Map<string, Blob>();
+const imageDropped = new Map<string, Set<() => void>>();
 export const imageKey = (owner: string, httpUrl: string, token: string | null | undefined) =>
   `${owner}\n${JSON.stringify([token ?? '', httpUrl])}`;
-export const cachedPreviewImage = (key: string): string | undefined => imageCache.get(key);
+export const cachedPreviewImage = (key: string): Blob | undefined => imageCache.get(key);
 /**
- * Keeps the blob URL of an image; whether it was kept. One that is not (its
- * sign-in ended) is the caller's to revoke.
+ * Keeps the bytes of an image; whether they were kept (not when the sign-in
+ * that fetched them ended).
  */
-export const keepPreviewImage = (key: string, objectUrl: string): boolean =>
-  keepOwned(imageCache, key, objectUrl, IMAGE_CACHE_LIMIT, (dropped) =>
-    URL.revokeObjectURL(dropped)
-  );
+export const keepPreviewImage = (key: string, image: Blob): boolean =>
+  keepOwned(imageCache, key, image, IMAGE_CACHE_LIMIT);
+
+/** Hears when the image kept under `key` could not be shown and was dropped. */
+export const onPreviewImageDropped = (key: string, listener: () => void): (() => void) => {
+  const listeners = imageDropped.get(key) ?? new Set();
+  imageDropped.set(key, listeners);
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) imageDropped.delete(key);
+  };
+};
+
+/**
+ * Drops the kept image `image`, which an element could not show (its bytes
+ * are no picture): the cards that show it fetch it again.
+ */
+export const dropPreviewImage = (image: Blob): void => {
+  [...imageCache.entries()]
+    .filter(([, kept]) => kept === image)
+    .forEach(([key]) => {
+      imageCache.delete(key);
+      imageDropped.get(key)?.forEach((listener) => listener());
+    });
+};
 
 /**
  * Forgets what the sign-in `signIn` of `account` fetched, and what its
@@ -173,7 +198,7 @@ export const forgetPreviews = (account: string, signIn?: string): void => {
   drop(previewAnswers);
   drop(twitterStatusCache);
   drop(twitterProfileCache);
-  drop(imageCache, (url) => URL.revokeObjectURL(url));
+  drop(imageCache);
 };
 
 // What a sign-in that ended fetched goes, in every tab.

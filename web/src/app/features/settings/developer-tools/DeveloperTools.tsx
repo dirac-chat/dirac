@@ -13,6 +13,31 @@ import { AccountDataList } from '../../common-settings/developer-tools/AccountDa
 import { useDeveloperAccountData } from '../../common-settings/developer-tools/useDeveloperAccountData';
 import { AccountDataEditor } from '../../common-settings/developer-tools/AccountDataEditor';
 import { copyAccessToken, showDeveloperTools } from '../../../../backend/accessTokenClipboard';
+import { diagnosticsReport } from '../../../utils/diagnostics';
+import { objectUrlStats } from '../../../utils/media/objectUrls';
+import { getMediaCacheStats } from '../../../utils/media-cache';
+import { copyToClipboard } from '../../../utils/dom';
+
+/**
+ * What Copy Diagnostics copies: the tab's media and connection record
+ * (`utils/diagnostics`), with what its media caches hold now. No message
+ * text, token or ID in the clear.
+ */
+export const diagnosticsText = (): string =>
+  JSON.stringify(
+    {
+      ...diagnosticsReport(),
+      objectUrls: objectUrlStats(),
+      mediaCache: {
+        thumbnail: getMediaCacheStats('thumbnail'),
+        full: getMediaCacheStats('full'),
+        pack: getMediaCacheStats('pack'),
+        avatar: getMediaCacheStats('avatar'),
+      },
+    },
+    null,
+    2
+  );
 
 type DeveloperToolsProps = {
   requestClose: () => void;
@@ -38,6 +63,10 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
       showDeveloperTools(null).catch(() => undefined);
     };
   }, [developerTools, account]);
+  const [diagnosticsCopied, setDiagnosticsCopied] = useState<boolean>();
+  const copyDiagnostics = () => {
+    copyToClipboard(diagnosticsText()).then(setDiagnosticsCopied);
+  };
   const [copyState, copy] = useAsyncCallback(
     useCallback(async () => {
       if (!slot) throw new Error('The active session is unavailable.');
@@ -121,6 +150,29 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                     {copyState.status === AsyncStatus.Error && (
                       <Text role="alert" size="T200">
                         Could not copy the access token.
+                      </Text>
+                    )}
+                    <SettingTile
+                      title="Diagnostics"
+                      description="Copy what this tab recorded of its media and connection, for a bug report. It holds no messages, tokens or IDs."
+                      after={
+                        <Button
+                          onClick={copyDiagnostics}
+                          variant="Secondary"
+                          fill="Soft"
+                          size="300"
+                          radii="300"
+                          outlined
+                        >
+                          <Text size="B300">Copy Diagnostics</Text>
+                        </Button>
+                      }
+                    />
+                    {diagnosticsCopied !== undefined && (
+                      <Text role={diagnosticsCopied ? 'status' : 'alert'} size="T200">
+                        {diagnosticsCopied
+                          ? 'Diagnostics copied.'
+                          : 'Could not copy the diagnostics.'}
                       </Text>
                     )}
                   </SequenceCard>

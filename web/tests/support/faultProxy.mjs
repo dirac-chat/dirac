@@ -21,6 +21,10 @@
 //                          browser sees a failed connection)
 //   resetShare             the share whose connection is cut
 //   unknownTokenShare      the share of requests with a token answered 401
+//   truncateShare          the share of answers (200 only) cut short to
+//                          `truncateTo` bytes (40) but ended cleanly, with a
+//                          Content-Length to match, as a proxy that passes
+//                          an upstream cut on as the end of the file does
 //   paths                  a RegExp the request path must match (all)
 //   spareRefresh           leave the refresh request alone (true)
 // `proxy.tokens` emulates MAS: `{ lifetimeMs, revokeOnRefresh }`. A token is
@@ -31,6 +35,9 @@
 // as a homeserver that goes down does. `proxy.revoke()` makes every token handed out
 // so far stop working at once, whatever `proxy.tokens` says. `proxy.renewable()`
 // tells whether a refresh token was handed out, so that a session can be renewed.
+//
+// With `askRefresh`, every login asks the homeserver for a refresh token, as
+// a homeserver that always hands one out (MAS does) would give it.
 //
 // It serves no well-known file unless `wellKnown` is set, so that an account
 // signed in through it stays on it.
@@ -68,11 +75,11 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * @param {string} upstream
- * @param {{ port?: number, faults?: object, tokens?: object, onLog?: (entry: object) => void, wellKnown?: boolean }} [options]
+ * @param {{ port?: number, faults?: object, tokens?: object, onLog?: (entry: object) => void, wellKnown?: boolean, askRefresh?: boolean }} [options]
  */
 export const faultProxy = async (
   upstream,
-  { port = 0, faults = {}, tokens, onLog, wellKnown = false } = {}
+  { port = 0, faults = {}, tokens, onLog, wellKnown = false, askRefresh = false } = {}
 ) => {
   const proxy = {
     faults,
@@ -191,7 +198,19 @@ export const faultProxy = async (
     // once the refresh goes through.
     const chunks = [];
     for await (const chunk of incoming) chunks.push(chunk);
-    const body = Buffer.concat(chunks);
+    let body = Buffer.concat(chunks);
+    const headers = { ...incoming.headers, host: target.host };
+    if (askRefresh && !preflight && /\/_matrix\/client\/[^/]+\/login$/.test(path)) {
+      try {
+        const login = JSON.parse(body.toString());
+        if (login.type) {
+          body = Buffer.from(JSON.stringify({ ...login, refresh_token: true }));
+          headers['content-length'] = String(body.length);
+        }
+      } catch {
+        // Not JSON: passed on as it is.
+      }
+    }
     let usedRefresh;
     if (isRefresh && !preflight) {
       try {
@@ -201,11 +220,25 @@ export const faultProxy = async (
       }
     }
     const learns = !preflight && (isRefresh || /\/_matrix\/client\/[^/]+\/login$/.test(path));
+    const truncates = roll(f.truncateShare);
 
     const request = http.request(
       target,
-      { agent, method: incoming.method, headers: { ...incoming.headers, host: target.host } },
+      { agent, method: incoming.method, headers },
       (response) => {
+        if (truncates && response.statusCode === 200) {
+          const parts = [];
+          response.on('data', (part) => parts.push(part));
+          response.on('end', () => {
+            const cut = Buffer.concat(parts).subarray(0, f.truncateTo ?? 40);
+            const headers = { ...response.headers, 'content-length': String(cut.length) };
+            delete headers['transfer-encoding'];
+            outgoing.writeHead(200, headers);
+            outgoing.end(cut);
+            done(200, 'truncated');
+          });
+          return;
+        }
         if (!learns || response.statusCode !== 200) {
           outgoing.writeHead(response.statusCode ?? 502, response.headers);
           response.pipe(outgoing);
