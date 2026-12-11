@@ -536,16 +536,16 @@ const run = async (first) => {
     // Random bytes, and from a file, as Playwright hands over no buffer over
     // 50 MB.
     const bigFiles = mkdtempSync(join(tmpdir(), 'dirac-big-'));
-    const bigFile = (name) => {
+    const bigFile = (name, size = 101 * 1024 * 1024) => {
       const path = join(bigFiles, name);
-      writeFileSync(path, randomBytes(101 * 1024 * 1024));
+      writeFileSync(path, randomBytes(size));
       return path;
     };
-    const sendBig = async (names, caption) => {
+    const sendBig = async (names, caption, size = undefined) => {
       const list = [names].flat();
       const chooser = page.waitForEvent('filechooser');
       await page.getByRole('button', { name: 'Attach' }).click();
-      await (await chooser).setFiles(list.map(bigFile));
+      await (await chooser).setFiles(list.map((name) => bigFile(name, size)));
       await page.getByText(list.at(-1)).first().waitFor(PATIENCE);
       await composer.click();
       await page.keyboard.type(caption);
@@ -624,6 +624,39 @@ const run = async (first) => {
       assert.equal(gate.seen, seenBeforeRefusal + 1, 'a refused file was tried again');
       await refusedCard.getByRole('button', { name: 'Remove' }).click();
       await refusedCard.waitFor({ state: 'detached', ...PATIENCE });
+      gate.mode = 'pass';
+
+      // A session the homeserver refuses while large files go up (slowly,
+      // here) stops the upload; once the session comes back by itself, the
+      // files go up again and the message is sent, with nothing to do. These
+      // two are more than the device keeps (the journal's limit): only the
+      // tab holds them, also while it shows that the session ended.
+      await clearComposer('too big straight away');
+      gate.mode = 'slow';
+      const seenBeforeEnd = gate.seen;
+      const standInsBeforeEnd = gate.standIns;
+      await sendBig(
+        ['through-refusal-1.bin', 'through-refusal-2.bin'],
+        'sent once the session is back',
+        129 * 1024 * 1024
+      );
+      await eventually(() => gate.seen === seenBeforeEnd + 1);
+      gate.refuseTokens = true;
+      const ended = page.getByTestId('session-ended');
+      await ended.waitFor(PATIENCE);
+      gate.mode = 'stand-in';
+      gate.refuseTokens = false;
+      await ended.waitFor({ state: 'detached', timeout: 120_000 });
+      await eventually(async () => (await withBody('sent once the session is back')).length === 1, {
+        timeout: 180_000,
+      });
+      const throughRefusal = await order();
+      assert.ok(
+        isBefore(throughRefusal, 'through-refusal-1.bin', 'through-refusal-2.bin') &&
+          isBefore(throughRefusal, 'through-refusal-2.bin', 'sent once the session is back'),
+        JSON.stringify(throughRefusal)
+      );
+      assert.equal(gate.standIns, standInsBeforeEnd + 2);
       gate.mode = 'pass';
 
       // A file larger than the homeserver says it takes is not uploaded, and
@@ -845,6 +878,7 @@ try {
       secondAccountPreview: true,
       filesThenTextInOrder: true,
       directUploadCancelAndOrder: true,
+      directUploadThroughRefusal: true,
       twoTabsInOrder: true,
       recoveredBeforeNewSends: true,
       uploadsSeen: gate.seen,

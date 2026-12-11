@@ -20,6 +20,11 @@ import http from 'node:http';
  * `gate.aborted` counts the uploads whose client gave up on them: it closed
  * the connection before an answer, while the gate itself had not cut it.
  *
+ * With `gate.refuseTokens` set, every other request that carries an access
+ * token, and every renewal, is answered 401 M_UNKNOWN_TOKEN, as by a
+ * homeserver that refuses the session for a while; uploads are left to
+ * `gate.mode`.
+ *
  * With `uploadLimit`, the gate tells clients that the homeserver takes files
  * up to that many bytes, for files larger than the test homeservers take
  * (which the gate then answers in their place: `'stand-in'`).
@@ -40,6 +45,8 @@ export const uploadGate = async (upstream, { uploadLimit } = {}) => {
     aborted: 0,
     /** How many uploads it answered in the homeserver's place. */
     standIns: 0,
+    /** Whether the session's requests are refused (see above). */
+    refuseTokens: false,
     /** Bytes a second of an upload in `'slow'` mode. */
     rate: 1024 * 1024,
     /**
@@ -106,6 +113,23 @@ export const uploadGate = async (upstream, { uploadLimit } = {}) => {
       return;
     }
     const upload = incoming.method === 'POST' && /\/media\/.*\/upload/.test(target.pathname);
+    if (
+      !upload &&
+      gate.refuseTokens &&
+      incoming.method !== 'OPTIONS' &&
+      (incoming.headers.authorization?.startsWith('Bearer ') ||
+        /\/_matrix\/client\/[^/]+\/refresh$/.test(target.pathname))
+    ) {
+      incoming.resume();
+      outgoing.writeHead(401, {
+        'content-type': 'application/json',
+        'access-control-allow-origin': '*',
+      });
+      outgoing.end(
+        JSON.stringify({ errcode: 'M_UNKNOWN_TOKEN', error: 'refused by the test gate' })
+      );
+      return;
+    }
     if (!upload) {
       forward();
       return;
