@@ -69,7 +69,7 @@ import {
 } from '../../message-search/searchPlace';
 import type { IndexState } from '../../../../backend/protocol.gen';
 import type { IgnoredUserListContent } from '../../../hooks/useIgnoredUsers';
-import { mergeNewest, mergeTurns, runsOf } from './mergeSearch';
+import { mergeNewest, mergeTurns, runsOf, searchDecided } from './mergeSearch';
 import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './resultStore';
 import { useStoreRemovals } from './useStoreRemovals';
 import { ColumnFilters } from './ColumnFilters';
@@ -548,9 +548,8 @@ export function MergedSearch({
     ]
   );
   // Whether it is known what can be searched: the login, the ignored users
-  // and, for encrypted rooms, the index's state.
-  const decided =
-    ready && (indexState !== undefined || encryptedRooms.length === 0 || !indexUsable);
+  // and, for encrypted rooms, the index's state once it is open.
+  const decided = searchDecided(ready, indexState, encryptedRooms.length, indexUsable);
   const failedSides = sides.map((side, index) => on[index] && side.isError);
   const loading = sides.some((side, index) => on[index] && side.isFetching);
 
@@ -964,7 +963,9 @@ export function MergedSearch({
               <SearchStatus
                 rows={shown.size}
                 more={shown.more || !shown.settled}
-                finalEmpty={saysNothing}
+                // A new query running over the one before that found
+                // nothing: "Searching…", not that one's "No results".
+                finalEmpty={saysNothing && !stale}
                 fetching={searching}
               />
             )}

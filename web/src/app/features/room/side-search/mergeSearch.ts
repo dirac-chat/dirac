@@ -4,6 +4,7 @@
 // unloaded on either side can be newer, so rows shown never move.
 import type { ResultGroup, ResultItem } from '../../message-search/useMessageSearch';
 import type { StoredRow } from './resultStore';
+import type { IndexState } from '../../../../backend/protocol.gen';
 
 export type MergeRow = {
   roomId: string;
@@ -142,4 +143,23 @@ export const runsOf = (rows: readonly StoredRow[], keys: Map<string, string>): R
     run.rows.forEach((row) => keys.set(row.key, key));
   });
   return runs;
+};
+
+/**
+ * Whether it is known what a search can read, so that one reading nothing
+ * may say it found nothing: the login and the ignored users are known and,
+ * when the search covers encrypted rooms this device can search, the index
+ * has said its state and is not still opening or busy. Until then nothing
+ * is said of the results, not "No results".
+ */
+export const searchDecided = (
+  ready: boolean,
+  indexState: Pick<IndexState, 'unavailable'> | undefined,
+  encryptedRooms: number,
+  indexUsable: boolean
+): boolean => {
+  if (!ready) return false;
+  if (encryptedRooms === 0 || !indexUsable) return true;
+  if (indexState === undefined) return false;
+  return indexState.unavailable !== 'opening' && indexState.unavailable !== 'busy';
 };

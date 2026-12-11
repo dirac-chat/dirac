@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { ResultGroup, ResultItem } from '../../message-search/useMessageSearch';
-import { MergeSide, mergeNewest, mergeTurns, runsOf } from './mergeSearch';
+import { MergeSide, mergeNewest, mergeTurns, runsOf, searchDecided } from './mergeSearch';
 import type { StoredRow } from './resultStore';
 
 const item = (id: string, ts: number): ResultItem =>
@@ -179,4 +179,18 @@ test('by relevance: the best of each side first, in turns, held where a side sti
     ['e-a', 'p-a', 'e-b']
   );
   assert.equal(held.next, 1);
+});
+
+test('a search of encrypted rooms says nothing of its results while the index opens', () => {
+  // The index still opening or busy: not decided, so no "No results".
+  assert.equal(searchDecided(true, { unavailable: 'opening' }, 2, true), false);
+  assert.equal(searchDecided(true, { unavailable: 'busy' }, 2, true), false);
+  assert.equal(searchDecided(true, undefined, 2, true), false);
+  // Ready, or for good unusable here: decided.
+  assert.equal(searchDecided(true, { unavailable: undefined }, 2, true), true);
+  assert.equal(searchDecided(true, { unavailable: 'noStorage' }, 2, false), true);
+  // No encrypted room in the search: the index does not matter.
+  assert.equal(searchDecided(true, { unavailable: 'opening' }, 0, true), true);
+  // Before the login and the ignored users are known: never.
+  assert.equal(searchDecided(false, { unavailable: undefined }, 0, true), false);
 });
