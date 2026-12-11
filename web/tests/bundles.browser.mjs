@@ -125,7 +125,17 @@ const twoBuilds = async () => {
  */
 const holdingProxy = async () => {
   const target = new URL(homeserver);
-  const state = { holdNextLogout: false, held: false, answered: false, release: () => {} };
+  const state = {
+    holdNextLogout: false,
+    held: false,
+    answered: false,
+    release: () => {},
+    /**
+     * Requests to hold, each the first that `match` takes, until its
+     * `release`: `{ match(req, body), taken, release }`.
+     */
+    holds: [],
+  };
   const server = http.createServer((req, res) => {
     if (req.url.startsWith('/.well-known/')) {
       res.writeHead(404, { 'access-control-allow-origin': '*' }).end();
@@ -164,6 +174,13 @@ const holdingProxy = async () => {
     req.on('data', (c) => chunks.push(c));
     req.on('end', () => {
       const body = Buffer.concat(chunks);
+      const hold = state.holds.find((each) => !each.taken && each.match(req, body.toString()));
+      if (hold) {
+        hold.taken = true;
+        res.on('error', () => undefined);
+        hold.release = () => forward(body);
+        return;
+      }
       if (req.method === 'POST' && /\/logout$/.test(req.url) && state.holdNextLogout) {
         // Held until the test lets it go, or for two minutes at most.
         state.holdNextLogout = false;
@@ -695,6 +712,134 @@ try {
         outcome.handoverDuringDeletion = { blockedMs };
       } finally {
         await context.close();
+      }
+    }
+
+    // Requests the older build's workers were given but had not answered
+    // when a newer build took over: a read and writes that may be done
+    // twice are asked again of the newer one, a file staged for one staged
+    // there again; a write that may not is given up, saying so.
+    if (homeserver && accounts.length > 0) {
+      const proxy = await holdingProxy();
+      const context = await browser.newContext();
+      try {
+        const older = await context.newPage();
+        older.on('pageerror', buildError);
+        await older.goto(builds.url('a'));
+        await older.waitForFunction(() => window.backendHarness !== undefined);
+        await request(older, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
+        const { account: pending } = await request(older, 'accounts.beginLogin', {});
+        await request(older, 'auth.discover', { server: proxy.url }, pending);
+        const { account } = await request(
+          older,
+          'auth.loginPassword',
+          { server: proxy.url, user: accounts[0].user, password: accounts[0].password },
+          pending
+        );
+        await until('the account syncing', async () =>
+          (await listed(older)).some((a) => a.account === account && a.phase === 'ready')
+        );
+        const { roomId } = await request(
+          older,
+          'room.create',
+          { request: { name: 'Move Harbor', preset: 'private_chat' } },
+          account
+        );
+        const stateType = 'chat.dirac.test.move';
+        const marker = `held-${Date.now()}`;
+        const holds = {
+          read: { match: (req) => req.url.includes(`dirac_hold=${marker}`) },
+          write: {
+            match: (req) => req.method === 'PUT' && req.url.includes(`/state/${stateType}`),
+          },
+          upload: { match: (req) => req.method === 'POST' && req.url.includes('/upload') },
+          once: {
+            match: (req, body) => req.method === 'POST' && body.includes(`Once ${marker}`),
+          },
+        };
+        proxy.state.holds.push(...Object.values(holds));
+        await older.evaluate(
+          ([acc, room, type, mark]) => {
+            const settle = (promise) =>
+              promise.then(
+                (result) => ({ ok: true, result }),
+                (error) => ({ ok: false, code: error.code, message: error.message })
+              );
+            const h = window.backendHarness;
+            /** @type {any} */ (window).moved = {
+              read: settle(
+                h.request(
+                  'raw.request',
+                  {
+                    method: 'GET',
+                    path: '/_matrix/client/v3/joined_rooms',
+                    query: [['dirac_hold', mark]],
+                  },
+                  acc
+                )
+              ),
+              write: settle(
+                h.request(
+                  'room.setState',
+                  { roomId: room, type, stateKey: '', content: { mark } },
+                  acc
+                )
+              ),
+              upload: settle(
+                h
+                  .stage([...new TextEncoder().encode(`bytes of ${mark}`)], 'text/plain', acc)
+                  .then((file) => h.request('media.upload', { file, mimeType: 'text/plain' }, acc))
+              ),
+              once: settle(h.request('room.create', { request: { name: `Once ${mark}` } }, acc)),
+            };
+          },
+          [account, roomId, stateType, marker]
+        );
+        await until('the four requests held at the homeserver', () =>
+          Object.values(holds).every((hold) => hold.taken)
+        );
+
+        const newer = await context.newPage();
+        newer.on('pageerror', buildError);
+        await newer.goto(builds.url('b'));
+        await newer.waitForFunction(() => window.backendHarness !== undefined);
+        await request(newer, 'app.hello', { protocolVersion: PROTOCOL_VERSION });
+        const results = await older.evaluate(async () => {
+          const entries = await Promise.all(
+            Object.entries(/** @type {any} */ (window).moved).map(async ([name, settled]) => [
+              name,
+              await settled,
+            ])
+          );
+          return Object.fromEntries(entries);
+        });
+        Object.values(holds).forEach((hold) => hold.release());
+
+        assert.ok(results.read.ok, `the read: ${JSON.stringify(results.read)}`);
+        assert.ok(results.read.result.joined_rooms.includes(roomId));
+        assert.ok(results.write.ok, `the write: ${JSON.stringify(results.write)}`);
+        assert.ok(results.write.result.eventId);
+        assert.ok(results.upload.ok, `the upload: ${JSON.stringify(results.upload)}`);
+        assert.match(results.upload.result.url, /^mxc:/);
+        assert.equal(results.once.ok, false, 'the room is not made twice');
+        assert.equal(results.once.code, 'network');
+        assert.match(results.once.message, /updated in another tab.*may or may not have been done/);
+        // The write is in place, as the newer build reads it.
+        const stored = await request(
+          newer,
+          'raw.request',
+          {
+            method: 'GET',
+            path: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state/${stateType}/`,
+          },
+          account
+        );
+        assert.equal(stored.mark, marker);
+        await newer.evaluate((a) => window.backendHarness.removeAsUser(a), account);
+        outcome.askedAgainAfterMove = true;
+      } finally {
+        await context.close();
+        proxy.close();
       }
     }
   } finally {

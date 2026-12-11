@@ -567,6 +567,99 @@ test('a tab moves to the workers of a newer build that speaks its protocol, and 
   assert.deepEqual(sentTo('dirac-account-one'), [again]);
 });
 
+test('a move asks reads and repeatable writes again, with their files, and gives up only the rest', async () => {
+  FakeSharedWorker.made.clear();
+  const transport = new WebTransport();
+  const heard: Down[] = [];
+  transport.onMessage = (down) => heard.push(down);
+  hubSays({ t: 'snap', sub: 0, data: [retained] } as Down);
+  const file = await transport.stage(ME, new Blob(['the bytes']));
+  const read: Up = {
+    t: 'req',
+    id: 20,
+    method: 'room.via',
+    params: { roomId: '!r:b' },
+    account: ME,
+  };
+  const upload: Up = {
+    t: 'req',
+    id: 21,
+    method: 'timeline.sendAttachment',
+    params: { roomId: '!r:b', file, txnId: 'tab-1' },
+    account: ME,
+  } as Up;
+  const once: Up = {
+    t: 'req',
+    id: 22,
+    method: 'room.create',
+    params: { request: {} },
+    account: ME,
+  };
+  const unnamed: Up = {
+    t: 'req',
+    id: 23,
+    method: 'timeline.send',
+    params: { roomId: '!r:b' },
+    account: ME,
+  } as Up;
+  [read, upload, once, unnamed].forEach((up) => transport.send(up));
+  accountSays({ t: 'updated', script: NEWER });
+
+  // The writes that cannot be done twice fail at once, saying so.
+  assert.deepEqual(
+    heard.map((down) => (down.t === 'res' && !down.ok ? [down.id, down.error.code] : down.t)),
+    [
+      [once.id, 'network'],
+      [unnamed.id, 'network'],
+    ]
+  );
+  const said = heard[0] as Extract<Down, { t: 'res'; ok: false }>;
+  assert.match(said.error.message, /updated in another tab.*may or may not have been done/);
+
+  // The others go to the new worker once the file is there again, under
+  // their own IDs, after it.
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+  const account = FakeSharedWorker.made.get('dirac-account-one')!;
+  assert.equal(account.url, NEWER);
+  const order = account.port.sent
+    .map((m) => m as { t?: string; id?: unknown; data?: ArrayBuffer })
+    .filter((m) => m.t === 'file' || m.t === 'req')
+    .map((m) => (m.t === 'file' ? `file ${String(m.id)}` : `req ${String(m.id)}`));
+  assert.deepEqual(order, [`file ${file.id}`, `req ${read.id}`, `req ${upload.id}`]);
+  const restaged = account.port.sent.find((m) => (m as { t?: string }).t === 'file') as {
+    data: ArrayBuffer;
+  };
+  assert.equal(new TextDecoder().decode(restaged.data), 'the bytes');
+
+  // Their answers come from the new worker, and settle them.
+  account.port.onmessage?.({ data: { t: 'res', id: read.id, ok: true, result: ['b'] } });
+  account.port.onmessage?.({
+    data: { t: 'res', id: upload.id, ok: true, result: { txnId: 'tab-1', already: true } },
+  });
+  assert.deepEqual(
+    heard.slice(2).map((down) => (down.t === 'res' ? [down.id, down.ok] : down.t)),
+    [
+      [read.id, true],
+      [upload.id, true],
+    ]
+  );
+
+  // Answered, the file is no longer kept: a later move stages nothing.
+  accountSays({ t: 'updated', script: `${NEWER}?again` });
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+  const later = FakeSharedWorker.made.get('dirac-account-one')!;
+  assert.deepEqual(
+    later.port.sent.filter(
+      (m) => (m as { t?: string }).t === 'file' || (m as { t?: string }).t === 'req'
+    ),
+    []
+  );
+});
+
 test('without a newer script, the tab stops reaching the backend and keeps its streams', () => {
   FakeSharedWorker.made.clear();
   let updated = 0;

@@ -1,5 +1,6 @@
 import type { Transport } from './client';
 import { AccountSummary, COMMANDS, Down, FileRef, KeyedOp, STREAMS, Up } from './protocol.gen';
+import { repeatOf } from './repeat';
 import { BUILD, INDEX_PORT_PROTOCOL, WorkerControl, isWorkerControl } from './workerControl';
 
 /**
@@ -11,6 +12,10 @@ import { BUILD, INDEX_PORT_PROTOCOL, WorkerControl, isWorkerControl } from './wo
 const HUB = 'dirac-hub';
 const ACCOUNT_PREFIX = 'dirac-account-';
 const PENDING_PREFIX = 'pending:';
+/** How long a staged file is kept for a move without a request that names it. */
+const UNNAMED_FILE_MS = 60_000;
+
+type RequestUp = Extract<Up, { t: 'req' }>;
 /** The subscription the transport itself keeps on the `accounts` stream. */
 const ACCOUNTS_SUB = 0;
 /** How often the tab asks its index worker whether it still answers. */
@@ -133,8 +138,19 @@ export class WebTransport implements Transport {
 
   private nextAsk = 1;
 
-  /** The worker each request in flight went to, by request ID. */
-  private readonly requests = new Map<number, string>();
+  /** The worker each request in flight went to, and the request, by its ID. */
+  private readonly requests = new Map<number, { worker: string; up: RequestUp }>();
+
+  /**
+   * The files staged with a worker, by ID, until a request that names them
+   * is answered: a move to a newer build's workers stages them there again
+   * for the requests it asks again (`moveTo`). One that no request named
+   * within `UNNAMED_FILE_MS` is let go.
+   */
+  private readonly staged = new Map<string, { worker: string; file: Blob; at: number }>();
+
+  /** Counts the moves to a newer build, so that a later one takes over from an earlier. */
+  private moves = 0;
 
   /** Workers that broke or stopped, with why: nothing reaches them any more. */
   private readonly lost = new Map<string, string>();
@@ -266,7 +282,42 @@ export class WebTransport implements Transport {
     // The bytes move to the worker instead of being copied. The message is
     // handled before any command sent after it.
     this.port(worker).postMessage({ t: 'file', id, data }, [data]);
+    this.letGoOfUnnamedFiles();
+    this.staged.set(id, { worker, file, at: Date.now() });
     return { id };
+  }
+
+  /** The staged files `up` names. */
+  private filesOf(up: RequestUp): string[] {
+    const found: string[] = [];
+    const walk = (value: unknown) => {
+      if (Array.isArray(value)) value.forEach(walk);
+      else if (value && typeof value === 'object') {
+        Object.entries(value).forEach(([key, inner]) => {
+          if (key === 'id' && typeof inner === 'string' && this.staged.has(inner)) {
+            found.push(inner);
+          } else walk(inner);
+        });
+      }
+    };
+    walk(up.params);
+    return found;
+  }
+
+  private letGoOfUnnamedFiles() {
+    const named = new Set(Array.from(this.requests.values()).flatMap(({ up }) => this.filesOf(up)));
+    const before = Date.now() - UNNAMED_FILE_MS;
+    Array.from(this.staged)
+      .filter(([id, { at }]) => at < before && !named.has(id))
+      .forEach(([id]) => this.staged.delete(id));
+  }
+
+  /** The request `id` is answered or given up: what it held is let go. */
+  private settle(id: number) {
+    const request = this.requests.get(id);
+    if (request) this.filesOf(request.up).forEach((file) => this.staged.delete(file));
+    this.requests.delete(id);
+    this.logins.delete(id);
   }
 
   private workerOf(account: string | undefined): string | undefined {
@@ -285,7 +336,7 @@ export class WebTransport implements Transport {
       return;
     }
     if (up.t === 'sub') this.subWorkers.set(up.id, worker);
-    if (up.t === 'req') this.requests.set(up.id, worker);
+    if (up.t === 'req') this.requests.set(up.id, { worker, up });
     if (
       up.t === 'req' &&
       (up.method === 'auth.loginPassword' ||
@@ -306,8 +357,7 @@ export class WebTransport implements Transport {
 
   forget(id: number): void {
     this.waiting = this.waiting.filter((up) => up.t !== 'req' || up.id !== id);
-    this.requests.delete(id);
-    this.logins.delete(id);
+    this.settle(id);
   }
 
   private fail(up: Up, message: string, code: 'not_found' | 'internal' = 'not_found') {
@@ -629,8 +679,8 @@ export class WebTransport implements Transport {
       }
     }
     if (message.t === 'res') {
-      this.requests.delete(message.id);
       const slot = this.logins.get(message.id);
+      this.settle(message.id);
       if (slot !== undefined) {
         this.logins.delete(message.id);
         // The account's key is its MXID from here on; the hub learns of it
@@ -727,9 +777,11 @@ export class WebTransport implements Transport {
    * A newer build of the app, which speaks this build's protocol, took the
    * workers over: this tab moves to that build's workers and goes on. The
    * streams open again on them (`onReattached`), each with a fresh snapshot
-   * applied over what the tab shows; a request the old workers had not
-   * answered may or may not have been done, as when a connection drops; the
-   * search index is left to the tabs of the newer build.
+   * applied over what the tab shows. A request the old workers had not
+   * answered is asked again of the new ones, under the same ID, when it
+   * reads or may be done twice (`repeatOf`), with the files it names staged
+   * there again; any other may or may not have been done, and fails saying
+   * so. The search index is left to the tabs of the newer build.
    */
   private moveTo(script: string) {
     if (this.closed || this.movedTo === script) return;
@@ -743,20 +795,19 @@ export class WebTransport implements Transport {
       this.closers.get(worker)?.();
       this.closers.delete(worker);
     });
-    const unanswered = Array.from(this.requests).filter(([, to]) => workers.includes(to));
-    unanswered.forEach(([id]) => {
-      this.requests.delete(id);
-      this.logins.delete(id);
-      this.onMessage({
-        t: 'res',
-        id,
-        ok: false,
-        error: {
-          code: 'network',
-          message: 'Dirac was updated in another tab meanwhile. It may or may not have been done.',
-        },
+    this.moves += 1;
+    const move = this.moves;
+    const again: RequestUp[] = [];
+    Array.from(this.requests)
+      .filter(([, { worker }]) => workers.includes(worker))
+      .forEach(([id, { up }]) => {
+        if (repeatOf(up.method, up.params) !== 'once') {
+          again.push(up);
+          return;
+        }
+        this.settle(id);
+        this.giveUp(id);
       });
-    });
     // The client opens its streams again, and drops its questions.
     Array.from(this.subWorkers)
       .filter(([, to]) => workers.includes(to))
@@ -771,7 +822,60 @@ export class WebTransport implements Transport {
       params: {},
     } satisfies Up);
     workers.forEach((worker) => this.port(worker));
+    this.askAgain(again, workers, move);
     this.onReattached?.();
+  }
+
+  /** A request that cannot be asked again after a move: it may have been done. */
+  private giveUp(id: number) {
+    this.onMessage({
+      t: 'res',
+      id,
+      ok: false,
+      error: {
+        code: 'network',
+        message:
+          'Dirac was updated in another tab while this was under way, so it may or may not have been done. Check before trying again.',
+      },
+    });
+  }
+
+  /**
+   * Asks the requests of a move again, of the workers they went to, once
+   * the files staged with those are staged again: each port takes a file
+   * before a command sent after it. A later move asks them itself.
+   */
+  private askAgain(again: RequestUp[], workers: string[], move: number) {
+    const files = Array.from(this.staged).filter(([, { worker }]) => workers.includes(worker));
+    const ask = (failed: Set<string>) => {
+      if (this.closed || move !== this.moves) return;
+      again.forEach((up) => {
+        const request = this.requests.get(up.id);
+        if (!request) return;
+        if (this.filesOf(up).some((file) => failed.has(file))) {
+          this.settle(up.id);
+          this.giveUp(up.id);
+          return;
+        }
+        this.deliver(request.worker, up);
+      });
+    };
+    if (files.length === 0) {
+      ask(new Set());
+      return;
+    }
+    Promise.all(
+      files.map(async ([id, { worker, file }]) => {
+        try {
+          const data = await file.arrayBuffer();
+          if (this.closed || move !== this.moves) return undefined;
+          this.port(worker).postMessage({ t: 'file', id, data }, [data]);
+          return undefined;
+        } catch {
+          return id;
+        }
+      })
+    ).then((results) => ask(new Set(results.filter((id): id is string => id !== undefined))));
   }
 
   /**
@@ -785,10 +889,9 @@ export class WebTransport implements Transport {
     if (worker.startsWith(ACCOUNT_PREFIX)) this.stopIndex(worker.slice(ACCOUNT_PREFIX.length));
     const error = { code: 'internal' as const, message };
     Array.from(this.requests)
-      .filter(([, to]) => to === worker)
+      .filter(([, request]) => request.worker === worker)
       .forEach(([id]) => {
-        this.requests.delete(id);
-        this.logins.delete(id);
+        this.settle(id);
         this.onMessage({ t: 'res', id, ok: false, error });
       });
     Array.from(this.subWorkers)

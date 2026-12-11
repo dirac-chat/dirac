@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- In the web client, what a tab was loading or saving when a new version opened in another tab is now finished on the new version instead of failing. Only an action that must not happen twice, such as creating a room, says that it may or may not have been done.
+
 ## [v2.0.0-alpha.5] - 2026-12-10
 
 - Search shows its first results as soon as either this device's index or the homeserver answers, instead of waiting for the slower of the two. Results that come later go in where their order puts them without moving the one under your pointer or at the top of the list, and the header says "Searching…" until the first results arrive instead of "0+ total results".
@@ -36,6 +38,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Escape in a room takes the Jump to Unread and Mark as Read buttons away along with the New Messages line, and it marks the room as read at the first press when the last word in the message box starts with `:`, `@`, `#` or `/` but no suggestions are shown. A room read on another device also loses those buttons.
 - In the web client, an update button appears at the bottom of the left rail when a new version is out; it names the new version, or for a new build of the version you have, when it was built. It turns amber when the version you have open can no longer load all of its parts. Clicking it reloads every open tab into the new version, keeping your open rooms, drafts, replies, attached files, a message you were editing and where you were reading; it waits for messages and files still being sent.
 - In the web client, opening a new version in one tab no longer replaces your other open tabs with an "Update Ready" screen: they keep working on the new version's backend and show the update button until you choose to reload. A message or file still being sent in one of them finishes first. If the new version cannot work beside them, the new tab waits instead and offers to update the others.
+- In the web client, an update button appears at the bottom of the left rail when a new version is out, and turns amber when the version you have open can no longer load all of its parts. Clicking it reloads every open tab into the new version, keeping your open rooms, drafts, replies, attached files, a message you were editing and where you were reading; it waits for messages and files still being sent.
 - The version on the About page no longer breaks across lines on phones.
 - On phones, room and space settings show the picture above the name, and an emoji pack's Delete button beside View.
 - On phones, Account shows Optimize profile pictures on its own row, and the Blocked Users and Hidden Media Users tabs keep their names on one line.
