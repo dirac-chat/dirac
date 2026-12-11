@@ -22,6 +22,8 @@
 //!   something waiting in the send queue, which stays as it is so that what
 //!   waits goes out with the room's settings (its encryption above all) once
 //!   the first sync is in;
+//! - the media cache: every file and picture fetched before, all formats,
+//!   but the files the send queue has still to upload;
 //! - where both sliding sync connections stand (the room list's and the
 //!   encryption's), so that the next sync starts over;
 //! - what the running client holds in memory, since it is replaced.
@@ -33,9 +35,9 @@
 //!   none is read twice;
 //! - the send queue: every request with its transaction, the requests that
 //!   depend on them, and the files of uploads, which go out after the first
-//!   sync as at any start;
-//! - the media cache: files and pictures fetched before, which a homeserver
-//!   may no longer serve;
+//!   sync as at any start (the media cache keeps those apart from the rest:
+//!   the send queue pins them until they are uploaded, and once uploaded the
+//!   message waiting on them needs only their address);
 //! - what the backend keeps in the state store under keys of its own (the
 //!   search index's progress and picked rooms, recent emoji, an identity
 //!   reset or a recovery key change under way, the rooms the account forgot)
@@ -71,7 +73,8 @@ pub(super) struct Dropped {
     pub kept: HashSet<OwnedRoomId>,
 }
 
-/// Drops the event cache and the rooms from the stores of `client`, which
+/// Drops the event cache, the media cache but the files of unsent uploads,
+/// and the rooms from the stores of `client`, which
 /// has not restored its session yet, so that it loads none of what goes, and
 /// is the stores' only user. Run again on stores it went through already, it
 /// finds nothing more to drop.
@@ -93,6 +96,15 @@ pub(super) async fn drop_rooms(client: &Client) -> Result<Dropped> {
             .await
             .map_err(|e| BackendError::internal(format!("emptying the event cache: {e}")))?;
     }
+    // What the send queue has still to upload is pinned, and stays.
+    client
+        .media_store()
+        .lock()
+        .await
+        .map_err(|e| BackendError::internal(format!("opening the media cache: {e}")))?
+        .remove_unpinned_media_content()
+        .await
+        .map_err(|e| BackendError::internal(format!("emptying the media cache: {e}")))?;
 
     let store = client.state_store();
     // Read with nothing else on the stores: no request can be queued between
@@ -259,10 +271,10 @@ mod tests {
 
     use matrix_sdk::{
         deserialized_responses::TimelineEvent,
-        media::{MediaFormat, MediaRequestParameters},
+        media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
         ruma::{
             MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedMxcUri, RoomId, TransactionId, event_id,
-            events::room::MediaSource, serde::Raw,
+            events::room::MediaSource, serde::Raw, uint,
         },
     };
     use matrix_sdk_base::{
@@ -420,12 +432,13 @@ mod tests {
         }
     }
 
-    /// A clear drops the rooms and the event cache with what was known of
-    /// threads, and starts the account again on the same device with its
-    /// keys, the media cache, what it keeps of its own, and what waits in its
-    /// send queue, with the room it waits in. The mark of the clear goes.
+    /// A clear drops the rooms, the event cache with what was known of
+    /// threads, and the media cache, and starts the account again on the
+    /// same device with its keys, what it keeps of its own, and what waits in
+    /// its send queue, with the room it waits in and the files it has still
+    /// to upload. The mark of the clear goes.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_cleared_cache_keeps_the_session_the_keys_the_queue_and_the_media() {
+    async fn a_cleared_cache_drops_the_media_and_keeps_the_session_the_keys_and_the_queue() {
         let (account, active, dir, _) = signed_in(joins).await;
         in_two_rooms(&active).await;
         let client = active.client.clone();
@@ -439,18 +452,26 @@ mod tests {
             .await
             .unwrap();
         let cached_file = file("mxc://example.org/picture");
-        client
-            .media_store()
-            .lock()
-            .await
-            .unwrap()
-            .add_media_content(
-                &cached_file,
-                b"cached".to_vec(),
-                IgnoreMediaRetentionPolicy::No,
-            )
-            .await
-            .unwrap();
+        let cached_thumbnail = MediaRequestParameters {
+            source: cached_file.source.clone(),
+            format: MediaFormat::Thumbnail(MediaThumbnailSettings::new(uint!(32), uint!(32))),
+        };
+        // Where the send queue keeps a file it has still to upload: kept out
+        // of the retention policy until it is sent.
+        let unsent_file = file("mxc://send-queue.localhost/unsent");
+        {
+            let media = client.media_store().lock().await.unwrap();
+            for (request, pinned) in [
+                (&cached_file, IgnoreMediaRetentionPolicy::No),
+                (&cached_thumbnail, IgnoreMediaRetentionPolicy::No),
+                (&unsent_file, IgnoreMediaRetentionPolicy::Yes),
+            ] {
+                media
+                    .add_media_content(request, b"bytes".to_vec(), pinned)
+                    .await
+                    .unwrap();
+            }
+        }
         assert_eq!(cached(&client, &hall).await, (true, true));
         drop(client);
         drop(active);
@@ -475,18 +496,24 @@ mod tests {
             store.get_custom_value(b"dirac.test.kept").await.unwrap(),
             Some(b"kept".to_vec())
         );
-        assert!(
-            client
-                .media_store()
-                .lock()
-                .await
-                .unwrap()
-                .get_media_content(&cached_file)
-                .await
-                .unwrap()
-                .is_some(),
-            "the media cache went"
-        );
+        {
+            let media = client.media_store().lock().await.unwrap();
+            for request in [&cached_file, &cached_thumbnail] {
+                assert!(
+                    media.get_media_content(request).await.unwrap().is_none(),
+                    "the media cache was kept: {:?}",
+                    request.format
+                );
+            }
+            assert!(
+                media
+                    .get_media_content(&unsent_file)
+                    .await
+                    .unwrap()
+                    .is_some(),
+                "the file of an unsent message went"
+            );
+        }
         assert_eq!(
             cached(&client, &hall).await,
             (false, false),

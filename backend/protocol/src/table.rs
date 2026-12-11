@@ -455,10 +455,10 @@ commands! {
     "account.listData" => AccountListData(ListAccountDataParams) -> Vec<AccountDataEntry>, Account;
     /// Clears the account's cache, as Clear Cache & Reload does: stops the
     /// account, drops what its stores keep that the homeserver gives again
-    /// (where the sync stands, the rooms and their state, the event cache)
-    /// and starts it again to sync from nothing, keeping the session, the
-    /// device's keys and identity, the send queue with its files, the media
-    /// cache, and what the backend keeps of its own. The account's streams
+    /// (where the sync stands, the rooms and their state, the event cache,
+    /// the media cache) and starts it again to sync from nothing, keeping the
+    /// session, the device's keys and identity, the send queue with the files
+    /// it has still to upload, and what the backend keeps of its own. The account's streams
     /// end meanwhile and commands wait; answers once it runs again.
     ///
     /// Refused, with nothing cleared and the account running, while a file

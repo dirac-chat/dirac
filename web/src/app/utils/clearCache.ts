@@ -11,8 +11,9 @@ let clearing: Promise<void> | undefined;
 /**
  * Clear Cache & Reload. The backend stops the account, drops what its stores
  * keep that the homeserver gives again and starts it again to sync from
- * nothing (`account.clearCache`), keeping the session, the device's keys, the
- * send queue and the media cache. Meanwhile every page of the account shows
+ * nothing (`account.clearCache`), with the media cache, keeping the session,
+ * the device's keys and the send queue with the files it has still to
+ * upload. Meanwhile every page of the account shows
  * the splash over what it had open (`ClientSession`); the page is not
  * reloaded, so drafts, files staged in the composer and the outbox stay as
  * they are, in every tab. Once the backend is done, the pictures the page

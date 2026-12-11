@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Clear Cache in Settings > About now also removes the pictures and files the app keeps on this device, so they are loaded again from the server; files of messages not yet sent stay. Its description now says plainly what is removed and what is kept.
+
 ## [v2.0.0-alpha.5] - 2026-12-10
 
 - Messages from someone you ignore no longer show in a thread you open later, or in the pinned messages list. The pin itself stays, and the message comes back in its place if you stop ignoring them.

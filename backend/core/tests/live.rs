@@ -9320,6 +9320,191 @@ async fn a_cleared_cache_keeps_the_keys_and_what_waits_to_go_out() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Clear Cache & Reload empties the media cache: a picture this device
+/// fetched before is no longer kept. A file of a message that could not go
+/// out before the clear is kept, and goes out whole after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cleared_cache_drops_the_media_and_keeps_the_files_that_wait_to_go_out() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Alice's files and messages go out through a proxy that can refuse
+    // them.
+    let refused = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let refused = refused.clone();
+        Proxy::start(&homeserver, move |seen| {
+            let out = (seen.method == "PUT" && seen.path.contains("/send/"))
+                || (seen.method == "POST" && seen.path.contains("/upload"));
+            if out && refused.load(Ordering::SeqCst) {
+                Verdict::Answer(
+                    503,
+                    json!({ "errcode": "M_UNKNOWN", "error": "down for the test" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("clear-cache-media");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[1]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Darkroom",
+                    "invite": [bob.as_str()],
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let bob_rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+    ui.wait(bob_rooms, "Bob's invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&bob),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    ui.wait(bob_rooms, "Bob in the room", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["membership"] == "joined" && room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let source_of = |item: &Value| -> Option<MediaRequestParameters> {
+        let content = &item["body"]["content"];
+        let source = match content.get("file") {
+            Some(file) => {
+                MediaSource::Encrypted(Box::new(serde_json::from_value(file.clone()).ok()?))
+            }
+            None => MediaSource::Plain(content.get("url")?.as_str()?.into()),
+        };
+        Some(MediaRequestParameters {
+            source,
+            format: MediaFormat::File,
+        })
+    };
+    let sent_picture = |name: &'static str| {
+        move |r: &support::Replica| {
+            let item = *attachments(&r.list, name).first()?;
+            item["eventId"].as_str()?;
+            source_of(item)
+        }
+    };
+
+    // Bob sends a picture, and Alice's device fetches it and keeps it.
+    host.put_file("seen.png", some_bytes(64 * 1024, 71));
+    ui.request::<p::TimelineSendAttachment>(
+        Some(&bob),
+        attachment(&room_id, Focus::Live, "seen.png", "seen.png", json!({})),
+    )
+    .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    let seen = ui
+        .wait(
+            timeline,
+            "Alice to see Bob's picture",
+            sent_picture("seen.png"),
+        )
+        .await;
+    assert!(
+        matches!(seen.source, MediaSource::Encrypted(_)),
+        "the picture is not encrypted"
+    );
+    assert_eq!(
+        backend
+            .media_content(&alice, &seen)
+            .await
+            .expect("the picture"),
+        some_bytes(64 * 1024, 71)
+    );
+    assert!(
+        backend.cached_media(&alice, &seen).await.unwrap().is_some(),
+        "the picture is not kept"
+    );
+
+    // A file of Alice's cannot go out, and waits in her queue.
+    refused.store(true, Ordering::SeqCst);
+    host.put_file("waited.png", some_bytes(48 * 1024, 72));
+    ui.request::<p::TimelineSendAttachment>(
+        Some(&alice),
+        attachment(&room_id, Focus::Live, "waited.png", "waited.png", json!({})),
+    )
+    .await;
+    ui.wait(timeline, "Alice's file to fail for now", |r| {
+        attachments(&r.list, "waited.png")
+            .iter()
+            .any(|item| {
+                item["sendState"]["t"] == "failed" && item["sendState"]["recoverable"] == true
+            })
+            .then_some(())
+    })
+    .await;
+
+    ui.request::<p::AccountClearCache>(Some(&alice), Empty {})
+        .await;
+    assert!(
+        backend.cached_media(&alice, &seen).await.unwrap().is_none(),
+        "the picture fetched before the clear is still kept"
+    );
+
+    // What waited goes out once the homeserver takes it, whole.
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&alice), Empty {})
+        .await;
+    ui.wait(session, "the first sync after the clear", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    refused.store(false, Ordering::SeqCst);
+    let bob_timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
+    let waited = ui
+        .wait(
+            bob_timeline,
+            "Bob to see the file that waited",
+            sent_picture("waited.png"),
+        )
+        .await;
+    assert_eq!(
+        backend
+            .media_content(&bob, &waited)
+            .await
+            .expect("the file"),
+        some_bytes(48 * 1024, 72),
+        "the file that waited out the clear"
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Clear Cache & Reload stops at the right places: refused while the
 /// homeserver cannot be reached, with nothing cleared and the account
 /// running; a message on its way when the clear starts goes out once, and

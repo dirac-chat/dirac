@@ -188,7 +188,7 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                   )}
                   <SettingTile
                     title="Clear Cache & Reload"
-                    description="Clear all your locally stored data and reload from server."
+                    description="Removes cached rooms, messages and media and loads them again from the server. Your login, encryption keys and unsent messages are kept."
                     after={
                       <Button
                         onClick={handleClearCache}
