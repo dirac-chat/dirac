@@ -275,6 +275,34 @@ export const keepThemeOnly = (
 let loadProblem: string | undefined;
 
 /**
+ * The webview's own databases that the page must not keep while the backend
+ * keeps its storage: they are files in the clear. The saved pictures of
+ * people and rooms (`avatar-media-store.ts`) stay in memory instead, beside
+ * the backend's media store, and what earlier versions saved there goes.
+ */
+export const WEBVIEW_DATABASES_LEFT = ['dirac-avatar-media'];
+
+let keptByBackend = false;
+
+/**
+ * Whether the desktop app keeps what the page keeps, encrypted as the rest
+ * of its data is: the page then writes nothing to the webview's own
+ * databases (`WEBVIEW_DATABASES_LEFT`).
+ */
+export const pageKeptByBackend = (): boolean => keptByBackend;
+
+const leaveWebviewDatabases = (): void => {
+  keptByBackend = true;
+  WEBVIEW_DATABASES_LEFT.forEach((name) => {
+    try {
+      indexedDB.deleteDatabase(name);
+    } catch {
+      // Nothing was kept there, or nothing can be: either way nothing is.
+    }
+  });
+};
+
+/**
  * Why the page's storage could not be loaded at this start: the page then
  * runs on a storage that keeps nothing, and the start must say so rather
  * than go on as if nothing were kept (`state/backend.ts`).
@@ -332,9 +360,11 @@ export const installPageStorage = async (): Promise<void> => {
   } catch (error) {
     loadProblem = error instanceof Error ? error.message : String(error);
     install(asStorage(new BackendStorage([], async () => undefined)));
+    leaveWebviewDatabases();
     return;
   }
   if (loaded === null) return;
+  leaveWebviewDatabases();
   const write: WriteChanges = (clear, changes) =>
     invoke<void>(`${PLUGIN}|page_storage_write`, { clear, changes });
   const items = new Map(loaded);

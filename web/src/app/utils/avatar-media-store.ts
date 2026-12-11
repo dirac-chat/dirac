@@ -1,3 +1,5 @@
+import { pageKeptByBackend } from '../../backend/pageStorage';
+
 // Preview-only persistent storage. The epoch and media are read/written in the
 // same transaction: a clear in another tab cannot be undone by a late download.
 //
@@ -12,6 +14,9 @@ const lastUse = (record: { lastUsed: number }, used: unknown) =>
   Math.max(record.lastUsed, typeof used === 'number' ? used : 0);
 let database: Promise<IDBDatabase> | undefined;
 const open = (): Promise<IDBDatabase> => {
+  // In the desktop app the webview's databases are files in the clear: the
+  // pictures stay in memory, and the backend's media store keeps the files.
+  if (pageKeptByBackend()) return Promise.reject(new Error('Kept in memory only'));
   if (database) return database;
   database = new Promise((resolve, reject) => {
     const request = indexedDB.open('dirac-avatar-media', 2);
