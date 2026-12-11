@@ -6023,6 +6023,121 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A file going up straight away when the homeserver refuses the session
+    /// is stopped, and its command says that the session was refused, not
+    /// that it was canceled: the UI sends it again once the session is back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_upload_stopped_by_a_refusal_says_the_session_was_refused() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let uploading = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (seen, held, released) = (uploading.clone(), release.clone(), release.clone());
+        let answer = refusing_homeserver(refusing.clone());
+        let (url, log) = fake::homeserver_logged(move |received| {
+            if received.path.ends_with("/upload") {
+                seen.store(true, SeqCst);
+                // Held until the test is done: the upload is in flight.
+                while !held.load(SeqCst) {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                return (200, json!({ "content_uri": "mxc://example.org/file" }));
+            }
+            if received.path.ends_with("/media/config") {
+                return (200, json!({ "m.upload.size": 1_000_000 }));
+            }
+            fake::basics(received)
+                .or_else(|| {
+                    (received.method == "POST" && received.path == "/_matrix/client/v3/login").then(
+                        || {
+                            (
+                                200,
+                                json!({
+                                    "user_id": "@me:example.org",
+                                    "access_token": "token",
+                                    "device_id": "DEVICE",
+                                }),
+                            )
+                        },
+                    )
+                })
+                .or_else(|| answer(received))
+                .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
+        })
+        .await;
+        let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
+        let host = Arc::new(DirHost::new(&dir, "Dirac test"));
+        host.put_file("file", vec![7; 1024]);
+        let (account, _) = account_on(&url, host).await;
+        account
+            .inner
+            .login_password(password(&url))
+            .await
+            .expect("signed in");
+        let Phase::Active(active) = account.inner.phase.borrow().clone() else {
+            panic!("the account is not signed in");
+        };
+        let (sent, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let conn = Connection::new(Arc::new(move |down| {
+            let _ = sent.send(down);
+        }));
+        account.request(
+            &conn,
+            9,
+            dirac_protocol::Request::MediaUpload(dirac_protocol::media::UploadParams {
+                file: dirac_protocol::media::FileRef {
+                    id: "file".to_owned(),
+                },
+                mime_type: "application/octet-stream".to_owned(),
+                progress: Some("progress".to_owned()),
+            }),
+            None,
+            None,
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            while !uploading.load(SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            let mut downs = Vec::new();
+            while let Ok(down) = received.try_recv() {
+                downs.push(format!("{down:?}"));
+            }
+            panic!(
+                "the upload never reached the homeserver: {:?} {downs:?}",
+                log.lock().unwrap()
+            )
+        });
+
+        refusing.store(true, SeqCst);
+        let _ = active.client.whoami().await;
+        shown_ended(&account, true).await;
+        let error = tokio::time::timeout(WAIT, async {
+            loop {
+                match received.recv().await {
+                    Some(Down::Res { id: 9, error, .. }) => break error,
+                    Some(_) => {}
+                    None => panic!("the connection closed"),
+                }
+            }
+        })
+        .await
+        .expect("the upload answers")
+        .expect("the upload failed");
+        released.store(true, SeqCst);
+        assert_eq!(error.code, ErrorCode::Matrix, "{error:?}");
+        let matrix = error.matrix.expect("the refusal");
+        assert_eq!(
+            (matrix.errcode.as_str(), matrix.status),
+            ("M_UNKNOWN_TOKEN", 401)
+        );
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The same for a session that renews: its refused renewal is tried
     /// again, not once but until the homeserver takes it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

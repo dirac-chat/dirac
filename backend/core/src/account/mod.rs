@@ -92,7 +92,7 @@ use dirac_protocol::{
     UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel,
     VerificationConfirm, VerificationRequest, VerificationRequestUser, VerificationScan,
     VerificationStartSas,
-    accounts::{AccountPhase, AccountSummary, UnreadTotals},
+    accounts::{AccountPhase, AccountSummary, Attention, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
     session::SyncState,
@@ -219,6 +219,20 @@ pub(crate) enum Bound {
 /// end of the session it was accepted on.
 fn signed_out() -> BackendError {
     BackendError::new(ErrorCode::Cancelled, "the account was signed out")
+}
+
+/// What an upload stopped by the homeserver's refusal of the session answers:
+/// the refusal itself, as a request of that session met it.
+fn upload_refused() -> BackendError {
+    BackendError {
+        code: ErrorCode::Matrix,
+        message: "the session ended while the file was uploading".to_owned(),
+        matrix: Some(dirac_protocol::common::MatrixErrorInfo {
+            errcode: "M_UNKNOWN_TOKEN".to_owned(),
+            status: 401,
+            retry_after_ms: None,
+        }),
+    }
 }
 
 /// A logged-in account.
@@ -1174,10 +1188,15 @@ impl AccountBackend {
                 )
                 .await
                 .unwrap_or_else(|_| {
-                    Err(BackendError::new(
-                        ErrorCode::Cancelled,
-                        "the upload was canceled",
-                    ))
+                    // Stopped as the homeserver refused the session, which
+                    // may take it again: said so, for the file to go again
+                    // once it is back. Otherwise the user or a sign-out
+                    // stopped it.
+                    Err(if inner.shown_refused() {
+                        upload_refused()
+                    } else {
+                        BackendError::new(ErrorCode::Cancelled, "the upload was canceled")
+                    })
                 });
                 if let (Some(name), Some(attempt)) = (name, attempt) {
                     inner.uploads.lock().unwrap().end(&name, attempt);
@@ -1582,6 +1601,15 @@ fn reply<C: Command>(result: C::Result) -> Result<Value> {
 }
 
 impl Inner {
+    /// Whether the account shows its session as refused by the homeserver
+    /// (which may take it again), not signed out.
+    fn shown_refused(&self) -> bool {
+        matches!(
+            self.summary.get().attention,
+            Some(Attention::LoggedOut | Attention::SoftLogout)
+        )
+    }
+
     /// Stops every upload in flight, for a session that ends: nothing of it
     /// goes out anymore.
     pub(super) fn stop_uploads(&self) {

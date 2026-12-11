@@ -46,7 +46,15 @@ import { MsgContent, buildOutboxSendContents } from '../../state/outbox/sends';
 import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
+import { useAppBackend } from '../../components/BackendLoader';
 import { directRetryDelay } from './directRetry';
+import {
+  parkEntries,
+  sessionRefused,
+  shownRefused,
+  takeParkedEntries,
+  untilSessionBack,
+} from './sessionRefusal';
 import { followSendsInHand, isTauriApp, setSendsInHand } from '../../utils/desktop';
 import { noteSendsInHand } from '../../utils/updateHold';
 import { serverHostAvailable } from '../../../backend/serverHost';
@@ -190,12 +198,14 @@ export function OutboxManager() {
   const pushNotice = usePushNotice();
   const ownUserId = account;
   const store = useStore();
+  const { accounts } = useAppBackend();
 
   useEffect(() => {
     // Records belong to a session; without its device ID nothing is written
     // or taken up, and entries wait.
     if (!deviceId) return undefined;
     let disposed = false;
+    const stopped = new AbortController();
     working.set(account, (working.get(account) ?? 0) + 1);
     // Nothing is handed over before what an earlier run left is taken up.
     let recovered = false;
@@ -495,6 +505,14 @@ export function OutboxManager() {
           entry.onAccepted?.();
         }
       } catch (error) {
+        if (sessionRefused(error) && !disposed && current(entry.id)) {
+          // The homeserver refused the session as it went, and may take it
+          // again: the entry waits as it is, and goes on from where it was
+          // once the session is back. The account shows the session as
+          // ended meanwhile.
+          const outcome = await untilSessionBack(accounts, account, signIn, stopped.signal);
+          if (outcome !== 'unshown') return;
+        }
         console.error('[Outbox] Could not hand a message over:', error);
         if (!disposed && current(entry.id)) {
           const failure: OutboxFailure = isTooLarge(error) ? 'tooLarge' : 'other';
@@ -615,6 +633,10 @@ export function OutboxManager() {
       report();
     };
 
+    // What this sign-in was sending when the homeserver refused its session.
+    const parked = takeParkedEntries(account, signIn);
+    if (parked.length > 0) store.set(outboxAtom, { type: 'RESTORE', entries: parked });
+
     const unsubEntries = store.sub(outboxAtom, tick);
     tick();
 
@@ -681,6 +703,7 @@ export function OutboxManager() {
 
     return () => {
       disposed = true;
+      stopped.abort();
       unsubEntries();
       stopHearing();
       watched.forEach((controller) => controller.abort());
@@ -697,6 +720,16 @@ export function OutboxManager() {
       Array.from(directs.values()).forEach((progress) => {
         command('media.cancelUpload', { progress }).catch(() => undefined);
       });
+      // The client gives way to the screen of a session the homeserver
+      // refused, which may come back: what only this tab holds is kept for
+      // it. What is written down comes back from the journal.
+      if (shownRefused(accounts.get(account), signIn)) {
+        parkEntries(
+          account,
+          signIn,
+          store.get(outboxAtom).filter((entry) => entry.journal !== 'written')
+        );
+      }
       store.set(outboxAtom, { type: 'CLEAR' });
       // Another tab showing the account takes up what is left, unless this
       // one shows it again; once the last journal writes are done.
@@ -706,7 +739,7 @@ export function OutboxManager() {
         .then(() => announceSubmissions(account))
         .catch(journalError);
     };
-  }, [command, backend, account, deviceId, signIn, ownUserId, store, pushNotice]);
+  }, [command, backend, accounts, account, deviceId, signIn, ownUserId, store, pushNotice]);
 
   return null;
 }
