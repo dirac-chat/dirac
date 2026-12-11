@@ -696,6 +696,10 @@ streams! {
     /// answered.
     "threads" => Threads(RoomParams) -> Shape::Keyed { key: "rootId" }, RoomThread, Account;
     "members" => Members(RoomParams) -> Shape::Keyed { key: "userId" }, Member, Account;
+    /// Who spoke in a room lately and whom the account mentioned there in
+    /// what it sent, newest first, as `UserRecency` says; again whenever a
+    /// sync changes it.
+    "mentionRecency" => MentionRecencyStream(RoomParams) -> Shape::Value, Vec<UserRecency>, Account;
     /// Every state event of one type in a room. For a type the sync does
     /// not carry, the snapshot is partial until the homeserver answered.
     "roomState" => RoomState(RoomStateParams) -> Shape::Keyed { key: "stateKey" }, RoomStateEvent, Account;

@@ -3460,6 +3460,7 @@ impl Inner {
                 recovery.map(|binding| binding.previous_owner),
             ),
             emoji: Default::default(),
+            recency: Default::default(),
             own_typing: Default::default(),
             pusher: Default::default(),
             told: Default::default(),
@@ -3537,6 +3538,10 @@ impl Inner {
             active.rings.clone(),
         )));
         super::search::start(&active, client.subscribe_to_all_room_updates());
+        active.keep(spawn(super::recency::recency_task(
+            active.clone(),
+            client.subscribe_to_all_room_updates(),
+        )));
         // Before the sync, which may bring the keys it waits for.
         active.keep(spawn(super::pushed::unread_task(active.clone())));
         active.keep(spawn(super::pushed::posted_task(active.clone())));

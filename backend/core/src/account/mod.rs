@@ -42,6 +42,7 @@ pub(crate) mod pushed;
 pub(crate) mod pushers;
 mod raw;
 mod readers;
+mod recency;
 mod reconcile;
 mod replies;
 mod rings;
@@ -345,6 +346,8 @@ pub(crate) struct Active {
     pub search: Arc<search::SearchIndex>,
     /// The emoji the user uses most.
     pub emoji: emoji::Usage,
+    /// Who spoke in each room lately, and whom the account mentioned.
+    pub recency: recency::Recency,
     /// The user's own typing notices.
     pub own_typing: typing::OwnTyping,
     /// The account's pusher on its homeserver.
@@ -2242,6 +2245,9 @@ impl Inner {
             Subscribe::Timeline(p) => work(move || active.timeline_stream(p, emitter)),
             Subscribe::Threads(p) => work(move || active.threads_stream(p, emitter)),
             Subscribe::Members(p) => work(move || active.members_stream(p, emitter)),
+            Subscribe::MentionRecencyStream(p) => {
+                work(move || active.mention_recency_stream(p, emitter))
+            }
             Subscribe::RoomState(p) => work(move || active.room_state_stream(p, emitter)),
             Subscribe::Typing(p) => work(move || active.typing_stream(p, emitter)),
             Subscribe::SendQueueWaitStream(p) => {

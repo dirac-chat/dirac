@@ -8,6 +8,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room you have open keeps the messages you were reading when Dirac catches up after time away or a dropped connection: the view no longer jumps to the newest messages and pictures no longer load again. Messages that arrived while you were away and were not caught up load in place as you scroll to them.
 - Ignoring someone takes their messages out of the rooms you have open where they are, instead of reloading those rooms.
 - Search no longer says "No results" for a moment before its results show, while this device's search index is still opening or while a new search runs after one that found nothing: it says "Searching…" until the search answers.
+- The `@` suggestions in the composer list first the people who spoke in the room most recently, or whom you mentioned there in a message you sent, newest first, instead of putting someone who never says anything at the top. Names that start with what you typed still come before other matches. A suggestion you pick and then delete before sending does not count. Dirac keeps who spoke when on your device only.
+- Search shows its first results as soon as either this device's index or the homeserver answers, instead of waiting for the slower of the two. Results that come later go in where their order puts them without moving the one under your pointer or at the top of the list, and the header says "Searching…" until the first results arrive instead of "0+ total results".
 
 ## [v2.0.0-alpha.5] - 2026-12-10
 

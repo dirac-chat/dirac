@@ -363,6 +363,95 @@ const run = async (page) => {
     .click(PATIENCE);
   await message('what are you making?').waitFor(PATIENCE);
 
+  // The suggestions for a mention: who spoke or was mentioned in a message
+  // the account sent comes first, newest first; a completion taken and
+  // deleted before sending counts for nothing. The silent user's name comes
+  // first by the alphabet, and first in the order of names alone.
+  {
+    const quiet = await device(homeserver, accounts[1]);
+    const talker = await device(homeserver, accounts[2]);
+    const named = await device(homeserver, accounts[3]);
+    const lounge = await me.createRoom({ name: 'Mention Order', preset: 'public_chat' });
+    for (const { member, name } of [
+      { member: quiet, name: 'Aaa Quiet' },
+      { member: talker, name: 'Abe Talker' },
+      { member: named, name: 'Ace Named' },
+    ]) {
+      await member.join(lounge);
+      await member.setState(lounge, 'm.room.member', member.userId, {
+        membership: 'join',
+        displayname: name,
+      });
+    }
+    await talker.send(lounge, 'anyone here?');
+    await page
+      .locator(`[data-room-id="${lounge}"]`)
+      .getByText('Mention Order', { exact: true })
+      .click(PATIENCE);
+    await message('anyone here?').waitFor(PATIENCE);
+    const menu = page.locator('[data-autocomplete-menu]');
+    // What the empty composer shows: its placeholder.
+    const empty = await composer.innerText();
+    const clearComposer = () =>
+      eventually(async () => {
+        await composer.click();
+        await page.keyboard.press('ControlOrMeta+A');
+        await page.keyboard.press('Backspace');
+        return (await composer.innerText()) === empty;
+      });
+    const three = [named.userId, talker.userId, quiet.userId];
+    const suggested = async (typed) => {
+      await clearComposer();
+      await page.keyboard.type(`@${typed}`);
+      await menu.getByText(quiet.userId, { exact: true }).waitFor(PATIENCE);
+      const rows = await menu.locator('button').allInnerTexts();
+      await page.keyboard.press('Escape');
+      return three
+        .map((id) => ({ id, at: rows.findIndex((row) => row.includes(id)) }))
+        .filter(({ at }) => at >= 0)
+        .sort((a, b) => a.at - b.at)
+        .map(({ id }) => id);
+    };
+    const orderIs = (typed, expected) =>
+      eventually(
+        async () => JSON.stringify(await suggested(typed)) === JSON.stringify(expected),
+        PATIENCE
+      );
+    const sendTyped = async (text) => {
+      await page.keyboard.type(text);
+      await page.keyboard.press('Enter');
+      await timeline.locator('[data-message-id^="$"]').getByText(text.trim()).waitFor(PATIENCE);
+    };
+    // A mention sent after the talker spoke.
+    await clearComposer();
+    await page.keyboard.type('@ace');
+    await menu.getByText(named.userId, { exact: true }).waitFor(PATIENCE);
+    await page.keyboard.press('Tab');
+    await sendTyped(' the glue is dry');
+    await orderIs('a', [named.userId, talker.userId, quiet.userId]);
+    // The silent user taken as a completion, deleted, and something else sent.
+    await clearComposer();
+    await page.keyboard.type('@aaa');
+    await menu.getByText(quiet.userId, { exact: true }).waitFor(PATIENCE);
+    await page.keyboard.press('Tab');
+    await clearComposer();
+    await sendTyped('never mind');
+    // A later message of the talker's: once the order shows it, the sync
+    // that brought the account's own message is behind it as well.
+    await talker.send(lounge, 'still here');
+    await message('still here').waitFor(PATIENCE);
+    await orderIs('a', [talker.userId, named.userId, quiet.userId]);
+    await orderIs('', [talker.userId, named.userId, quiet.userId]);
+    await clearComposer();
+    done.mentionOrderByRecency = true;
+    done.unsentCompletionCountsForNothing = true;
+  }
+  await page
+    .locator(`[data-room-id="${workshop}"]`)
+    .getByText('Workshop', { exact: true })
+    .click(PATIENCE);
+  await message('what are you making?').waitFor(PATIENCE);
+
   // Hold a send before queue acceptance and measure the first frame with its
   // tray card. Checking after waiting for the card would miss a brief gap.
   const outboxRoom = await me.createRoom({ name: 'Outbox Layout', preset: 'public_chat' });

@@ -277,6 +277,24 @@ pub struct Member {
     pub membership_ts: Option<u64>,
 }
 
+/// When a user last spoke in a room, and when the account last mentioned
+/// them there in a message it sent, as far as this device knows: what
+/// orders the room's suggestions for a mention. Times are the events' on
+/// the homeserver, in milliseconds. Kept on the device only.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct UserRecency {
+    pub user_id: String,
+    /// Their latest message, sticker or poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub spoke: Option<u64>,
+    /// The account's latest sent message whose `m.mentions` names them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub mentioned: Option<u64>,
+}
+
 /// One state event of a room. The `roomState` stream carries every event of
 /// one type and is keyed by `stateKey`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

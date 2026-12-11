@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, KeyboardEvent as ReactKeyboardEvent } from 'react';
+import React, { useEffect, useMemo, useState, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Editor } from 'slate';
 import { Avatar, Icon, Icons, MenuItem, Text } from 'folds';
 
@@ -7,7 +7,7 @@ import { AutocompleteMenu } from './AutocompleteMenu';
 import { memberName, useMembers } from '../../../hooks/useMembers';
 import { useRoomSummary } from '../../../hooks/useRooms';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
-import { useAccount } from '../../../../backend/hooks';
+import { useAccount, useStreamValue } from '../../../../backend/hooks';
 import { Member } from '../../../../backend/protocol.gen';
 import {
   SearchItemStrGetter,
@@ -19,6 +19,7 @@ import { createMentionElement, moveCursor, replaceWithElement } from '../utils';
 import { useKeyDown } from '../../../hooks/useKeyDown';
 import { getMxIdLocalPart, getMxIdServer, isUserId } from '../../../utils/matrix';
 import { UserAvatar } from '../../user-avatar';
+import { MentionRecency, mentionRecency, orderMentions } from './mentionOrder';
 
 type MentionAutoCompleteHandler = (userId: string, name: string) => void;
 
@@ -98,8 +99,32 @@ export function UserMentionAutocomplete({
   const members = useMemo(() => [...allMembers], [allMembers]);
 
   const [result, search, resetSearch] = useAsyncSearch(members, getRoomMemberStr, SEARCH_OPTIONS);
-  const autoCompleteMembers = (result ? result.items.slice(0, 20) : members.slice(0, 20)).filter(
-    withAllowedMembership
+
+  // Who spoke lately and whom the account mentioned, as the list was when
+  // it opened or the text last changed: a message that arrives meanwhile
+  // does not move the suggestions under the pointer.
+  const recencyNow = useStreamValue('mentionRecency', { roomId }, ownUserId);
+  const [taken, setTaken] = useState<{ text: string; recency: MentionRecency }>(() => ({
+    text: query.text,
+    recency: mentionRecency(recencyNow),
+  }));
+  if (taken.text !== query.text) {
+    setTaken({ text: query.text, recency: mentionRecency(recencyNow) });
+  }
+  const autoCompleteMembers = useMemo(
+    () =>
+      orderMentions(
+        (result ? result.items : members).filter(withAllowedMembership),
+        result ? result.query : '',
+        taken.recency,
+        (member) => member.userId,
+        (member) => [
+          member.displayName || mxIdToName(member.userId),
+          mxIdToName(member.userId),
+          member.userId,
+        ]
+      ).slice(0, 20),
+    [result, members, taken.recency]
   );
 
   useEffect(() => {
@@ -135,7 +160,6 @@ export function UserMentionAutocomplete({
       handleAutocomplete(roomMember.userId, getName(roomMember));
     });
   });
-
 
   return (
     <AutocompleteMenu headerContent={<Text size="L400">Mentions</Text>} requestClose={requestClose}>

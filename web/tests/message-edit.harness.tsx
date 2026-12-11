@@ -94,6 +94,8 @@ backend.handle('room.prepareToEncrypt', async () => false);
 const withComposer = scenario.has('composer');
 // The composer hides a reply to someone the account ignores: nobody is.
 backend.value('accountData', { type: 'm.ignored_user_list' }, null);
+// Who spoke lately, which orders the suggestions for a mention: nobody.
+backend.value('mentionRecency', { roomId }, []);
 // `?touch` mounts the composer of a phone (the suite gives the page a phone's
 // user agent), editing the message in place.
 const touch = scenario.has('touch');

@@ -3142,6 +3142,22 @@ checkedTs: number,
 stale: boolean, };
 
 /**
+ * When a user last spoke in a room, and when the account last mentioned
+ * them there in a message it sent, as far as this device knows: what
+ * orders the room's suggestions for a mention. Times are the events' on
+ * the homeserver, in milliseconds. Kept on the device only.
+ */
+export type UserRecency = { userId: string,
+/**
+ * Their latest message, sticker or poll.
+ */
+spoke?: number,
+/**
+ * The account's latest sent message whose `m.mentions` names them.
+ */
+mentioned?: number, };
+
+/**
  * A user as shown next to something they did.
  */
 export type UserRef = { userId: string, displayName?: string, avatarUrl?: string, };
@@ -3482,6 +3498,7 @@ export interface Streams {
   'timeline': { params: TimelineParams; shape: 'list'; item: TimelineItem; snapshot: Array<TimelineItem>; op: ListOp<TimelineItem> };
   'threads': { params: RoomParams; shape: 'keyed'; item: RoomThread; snapshot: Array<RoomThread>; op: KeyedOp<RoomThread> };
   'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
+  'mentionRecency': { params: RoomParams; shape: 'value'; item: Array<UserRecency>; snapshot: Array<UserRecency>; op: never };
   'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'sendQueueWait': { params: RoomParams; shape: 'value'; item: SendQueueWait | null; snapshot: SendQueueWait | null; op: never };
@@ -3645,6 +3662,7 @@ export const STREAMS = {
   'timeline': { scope: 'account', shape: 'list' },
   'threads': { scope: 'account', shape: 'keyed', key: 'rootId' },
   'members': { scope: 'account', shape: 'keyed', key: 'userId' },
+  'mentionRecency': { scope: 'account', shape: 'value' },
   'roomState': { scope: 'account', shape: 'keyed', key: 'stateKey' },
   'typing': { scope: 'account', shape: 'value' },
   'sendQueueWait': { scope: 'account', shape: 'value' },

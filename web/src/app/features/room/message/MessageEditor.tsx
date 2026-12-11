@@ -45,7 +45,7 @@ import { EmojiBoard } from '../../../components/emoji-board';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './messageEdit';
 import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
-import { useAccount, useCommand } from '../../../../backend/hooks';
+import { useAccount, useCommand, useRetainStream } from '../../../../backend/hooks';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { isCancelledEdit, useEditSave } from './useEditSave';
 import { onUpdateReload, takeCarriedEditText } from '../../../state/updateCarry';
@@ -64,6 +64,8 @@ type MessageEditorProps = {
 export const MessageEditor = as<'div', MessageEditorProps>(
   ({ roomId, focus, showHidden, item, onCancel, ...props }, ref) => {
     const ownUserId = useAccount();
+    // Ready before "@" is typed, so that the suggestions open in their order.
+    useRetainStream('mentionRecency', { roomId }, ownUserId);
     const editor = useEditor();
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
     const [globalToolbar] = useSetting(settingsAtom, 'editorToolbar');

@@ -129,7 +129,7 @@ import { PopOut } from '../../components/popout';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { usePushNotice } from '../../hooks/useNotice';
 import { EventItem, Focus, JsonValue } from '../../../backend/protocol.gen';
-import { useAccount, useCommand, useSignIn } from '../../../backend/hooks';
+import { useAccount, useCommand, useRetainStream, useSignIn } from '../../../backend/hooks';
 import { isSignInRetired } from '../../state/signIns';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
@@ -209,6 +209,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     ref
   ) => {
     const ownUserId = useAccount();
+    // Ready before "@" is typed, so that the suggestions open in their order.
+    useRetainStream('mentionRecency', { roomId }, ownUserId);
     const command = useCommand();
     const focus = sendFocus;
     const commands = useCommands(roomId);
