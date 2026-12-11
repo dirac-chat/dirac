@@ -23,6 +23,9 @@ fn assets() -> Assets {
                 .to_vec(),
         ),
         "assets/app.js" => Some(b"console.log(1)".to_vec()),
+        "public/element-call/index.html" => Some(
+            b"<!doctype html><html><head><title>Call</title></head><body></body></html>".to_vec(),
+        ),
         _ => None,
     })
 }
@@ -228,6 +231,39 @@ async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
         socket(&tabs, Some(&cookie), &tabs.origin(), None).await,
         Ok(101)
     );
+
+    // Element Call's page: its requests and signaling go through the app
+    // (the frame script first in it), so that the call service and the SFU
+    // never see the tabs' page or its name; its media goes directly.
+    let call = client
+        .get(tabs.url("/public/element-call/index.html"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(call.status(), 200);
+    let policies: Vec<String> = call
+        .headers()
+        .get_all("content-security-policy")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        policies.iter().any(|p| p.contains("connect-src 'self'")),
+        "{policies:?}"
+    );
+    let page = call.text().await.unwrap();
+    assert!(
+        page.starts_with(r#"<!doctype html><html><head><meta name="dirac-call-relay" content="{&quot;media&quot;:&quot;direct&quot;,&quot;turn&quot;:null}" /><script src="/_dirac/call-relay.js"></script>"#),
+        "{page}"
+    );
+    let script = client
+        .get(tabs.url("/_dirac/call-relay.js"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(script.status(), 200);
 
     // A cookie of the same name that another page set (Safari sends one a
     // page of another `.localhost` name set for `Domain=localhost`) does
