@@ -833,7 +833,8 @@ const run = async () => {
   }
 
   // The room's picture, which the avatar loader fetches, shows in its header.
-  const roomPicture = await me.upload(png(96, [40, 120, 200]));
+  const talkColor = /** @type {[number, number, number]} */ ([40, 120, 200]);
+  const roomPicture = await me.upload(png(96, talkColor));
   await me.setState(talk, 'm.room.avatar', '', { url: roomPicture });
   await eventually(
     () =>
@@ -1885,6 +1886,18 @@ const run = async () => {
     });
     const notification = await newNotification(before);
     assert.equal(notification.body, `New inbox notification from ${friendName}`);
+    // With the room's avatar, as pixels: the window that fetched it is hidden.
+    const { 'image-data': image, ...hints } = notification.hints;
+    assert.ok(image, `a notification without a picture: ${JSON.stringify(hints)}`);
+    const [width, height, stride, alpha, bits, channels, pixels] = image;
+    assert.deepEqual([stride, alpha, bits, channels], [width * 4, true, 8, 4]);
+    assert.equal(pixels.length, stride * height);
+    const corner = stride * Math.floor(height / 8) + 4 * Math.floor(width / 8);
+    const drawn = pixels.slice(corner, corner + 3);
+    assert.ok(
+      drawn.every((value, channel) => Math.abs(value - talkColor[channel]) <= 8),
+      `the notification shows ${drawn}, the room's avatar is ${talkColor}`
+    );
     assert.match(notification.appName, /^Dirac/);
     assert.ok(notification.actions.includes('default'), JSON.stringify(notification.actions));
     // Dirac plays its own sound, when the user wants one.
@@ -1899,7 +1912,7 @@ const run = async () => {
     );
     await shot('7-notification-clicked');
     assert.equal(daemon.notifications.length - before, 1, JSON.stringify(daemon.notifications));
-    console.log(`notification: ${JSON.stringify(notification)}`);
+    console.log(`notification, ${width}×${height}: ${JSON.stringify({ ...notification, hints })}`);
 
     // The page cannot make up a notification: the app shows none for an
     // event the backend did not announce, and a burst of requests for one
@@ -1937,6 +1950,26 @@ const run = async () => {
       timeout: 5000,
       what: `notification workers to settle near the ${threadsBefore} threads before the burst`,
     });
+
+    // A picture that comes late is put into the notification of its message,
+    // and into no other.
+    const late = { width: 2, height: 1, rgba: Buffer.from([1, 2, 3, 255, 4, 5, 6, 255]) };
+    const putPicture = (eventId, rgba = late.rgba.toString('base64')) =>
+      invoke('set_notification_picture', {
+        account: me.userId,
+        roomId: talk,
+        eventId,
+        picture: { ...late, rgba },
+      });
+    before = daemon.notifications.length;
+    assert.equal((await putPicture('$another')).ok, true);
+    assert.equal((await putPicture(mention, 'AQID')).ok, false, 'a picture cut short');
+    assert.equal(daemon.notifications.length, before);
+    assert.equal((await putPicture(mention)).ok, true);
+    const [withPicture] = daemon.notifications.slice(before);
+    assert.equal(withPicture.replacesId, burstShown[0].id);
+    assert.equal(withPicture.body, burstShown[0].body);
+    assert.deepEqual(withPicture.hints['image-data'], [2, 1, 8, true, 8, 4, [...late.rgba]]);
 
     // If the server refuses a replacement, clicking the existing
     // notification still opens the inbox.

@@ -32,7 +32,7 @@ import {
   clearAvatarMediaStore,
   writeAvatarMedia,
 } from '../src/app/utils/avatar-media-store';
-import { avatarNotificationIcon } from '../src/app/utils/media/avatarNotification';
+import { notificationPicture } from '../src/app/utils/media/avatarNotification';
 
 const root = createRoot(document.getElementById('root')!);
 const store = createStore();
@@ -244,11 +244,16 @@ const file = async (name: string) => {
       return true;
     }
   },
-  icon: async () => {
-    await loadAvatarMedia(mx, 'mxc://server/icon', { ...options, size: 128, animated: false });
-    const icon = avatarNotificationIcon(mx, 'mxc://server/icon', true)!;
-    const size = (await (await fetch(icon.src)).blob()).size;
-    icon.release();
-    return { size, url: icon.src };
+  notificationPicture: async (source?: string) => {
+    const pixel = (canvas?: HTMLCanvasElement) =>
+      canvas && Array.from(canvas.getContext('2d')!.getImageData(4, 4, 1, 1).data);
+    const started = performance.now();
+    const { picture, later } = await notificationPicture(mx, source, { id: '!a:test', name: 'A' });
+    return {
+      size: [picture.width, picture.height],
+      now: pixel(picture),
+      waited: performance.now() - started,
+      later: later && (pixel(await later) ?? null),
+    };
   },
 };

@@ -1,7 +1,7 @@
 import { useAtomValue } from 'jotai';
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useMatches } from 'react-router-dom';
-import { avatarNotificationIcon } from '../../utils/media/avatarNotification';
+import { notificationPicture } from '../../utils/media/avatarNotification';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import LogoSVG from '../../../../public/res/svg/dirac.svg';
 import LogoUnreadSVG from '../../../../public/res/svg/dirac-unread.svg';
@@ -11,6 +11,7 @@ import NotificationSound from '../../../../public/sound/notification.ogg';
 import InviteSound from '../../../../public/sound/invite.ogg';
 import { notificationPermission, setFavicon } from '../../utils/dom';
 import {
+  setShellNotificationPicture,
   setUnreadBadge,
   shellNotifications,
   showShellInviteNotification,
@@ -222,14 +223,11 @@ function InviteNotifications() {
 function MessageNotifications({ shown, slot }: { shown: boolean; slot: string }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const notifRef = useRef<Notification>(undefined);
-  const releaseIconRef = useRef<() => void>(undefined);
-  useEffect(
-    () => () => {
-      notifRef.current?.close();
-      releaseIconRef.current?.();
-    },
-    []
-  );
+  // Counts the notifications asked for, and keeps the newest one shown in
+  // each place.
+  const askedRef = useRef(0);
+  const newestRef = useRef(new Map<string, number>());
+  useEffect(() => () => notifRef.current?.close(), []);
   const account = useAccount();
   const signIn = useSignIn();
   const replica = useReplica();
@@ -260,57 +258,84 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
   const notify = useCallback(
     async (notification: BackendNotification, roomName: string, roomAvatar: string | undefined) => {
       const { roomId, eventId, sender, senderName } = notification;
+      askedRef.current += 1;
+      const turn = askedRef.current;
+      const { picture, later } = await notificationPicture(mediaClient || undefined, roomAvatar, {
+        id: roomId,
+        name: roomName,
+      });
+      // The message may be read, or the account signed out, while its picture
+      // was fetched.
+      const wanted = async () => {
+        if (!alive()) return false;
+        return command('notifications.canDeliver', { roomId, eventId });
+      };
+      if (!(await wanted())) return true;
+      // Nor is one shown whose place a newer one, with its picture here
+      // first, has taken: the app's is its room's, the page's the account's.
+      const place = shellNotifications() ? roomId : '';
+      if ((newestRef.current.get(place) ?? 0) > turn) return true;
+      newestRef.current.set(place, turn);
       if (shellNotifications()) {
-        await showShellNotification(account, roomId, eventId);
+        await showShellNotification(account, roomId, eventId, picture);
+        later
+          ?.then(async (arrived) => {
+            if (arrived && (await wanted())) {
+              await setShellNotificationPicture(account, roomId, eventId, arrived);
+            }
+          })
+          .catch(notificationFailed);
         return true;
       }
       const body = `New inbox notification from ${senderName || userIdName(sender)}`;
-      const icon = mediaClient ? avatarNotificationIcon(mediaClient, roomAvatar, true) : undefined;
-      let noti: Notification;
-      try {
-        noti = new window.Notification(roomName, {
-          icon: icon?.src,
-          badge: icon?.src,
+      const show = (icon: HTMLCanvasElement) => {
+        const noti = new window.Notification(roomName, {
+          icon: icon.toDataURL('image/png'),
+          badge: LogoSVG,
           body,
           silent: true,
           tag: `${account}:${eventId}`,
         });
-      } catch (error) {
-        icon?.release();
-        throw error;
-      }
-      const confirmed = new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), 5000);
-        const finish = (delivered: boolean) => {
-          clearTimeout(timer);
-          resolve(delivered);
+        const confirmed = new Promise<boolean>((resolve) => {
+          const timer = setTimeout(() => resolve(false), 5000);
+          const finish = (delivered: boolean) => {
+            clearTimeout(timer);
+            resolve(delivered);
+          };
+          const closed = () => {
+            if (notifRef.current === noti) notifRef.current = undefined;
+            finish(false);
+          };
+          noti.onshow = () => finish(true);
+          noti.onclose = closed;
+          noti.onerror = closed;
+        });
+        // A click opens this account's list of notifications, whichever
+        // account is on the screen by then.
+        noti.onclick = () => {
+          if (!window.closed) {
+            window.focus();
+            switchTo(account, { kind: 'notifications' }).catch(notificationFailed);
+          }
+          noti.close();
+          if (notifRef.current === noti) notifRef.current = undefined;
         };
-        const closed = () => {
-          icon?.release();
-          finish(false);
-        };
-        noti.onshow = () => finish(true);
-        noti.onclose = closed;
-        noti.onerror = closed;
-      });
-      // A click opens this account's list of notifications, whichever
-      // account is on the screen by then.
-      noti.onclick = () => {
-        if (!window.closed) {
-          window.focus();
-          switchTo(account, { kind: 'notifications' }).catch(notificationFailed);
-        }
-        noti.close();
-        if (notifRef.current === noti) notifRef.current = undefined;
+        return { noti, confirmed };
       };
 
+      const { noti, confirmed } = show(picture);
       notifRef.current?.close();
-      releaseIconRef.current?.();
-      releaseIconRef.current = icon?.release;
       notifRef.current = noti;
+      later
+        ?.then(async (arrived) => {
+          // Put in place, under the same tag, while it is still shown.
+          if (!arrived || !(await confirmed) || !(await wanted())) return;
+          if (notifRef.current === noti) notifRef.current = show(arrived).noti;
+        })
+        .catch(notificationFailed);
       return confirmed;
     },
-    [mediaClient, account, switchTo]
+    [mediaClient, account, switchTo, alive, command]
   );
 
   const playSound = useCallback(async () => {

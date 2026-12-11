@@ -511,6 +511,18 @@ export const shellNotifications = (): boolean =>
 export const setShellNotificationsEnabled = (enabled: boolean): Promise<void> =>
   invoke('set_notifications_enabled', { enabled });
 
+/** A notification's picture as the desktop app takes it: the pixels, row by row. */
+const shellPicture = (canvas: HTMLCanvasElement) => {
+  const { width, height } = canvas;
+  const pixels = canvas.getContext('2d')?.getImageData(0, 0, width, height).data;
+  if (!pixels) return undefined;
+  let binary = '';
+  for (let at = 0; at < pixels.length; at += 8192) {
+    binary += String.fromCharCode(...pixels.subarray(at, at + 8192));
+  }
+  return { width, height, rgba: btoa(binary) };
+};
+
 /**
  * Asks the desktop app to show the notification for an event the backend
  * announced to `account`. The app checks the event and writes the
@@ -519,8 +531,22 @@ export const setShellNotificationsEnabled = (enabled: boolean): Promise<void> =>
 export const showShellNotification = (
   account: string,
   roomId: string,
-  eventId: string
-): Promise<void> => invoke('show_notification', { account, roomId, eventId });
+  eventId: string,
+  picture: HTMLCanvasElement
+): Promise<void> =>
+  invoke('show_notification', { account, roomId, eventId, picture: shellPicture(picture) });
+
+/**
+ * Puts `picture` into the notification the desktop app shows for an event,
+ * if it still shows it.
+ */
+export const setShellNotificationPicture = (
+  account: string,
+  roomId: string,
+  eventId: string,
+  picture: HTMLCanvasElement
+): Promise<void> =>
+  invoke('set_notification_picture', { account, roomId, eventId, picture: shellPicture(picture) });
 
 /** Asks the desktop app to show how many new invitations `account` has. */
 export const showShellInviteNotification = (account: string): Promise<void> =>

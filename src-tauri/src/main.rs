@@ -87,6 +87,7 @@ fn main() {
             desktop::set_unread_badge,
             desktop::set_notifications_enabled,
             desktop::show_notification,
+            desktop::set_notification_picture,
             desktop::show_invite_notification,
             desktop::set_sends_in_hand,
             desktop::update_install_blocked,

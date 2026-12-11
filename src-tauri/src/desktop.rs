@@ -314,7 +314,8 @@ pub async fn set_notifications_enabled(
 
 /// Shows the notification for an event the backend announced to `account`
 /// in `room_id`, as the app's own on Linux. The app writes it from what the
-/// backend announced, and only while notifications are on.
+/// backend announced, and only while notifications are on, with the picture
+/// the page has for it.
 #[tauri::command]
 pub async fn show_notification(
     app: AppHandle,
@@ -322,19 +323,61 @@ pub async fn show_notification(
     account: String,
     room_id: String,
     event_id: String,
+    picture: Option<NotificationPicture>,
 ) -> Result<(), String> {
     from_main_window(&webview)?;
     #[cfg(target_os = "linux")]
     {
+        let output = app
+            .state::<std::sync::Arc<crate::linux_notifications::LinuxNotifications>>()
+            .inner()
+            .clone();
+        let _picture = output.lay_by(&event_id, picture.map(TryInto::try_into).transpose()?);
         app.state::<std::sync::Arc<dirac_host_tauri::notifier::Notifier>>()
             .show_event(&account, &room_id, &event_id)
             .await
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (app, account, room_id, event_id);
+        let _ = (app, account, room_id, event_id, picture);
         Err(PAGE_NOTIFIES.to_owned())
     }
+}
+
+/// Puts a picture that came late into the app's notification for an event
+/// on Linux, if that is still shown.
+#[tauri::command]
+pub async fn set_notification_picture(
+    app: AppHandle,
+    webview: tauri::Webview,
+    account: String,
+    room_id: String,
+    event_id: String,
+    picture: NotificationPicture,
+) -> Result<(), String> {
+    from_main_window(&webview)?;
+    #[cfg(target_os = "linux")]
+    {
+        let key = dirac_host_tauri::notifier::Key::Room { account, room_id };
+        app.state::<std::sync::Arc<crate::linux_notifications::LinuxNotifications>>()
+            .set_picture(key, &event_id, picture.try_into()?)
+            .await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, account, room_id, event_id, picture);
+        Err(PAGE_NOTIFIES.to_owned())
+    }
+}
+
+/// A notification's picture as the page sends it: its pixels row by row,
+/// four bytes each, in base64.
+#[derive(Debug, Deserialize)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub struct NotificationPicture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: String,
 }
 
 /// Shows how many invitations `account` has, as the app's own notification
@@ -1875,8 +1918,11 @@ fn build_tray(
         None
     };
 
-    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
-        vec![&toggle_visibility_item, &open_in_browser_item, &close_to_tray_item];
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![
+        &toggle_visibility_item,
+        &open_in_browser_item,
+        &close_to_tray_item,
+    ];
     if let Some(item) = &disable_proxy_item {
         items.push(item);
     }

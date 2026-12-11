@@ -3,7 +3,8 @@
 // quiet, an ordinary room announces messages and polls that name the user,
 // an invitation is announced, a message written before an invitation was
 // accepted is not announced after it, two tabs announce an event once, and
-// the tab's icon follows the unread state. It needs what the `app` suite
+// the tab's icon follows the unread state, and a notification shows the
+// avatar of its chat or room, also when that comes late. It needs what the `app` suite
 // needs, and four accounts.
 //
 // The browser's notifications and sounds are replaced by recorders, so the
@@ -11,7 +12,7 @@
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually } from './support/homeserver.mjs';
+import { device, eventually, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -40,6 +41,36 @@ const recorded = (page) =>
     sounds: window.testSounds.slice(),
   }));
 
+/** The color near a corner of the picture the newest notification for `tag` shows. */
+const pictured = (page, tag) =>
+  page.evaluate(async (wanted) => {
+    const last = window.testNotifications.filter((notification) => notification.tag === wanted);
+    const icon = last.at(-1)?.icon;
+    if (!icon) return undefined;
+    const image = new Image();
+    image.src = icon;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const drawing = canvas.getContext('2d');
+    drawing.drawImage(image, 0, 0);
+    // Not the middle, where an initial's letter would be.
+    const at = [Math.floor(canvas.width / 8), Math.floor(canvas.height / 8)];
+    return Array.from(drawing.getImageData(at[0], at[1], 1, 1).data.subarray(0, 3));
+  }, tag);
+
+/** The notification for `tag` shows the avatar of that color, in the end. */
+const showsAvatar = async (page, tag, color) => {
+  let seen;
+  await eventually(async () => {
+    seen = await pictured(page, tag);
+    return seen?.every((value, channel) => Math.abs(value - color[channel]) <= 8);
+  }, PATIENCE).catch((error) => {
+    throw new Error(`${error.message}: the notification shows ${seen}, the avatar is ${color}`);
+  });
+};
+
 const run = async (context, page) => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
@@ -51,6 +82,9 @@ const run = async (context, page) => {
       tag === `${me.userId}:${eventId}`;
 
   // A direct chat, and an ordinary room with three people in it.
+  const friendColor = /** @type {[number, number, number]} */ ([235, 190, 18]);
+  const loungeColor = /** @type {[number, number, number]} */ ([191, 55, 231]);
+  await friend.setAvatar(await friend.upload(png(96, friendColor)));
   const chat = await friend.createRoom({
     preset: 'trusted_private_chat',
     is_direct: true,
@@ -65,6 +99,8 @@ const run = async (context, page) => {
   });
   await me.join(lounge);
   await stranger.join(lounge);
+  const loungeAvatar = await friend.upload(png(96, loungeColor));
+  await friend.setState(lounge, 'm.room.avatar', '', { url: loungeAvatar });
   await friend.send(lounge, 'before anyone looked');
 
   await page.goto(loginUrl);
@@ -92,6 +128,8 @@ const run = async (context, page) => {
     new RegExp(`^New inbox notification from .*${localpart(friend.userId)}`)
   );
   assert.ok(!JSON.stringify(first).includes('are you there'));
+  // With the friend's avatar, although nothing had fetched it in that size.
+  await showsAvatar(page, `${me.userId}:${hello}`, friendColor);
   await eventually(async () =>
     (await recorded(page)).sounds.some((src) => /notification/.test(src))
   );
@@ -129,6 +167,15 @@ const run = async (context, page) => {
 
   // An ordinary room only marks itself unread for a plain message, and
   // announces one that names the user.
+  // The room's avatar takes its time: the notification does not wait for
+  // it, and shows it once it is there.
+  const slow = `**/thumbnail/${loungeAvatar.slice('mxc://'.length)}?*`;
+  await context.route(slow, async (route) => {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 4_000);
+    });
+    await route.continue();
+  });
   const plain = await stranger.send(lounge, 'nothing to see');
   const naming = await stranger.sendEvent(lounge, 'm.room.message', {
     msgtype: 'm.text',
@@ -144,6 +191,11 @@ const run = async (context, page) => {
     mention.body,
     new RegExp(`^New inbox notification from .*${localpart(stranger.userId)}`)
   );
+  const meanwhile = await pictured(page, `${me.userId}:${naming}`);
+  assert.ok(meanwhile, 'a notification without any picture');
+  assert.notDeepEqual(meanwhile, loungeColor, 'the avatar was not held back');
+  await showsAvatar(page, `${me.userId}:${naming}`, loungeColor);
+  await context.unroute(slow);
   // And the icon now says that something names the user.
   await eventually(async () => /highlight/.test(await icon()), PATIENCE);
   assert.equal((await recorded(page)).notifications.filter(hasTag(plain)).length, 0);
@@ -647,6 +699,7 @@ try {
       invites: true,
       tabs: true,
       icon: true,
+      avatars: true,
     })
   );
   await context.close();

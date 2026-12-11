@@ -41,7 +41,10 @@ await context.route('**/_matrix/**', async (route) => {
     await route.fulfill({ contentType: 'image/bmp', body: bmp });
     return;
   }
-  if (url.pathname.endsWith('/svg')) {
+  if (url.pathname.endsWith('/very-slow-svg')) {
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+  }
+  if (url.pathname.endsWith('svg')) {
     await route.fulfill({
       contentType: 'image/svg+xml',
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="red" /></svg>',
@@ -222,8 +225,20 @@ try {
   await run('load', 'mxc://server/after-clear');
   assert.ok((await run('stats')).entries > 0, 'peer cache clear preserves authenticated loading');
   await clearingPeer.close();
-  const icon = await run('icon');
-  assert.ok(icon.url.startsWith('blob:') && icon.size > 0);
+  // A notification shows the room's picture: one that has to be fetched at
+  // once, one that takes longer after the initial, which also stands for a
+  // picture that cannot be had.
+  const red = [255, 0, 0, 255];
+  const cold = await run('notificationPicture', 'mxc://server/svg');
+  assert.deepEqual([cold.size, cold.now, cold.later], [[128, 128], red, undefined]);
+  const none = await run('notificationPicture');
+  assert.notDeepEqual(none.now, red);
+  assert.equal(none.now[3], 255);
+  const failed = await run('notificationPicture', 'mxc://server/denied');
+  assert.deepEqual(failed.now, none.now);
+  const late = await run('notificationPicture', 'mxc://server/very-slow-svg');
+  assert.ok(late.waited < 2_000, `the notification waited ${late.waited} ms`);
+  assert.deepEqual([late.now, late.later], [none.now, red]);
   const peer = await context.newPage();
   await peer.goto(`${base}/tests/avatar-media.html`);
   await peer.waitForFunction(() => window.avatarTests);
