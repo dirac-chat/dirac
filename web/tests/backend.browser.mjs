@@ -566,10 +566,41 @@ try {
   );
   assert.deepEqual(served.bytes, picture);
   assert.equal(served.mimeType, 'image/png');
+  // The browser's media stores hold the file while it waits, and nothing of
+  // it once it is sent: the page never reads a copy there, which a later
+  // deletion of the message could miss.
+  const filesKept = () =>
+    first.evaluate(async () => {
+      const stores = (await indexedDB.databases()).filter(({ name }) => name?.endsWith('::media'));
+      const counts = await Promise.all(
+        stores.map(
+          ({ name }) =>
+            new Promise((resolve, reject) => {
+              const opening = indexedDB.open(name);
+              opening.onerror = () => reject(opening.error);
+              opening.onsuccess = () => {
+                const db = opening.result;
+                const count = db
+                  .transaction('media_metadata')
+                  .objectStore('media_metadata')
+                  .count();
+                count.onerror = () => reject(count.error);
+                count.onsuccess = () => {
+                  db.close();
+                  resolve(count.result);
+                };
+              };
+            })
+        )
+      );
+      return counts.reduce((sum, count) => sum + count, 0);
+    });
+  assert.equal(await filesKept(), 1, 'the file waiting to be uploaded');
   uploads.release();
   await until(first, aliceTimeline, 'the attachment to be sent', (s) =>
     s.items.some((i) => i.kind === 'event' && i.eventId && i.body.content?.body === 'held.png')
   );
+  assert.equal(await filesKept(), 0, 'files kept in the browser once sent');
 
   // Canceling an upload under way stops its request: the browser closes the
   // connection itself, and the answer says the message was taken back.
