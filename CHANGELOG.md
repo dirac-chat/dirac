@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- On a homeserver that renews logins, a login can no longer end because two requests renewed it at the same moment (the second renewal used up the first one's new login); this could happen in the desktop and Android apps.
+
 ## [v2.0.0-alpha.5] - 2026-12-10
 
 - A room that was open, or readied in the background, while the device was off or asleep now loads by itself the messages written meanwhile right above the newest ones, so it opens on a full screen without a scroll.

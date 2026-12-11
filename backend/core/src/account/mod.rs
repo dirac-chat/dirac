@@ -1518,10 +1518,16 @@ impl AccountBackend {
         async move {
             let active = inner.bound(&bound).await?;
             if active.client.access_token().as_deref() == Some(refused.as_str()) {
-                active
-                    .client
-                    .refresh_access_token()
-                    .await
+                // Looked at again under the refresh lock: a renewal that
+                // ended since replaced the token already, and renewing the
+                // pair it issued would spend its refresh token twice.
+                let renewed = match active.client.auth_api() {
+                    Some(matrix_sdk::AuthApi::Matrix(auth)) => {
+                        auth.refresh_access_token_replacing(&refused).await
+                    }
+                    _ => active.client.refresh_access_token().await,
+                };
+                renewed
                     .map_err(|error| BackendError::new(ErrorCode::Network, error.to_string()))?;
             }
             inner
