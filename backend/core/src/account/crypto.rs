@@ -2239,9 +2239,11 @@ mod tests {
         assert_eq!(error.code, ErrorCode::BadRequest);
         assert!(error.message.contains("not verified"), "{error:?}");
         let sent: Vec<String> = log.lock().unwrap()[before..].to_vec();
+        // The sync running beside it reads the backup's version (a GET) at
+        // any moment: only a write counts.
         assert!(
             !sent.iter().any(|request| request.starts_with("PUT ")
-                || request.contains("room_keys/version")),
+                || (request.starts_with("POST ") && request.contains("room_keys/version"))),
             "nothing was written: {sent:?}"
         );
         account.shutdown().await;
