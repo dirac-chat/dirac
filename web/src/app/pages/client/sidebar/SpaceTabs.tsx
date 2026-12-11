@@ -89,6 +89,7 @@ import { copyToClipboard } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
 import {
   TouchDropKind,
+  liftedDragPreview,
   touchItem,
   touchTarget,
   useTouchDrag,
@@ -288,6 +289,7 @@ const useDraggableItem = (
           element: target,
           dragHandle,
           getInitialData: () => ({ type: SIDEBAR_DRAG_TYPE, item }),
+          onGenerateDragPreview: liftedDragPreview,
           onDragStart: () => {
             setDragging(true);
             onDragging?.(item);
@@ -466,7 +468,7 @@ function SpaceTabView({
     [folder, space]
   );
 
-  useDraggableItem(spaceDraggable, targetRef, onDragging);
+  const dragging = useDraggableItem(spaceDraggable, targetRef, onDragging);
   const dropState = useDropTarget(spaceDraggable, targetRef);
   const touchKey = touchKeyOf(spaceDraggable);
   const touch = useTouchDrag(TOUCH_SCOPE, touchKey);
@@ -497,6 +499,7 @@ function SpaceTabView({
       }}
       aria-label={space.name}
       aria-disabled={disabled || touch.lifted}
+      data-drag-source={dragging || touch.lifted}
       {...touchItem(TOUCH_SCOPE, touchKey)}
       data-drop-child={dropType === 'make-child'}
       data-drop-above={dropType === 'reorder-above'}
@@ -634,7 +637,7 @@ function ClosedSpaceFolder({
   const unread = aggregateNotificationUnread(folder.content, roomToUnread);
 
   const spaceDraggable: FolderDraggable = useMemo(() => ({ folder }), [folder]);
-  useDraggableItem(spaceDraggable, handlerRef, onDragging);
+  const dragging = useDraggableItem(spaceDraggable, handlerRef, onDragging);
   const dropState = useDropTarget(spaceDraggable, handlerRef);
   const touchKey = touchKeyOf(spaceDraggable);
   const touch = useTouchDrag(TOUCH_SCOPE, touchKey);
@@ -654,6 +657,7 @@ function ClosedSpaceFolder({
       }}
       aria-label={tooltipName}
       aria-disabled={disabled || touch.lifted}
+      data-drag-source={dragging || touch.lifted}
       {...touchItem(TOUCH_SCOPE, touchKey)}
       data-drop-child={dropType === 'make-child'}
       data-drop-above={dropType === 'reorder-above'}

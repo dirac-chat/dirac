@@ -195,6 +195,28 @@ const run = async (page) => {
   const target = await space('Birch').boundingBox();
   const at = await pickUp(space('Dogwood'));
   await page.locator('[data-touch-lifted]').waitFor(PATIENCE);
+  // Carried halfway: the copy is away from its place, which stays faint.
+  /** @type {[number, number]} */
+  const midway = [at[0], (at[1] + target.y) / 2];
+  await moveFinger(at, midway, 6);
+  const lookOf = () =>
+    page.evaluate((id) => {
+      const source = document.querySelector(`button[data-id="${id}"][data-touch-reorder]`);
+      const copy = document.querySelector('[data-touch-lifted]');
+      return {
+        source: source && getComputedStyle(source).opacity,
+        copy: copy && getComputedStyle(copy).opacity,
+        shadow: copy && getComputedStyle(copy).boxShadow,
+        transform: copy && getComputedStyle(copy).transform,
+      };
+    }, spaces.Dogwood);
+  // The place fades to its placeholder strength.
+  await eventually(async () => (await lookOf()).source === '0.35', PATIENCE).catch(() => undefined);
+  const look = await lookOf();
+  assert.equal(look.source, '0.35', `the place it left: ${JSON.stringify(look)}`);
+  assert.equal(look.copy, '1', `the carried copy: ${JSON.stringify(look)}`);
+  assert.ok(look.shadow && look.shadow !== 'none', `no shadow: ${JSON.stringify(look)}`);
+  assert.match(look.transform ?? '', /matrix\(1\.08/, `not larger: ${JSON.stringify(look)}`);
   if (captures) {
     for (const scheme of ['dark', 'light']) {
       await page.emulateMedia({ colorScheme: scheme });
@@ -202,7 +224,7 @@ const run = async (page) => {
       await page.screenshot({ path: `${captures}/lifted-${scheme}.png` });
     }
   }
-  await moveFinger(at, [target.x + target.width / 2, target.y + 3]);
+  await moveFinger(midway, [target.x + target.width / 2, target.y + 3]);
   await space('Birch').locator('xpath=self::*[@data-drop-above="true"]').waitFor(PATIENCE);
   if (captures) {
     for (const scheme of ['dark', 'light']) {

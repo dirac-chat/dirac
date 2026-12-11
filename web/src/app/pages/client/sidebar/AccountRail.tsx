@@ -76,6 +76,7 @@ import {
 } from '../../../state/openedSidebarFolder';
 import {
   TouchDropKind,
+  liftedDragPreview,
   touchItem,
   touchTarget,
   useTouchDrag,
@@ -179,12 +180,16 @@ function AccountGroup({
   const name = nameOf(summary);
   const handle = useRef<HTMLButtonElement>(null);
   const touch = useTouchDrag(TOUCH_SCOPE, summary.account);
+  const [dragging, setDragging] = useState(false);
   useEffect(() => {
     const element = handle.current;
     if (!element) return undefined;
     return draggable({
       element,
       getInitialData: () => ({ type: 'account-group', account: summary.account }),
+      onGenerateDragPreview: liftedDragPreview,
+      onDragStart: () => setDragging(true),
+      onDrop: () => setDragging(false),
     });
   }, [summary.account]);
   return (
@@ -198,7 +203,7 @@ function AccountGroup({
         className={css.Head}
         data-active-group={active}
         data-collapsed={collapsed}
-        data-lifted={touch.lifted || undefined}
+        data-drag-source={dragging || touch.lifted}
         {...touchItem(TOUCH_SCOPE, summary.account)}
       >
         {head(handle)}

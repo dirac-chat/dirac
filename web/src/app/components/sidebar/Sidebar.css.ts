@@ -65,6 +65,20 @@ export const DropTarget = style({
 });
 
 const PUSH_X = 2;
+/**
+ * The place a rail item is dragged from, by mouse or finger: it stays as a
+ * faint placeholder, so the rail does not move under the drag.
+ */
+export const DragSource = style({
+  selectors: {
+    // Over folds' Disabled (an !important 0.38 on aria-disabled), which a
+    // dragged item also is.
+    '&[data-drag-source=true], &[data-drag-source=true][aria-disabled=true]': {
+      opacity: '0.35 !important',
+    },
+  },
+});
+
 export const SidebarItem = recipe({
   base: [
     DefaultReset,
@@ -107,6 +121,7 @@ export const SidebarItem = recipe({
     },
     Disabled,
     DropTarget,
+    DragSource,
   ],
   variants: {
     active: {

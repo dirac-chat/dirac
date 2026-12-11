@@ -126,6 +126,8 @@ try {
       page.evaluate(async (server) => {
         const token = await navigator.clipboard.readText();
         if (!token) return undefined;
+        // Kept in the page for the diagnostics step: never read out of it.
+        Reflect.set(window, 'copiedAccessToken', token);
         const response = await fetch(`${server}/_matrix/client/v3/account/whoami`, {
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -424,6 +426,46 @@ try {
   await rawLine.waitFor(patience);
   assert.equal(await rawLine.isEnabled(), false);
   assert.ok(!(await rawLine.getAttribute('title')).includes(unknown));
+
+  // Copy Diagnostics: JSON with the tab's record, and nothing that names
+  // anyone or anything, and no secret: no user or room ID, no token, no
+  // message text.
+  await page.keyboard.press('Escape');
+  await page.getByTestId('account-tab').click(patience);
+  await button('Developer Tools').click(patience);
+  // Shown only with developer tools on (the step before turned them off).
+  const developerSwitch = page.getByRole('switch', { name: 'Enable Developer Tools' });
+  if ((await developerSwitch.getAttribute('aria-checked', patience)) !== 'true') {
+    await developerSwitch.click();
+  }
+  await page.evaluate(() => navigator.clipboard.writeText(''));
+  await button('Copy Diagnostics').click(patience);
+  await page.getByText('Diagnostics copied.').waitFor(patience);
+  const diagnostics = await page.evaluate(() => navigator.clipboard.readText());
+  const report = JSON.parse(diagnostics);
+  assert.ok(report.build && report.media && Array.isArray(report.entries), 'not the report');
+  const named = [
+    me.userId,
+    owner.userId,
+    room,
+    restricted,
+    space,
+    roomIndexMessage,
+    'Sent from Developer Tools',
+    account.user,
+    otherAccount.user,
+  ].filter((value) => diagnostics.includes(value));
+  assert.deepEqual(named, [], 'Copy Diagnostics names a user, a room or a message');
+  assert.doesNotMatch(diagnostics, /[@!][A-Za-z0-9._=-]+:[A-Za-z0-9.-]+/, 'an ID in the report');
+  assert.equal(
+    await page.evaluate(
+      (text) => text.includes(String(Reflect.get(window, 'copiedAccessToken'))),
+      diagnostics
+    ),
+    false,
+    'Copy Diagnostics holds the access token'
+  );
+  console.log(`Copy Diagnostics: ${report.entries.length} entries, no ID, token or text`);
 
   assert.deepEqual(errors, []);
   console.log(

@@ -32,9 +32,10 @@ export const Head = style({
   margin: `0 ${toRem(6)}`,
   borderRadius: `${toRem(16)} ${toRem(16)} 0 0`,
   selectors: {
-    // Picked up by a finger (`touchReorder`): dimmed as a dragged tile is.
-    '&[data-lifted=true]': {
-      opacity: config.opacity.P300,
+    // Dragged by mouse or finger: a faint placeholder where it was, as
+    // every rail item is (Sidebar.css.ts `DragSource`).
+    '&[data-drag-source=true]': {
+      opacity: 0.35,
     },
     '&:has(> [data-testid="recovery-tab"][data-variant=tile])': {
       height: 'auto',

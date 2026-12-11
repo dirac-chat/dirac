@@ -19,6 +19,7 @@
  */
 import { RefObject, useEffect, useRef, useSyncExternalStore } from 'react';
 import { config } from 'folds';
+import { setCustomNativeDragPreview } from '@atlaskit/pragmatic-drag-and-drop/element/set-custom-native-drag-preview';
 
 import { TouchDropKind, dropKindAt } from './touchDropKind';
 
@@ -108,6 +109,69 @@ export type TouchReorderOptions = {
 
 const cssEscape = (value: string) =>
   typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(value) : value.replace(/"/g, '\\"');
+
+/**
+ * The carried copy of a rail item, one look for the finger and the mouse:
+ * slightly larger, with a soft shadow, at full strength. The item itself
+ * stays in its place as a faint placeholder (`data-drag-source`).
+ */
+export const liftedCopy = (source: HTMLElement): HTMLElement => {
+  const box = source.getBoundingClientRect();
+  const copy = source.cloneNode(true) as HTMLElement;
+  [
+    'data-touch-reorder',
+    'data-touch-key',
+    'data-touch-target',
+    'data-drag-source',
+    'aria-disabled',
+    'id',
+  ].forEach((name) => copy.removeAttribute(name));
+  copy.setAttribute('aria-hidden', 'true');
+  Object.assign(copy.style, {
+    width: `${box.width}px`,
+    height: `${box.height}px`,
+    margin: '0',
+    opacity: '1',
+    pointerEvents: 'none',
+    transform: LIFTED_TRANSFORM,
+    transformOrigin: 'center',
+    boxShadow: config.shadow.E400,
+    borderRadius: config.radii.R400,
+  });
+  return copy;
+};
+
+/** Room around the mouse's copy for its shadow, which a drag image clips. */
+const PREVIEW_ROOM_PX = 12;
+
+/**
+ * The mouse's drag image: the same carried copy as the finger's, held where
+ * the pointer took the item.
+ */
+export const liftedDragPreview = ({
+  nativeSetDragImage,
+  source,
+  location,
+}: {
+  nativeSetDragImage: ((image: Element, x: number, y: number) => void) | null;
+  source: { element: HTMLElement };
+  location: { current: { input: { clientX: number; clientY: number } } };
+}): void => {
+  const box = source.element.getBoundingClientRect();
+  const { clientX, clientY } = location.current.input;
+  setCustomNativeDragPreview({
+    nativeSetDragImage,
+    getOffset: () => ({
+      x: clientX - box.left + PREVIEW_ROOM_PX,
+      y: clientY - box.top + PREVIEW_ROOM_PX,
+    }),
+    render: ({ container }) => {
+      // eslint-disable-next-line no-param-reassign
+      container.style.padding = `${PREVIEW_ROOM_PX}px`;
+      container.append(liftedCopy(source.element));
+    },
+  });
+};
 
 /** The touch and pen reordering of one kind of item on the rail. */
 export const useTouchReorder = (options: TouchReorderOptions): void => {
@@ -255,25 +319,13 @@ export const useTouchReorder = (options: TouchReorderOptions): void => {
       const box = current.source.getBoundingClientRect();
       current.offsetX = current.x - box.left;
       current.offsetY = current.y - box.top;
-      const clone = current.source.cloneNode(true) as HTMLElement;
-      clone.removeAttribute('data-touch-reorder');
-      clone.removeAttribute('data-touch-key');
-      clone.removeAttribute('id');
-      clone.setAttribute('aria-hidden', 'true');
+      const clone = liftedCopy(current.source);
       clone.dataset.touchLifted = 'true';
       Object.assign(clone.style, {
         position: 'fixed',
         left: `${box.left}px`,
         top: `${box.top}px`,
-        width: `${box.width}px`,
-        height: `${box.height}px`,
-        margin: '0',
         zIndex: '10000',
-        pointerEvents: 'none',
-        transform: LIFTED_TRANSFORM,
-        transformOrigin: 'center',
-        boxShadow: config.shadow.E400,
-        borderRadius: config.radii.R400,
         transition: 'transform 120ms ease-out',
       });
       document.body.append(clone);
