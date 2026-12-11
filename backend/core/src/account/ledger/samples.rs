@@ -24,9 +24,11 @@
 //! is held here and the receipts it lists are the ones held here
 //! (`Sample::agrees`); otherwise the room is sampled again, at once and once
 //! something here moves (`Samples::want`). A homeserver can list a receipt
-//! that never comes here (its sliding sync leaves it out): counted again with
-//! nothing moved, the sample stands as it is (`Samples::settled`), so that a
-//! room never waits for good.
+//! or a newest event that never comes here (its sliding sync leaves it out):
+//! counted again with nothing moved, the sample stands as it is
+//! (`Samples::settled`), so that a room never waits for good. What a room
+//! showed with nothing read is only taken back by the same counts given
+//! twice (`Samples::same_twice`): one answer alone can be wrong.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -99,6 +101,11 @@ pub(crate) struct Sample {
 }
 
 impl Sample {
+    /// Whether both samples counted the same, read up to the same receipts.
+    fn counted_as(&self, other: &Sample) -> bool {
+        (self.main, &self.threads, &self.receipts) == (other.main, &other.threads, &other.receipts)
+    }
+
     /// Whether it agrees with the receipts held here (`held`): every slot
     /// it lists names the same event here. A slot it does not list says
     /// nothing (one receipt event holds one entry per event, kind and user,
@@ -117,6 +124,9 @@ struct State {
     /// What was held here at each room's last wish: the same wish again
     /// asks for nothing.
     asked: HashMap<OwnedRoomId, u64>,
+    /// The wish that each room's last two samples both came back for, with
+    /// the same counts.
+    same: HashMap<OwnedRoomId, u64>,
     /// How many samples in a row came back for the same wish.
     answered: HashMap<OwnedRoomId, (u64, u8)>,
     /// The homeserver counts threads apart: it advertised threaded receipts
@@ -215,6 +225,33 @@ impl Samples {
         self.wake.notify_one();
     }
 
+    /// Asks for samples of the room until the homeserver gave the same
+    /// counts twice in a row for this `held` (`same_twice`): the first like
+    /// one that only aged unless `soon`, and the rest soon.
+    pub fn want_twice(&self, room_id: &OwnedRoomId, held: u64, soon: bool) {
+        let mut state = self.state.lock().unwrap();
+        let came = state.answers(room_id, held) > 0;
+        if !came && state.asked.get(room_id) == Some(&held)
+            || state.same.get(room_id) == Some(&held)
+        {
+            return;
+        }
+        let urgent = came || soon;
+        let wish = state
+            .wanted
+            .entry(room_id.clone())
+            .or_insert((held, urgent));
+        *wish = (held, urgent || wish.1);
+        drop(state);
+        self.wake.notify_one();
+    }
+
+    /// Whether the homeserver's last two samples of the room came back for
+    /// this `held`, with the same counts.
+    pub fn same_twice(&self, room_id: &OwnedRoomId, held: u64) -> bool {
+        self.state.lock().unwrap().same.get(room_id) == Some(&held)
+    }
+
     /// Whether the homeserver gave the same room with the same `held` often
     /// enough that asking again would change nothing.
     pub fn settled(&self, room_id: &OwnedRoomId, held: u64) -> bool {
@@ -240,6 +277,7 @@ impl Samples {
         state.wanted.remove(room_id);
         state.asked.remove(room_id);
         state.answered.remove(room_id);
+        state.same.remove(room_id);
     }
 
     /// Rooms whose sample came in.
@@ -346,6 +384,20 @@ impl Samples {
                 Some((room_id.clone(), sliding_of(&room)))
             })
             .collect();
+        // What each room was last wished for with, as of before the request,
+        // in this batch or another: a wish made while it is under way holds
+        // what the answer may not have counted, and stays a wish.
+        let wishes: HashMap<OwnedRoomId, u64> = {
+            let state = self.state.lock().unwrap();
+            let mut wishes = state.asked.clone();
+            wishes.extend(
+                state
+                    .wanted
+                    .iter()
+                    .map(|(room_id, (held, _))| (room_id.clone(), *held)),
+            );
+            wishes
+        };
         let presence = self.presence.lock().unwrap().clone();
         let request = request(rooms, self.nonce.fetch_add(1, Ordering::Relaxed), presence);
         let response = client.send(request).await?;
@@ -357,6 +409,7 @@ impl Samples {
         {
             let mut state = self.state.lock().unwrap();
             for (room_id, joined) in response.rooms.join {
+                let wish = wishes.get(&room_id).copied();
                 let sample = Sample {
                     head: joined.timeline.events.last().and_then(|event| {
                         event.get_field::<OwnedEventId>("event_id").ok().flatten()
@@ -384,12 +437,17 @@ impl Samples {
                 if !sample.threads.is_empty() {
                     state.split = Some(true);
                 }
-                state.by_room.insert(room_id.clone(), sample);
-                // Answered too where it was wished for in another batch.
-                if let Some((held, _)) = state.wanted.remove(&room_id) {
+                let before = state.by_room.insert(room_id.clone(), sample);
+                let same = before.is_some_and(|before| before.counted_as(&state.by_room[&room_id]));
+                state.same.remove(&room_id);
+                if let Some(held) = wish {
+                    if same && state.answers(&room_id, held) > 0 {
+                        state.same.insert(room_id.clone(), held);
+                    }
+                    if state.wanted.get(&room_id).is_some_and(|w| w.0 == held) {
+                        state.wanted.remove(&room_id);
+                    }
                     state.asked.insert(room_id.clone(), held);
-                }
-                if let Some(held) = state.asked.get(&room_id).copied() {
                     let answers = state.answers(&room_id, held).saturating_add(1);
                     state.answered.insert(room_id.clone(), (held, answers));
                 }

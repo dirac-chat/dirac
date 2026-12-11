@@ -10,8 +10,8 @@ use super::{
     live_timeline, login, messages, p, start, tokio,
 };
 use dirac_protocol::{
-    rooms::{JoinParams, UsersParams},
-    timeline::Direction,
+    rooms::{CreateRoomParams, JoinParams, MarkRoomReadParams, UsersParams},
+    timeline::{Direction, MarkReadParams, SendParams},
 };
 
 /// The accounts only these tests use: the presence tests count what reaches
@@ -464,7 +464,10 @@ async fn an_open_room_fills_a_gap_after_its_newest_message_by_itself() {
     let run = std::process::id();
 
     backend.set_background(true);
-    ui.pump(std::time::Duration::from_secs(2)).await;
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while std::time::Instant::now() < until {
+        ui.pump(std::time::Duration::from_millis(200)).await;
+    }
     for index in 0..5 {
         send(
             &writer,
@@ -660,4 +663,239 @@ async fn ignoring_someone_takes_their_rows_out_of_an_open_room_in_place() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every read of an encrypted direct chat takes its count to nothing at
+/// once: the open room read at its end, Mark as Read, and a read on another
+/// device of the account. So it is where the newest event is a reaction, and
+/// after a sync that skipped part of what came in.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_read_of_a_direct_chat_clears_its_count_at_once() {
+    // As long as a sync or two and the homeserver's answer take, and well
+    // short of the next time the homeserver's counts are asked for.
+    const AT_ONCE: std::time::Duration = std::time::Duration::from_secs(4);
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= GAP_ACCOUNTS.end,
+        "this test needs accounts {GAP_ACCOUNTS:?}"
+    );
+    let friend_dir = data_dir("dm-read-friend");
+    let friend_backend = start(&friend_dir).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[GAP_ACCOUNTS.start]).await;
+    let dir = data_dir("dm-read");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[GAP_ACCOUNTS.start + 1]).await;
+    let elsewhere = OtherClient::login(&homeserver, &accounts[GAP_ACCOUNTS.start + 1]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), super::Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({
+                    "is_direct": true,
+                    "invite": [me],
+                    "preset": "trusted_private_chat",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invite", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    ui.wait(rooms, "the direct chat joined", |r| {
+        let room = r.keyed.get(&room_id)?;
+        (room["membership"] == "joined" && room["isDirect"] == true && room["encrypted"] == true)
+            .then_some(())
+    })
+    .await;
+    let theirs = there
+        .subscribe::<p::Timeline>(Some(&friend), live_timeline(&room_id))
+        .await;
+    there
+        .wait(theirs, "the other joined", |r| {
+            r.list
+                .iter()
+                .any(|item| item["body"]["t"] == "membership" && item["body"]["userId"] == *me)
+                .then_some(())
+        })
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    let total = |unread: &Value| {
+        ["messages", "notifications", "mentions"]
+            .iter()
+            .map(|key| unread[*key].as_u64().unwrap_or_default())
+            .sum::<u64>()
+    };
+
+    for away in [false, true] {
+        for read in ["at its end", "Mark as Read", "another device"] {
+            let what = format!("{read}, away: {away}");
+            if away {
+                backend.set_background(true);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while std::time::Instant::now() < until {
+                    ui.pump(std::time::Duration::from_millis(200)).await;
+                }
+            }
+            let mut last = String::new();
+            for index in 0..if away { 30 } else { 2 } {
+                last = format!("{what} {index}");
+                there
+                    .request::<p::TimelineSend>(
+                        Some(&friend),
+                        SendParams {
+                            room_id: room_id.clone(),
+                            focus: Focus::Live,
+                            show_hidden: false,
+                            content: json!({ "msgtype": "m.text", "body": last }),
+                            event_type: None,
+                            reply_to: None,
+                            txn_id: None,
+                        },
+                    )
+                    .await;
+            }
+            let target = there
+                .wait(theirs, "the last message sent", |r| {
+                    messages(&r.list)
+                        .iter()
+                        .find(|(_, body)| *body == last)
+                        .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+                })
+                .await;
+            let reaction = there
+                .request::<p::RawRequest>(
+                    Some(&friend),
+                    super::RawRequestParams {
+                        method: "PUT".to_owned(),
+                        path: format!(
+                            "/_matrix/client/v3/rooms/{room_id}/send/m.reaction/test-raw-dm-read-{}-{}",
+                            std::process::id(),
+                            what.replace([' ', ',', ':'], "")
+                        ),
+                        query: None,
+                        body: Some(json!({ "m.relates_to": {
+                            "rel_type": "m.annotation", "event_id": target, "key": "\u{1f44d}",
+                        } })),
+                    },
+                )
+                .await;
+            let newest = reaction["event_id"].as_str().unwrap().to_owned();
+            if away {
+                backend.set_background(false);
+            }
+            ui.wait(timeline, "the last message and its reaction", |r| {
+                messages(&r.list)
+                    .iter()
+                    .any(|(item, body)| {
+                        *body == last
+                            && item["reactions"]
+                                .as_array()
+                                .is_some_and(|reactions| !reactions.is_empty())
+                    })
+                    .then_some(())
+            })
+            .await;
+            ui.wait(rooms, "the chat to show as unread", |r| {
+                let unread = &r.keyed.get(&room_id)?["unread"];
+                (total(unread) > 0 && unread["dot"] == true).then_some(())
+            })
+            .await;
+
+            match read {
+                "at its end" => {
+                    ui.request::<p::TimelineMarkRead>(
+                        Some(&me),
+                        MarkReadParams {
+                            room_id: room_id.clone(),
+                            focus: Focus::Live,
+                            show_hidden: false,
+                            private: false,
+                            up_to: Some(target),
+                        },
+                    )
+                    .await;
+                }
+                "Mark as Read" => {
+                    ui.request::<p::RoomMarkRead>(
+                        Some(&me),
+                        MarkRoomReadParams {
+                            room_id: room_id.clone(),
+                            private: false,
+                            main_only: false,
+                            keep_marked_unread: false,
+                        },
+                    )
+                    .await;
+                }
+                _ => {
+                    json_of(
+                        elsewhere
+                            .http
+                            .post(format!(
+                                "{homeserver}/_matrix/client/v3/rooms/{room_id}/read_markers"
+                            ))
+                            .bearer_auth(&elsewhere.token)
+                            .header("Content-Type", "application/json")
+                            .body(json!({ "m.fully_read": newest, "m.read": newest }).to_string())
+                            .send()
+                            .await
+                            .expect("the other device reads"),
+                    )
+                    .await;
+                }
+            }
+            let from = std::time::Instant::now();
+            let clear = |r: &super::support::Replica| {
+                r.keyed
+                    .get(&room_id)
+                    .map(|room| &room["unread"])
+                    .is_some_and(|unread| total(unread) == 0 && unread["dot"] == false)
+            };
+            while !clear(ui.replica(rooms)) {
+                let unread = &ui.replica(rooms).keyed[&room_id]["unread"];
+                assert!(from.elapsed() < AT_ONCE, "still unread ({what}): {unread}");
+                ui.pump(std::time::Duration::from_millis(100)).await;
+            }
+            eprintln!("read {what}: clear after {:?}", from.elapsed());
+            // It stays clear, also once the homeserver counted again.
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(12);
+            while std::time::Instant::now() < until {
+                ui.pump(std::time::Duration::from_millis(500)).await;
+                let replica = ui.replica(rooms);
+                assert!(
+                    clear(replica),
+                    "unread again ({what}): {}",
+                    replica.keyed[&room_id]["unread"]
+                );
+            }
+        }
+    }
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&friend_dir);
 }

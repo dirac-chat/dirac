@@ -84,6 +84,9 @@ pub(crate) struct Record {
     entries: Vec<Entry>,
     pending: bool,
     unknown: (u32, u32),
+    /// The threads' part of `unknown`.
+    #[serde(default)]
+    unknown_threads: (u32, u32),
     /// The unknown counts of the last sample that counted, by scope.
     parts: Option<((u32, u32), (u32, u32))>,
     server: ServerUnread,
@@ -103,6 +106,10 @@ pub(crate) struct Record {
     /// after a restart too, until something reads the room.
     #[serde(default)]
     floor: Option<(u32, u32, u32)>,
+    /// The room's own timeline was counted one by one
+    /// (`Counting::main_whole`).
+    #[serde(default)]
+    main_whole: bool,
     /// `unknown` and `parts` were estimated since the last read, and so
     /// hold the counts after a restart up as they did before it
     /// (`Counting::estimated_at`).
@@ -264,6 +271,7 @@ impl Record {
             entries: counting.entries.iter().map(Entry::of).collect(),
             pending: counting.pending,
             unknown: pair(counting.unknown),
+            unknown_threads: pair(counting.unknown_threads),
             parts: stamp
                 .parts
                 .map(|parts| (pair(parts.main), pair(parts.threads))),
@@ -279,6 +287,7 @@ impl Record {
             floor: counting
                 .floor
                 .map(|floor| (floor.messages, floor.notifications, floor.mentions)),
+            main_whole: counting.main_whole,
             estimate_current: counting.reads != 0 && counting.estimated_at == counting.reads,
             parts_current: stamp.parts_current,
             own_newest: stamp.own_newest.cloned(),
@@ -344,6 +353,7 @@ impl Record {
                 entries: Arc::new(self.entries.into_iter().map(Entry::counted).collect()),
                 pending: self.pending,
                 unknown: unknown(self.unknown),
+                unknown_threads: unknown(self.unknown_threads),
                 server: self.server,
                 latest_unread: self.latest_unread,
                 notifying: Arc::new(self.notifying),
@@ -362,7 +372,8 @@ impl Record {
                 // Given by the book as it restores the record.
                 reads: 0,
                 estimated_at: 0,
-                exact: false,
+                whole: false,
+                main_whole: self.main_whole,
                 floor: self
                     .floor
                     .map(|(messages, notifications, mentions)| super::Figures {

@@ -589,6 +589,44 @@ impl Lab {
         threads: Value,
         receipts: Vec<Value>,
     ) {
+        self.answer_sample(Duration::ZERO, head, main, threads, receipts)
+            .await;
+        self.book
+            .samples
+            .fetch(&self.client, std::slice::from_ref(&self.room_id))
+            .await
+            .unwrap();
+    }
+
+    /// The same in a task of its own, given back with the request sent and
+    /// its answer on its way.
+    async fn sample_aside(&self, head: &str, main: (u64, u64)) -> tokio::task::JoinHandle<()> {
+        self.answer_sample(
+            Duration::from_secs(1),
+            head,
+            Some(main),
+            json!({}),
+            Vec::new(),
+        )
+        .await;
+        let (book, client, room_id) =
+            (self.book.clone(), self.client.clone(), self.room_id.clone());
+        let sample = tokio::spawn(async move {
+            book.samples.fetch(&client, &[room_id]).await.unwrap();
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sample
+    }
+
+    /// Has the homeserver answer the next sample so, after `delay`.
+    async fn answer_sample(
+        &self,
+        delay: Duration,
+        head: &str,
+        main: Option<(u64, u64)>,
+        threads: Value,
+        receipts: Vec<Value>,
+    ) {
         let threads: serde_json::Map<String, Value> = threads
             .as_object()
             .into_iter()
@@ -618,6 +656,7 @@ impl Lab {
         self.server
             .mock_sync()
             .set_presence("offline")
+            .with_delay(delay)
             .ok_json(json!({
                 "next_batch": "sample",
                 "rooms": { "join": { self.room_id.as_str(): room } },
@@ -626,11 +665,6 @@ impl Lab {
             .mock_once()
             .mount()
             .await;
-        self.book
-            .samples
-            .fetch(&self.client, std::slice::from_ref(&self.room_id))
-            .await
-            .unwrap();
     }
 
     /// A message this device has no key for.
@@ -1231,6 +1265,10 @@ async fn r4_a_stale_sample_met_again_takes_nothing_back() {
         "the sample no longer takes the burst in"
     );
     assert_eq!(shown(&lab, &counting), 5, "the count went back down");
+    assert!(
+        lab.sample_wanted(),
+        "a floor stands until the room is sampled again"
+    );
     // A message redacted takes its own part off, and only that.
     let redaction = lab.redaction("$gone", "$two");
     lab.sync(vec![redaction], (3, 0)).await;
@@ -1294,6 +1332,288 @@ async fn r4_what_was_shown_outlasts_a_restart() {
     assert_eq!(shown(&lab, &lab.count().await), 0);
 }
 
+/// What the room shows, all of it: messages, notifications and mentions.
+fn all_shown(lab: &Lab, counting: &Counting) -> (u32, u32, u32) {
+    let figures = super::as_unread(&lab.rules, &lab.room(), counting);
+    assert_eq!(figures.dot, figures.messages > 0, "{figures:?}");
+    (figures.messages, figures.notifications, figures.mentions)
+}
+
+/// An encrypted direct message room, with a count held up by what it showed
+/// before (as in `r4_a_stale_sample_met_again_takes_nothing_back`).
+async fn floored_dm() -> Lab {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    lab.pos += 1;
+    lab.server
+        .mock_sync()
+        .ok_json(json!({
+            "next_batch": format!("s{}", lab.pos),
+            "account_data": { "events": [{
+                "type": "m.direct", "content": { FRIEND: [lab.room_id.as_str()] },
+            }] },
+            "rooms": { "join": { lab.room_id.as_str(): {
+                "state": { "events": [{
+                    "type": "m.room.encryption", "state_key": "", "sender": FRIEND,
+                    "event_id": "$encryption", "origin_server_ts": 6,
+                    "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                }] },
+            } } },
+        }))
+        .mock_once()
+        .mount()
+        .await;
+    lab.client.sync_once(SyncSettings::default()).await.unwrap();
+    let one = lab.message("$one");
+    lab.sync(vec![one.clone()], (3, 0)).await;
+    lab.sample("$one", Some((3, 0)), json!({}), vec![]).await;
+    lab.count().await;
+    let two = lab.message("$two");
+    let three = lab.message("$three");
+    lab.sync_with(vec![two, three], (3, 0), Some("gap"), None)
+        .await;
+    lab.count().await;
+    lab.history("gap", vec![one], Some("older")).await;
+    lab.page_back().await;
+    lab.page_back().await;
+    let counting = lab.count().await;
+    assert!(counting.kind.direct && counting.kind.encrypted);
+    assert!(counting.floor.is_some(), "{counting:?}");
+    assert_eq!(all_shown(&lab, &counting).0, 5);
+    lab
+}
+
+/// Reading a room drops its floor with the count, at once and before the
+/// homeserver counted the room again, whatever reads it (a receipt for the
+/// whole room or its own timeline, of this device or another one, or the
+/// fully-read marker alone) and whatever its newest event is. So it is in a
+/// room whose samples never agree, as the homeserver lists a receipt of
+/// another client's this device was never given.
+#[tokio::test]
+async fn r4_any_read_of_the_newest_event_shows_nothing_at_once() {
+    for (newest, agrees) in [
+        ("message", true),
+        ("message", false),
+        ("reaction", true),
+        ("reaction", false),
+        ("sealed", true),
+        ("sealed", false),
+        ("name", true),
+        ("notice", true),
+    ] {
+        for read in ["whole room", "own timeline", "private", "marker"] {
+            let mut lab = floored_dm().await;
+            lab.ts += 1_000;
+            let mut event = json!({
+                "event_id": "$newest", "sender": FRIEND, "origin_server_ts": lab.ts,
+                "room_id": lab.room_id,
+            });
+            let (kind, content) = match newest {
+                "message" => (
+                    "m.room.message",
+                    json!({ "msgtype": "m.text", "body": "hi" }),
+                ),
+                "notice" => (
+                    "m.room.message",
+                    json!({ "msgtype": "m.notice", "body": "hi" }),
+                ),
+                "reaction" => (
+                    "m.reaction",
+                    json!({ "m.relates_to": {
+                        "rel_type": "m.annotation", "event_id": "$three", "key": "x",
+                    } }),
+                ),
+                "sealed" => (
+                    "m.room.encrypted",
+                    json!({
+                        "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": "AwgAEhAA",
+                        "sender_key": "c2VuZGVy", "device_id": "FRIENDDEVICE",
+                        "session_id": "c2Vzc2lvbg",
+                    }),
+                ),
+                _ => {
+                    event["state_key"] = json!("");
+                    ("m.room.name", json!({ "name": "Two" }))
+                }
+            };
+            event["type"] = json!(kind);
+            event["content"] = content;
+            lab.sync(vec![event], (4, 0)).await;
+            let counting = lab.count().await;
+            assert!(all_shown(&lab, &counting).0 >= 5, "{newest}: {counting:?}");
+            if !agrees {
+                let never_held = lab.receipt("$old-reply", Some("$old-thread"));
+                lab.sample("$newest", Some((5, 0)), json!({}), vec![never_held])
+                    .await;
+                let counting = lab.count().await;
+                assert!(counting.pending);
+                assert!(all_shown(&lab, &counting).0 >= 5, "{newest}: {counting:?}");
+            }
+
+            let read_event = match read {
+                "whole room" => lab.receipt("$newest", None),
+                "own timeline" => lab.receipt("$newest", Some("main")),
+                _ => json!({
+                    "type": "m.receipt",
+                    "content": { "$newest": { "m.read.private": {
+                        lab.me(): { "ts": lab.ts, "thread_id": "main" },
+                    } } },
+                }),
+            };
+            if read == "marker" {
+                lab.apply(json!({ "account_data": { "events": [
+                    { "type": "m.fully_read", "content": { "event_id": "$newest" } },
+                ] } }))
+                .await;
+            } else {
+                // The homeserver's counts of the sync are still the old ones.
+                lab.sync_with(vec![], (4, 0), None, Some(read_event)).await;
+            }
+            let counting = lab.count().await;
+            assert_eq!(
+                (all_shown(&lab, &counting), counting.floor),
+                ((0, 0, 0), None),
+                "{newest} read by {read} (agrees: {agrees}): {counting:?}"
+            );
+        }
+    }
+}
+
+/// A receipt can come before the event it names (the sync skipped it, in a
+/// room that is open): once that event is held, what was read is gone at
+/// once, whatever was shown since the receipt came.
+#[tokio::test]
+async fn r4_a_receipt_reads_once_its_event_is_held() {
+    let mut lab = floored_dm().await;
+    let receipt = lab.receipt("$skipped", Some("main"));
+    lab.sync_with(vec![], (3, 0), None, Some(receipt.clone()))
+        .await;
+    // Counted by the homeserver from before it took the read in.
+    lab.sample("$three", Some((7, 0)), json!({}), vec![receipt.clone()])
+        .await;
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 7);
+    let skipped = lab.message("$skipped");
+    lab.sync(vec![skipped], (7, 0)).await;
+    let counting = lab.count().await;
+    assert_eq!(
+        (all_shown(&lab, &counting), counting.floor),
+        ((0, 0, 0), None),
+        "{counting:?}"
+    );
+    // The same receipt again (Mark as Read on a room read already) changes
+    // nothing: there is nothing left to take away.
+    lab.sync_with(vec![], (7, 0), None, Some(receipt)).await;
+    assert_eq!(all_shown(&lab, &lab.count().await), (0, 0, 0));
+}
+
+/// The homeserver counting the room twice alike since all that is held came
+/// in ends a floor, down to nothing: also where its newest event is not the
+/// one held newest here.
+#[tokio::test]
+async fn r4_a_floor_ends_once_the_homeserver_counts_the_room_again() {
+    for (head, left) in [("$three", 0), ("$two", 0), ("$three", 4)] {
+        let mut lab = floored_dm().await;
+        // Read on another device, up to an event that is not held: first
+        // met with counts from before the read.
+        let receipt = lab.receipt("$elsewhere", Some("main"));
+        lab.sync_with(vec![], (3, 0), None, Some(receipt.clone()))
+            .await;
+        lab.sample("$two", Some((9, 0)), json!({}), vec![receipt.clone()])
+            .await;
+        assert_eq!(all_shown(&lab, &lab.count().await).0, 9);
+        // The homeserver has caught up.
+        assert!(lab.sample_wanted());
+        lab.sample(head, Some((left, 0)), json!({}), vec![receipt.clone()])
+            .await;
+        assert_eq!(all_shown(&lab, &lab.count().await).0, 9);
+        assert!(lab.sample_wanted(), "one answer ends no floor");
+        lab.sample(head, Some((left, 0)), json!({}), vec![receipt])
+            .await;
+        let counting = lab.count().await;
+        // The three messages held cannot be placed against the receipt.
+        assert_eq!(
+            all_shown(&lab, &counting).0,
+            3.max(left as u32),
+            "{head}: {counting:?}"
+        );
+        assert_eq!(counting.floor, None);
+    }
+}
+
+/// A sample that was on its way as the room was wished for does not answer
+/// that wish: it ends no floor, and the homeserver is asked again, with
+/// nothing moved here.
+#[tokio::test]
+async fn r4_a_sample_on_its_way_answers_no_later_wish() {
+    let mut lab = floored_dm().await;
+    let sample = lab.sample_aside("$three", (5, 0)).await;
+    // A message comes while the homeserver answers.
+    let four = lab.message("$four");
+    lab.sync(vec![four], (4, 0)).await;
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 5);
+    assert!(!sample.is_finished());
+    sample.await.unwrap();
+    assert!(lab.sample_wanted(), "the wish was taken as answered");
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 5);
+    lab.sample("$four", Some((4, 0)), json!({}), vec![]).await;
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 5);
+    lab.sample("$four", Some((4, 0)), json!({}), vec![]).await;
+    let counting = lab.count().await;
+    assert_eq!(all_shown(&lab, &counting).0, 4, "{counting:?}");
+    assert_eq!(counting.floor, None);
+    assert!(!lab.sample_wanted(), "asked for ever");
+}
+
+/// One wrong answer of the homeserver takes nothing back (Synapse was seen
+/// to count 0 once, of a room with more than a hundred messages that nothing
+/// read), whether it comes first or after a right one, and neither does one
+/// that leaves the count out.
+#[tokio::test]
+async fn r4_one_wrong_answer_takes_nothing_back() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let one = lab.message("$one");
+    lab.sync_with(vec![one], (9, 0), Some("older"), None).await;
+    lab.sample("$one", Some((9, 0)), json!({}), vec![]).await;
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 9);
+    let two = lab.message("$two");
+    lab.sync(vec![two], (10, 0)).await;
+    lab.count().await;
+    for main in [Some((0, 0)), Some((10, 0)), Some((0, 0)), None, None] {
+        lab.sample("$two", main, json!({}), vec![]).await;
+        let counting = lab.count().await;
+        assert!(all_shown(&lab, &counting).0 >= 9, "{main:?}: {counting:?}");
+    }
+    lab.sample("$two", Some((10, 0)), json!({}), vec![]).await;
+    let counting = lab.count().await;
+    assert_eq!(all_shown(&lab, &counting).0, 10, "{counting:?}");
+}
+
+/// A homeserver can name a newest event its sliding sync never gives
+/// (Synapse does, of messages sent at the same moment): asked a second time
+/// with nothing moved here, its counts stand, and the room does not stay
+/// short of them for good.
+#[tokio::test]
+async fn r4_a_newest_event_that_never_comes_does_not_hold_the_count_for_good() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let one = lab.message("$one");
+    lab.sync(vec![one], (2, 0)).await;
+    lab.sample("$one", Some((2, 0)), json!({}), vec![]).await;
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 2);
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (3, 0), Some("older"), None).await;
+    lab.count().await;
+    lab.sample("$never", Some((9, 0)), json!({}), vec![]).await;
+    assert!(lab.count().await.pending);
+    assert!(lab.sample_wanted(), "it was not asked again");
+    lab.sample("$never", Some((9, 0)), json!({}), vec![]).await;
+    let counting = lab.count().await;
+    assert!(!counting.pending, "the room waits for good");
+    assert_eq!(all_shown(&lab, &counting).0, 9, "{counting:?}");
+    assert!(!lab.sample_wanted(), "it is asked for ever");
+}
+
 /// After a read, the last sample's counts stand until the room is sampled
 /// again, and may still count what was read: the next sample's count is
 /// not held up by them.
@@ -1347,7 +1667,7 @@ async fn r4_an_exact_count_replaces_the_estimate() {
     lab.history("older", vec![zero], None).await;
     lab.page_back().await;
     let counting = lab.count().await;
-    assert!(counting.exact);
+    assert!(counting.whole);
     let mut held = ids(&counting);
     held.sort();
     assert_eq!(held, ["$one", "$zero"]);
