@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-page-journal-apply"
+description = "Enables the page_journal_apply command without any pre-configured scope."
+commands.allow = ["page_journal_apply"]
+
+[[permission]]
+identifier = "deny-page-journal-apply"
+description = "Denies the page_journal_apply command without any pre-configured scope."
+commands.deny = ["page_journal_apply"]

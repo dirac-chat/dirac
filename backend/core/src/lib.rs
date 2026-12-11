@@ -19,6 +19,8 @@ pub mod conn;
 pub mod error;
 pub mod host;
 #[cfg(not(target_family = "wasm"))]
+pub mod page_journal;
+#[cfg(not(target_family = "wasm"))]
 pub mod page_storage;
 #[cfg(not(target_family = "wasm"))]
 pub mod prefetch;

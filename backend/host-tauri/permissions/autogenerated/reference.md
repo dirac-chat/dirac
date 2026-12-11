@@ -1,6 +1,6 @@
 ## Default Permission
 
-Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage.
+Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.
 
 #### This default permission set includes the following:
 
@@ -17,6 +17,10 @@ Lets the window run the backend: talk to it, hand it files, among them the files
 - `allow-set-aside-unreadable-data`
 - `allow-page-storage-load`
 - `allow-page-storage-write`
+- `allow-page-journal-load`
+- `allow-page-journal-put-part`
+- `allow-page-journal-part`
+- `allow-page-journal-apply`
 
 ## Permission Table
 
@@ -153,6 +157,110 @@ Enables the download command without any pre-configured scope.
 <td>
 
 Denies the download command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-page-journal-apply`
+
+</td>
+<td>
+
+Enables the page_journal_apply command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-page-journal-apply`
+
+</td>
+<td>
+
+Denies the page_journal_apply command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-page-journal-load`
+
+</td>
+<td>
+
+Enables the page_journal_load command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-page-journal-load`
+
+</td>
+<td>
+
+Denies the page_journal_load command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-page-journal-part`
+
+</td>
+<td>
+
+Enables the page_journal_part command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-page-journal-part`
+
+</td>
+<td>
+
+Denies the page_journal_part command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-page-journal-put-part`
+
+</td>
+<td>
+
+Enables the page_journal_put_part command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-page-journal-put-part`
+
+</td>
+<td>
+
+Denies the page_journal_put_part command without any pre-configured scope.
 
 </td>
 </tr>

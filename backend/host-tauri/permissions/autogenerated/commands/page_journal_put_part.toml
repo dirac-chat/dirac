@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-page-journal-put-part"
+description = "Enables the page_journal_put_part command without any pre-configured scope."
+commands.allow = ["page_journal_put_part"]
+
+[[permission]]
+identifier = "deny-page-journal-put-part"
+description = "Denies the page_journal_put_part command without any pre-configured scope."
+commands.deny = ["page_journal_put_part"]
