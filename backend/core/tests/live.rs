@@ -9923,6 +9923,15 @@ async fn joined_from_invitation(
         .request::<p::RoomCreate>(Some(boss), CreateRoomParams { request })
         .await
         .room_id;
+    // The creator's own sync can bring the room after the invitation reached
+    // the other account: it neither shows nor sends to the room before.
+    let own = boss_ui.subscribe::<p::Rooms>(Some(boss), Empty {}).await;
+    boss_ui
+        .wait(own, "the room in its creator's list", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+    boss_ui.unsubscribe(own);
     ui.wait(rooms, "the invitation", |r| {
         r.keyed.get(&room_id).map(|_| ())
     })
