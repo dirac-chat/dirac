@@ -1,6 +1,7 @@
 /* eslint-disable max-classes-per-file */
 import { BackendClient, BackendError, StreamName } from './client';
 import { KeyedOp, ListOp, STREAMS, Streams } from './protocol.gen';
+import { keepDeviceTrust, keepSessionTrust } from './keptTrust';
 
 /**
  * The UI's copy of the backend state it has on screen. The backend owns the
@@ -8,7 +9,13 @@ import { KeyedOp, ListOp, STREAMS, Streams } from './protocol.gen';
  * and nothing in the UI writes to it.
  */
 
-export type StreamStatus = 'loading' | 'ready' | 'ended';
+/**
+ * `loading` while a stream has delivered nothing yet, the only time a view
+ * may show a loading state for it; `refreshing` while what it holds stays on
+ * screen and is being replaced after a gap (current for display, not proof
+ * for a decision); `ready`; `ended`.
+ */
+export type StreamStatus = 'loading' | 'refreshing' | 'ready' | 'ended';
 
 type ShapeOf<S extends StreamName> = Streams[S]['shape'];
 export type ValueStream = { [S in StreamName]: ShapeOf<S> extends 'value' ? S : never }[StreamName];
@@ -49,6 +56,12 @@ const EMPTY: readonly never[] = Object.freeze([]);
  * applied, in one step with nothing in between.
  */
 export type Snapshot = { data: unknown; partial: boolean };
+
+/** The value streams whose trust a new snapshot keeps while it is read again. */
+const KEPT_WHILE_READ: Partial<Record<StreamName, (held: never, incoming: never) => unknown>> = {
+  session: keepSessionTrust,
+  devices: keepDeviceTrust,
+};
 
 /** Delays between attempts to reopen a stream the backend ended. */
 const RETRY_DELAYS = [500, 1000, 2000, 5000, 10000, 30000];
@@ -113,8 +126,10 @@ export abstract class StreamStore {
     this.failures = 0;
   }
 
-  markLoading() {
-    this.status = 'loading';
+  /** What the store holds stays shown while a fresh snapshot replaces it. */
+  markRefreshing() {
+    if (this.status === 'loading') return;
+    this.status = 'refreshing';
     this.error = undefined;
   }
 
@@ -206,12 +221,22 @@ export class ValueStore<T> extends StreamStore {
   }
 
   /**
+   * What of the held value a new one keeps while the backend reads it again
+   * (see `keptTrust`); none for most streams.
+   */
+  keep: ((held: T, incoming: T) => T) | undefined;
+
+  /**
    * A value is replaced as a whole, so a partial one has nothing to add to
    * what is held: it is taken only while nothing is.
    */
   applySnapshot({ data, partial }: Snapshot) {
     if (partial && this.held) return;
-    this.value = data as T;
+    const incoming = data as T;
+    this.value =
+      this.keep && this.held && this.value !== undefined && incoming !== undefined
+        ? this.keep(this.value, incoming)
+        : incoming;
     this.held = true;
   }
 
@@ -435,8 +460,11 @@ export class Replica {
     let store = this.stores.get(key);
     if (!store) {
       const meta = STREAMS[stream];
-      if (meta.shape === 'value') store = new ValueStore(key, stream, params, account, signIn);
-      else if (meta.shape === 'keyed')
+      if (meta.shape === 'value') {
+        const value = new ValueStore(key, stream, params, account, signIn);
+        value.keep = KEPT_WHILE_READ[stream] as typeof value.keep;
+        store = value;
+      } else if (meta.shape === 'keyed')
         store = new KeyedStore(key, stream, params, account, meta.key, signIn);
       else store = new ListStore(key, stream, params, account, signIn);
       this.stores.set(key, store);
@@ -548,7 +576,7 @@ export class Replica {
         diff: (ops) => this.queue(store, () => store.applyOps(ops)),
         gap: () => {
           if (store.stream === 'session' || store.stream === 'devices') {
-            this.queue(store, () => store.markLoading());
+            this.queue(store, () => store.markRefreshing());
           }
         },
         end: (error) => {

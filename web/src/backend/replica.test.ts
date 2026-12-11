@@ -497,3 +497,91 @@ test('a stream opened again on a new connection shows what it held until its sna
   assert.equal(store.status, 'ended');
   assert.equal(store.size, 2, 'an ended stream keeps what it showed');
 });
+
+test('trust shown stays through a move to a new backend that reads it again', async () => {
+  const { transport, replica } = setup();
+  const session = replica.store('session', {}, '@a:b', undefined);
+  const devices = replica.store('devices', {}, '@a:b', undefined);
+  replica.retain(session);
+  replica.retain(devices);
+  const subs = transport.sent.filter((up) => up.t === 'sub').map((up) => up.id);
+  const base = { verificationError: false, verificationChecking: false } as const;
+  const phone = {
+    deviceId: 'PHONE',
+    current: false,
+    hasKeys: true,
+    verified: true,
+    ed25519Key: 'key-1',
+    verificationError: false,
+  };
+  const here = { deviceId: 'HERE', current: true, verified: true, verificationError: false };
+  transport.onMessage({ t: 'snap', sub: subs[0], seq: 0, data: { ...base, verified: true } });
+  transport.onMessage({
+    t: 'snap',
+    sub: subs[1],
+    seq: 0,
+    data: { status: 'ready', devices: [here, phone] },
+  });
+  replica.flush();
+  const statuses: string[] = [];
+  session.subscribe(() => statuses.push(session.status));
+
+  // A newer build's worker takes over: it knows nothing of trust yet.
+  transport.onReattached?.();
+  replica.flush();
+  assert.equal(session.status, 'refreshing', 'what is held stays, it is not loading');
+  assert.equal(devices.status, 'refreshing');
+  const hello = transport.last('req');
+  transport.onMessage({ t: 'res', id: hello.id, ok: true, result: {} });
+  await new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+  const [s2, d2] = transport.sent
+    .filter((up) => up.t === 'sub')
+    .slice(-2)
+    .map((up) => up.id);
+  transport.onMessage({
+    t: 'snap',
+    sub: s2,
+    seq: 0,
+    data: { ...base, verified: undefined, verificationChecking: true },
+  });
+  transport.onMessage({
+    t: 'snap',
+    sub: d2,
+    seq: 0,
+    data: {
+      status: 'checking',
+      devices: [{ deviceId: 'HERE', current: true, verificationError: false }],
+    },
+  });
+  replica.flush();
+  assert.ok(!statuses.includes('loading'), `never loading: ${statuses.join(' ')}`);
+  const shown = session.get() as { verified?: boolean; verificationChecking: boolean };
+  assert.equal(shown.verified, true, 'the last answer stays shown');
+  assert.equal(shown.verificationChecking, true, 'and is marked as read again');
+  const list = devices.get() as { status: string; devices: (typeof phone)[] };
+  assert.equal(list.status, 'checking');
+  assert.deepEqual(
+    list.devices.map((device) => [device.deviceId, device.verified]),
+    [
+      ['HERE', true],
+      ['PHONE', true],
+    ]
+  );
+
+  // A worse answer replaces it at once; a read list replaces the rows.
+  transport.onMessage({ t: 'snap', sub: s2, seq: 1, data: { ...base, verified: false } });
+  transport.onMessage({
+    t: 'snap',
+    sub: d2,
+    seq: 1,
+    data: { status: 'ready', devices: [{ ...here, verified: false }] },
+  });
+  replica.flush();
+  assert.equal((session.get() as { verified?: boolean }).verified, false);
+  assert.deepEqual(
+    (devices.get() as typeof list).devices.map((device) => [device.deviceId, device.verified]),
+    [['HERE', false]]
+  );
+});

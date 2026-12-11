@@ -718,6 +718,29 @@ try {
   await interrupted.evaluate(() => window.cryptoDialogs.session({ verificationChecking: false }));
   await rechecking(interruptedSecurity).waitFor({ state: 'detached', ...PATIENCE });
   assert.ok(await verifyOther.isEnabled());
+  // A new backend (a newer build's worker, a restarted server) has read
+  // nothing yet: its first answers carry no trust, and what was shown stays.
+  await interrupted.evaluate(() => {
+    window.cryptoDialogs.gap('session');
+    window.cryptoDialogs.gap('devices');
+  });
+  await interrupted.evaluate(() => {
+    window.cryptoDialogs.devicesStatus('checking');
+    window.cryptoDialogs.device('PHONE', { verified: undefined, hasKeys: undefined });
+    window.cryptoDialogs.session({ verified: undefined, verificationChecking: true });
+    window.cryptoDialogs.resume('session');
+    window.cryptoDialogs.resume('devices');
+  });
+  await rechecking(interruptedSecurity).waitFor(PATIENCE);
+  await neverBlank('a new backend reading trust again');
+  assert.ok(await verifyOther.isDisabled(), 'Verify waits for the new backend');
+  await interrupted.evaluate(() => {
+    window.cryptoDialogs.session({ verified: true, verificationChecking: false });
+    window.cryptoDialogs.device('PHONE', { verified: false, hasKeys: true });
+    window.cryptoDialogs.devicesStatus('ready');
+  });
+  await rechecking(interruptedSecurity).waitFor({ state: 'detached', ...PATIENCE });
+  assert.ok(await verifyOther.isEnabled());
 
   // An open password confirmation outlives a recheck of the list with what
   // was typed, and its answer waits for the list read again.
@@ -850,24 +873,19 @@ try {
     async () => (await shield('[data-status="error"]').count()) === 1,
     1_000
   );
-  // A list that stops being ready after one that left nothing unresolved is
-  // shown, and given up, too.
+  // A list read again after one that left nothing unresolved keeps showing
+  // that: nothing claims the rail while the list, or its stream, starts over.
+  const nothing = async () => (await shield('').count()) === 0;
   await bounded.evaluate(() => {
     window.cryptoDialogs.device('PHONE', { verified: true, verificationError: false });
     window.cryptoDialogs.device('TABLET', { verified: true });
   });
-  await advanceUntil('nothing to show', async () => (await shield('').count()) === 0, 1_000);
+  await advanceUntil('nothing to show', nothing, 1_000);
   await status('checking')();
-  await advanceUntil(
-    'the pending list shown',
-    async () => (await shield('[data-status="checking"]').count()) === 1,
-    1_000
-  );
-  await advanceUntil(
-    'the pending list given up',
-    async () => (await shield('').count()) === 0,
-    5_000
-  );
+  await holdFor('nothing shown while the list is read again', 15_000, nothing);
+  await bounded.evaluate(() => window.cryptoDialogs.gap('devices'));
+  await holdFor('nothing shown while the stream starts over', 15_000, nothing);
+  await bounded.evaluate(() => window.cryptoDialogs.resume('devices'));
   await status('ready')();
 
   const signIn = await open('sign-in');

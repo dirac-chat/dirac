@@ -4,12 +4,7 @@ import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../compone
 import * as css from './UnverifiedTab.css';
 import { onSignInsChanged } from '../../../state/signIns';
 import * as railCss from './AccountRail.css';
-import {
-  useAccount,
-  useShownSessionVerification,
-  useStreamStatus,
-  useStreamValue,
-} from '../../../../backend/hooks';
+import { useAccount, useShownSessionVerification, useStreamValue } from '../../../../backend/hooks';
 import { SettingsModal } from '../../../components/SettingsModal';
 import { Settings, SettingsPages } from '../../../features/settings';
 import {
@@ -86,20 +81,11 @@ function useBoundedAttention(account: string | undefined, unresolved: string) {
   return age >= SETTLE_MS && age < GIVE_UP_MS;
 }
 
-/**
- * What the last ready list of each account's devices said: the IDs of the
- * other devices still unresolved in it, and how many were known to be
- * unverified. A refresh passes through a list that is not ready; until the
- * next one is, the rail keeps showing what the last one said.
- */
-const lastReadyList = new Map<string, { unknown: string; count: number }>();
-
-// What was known of the devices of a sign-in that ended goes, in every view:
-// a later sign-in of the same user waits for its own list.
+// What was unresolved for a sign-in that ended goes, in every view: a later
+// sign-in of the same user starts its own period.
 onSignInsChanged(({ ended }) =>
   ended.forEach(({ account }) => {
     unresolvedSince.delete(account);
-    lastReadyList.delete(account);
   })
 );
 
@@ -119,10 +105,11 @@ function useSettled(account: string | undefined, waiting: boolean) {
  * that are not verified, with their count, and opens Settings > Devices.
  */
 const useOtherDevicesState = (account: string | undefined) => {
+  // The rows as last read, with their trust, also while the list is read
+  // again (the store keeps them, see `keptTrust`): only a sign-in whose list
+  // has said nothing yet is pending.
   const list = useStreamValue('devices', {}, account);
-  const streamReady = useStreamStatus('devices', {}, account) === 'ready';
-  const ready = streamReady && list?.status === 'ready';
-  const unknown = ready
+  const unknown = list
     ? list.devices.filter(
         (device) =>
           !device.current &&
@@ -130,31 +117,19 @@ const useOtherDevicesState = (account: string | undefined) => {
             (device.hasKeys !== false && deviceVerification(device) === undefined))
       )
     : [];
-  // A sign-in whose list has said nothing yet has nothing to keep showing.
-  if (!list) lastReadyList.delete(account ?? '');
-  if (ready) {
-    lastReadyList.set(account ?? '', {
-      unknown: unknown
+  const count = list ? unverifiedOtherDevices(list.devices) : 0;
+  const failed =
+    list?.status === 'error' ||
+    list?.devices.some((device) => !device.current && device.verificationError);
+  const checking =
+    !list ||
+    unknown.some((device) => device.hasKeys !== false && deviceVerification(device) === undefined);
+  const unresolved = list
+    ? unknown
         .map((device) => device.deviceId)
         .sort()
-        .join(' '),
-      count: unverifiedOtherDevices(list.devices),
-    });
-  }
-  const last = lastReadyList.get(account ?? '');
-  // The count of the last ready list, shown, not taken as current proof.
-  const count = last?.count ?? 0;
-  const failed =
-    streamReady &&
-    (list?.status === 'error' ||
-      list?.devices.some((device) => !device.current && device.verificationError));
-  const checking =
-    !ready ||
-    unknown.some((device) => device.hasKeys !== false && deviceVerification(device) === undefined);
-  // A list that is not ready, failed or still loading alike, is the same
-  // unresolved thing as what the last ready one left unresolved, or, when
-  // that left nothing, a pending list.
-  const unresolved = (ready ? last?.unknown : last?.unknown || 'pending') ?? 'pending';
+        .join(' ')
+    : 'pending';
   const shown = useBoundedAttention(account, checking || failed ? unresolved : '');
   const status = (shown && failed && 'error') || (shown && checking && 'checking') || undefined;
   const label =
