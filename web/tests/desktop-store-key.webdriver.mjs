@@ -65,6 +65,9 @@ const SECRET_TEXTS = [
   `lighthouse keeper rota ${tag} night shift`,
   `open deck notice ${tag} tide at noon`,
 ];
+// A file the app sends: the page writes it down until the backend has it.
+const FILE_NAME = `cargo-manifest-${tag}.txt`;
+const FILE_TEXT = `sealed cargo manifest ${tag} nine crates`;
 const vault = await me.createRoom({
   name: VAULT_NAME,
   preset: 'private_chat',
@@ -171,6 +174,35 @@ const openRoom = async (room, text) => {
   );
   assert.ok(ms >= 0, `${text} did not show in the room`);
   return ms;
+};
+
+/** Sends a file in the open room, as a paste into the composer does. */
+const sendFile = async (name, content) => {
+  await js(
+    `const files = new DataTransfer();
+     files.items.add(new File([arguments[1]], arguments[0], { type: 'text/plain' }));
+     const editor = document.querySelector('[data-editable-name="RoomInput"]');
+     editor.focus();
+     editor.dispatchEvent(
+       new ClipboardEvent('paste', { clipboardData: files, bubbles: true, cancelable: true })
+     );`,
+    name,
+    content
+  );
+  await waitFor('[data-testid="upload-board"]');
+  await waitFor('button[aria-label="Send"][aria-disabled="false"]');
+  await js(`document.querySelector('button[aria-label="Send"]').click()`);
+  await eventually(
+    () =>
+      js(
+        `return !document.querySelector('[data-testid="upload-board"]') &&
+           Array.from(document.querySelectorAll('[data-testid="timeline"] [data-item-id]')).some(
+             (row) => row.innerText.includes(arguments[0])
+           )`,
+        name
+      ),
+    { what: 'the file sent shows in the room' }
+  );
 };
 
 /** How the About page says the data is kept. */
@@ -413,12 +445,33 @@ const run = async () => {
   // 4. A full session on the encrypted data, then nothing in the clear.
   await friend.send(vault, SECRET_TEXTS[1]);
   await openRoom(vault, SECRET_TEXTS[1]);
+  await sendFile(FILE_NAME, FILE_TEXT);
+  // Neither the pictures nor what is being sent is in the webview's own
+  // databases, files in the clear.
+  const databases = await session.executeAsync(
+    `const done = arguments[0];
+     indexedDB.databases().then((all) => done(all.map(({ name }) => name)));`
+  );
+  assert.deepEqual(
+    databases.filter((name) => ['dirac-submissions', 'dirac-avatar-media'].includes(name)),
+    []
+  );
+  assert.ok(existsSync(join(root, 'page', 'submissions.sqlite3')), 'the backend keeps it');
   await quit();
   await measure(app, timings.new);
   // Synapse's access tokens start with this, whatever device holds them.
   const localpart = me.userId.slice(1).split(':')[0];
   const synapseToken = `syt_${Buffer.from(localpart).toString('base64').replace(/=+$/, '')}_`;
-  const secrets = [VAULT_NAME, OPEN_NAME, ...SECRET_TEXTS, me.userId, friend.userId, synapseToken];
+  const secrets = [
+    VAULT_NAME,
+    OPEN_NAME,
+    ...SECRET_TEXTS,
+    FILE_NAME,
+    FILE_TEXT,
+    me.userId,
+    friend.userId,
+    synapseToken,
+  ];
   const backendFound = inTheClear([root], secrets);
   assert.deepEqual(backendFound, [], 'the backend keeps something in the clear');
   const elsewhere = inTheClear(

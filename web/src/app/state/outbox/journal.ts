@@ -1,6 +1,15 @@
 /* eslint-disable no-console */
 import type { TUploadCaption, TUploadMetadata, IReplyDraft } from '../room/roomInputDrafts';
 import { onSignInRecovered, onSignInsChanged, type SignInRecovery } from '../signIns';
+import {
+  fileId,
+  journalStore,
+  type FileKey,
+  type Kept,
+  type NewFile,
+  type Step,
+  type StoredRecord,
+} from './journalStore';
 import type { MediaOutboxEntry, OutboxText } from './outbox';
 
 /**
@@ -21,17 +30,9 @@ import type { MediaOutboxEntry, OutboxText } from './outbox';
  * again, and deleted with their record: WebKit cannot read a stored file
  * again, until the browser restarts, once the value holding it was
  * rewritten. Everything that changes (the tab, the events handed over) is in
- * the record, which holds no file.
+ * the record, which holds no file. In the desktop app they are in a file of
+ * the backend's instead, encrypted as its data is (`journalStore.ts`).
  */
-const DB_NAME = 'dirac-submissions';
-/** The first version kept the files in the records; its data is dropped. */
-const DB_VERSION = 3;
-const RECORDS = 'submissions';
-/** Each file under `[account, entryId, index]`. */
-const FILES = 'files';
-/** Sign-ins that ended, by their ID: nothing of theirs is written again. */
-const RETIRED = 'retired';
-const ACCOUNT_INDEX = 'account';
 
 /**
  * Above this many bytes of files a submission is not written down: it is sent
@@ -89,80 +90,18 @@ export type JournalRecord = {
   text?: OutboxText;
 };
 
-/** A record as stored: without its files' contents. */
-type StoredRecord = Omit<JournalRecord, 'files'> & { files: Omit<JournalFile, 'blob'>[] };
-
 const recordKey = (account: string, entryId: string) => `${account} ${entryId}`;
-const fileKey = (account: string, entryId: string, index: number) => [account, entryId, index];
-/** Every file of a record: an array sorts after any number. */
-const recordFiles = (account: string, entryId: string) =>
-  IDBKeyRange.bound([account, entryId], [account, entryId, []]);
 
-let dbPromise: Promise<IDBDatabase> | undefined;
-
-const openDb = (): Promise<IDBDatabase> => {
-  if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve, reject) => {
-    let request: IDBOpenDBRequest;
-    try {
-      request = indexedDB.open(DB_NAME, DB_VERSION);
-    } catch (error) {
-      reject(error);
-      return;
-    }
-    request.onupgradeneeded = (event) => {
-      const db = request.result;
-      if (event.oldVersion < 2) {
-        // Never in a release: what the first version kept is not sent.
-        Array.from(db.objectStoreNames).forEach((name) => db.deleteObjectStore(name));
-        const records = db.createObjectStore(RECORDS, { keyPath: 'key' });
-        records.createIndex(ACCOUNT_INDEX, 'account', { unique: false });
-        db.createObjectStore(FILES);
-      }
-      if (event.oldVersion < 3) db.createObjectStore(RETIRED);
-    };
-    request.onsuccess = () => {
-      const db = request.result;
-      // Another tab upgrades or deletes the database: let it.
-      db.onversionchange = () => {
-        db.close();
-        dbPromise = undefined;
-      };
-      db.onclose = () => {
-        dbPromise = undefined;
-      };
-      resolve(db);
-    };
-    request.onerror = () => {
-      dbPromise = undefined;
-      reject(request.error ?? new Error('could not open the submissions database'));
-    };
-  });
-  return dbPromise;
+/** What removes `records`, with their files. */
+const without = (kept: Kept, records: StoredRecord[]) => {
+  const gone = new Set(records.map(({ key }) => key));
+  return {
+    remove: [...gone],
+    removeFiles: kept.files.filter(([account, entryId]) => gone.has(recordKey(account, entryId))),
+  };
 };
 
-/** Runs `execute` in one transaction over every store, and settles when that is committed. */
-const transact = (
-  mode: IDBTransactionMode,
-  execute: (records: IDBObjectStore, files: IDBObjectStore, retired: IDBObjectStore) => void
-): Promise<void> =>
-  openDb().then(
-    (db) =>
-      new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction([RECORDS, FILES, RETIRED], mode);
-        execute(
-          transaction.objectStore(RECORDS),
-          transaction.objectStore(FILES),
-          transaction.objectStore(RETIRED)
-        );
-        // A quota failure aborts at commit, after the request succeeded.
-        transaction.oncomplete = () => resolve();
-        transaction.onabort = () =>
-          reject(transaction.error ?? new Error('the submissions transaction was aborted'));
-        transaction.onerror = () =>
-          reject(transaction.error ?? new Error('the submissions transaction failed'));
-      })
-  );
+const run = async (step: Step, files?: NewFile[]) => journalStore().run(step, files);
 
 /**
  * This tab, for as long as it is open. Each tab holds a lock under its ID, so
@@ -181,7 +120,7 @@ const locks = (): LockManager | undefined =>
  * sign-ins that ended: a view that writes after its sign-in was signed out,
  * in any tab, writes nothing.
  */
-export const putJournalRecord = (record: JournalRecord): Promise<void> => {
+export const putJournalRecord = async (record: JournalRecord): Promise<void> => {
   const stored: StoredRecord = {
     ...record,
     files: record.files.map((file) => {
@@ -190,24 +129,18 @@ export const putJournalRecord = (record: JournalRecord): Promise<void> => {
       return kept;
     }),
   };
-  return transact('readwrite', (records, files, retired) => {
-    const write = () => {
-      records.put(stored);
-      record.files.forEach((file, index) => {
-        if (file.blob && index >= record.issued) {
-          files.add(file.blob, fileKey(record.account, record.entryId, index));
-        }
-      });
-    };
-    if (record.signIn === undefined) {
-      write();
-      return;
-    }
-    const ended = retired.get(record.signIn);
-    ended.onsuccess = () => {
-      if (ended.result === undefined) write();
-    };
-  });
+  const files = record.files.flatMap((file, index): NewFile[] =>
+    file.blob && index >= record.issued
+      ? [{ key: [record.account, record.entryId, index], blob: file.blob }]
+      : []
+  );
+  await run(
+    ({ retired }) =>
+      record.signIn !== undefined && retired.has(record.signIn)
+        ? {}
+        : { put: [stored], keepFiles: true },
+    files
+  );
 };
 
 export const newJournalRecord = (
@@ -235,62 +168,44 @@ export const markJournalIssued = async (
   issued: number,
   signIn?: string
 ): Promise<void> => {
-  await transact('readwrite', (records, files) => {
-    const request = records.get(recordKey(account, entryId));
-    request.onsuccess = () => {
-      const record = request.result as StoredRecord | undefined;
-      if (!record || (signIn !== undefined && record.signIn !== signIn)) return;
-      records.put({ ...record, issued, recovered: false });
-      if (issued > 0) {
-        files.delete(
-          IDBKeyRange.bound(
-            fileKey(account, entryId, 0),
-            fileKey(account, entryId, issued),
-            false,
-            true
-          )
-        );
-      }
+  await run((kept) => {
+    const record = kept.records.find(({ key }) => key === recordKey(account, entryId));
+    if (!record || (signIn !== undefined && record.signIn !== signIn)) return {};
+    return {
+      put: [{ ...record, issued, recovered: false }],
+      removeFiles: kept.files.filter(
+        ([owner, entry, index]) => owner === account && entry === entryId && index < issued
+      ),
     };
   });
 };
 
-export const deleteJournalRecord = (
+export const deleteJournalRecord = async (
   account: string,
   entryId: string,
   signIn?: string
-): Promise<void> =>
-  transact('readwrite', (records, files) => {
-    const remove = () => {
-      records.delete(recordKey(account, entryId));
-      files.delete(recordFiles(account, entryId));
+): Promise<void> => {
+  await run((kept) => {
+    const record = kept.records.find(({ key }) => key === recordKey(account, entryId));
+    if (signIn !== undefined && record?.signIn !== signIn) return {};
+    return {
+      remove: [recordKey(account, entryId)],
+      removeFiles: kept.files.filter(([owner, entry]) => owner === account && entry === entryId),
     };
-    if (signIn === undefined) {
-      remove();
-    } else {
-      const current = records.get(recordKey(account, entryId));
-      current.onsuccess = () => {
-        if ((current.result as StoredRecord | undefined)?.signIn === signIn) remove();
-      };
-    }
   });
+};
 
 const recoveryBarriers = new Map<string, Promise<void>>();
 
 const recoverJournal = async ({ account, signIn, deviceId, previous }: SignInRecovery) => {
-  await transact('readwrite', (records, _files, retired) => {
-    previous.forEach((value) => retired.put({ at: Date.now() }, value));
-    const request = records.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      const record = cursor.value as StoredRecord;
-      if (record.signIn && previous.includes(record.signIn)) {
-        cursor.update({ ...record, signIn, deviceId, tabId: '', recovered: true });
-      }
-      cursor.continue();
-    };
-  });
+  await run(({ records }) => ({
+    retire: new Map(previous.map((value) => [value, Date.now()])),
+    put: records
+      .filter(
+        (record) => record.account === account && record.signIn && previous.includes(record.signIn)
+      )
+      .map((record) => ({ ...record, signIn, deviceId, tabId: '', recovered: true })),
+  }));
 };
 
 onSignInRecovered((recovery) => {
@@ -356,18 +271,18 @@ export const otherTabsSubmissions = async (account: string): Promise<OtherTabSub
   if (!manager) return [];
   const open = await openTabs(manager);
   const found: OtherTabSubmission[] = [];
-  await transact('readonly', (records) => {
-    const request = records.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      const record = cursor.value as StoredRecord;
-      if (record.tabId !== TAB_ID && record.issued < record.txnIds.length) {
+  await run(({ records }) => {
+    records.forEach((record) => {
+      if (
+        record.account === account &&
+        record.tabId !== TAB_ID &&
+        record.issued < record.txnIds.length
+      ) {
         const { tabId, entryId, roomId, createdAt } = record;
         found.push({ tabId, entryId, roomId, createdAt, left: !open.has(tabId) });
       }
-      cursor.continue();
-    };
+    });
+    return {};
   });
   return found.sort((a, b) => a.createdAt - b.createdAt);
 };
@@ -429,63 +344,50 @@ export const takeJournalRecords = async (
     // one window, and a browser this old is rare.
     const open = manager ? await openTabs(manager) : new Set<string>();
     const oldest = Date.now() - MAX_JOURNAL_AGE_MS;
-    const taken: JournalRecord[] = [];
-    // The records that stay, for sweeping files left without one.
-    const kept = new Set<string>();
-    await transact('readwrite', (records, files) => {
-      const fetchFiles = (record: StoredRecord): JournalRecord => {
-        const mine: JournalRecord = { ...record, files: record.files.map((file) => ({ ...file })) };
-        mine.files.forEach((file, index) => {
-          if (index < record.issued) return;
-          const request = files.get(fileKey(record.account, record.entryId, index));
-          request.onsuccess = () => {
-            Object.assign(file, { blob: request.result as Blob | undefined });
-          };
-        });
-        return mine;
-      };
-      const sweep = () => {
-        const request = files.openKeyCursor();
-        request.onsuccess = () => {
-          const cursor = request.result;
-          if (!cursor) return;
-          const [owner, entryId] = cursor.key as [string, string, number];
-          if (!kept.has(recordKey(owner, entryId))) files.delete(cursor.key);
-          cursor.continue();
-        };
-      };
-      const request = records.openCursor();
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) {
-          sweep();
-          return;
-        }
-        const record = cursor.value as StoredRecord;
+    const taken: StoredRecord[] = [];
+    const contents = await run((kept) => {
+      const over: StoredRecord[] = [];
+      const changed: StoredRecord[] = [];
+      kept.records.forEach((record) => {
         if (
           record.createdAt < oldest ||
           (record.account === account &&
             (record.deviceId !== deviceId ||
               (signIn !== undefined && record.signIn !== undefined && record.signIn !== signIn)))
         ) {
-          cursor.delete();
-          files.delete(recordFiles(record.account, record.entryId));
-        } else {
-          kept.add(record.key);
-          if (record.account !== account) {
-            // Another account's, left as it is.
-          } else if (record.tabId === TAB_ID) {
-            taken.push(fetchFiles(record));
-          } else if (!open.has(record.tabId)) {
-            const mine = { ...record, tabId: TAB_ID };
-            cursor.update(mine);
-            taken.push(fetchFiles(mine));
-          }
+          over.push(record);
+        } else if (record.account !== account) {
+          // Another account's, left as it is.
+        } else if (record.tabId === TAB_ID) {
+          taken.push(record);
+        } else if (!open.has(record.tabId)) {
+          const mine = { ...record, tabId: TAB_ID };
+          changed.push(mine);
+          taken.push(mine);
         }
-        cursor.continue();
+      });
+      const removed = new Set(over.map(({ key }) => key));
+      const stay = new Set(kept.records.map(({ key }) => key).filter((key) => !removed.has(key)));
+      return {
+        put: changed,
+        remove: [...removed],
+        removeFiles: kept.files.filter(([owner, entryId]) => !stay.has(recordKey(owner, entryId))),
+        read: taken.flatMap((record) =>
+          record.files
+            .map((_, index): FileKey => [record.account, record.entryId, index])
+            .slice(record.issued)
+        ),
       };
     });
-    return taken.sort((a, b) => a.createdAt - b.createdAt);
+    return taken
+      .map((record) => ({
+        ...record,
+        files: record.files.map((file, index) => {
+          const blob = contents.get(fileId([record.account, record.entryId, index]));
+          return blob ? { ...file, blob } : { ...file };
+        }),
+      }))
+      .sort((a, b) => a.createdAt - b.createdAt);
   };
   // One tab at a time looks, so two tabs never take the same record.
   if (!manager) return take();
@@ -504,17 +406,12 @@ export const releaseJournalRecords = async (
   const manager = locks();
   const release = async () => {
     if (keep()) return;
-    await transact('readwrite', (records) => {
-      const request = records.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
-      request.onsuccess = () => {
-        const cursor = request.result;
-        if (!cursor) return;
-        const record = cursor.value as StoredRecord;
-        // No tab has this ID.
-        if (record.tabId === TAB_ID) cursor.update({ ...record, tabId: '' });
-        cursor.continue();
-      };
-    });
+    await run(({ records }) => ({
+      // No tab has this ID.
+      put: records
+        .filter((record) => record.account === account && record.tabId === TAB_ID)
+        .map((record) => ({ ...record, tabId: '' })),
+    }));
   };
   if (!manager) return release();
   return manager.request(takeLockName(account), release);
@@ -539,20 +436,17 @@ export const purgeSignIn = async (
   { retire = true }: { retire?: boolean } = {}
 ): Promise<void> => {
   await recoveryBarriers.get(account);
-  await transact('readwrite', (records, files, retired) => {
-    if (signIn !== undefined && retire) retired.put({ at: Date.now() }, signIn);
-    const request = records.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      const record = cursor.value as StoredRecord;
-      if (signIn === undefined || record.signIn === undefined || record.signIn === signIn) {
-        cursor.delete();
-        files.delete(recordFiles(record.account, record.entryId));
-      }
-      cursor.continue();
-    };
-  });
+  await run((kept) => ({
+    ...without(
+      kept,
+      kept.records.filter(
+        (record) =>
+          record.account === account &&
+          (signIn === undefined || record.signIn === undefined || record.signIn === signIn)
+      )
+    ),
+    retire: signIn !== undefined && retire ? new Map([[signIn, Date.now()]]) : undefined,
+  }));
 };
 
 /** Deletes every record of the account, with its files. */
@@ -569,34 +463,24 @@ export const purgeJournalExcept = async (
   before: number
 ): Promise<void> => {
   await Promise.all(recoveryBarriers.values());
-  await transact('readwrite', (records, files, retired) => {
-    const request = records.openCursor();
-    request.onsuccess = () => {
-      const cursor = request.result;
-      if (!cursor) return;
-      const record = cursor.value as StoredRecord;
-      // An account listed before its slot read which sign-in it holds keeps
-      // its records until that is known.
-      const gone =
-        !signInOf.has(record.account) ||
-        (record.signIn !== undefined &&
-          signInOf.get(record.account) !== undefined &&
-          signInOf.get(record.account) !== record.signIn);
-      if (gone && record.createdAt < before) {
-        cursor.delete();
-        files.delete(recordFiles(record.account, record.entryId));
-      }
-      cursor.continue();
-    };
-    const old = retired.openCursor();
-    old.onsuccess = () => {
-      const cursor = old.result;
-      if (!cursor) return;
-      const { at } = cursor.value as { at: number };
-      if (at < Date.now() - RETIRED_KEPT_MS) cursor.delete();
-      cursor.continue();
-    };
-  });
+  await run((kept) => ({
+    ...without(
+      kept,
+      kept.records.filter((record) => {
+        // An account listed before its slot read which sign-in it holds keeps
+        // its records until that is known.
+        const gone =
+          !signInOf.has(record.account) ||
+          (record.signIn !== undefined &&
+            signInOf.get(record.account) !== undefined &&
+            signInOf.get(record.account) !== record.signIn);
+        return gone && record.createdAt < before;
+      })
+    ),
+    forget: [...kept.retired]
+      .filter(([, at]) => at < Date.now() - RETIRED_KEPT_MS)
+      .map(([ended]) => ended),
+  }));
 };
 
 /** The journal is a safety net: failing to write it never stops a send. */

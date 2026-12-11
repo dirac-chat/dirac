@@ -22,7 +22,7 @@ use dirac_core::{
 };
 use tokio::sync::OnceCell;
 
-use dirac_core::page_storage::PageStorage;
+use dirac_core::{page_journal::PageJournal, page_storage::PageStorage};
 
 use crate::store_key::{Encryption, SecretStore};
 
@@ -181,6 +181,8 @@ pub(crate) struct Process {
     /// What the page keeps between starts, kept with the data, where the
     /// data has a store key (`page_storage`).
     page_storage: OnceCell<Arc<PageStorage>>,
+    /// What the page is sending (`page_journal`), beside its storage.
+    page_journal: OnceCell<Arc<PageJournal>>,
     /// A desktop whose build does not encrypt here yet
     /// (`store_key::ENCRYPTS_HERE`), with no `secrets`.
     not_yet: bool,
@@ -253,6 +255,7 @@ impl Process {
             encryption: Mutex::new(Encryption::Pending),
             preparing: tokio::sync::Mutex::new(()),
             page_storage: OnceCell::new(),
+            page_journal: OnceCell::new(),
             not_yet: false,
             #[cfg(any(target_os = "android", test))]
             background: Mutex::default(),
@@ -343,6 +346,27 @@ impl Process {
                 let root = self.root.clone();
                 let key = self.host.store_key().map(|key| key.sdk_stores());
                 tokio::task::spawn_blocking(move || PageStorage::open(&root, key.as_deref()))
+                    .await
+                    .map_err(|error| format!("Dirac could not open its data: {error}"))?
+                    .map(Arc::new)
+            })
+            .await
+            .cloned()
+            .map(Some)
+    }
+
+    /// What the page is sending (`dirac_core::page_journal`), kept where and
+    /// as its storage is.
+    pub(crate) async fn page_journal(&self) -> Result<Option<Arc<PageJournal>>, String> {
+        // It locks the folder and finds the data's key.
+        if self.page_storage().await?.is_none() {
+            return Ok(None);
+        }
+        self.page_journal
+            .get_or_try_init(|| async {
+                let root = self.root.clone();
+                let key = self.host.store_key().map(|key| key.sdk_stores());
+                tokio::task::spawn_blocking(move || PageJournal::open(&root, key.as_deref()))
                     .await
                     .map_err(|error| format!("Dirac could not open its data: {error}"))?
                     .map(Arc::new)
@@ -627,21 +651,32 @@ mod tests {
                 .unwrap();
             assert!(matches!(process.encryption(), Encryption::Encrypted { .. }));
             assert!(secrets.key().is_some());
+            let journal = process.page_journal().await.unwrap().expect("beside it");
+            journal.put_part("file", 0, b"words in a file").unwrap();
         }
-        let file = dir
-            .join(dirac_core::page_storage::DIR)
-            .join(dirac_core::page_storage::FILE);
-        let bytes = std::fs::read(&file).unwrap();
-        assert!(!bytes.starts_with(b"SQLite format 3\0"));
-        assert!(!bytes.windows(5).any(|w| w == b"words"));
+        for name in [
+            dirac_core::page_storage::FILE,
+            dirac_core::page_journal::FILE,
+        ] {
+            let file = dir.join(dirac_core::page_storage::DIR).join(name);
+            let bytes = std::fs::read(&file).unwrap();
+            assert!(!bytes.starts_with(b"SQLite format 3\0"));
+            assert!(!bytes.windows(5).any(|w| w == b"words"));
+        }
         let process = start();
         let storage = process.page_storage().await.unwrap().unwrap();
         assert_eq!(
             storage.get("draft").unwrap().as_deref(),
             Some("words nobody may read")
         );
+        let journal = process.page_journal().await.unwrap().unwrap();
+        assert_eq!(
+            journal.part("file", 0).unwrap().as_deref(),
+            Some(&b"words in a file"[..])
+        );
         let android = Process::new(test_dir(), "test".into(), None, None).unwrap();
         assert!(android.page_storage().await.unwrap().is_none());
+        assert!(android.page_journal().await.unwrap().is_none());
     }
 
     /// The pre-fetch opens once the start has the data's key, and is kept

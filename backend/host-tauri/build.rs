@@ -14,6 +14,10 @@ const COMMANDS: &[&str] = &[
     "set_aside_unreadable_data",
     "page_storage_load",
     "page_storage_write",
+    "page_journal_load",
+    "page_journal_put_part",
+    "page_journal_part",
+    "page_journal_apply",
 ];
 
 fn main() {

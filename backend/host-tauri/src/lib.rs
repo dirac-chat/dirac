@@ -135,6 +135,10 @@ async fn connect_to(
 /// How many messages at most go to a window in one channel message.
 const BATCH: usize = 512;
 
+/// The headers of a `page_journal_put_part` call: the file's key, and the
+/// part's number.
+const JOURNAL_FILE: &str = "dirac-journal-file";
+const JOURNAL_PART: &str = "dirac-journal-part";
 /// The header naming the file a `stage` call adds to.
 const STAGE_ID: &str = "dirac-stage-id";
 /// The header that says more of the file follows.
@@ -575,6 +579,79 @@ async fn page_storage_write(
     .map_err(|error| error.to_string())?
 }
 
+/// Runs `work` on what the page is sending (`Process::page_journal`). The
+/// app's end waits for it, as it does for the page's storage.
+async fn with_page_journal<T: Send + 'static>(
+    state: &HostState,
+    work: impl FnOnce(&dirac_core::page_journal::PageJournal) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let Some(journal) = state.process.page_journal().await? else {
+        return Err("the page keeps what it is sending in the webview".to_owned());
+    };
+    let working = webview_storage::PAGE_WRITES.start();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _working = working;
+        work(&journal)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// What the page wrote down of what it is sending, without the files'
+/// contents (`page_journal_part`).
+#[tauri::command]
+async fn page_journal_load(
+    state: State<'_, HostState>,
+) -> Result<dirac_core::page_journal::Kept, String> {
+    with_page_journal(&state, |journal| journal.load()).await
+}
+
+/// Keeps one part of a file, the body of the call ([`part_of`]), under the
+/// key and number its headers name; the key is percent-encoded.
+#[tauri::command]
+async fn page_journal_put_part(
+    state: State<'_, HostState>,
+    request: Request<'_>,
+) -> Result<(), String> {
+    let header = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .ok_or_else(|| format!("no {name}"))
+    };
+    let file = percent_encoding::percent_decode_str(header(JOURNAL_FILE)?)
+        .decode_utf8()
+        .map_err(|error| error.to_string())?
+        .into_owned();
+    let part = header(JOURNAL_PART)?
+        .parse()
+        .map_err(|_| "not a part's number".to_owned())?;
+    let data = part_of(request.body())?.into_owned();
+    with_page_journal(&state, move |journal| journal.put_part(&file, part, &data)).await
+}
+
+/// One part of a file, as raw bytes: none of them past the last.
+#[tauri::command]
+async fn page_journal_part(
+    state: State<'_, HostState>,
+    file: String,
+    part: u32,
+) -> Result<tauri::ipc::Response, String> {
+    with_page_journal(&state, move |journal| journal.part(&file, part))
+        .await
+        .map(|data| tauri::ipc::Response::new(data.unwrap_or_default()))
+}
+
+/// Applies the page's changes to what it wrote down, all or none.
+#[tauri::command]
+async fn page_journal_apply(
+    state: State<'_, HostState>,
+    changes: Vec<dirac_core::page_journal::Change>,
+) -> Result<(), String> {
+    with_page_journal(&state, move |journal| journal.apply(&changes)).await
+}
+
 /// Reserves a file for the backend to fill with what it makes for the user
 /// (`crypto.exportKeys` with `into`), for this page alone to `save` as
 /// `staged`. The page never holds what the backend puts there. A reload or
@@ -867,7 +944,11 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             store_encryption,
             set_aside_unreadable_data,
             page_storage_load,
-            page_storage_write
+            page_storage_write,
+            page_journal_load,
+            page_journal_put_part,
+            page_journal_part,
+            page_journal_apply
         ])
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
