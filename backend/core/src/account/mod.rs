@@ -1313,6 +1313,30 @@ impl AccountBackend {
         }
     }
 
+    /// The addresses of the account's own call services (its homeserver's
+    /// RTC transports, or its `.well-known` ones), when it is logged in now.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn call_services(&self) -> Option<Vec<String>> {
+        let active = match &*self.inner.phase.borrow() {
+            Phase::Active(active) => active.clone(),
+            _ => return None,
+        };
+        let found = active.rtc_transports().await.ok()?;
+        Some(
+            found
+                .transports
+                .iter()
+                .filter_map(|transport| {
+                    transport
+                        .get("livekit_service_url")
+                        .or_else(|| transport.get("url"))
+                        .and_then(|url| url.as_str())
+                        .map(str::to_owned)
+                })
+                .collect(),
+        )
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn copy_access_token(
         &self,

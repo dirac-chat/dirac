@@ -12,7 +12,8 @@
 //! - `/_dirac/signin`, `/_dirac/signout`: signing in to the server itself
 //!   ([`auth`]); `/_dirac/health`, for a container's health check.
 //! - `/_dirac/relay`, `/_dirac/relay/socket`, `/_dirac/call-relay.js`:
-//!   calls through the server ([`relay`], with the TURN relay in [`turn`]).
+//!   Element Call's requests and signaling through the server ([`relay`]),
+//!   and with calls `relay` its media through the TURN relay in [`turn`].
 //!
 //! The server speaks plain HTTP and expects a reverse proxy in front of it
 //! for TLS (see [`guard`]).
@@ -69,6 +70,8 @@ pub struct Server {
     pub relay: Option<relay::Relay>,
     /// What carries a call's media, when calls go through the server.
     pub turn: Option<turn::Turn>,
+    /// What Element Call's frame may reach.
+    pub call_frame: web::CallFrame,
 }
 
 /// How a request reached the server.
@@ -109,7 +112,18 @@ impl Server {
         let auth = auth::Auth::new(&secret, server_dir.join("sessions.json"));
         let stage = stage::Staging::new(server_dir.join("staging"))?;
         let web = web::Web::load(&config.web_dir, config.calls)?;
-        let (relay, turn) = if config.calls == config::Calls::Relay {
+        let call_frame = web::CallFrame::of(config.calls, config.proxy.is_some());
+        if call_frame == web::CallFrame::Open {
+            tracing::warn!(
+                "with DIRAC_SERVER_PROXY, Element Call's requests do not go through this server: \
+                 calls connect each browser to the call service and the SFU directly"
+            );
+        }
+        let relay = match call_frame {
+            web::CallFrame::Relayed => Some(relay::Relay::new(config.relay_private)?),
+            _ => None,
+        };
+        let turn = if config.calls == config::Calls::Relay {
             if config.proxy.is_some() {
                 return Err("calls through the server (DIRAC_SERVER_CALLS=relay) cannot go through DIRAC_SERVER_PROXY: \
                      a call's media is UDP. Route the whole container instead, or turn calls off"
@@ -122,9 +136,9 @@ impl Server {
             )
             .await?;
             tracing::info!(port = turn.port, "calls go through this server");
-            (Some(relay::Relay::new(config.relay_private)?), Some(turn))
+            Some(turn)
         } else {
-            (None, None)
+            None
         };
         let host = Arc::new(
             DirHost::new(&root, config.device_name.clone())
@@ -148,6 +162,7 @@ impl Server {
             signed_out: tokio::sync::broadcast::Sender::new(16),
             relay,
             turn,
+            call_frame,
         }))
     }
 
@@ -292,7 +307,7 @@ async fn transport(
     let policy = web::own_origin_policy(
         server.origin(&reached, request.headers()).as_deref(),
         request.uri().path(),
-        server.config.calls,
+        server.call_frame,
     );
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
@@ -379,14 +394,14 @@ async fn health(State(server): State<Arc<Server>>) -> impl IntoResponse {
 async fn app_route(State(server): State<Arc<Server>>, request: Request) -> Response<Body> {
     match *request.method() {
         Method::GET | Method::HEAD => {
-            let call_head = server.turn.as_ref().map(|turn| {
+            let call_head = server.relay.as_ref().map(|_| {
                 let reached = request.extensions().get::<Reached>().copied();
                 let page_host = reached
                     .and_then(|reached| server.origin(&reached, request.headers()))
                     .and_then(|origin| url::Url::parse(&origin).ok())
                     .and_then(|url| url.host_str().map(str::to_owned));
                 let host = server.config.turn_host.clone().or(page_host);
-                relay::frame_head(turn, host.as_deref())
+                relay::frame_head(server.turn.as_ref(), host.as_deref())
             });
             server
                 .web

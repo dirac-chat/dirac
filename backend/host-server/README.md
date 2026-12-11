@@ -65,17 +65,20 @@ The data folder records whether its data was made with a key, and which. The ser
 
 A browser that uses the server contacts the server and nothing else: everything an account does, from its sync to its pictures, link previews and downloads, goes from the server to the homeserver. The server's Content Security Policy makes the browser hold to that: a page, frame or worker of the server can load from and connect to the server only, so a part of the client that tried otherwise would be refused by the browser itself. The test suite `web/tests/server-traffic.browser.mjs` records everything a browser opens through a whole session and fails on any other host.
 
-Three things still reach other hosts from the browser, each only when you choose it:
+Three things still reach other hosts from the browser:
 
 - Single sign-on opens the homeserver's sign-in page in the browser, which the sign-in form says: the homeserver and its sign-in provider see the device's address while you sign in, and the homeserver learns the address the browser uses for this server. Signing in with a password goes through the server only.
-- Calls, when `DIRAC_SERVER_CALLS` is `direct`: Element Call in the browser then connects to the call service and its media server itself, which see the device's address. With the default, `off`, the app does not start or join calls and says why; with `relay` calls go through the server (below).
+- A call's audio and video, with `DIRAC_SERVER_CALLS` at its default, `direct`: they go from the browser to the call's media server (the SFU), which sees the device's address, as with any web client, and the call view says so in one line. Element Call's requests and signaling still go through the server, and the browser asks no STUN server elsewhere for its address. With `relay` the media goes through the server too (below); with `off` the app makes no calls and says why.
 - Links you open, such as a link in a message, a location's map, or the homeserver's account page from Devices, open in the browser like any link.
 
 ## Calls through the server
 
-With `DIRAC_SERVER_CALLS: relay` calls work and still reach nothing but the server from the browser. The server puts a script of its own first in Element Call's frame, and the frame's Content Security Policy lets it connect to the server only:
+Unless calls are `off`, the server puts a script of its own first in Element Call's frame, and the frame's Content Security Policy lets it connect to the server only:
 
 - Element Call's requests to the call service (the JWT service), to the homeserver's call endpoints and to the call's media server (the SFU), and the SFU's signaling WebSocket, go to the server, which sends them on from its own address. It passes only what a call needs: token requests, the account's own homeserver's call endpoints, and the SFU a token answer named.
+
+With `DIRAC_SERVER_CALLS: relay` a call reaches nothing but the server from the browser, its media included:
+
 - The call's audio and video go through a TURN relay built into the server: the browser may use no other route (`iceTransportPolicy: relay`) and sends its media to the server only, which sends it on to the SFU. Each browser gets a user name and password for it with the call's page, good for a day and only for a signed-in browser.
 
 The call service and the SFU see the server's address (or its VPN's, below), never the device's. What it costs:
@@ -94,7 +97,7 @@ In `compose.yaml`:
       - "3478:3478/udp"
 ```
 
-The relay sends to public addresses only, so that a page cannot make the server reach into the network it runs in; `DIRAC_SERVER_RELAY_PRIVATE` allows private ones, for a call service on your own network. It names for itself the address of the interface the machine's default route leaves by; `DIRAC_SERVER_TURN_RELAY_IP` names another, such as the VPN's public address, which saves the SFU a step. `DIRAC_SERVER_PROXY` cannot carry a call's media, so the server refuses to start with both: route the whole container through a VPN instead.
+The server reaches a private or loopback address for a call only for the account's own homeserver, the call services that homeserver names and the SFUs those name, so that a call service another participant names cannot make the server reach into the network it runs in. The TURN relay sends to public addresses only. `DIRAC_SERVER_RELAY_PRIVATE` allows private ones for both, for an SFU on your own network with calls `relay`. It names for itself the address of the interface the machine's default route leaves by; `DIRAC_SERVER_TURN_RELAY_IP` names another, such as the VPN's public address, which saves the SFU a step. `DIRAC_SERVER_PROXY` cannot carry a call's media, so the server refuses to start with both: route the whole container through a VPN instead.
 
 ## Through a VPN
 

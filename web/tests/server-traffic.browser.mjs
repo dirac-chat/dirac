@@ -114,6 +114,8 @@ const browser = await chromium.launch({
 });
 
 const errors = [];
+/** What the server says calls do: direct, relay or off. */
+let callMode = 'direct';
 /** Each step and whether it got through. */
 const steps = [];
 /** What a page of each step links to, shows or frames elsewhere. */
@@ -419,8 +421,9 @@ const run = async () => {
   await step(page, 'a call', async () => {
     await openRoom(plain, 'Traffic plain');
     const calls = await page.evaluate(
-      () => document.querySelector('meta[name="dirac-calls"]')?.getAttribute('content') ?? 'off'
+      () => document.querySelector('meta[name="dirac-calls"]')?.getAttribute('content') ?? 'direct'
     );
+    callMode = calls;
     const button = page.getByTestId('room-call');
     if (calls === 'off') {
       // A call would connect this device to the call service itself: the
@@ -547,11 +550,7 @@ if (process.env.TRAFFIC_REPORT) {
 const SSO = 'add an account by single sign-on';
 const gateTarget = new URL(gate.url).host;
 const connected = findings.webrtc.filter((entry) => entry.kind === 'pair');
-// A call's media goes through the server's own TURN relay, every time: each
-// connected pair's local candidate came from it (a relay candidate, or one
-// the SFU's answers revealed behind it, which Chrome calls peer-reflexive and
-// still marks as relayed), every peer connection allowed relay candidates
-// only, with the server's relay as its only ICE server, and gathered no other.
+const configs = findings.webrtc.filter((entry) => entry.kind === 'config');
 const ownRelay = (url) =>
   typeof url === 'string' && new RegExp(`^turns?:${own.hostname.replace(/\./g, '\\.')}:`).test(url);
 const relayed = (local) =>
@@ -563,28 +562,57 @@ const leaks = [
       .filter((entry) => !(entry.phase === SSO && entry.target === gateTarget))
       .map((entry) => `${entry.target} in ${entry.phase}`)
   ),
-  ...connected
-    .filter((entry) => !relayed(entry.local))
-    .map((entry) => `WebRTC over a ${entry.local?.type} candidate to ${entry.remote?.address}`),
-  ...connected
-    .filter((entry) => entry.local?.url !== undefined && !ownRelay(entry.local.url))
-    .map((entry) => `WebRTC through ${entry.local.url}`),
-  ...new Set(
-    findings.webrtc
-      .filter((entry) => entry.kind === 'config')
-      .flatMap((entry) => [
+];
+/** What leaves the device by the owner's choice, listed but not failed. */
+const known = [];
+if (callMode === 'relay') {
+  // A call's media goes through the server's own TURN relay, every time:
+  // each connected pair's local candidate came from it (a relay candidate,
+  // or one the SFU's answers revealed behind it, which Chrome calls
+  // peer-reflexive and still marks as relayed), every peer connection
+  // allowed relay candidates only, with the server's relay as its only ICE
+  // server, and gathered no other.
+  leaks.push(
+    ...connected
+      .filter((entry) => !relayed(entry.local))
+      .map((entry) => `WebRTC over a ${entry.local?.type} candidate to ${entry.remote?.address}`),
+    ...connected
+      .filter((entry) => entry.local?.url !== undefined && !ownRelay(entry.local.url))
+      .map((entry) => `WebRTC through ${entry.local.url}`),
+    ...new Set(
+      configs.flatMap((entry) => [
         ...(entry.policy === 'relay'
           ? []
           : [`a peer connection allowed ${entry.policy} candidates`]),
         ...entry.servers.filter((url) => !ownRelay(url)).map((url) => `ICE server ${url}`),
       ])
-  ),
-  ...new Set(
-    findings.webrtc
-      .filter((entry) => entry.kind === 'local' && !/ typ relay( |$)/.test(entry.candidate))
-      .map((entry) => `a local candidate other than the relay: ${entry.candidate.split(' ')[7]}`)
-  ),
-];
+    ),
+    ...new Set(
+      findings.webrtc
+        .filter((entry) => entry.kind === 'local' && !/ typ relay( |$)/.test(entry.candidate))
+        .map((entry) => `a local candidate other than the relay: ${entry.candidate.split(' ')[7]}`)
+    )
+  );
+} else {
+  // Direct calls: the media goes to the call's server from this device, as
+  // the call view says; no STUN server elsewhere is asked for its address.
+  known.push(
+    ...new Set(
+      connected.map(
+        (entry) => `call media directly to ${entry.remote?.address}:${entry.remote?.port}`
+      )
+    )
+  );
+  leaks.push(
+    ...new Set(
+      configs.flatMap((entry) =>
+        entry.servers.filter((url) => /^stuns?:/i.test(url)).map((url) => `STUN server ${url}`)
+      )
+    )
+  );
+}
+console.log(`calls: ${callMode}; known, by the owner's choice:`);
+known.forEach((entry) => console.log(`  ${entry}`));
 const unfinished = findings.steps.filter((s) => !s.done).map((s) => s.name);
 assert.deepEqual(leaks, [], 'the browser contacted something other than the Dirac server');
 assert.deepEqual(unfinished, [], 'steps that did not finish');

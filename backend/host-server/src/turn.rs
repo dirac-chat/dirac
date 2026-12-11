@@ -293,6 +293,86 @@ mod tests {
         turn.close().await;
     }
 
+    /// What the relay itself adds to a packet's round trip: the same echo
+    /// peer on this machine, reached directly and through the relay, 2000
+    /// round trips of a 1200-byte packet each (a video packet's size).
+    #[tokio::test]
+    #[ignore = "a measurement: cargo test -p dirac-host-server relay_forwarding_cost -- --ignored --nocapture"]
+    async fn relay_forwarding_cost() {
+        use std::time::Instant;
+        let turn = Turn::start(
+            "127.0.0.1:0".parse().unwrap(),
+            Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            true,
+        )
+        .await
+        .unwrap();
+        let echo = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let peer = echo.local_addr().unwrap();
+        let answering = echo.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 1500];
+            while let Ok((size, from)) = answering.recv_from(&mut buf).await {
+                let _ = answering.send_to(&buf[..size], from).await;
+            }
+        });
+        let (username, password) = turn.credentials();
+        let client = turn::client::Client::new(turn::client::ClientConfig {
+            stun_serv_addr: String::new(),
+            turn_serv_addr: format!("127.0.0.1:{}", turn.port),
+            username,
+            password,
+            realm: REALM.to_owned(),
+            software: String::new(),
+            rto_in_ms: 0,
+            conn: Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()),
+            vnet: None,
+        })
+        .await
+        .unwrap();
+        client.listen().await.unwrap();
+        let relayed = client.allocate().await.unwrap();
+        let direct = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let packet = [7u8; 1200];
+        let mut buf = [0u8; 1500];
+        let mut through_relay = Vec::new();
+        let mut directly = Vec::new();
+        // Each in turn, so that both see the machine as it is; the first
+        // 200 warm up (the relay's permission and channel for the peer).
+        for round in 0..2200 {
+            let start = Instant::now();
+            relayed.send_to(&packet, peer).await.unwrap();
+            relayed.recv_from(&mut buf).await.unwrap();
+            let relay_time = start.elapsed();
+            let start = Instant::now();
+            direct.send_to(&packet, peer).await.unwrap();
+            direct.recv_from(&mut buf).await.unwrap();
+            let direct_time = start.elapsed();
+            if round >= 200 {
+                through_relay.push(relay_time.as_micros());
+                directly.push(direct_time.as_micros());
+            }
+        }
+        let quantiles = |times: &mut Vec<u128>| {
+            times.sort_unstable();
+            let at = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
+            (at(0.5), at(0.9), at(0.99))
+        };
+        let (d50, d90, d99) = quantiles(&mut directly);
+        let (r50, r90, r99) = quantiles(&mut through_relay);
+        println!("round trip, microseconds: p50 p90 p99");
+        println!("directly:          {d50} {d90} {d99}");
+        println!("through the relay: {r50} {r90} {r99}");
+        println!(
+            "the relay adds:    {} {} {}",
+            r50.saturating_sub(d50),
+            r90.saturating_sub(d90),
+            r99.saturating_sub(d99)
+        );
+        client.close().await.unwrap();
+        turn.close().await;
+    }
+
     #[tokio::test]
     async fn a_relay_reaches_no_private_address_unless_allowed() {
         let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();

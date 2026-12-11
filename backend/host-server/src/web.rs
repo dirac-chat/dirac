@@ -68,15 +68,39 @@ fn parse_headers(text: &str) -> Vec<Rule> {
     rules
 }
 
+/// What Element Call's frame may reach, beside this server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CallFrame {
+    /// Calls are off: nothing, and no WebRTC.
+    Off,
+    /// The frame's requests and signaling go through this server, its
+    /// media by WebRTC to the call's server (directly, or through the
+    /// server's TURN relay, which the frame's script holds it to).
+    Relayed,
+    /// Calls are direct while a proxy carries the server's requests, which
+    /// the frame's WebSocket cannot go through: the frame reaches the call
+    /// service and the SFU itself.
+    Open,
+}
+
+impl CallFrame {
+    pub fn of(calls: Calls, proxy: bool) -> Self {
+        match calls {
+            Calls::Off => CallFrame::Off,
+            Calls::Direct if proxy => CallFrame::Open,
+            Calls::Direct | Calls::Relay => CallFrame::Relayed,
+        }
+    }
+}
+
 /// The Content Security Policy the server sends beside the web client's
 /// own, with every answer: a page, frame or worker of this server loads
 /// from and connects to this server only, so that the browser contacts
 /// nothing else, even where a part of the client would try. Only
-/// Element Call's frame, when calls are direct, may connect elsewhere and
-/// use WebRTC; when they go through the server it may use WebRTC, which the
-/// frame's script then sends through the server's TURN relay only. `origin`
-/// is the server's, for its WebSocket.
-pub fn own_origin_policy(origin: Option<&str>, path: &str, calls: Calls) -> String {
+/// Element Call's frame may use WebRTC, unless calls are off, and only
+/// [`CallFrame::Open`] lets it connect elsewhere. `origin` is the
+/// server's, for its WebSocket.
+pub fn own_origin_policy(origin: Option<&str>, path: &str, frame: CallFrame) -> String {
     let socket = origin.and_then(|origin| {
         origin
             .strip_prefix("https://")
@@ -89,13 +113,13 @@ pub fn own_origin_policy(origin: Option<&str>, path: &str, calls: Calls) -> Stri
     });
     let call_frame = path.starts_with("/public/element-call/");
     let mut policy = String::new();
-    if !(call_frame && calls == Calls::Direct) {
+    if !(call_frame && frame == CallFrame::Open) {
         policy.push_str(&format!(
             "connect-src 'self' blob: data:{}; ",
             socket.unwrap_or_default()
         ));
     }
-    if !(call_frame && calls != Calls::Off) {
+    if !(call_frame && frame != CallFrame::Off) {
         policy.push_str("webrtc 'block'; ");
     }
     policy.push_str(
@@ -373,7 +397,7 @@ mod tests {
 
     #[test]
     fn the_browser_contacts_this_server_only() {
-        let page = own_origin_policy(Some("https://dirac.example.org"), "/", Calls::Direct);
+        let page = own_origin_policy(Some("https://dirac.example.org"), "/", CallFrame::Relayed);
         assert!(page.starts_with(
             "connect-src 'self' blob: data: wss://dirac.example.org; webrtc 'block'; "
         ));
@@ -387,22 +411,25 @@ mod tests {
         ] {
             assert!(page.contains(directive), "{directive}");
         }
-        let plain = own_origin_policy(Some("http://127.0.0.1:8787"), "/", Calls::Off);
+        let plain = own_origin_policy(Some("http://127.0.0.1:8787"), "/", CallFrame::Off);
         assert!(plain.starts_with("connect-src 'self' blob: data: ws://127.0.0.1:8787; "));
-        // Element Call's frame connects elsewhere only when calls are direct.
         let call = "/public/element-call/index.html";
+        // Calls off: the frame neither connects elsewhere nor uses WebRTC.
         assert!(
-            own_origin_policy(None, call, Calls::Off)
-                .starts_with("connect-src 'self' blob: data:; ")
+            own_origin_policy(None, call, CallFrame::Off)
+                .starts_with("connect-src 'self' blob: data:; webrtc 'block'; ")
         );
-        let direct = own_origin_policy(None, call, Calls::Direct);
-        assert!(!direct.contains("connect-src") && !direct.contains("webrtc"));
-        assert!(direct.contains("img-src 'self' data: blob:"));
-        // Through the server, the frame connects to it only, and may use
-        // WebRTC, which its script holds to the server's relay.
-        let relay = own_origin_policy(None, call, Calls::Relay);
-        assert!(relay.starts_with("connect-src 'self' blob: data:; ") && !relay.contains("webrtc"));
-        assert!(own_origin_policy(None, "/", Calls::Relay).contains("webrtc 'block'"));
+        // Relayed (direct or relay): the frame connects to the server only,
+        // and may use WebRTC for the call's media.
+        let relayed = own_origin_policy(None, call, CallFrame::Relayed);
+        assert!(
+            relayed.starts_with("connect-src 'self' blob: data:; ") && !relayed.contains("webrtc")
+        );
+        assert!(relayed.contains("img-src 'self' data: blob:"));
+        // Open: the frame reaches the call service and the SFU itself.
+        let open = own_origin_policy(None, call, CallFrame::Open);
+        assert!(!open.contains("connect-src") && !open.contains("webrtc"));
+        assert!(own_origin_policy(None, "/", CallFrame::Open).contains("webrtc 'block'"));
     }
 
     #[tokio::test]

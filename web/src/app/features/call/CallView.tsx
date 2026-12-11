@@ -53,8 +53,7 @@ function CallsDisabledMessage() {
 function ServerCallsOffMessage() {
   return (
     <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
-      Calls are off on this Dirac server: a call would connect this device to the call service
-      directly and reveal its IP address. The server&#39;s owner can allow direct calls.
+      Calls are off on this Dirac server.
     </Text>
   );
 }
@@ -62,8 +61,7 @@ function ServerCallsOffMessage() {
 function ServerDirectCallWarning() {
   return (
     <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
-      This Dirac server lets calls connect directly: the call service sees this device&#39;s IP
-      address.
+      This call connects from this device directly: the call&#39;s server sees its IP address.
     </Text>
   );
 }

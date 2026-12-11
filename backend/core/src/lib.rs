@@ -364,6 +364,14 @@ impl Backend {
         self.inner.account(Some(account)).ok()?.homeserver()
     }
 
+    /// The addresses of an account's own call services, named by its MXID,
+    /// when it is logged in now.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn call_services(&self, account: &str) -> Option<Vec<String>> {
+        let account = self.inner.account(Some(account)).ok()?;
+        account.call_services().await
+    }
+
     /// Passes this account's current access token directly to the native
     /// clipboard writer. The token is never a protocol reply.
     #[cfg(not(target_family = "wasm"))]

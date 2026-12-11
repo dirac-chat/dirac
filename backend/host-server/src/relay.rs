@@ -15,17 +15,20 @@
 //! endpoints, and, at an SFU that a token answer passed on here named, its
 //! signaling and its checks. Nothing else, so that the route cannot carry
 //! anything else the page might send. An address on loopback or a private
-//! network is reached only with [`Config::relay_private`]
-//! (crate::Config::relay_private), save the account's homeserver, which the
-//! server reaches anyway. Nothing of the browser's goes along: no cookie,
+//! network is reached only for the account's own homeserver, which the
+//! server reaches anyway, its own call services (those the homeserver
+//! names) and the SFUs those name, or with
+//! [`Config::relay_private`](crate::Config::relay_private): a call service
+//! another participant names cannot make the server reach into the network
+//! it runs in. Nothing of the browser's goes along: no cookie,
 //! no address, only the type, the accepted types and the authorization of
 //! the request.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -52,11 +55,13 @@ pub const FRAME_SCRIPT: &str = include_str!("call-relay.js");
 pub const FRAME_SCRIPT_PATH: &str = "/_dirac/call-relay.js";
 
 /// What the server puts first in the `<head>` of Element Call's page: the
-/// TURN relay a browser is to use, with its user name and password, at
-/// `host` (none: the frame makes no peer connection), and the script that
-/// makes the frame use the relays.
-pub fn frame_head(turn: &Turn, host: Option<&str>) -> String {
-    let relay = host.map(|host| {
+/// script that makes the frame use the relays, and its settings. With
+/// `turn` (calls through the server), the call's media goes through that
+/// TURN relay only, at `host`, with a user name and password for this
+/// browser (no `host`: the frame makes no peer connection); without, the
+/// media goes to the call's server directly.
+pub fn frame_head(turn: Option<&Turn>, host: Option<&str>) -> String {
+    let relay = turn.zip(host).map(|(turn, host)| {
         let (username, credential) = turn.credentials();
         serde_json::json!({
             "urls": [format!("turn:{host}:{}?transport=udp", turn.port)],
@@ -64,7 +69,8 @@ pub fn frame_head(turn: &Turn, host: Option<&str>) -> String {
             "credential": credential,
         })
     });
-    let settings = serde_json::json!({ "turn": relay }).to_string();
+    let mode = if turn.is_some() { "relay" } else { "direct" };
+    let settings = serde_json::json!({ "media": mode, "turn": relay }).to_string();
     let attribute = settings
         .replace('&', "&amp;")
         .replace('"', "&quot;")
@@ -102,6 +108,9 @@ const MAX_REQUEST: usize = 64 * 1024;
 const MAX_ANSWER: usize = 1024 * 1024;
 /// How long a request may take.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How long the account's own call services are kept before they are asked
+/// for again.
+const OWN_SERVICES_KEPT: Duration = Duration::from_secs(10 * 60);
 
 /// The token endpoints of call services (JWT services), by the end of their
 /// path.
@@ -137,6 +146,12 @@ pub struct Relay {
     public: reqwest::Client,
     /// The SFUs that token answers passed on here named, by origin.
     sfus: Mutex<HashSet<String>>,
+    /// Of those, the ones the account's own call services named, which may
+    /// be on a private address.
+    own_sfus: Mutex<HashSet<String>>,
+    /// Each account's own call services, by origin, and when they were
+    /// asked.
+    own_services: Mutex<HashMap<String, (Instant, HashSet<String>)>>,
     allow_private: bool,
 }
 
@@ -179,16 +194,56 @@ impl Relay {
             open,
             public,
             sfus: Mutex::default(),
+            own_sfus: Mutex::default(),
+            own_services: Mutex::default(),
             allow_private,
         })
+    }
+
+    /// Whether `origin` is one of the account's own call services.
+    async fn own_service(
+        &self,
+        backend: &dirac_core::Backend,
+        account: &str,
+        origin: &str,
+    ) -> bool {
+        let kept = self
+            .own_services
+            .lock()
+            .unwrap()
+            .get(account)
+            .filter(|(asked, _)| asked.elapsed() < OWN_SERVICES_KEPT)
+            .map(|(_, origins)| origins.contains(origin));
+        if let Some(own) = kept {
+            return own;
+        }
+        let origins: HashSet<String> = backend
+            .call_services(account)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|url| url::Url::parse(url).ok())
+            .filter_map(|url| origin_of(&url))
+            .collect();
+        let own = origins.contains(origin);
+        self.own_services
+            .lock()
+            .unwrap()
+            .insert(account.to_owned(), (Instant::now(), origins));
+        own
+    }
+
+    fn own_sfu(&self, origin: &str) -> bool {
+        self.own_sfus.lock().unwrap().contains(origin)
     }
 
     fn knows_sfu(&self, origin: &str) -> bool {
         self.sfus.lock().unwrap().contains(origin)
     }
 
-    /// Learns the SFU a token answer names (`url`).
-    fn learn_sfu(&self, answer: &[u8]) {
+    /// Learns the SFU a token answer names (`url`), as one of the account's
+    /// own when `own`.
+    fn learn_sfu(&self, answer: &[u8], own: bool) {
         let Ok(answer) = serde_json::from_slice::<serde_json::Value>(answer) else {
             return;
         };
@@ -201,6 +256,9 @@ impl Relay {
         else {
             return;
         };
+        if own {
+            self.own_sfus.lock().unwrap().insert(origin.clone());
+        }
         self.sfus.lock().unwrap().insert(origin);
     }
 
@@ -218,6 +276,7 @@ pub struct Target {
 }
 
 /// What kind of address a request goes to.
+#[derive(Debug, PartialEq, Eq)]
 enum Kind {
     /// A call service's token endpoint.
     CallService,
@@ -225,6 +284,25 @@ enum Kind {
     Homeserver,
     /// An SFU a token answer named.
     Sfu,
+}
+
+/// What a request of `method` to `path` asks of: a call service's token
+/// endpoint (on the homeserver's own origin too, where some put it), the
+/// homeserver's call endpoints, or an SFU's checks. None when it is not a
+/// call's request.
+fn kind_of(method: &Method, path: &str, at_homeserver: bool, known_sfu: bool) -> Option<Kind> {
+    if *method == Method::POST && TOKEN_ENDPOINTS.iter().any(|end| path.ends_with(end)) {
+        Some(Kind::CallService)
+    } else if at_homeserver {
+        homeserver_call_path(method, path).then_some(Kind::Homeserver)
+    } else if *method == Method::GET
+        && known_sfu
+        && (path.starts_with("/rtc") || path.starts_with("/settings"))
+    {
+        Some(Kind::Sfu)
+    } else {
+        None
+    }
 }
 
 fn refuse(why: &'static str) -> Response<Body> {
@@ -265,19 +343,8 @@ pub async fn route(
         .and_then(|homeserver| url::Url::parse(&homeserver).ok())
         .as_ref()
         .and_then(origin_of);
-    let kind = if homeserver.as_deref() == Some(origin.as_str()) {
-        if !homeserver_call_path(&method, path) {
-            return refuse("not a call request");
-        }
-        Kind::Homeserver
-    } else if method == Method::POST && TOKEN_ENDPOINTS.iter().any(|end| path.ends_with(end)) {
-        Kind::CallService
-    } else if method == Method::GET
-        && relay.knows_sfu(&origin)
-        && (path.starts_with("/rtc") || path.starts_with("/settings"))
-    {
-        Kind::Sfu
-    } else {
+    let at_homeserver = homeserver.as_deref() == Some(origin.as_str());
+    let Some(kind) = kind_of(&method, path, at_homeserver, relay.knows_sfu(&origin)) else {
         return refuse("not a call request");
     };
     let literal = url.host().and_then(|host| match host {
@@ -285,7 +352,16 @@ pub async fn route(
         url::Host::Ipv6(ip) => Some(IpAddr::V6(ip)),
         url::Host::Domain(_) => None,
     });
-    let open = matches!(kind, Kind::Homeserver) || relay.allow_private;
+    let own = match (&kind, target.account.as_deref()) {
+        (Kind::Homeserver, _) => true,
+        (Kind::CallService, _) if at_homeserver => true,
+        (Kind::CallService, Some(account)) => {
+            relay.own_service(&server.backend, account, &origin).await
+        }
+        (Kind::Sfu, _) => relay.own_sfu(&origin),
+        _ => false,
+    };
+    let open = own || relay.allow_private;
     if !open && literal.is_some_and(|ip| !relay.reachable(ip)) {
         return refuse("a private address");
     }
@@ -326,7 +402,7 @@ pub async fn route(
         bytes.extend_from_slice(&part);
     }
     if status.is_success() && matches!(kind, Kind::CallService | Kind::Homeserver) {
-        relay.learn_sfu(&bytes);
+        relay.learn_sfu(&bytes, own);
     }
     let mut response = Response::new(Body::from(bytes));
     *response.status_mut() =
@@ -369,7 +445,9 @@ pub async fn socket(
         .trim_end_matches(']')
         .to_owned();
     let addresses: Vec<SocketAddr> = match tokio::net::lookup_host((host.as_str(), port)).await {
-        Ok(found) => found.filter(|addr| relay.reachable(addr.ip())).collect(),
+        Ok(found) => found
+            .filter(|addr| relay.own_sfu(&origin) || relay.reachable(addr.ip()))
+            .collect(),
         Err(_) => Vec::new(),
     };
     let Some(address) = addresses.first().copied() else {
@@ -458,12 +536,16 @@ mod tests {
     #[test]
     fn an_sfu_is_known_by_its_origin_whatever_its_scheme() {
         let relay = Relay::new(false).unwrap();
-        relay.learn_sfu(br#"{"jwt":"t","url":"wss://sfu.example.org/"}"#);
+        relay.learn_sfu(br#"{"jwt":"t","url":"wss://sfu.example.org/"}"#, false);
         assert!(relay.knows_sfu("https://sfu.example.org:443"));
         assert!(!relay.knows_sfu("https://other.example.org:443"));
-        relay.learn_sfu(br#"{"url":"javascript:alert(1)"}"#);
-        relay.learn_sfu(b"not json");
+        relay.learn_sfu(br#"{"url":"javascript:alert(1)"}"#, true);
+        relay.learn_sfu(b"not json", true);
         assert_eq!(relay.sfus.lock().unwrap().len(), 1);
+        // Only an SFU the account's own call service named may be private.
+        assert!(!relay.own_sfu("https://sfu.example.org:443"));
+        relay.learn_sfu(br#"{"url":"ws://10.0.0.7:7880"}"#, true);
+        assert!(relay.own_sfu("http://10.0.0.7:7880"));
     }
 
     #[test]
@@ -488,6 +570,30 @@ mod tests {
             &Method::PUT,
             "/_matrix/client/v3/rooms/x/send/m.room.message/1"
         ));
+    }
+
+    #[test]
+    fn token_requests_pass_wherever_the_call_service_is() {
+        let post = Method::POST;
+        let get = Method::GET;
+        // A call service under the homeserver's own address.
+        assert_eq!(
+            kind_of(&post, "/livekit/jwt/sfu/get", true, false),
+            Some(Kind::CallService)
+        );
+        assert_eq!(
+            kind_of(&post, "/get_token", false, false),
+            Some(Kind::CallService)
+        );
+        assert_eq!(
+            kind_of(&get, "/_matrix/client/versions", true, false),
+            Some(Kind::Homeserver)
+        );
+        assert_eq!(kind_of(&get, "/_matrix/client/v3/sync", true, false), None);
+        assert_eq!(kind_of(&get, "/rtc/validate", false, true), Some(Kind::Sfu));
+        assert_eq!(kind_of(&get, "/rtc/validate", false, false), None);
+        assert_eq!(kind_of(&get, "/admin", false, true), None);
+        assert_eq!(kind_of(&post, "/rtc/validate", false, true), None);
     }
 
     #[tokio::test]

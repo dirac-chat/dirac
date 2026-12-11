@@ -1,16 +1,20 @@
-// The Dirac server's script in Element Call's frame when calls go through
-// the server (DIRAC_SERVER_CALLS=relay). The server puts it first in the
-// frame's page, before any script of Element Call's or Dirac's own, so that
-// every request the frame makes passes it:
+// The Dirac server's script in Element Call's frame, unless calls are off
+// (DIRAC_SERVER_CALLS). The server puts it first in the frame's page, before
+// any script of Element Call's or Dirac's own, so that every request the
+// frame makes passes it:
 //
 // - a request (fetch, XMLHttpRequest, sendBeacon) to any other origin goes
 //   to the server's relay route instead, which sends it on from the
 //   server's address, or refuses it when it is not a call's;
 // - a WebSocket to any other origin (the call server's signaling) goes to
 //   the server's socket relay;
-// - a peer connection uses the server's TURN relay only, for every
-//   candidate (iceTransportPolicy "relay"), so that the call's server sees
-//   the server's address and never this device's.
+// - with calls `relay`, a peer connection uses the server's TURN relay
+//   only, for every candidate (iceTransportPolicy "relay"), so that the
+//   call's server sees the server's address and never this device's;
+// - with calls `direct`, the media goes to the call's server directly, which
+//   sees this device's address, but no STUN server elsewhere is asked for
+//   it: the call's server, which this device reaches anyway, learns it from
+//   the connection itself.
 //
 // The frame's Content Security Policy lets it connect to the server only, so
 // that whatever this script would miss is refused by the browser.
@@ -25,6 +29,7 @@
     settings = null;
   }
   var turn = settings && settings.turn;
+  var direct = !!settings && settings.media === "direct";
   var account = new URLSearchParams(window.location.search).get("userId") || "";
   var own = window.location.origin;
   var socketOrigin = own.replace(/^http/, "ws");
@@ -134,11 +139,39 @@
     window.WebSocket = RelayedSocket;
   }
 
-  // Peer connections: the server's TURN relay only. Without it none can be
-  // made: a direct one would show this device's address.
+  // Peer connections: the server's TURN relay only, when calls go through
+  // it. Without it none can be made: a direct one would show this device's
+  // address. With direct calls, the configuration without STUN servers.
   var NativePeer = window.RTCPeerConnection;
   if (NativePeer) {
+    var withoutStun = function (configuration) {
+      var config = {};
+      if (configuration) {
+        Object.keys(configuration).forEach(function (key) {
+          config[key] = configuration[key];
+        });
+      }
+      if (Array.isArray(config.iceServers)) {
+        config.iceServers = config.iceServers
+          .map(function (server) {
+            var urls = [].concat(server.urls).filter(function (url) {
+              return !/^stuns?:/i.test(String(url));
+            });
+            var kept = {};
+            Object.keys(server).forEach(function (key) {
+              kept[key] = server[key];
+            });
+            kept.urls = urls;
+            return kept;
+          })
+          .filter(function (server) {
+            return server.urls.length > 0;
+          });
+      }
+      return config;
+    };
     var relayOnly = function (configuration) {
+      if (direct) return withoutStun(configuration);
       if (!turn)
         throw new Error(
           "Calls go through the Dirac server, which gave no relay"

@@ -58,17 +58,17 @@ pub struct Config {
     pub relay_private: bool,
 }
 
-/// What calls may do in a browser of this server. A call runs in the
-/// browser: Element Call there connects to the call service, and its media
-/// to the call's server (the SFU).
+/// What calls do in a browser of this server. A call runs in the browser,
+/// in Element Call, whose requests (to the call service, the homeserver
+/// and the call's server, the SFU) and signaling always go through this
+/// server; its media is what the modes differ in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Calls {
-    /// No calls. Everything else a browser does goes through this server;
-    /// a call would connect it to the call service itself, which sees the
-    /// device's address.
+    /// No calls, by the owner's explicit choice.
     Off,
-    /// Calls connect each browser to the call service and the SFU
-    /// directly, by the owner's choice: those see the device's address.
+    /// The default: a call's media goes from the browser to the SFU
+    /// directly, as on any web client, so the SFU sees the device's
+    /// address. The call view says so.
     Direct,
     /// Calls go through this server: Element Call's requests and its
     /// signaling through the server's relay route, and its media through
@@ -89,11 +89,11 @@ impl Calls {
 
     fn parse(value: Option<String>) -> Result<Self, String> {
         match value.as_deref().map(str::trim) {
-            None | Some("off") => Ok(Calls::Off),
-            Some("direct") => Ok(Calls::Direct),
+            None | Some("direct") => Ok(Calls::Direct),
+            Some("off") => Ok(Calls::Off),
             Some("relay") => Ok(Calls::Relay),
             Some(other) => Err(format!(
-                "DIRAC_SERVER_CALLS is off, relay or direct, not {other}"
+                "DIRAC_SERVER_CALLS is direct, relay or off, not {other}"
             )),
         }
     }
@@ -219,7 +219,7 @@ impl Config {
     /// | `DIRAC_SERVER_DEVICE_NAME` | `Dirac server` |
     /// | `DIRAC_SERVER_PROXY` | none |
     /// | `DIRAC_SERVER_STORE_KEY_FILE` | none (nothing encrypted) |
-    /// | `DIRAC_SERVER_CALLS` | `off` (or `relay`, `direct`) |
+    /// | `DIRAC_SERVER_CALLS` | `direct` (or `relay`, `off`) |
     /// | `DIRAC_SERVER_TURN_LISTEN` | `0.0.0.0:3478` |
     /// | `DIRAC_SERVER_TURN_HOST` | the page's host |
     /// | `DIRAC_SERVER_TURN_RELAY_IP` | the default route's interface |
@@ -333,8 +333,8 @@ mod tests {
     }
 
     #[test]
-    fn calls_are_off_unless_the_owner_says_direct() {
-        assert_eq!(Calls::parse(None).unwrap(), Calls::Off);
+    fn calls_are_direct_unless_the_owner_says_otherwise() {
+        assert_eq!(Calls::parse(None).unwrap(), Calls::Direct);
         assert_eq!(Calls::parse(Some("off".into())).unwrap(), Calls::Off);
         assert_eq!(
             Calls::parse(Some(" direct ".into())).unwrap(),

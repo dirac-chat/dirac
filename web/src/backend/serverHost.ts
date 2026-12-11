@@ -10,14 +10,14 @@ export const serverHostAvailable = (): boolean =>
   document.querySelector('meta[name="dirac-host"][content="server"]') !== null;
 
 /**
- * What calls may do on a page of a Dirac server, as the server's owner set
- * it: `off`, the default; `relay`, where the call goes through the server,
- * so that the call service sees the server's address only; or `direct`,
- * where the browser connects to the call service itself, which then sees
- * the device's address. Undefined on any other page.
+ * What calls do on a page of a Dirac server, as the server's owner set it:
+ * `direct`, the default, where the call's media goes from this device to the
+ * call's server, which then sees the device's address; `relay`, where it goes
+ * through the Dirac server, so that the call's server sees the server's
+ * address only; or `off`, no calls. Undefined on any other page.
  */
 export const serverCalls = (): 'off' | 'relay' | 'direct' | undefined => {
   if (!serverHostAvailable()) return undefined;
   const value = document.querySelector('meta[name="dirac-calls"]')?.getAttribute('content');
-  return value === 'direct' || value === 'relay' ? value : 'off';
+  return value === 'off' || value === 'relay' ? value : 'direct';
 };

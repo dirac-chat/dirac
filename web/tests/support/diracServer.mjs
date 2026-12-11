@@ -19,7 +19,13 @@ export const SERVER_SECRET = 'correct horse battery staple, for tests only';
  * and `stop` may be called again: the data folder stays until `remove`.
  * `log` keeps what it wrote, for a failure's report.
  */
-export const diracServer = async ({ binary, web, port, deviceName = 'Dirac server (suite)' }) => {
+export const diracServer = async ({
+  binary,
+  web,
+  port,
+  deviceName = 'Dirac server (suite)',
+  env = {},
+}) => {
   const folder = await mkdtemp(join(tmpdir(), 'dirac-server-suite-'));
   const secretFile = join(folder, 'secret');
   await writeFile(secretFile, `${SERVER_SECRET}\n`, { mode: 0o600 });
@@ -38,6 +44,7 @@ export const diracServer = async ({ binary, web, port, deviceName = 'Dirac serve
         DIRAC_SERVER_SECRET_FILE: secretFile,
         DIRAC_SERVER_DEVICE_NAME: deviceName,
         RUST_LOG: process.env.RUST_LOG ?? 'warn',
+        ...env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

@@ -19,7 +19,7 @@ const TURN = {
 };
 
 /** Runs the script in a frame; gives the frame and what reached its natives. */
-const frame = (settings = { turn: TURN }) => {
+const frame = (settings = { media: 'relay', turn: TURN }) => {
   const calls = { fetch: [], open: [], beacon: [], sockets: [], peers: [], configured: [] };
   class NativeSocket {
     constructor(...args) {
@@ -164,4 +164,27 @@ test('without a relay no peer connection is made', () => {
     assert.throws(() => new window.RTCPeerConnection({}), /gave no relay/);
     assert.equal(calls.peers.length, 0);
   }
+});
+
+test('direct calls keep their media direct, but ask no STUN server elsewhere', async () => {
+  const { window, calls } = frame({ media: 'direct', turn: null });
+  const sfuTurn = { urls: ['turns:turn.sfu.example.net:443'], username: 'u', credential: 'c' };
+  const peer = new window.RTCPeerConnection({
+    iceServers: [
+      { urls: ['stun:stun.example.net:19302', 'stun:stun1.example.net:19302'] },
+      { urls: 'stun:stun.example.com:3478' },
+      sfuTurn,
+    ],
+    bundlePolicy: 'max-bundle',
+  });
+  peer.setConfiguration({ iceServers: [{ urls: 'stun:stun.example.net:19302' }] });
+  new window.RTCPeerConnection();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.peers)), [
+    { iceServers: [sfuTurn], bundlePolicy: 'max-bundle' },
+    {},
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.configured)), [{ iceServers: [] }]);
+  // Its requests and signaling still go through the server.
+  await window.fetch('https://jwt.example.net/sfu/get', { method: 'POST', body: '{}' });
+  assert.equal(calls.fetch[0].url, relayed('https://jwt.example.net/sfu/get'));
 });
