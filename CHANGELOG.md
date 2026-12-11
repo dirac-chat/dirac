@@ -4,10 +4,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
-- Search shows its first results as soon as either this device's index or the homeserver answers, instead of waiting for the slower of the two. Results that come later go in where their order puts them without moving the one under your pointer or at the top of the list, and the header says "Searching…" until the first results arrive instead of "0+ total results".
-
 ## [v2.0.0-alpha.5] - 2026-12-10
 
+- Search shows its first results as soon as either this device's index or the homeserver answers, instead of waiting for the slower of the two. Results that come later go in where their order puts them without moving the one under your pointer or at the top of the list, and the header says "Searching…" until the first results arrive instead of "0+ total results".
 - The room's header, with its search bar, runs across the whole room above the member list and the search results, which start below it, instead of the search bar looking like the top of the member list.
 - The notifications inbox no longer drops a room's messages from the list, or turns their quoted replies back to loading, each time a new message or read receipt arrives in that room: what is listed stays in place, and a message leaves only once it is read, deleted, or its room left. The message you are looking at stays where it is when newer ones arrive above it.
 - With developer tools on, Settings > General has a Time Zone setting: every time and date Dirac shows on this device (beside messages, date lines, Today and Yesterday, search and its date filters, the inbox, devices, Jump to Time) can follow a zone you pick instead of your system's. It stays in effect when developer tools are turned off, and System goes back to your system's zone. It is kept on this device only and never sent anywhere.
