@@ -4,7 +4,10 @@
 // From the moment the sync comes back, every animation frame is sampled: the
 // rows that were on the screen stay the same elements, and the row being read
 // does not move. Scrolling down then loads the missing messages in place,
-// where the gap is. Needs two accounts; see the README.
+// where the gap is. Then the app is closed, another device writes a
+// screenful, and the app opens again on the room: the screenful is there
+// without a scroll, with no gap row in view. Needs two accounts; see the
+// README.
 
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
@@ -29,6 +32,8 @@ if (!homeserver || accounts.length < 2) {
 const BEFORE = 40;
 /** Messages during it: far more than one answer of the room sync carries. */
 const AWAY = 120;
+/** Messages while the app is closed: more than a screen shows. */
+const LATER = 60;
 
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
 const browser = await launchBackendBrowser(browserName);
@@ -234,6 +239,65 @@ const run = async () => {
     'the messages from the time away are not all there, in order'
   );
   console.log(`messages seen in order after the gap: ${seen.length}`);
+
+  // Closed, while another device writes a screenful; opened again on the
+  // room. The room opens on what it held, and its sync brings the newest
+  // messages only: what is right above them loads by itself.
+  const roomUrl = page.url();
+  await page.close();
+  for (let index = 1; index <= LATER; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await writer.send(room, `Later ${index}`);
+  }
+  const again = await context.newPage();
+  await keepLinkPreviewsOff(again);
+  await again.addLocatorHandler(signInPrompt(again), () => continueForNow(again, PATIENCE));
+  again.on('pageerror', (error) => errors.push(error.message));
+  again.on('console', (line) => consoleLines.push(`${line.type()}: ${line.text()}`));
+  await again.goto(roomUrl);
+  const reopened = again.getByTestId('timeline');
+  await reopened
+    .locator('[data-item-id]')
+    .filter({ hasText: new RegExp(`Later ${LATER}(?!\\d)`) })
+    .first()
+    .waitFor(PATIENCE);
+  // What is in view, never scrolled: the rows' labels, and whether a gap row
+  // is among them.
+  const inView = () =>
+    reopened.evaluate((scroll) => {
+      const box = scroll.getBoundingClientRect();
+      const visible = (element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.bottom > box.top && rect.top < box.bottom;
+      };
+      return {
+        gap: [...scroll.querySelectorAll('[data-timeline-gap]')].some(visible),
+        labels: [...scroll.querySelectorAll('[data-item-id]')]
+          .filter(visible)
+          .map((row) => (row.textContent ?? '').match(/(Before|Away|Later) (\d+)(?!\d)/)?.[0])
+          .filter(Boolean),
+      };
+    });
+  /** @type {{ gap: boolean, labels: string[] } | undefined} */
+  let view;
+  await eventually(
+    async () => {
+      view = await inView();
+      const later = view.labels.filter((label) => label.startsWith('Later'));
+      const first = LATER - later.length + 1;
+      return (
+        !view.gap &&
+        later.length >= 8 &&
+        later.length === view.labels.length &&
+        later.every((label, index) => label === `Later ${first + index}`)
+      );
+    },
+    { timeout: 30_000, every: 200 }
+  ).catch((error) => {
+    console.log(JSON.stringify(view, null, 1));
+    throw error;
+  });
+  console.log(`reopened on a full screen: ${view?.labels.length} messages in view`);
   await context.close();
 };
 

@@ -23,7 +23,7 @@ use crate::error::{Context, Result};
 
 /// How many events a ready timeline holds at least, unless the room has
 /// fewer: enough to fill the view without asking for more.
-const SCREENFUL: u16 = 50;
+pub(super) const SCREENFUL: u16 = 50;
 /// How many of the most recently active rooms are readied after startup.
 const RECENT_ROOMS: usize = 8;
 /// How long a timeline is given to take in a sync that skipped history
@@ -86,6 +86,18 @@ impl Active {
         let timeline = self
             .timeline(&params.room_id, &Focus::Live, Some(params.show_hidden))
             .await?;
+        // A sync that skipped part of the room's history while the room was
+        // held left a gap above its newest events: filled first, as the
+        // back-pagination below goes on from the oldest loaded event.
+        let room = self.room(&params.room_id)?;
+        if let Some((cache, _)) = crate::util::room_event_cache(&room).await {
+            super::timeline::fill_newest_gap(
+                &cache,
+                usize::from(SCREENFUL),
+                &self.timelines.gaps_changed,
+            )
+            .await?;
+        }
         let events = timeline
             .items()
             .await

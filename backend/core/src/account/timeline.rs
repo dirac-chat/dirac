@@ -125,11 +125,11 @@ pub(crate) struct Timelines {
     reads: Mutex<HashMap<OwnedRoomId, Arc<tokio::sync::Mutex<Option<OwnedEventId>>>>>,
     /// The rooms whose gaps `fill_gap` changed, for their streams to mark them
     /// again.
-    gaps_changed: GapsChanged,
+    pub(super) gaps_changed: GapsChanged,
 }
 
 /// See [`Timelines::gaps_changed`].
-struct GapsChanged(tokio::sync::broadcast::Sender<OwnedRoomId>);
+pub(super) struct GapsChanged(tokio::sync::broadcast::Sender<OwnedRoomId>);
 
 impl Default for GapsChanged {
     fn default() -> Self {
@@ -165,6 +165,57 @@ fn marked_gaps(items: &eyeball_im::Vector<Arc<SdkItem>>, inner: &[InnerGap]) -> 
         })
         .map(|item| item.unique_id().0.clone())
         .collect()
+}
+
+/// How many fills `fill_newest_gap` makes at most in one go.
+const NEWEST_GAP_FILLS: usize = 8;
+
+/// Fills the newest gap between the room's loaded events until `count`
+/// events after it are loaded, or it is gone. A room shown, or readied, while
+/// a sync skips part of its history keeps the events it had loaded, with a
+/// gap between them and the sync's (see `RoomEventCache::hold`): a
+/// back-pagination goes on from the oldest loaded event, and does not reach
+/// what the gap left out. What was written while the device was off is right
+/// above the newest events, where the room opens.
+pub(super) async fn fill_newest_gap(
+    cache: &matrix_sdk::event_cache::RoomEventCache,
+    count: usize,
+    gaps_changed: &tokio::sync::broadcast::Sender<OwnedRoomId>,
+) -> Result<()> {
+    let batch = u16::try_from(count).unwrap_or(u16::MAX).max(1);
+    for _ in 0..NEWEST_GAP_FILLS {
+        let gaps = cache
+            .inner_gaps()
+            .await
+            .context("reading the room's gaps")?;
+        let Some(newest) = gaps.last() else {
+            return Ok(());
+        };
+        if newest.events_after.len() >= count {
+            return Ok(());
+        }
+        let Some(first) = newest.events_after.first() else {
+            return Ok(());
+        };
+        // `NoGap` when another fill (the UI's, another reader's) changed it
+        // meanwhile: the gaps are read again.
+        cache
+            .pagination()
+            .fill_gap_before(first, batch)
+            .await
+            .context("loading the missing messages")?;
+        let _ = gaps_changed.send(cache.room_id().to_owned());
+    }
+    Ok(())
+}
+
+/// Whether the newest gap between the loaded events has fewer than
+/// `SCREENFUL` events after it: its token, to fill it once.
+fn short_newest_gap(inner: &[InnerGap]) -> Option<String> {
+    inner
+        .last()
+        .filter(|gap| gap.events_after.len() < usize::from(super::warm::SCREENFUL))
+        .map(|gap| gap.token.clone())
 }
 
 /// A room's turn to write its read marker, holding the marker this run
@@ -1567,7 +1618,40 @@ impl Active {
                 _ => Vec::new(),
             }
         };
-        let mut gaps = marked_gaps(&items, &inner_gaps().await);
+        // A gap right above the newest events is filled at once, while the
+        // view is short of a screenful: what was written while the device was
+        // off shows without a scroll, and the gap row is not in view. Once
+        // for each token: a fill that failed leaves the row, which the UI
+        // fills when it nears it.
+        let mut _filling: Option<matrix_sdk::executor::AbortOnDrop<()>> = None;
+        let mut filled_from: Option<String> = None;
+        let mut fill_short_gap = |inner: &[InnerGap]| {
+            let Some(token) = short_newest_gap(inner) else {
+                return;
+            };
+            let Some((cache, _)) = cache.as_ref().filter(|_| marks_gaps) else {
+                return;
+            };
+            if filled_from.as_ref() == Some(&token) {
+                return;
+            }
+            filled_from = Some(token);
+            let cache = cache.clone();
+            let gaps_changed = self.timelines.gaps_changed.0.clone();
+            _filling = Some(matrix_sdk::executor::AbortOnDrop::new(
+                matrix_sdk::executor::spawn(async move {
+                    if let Err(error) =
+                        fill_newest_gap(&cache, usize::from(super::warm::SCREENFUL), &gaps_changed)
+                            .await
+                    {
+                        tracing::debug!(room = %cache.room_id(), %error.message, "could not fill the newest gap");
+                    }
+                }),
+            ));
+        };
+        let inner = inner_gaps().await;
+        fill_short_gap(&inner);
+        let mut gaps = marked_gaps(&items, &inner);
         // A poll's votes and ends that the timeline has not loaded are read
         // from the homeserver, as v1.9.3 read a poll's responses: see
         // `references_to_load`.
@@ -1725,7 +1809,9 @@ impl Active {
                     // The gaps as the cache has them now, for the items as
                     // the batch leaves them; the items it does not carry whose
                     // mark changed are sent again.
-                    let now = marked_gaps(&items, &inner_gaps().await);
+                    let inner = inner_gaps().await;
+                    fill_short_gap(&inner);
+                    let now = marked_gaps(&items, &inner);
                     let sent: HashSet<String> = batch
                         .iter()
                         .flat_map(diff_values)
@@ -1904,11 +1990,31 @@ impl Active {
         let Some((cache, _)) = crate::util::room_event_cache(&room).await else {
             return Err(BackendError::not_found("the room has no event cache"));
         };
-        let filled = cache
-            .pagination()
-            .fill_gap_before(&target, params.count)
-            .await
-            .context("loading the missing messages")?;
+        // Another fill of the same gap (the one that fills the gap above the
+        // newest events by itself, see `fill_newest_gap`) may have replaced
+        // it while this one waited for its page: this one then finds no gap,
+        // though a narrower one may still be before the event. Asked again
+        // from that one.
+        let mut filled = GapFill::NoGap;
+        for _ in 0..NEWEST_GAP_FILLS {
+            filled = cache
+                .pagination()
+                .fill_gap_before(&target, params.count)
+                .await
+                .context("loading the missing messages")?;
+            if filled != GapFill::NoGap {
+                break;
+            }
+            let still = cache
+                .inner_gaps()
+                .await
+                .context("reading the room's gaps")?
+                .iter()
+                .any(|gap| gap.events_after.contains(&target));
+            if !still {
+                break;
+            }
+        }
         let _ = self.timelines.gaps_changed.send(room.room_id().to_owned());
         Ok(GapFilled {
             closed: filled != GapFill::Narrowed,
@@ -1950,6 +2056,20 @@ impl Active {
         let timeline = self
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
+        // A page asked for because the newest events do not fill the view
+        // comes first from the gap right above them, not from before the
+        // oldest loaded event: see `fill_newest_gap`.
+        if matches!(params.focus, Focus::Live) && matches!(params.dir, Direction::Back) {
+            let room = self.room(&params.room_id)?;
+            if let Some((cache, _)) = crate::util::room_event_cache(&room).await {
+                fill_newest_gap(
+                    &cache,
+                    usize::from(params.count),
+                    &self.timelines.gaps_changed,
+                )
+                .await?;
+            }
+        }
         // A connection that drops before the page comes is not the
         // homeserver's answer: the page is asked for again.
         let mut resends = crate::error::RESENDS.iter();

@@ -372,6 +372,25 @@ async fn read_target(room: &Room, threads: Option<&[OwnedEventId]>) -> Option<Ow
             return target;
         }
         pages += 1;
+        // A gap above the newest events held (a held room's sync skipped
+        // part of its history) is what lies before them: filled first, as
+        // a back-pagination goes on from the oldest event held.
+        let newest_gap = cache
+            .inner_gaps()
+            .await
+            .ok()
+            .and_then(|gaps| gaps.last()?.events_after.first().cloned());
+        if let Some(first) = newest_gap {
+            if cache
+                .pagination()
+                .fill_gap_before(&first, MAIN_PAGE)
+                .await
+                .is_err()
+            {
+                return target;
+            }
+            continue;
+        }
         match cache.pagination().run_backwards_once(MAIN_PAGE).await {
             Ok(outcome) if !outcome.reached_start || !outcome.events.is_empty() => {}
             _ => return target,
