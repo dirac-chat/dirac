@@ -277,7 +277,7 @@ const run = async () => {
   assert.equal(await results.count(), 1);
   await page.locator('input[name="searchInput"]').fill('obsolete');
   await page.locator('input[name="searchInput"]').press('Enter');
-  await page.getByText(/No results found for/).waitFor(PATIENCE);
+  await page.getByText(/Nothing matched/).waitFor(PATIENCE);
   await search('beacon', harbor);
   await groupOf(harbor)
     .getByTestId('search-result')
@@ -434,7 +434,7 @@ const run = async () => {
   );
   await deletedHit.waitFor({ state: 'detached', timeout: 15_000 });
   await page.locator('input[name="searchInput"]').press('Enter');
-  await page.getByText(/No results found for/).waitFor(PATIENCE);
+  await page.getByText(/Nothing matched/).waitFor(PATIENCE);
   assert.equal(await deletedHit.count(), 0);
 
   assert.deepEqual(errors, []);

@@ -226,6 +226,29 @@ const run = async () => {
   );
   step('one list from both searches');
 
+  // The block above the rows ends where the search bar does, 12px from the
+  // column's right edge as it starts 12px from its left.
+  const edges = await p.evaluate(() => {
+    const right = (selector) => document.querySelector(selector)?.getBoundingClientRect().right;
+    const col = document.querySelector('[data-testid="search-column"]').getBoundingClientRect();
+    return {
+      gutter: Math.round(col.right - right('[data-testid="room-header-search"]')),
+      controls: Math.round(
+        right('[data-testid="room-header-search"]') - right('[data-testid="search-result"]')
+      ),
+      close: Math.round(
+        right('[data-testid="room-header-search"]') - right('[aria-label="Close the search"] svg')
+      ),
+    };
+  });
+  assert.deepEqual(
+    { gutter: edges.gutter, controls: edges.controls },
+    { gutter: 12, controls: 0 },
+    `right edges: ${JSON.stringify(edges)}`
+  );
+  assert.ok(edges.close >= 0 && edges.close <= 4, `close glyph at the edge: ${edges.close}`);
+  step('the results end under the search bar');
+
   // Newest first across the two rooms, as they were sent.
   const order = (await rowIds()).filter((id) => late.some((m) => m.id === id));
   assert.deepEqual(

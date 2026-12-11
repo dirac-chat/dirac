@@ -82,7 +82,8 @@ const CURSOR_SETTLE_MS = 400;
 const FILLING_RECHECK_MS = 3_000;
 /**
  * What a search that found nothing says: not final while Dirac still fetches
- * older messages of a room searched (`filling`).
+ * older messages of a room searched (`filling`). The status line above
+ * already says "No results"; this says what was looked for.
  */
 function noResultsText(filling: boolean, term?: string): React.ReactNode {
   const still = 'Dirac is still fetching older messages, and more results can appear.';
@@ -97,10 +98,44 @@ function noResultsText(filling: boolean, term?: string): React.ReactNode {
   }
   return term ? (
     <>
-      No results found for <b>{`"${term}"`}</b>
+      Nothing matched <b>{`"${term}"`}</b>
     </>
   ) : (
-    'No results found for the selected filters.'
+    'Nothing matched the selected filters.'
+  );
+}
+
+/** The one next step a search that found nothing offers, if any. */
+type EmptyStep = { label: string; onClick: () => void };
+
+/** A search that found nothing: one centered, subdued note. */
+function SearchEmpty({
+  filling,
+  term,
+  step,
+}: {
+  filling: boolean;
+  term?: string;
+  step?: EmptyStep;
+}) {
+  return (
+    <Box
+      className={css.SearchEmpty}
+      direction="Column"
+      alignItems="Center"
+      gap="200"
+      data-testid="search-empty"
+    >
+      <Icon className={css.SearchEmptyIcon} size="200" src={Icons.MessageSearch} />
+      <Text size="T300" priority="300" align="Center" data-testid="search-no-results">
+        {noResultsText(filling, term)}
+      </Text>
+      {step && (
+        <Button size="300" radii="300" variant="Secondary" fill="Soft" onClick={step.onClick}>
+          <Text size="B300">{step.label}</Text>
+        </Button>
+      )}
+    </Box>
   );
 }
 
@@ -928,6 +963,12 @@ export function MergedSearch({
   const searching = stale || (!current.answered && !nothingSearched);
   const someMissing = failedSides.some(Boolean);
   const failure = sides.find((side, index) => failedSides[index])?.error;
+  // What may have kept a match out: the filters picked. Rooms this device
+  // does not index have their own notice above, with its action.
+  const emptyStep: EmptyStep | undefined =
+    !asPage && shownFilters > 0
+      ? { label: 'Change filters', onClick: () => setFiltersOpen(true) }
+      : undefined;
   const retry = () =>
     sides.forEach((side, index) => {
       if (failedSides[index]) side.refetch();
@@ -971,14 +1012,19 @@ export function MergedSearch({
             )}
           </Box>
           {(onFullPage || onClose) && (
-            <Box shrink="No" alignItems="Center" gap="200">
+            <Box shrink="No" alignItems="Center" gap="200" className={css.SearchHeaderButtons}>
               {onFullPage && (
-                <IconButton fill="None" aria-label="Open the full search" onClick={onFullPage}>
+                <IconButton
+                  size="300"
+                  fill="None"
+                  aria-label="Open the full search"
+                  onClick={onFullPage}
+                >
                   <Icon size="400" src={Icons.External} />
                 </IconButton>
               )}
               {onClose && (
-                <IconButton fill="None" aria-label="Close the search" onClick={onClose}>
+                <IconButton size="300" fill="None" aria-label="Close the search" onClick={onClose}>
                   <Icon size="400" src={Icons.Cross} />
                 </IconButton>
               )}
@@ -1111,9 +1157,7 @@ export function MergedSearch({
         </Box>
       )}
       {(saysNothing || saysStillFilling) && (
-        <Text size="T300" priority="300" data-testid="search-no-results">
-          {noResultsText(saysStillFilling, term)}
-        </Text>
+        <SearchEmpty filling={saysStillFilling} term={term} step={emptyStep} />
       )}
       <Box
         direction="Column"

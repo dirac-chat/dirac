@@ -42,3 +42,20 @@ export const SearchNoticeAction = style([
     borderRadius: config.radii.R300,
   },
 ]);
+
+/** A search that found nothing: centered and subdued, below the notes. */
+export const SearchEmpty = style({
+  padding: `${config.space.S700} ${config.space.S400}`,
+});
+
+export const SearchEmptyIcon = style({
+  opacity: config.opacity.P300,
+});
+
+/**
+ * The header's icon buttons: their glyphs, not their padding, end on the
+ * right edge of the block below, as far as the scrollbar's margin lets them.
+ */
+export const SearchHeaderButtons = style({
+  marginRight: `calc(-1 * ${config.space.S100})`,
+});

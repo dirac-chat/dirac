@@ -387,7 +387,7 @@ const run = async () => {
   await second.waitForTimeout(1000);
   assert.equal(await results(second).count(), 0);
   // Nothing is fetched for the room: the answer is final.
-  await second.getByText('No results found for', { exact: false }).waitFor(PATIENCE);
+  await second.getByText('Nothing matched', { exact: false }).waitFor(PATIENCE);
 
   // The room is picked for indexing in the settings, and its history is
   // fetched, decrypted with the keys from the backup, and indexed. While its

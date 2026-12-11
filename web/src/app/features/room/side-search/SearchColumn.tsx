@@ -150,10 +150,16 @@ export function SearchColumn({ room }: SearchColumnProps) {
       style={{ width: SEARCH_COLUMN_WIDTH, height: '100%' }}
     >
       <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
-        <Scroll ref={attachScroll} hideTrack visibility="Hover">
+        {/* A thin scrollbar in the right margin: with the 4px beside it the
+            content ends 12px from the column's edge, as it starts on the
+            left, under the search bar's edge. Where scrollbars overlay the
+            content, Scroll pads the same 8px itself. */}
+        <Scroll ref={attachScroll} size="300" hideTrack visibility="Hover">
           <Box
             direction="Column"
-            style={{ padding: `${config.space.S300} ${config.space.S300} ${config.space.S500}` }}
+            style={{
+              padding: `${config.space.S300} ${config.space.S100} ${config.space.S500} ${config.space.S300}`,
+            }}
           >
             {scrollShown && body}
           </Box>

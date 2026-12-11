@@ -317,8 +317,12 @@ type RoomViewHeaderProps = {
   onMembersToggle: () => void;
 };
 const NO_PINS: string[] = [];
-/** The results column's margin (S300) and the header's right padding (S200). */
-const BAR_INSET = 20;
+/**
+ * The results column's margin (S300) and, on the right, the header's padding
+ * (S200) and BAR_END: the bar ends 12px from the column's edge, as its content.
+ */
+const BAR_END = 4;
+const BAR_INSET = 20 + BAR_END;
 
 export function RoomViewHeader({
   room,
@@ -793,7 +797,11 @@ export function RoomViewHeader({
               data-testid="room-header-search"
               // Above the results it is as wide as their column, less the
               // column's margin and the header's own.
-              style={{ width: besideWidth ? toRem(besideWidth - BAR_INSET) : toRem(244) }}
+              style={
+                besideWidth
+                  ? { width: toRem(besideWidth - BAR_INSET), marginRight: toRem(BAR_END) }
+                  : { width: toRem(244) }
+              }
             >
               <HeaderSearchBar key={room.roomId} room={room} direct={direct} />
             </Box>
