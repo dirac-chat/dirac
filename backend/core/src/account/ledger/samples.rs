@@ -22,8 +22,11 @@
 //! A sample is what the homeserver counted up to its newest event, read up
 //! to the receipts it lists. It stands for the room as long as that event
 //! is held here and the receipts it lists are the ones held here
-//! (`Sample::agrees`); otherwise the room is sampled again once something
-//! here moves (`Samples::want`).
+//! (`Sample::agrees`); otherwise the room is sampled again, at once and once
+//! something here moves (`Samples::want`). A homeserver can list a receipt
+//! that never comes here (its sliding sync leaves it out): counted again with
+//! nothing moved, the sample stands as it is (`Samples::settled`), so that a
+//! room never waits for good.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -66,6 +69,9 @@ const BETWEEN: Duration = Duration::from_secs(5);
 /// held, which may climb once it is sampled again. A busy room asks with
 /// every message.
 const AGED_BETWEEN: Duration = Duration::from_secs(10);
+/// How often a room is sampled with the same held here before a sample that
+/// disagrees stands all the same.
+const SAME_HELD: u8 = 2;
 /// The longest wait after failed samples.
 const BACKOFF_AT_MOST: Duration = Duration::from_secs(60);
 
@@ -111,9 +117,21 @@ struct State {
     /// What was held here at each room's last wish: the same wish again
     /// asks for nothing.
     asked: HashMap<OwnedRoomId, u64>,
+    /// How many samples in a row came back for the same wish.
+    answered: HashMap<OwnedRoomId, (u64, u8)>,
     /// The homeserver counts threads apart: it advertised threaded receipts
     /// (`org.matrix.msc3771`), or it sent a thread's count.
     split: Option<bool>,
+}
+
+impl State {
+    /// How many samples in a row came back for this wish.
+    fn answers(&self, room_id: &OwnedRoomId, held: u64) -> u8 {
+        self.answered
+            .get(room_id)
+            .filter(|(wish, _)| *wish == held)
+            .map_or(0, |(_, answers)| *answers)
+    }
 }
 
 /// Every room's latest sample, and the rooms to sample.
@@ -175,14 +193,17 @@ impl Samples {
 
     /// Asks for a sample of the room, unless one was asked for with the
     /// same `held` (a key of what the room holds here: its receipts and its
-    /// newest event) and came back.
+    /// newest event) and came back; an urgent one is asked for `SAME_HELD`
+    /// times.
     ///
     /// `urgent`: the last sample no longer agrees with what is held; it
     /// goes out soon (`BETWEEN`). Otherwise the last one only aged, and the
     /// next goes out within `AGED_BETWEEN`.
     pub fn want(&self, room_id: &OwnedRoomId, held: u64, urgent: bool) {
         let mut state = self.state.lock().unwrap();
-        if state.asked.get(room_id) == Some(&held) {
+        let answers = state.answers(room_id, held);
+        let again = urgent && (1..SAME_HELD).contains(&answers);
+        if state.asked.get(room_id) == Some(&held) && !again {
             return;
         }
         let wish = state
@@ -192,6 +213,12 @@ impl Samples {
         *wish = (held, urgent || wish.1);
         drop(state);
         self.wake.notify_one();
+    }
+
+    /// Whether the homeserver gave the same room with the same `held` often
+    /// enough that asking again would change nothing.
+    pub fn settled(&self, room_id: &OwnedRoomId, held: u64) -> bool {
+        self.state.lock().unwrap().answers(room_id, held) >= SAME_HELD
     }
 
     /// Has the homeserver count threads apart, or not.
@@ -212,6 +239,7 @@ impl Samples {
         state.by_room.remove(room_id);
         state.wanted.remove(room_id);
         state.asked.remove(room_id);
+        state.answered.remove(room_id);
     }
 
     /// Rooms whose sample came in.
@@ -360,6 +388,10 @@ impl Samples {
                 // Answered too where it was wished for in another batch.
                 if let Some((held, _)) = state.wanted.remove(&room_id) {
                     state.asked.insert(room_id.clone(), held);
+                }
+                if let Some(held) = state.asked.get(&room_id).copied() {
+                    let answers = state.answers(&room_id, held).saturating_add(1);
+                    state.answered.insert(room_id.clone(), (held, answers));
                 }
                 came.push(room_id);
             }

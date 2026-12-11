@@ -282,7 +282,14 @@ impl Active {
         if let Some(mut target) = target {
             let mut turn = self.read_turn(room.room_id()).await;
             if batch.is_none() {
-                target = self.keep_room_read_position(&room, target).await;
+                // The user asked: placing the receipts of other devices does
+                // not hold the read back.
+                target = matrix_sdk::timeout::timeout(
+                    self.keep_room_read_position(&room, target.clone()),
+                    KEEP_READ_WITHIN,
+                )
+                .await
+                .unwrap_or(target);
             }
             if !self.read_goes_back(&room, &turn, &target).await {
                 write_markers(
@@ -331,6 +338,9 @@ fn has_unread(count: &ledger::Counting) -> bool {
         || count.server.notifications.unwrap_or_default() > 0
         || count.server.highlights.unwrap_or_default() > 0
 }
+
+/// How long finding out whether another device read further takes at most.
+const KEEP_READ_WITHIN: Duration = Duration::from_secs(2);
 
 /// How many pages of history marking a room read fetches at most to find
 /// the room's own latest event, and how many events each.

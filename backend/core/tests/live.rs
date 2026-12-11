@@ -22,6 +22,9 @@ mod push;
 // Verification requests that came while the app was closed.
 #[path = "live/pending_verification.rs"]
 mod pending_verification;
+// Who read what in a direct chat.
+#[path = "live/reads.rs"]
+mod reads;
 // The media pre-fetch.
 #[path = "live/prefetch.rs"]
 mod prefetch;

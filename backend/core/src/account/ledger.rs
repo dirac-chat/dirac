@@ -2404,13 +2404,19 @@ impl Book {
         } else {
             sample
         };
+        let wish = {
+            let mut hasher = DefaultHasher::new();
+            (&reads.slots, &walk.newest, sliding).hash(&mut hasher);
+            hasher.finish()
+        };
         let agrees = own_sync
             || sample.as_ref().is_some_and(|sample| {
                 sample
                     .head
                     .as_ref()
                     .is_some_and(|head| walk.at.contains_key(head))
-                    && sample.agrees(&reads.slots)
+                    && (sample.agrees(&reads.slots)
+                        || self.samples.settled(&room_id.to_owned(), wish))
             });
         // Sampled again when it no longer agrees, soon; or, once it aged
         // (something newer than its newest event is held, Synapse's sliding
@@ -2420,11 +2426,6 @@ impl Book {
         let stale = sample
             .as_ref()
             .is_some_and(|s| s.head != walk.newest || s.sliding != sliding);
-        let wish = {
-            let mut hasher = DefaultHasher::new();
-            (&reads.slots, &walk.newest, sliding).hash(&mut hasher);
-            hasher.finish()
-        };
         let sampling = needs && !own_sync;
         if sampling && !agrees {
             self.samples.want(&room_id.to_owned(), wish, true);

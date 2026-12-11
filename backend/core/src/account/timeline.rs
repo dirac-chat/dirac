@@ -3000,6 +3000,45 @@ impl Active {
         end_reached.then_some(false)
     }
 
+    /// The account's read marker and receipts in the room as they are, each
+    /// placed once against `target` (`ahead`: whether it is at or after it).
+    /// One that cannot be placed (the homeserver not reachable) is not
+    /// written over: the page tries again.
+    async fn place_stored_reads(
+        &self,
+        room: &matrix_sdk::Room,
+        target: &EventId,
+        ahead: &mut HashMap<OwnedEventId, bool>,
+    ) -> Result<(Option<OwnedEventId>, Vec<OwnedEventId>)> {
+        use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType as Kind};
+        let stored_marker = super::ledger::fully_read(room).await;
+        let mut stored_receipts = Vec::new();
+        for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
+            for kind in [Kind::Read, Kind::ReadPrivate] {
+                if let Ok(Some((event_id, _))) = room
+                    .load_user_receipt(kind, &thread, room.own_user_id())
+                    .await
+                {
+                    stored_receipts.push(event_id);
+                }
+            }
+        }
+        for stored in stored_marker.iter().chain(&stored_receipts) {
+            if ahead.contains_key(stored) {
+                continue;
+            }
+            let at_or_after = stored.as_str() == target.as_str()
+                || self.read_order(room, target, stored).await.ok_or_else(|| {
+                    BackendError::new(
+                        ErrorCode::Network,
+                        "the account's read position could not be placed",
+                    )
+                })?;
+            ahead.insert(stored.clone(), at_or_after);
+        }
+        Ok((stored_marker, stored_receipts))
+    }
+
     /// Writes the read of what the user has seen, up to `target`: the
     /// fully-read marker, and a receipt that reads nothing in a thread the
     /// user has not opened. Where a receipt for the room as a whole on
@@ -3015,38 +3054,11 @@ impl Active {
         &self,
         room: &matrix_sdk::Room,
         target: &EventId,
+        ahead: &mut HashMap<OwnedEventId, bool>,
         private: bool,
     ) -> Result<()> {
-        use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType as Kind};
-        // The account's marker and receipts as they are, each placed once
-        // against `target`. One that cannot be placed (the homeserver not
-        // reachable) is not written over: the page tries again.
-        let stored_marker = super::ledger::fully_read(room).await;
-        let mut stored_receipts = Vec::new();
-        for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
-            for kind in [Kind::Read, Kind::ReadPrivate] {
-                if let Ok(Some((event_id, _))) = room
-                    .load_user_receipt(kind, &thread, room.own_user_id())
-                    .await
-                {
-                    stored_receipts.push(event_id);
-                }
-            }
-        }
-        let mut ahead: HashMap<OwnedEventId, bool> = HashMap::new();
-        for stored in stored_marker.iter().chain(&stored_receipts) {
-            if ahead.contains_key(stored) {
-                continue;
-            }
-            let at_or_after = stored.as_str() == target.as_str()
-                || self.read_order(room, target, stored).await.ok_or_else(|| {
-                    BackendError::new(
-                        ErrorCode::Network,
-                        "the account's read position could not be placed",
-                    )
-                })?;
-            ahead.insert(stored.clone(), at_or_after);
-        }
+        use matrix_sdk::ruma::events::receipt::ReceiptThread;
+        let (stored_marker, stored_receipts) = self.place_stored_reads(room, target, ahead).await?;
         let marker = !stored_marker.as_ref().is_some_and(|stored| ahead[stored]);
         let receipt = !stored_receipts.iter().any(|stored| ahead[stored]);
         let whole_room =
@@ -3109,12 +3121,17 @@ impl Active {
                 let target = read_target(&shown, latest, seen).ok_or_else(|| {
                     BackendError::not_found("the seen event is not in the timeline")
                 })?;
+                // Placed before it is this read's turn: the homeserver may be
+                // asked, and Mark as Read does not wait for that.
+                let mut ahead = HashMap::new();
+                self.place_stored_reads(timeline.room(), &target, &mut ahead)
+                    .await?;
                 let mut turn = self.read_turn(timeline.room().room_id()).await;
                 if self.read_goes_back(timeline.room(), &turn, &target).await {
                     // A read that covered more was written meanwhile.
                     return Ok(());
                 }
-                self.write_seen_read(timeline.room(), &target, params.private)
+                self.write_seen_read(timeline.room(), &target, &mut ahead, params.private)
                     .await?;
                 *turn = Some(target);
             }

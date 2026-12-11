@@ -1186,6 +1186,35 @@ async fn r4_a_sample_waits_for_the_receipts_it_counted_from() {
     assert_eq!(ids(&counting), ["$two"]);
 }
 
+/// A homeserver can list a receipt its sliding sync never gives: asked a
+/// second time with nothing moved here, its counts stand, and the room does
+/// not wait for good.
+#[tokio::test]
+async fn r4_a_receipt_that_never_comes_does_not_hold_the_count_for_good() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let one = lab.message("$one");
+    lab.sync(vec![one], (2, 0)).await;
+    assert!(lab.count().await.pending);
+    let never = lab.receipt("$elsewhere", Some("$thread"));
+    lab.sample("$one", Some((2, 0)), json!({}), vec![never.clone()])
+        .await;
+    assert!(lab.count().await.pending);
+    assert!(lab.sample_wanted(), "it was not asked again");
+    lab.sample("$one", Some((2, 0)), json!({}), vec![never.clone()])
+        .await;
+    let counting = lab.count().await;
+    assert!(!counting.pending, "the room waits for good");
+    assert!(!counting.provisional);
+    assert_eq!(counting.unknown.total, 1);
+    assert!(!lab.sample_wanted(), "it is asked for ever");
+    // Something moved: the homeserver is asked again.
+    let two = lab.message("$two");
+    lab.sync(vec![two], (3, 0)).await;
+    assert!(lab.count().await.pending);
+    assert!(lab.sample_wanted());
+}
+
 /// A thread held back to its root is counted from what is held: its unread
 /// reply's mention takes nothing off another thread's count.
 #[tokio::test]
