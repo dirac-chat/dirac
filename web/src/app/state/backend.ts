@@ -295,6 +295,13 @@ const start = async (forget: () => void): Promise<AppBackend> => {
     () => accounts.all(),
     (listener) => accounts.subscribe(listener)
   );
+  // Back online, or on another network: the connections made before are dead,
+  // which can take the sync half a minute to find out.
+  globalThis.window?.addEventListener('online', () =>
+    loggedInAccounts(accounts.all()).forEach(({ account }) => {
+      client.request('session.networkChanged', {}, account).catch(() => undefined);
+    })
+  );
   // Removals the backend finished at its start, whose session may remain:
   // told once, then forgotten.
   if (state.sessionsLeft?.length) {

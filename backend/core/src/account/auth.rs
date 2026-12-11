@@ -3458,6 +3458,7 @@ impl Inner {
             ended: eyeball::SharedObservable::new(false),
             unreachable: eyeball::SharedObservable::new(None),
             refused: eyeball::SharedObservable::new(false),
+            silence: eyeball::SharedObservable::new(super::stall::Silence::None),
             queue_gate: Default::default(),
             encryption_writes: Default::default(),
             restoring: Default::default(),
@@ -3784,6 +3785,13 @@ impl Inner {
             self.clone(),
             active.sync.clone(),
             active.ended.clone(),
+        )));
+        active.keep(spawn(super::stall::watch(
+            client.clone(),
+            active.sync.clone(),
+            active.silence.clone(),
+            self.host.clone(),
+            self.slot.clone(),
         )));
         active.keep(spawn(super::session::summary_task(
             self.clone(),

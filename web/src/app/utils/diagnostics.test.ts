@@ -7,6 +7,7 @@ import {
   mediaFailureCause,
   pseudonym,
   resetDiagnostics,
+  stallsReport,
   watchSyncDiagnostics,
 } from './diagnostics';
 
@@ -41,6 +42,24 @@ test('IDs are kept as pseudonyms: the same within the tab, and not the ID', () =
   );
   assert.equal(report.media.image.failed['http-5xx'], 1);
   assert.equal(report.media.image.broken.undecodable, 1);
+});
+
+test("a sync's stalls are reported under the account's pseudonym", () => {
+  const stall = {
+    at: Date.UTC(2026, 0, 2, 3, 4, 5),
+    lasted: 61_000,
+    sync: 'rooms' as const,
+    doing: 'waiting' as const,
+    failed: 2,
+    failure: 'noAnswer' as const,
+  };
+  const report = stallsReport([
+    { account: ACCOUNT, stalls: [stall] },
+    { account: '@writer:example.org', stalls: [] },
+  ]);
+  assert.deepEqual(report, [
+    { ...stall, at: '2026-01-02T03:04:05.000Z', account: pseudonym(ACCOUNT) },
+  ]);
 });
 
 test('the ring keeps the latest entries only', () => {

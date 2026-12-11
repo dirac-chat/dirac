@@ -478,6 +478,14 @@ impl Ui {
         }
     }
 
+    /// Takes in what comes for this long.
+    pub async fn pump_for(&mut self, time: Duration) {
+        let until = tokio::time::Instant::now() + time;
+        while tokio::time::Instant::now() < until {
+            self.pump(Duration::from_millis(50)).await;
+        }
+    }
+
     /// Takes in messages until `done` says so.
     pub async fn until<T>(&mut self, what: &str, done: impl FnMut(&mut Self) -> Option<T>) -> T {
         self.until_within(PATIENCE, what, done).await
@@ -807,6 +815,10 @@ pub enum Verdict {
     /// Closes the connection once the request is read, without an answer,
     /// as a link that drops would.
     Drop,
+    /// Passes it on, and answers with this status itself when the
+    /// homeserver has not answered within this time, as a proxy with a read
+    /// timeout does.
+    Within(std::time::Duration, u16),
     /// As `Edit`, with a function that may take its time: a test holds the
     /// homeserver's answer there until it lets it go.
     Later(LaterAnswer),
@@ -1144,7 +1156,12 @@ async fn relay(
     while let Verdict::Wait(later) = verdict {
         verdict = later.await;
     }
+    let mut within = None;
     let edit = match verdict {
+        Verdict::Within(time, status) => {
+            within = Some((time, status));
+            None
+        }
         Verdict::Answer(status, body) => return client.write_all(&response(status, &body)).await,
         Verdict::AnswerWith(status, headers, body) => {
             return client
@@ -1197,6 +1214,17 @@ async fn relay(
     forwarded.extend_from_slice(b"\r\nConnection: close");
     forwarded.extend_from_slice(&request[first_end..]);
     server.write_all(&forwarded).await?;
+    if let Some((time, status)) = within {
+        let mut first = [0; 8192];
+        let read = match tokio::time::timeout(time, server.read(&mut first)).await {
+            Ok(read) => read?,
+            Err(_) => {
+                let refusal = serde_json::json!({ "errcode": "M_UNKNOWN", "error": "timeout" });
+                return client.write_all(&response(status, &refusal)).await;
+            }
+        };
+        client.write_all(&first[..read]).await?;
+    }
     let Some(edit) = edit else {
         tokio::io::copy_bidirectional(&mut client, &mut server).await?;
         return Ok(());

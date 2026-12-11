@@ -657,6 +657,13 @@ commands! {
     /// A fetch the backend has under way answers it if it started after the
     /// ask; fails `network` when the homeserver could not be read.
     "profile.refresh" => ProfileRefresh(Empty) -> (), Account;
+    /// The device changed networks, or came back online: the connections to
+    /// the homeserver are left, and the sync asks again at once.
+    "session.networkChanged" => SessionNetworkChanged(Empty) -> (), Account;
+    /// The times nothing came from the homeserver although the sync ran, or
+    /// the sync was off, as noted on this device, oldest first: for a report
+    /// of a fault.
+    "session.syncStalls" => SessionSyncStalls(Empty) -> Vec<crate::session::SyncStall>, Account;
     /// The user gave input (a key, a click, a touch, the wheel) in a window
     /// that shows the account; a window tells it at most about once a
     /// minute. The account is online until it has had none for the idle

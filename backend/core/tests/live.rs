@@ -34,6 +34,9 @@ mod index_bursts;
 // Someone who uses Dirac is never offline for it.
 #[path = "live/whereabouts.rs"]
 mod whereabouts;
+// Messages keep coming while requests hang, are cut or are refused.
+#[path = "live/stall.rs"]
+mod stall;
 // The runtime of every `#[tokio::test]` here: the apps' (see the module).
 use support::tokio;
 

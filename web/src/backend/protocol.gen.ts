@@ -2735,10 +2735,11 @@ syncError?: string,
  */
 unreachable?: BackendError,
 /**
- * True while `sync` is `offline` because the homeserver has refused the
- * sync for about ten seconds and answered none since (busy, or down
- * behind a proxy that answers for it). The sync goes on asking; it is
- * shown offline at once, having been waited for already.
+ * True while `sync` is `offline` although the sync goes on asking,
+ * because the homeserver has refused it for about ten seconds and
+ * answered none since (busy, or down behind a proxy that answers for
+ * it), or because its answer is overdue: it is shown offline at once,
+ * having been waited for already.
  */
 refused: boolean,
 /**
@@ -2954,6 +2955,42 @@ limit: number, };
  * Values a search filter can take.
  */
 export type Suggestions = { items: Array<string>, stamp: SearchStamp, };
+
+/**
+ * A time nothing came from the homeserver although the sync ran, or the
+ * sync was off: only values from fixed lists, for a report of a fault.
+ */
+export type SyncStall = {
+/**
+ * When it began: milliseconds since 1970, UTC.
+ */
+at: number,
+/**
+ * How long it lasted, in milliseconds. Without it, it goes on, or went
+ * on when the app ended.
+ */
+lasted?: number, sync: SyncStallSync, doing: SyncStallDoing,
+/**
+ * How many requests failed meanwhile.
+ */
+failed: number,
+/**
+ * How the last of them failed.
+ */
+failure?: SyncStallFailure,
+/**
+ * The HTTP status it failed with.
+ */
+status?: number, };
+
+export type SyncStallDoing = "waiting" | "handling" | "off";
+
+export type SyncStallFailure = "noAnswer" | "connection" | "status" | "other";
+
+/**
+ * Which of an account's syncs stalled.
+ */
+export type SyncStallSync = "rooms" | "encryption" | "both";
 
 export type SyncState = "idle" | "running" | "error" | "offline";
 
@@ -3525,6 +3562,8 @@ export interface Commands {
   'profile.setDisplayName': { params: SetDisplayNameParams; result: null };
   'profile.setAvatar': { params: SetAvatarParams; result: null };
   'profile.refresh': { params: Empty; result: null };
+  'session.networkChanged': { params: Empty; result: null };
+  'session.syncStalls': { params: Empty; result: Array<SyncStall> };
   'presence.inUse': { params: Empty; result: null };
   'user.rooms': { params: UserParams; result: UserRooms };
   'user.ignore': { params: UsersParams; result: null };
@@ -3696,6 +3735,8 @@ export const COMMANDS = {
   'profile.setDisplayName': { scope: 'account' },
   'profile.setAvatar': { scope: 'account' },
   'profile.refresh': { scope: 'account' },
+  'session.networkChanged': { scope: 'account' },
+  'session.syncStalls': { scope: 'account' },
   'presence.inUse': { scope: 'account' },
   'user.rooms': { scope: 'account' },
   'user.ignore': { scope: 'account' },

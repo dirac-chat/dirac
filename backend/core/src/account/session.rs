@@ -48,7 +48,8 @@ pub(crate) const REFUSED_FOR: Duration = Duration::from_secs(10);
 /// The sync's state as the session shows it. `ended`: the homeserver ended
 /// the session, and the sync was stopped for it; the SDK may still name the
 /// answer that ended it as an error. `refused`: the homeserver has refused
-/// the sync for [`REFUSED_FOR`] and answered none since.
+/// the sync for [`REFUSED_FOR`] and answered none since, or the sync brings
+/// nothing for another reason ([`super::stall`]).
 fn sync_state(state: &State, ended: bool, refused: bool) -> (SyncState, Option<String>) {
     if ended {
         return (SyncState::Idle, None);
@@ -212,7 +213,7 @@ impl Active {
         let (sync, sync_error) = sync_state(
             &self.sync.state().get(),
             self.ended.get(),
-            self.refused.get(),
+            self.refused.get() || self.silence.get().is_silent(),
         );
         let reset = self.reset.get();
         let (room_list_loaded, room_count) = match self.room_list.loading_state().get() {
@@ -242,7 +243,8 @@ impl Active {
             unreachable: matches!(sync, SyncState::Offline | SyncState::Error)
                 .then(|| self.unreachable.get())
                 .flatten(),
-            refused: self.refused.get() && sync == SyncState::Offline,
+            refused: (self.refused.get() || self.silence.get() == super::stall::Silence::Overdue)
+                && sync == SyncState::Offline,
             room_list_loaded,
             room_count,
             recovery,
@@ -329,6 +331,7 @@ impl Active {
             boxed(self.identity_replaced.subscribe().map(|_| false)),
             boxed(self.unreachable.subscribe().map(|_| false)),
             boxed(self.refused.subscribe().map(|_| false)),
+            boxed(self.silence.subscribe().map(|_| false)),
             boxed(self.served_own_keys_answers.subscribe().map(|_| true)),
         ]);
         // Opening the client only needs the session and room list. Neither
@@ -872,6 +875,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
     let mut sync_states = active.sync.state();
     let mut ended = active.ended.subscribe();
     let mut refused = active.refused.subscribe();
+    let mut silence = active.silence.subscribe();
     let touches = active.touches();
     futures_util::pin_mut!(touches);
     let updates = async {
@@ -906,8 +910,11 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     notifications: sum.notifications.saturating_add(share.notifications),
                     mentions: sum.mentions.saturating_add(share.mentions),
                 });
-            let (sync, _) =
-                sync_state(&sync_states.get(), active.ended.get(), active.refused.get());
+            let (sync, _) = sync_state(
+                &sync_states.get(),
+                active.ended.get(),
+                active.refused.get() || active.silence.get().is_silent(),
+            );
             inner.update_summary(|s| {
                 s.sync = sync;
                 s.unread = unread;
@@ -921,6 +928,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                 }
                 Some(_) = ended.next() => recount = Some(HashSet::new()),
                 Some(_) = refused.next() => recount = Some(HashSet::new()),
+                Some(_) = silence.next() => recount = Some(HashSet::new()),
                 touch = touches.next() => {
                     let Some(touch) = touch else {
                         return;

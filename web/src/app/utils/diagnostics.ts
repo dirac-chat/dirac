@@ -10,6 +10,8 @@
  * nothing in it can be traced back to the ID.
  */
 
+import type { SyncStall } from '../../backend/protocol.gen';
+
 /** How many entries the ring keeps: the latest win. */
 export const DIAGNOSTICS_RING_SIZE = 400;
 
@@ -247,6 +249,21 @@ const build = () => ({
   version: typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : undefined,
   builtAt: Number(import.meta.env?.VITE_BUILD_TIME) || undefined,
 });
+
+/**
+ * The times an account's sync brought nothing, as its backend noted them
+ * (fixed values only), under the account's pseudonym.
+ */
+export const stallsReport = (
+  stalls: ReadonlyArray<{ account: string; stalls: readonly SyncStall[] }>
+) =>
+  stalls.flatMap(({ account, stalls: noted }) =>
+    noted.map(({ at, ...stall }) => ({
+      account: pseudonym(account),
+      at: new Date(at).toISOString(),
+      ...stall,
+    }))
+  );
 
 /**
  * Everything kept, as one object to copy. `lowered` is what the Android app

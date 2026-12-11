@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Text, Scroll, Switch, Button } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
@@ -7,13 +7,14 @@ import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
-import { useAccount, useStreamItem } from '../../../../backend/hooks';
+import { loggedInAccounts } from '../../../state/backend';
+import { useAccount, useBackend, useStreamItem, useStreamItems } from '../../../../backend/hooks';
 import { AsyncStatus, lastData, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { AccountDataList } from '../../common-settings/developer-tools/AccountDataList';
 import { useDeveloperAccountData } from '../../common-settings/developer-tools/useDeveloperAccountData';
 import { AccountDataEditor } from '../../common-settings/developer-tools/AccountDataEditor';
 import { copyAccessToken, showDeveloperTools } from '../../../../backend/accessTokenClipboard';
-import { diagnosticsReport } from '../../../utils/diagnostics';
+import { diagnosticsReport, stallsReport } from '../../../utils/diagnostics';
 import { objectUrlStats } from '../../../utils/media/objectUrls';
 import { getMediaCacheStats } from '../../../utils/media-cache';
 import { copyToClipboard } from '../../../utils/dom';
@@ -25,14 +26,19 @@ import {
 
 /**
  * What Copy Diagnostics copies: the tab's media, connection and read record
- * (`utils/diagnostics`), with what its media caches hold now, and in the
- * Android app the pushes that came at a lowered priority. No message text,
- * token or ID in the clear.
+ * (`utils/diagnostics`), with what its media caches hold now, when the
+ * accounts' syncs brought nothing (`stalls`), and in the Android app the
+ * pushes that came at a lowered priority. No message text, token or ID in the
+ * clear.
  */
-export const diagnosticsText = (lowered?: DowngradedPushes): string =>
+export const diagnosticsText = (
+  stalls: ReturnType<typeof stallsReport> = [],
+  lowered?: DowngradedPushes
+): string =>
   JSON.stringify(
     {
       ...diagnosticsReport(lowered),
+      syncStalls: stalls,
       objectUrls: objectUrlStats(),
       mediaCache: {
         thumbnail: getMediaCacheStats('thumbnail'),
@@ -44,6 +50,42 @@ export const diagnosticsText = (lowered?: DowngradedPushes): string =>
     null,
     2
   );
+
+/** How often the stalls are read again while the settings are open. */
+const STALLS_EVERY = 10_000;
+
+/** Every account's noted stalls, kept current while `shown`. */
+const useSyncStalls = (shown: boolean) => {
+  const client = useBackend();
+  const accounts = useStreamItems('accounts', {}, undefined);
+  const stalls = useRef<ReturnType<typeof stallsReport>>([]);
+  const ids = loggedInAccounts(accounts)
+    .map(({ account }) => account)
+    .join(' ');
+  useEffect(() => {
+    if (!shown) return undefined;
+    let gone = false;
+    const read = async () => {
+      const all = await Promise.all(
+        ids
+          .split(' ')
+          .filter(Boolean)
+          .map(async (account) => ({
+            account,
+            stalls: await client.request('session.syncStalls', {}, account).catch(() => []),
+          }))
+      );
+      if (!gone) stalls.current = stallsReport(all);
+    };
+    read();
+    const timer = window.setInterval(read, STALLS_EVERY);
+    return () => {
+      gone = true;
+      window.clearInterval(timer);
+    };
+  }, [client, ids, shown]);
+  return stalls;
+};
 
 type DeveloperToolsProps = {
   requestClose: () => void;
@@ -70,12 +112,14 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
     };
   }, [developerTools, account]);
   const [diagnosticsCopied, setDiagnosticsCopied] = useState<boolean>();
+  // Read ahead: a copy must follow the click at once.
+  const stalls = useSyncStalls(developerTools);
   const copyDiagnostics = async () => {
     // Copied without a wait elsewhere: a browser allows it only in the click.
     const lowered = androidNotifications()
       ? await downgradedPushes().catch(() => undefined)
       : undefined;
-    setDiagnosticsCopied(await copyToClipboard(diagnosticsText(lowered)));
+    setDiagnosticsCopied(await copyToClipboard(diagnosticsText(stalls.current, lowered)));
   };
   const [copyState, copy] = useAsyncCallback(
     useCallback(async () => {

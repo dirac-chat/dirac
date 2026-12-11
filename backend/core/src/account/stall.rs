@@ -1,0 +1,586 @@
+//! Watches that the syncs really bring something, and says so when they do
+//! not.
+//!
+//! A sync whose request nobody answers looks, from its state alone, like one
+//! that has nothing to bring: it runs. The SDK tells when an answer was due
+//! (`SyncService::health`), gives a silent request up then, and asks again
+//! over new connections. This shows the account as disconnected from
+//! moments after that until an answer comes, also after a sync that failed
+//! was started again and has not been answered yet; it asks at once when the
+//! device wakes up or changes networks, rather than wait for a dead
+//! connection to be found out; and it keeps a note of each stall for a
+//! report of a fault.
+
+use std::time::Duration;
+
+use dirac_protocol::session::{SyncStall, SyncStallDoing, SyncStallFailure, SyncStallSync};
+use eyeball::SharedObservable;
+use matrix_sdk::{
+    SyncFailure, SyncHealth, SyncPhase, ruma::MilliSecondsSinceUnixEpoch, ruma::time::Instant,
+    sleep::sleep,
+};
+use matrix_sdk_ui::sync_service::{State, SyncService, SyncServiceHealth};
+use std::sync::Arc;
+
+use crate::host::{Host, Update};
+
+/// What nothing from the syncs means for how the account is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Silence {
+    /// The syncs bring what there is, as far as anyone can tell.
+    #[default]
+    None,
+    /// The syncs run again after they could not, and none has been answered
+    /// yet.
+    Unproven,
+    /// An answer is overdue.
+    Overdue,
+}
+
+impl Silence {
+    pub(crate) fn is_silent(self) -> bool {
+        self != Self::None
+    }
+}
+
+/// How often the syncs are looked at.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// How long an answer must have been overdue before the account shows it.
+const SHOWN_AFTER: Duration = Duration::from_secs(3);
+
+/// How long the syncs must have been off before a note is kept of it.
+const NOTED_AFTER: Duration = Duration::from_secs(5);
+
+/// How much later than planned a look must come for this device to have been
+/// asleep, or the process suspended. A browser delays the timers of a page
+/// nobody looks at by up to a minute.
+const SLEPT: Duration = Duration::from_secs(if cfg!(target_family = "wasm") { 90 } else { 15 });
+
+/// How long an answer may be overdue, with nothing done about it, before
+/// the syncs are stopped and started again. They see to it themselves long
+/// before; this is for a fault in that.
+const STARTED_AGAIN_AFTER: Duration = Duration::from_secs(300);
+
+/// Where the notes of stalls are kept, newest last. Fixed fields from fixed
+/// lists only: nothing a homeserver or an error message said.
+const STALLS_KEY: &str = "diagnostics/sync-stalls";
+
+/// How many notes are kept, all accounts together.
+const STALLS_KEPT: usize = 60;
+
+fn now_ms() -> u64 {
+    MilliSecondsSinceUnixEpoch::now().get().into()
+}
+
+/// A stall under way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Going {
+    note: SyncStall,
+    since: Instant,
+    /// Its note is kept.
+    kept: bool,
+}
+
+/// What the looks at the syncs found, and what follows.
+#[derive(Debug, Default)]
+struct Watch {
+    /// The stall of each sync under way, and the syncs being off.
+    rooms: Option<Going>,
+    encryption: Option<Going>,
+    off: Option<Going>,
+    /// When the syncs were last seen off, until one is answered.
+    unproven: Option<Instant>,
+}
+
+/// What a look at the syncs calls for.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Look {
+    silence: Silence,
+    /// The notes to keep: of stalls that began, or ended.
+    notes: Vec<SyncStall>,
+}
+
+fn failure(health: &SyncHealth) -> (Option<SyncStallFailure>, Option<u16>) {
+    match health.failure {
+        None => (None, None),
+        Some(SyncFailure::NoAnswer) => (Some(SyncStallFailure::NoAnswer), None),
+        Some(SyncFailure::Connection) => (Some(SyncStallFailure::Connection), None),
+        Some(SyncFailure::Status(status)) => (Some(SyncStallFailure::Status), Some(status)),
+        Some(SyncFailure::Other) => (Some(SyncStallFailure::Other), None),
+    }
+}
+
+/// Follows one stall: begins it at `since` while there is one, and ends it
+/// when there is none anymore. Gives the notes to keep.
+fn follow(
+    going: &mut Option<Going>,
+    stalled: Option<(Instant, SyncStallDoing)>,
+    sync: SyncStallSync,
+    health: &SyncHealth,
+    keep_after: Duration,
+    now: Instant,
+    notes: &mut Vec<SyncStall>,
+) {
+    if let Some((since, doing)) = stalled {
+        let going = going.get_or_insert_with(|| {
+            let ago = now.saturating_duration_since(since);
+            Going {
+                note: SyncStall {
+                    at: now_ms().saturating_sub(ago.as_millis() as u64),
+                    lasted: None,
+                    sync,
+                    doing,
+                    failed: 0,
+                    failure: None,
+                    status: None,
+                },
+                since,
+                kept: false,
+            }
+        });
+        if health.failed > 0 {
+            going.note.failed = going.note.failed.max(health.failed);
+            (going.note.failure, going.note.status) = failure(health);
+        }
+        if !going.kept && now.saturating_duration_since(going.since) >= keep_after {
+            going.kept = true;
+            notes.push(going.note);
+        }
+    } else if let Some(mut ended) = going.take()
+        && ended.kept
+    {
+        let lasted = now.saturating_duration_since(ended.since);
+        ended.note.lasted = Some(lasted.as_millis() as u64);
+        notes.push(ended.note);
+    }
+}
+
+impl Watch {
+    /// Takes in how the syncs fare at `now`.
+    fn look(&mut self, state: &State, health: &SyncServiceHealth, now: Instant) -> Look {
+        let mut look = Look::default();
+        let runs = matches!(state, State::Running);
+        let off = matches!(state, State::Offline | State::Error(_));
+        if !runs && !off {
+            // Stopped by the app: whatever was under way is over with.
+            *self = Self::default();
+            return look;
+        }
+
+        if off {
+            self.unproven = Some(now);
+        } else if self
+            .unproven
+            .is_some_and(|since| health.room_list.answered.is_some_and(|at| at > since))
+        {
+            self.unproven = None;
+        }
+
+        let overdue = |health: &SyncHealth| {
+            let overdue = health.overdue(now).filter(|_| runs)?;
+            let doing = match health.phase {
+                SyncPhase::Stopped => return None,
+                SyncPhase::Waiting => SyncStallDoing::Waiting,
+                SyncPhase::Handling => SyncStallDoing::Handling,
+            };
+            Some((now.checked_sub(overdue)?, doing))
+        };
+        let rooms = overdue(&health.room_list);
+        let encryption = overdue(&health.encryption);
+        let shown = |stalled: &Option<(Instant, SyncStallDoing)>| {
+            stalled.as_ref().is_some_and(|(since, doing)| {
+                *doing == SyncStallDoing::Waiting
+                    && now.saturating_duration_since(*since) >= SHOWN_AFTER
+            })
+        };
+        look.silence = if shown(&rooms) || shown(&encryption) {
+            Silence::Overdue
+        } else if self.unproven.is_some() {
+            Silence::Unproven
+        } else {
+            Silence::None
+        };
+
+        let notes = &mut look.notes;
+        follow(
+            &mut self.rooms,
+            rooms,
+            SyncStallSync::Rooms,
+            &health.room_list,
+            SHOWN_AFTER,
+            now,
+            notes,
+        );
+        follow(
+            &mut self.encryption,
+            encryption,
+            SyncStallSync::Encryption,
+            &health.encryption,
+            SHOWN_AFTER,
+            now,
+            notes,
+        );
+        // While the syncs are off, and until one is answered again.
+        let since = self.off.map_or(now, |off| off.since);
+        let unproven = self.unproven.map(|_| (since, SyncStallDoing::Off));
+        let last = if health.room_list.failed >= health.encryption.failed {
+            &health.room_list
+        } else {
+            &health.encryption
+        };
+        follow(
+            &mut self.off,
+            unproven,
+            SyncStallSync::Both,
+            last,
+            NOTED_AFTER,
+            now,
+            notes,
+        );
+        look
+    }
+}
+
+/// Notes as stored: the slot (this device's own random ID for the account)
+/// with the stall.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct StallNote {
+    slot: String,
+    #[serde(flatten)]
+    stall: SyncStall,
+}
+
+fn stored_notes(stored: Option<&str>) -> Vec<StallNote> {
+    let entries: Vec<serde_json::Value> = stored
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+    entries
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .collect()
+}
+
+/// Keeps `stall` for `slot`: in place of its note from when it began, if
+/// that is still there.
+fn keep_note(mut notes: Vec<StallNote>, slot: &str, stall: SyncStall) -> Vec<StallNote> {
+    let same = notes.iter_mut().rev().find(|note| {
+        note.slot == slot
+            && note.stall.at == stall.at
+            && note.stall.sync == stall.sync
+            && note.stall.lasted.is_none()
+    });
+    if let Some(note) = same {
+        note.stall = stall;
+    } else {
+        notes.push(StallNote {
+            slot: slot.to_owned(),
+            stall,
+        });
+    }
+    let drop = notes.len().saturating_sub(STALLS_KEPT);
+    notes.drain(..drop);
+    notes
+}
+
+async fn note(host: &dyn Host, slot: &str, stall: SyncStall) {
+    let slot = slot.to_owned();
+    let noted = host
+        .update(
+            STALLS_KEY,
+            Box::new(move |stored: Option<String>| {
+                let notes = keep_note(stored_notes(stored.as_deref()), &slot, stall);
+                match serde_json::to_string(&notes) {
+                    Ok(json) => Update::Set(json),
+                    Err(_) => Update::Remove,
+                }
+            }),
+        )
+        .await;
+    if let Err(error) = noted {
+        tracing::debug!(%error, "could not keep the note of a stall");
+    }
+}
+
+/// The stalls noted for `slot`, oldest first.
+pub(crate) async fn noted(host: &dyn Host, slot: &str) -> Vec<SyncStall> {
+    let stored = host.load(STALLS_KEY).await.ok().flatten();
+    stored_notes(stored.as_deref())
+        .into_iter()
+        .filter(|note| note.slot == slot)
+        .map(|note| note.stall)
+        .collect()
+}
+
+/// The address this device would send from: another one means another
+/// network, where the connections made before are dead. Nothing is sent to
+/// find it out, and the addresses asked about exist nowhere.
+#[cfg(not(target_family = "wasm"))]
+fn own_address() -> Option<std::net::IpAddr> {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+    let from = |own: SocketAddr, to: SocketAddr| {
+        let socket = UdpSocket::bind(own).ok()?;
+        socket.connect(to).ok()?;
+        let address = socket.local_addr().ok()?.ip();
+        (!address.is_unspecified() && !address.is_loopback()).then_some(address)
+    };
+    from(
+        (Ipv4Addr::UNSPECIFIED, 0).into(),
+        (Ipv4Addr::new(192, 0, 2, 1), 9).into(),
+    )
+    .or_else(|| {
+        from(
+            (Ipv6Addr::UNSPECIFIED, 0).into(),
+            (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1), 9).into(),
+        )
+    })
+}
+
+/// A browser tells the page instead, which asks with
+/// `session.networkChanged`.
+#[cfg(target_family = "wasm")]
+fn own_address() -> Option<std::net::IpAddr> {
+    None
+}
+
+/// Whether the network changed from the last address known to `now`: the
+/// first one found, and losing the network, are no change.
+fn changed_network(last: &mut Option<std::net::IpAddr>, now: Option<std::net::IpAddr>) -> bool {
+    let Some(now) = now else { return false };
+    last.replace(now).is_some_and(|last| last != now)
+}
+
+/// Watches `sync` for as long as the account runs, and sets `silence`.
+pub(crate) async fn watch(
+    client: matrix_sdk::Client,
+    sync: Arc<SyncService>,
+    silence: SharedObservable<Silence>,
+    host: Arc<dyn Host>,
+    slot: String,
+) {
+    let mut states = sync.state();
+    let mut watch = Watch::default();
+    let mut address = own_address();
+    let mut started_again = Instant::now();
+    let (mut looked, mut looked_ms) = (Instant::now(), now_ms());
+    loop {
+        let state = states.get();
+        let runs = matches!(state, State::Running | State::Offline | State::Error(_));
+        let look = watch.look(&state, &sync.health(), Instant::now());
+        silence.set_if_not_eq(look.silence);
+        for stall in look.notes {
+            tracing::warn!(?stall, "the sync stalled");
+            note(&*host, &slot, stall).await;
+        }
+        if !runs {
+            if states.next().await.is_none() {
+                return;
+            }
+            // Started again, perhaps much later: nothing to make up for.
+            address = own_address();
+            (looked, looked_ms) = (Instant::now(), now_ms());
+            continue;
+        }
+
+        let stuck = sync.health();
+        if matches!(state, State::Running)
+            && [stuck.room_list, stuck.encryption].iter().any(|health| {
+                health.phase == SyncPhase::Waiting
+                    && health.overdue(Instant::now()) >= Some(STARTED_AGAIN_AFTER)
+            })
+            && started_again.elapsed() >= STARTED_AGAIN_AFTER
+        {
+            tracing::error!("the sync got no answer for minutes; starting it again");
+            started_again = Instant::now();
+            sync.stop().await;
+            sync.start().await;
+        }
+
+        tokio::select! {
+            next = states.next() => {
+                if next.is_none() {
+                    return;
+                }
+            }
+            () = sleep(LOOK_EVERY) => {}
+        }
+
+        // By the clock on the wall as well: some systems stop the other one
+        // while they sleep.
+        let late = looked
+            .elapsed()
+            .max(Duration::from_millis(now_ms().saturating_sub(looked_ms)));
+        let slept = late >= SLEPT;
+        let moved = changed_network(&mut address, own_address());
+        (looked, looked_ms) = (Instant::now(), now_ms());
+        if slept || moved {
+            tracing::info!(slept, moved, "leaving the connections to the homeserver");
+            client.renew_sync();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SECOND: Duration = Duration::from_secs(1);
+
+    fn waiting(due: Instant) -> SyncHealth {
+        SyncHealth {
+            phase: SyncPhase::Waiting,
+            due: Some(due),
+            ..Default::default()
+        }
+    }
+
+    fn both(health: SyncHealth) -> SyncServiceHealth {
+        SyncServiceHealth {
+            room_list: health,
+            encryption: health,
+        }
+    }
+
+    #[test]
+    fn an_answer_that_is_not_due_yet_is_no_silence() {
+        let now = Instant::now();
+        let mut watch = Watch::default();
+        let look = watch.look(&State::Running, &both(waiting(now + SECOND * 20)), now);
+        assert_eq!(look, Look::default());
+    }
+
+    #[test]
+    fn an_overdue_answer_is_shown_and_noted_until_it_comes() {
+        let due = Instant::now();
+        let mut watch = Watch::default();
+        let mut health = SyncServiceHealth {
+            room_list: waiting(due),
+            encryption: waiting(due + SECOND * 60),
+        };
+        // Overdue by a moment, which no one is told about.
+        let look = watch.look(&State::Running, &health, due + SECOND);
+        assert_eq!(look, Look::default());
+        health.room_list.failed = 1;
+        health.room_list.failure = Some(SyncFailure::NoAnswer);
+        let look = watch.look(&State::Running, &health, due + SECOND * 4);
+        assert_eq!(look.silence, Silence::Overdue);
+        let [began] = look.notes[..] else {
+            panic!("one note: {:?}", look.notes)
+        };
+        assert_eq!(began.lasted, None);
+        assert_eq!(began.sync, SyncStallSync::Rooms);
+        assert_eq!(began.doing, SyncStallDoing::Waiting);
+        assert_eq!(began.failure, Some(SyncStallFailure::NoAnswer));
+        // Noted once.
+        let look = watch.look(&State::Running, &health, due + SECOND * 5);
+        assert_eq!((look.silence, look.notes.len()), (Silence::Overdue, 0));
+        // The answer.
+        health.room_list = SyncHealth {
+            answered: Some(due + SECOND * 8),
+            ..waiting(due + SECOND * 60)
+        };
+        let look = watch.look(&State::Running, &health, due + SECOND * 9);
+        assert_eq!(look.silence, Silence::None);
+        assert_eq!(
+            look.notes,
+            [SyncStall {
+                lasted: Some(9_000),
+                ..began
+            }]
+        );
+    }
+
+    #[test]
+    fn a_sync_started_again_proves_itself_by_an_answer() {
+        let start = Instant::now();
+        let mut watch = Watch::default();
+        let health = both(waiting(start + SECOND * 60));
+        let look = watch.look(&State::Offline, &health, start);
+        assert_eq!(look.silence, Silence::Unproven);
+        // It runs, says the SDK.
+        let look = watch.look(&State::Running, &health, start + SECOND);
+        assert_eq!(look.silence, Silence::Unproven);
+        // Off and on again for longer than a moment: one outage.
+        watch.look(&State::Offline, &health, start + SECOND * 4);
+        let look = watch.look(&State::Running, &health, start + SECOND * 6);
+        assert_eq!(look.notes.len(), 1);
+        assert_eq!(look.notes[0].doing, SyncStallDoing::Off);
+        let mut answered = health;
+        answered.room_list.answered = Some(start + SECOND * 7);
+        let look = watch.look(&State::Running, &answered, start + SECOND * 8);
+        assert_eq!(look.silence, Silence::None);
+        assert_eq!(look.notes.len(), 1);
+        assert_eq!(look.notes[0].lasted, Some(8_000));
+    }
+
+    #[test]
+    fn handling_an_answer_for_long_is_noted_and_not_called_disconnected() {
+        let due = Instant::now();
+        let mut watch = Watch::default();
+        let health = both(SyncHealth {
+            phase: SyncPhase::Handling,
+            ..waiting(due)
+        });
+        let look = watch.look(&State::Running, &health, due + SECOND * 5);
+        assert_eq!(look.silence, Silence::None);
+        assert_eq!(look.notes.len(), 2);
+        assert_eq!(look.notes[0].doing, SyncStallDoing::Handling);
+    }
+
+    #[test]
+    fn a_sync_the_app_stopped_is_not_silent() {
+        let due = Instant::now();
+        let mut watch = Watch::default();
+        let health = both(waiting(due));
+        let look = watch.look(&State::Running, &health, due + SECOND * 9);
+        assert_eq!(look.silence, Silence::Overdue);
+        let look = watch.look(&State::Idle, &health, due + SECOND * 10);
+        assert_eq!(look, Look::default());
+    }
+
+    #[test]
+    fn notes_are_kept_in_place_and_the_oldest_go() {
+        let stall = |at| SyncStall {
+            at,
+            lasted: None,
+            sync: SyncStallSync::Rooms,
+            doing: SyncStallDoing::Waiting,
+            failed: 0,
+            failure: None,
+            status: None,
+        };
+        let mut notes = Vec::new();
+        for at in 0..STALLS_KEPT as u64 + 5 {
+            notes = keep_note(notes, "abc", stall(at));
+        }
+        assert_eq!(notes.len(), STALLS_KEPT);
+        assert_eq!(notes[0].stall.at, 5);
+        let last = STALLS_KEPT as u64 + 4;
+        notes = keep_note(
+            notes,
+            "abc",
+            SyncStall {
+                lasted: Some(7),
+                ..stall(last)
+            },
+        );
+        assert_eq!(notes.len(), STALLS_KEPT);
+        assert_eq!(notes.last().unwrap().stall.lasted, Some(7));
+        let json = serde_json::to_string(&notes).unwrap();
+        assert_eq!(stored_notes(Some(&json)), notes);
+        assert!(stored_notes(Some("not json")).is_empty());
+    }
+
+    #[test]
+    fn another_address_is_another_network() {
+        let address = |last: u8| Some(std::net::Ipv4Addr::new(198, 51, 100, last).into());
+        let mut last = None;
+        assert!(!changed_network(&mut last, None));
+        assert!(!changed_network(&mut last, address(1)));
+        assert!(!changed_network(&mut last, address(1)));
+        // Gone for a while, and back as it was.
+        assert!(!changed_network(&mut last, None));
+        assert!(!changed_network(&mut last, address(1)));
+        assert!(changed_network(&mut last, address(2)));
+    }
+}

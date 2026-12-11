@@ -187,7 +187,8 @@ pub(crate) fn configure_where(
     let builder = builder
         .http_client(client_where(https_only, proxy.clone(), false)?)
         .http_client_for_bodies(client_where(https_only, proxy.clone(), true)?);
-    // The same two again, with no connection open yet ([`fresh_for_push`]).
+    // The same two again, with no connection open yet ([`fresh_for_push`],
+    // [`matrix_sdk::Client::renew_sync`]).
     let builder = builder.renew_http_clients_with(move || {
         Some((
             client_where(https_only, proxy.clone(), false).ok()?,

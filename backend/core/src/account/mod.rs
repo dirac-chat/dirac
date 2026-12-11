@@ -55,6 +55,7 @@ pub(crate) mod search;
 mod send_queue;
 mod session;
 mod spaces;
+mod stall;
 mod threads;
 mod timeline;
 mod typing;
@@ -345,6 +346,9 @@ pub(crate) struct Active {
     /// (`summary_task`): the sync goes on asking, and the session shows it
     /// offline meanwhile.
     pub refused: SharedObservable<bool>,
+    /// Whether the syncs, although they run, bring nothing (`stall::watch`):
+    /// the session shows them offline meanwhile.
+    pub silence: SharedObservable<stall::Silence>,
     /// What may start the send queue, and what may add to it.
     pub queue_gate: Arc<send_queue::Gate>,
     /// Wakes `send_queue::finish_encryption_writes` when a write of a room's
@@ -1968,6 +1972,13 @@ impl Inner {
             }),
             Request::ProfileRefresh(_) => op!(reply::<dirac_protocol::ProfileRefresh>(
                 self.bound(bound).await?.refresh_profile().await?
+            )),
+            Request::SessionNetworkChanged(_) => op!({
+                self.bound(bound).await?.client.renew_sync();
+                reply::<dirac_protocol::SessionNetworkChanged>(())
+            }),
+            Request::SessionSyncStalls(_) => op!(reply::<dirac_protocol::SessionSyncStalls>(
+                stall::noted(&*self.host, &self.slot).await
             )),
             Request::AccountClearCache(_) => op!({
                 // Only for the session the asker is bound to, let go at once,

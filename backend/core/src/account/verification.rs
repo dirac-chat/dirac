@@ -783,10 +783,24 @@ impl Verifications {
         client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, client: Client| {
             let this = this.upgrade();
             async move {
-                if let Some(this) = this
-                    && is_request_to(&client, &event)
-                {
+                let Some(this) = this else { return };
+                if !is_request_to(&client, &event) {
+                    return;
+                }
+                let known = client
+                    .encryption()
+                    .get_verification_request(&event.sender, &event.event_id)
+                    .await
+                    .is_some();
+                if known {
                     this.take_room_request(&client, &event).await;
+                } else {
+                    // Aside: it asks the homeserver for keys, and the sync
+                    // waits for its handlers.
+                    let taking = this.clone();
+                    this.keep(spawn(async move {
+                        taking.take_room_request(&client, &event).await;
+                    }));
                 }
             }
         });

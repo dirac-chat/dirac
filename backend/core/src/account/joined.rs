@@ -7,8 +7,8 @@
 //! to the room shortly before then comes through no sync. So once per join
 //! the device reads where the room ends on the homeserver, as far as
 //! `LOOK_BACK` events before this join (`PAGES` reads at most), fills the
-//! event cache from the join on when the sync left the join out, and hands
-//! on from the events before this join only what it acts on:
+//! event cache when the sync left out the join or what came just before it,
+//! and hands on from the events before this join only what it acts on:
 //!
 //! - a verification request to the account, within its lifetime
 //!   (`Verifications::take_in_history`, which takes an encrypted one once its
@@ -241,19 +241,23 @@ impl Active {
             from = older.end;
             pages += 1;
         }
-        // The device holds the room from the join on, as the sync would have
-        // brought it: Continuwuity's answer that crosses the join can leave
-        // the join out, and the room list and the timeline read the event
-        // cache.
+        // The device holds the room from the join on and what was said just
+        // before it, whichever the sync brought: Continuwuity's answer that
+        // crosses the join can leave the join out, and Tuwunel gives a room
+        // just joined the join alone. The room list and the timeline read
+        // the event cache.
         if let Some((cache, _handles)) = crate::util::room_event_cache(&room).await {
-            let held = cache
+            let (mut join_held, mut more_held) = (false, before.is_empty());
+            cache
                 .rfind_map_event_in_memory_by(|event| {
-                    (event.event_id() == Some(&*join_id)).then_some(())
+                    let id = event.event_id();
+                    join_held |= id == Some(&*join_id);
+                    more_held |= id.is_some() && before.iter().any(|b| b.event_id() == id);
+                    (join_held && more_held).then_some(())
                 })
                 .await
-                .context("reading what the room holds")?
-                .is_some();
-            if !held {
+                .context("reading what the room holds")?;
+            if !(join_held && more_held) {
                 let _ = cache
                     .pagination()
                     .run_backwards_once(LOOK_BACK as u16)

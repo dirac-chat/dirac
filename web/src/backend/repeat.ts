@@ -168,6 +168,8 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'profile.setDisplayName': 'repeat',
   'profile.setAvatar': 'repeat',
   'profile.refresh': 'repeat',
+  'session.networkChanged': 'repeat',
+  'session.syncStalls': 'read',
   // It records when the user last gave input.
   'presence.inUse': 'repeat',
   'user.rooms': 'read',

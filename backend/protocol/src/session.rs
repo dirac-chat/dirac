@@ -22,10 +22,11 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unreachable: Option<crate::BackendError>,
-    /// True while `sync` is `offline` because the homeserver has refused the
-    /// sync for about ten seconds and answered none since (busy, or down
-    /// behind a proxy that answers for it). The sync goes on asking; it is
-    /// shown offline at once, having been waited for already.
+    /// True while `sync` is `offline` although the sync goes on asking,
+    /// because the homeserver has refused it for about ten seconds and
+    /// answered none since (busy, or down behind a proxy that answers for
+    /// it), or because its answer is overdue: it is shown offline at once,
+    /// having been waited for already.
     #[serde(default)]
     pub refused: bool,
     /// False until the first sync response has been applied. A room list
@@ -112,6 +113,64 @@ pub enum SyncState {
     Error,
     /// The server is unreachable; the backend polls until it is back.
     Offline,
+}
+
+/// A time nothing came from the homeserver although the sync ran, or the
+/// sync was off: only values from fixed lists, for a report of a fault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStall {
+    /// When it began: milliseconds since 1970, UTC.
+    pub at: u64,
+    /// How long it lasted, in milliseconds. Without it, it goes on, or went
+    /// on when the app ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub lasted: Option<u64>,
+    pub sync: SyncStallSync,
+    pub doing: SyncStallDoing,
+    /// How many requests failed meanwhile.
+    pub failed: u32,
+    /// How the last of them failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failure: Option<SyncStallFailure>,
+    /// The HTTP status it failed with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub status: Option<u16>,
+}
+
+/// Which of an account's syncs stalled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncStallSync {
+    /// The one that brings rooms and messages.
+    Rooms,
+    /// The one that brings room keys and other devices' requests.
+    Encryption,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncStallDoing {
+    /// It waited for an answer that was overdue.
+    Waiting,
+    /// It took long to handle an answer.
+    Handling,
+    /// It was off: the homeserver could not be reached, and no sync had
+    /// been answered since.
+    Off,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncStallFailure {
+    NoAnswer,
+    Connection,
+    Status,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
