@@ -19,6 +19,8 @@
 //   holds back, told without its text and then shown with it once the key
 //   came;
 // - a message deleted before its push arrived: nothing shown;
+// - a chat the account reads on another device as it is written: nothing
+//   posted, not even for a moment, and what it showed before goes;
 // - an invitation to each account;
 // - a room becomes read when its message is on screen (after a tap on its
 //   notification, from a closed app and from one in the background), and
@@ -1013,6 +1015,47 @@ const cases = async (holder, sender) => {
       secondColor
     );
   }
+
+  // The account reads the chat on another device as it is written: the app,
+  // closed, posts nothing, not even for a moment (Android's event log names
+  // every notification posted), and what it showed of the chat before goes.
+  // A message left unread there is shown.
+  await closeIfRunning();
+  await mine.readUpTo(direct, await writer.send(direct, 'Opening this one elsewhere'));
+  await until(
+    'the notifications of a chat read elsewhere to go',
+    async () => {
+      const at = records().find(roomRecord(me, direct));
+      if (at) await mine.readUpTo(direct, await writer.send(direct, 'And this one'));
+      return !at;
+    },
+    DELIVERY
+  );
+  await closeIfRunning();
+  adb('logcat', '-b', 'events', '-c');
+  const along = ['Reading along', 'Still reading along', 'And along'];
+  for (const [i, body] of along.entries()) {
+    const event = await writer.send(direct, body);
+    await sleep(i * 400);
+    await mine.readUpTo(direct, event);
+  }
+  await until(
+    'the pushes of what was read elsewhere',
+    async () =>
+      adb('logcat', '-d').split('a push was handled outcome=Nothing').length - 1 >= along.length,
+    DELIVERY
+  );
+  await sleep(5_000);
+  const posted = () =>
+    adb('logcat', '-b', 'events', '-d')
+      .split('\n')
+      .filter((line) => line.includes('notification_enqueue') && line.includes(`${me}|${direct}`));
+  assert.deepEqual(posted(), [], 'alerted for a chat being read on another device');
+  passed('read on another device as it came: nothing posted');
+  await writer.send(direct, 'Where did you go?');
+  await shown('a message left unread on the other device', saying('Where did you go?'));
+  assert.ok(posted().length > 0, "the event log names the chat's notifications");
+  passed('left unread on the other device: shown');
 
   // A mention in a group room.
   await closeIfRunning();

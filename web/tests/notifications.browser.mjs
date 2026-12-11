@@ -2,17 +2,18 @@
 // direct message is announced with a sound, a room that is on screen stays
 // quiet, an ordinary room announces messages and polls that name the user,
 // an invitation is announced, a message written before an invitation was
-// accepted is not announced after it, two tabs announce an event once, and
-// the tab's icon follows the unread state, and a notification shows the
-// avatar of its chat or room, also when that comes late. It needs what the `app` suite
-// needs, and four accounts.
+// accepted is not announced after it, what the account reads on another
+// device is neither announced nor left on the screen, two tabs announce an
+// event once, the tab's icon follows the unread state, and a notification
+// shows the avatar of its chat or room, also when that comes late. It needs
+// what the `app` suite needs, and four accounts.
 //
 // The browser's notifications and sounds are replaced by recorders, so the
 // suite sees what the app asks for without a notification service.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, png } from './support/homeserver.mjs';
+import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -33,6 +34,26 @@ const PATIENCE = { timeout: 60_000 };
 
 const errors = [];
 const consoleLines = [];
+
+// The test homeserver is the app's only and default one, so that no step of
+// the suite looks up a public homeserver.
+const onlyOurs = (context) =>
+  context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+const logIn = async (page, account) => {
+  await page.goto(loginUrl);
+  await page.locator('input[name="usernameInput"]').fill(account.user);
+  await page.locator('input[name="passwordInput"]').fill(account.password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+};
 
 /** What a page asked the browser to show and to play. */
 const recorded = (page) =>
@@ -103,10 +124,7 @@ const run = async (context, page) => {
   await friend.setState(lounge, 'm.room.avatar', '', { url: loungeAvatar });
   await friend.send(lounge, 'before anyone looked');
 
-  await page.goto(loginUrl);
-  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
-  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await logIn(page, accounts[0]);
   await page.locator(`[data-room-id="${lounge}"]`).waitFor(PATIENCE);
 
   // What was there before the app came up is not announced.
@@ -289,6 +307,71 @@ const run = async (context, page) => {
   await page.waitForTimeout(3000);
   await page.goto(`${base}/#/home/`);
 
+  // The account is in the chat on another device. The notification of what
+  // it has not read goes once it does; what it reads there as it comes is
+  // never announced here, with no sound; and one it leaves unread there is.
+  const unseen = await friend.send(chat, 'on your phone?');
+  await eventually(async () => (await announced(unseen)) > 0, PATIENCE);
+  const isClosed = (eventId) =>
+    page.evaluate(
+      (tag) => window.testNotifications.findLast((n) => n.tag === tag).closed === true,
+      `${me.userId}:${eventId}`
+    );
+  assert.equal(await isClosed(unseen), false);
+  await me.readUpTo(chat, unseen);
+  await eventually(() => isClosed(unseen), PATIENCE);
+  await page.waitForTimeout(2000);
+  const soundsBefore = (await recorded(page)).sounds.length;
+  const along = [];
+  for (const delay of [0, 150, 600]) {
+    const eventId = await friend.send(chat, `reading along ${delay}`);
+    await page.waitForTimeout(delay);
+    await me.readUpTo(chat, eventId);
+    along.push(eventId);
+  }
+  await page.waitForTimeout(4000);
+  for (const eventId of along) assert.equal(await announced(eventId), 0);
+  assert.equal((await recorded(page)).sounds.length, soundsBefore);
+  const left = await friend.send(chat, 'and now?');
+  await eventually(async () => (await announced(left)) > 0, PATIENCE);
+  await me.readUpTo(chat, left);
+
+  // The same with Dirac itself on the other device: the user is at its
+  // window, in the chat, and then no longer at that window.
+  const elsewhere = await context.browser().newContext();
+  await onlyOurs(elsewhere);
+  const desk = await elsewhere.newPage();
+  await goOnUnverified(desk);
+  await logIn(desk, accounts[0]);
+  await desk.locator(`[data-room-id="${lounge}"]`).waitFor(PATIENCE);
+  await desk.goto(`${base}/#/direct/${encodeURIComponent(chat)}/`);
+  const deskRows = desk.getByTestId('timeline');
+  await deskRows.getByText('and now?').waitFor(PATIENCE);
+  await desk.getByRole('textbox').last().click();
+  // Its first read of the chat, after which the others know the user is there.
+  await friend.send(chat, 'at your desk?');
+  await deskRows.getByText('at your desk?').waitFor(PATIENCE);
+  await page.waitForTimeout(4000);
+  const heard = (await recorded(page)).sounds.length;
+  const talk = [];
+  for (let i = 0; i < 5; i += 1) {
+    talk.push(await friend.send(chat, `talking ${i}`));
+    await page.waitForTimeout(i % 2 ? 1200 : 200);
+  }
+  await page.waitForTimeout(4000);
+  for (const eventId of talk) {
+    assert.equal(await announced(eventId), 0, 'announced while the user chats at another device');
+  }
+  assert.equal((await recorded(page)).sounds.length, heard);
+  await desk.evaluate(() => {
+    document.hasFocus = () => false;
+    window.dispatchEvent(new Event('blur'));
+  });
+  const gone = await friend.send(chat, 'still at your desk?');
+  await eventually(async () => (await announced(gone)) > 0, PATIENCE);
+  await elsewhere.close();
+  await me.readUpTo(chat, gone);
+
   // In two tabs, an event is still announced once.
   const second = await context.newPage();
   await second.goto(`${base}/#/home/`);
@@ -429,7 +512,8 @@ const run = async (context, page) => {
     .waitFor(PATIENCE);
   const latest = page.getByText('Jump to Latest', { exact: true });
   await eventually(async () => {
-    if (await latest.isVisible()) await latest.click(PATIENCE);
+    // It can go by itself before the click, once the end is on screen.
+    if (await latest.isVisible()) await latest.click({ timeout: 2000 }).catch(() => undefined);
     return !/unread|highlight/.test(await icon());
   }, PATIENCE);
 
@@ -626,18 +710,7 @@ const run = async (context, page) => {
 
 try {
   const context = await browser.newContext();
-  // The test homeserver is the app's only and default one, so that no step
-  // of the suite looks up a public homeserver.
-  await context.route('**/config.json', (route) =>
-    route.fulfill({
-      json: {
-        defaultHomeserver: 0,
-        homeserverList: [homeserver],
-        allowCustomHomeservers: false,
-        hashRouter: { enabled: true, basename: '/' },
-      },
-    })
-  );
+  await onlyOurs(context);
   await context.addInitScript(() => {
     window.testNotifications = [];
     window.testSounds = [];

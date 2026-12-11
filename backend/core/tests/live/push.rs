@@ -17,6 +17,10 @@ use dirac_core::{
     push::{CatchUpRooms, Push, PushOutcome},
 };
 
+// Silence on the devices the user is not at.
+#[path = "elsewhere.rs"]
+mod elsewhere;
+
 const APP_ID: &str = "chat.dirac.dev";
 const NOWHERE: &str = "https://push.dirac.invalid/_matrix/push/v1/notify";
 

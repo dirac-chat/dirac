@@ -16,6 +16,7 @@ mod crypto;
 mod devices;
 #[cfg(not(target_family = "wasm"))]
 mod download;
+mod elsewhere;
 mod emoji;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod notification_avatars;
@@ -369,6 +370,8 @@ pub(crate) struct Active {
     pub recency: recency::Recency,
     /// The user's own typing notices.
     pub own_typing: typing::OwnTyping,
+    /// Where the account's other devices show the user.
+    pub elsewhere: Arc<elsewhere::Elsewhere>,
     /// The account's pusher on its homeserver.
     pub pusher: pushers::Pusher,
     /// What the sync and the pushes told the user about.

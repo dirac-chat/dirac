@@ -49,11 +49,13 @@ use matrix_sdk::{
     Room, RoomState,
     config::RequestConfig,
     deserialized_responses::{EncryptionInfo, TimelineEvent},
+    ruma::api::client::sync::sync_events::msc4186 as http,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-        events::{AnySyncTimelineEvent, room::member::StrippedRoomMemberEvent},
+        EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, assign,
+        events::{AnySyncTimelineEvent, StateEventType, room::member::StrippedRoomMemberEvent},
         serde::Raw,
         time::Instant,
+        uint,
     },
 };
 use matrix_sdk_ui::{
@@ -93,6 +95,16 @@ const LOOKS_FOR_REQUEST: usize = 2;
 
 /// How long an event fetched again, once its key arrived, may take.
 const REFETCH_PATIENCE: Duration = Duration::from_secs(15);
+
+/// How long after a push came the account's read of its event on another
+/// device is waited for, where the user was in its room on one lately
+/// (`elsewhere`): the phone often has the event before that device showed it.
+const READ_WAIT: Duration = Duration::from_millis(1500);
+
+/// How many of the notifications told before are checked against the
+/// receipts when a push comes, the newest; and how often at most.
+const TIDIED: usize = 16;
+const TIDY_BETWEEN: Duration = Duration::from_secs(20);
 
 const ENCRYPTED: &str = "m.room.encrypted";
 
@@ -241,6 +253,12 @@ pub(crate) struct Pushes {
     /// handed over again before a notifier acknowledged them: an
     /// invitation has no event this device can fetch again.
     invites: Mutex<std::collections::VecDeque<Notification>>,
+    /// Held while a push waits for a read on another device: one small sync
+    /// at a time.
+    reading: tokio::sync::Mutex<()>,
+    /// When what was told before was last checked against the receipts
+    /// (`Active::tidy`).
+    tidied: Mutex<Option<Instant>>,
 }
 
 /// How many invitations told by a push are kept to tell again.
@@ -271,6 +289,8 @@ impl Pushes {
             acked: Default::default(),
             wake: Default::default(),
             invites: Default::default(),
+            reading: Default::default(),
+            tidied: Default::default(),
             posted: Default::default(),
             posted_loaded: Default::default(),
             posted_in: AtomicBool::new(false),
@@ -803,6 +823,16 @@ impl Order {
         }
     }
 
+    /// Whether anything of the room has a place.
+    pub(crate) fn holds(&self, room_id: &RoomId) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .under_way
+            .values()
+            .any(|room| room.as_deref() == Some(room_id))
+    }
+
     /// Whether a push before `place` that it must wait for is under way.
     fn ahead(&self, place: &Place) -> bool {
         self.state
@@ -1009,6 +1039,9 @@ impl Active {
         // The push keeps its place until the fetch ends.
         self.tasks.spawn_tracked(async move {
             let _ = sender.send(active.fetch_pushed(&room, &event, &place).await);
+            drop(place);
+            // After it, so that it holds up nothing.
+            active.tidy().await;
         });
         let remaining = deadline.saturating_duration_since(Instant::now());
         match matrix_sdk::timeout::timeout(answer, remaining).await {
@@ -1585,12 +1618,131 @@ impl Active {
         unread
     }
 
+    /// Takes down what was told before and is read by now, as the
+    /// homeserver has the account's receipts: a phone whose app does not run
+    /// hears of a read on another device only once nothing at all is unread
+    /// (`clear`), so it looks whenever a push wakes it.
+    async fn tidy(&self) {
+        {
+            let mut tidied = self.pushes.tidied.lock().unwrap();
+            if tidied.is_some_and(|at| at.elapsed() < TIDY_BETWEEN) {
+                return;
+            }
+            *tidied = Some(Instant::now());
+        }
+        if matches!(self.sync.state().get(), State::Running) || !self.pushes.load_posted().await {
+            return;
+        }
+        let shown: Vec<(OwnedRoomId, OwnedEventId)> = self
+            .pushes
+            .posted
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter(|p| !p.deleted)
+            .take(TIDIED)
+            .map(|p| (p.room_id.clone(), p.event_id.clone()))
+            .collect();
+        if shown.is_empty() {
+            return;
+        }
+        let unread = self.unread_of(&shown).await;
+        let read: HashSet<OwnedEventId> = shown
+            .iter()
+            .filter(|(_, id)| !unread.contains(id))
+            .map(|(_, id)| id.clone())
+            .collect();
+        if read.is_empty() {
+            return;
+        }
+        self.told.lock().unwrap().retire(&read);
+        for (room, id) in shown.iter().filter(|(_, id)| read.contains(id)) {
+            self.take_down(Some(room.to_string()), Some(id.to_string()));
+        }
+        let read: Vec<OwnedEventId> = read.into_iter().collect();
+        self.pushes.forget_unread(&read).await;
+    }
+
+    /// A push's event is read already: what its room showed before may be
+    /// too, so `tidy` looks after this push, however lately it did.
+    fn read_was_seen(&self) {
+        *self.pushes.tidied.lock().unwrap() = None;
+    }
+
+    /// Where the user was in the room on another device lately, waits for
+    /// the read of the event there, until `deadline`: a small sync of its
+    /// own, which the homeserver answers as soon as a receipt comes. Says
+    /// whether the account has read the event by then. Nowhere else does
+    /// anything wait, and one that cannot be asked is told.
+    async fn read_elsewhere_by(
+        &self,
+        room: &Room,
+        event: &TimelineEvent,
+        fresh: &Room,
+        deadline: Instant,
+    ) -> bool {
+        if !self.elsewhere.lately_by_receipts(fresh).await {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let waiting = async {
+            let _turn = self.pushes.reading.lock().await;
+            let built = async {
+                fresh
+                    .client()
+                    .sliding_sync("dirac-read")?
+                    .poll_timeout(READ_WAIT)
+                    .network_timeout(READ_WAIT)
+                    .with_receipt_extension(assign!(http::request::Receipts::default(), {
+                        enabled: Some(true),
+                        rooms: Some(vec![http::request::ExtensionRoomConfig::AllSubscribed]),
+                    }))
+                    .build()
+                    .await
+            };
+            let sync = match built.await {
+                Ok(sync) => sync,
+                Err(error) => {
+                    tracing::debug!(%error, "could not wait for a read elsewhere");
+                    return false;
+                }
+            };
+            // With the newest events, which place a receipt after this one.
+            // Synapse refuses a subscription that asks for no state at all.
+            sync.add_room_subscriptions(
+                &[room.room_id()],
+                Some(assign!(http::request::RoomSubscription::default(), {
+                    required_state: vec![(StateEventType::RoomCreate, String::new())],
+                    timeline_limit: uint!(16),
+                })),
+                true,
+            );
+            let updates = sync.sync();
+            pin_mut!(updates);
+            while let Some(update) = updates.next().await {
+                if let Err(error) = update {
+                    tracing::debug!(%error, "could not wait for a read elsewhere");
+                    return false;
+                }
+                if notification_judged(room, event, Some(fresh)).await == Judged::Read {
+                    return true;
+                }
+            }
+            false
+        };
+        matrix_sdk::timeout::timeout(waiting, remaining)
+            .await
+            .unwrap_or(false)
+    }
+
     async fn fetch_pushed(
         self: &Arc<Self>,
         room_id: &OwnedRoomId,
         event_id: &OwnedEventId,
         place: &Place,
     ) -> Fetched {
+        let read_by = Instant::now() + READ_WAIT;
         // Told by the sync, or an earlier push, while this one waited.
         if self.told.lock().unwrap().was_told(event_id) {
             return Fetched::Told;
@@ -1630,10 +1782,19 @@ impl Active {
         // the account's receipts even when the normal sync is stopped.
         match notification_judged(&room, &event, fresh.as_ref()).await {
             Judged::Read => {
+                self.read_was_seen();
                 settle(self, event_id);
                 return Fetched::Nothing;
             }
-            Judged::Unread => {}
+            Judged::Unread => {
+                if let Some(fresh) = &fresh
+                    && self.read_elsewhere_by(&room, &event, fresh, read_by).await
+                {
+                    self.read_was_seen();
+                    settle(self, event_id);
+                    return Fetched::Nothing;
+                }
+            }
             // Asked again with the push's next try.
             Judged::Unknown => {
                 return Fetched::Failed(failed(

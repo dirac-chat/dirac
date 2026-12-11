@@ -1,0 +1,490 @@
+//! Whether another of the account's devices has a room in front of the user.
+//!
+//! A homeserver pushes a message to every device at once, whatever the user
+//! looks at. A device the user is not at must stay silent for a message they
+//! are reading on another, so it waits a moment for that device's read
+//! receipt before it alerts: only in a room where another device of the
+//! account showed the user lately ([`RECENT`]), by a receipt or a message of
+//! the account's that this device did not send. Anywhere else nothing waits.
+//!
+//! The evidence only ever decides whether to wait. What silences an alert is
+//! that the account has read the message (`ledger::notification_judged`), or
+//! that the account is typing in the room on another device as it comes.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use matrix_sdk::{
+    Room,
+    deserialized_responses::TimelineEvent,
+    ruma::{
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, UserId,
+        events::receipt::{ReceiptThread, ReceiptType},
+        time::Instant,
+    },
+    sync::JoinedRoomUpdate,
+};
+use serde::{Deserialize, Serialize};
+
+use super::{Active, ledger::held_notification_was_read, pushed::Order};
+use crate::host::Host;
+
+/// How long a sign of the user in a room on another device counts: as long
+/// as the account stays online after the user's last input
+/// (`Host::idle_after`).
+const RECENT: Duration = Duration::from_secs(10 * 60);
+
+/// How long a device that syncs waits for the other device's receipt.
+pub(super) const SYNC_WAIT: Duration = Duration::from_millis(1500);
+
+/// How many of the reads this device wrote are known as its own.
+const WROTE_KEPT: usize = 256;
+
+/// The key the reads this device wrote lately are kept under (IDs only):
+/// a process started by a push must not take its own for another device's.
+pub(crate) fn wrote_key(slot: &str) -> String {
+    format!("read-here/{slot}")
+}
+
+/// A read this device wrote.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Wrote {
+    event_id: OwnedEventId,
+    /// When, in milliseconds since the epoch.
+    at: u64,
+}
+
+fn now_ms() -> u64 {
+    MilliSecondsSinceUnixEpoch::now().get().into()
+}
+
+/// Whether `at` is within [`RECENT`] of now. The two clocks may disagree
+/// (a homeserver's and this device's): then the wait is left out, or made
+/// where none was needed, and nothing else.
+fn recent(at: u64, now: u64) -> bool {
+    at.abs_diff(now) < RECENT.as_millis() as u64
+}
+
+/// The account's other devices, as the syncs show them.
+pub(crate) struct Elsewhere {
+    host: Arc<dyn Host>,
+    key: String,
+    state: Mutex<State>,
+    /// Whether the reads an earlier run wrote are taken in; keeps the
+    /// writes in order.
+    loaded: tokio::sync::Mutex<bool>,
+    /// The alerts that wait, so that a room's stay in order.
+    order: Arc<Order>,
+}
+
+#[derive(Default)]
+struct State {
+    wrote: VecDeque<Wrote>,
+    /// When the user last showed in each room on another device.
+    seen: HashMap<OwnedRoomId, u64>,
+    /// When this backend last read each room.
+    here: HashMap<OwnedRoomId, u64>,
+    /// The rooms the account types in now, on any device.
+    typing: HashMap<OwnedRoomId, u64>,
+    /// When this backend last told a room that the user types.
+    typed_here: HashMap<OwnedRoomId, u64>,
+}
+
+/// How long a typing notice counts without a newer one: what homeservers
+/// keep one at most.
+const TYPING_KEPT: Duration = Duration::from_secs(30);
+
+impl Elsewhere {
+    pub(crate) fn new(host: Arc<dyn Host>, slot: &str) -> Self {
+        Self {
+            host,
+            key: wrote_key(slot),
+            state: Mutex::default(),
+            loaded: Default::default(),
+            order: Default::default(),
+        }
+    }
+
+    /// This device is about to write a read of `event_id`. `keep`: pushes
+    /// come to this device, whose next process must know of it too.
+    pub(crate) async fn reading(&self, room_id: &RoomId, event_id: &EventId, keep: bool) {
+        let now = now_ms();
+        {
+            let mut state = self.state.lock().unwrap();
+            state.here.insert(room_id.to_owned(), now);
+            state.wrote.retain(|w| w.event_id != event_id);
+            state.wrote.push_back(Wrote {
+                event_id: event_id.to_owned(),
+                at: now,
+            });
+            if state.wrote.len() > WROTE_KEPT {
+                state.wrote.pop_front();
+            }
+        }
+        if keep {
+            let mut loaded = self.loaded.lock().await;
+            self.load(&mut loaded).await;
+            let json = {
+                let state = self.state.lock().unwrap();
+                let lately: Vec<&Wrote> =
+                    state.wrote.iter().filter(|w| recent(w.at, now)).collect();
+                serde_json::to_string(&lately)
+            };
+            let saved = match json {
+                Ok(json) => self.host.save(&self.key, &json).await,
+                Err(error) => Err(error.to_string()),
+            };
+            if let Err(error) = saved {
+                tracing::debug!(%error, "could not keep the reads written here");
+            }
+        }
+    }
+
+    /// Takes in the reads an earlier run wrote, once.
+    async fn load(&self, loaded: &mut bool) {
+        if *loaded {
+            return;
+        }
+        *loaded = true;
+        let Ok(Some(json)) = self.host.load(&self.key).await else {
+            return;
+        };
+        let earlier: Vec<Wrote> = serde_json::from_str(&json).unwrap_or_default();
+        let mut state = self.state.lock().unwrap();
+        for wrote in earlier.into_iter().rev() {
+            if !state.wrote.iter().any(|w| w.event_id == wrote.event_id) {
+                state.wrote.push_front(wrote);
+            }
+        }
+    }
+
+    /// This device tells the room that the user types.
+    pub(crate) fn typing_here(&self, room_id: &RoomId) {
+        let mut state = self.state.lock().unwrap();
+        state.typed_here.insert(room_id.to_owned(), now_ms());
+    }
+
+    /// Takes in what a sync brought of a room, before anything of it is
+    /// announced.
+    pub(super) fn take(&self, me: &UserId, room_id: &RoomId, update: &JoinedRoomUpdate) {
+        self.take_at(me, room_id, update, now_ms());
+    }
+
+    fn take_at(&self, me: &UserId, room_id: &RoomId, update: &JoinedRoomUpdate, now: u64) {
+        let mut state = self.state.lock().unwrap();
+        let mut seen = None;
+        for event in &update.ephemeral {
+            let Ok(event) = serde_json::from_str::<serde_json::Value>(event.json().get()) else {
+                continue;
+            };
+            match event["type"].as_str() {
+                Some("m.typing") => {
+                    let mine = event["content"]["user_ids"]
+                        .as_array()
+                        .is_some_and(|users| users.iter().any(|u| u == me.as_str()));
+                    if mine {
+                        state.typing.insert(room_id.to_owned(), now);
+                    } else {
+                        state.typing.remove(room_id);
+                    }
+                }
+                Some("m.receipt") => {
+                    for (event_id, at) in own_receipts(&event["content"], me) {
+                        if !state.wrote.iter().any(|w| w.event_id == event_id) {
+                            seen = seen.max(Some(at));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for event in &update.timeline.events {
+            seen = seen.max(written_elsewhere(event, me));
+        }
+        if let Some(at) = seen.filter(|at| recent(*at, now)) {
+            state.seen.insert(room_id.to_owned(), at);
+        }
+    }
+
+    /// Whether the account types in the room now, on another device.
+    fn types_elsewhere(&self, room_id: &RoomId, now: u64) -> bool {
+        let state = self.state.lock().unwrap();
+        let lately = |at: Option<&u64>| {
+            at.is_some_and(|at| now.saturating_sub(*at) < TYPING_KEPT.as_millis() as u64)
+        };
+        lately(state.typing.get(room_id)) && !lately(state.typed_here.get(room_id))
+    }
+
+    /// Whether the user was in the room on another device lately; with
+    /// `windows`, also through this backend, where several windows show the
+    /// account (the tabs of a Dirac server): one of them may have it open.
+    fn lately(&self, room_id: &RoomId, windows: bool, now: u64) -> bool {
+        let state = self.state.lock().unwrap();
+        let is = |at: Option<&u64>| at.is_some_and(|at| recent(*at, now));
+        is(state.seen.get(room_id)) || windows && is(state.here.get(room_id))
+    }
+
+    /// Whether this device wrote the read of this event.
+    fn mine(&self, event_id: &EventId) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .wrote
+            .iter()
+            .any(|w| w.event_id == event_id)
+    }
+
+    /// Whether the account's receipts in the room, as `room` holds them
+    /// (the notification client's), say that the user was there on another
+    /// device lately.
+    pub(super) async fn lately_by_receipts(&self, room: &Room) -> bool {
+        self.load(&mut *self.loaded.lock().await).await;
+        let now = now_ms();
+        for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
+            for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
+                if let Ok(Some((event_id, receipt))) = room
+                    .load_user_receipt(kind, &thread, room.own_user_id())
+                    .await
+                    && receipt.ts.is_some_and(|ts| recent(ts.get().into(), now))
+                    && !self.mine(&event_id)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// The account's own receipts in a receipt event's content, with when.
+fn own_receipts(content: &serde_json::Value, me: &UserId) -> Vec<(OwnedEventId, u64)> {
+    let mut found = Vec::new();
+    for (event_id, kinds) in content.as_object().into_iter().flatten() {
+        let Ok(event_id) = OwnedEventId::try_from(event_id.as_str()) else {
+            continue;
+        };
+        for kind in ["m.read", "m.read.private"] {
+            if let Some(at) = kinds[kind][me.as_str()]["ts"].as_u64() {
+                found.push((event_id.clone(), at));
+            }
+        }
+    }
+    found
+}
+
+/// When the account sent this event, if it did so on another device: the
+/// homeserver gives the device that sent it its transaction ID.
+fn written_elsewhere(event: &TimelineEvent, me: &UserId) -> Option<u64> {
+    #[derive(Deserialize)]
+    struct Sent {
+        sender: String,
+        #[serde(rename = "type")]
+        event_type: String,
+        #[serde(default)]
+        origin_server_ts: u64,
+        #[serde(default)]
+        unsigned: serde_json::Value,
+        state_key: Option<String>,
+    }
+    let sent: Sent = serde_json::from_str(event.raw().json().get()).ok()?;
+    (sent.sender == me.as_str()
+        && sent.state_key.is_none()
+        && (sent.event_type == "m.room.encrypted"
+            || super::matching::notifying_type(&sent.event_type))
+        && !sent.unsigned["transaction_id"].is_string())
+    .then_some(sent.origin_server_ts)
+}
+
+/// An alert that waits for the other device (`Active::wait_elsewhere`).
+pub(super) struct Waiting {
+    place: super::pushed::Place,
+    deadline: Instant,
+}
+
+impl Active {
+    /// The place of a room's alert that has to wait: for the read of
+    /// another device, where the user was in the room on one lately, or for
+    /// the alerts before it that do. `None`: it goes out at once.
+    pub(super) fn waits_elsewhere(&self, room_id: &RoomId) -> Option<Waiting> {
+        let elsewhere = &self.elsewhere;
+        let now = now_ms();
+        let lately = elsewhere.types_elsewhere(room_id, now)
+            || elsewhere.lately(room_id, self.shown_in_windows() > 1, now);
+        if !lately && !elsewhere.order.holds(room_id) {
+            return None;
+        }
+        let wait = if lately { SYNC_WAIT } else { Duration::ZERO };
+        Some(Waiting {
+            place: elsewhere.order.admit(Some(room_id.to_owned())),
+            deadline: Instant::now() + wait,
+        })
+    }
+
+    /// Waits until the account has read the event on another device, or
+    /// long enough. Says whether the user has it in front of them there:
+    /// nothing is told then. Where the account has read it, the teller finds
+    /// so itself.
+    pub(super) async fn wait_elsewhere(
+        &self,
+        room: &Room,
+        event: &TimelineEvent,
+        waiting: &Waiting,
+    ) -> bool {
+        waiting.place.turn(None).await;
+        let mut updates = self.client.subscribe_to_room_updates(room.room_id());
+        loop {
+            {
+                let _applied = self.client.hold_applied_sync().await;
+                if held_notification_was_read(room, event).await {
+                    return true;
+                }
+            }
+            if self.elsewhere.types_elsewhere(room.room_id(), now_ms()) {
+                return true;
+            }
+            let remaining = waiting.deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            // A missed update is only looked for again.
+            let _ = matrix_sdk::timeout::timeout(updates.recv(), remaining).await;
+        }
+    }
+
+    /// `Elsewhere::reading`, for a read this device writes now.
+    pub(super) async fn reading_here(&self, room_id: &RoomId, event_id: &EventId) {
+        let pushed = self.pusher.state.get().pusher != dirac_protocol::push::PusherState::NoToken;
+        self.elsewhere.reading(room_id, event_id, pushed).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::{room_id, serde::Raw, user_id};
+    use serde_json::json;
+
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn elsewhere() -> (Elsewhere, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dirac-{}", crate::util::random_id()));
+        let host = Arc::new(crate::host::native::DirHost::new(dir.clone(), "test"));
+        (Elsewhere::new(host, "slot"), dir)
+    }
+
+    fn receipt(event_id: &str, user: &str, kind: &str, at: u64) -> JoinedRoomUpdate {
+        ephemeral(json!({
+            "type": "m.receipt",
+            "content": { event_id: { kind: { user: { "ts": at } } } },
+        }))
+    }
+
+    fn ephemeral(event: serde_json::Value) -> JoinedRoomUpdate {
+        JoinedRoomUpdate {
+            ephemeral: vec![Raw::from_json(
+                serde_json::value::to_raw_value(&event).unwrap(),
+            )],
+            ..Default::default()
+        }
+    }
+
+    fn sent(sender: &str, at: u64, unsigned: serde_json::Value) -> JoinedRoomUpdate {
+        let mut update = JoinedRoomUpdate::default();
+        let event = json!({
+            "type": "m.room.message", "event_id": "$sent", "sender": sender,
+            "origin_server_ts": at, "unsigned": unsigned,
+            "content": { "msgtype": "m.text", "body": "here" },
+        });
+        update.timeline.events = vec![TimelineEvent::from_plaintext(Raw::from_json(
+            serde_json::value::to_raw_value(&event).unwrap(),
+        ))];
+        update
+    }
+
+    /// A receipt of the account's counts for ten minutes, unless this device
+    /// wrote it, it is old, or it is someone else's.
+    #[tokio::test]
+    async fn a_receipt_this_device_did_not_write_shows_the_user_elsewhere() {
+        let me = user_id!("@me:example.org");
+        let room = room_id!("!hall:example.org");
+        for kind in ["m.read", "m.read.private"] {
+            let (elsewhere, dir) = elsewhere();
+            let lately = |now| elsewhere.lately(room, false, now);
+            elsewhere.take_at(me, room, &receipt("$a", "@you:example.org", kind, NOW), NOW);
+            assert!(!lately(NOW), "someone else's");
+            let old = NOW - RECENT.as_millis() as u64;
+            elsewhere.take_at(me, room, &receipt("$a", me.as_str(), kind, old), NOW);
+            assert!(!lately(NOW), "an old one, as a first sync brings it");
+            let mine = OwnedEventId::try_from("$b").unwrap();
+            elsewhere.reading(room, &mine, false).await;
+            elsewhere.take_at(me, room, &receipt("$b", me.as_str(), kind, NOW), NOW);
+            assert!(!lately(NOW), "this device's own");
+            elsewhere.take_at(me, room, &receipt("$c", me.as_str(), kind, NOW), NOW);
+            assert!(lately(NOW + 60_000));
+            assert!(!elsewhere.lately(room_id!("!other:example.org"), false, NOW));
+            assert!(!lately(NOW + RECENT.as_millis() as u64), "ten minutes on");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// A message of the account's counts unless this device sent it.
+    #[tokio::test]
+    async fn a_message_sent_on_another_device_shows_the_user_there() {
+        let me = user_id!("@me:example.org");
+        let room = room_id!("!hall:example.org");
+        let (elsewhere, dir) = elsewhere();
+        elsewhere.take_at(
+            me,
+            room,
+            &sent(me.as_str(), NOW, json!({ "transaction_id": "t1" })),
+            NOW,
+        );
+        elsewhere.take_at(me, room, &sent("@you:example.org", NOW, json!({})), NOW);
+        assert!(!elsewhere.lately(room, false, NOW));
+        elsewhere.take_at(me, room, &sent(me.as_str(), NOW, json!({})), NOW);
+        assert!(elsewhere.lately(room, false, NOW));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Typing counts while the notice stands, unless the user types here.
+    #[tokio::test]
+    async fn typing_on_another_device_shows_the_user_there_while_it_lasts() {
+        let me = user_id!("@me:example.org");
+        let room = room_id!("!hall:example.org");
+        let typing = |users: &[&str]| {
+            ephemeral(json!({ "type": "m.typing", "content": { "user_ids": users } }))
+        };
+        let (elsewhere, dir) = elsewhere();
+        let now = now_ms();
+        elsewhere.take_at(me, room, &typing(&["@you:example.org"]), now);
+        assert!(!elsewhere.types_elsewhere(room, now));
+        elsewhere.take_at(me, room, &typing(&[me.as_str()]), now);
+        assert!(elsewhere.types_elsewhere(room, now));
+        assert!(!elsewhere.types_elsewhere(room, now + TYPING_KEPT.as_millis() as u64));
+        elsewhere.take_at(me, room, &typing(&[]), now);
+        assert!(!elsewhere.types_elsewhere(room, now));
+        elsewhere.typing_here(room);
+        elsewhere.take_at(me, room, &typing(&[me.as_str()]), now);
+        assert!(!elsewhere.types_elsewhere(room, now));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A process a push started knows the reads an earlier one wrote.
+    #[tokio::test]
+    async fn the_reads_written_here_outlast_the_process() {
+        let room = room_id!("!hall:example.org");
+        let (first, dir) = elsewhere();
+        let mine = OwnedEventId::try_from("$b").unwrap();
+        first.reading(room, &mine, true).await;
+        let next = Elsewhere::new(first.host.clone(), "slot");
+        assert!(!next.mine(&mine));
+        next.load(&mut *next.loaded.lock().await).await;
+        assert!(next.mine(&mine));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

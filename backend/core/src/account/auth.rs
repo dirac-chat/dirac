@@ -1777,6 +1777,9 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
         host.remove(&super::pushed::early_key(slot))
             .await
             .context("removing the deletions owed")?;
+        host.remove(&super::elsewhere::wrote_key(slot))
+            .await
+            .context("removing the reads written here")?;
     }
     drop(writer);
     // Nothing waits for an old client to let go of its files: requests the
@@ -3466,6 +3469,10 @@ impl Inner {
             emoji: Default::default(),
             recency: Default::default(),
             own_typing: Default::default(),
+            elsewhere: Arc::new(super::elsewhere::Elsewhere::new(
+                self.host.clone(),
+                &self.slot,
+            )),
             pusher: Default::default(),
             told: Default::default(),
             pushes: super::pushed::Pushes::new(self.host.clone(), self.slot.clone()),
@@ -3531,6 +3538,7 @@ impl Inner {
             active.sync.room_list_service().state(),
             active.joins.newest.clone(),
             active.told.clone(),
+            active.elsewhere.clone(),
         );
         active.keep(spawn(notifications::announce_task(
             active.clone(),

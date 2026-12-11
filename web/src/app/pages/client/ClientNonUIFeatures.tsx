@@ -237,6 +237,8 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
   const askedRef = useRef(0);
   const newestRef = useRef(new Map<string, number>());
   useEffect(() => () => notifRef.current?.close(), []);
+  // The message the notification on the screen tells of.
+  const toldRef = useRef<{ roomId: string; eventId: string }>(undefined);
   const account = useAccount();
   const signIn = useSignIn();
   const replica = useReplica();
@@ -335,6 +337,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
       const { noti, confirmed } = show(picture);
       notifRef.current?.close();
       notifRef.current = noti;
+      toldRef.current = { roomId, eventId };
       later
         ?.then(async (arrived) => {
           // Put in place, under the same tag, while it is still shown.
@@ -479,6 +482,35 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
       replica.release(rooms);
     };
   }, [account, signIn, replica, rooms, playSound, alive, command, deliveryLedger]);
+
+  // A notification goes once its message is read, here or on another
+  // device: its room changes then.
+  useEffect(() => {
+    let seen: unknown;
+    const stop = rooms.subscribe(() => {
+      const told = toldRef.current;
+      if (!told || !notifRef.current) return;
+      const room = rooms.get(told.roomId);
+      if (room === seen) return;
+      seen = room;
+      command('notifications.canDeliver', told).then(
+        (unread) => {
+          // Another message's may be on the screen by now; its own may have
+          // been put in again with a picture that came late.
+          if (unread || toldRef.current !== told) return;
+          notifRef.current?.close();
+          notifRef.current = undefined;
+          toldRef.current = undefined;
+        },
+        () => undefined
+      );
+    });
+    replica.retain(rooms);
+    return () => {
+      stop();
+      replica.release(rooms);
+    };
+  }, [rooms, replica, command]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption

@@ -292,6 +292,7 @@ impl Active {
                 .unwrap_or(target);
             }
             if !self.read_goes_back(&room, &turn, &target).await {
+                self.reading_here(room.room_id(), &target).await;
                 write_markers(
                     &room,
                     target.clone(),

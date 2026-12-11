@@ -2309,6 +2309,7 @@ impl Active {
         if params.typing {
             self.note_foreground();
             self.note_writing_in(room.room_id());
+            self.elsewhere.typing_here(room.room_id());
         }
         self.own_typing.set(&room, params.typing, &self.tasks).await
     }

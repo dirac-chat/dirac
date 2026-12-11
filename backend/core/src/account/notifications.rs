@@ -40,6 +40,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
+    elsewhere::Elsewhere,
     ledger::{Evidence, held_notification_was_read, notification_id_was_read},
     matching::{self, Me},
     placement::Links,
@@ -140,6 +141,7 @@ pub(super) fn live_updates(
     states: eyeball::Subscriber<matrix_sdk_ui::room_list_service::State>,
     newest: Arc<std::sync::Mutex<Newest>>,
     told: Arc<std::sync::Mutex<Told>>,
+    elsewhere: Arc<Elsewhere>,
 ) -> (
     tokio::sync::mpsc::UnboundedReceiver<Live>,
     matrix_sdk::event_handler::EventHandlerHandle,
@@ -149,14 +151,22 @@ pub(super) fn live_updates(
     ));
     let states = Arc::new(states);
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let me = client.user_id().map(ToOwned::to_owned);
     let handle = client.add_event_handler(move |_: Raw<AnySyncTimelineEvent>| {
         let live = super::session::announces(&states.get());
-        take_sent(
+        take_sent_noting(
             &mut updates.lock().unwrap(),
             live,
             &mut newest.lock().unwrap(),
             &mut told.lock().unwrap(),
             &sender,
+            &mut |rooms| {
+                for (room_id, update) in &rooms.joined {
+                    if let Some(me) = &me {
+                        elsewhere.take(me, room_id, update);
+                    }
+                }
+            },
         );
         std::future::ready(())
     });
@@ -192,16 +202,21 @@ pub(crate) type Newest = HashMap<OwnedRoomId, OwnedEventId>;
 /// for a room not yet seen by this run. The server counts the live suffix
 /// from the previous sync position. For a server that omits the count, keep
 /// messages that could be new and use any event ID boundary we already have.
-fn take_sent(
+///
+/// `note` sees each sync's rooms first, whole: where the user is on another
+/// device (`elsewhere`) is known before anything of the sync is announced.
+fn take_sent_noting(
     updates: &mut broadcast::Receiver<RoomUpdates>,
     live: bool,
     newest: &mut Newest,
     told: &mut Told,
     sender: &tokio::sync::mpsc::UnboundedSender<Live>,
+    note: &mut dyn FnMut(&RoomUpdates),
 ) {
     loop {
         match updates.try_recv() {
             Ok(mut rooms) => {
+                note(&rooms);
                 let mut removed = Vec::new();
                 for (room_id, update) in &rooms.joined {
                     for event in &update.timeline.events {
@@ -261,6 +276,17 @@ fn take_sent(
     }
 }
 
+#[cfg(test)]
+fn take_sent(
+    updates: &mut broadcast::Receiver<RoomUpdates>,
+    live: bool,
+    newest: &mut Newest,
+    told: &mut Told,
+    sender: &tokio::sync::mpsc::UnboundedSender<Live>,
+) {
+    take_sent_noting(updates, live, newest, told, sender, &mut |_| {});
+}
+
 /// Announces what the syncs after the first bring (`live_updates`), for as
 /// long as the account runs.
 pub(super) async fn announce_task(
@@ -296,10 +322,26 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
             };
             if event_type != ENCRYPTED {
                 super::rings::observe(active, room_id, event.raw());
-                let telling = match notice(active, &room, event).await {
-                    Some(notification) => tell_unread(active, &room, event, notification).await,
-                    None => None,
+                let Some(notification) = notice(active, &room, event).await else {
+                    judged_unless_unheard(active, event, None);
+                    continue;
                 };
+                // The user may be reading the room on another device: told
+                // only once its read had a moment to come, apart, so that
+                // no other room waits.
+                if let Some(waiting) = active.waits_elsewhere(room_id) {
+                    let (active, room, event) = (active.clone(), room.clone(), event.clone());
+                    spawn(async move {
+                        let telling = if active.wait_elsewhere(&room, &event, &waiting).await {
+                            None
+                        } else {
+                            tell_unread(&active, &room, &event, notification).await
+                        };
+                        judged_unless_unheard(&active, &event, telling);
+                    });
+                    continue;
+                }
+                let telling = tell_unread(active, &room, event, notification).await;
                 judged_unless_unheard(active, event, telling);
                 continue;
             }
@@ -347,6 +389,15 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                             edit_checked(&active, room.room_id(), notification).await
                         }
                         None => None,
+                    };
+                    let notification = match (notification, active.waits_elsewhere(room.room_id()))
+                    {
+                        (Some(_), Some(waiting))
+                            if active.wait_elsewhere(&room, &event, &waiting).await =>
+                        {
+                            None
+                        }
+                        (notification, _) => notification,
                     };
                     // On the device's list before it goes out.
                     if let Some(notification) = &notification {

@@ -3131,6 +3131,7 @@ impl Active {
                     // A read that covered more was written meanwhile.
                     return Ok(());
                 }
+                self.reading_here(timeline.room().room_id(), &target).await;
                 self.write_seen_read(timeline.room(), &target, &mut ahead, params.private)
                     .await?;
                 *turn = Some(target);
@@ -3163,6 +3164,8 @@ impl Active {
                     .filter_map(|event| event.event_id().map(ToOwned::to_owned))
                     .find(|event_id| event_id.as_str() != root_id);
                 if let Some(event_id) = newest {
+                    self.reading_here(timeline.room().room_id(), &event_id)
+                        .await;
                     timeline
                         .send_single_receipt(receipt_type, event_id)
                         .await
@@ -3180,12 +3183,16 @@ impl Active {
                             "the seen event is not in the timeline",
                         ));
                     }
+                    self.reading_here(timeline.room().room_id(), seen).await;
                     timeline
                         .send_single_receipt(receipt_type, seen.clone())
                         .await
                         .context("marking as read")?;
                 }
                 None => {
+                    if let Some(latest) = timeline.latest_event_id().await {
+                        self.reading_here(timeline.room().room_id(), &latest).await;
+                    }
                     timeline
                         .mark_as_read(receipt_type)
                         .await
