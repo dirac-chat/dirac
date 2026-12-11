@@ -7,14 +7,17 @@
 // another site or a name rebound to 127.0.0.1 is refused; two tabs and the
 // window show the same account and
 // each other's messages; the tabs say Dirac is not running while the app is
-// quit and connect again by themselves when it starts; turning the tabs off
-// stops the listener and forgets every browser.
+// quit and connect again by themselves when it starts. Settings has no
+// switch for them: its "Browser tabs are on" row appears once they have been
+// opened, and its Sign Out Browser Tabs, after a confirmation, stops the
+// listener and forgets every browser.
 //
 // It runs as the desktop suite does (desktop.webdriver.mjs: tauri-driver,
 // the app built for the test homeservers, fresh app data), with what the
 // app opens written to `DIRAC_TEST_OPENED_URLS` (a debug build's stand-in
 // for the browser) and a Playwright browser server at `PW_WS` for the tabs.
-// `DESKTOP_TEST_SCREENSHOTS` gets the Settings row in light and dark.
+// `DESKTOP_TEST_SCREENSHOTS` gets the Settings rows in light and dark, before
+// and after the tabs were opened, and the confirmation.
 
 import assert from 'node:assert/strict';
 import {
@@ -243,6 +246,18 @@ const captureSettings = async (name) => {
   writeFileSync(join(shots, `${name}.png`), await session.screenshot());
 };
 
+/** What the Browser section of Settings, Desktop shows. */
+const browserSection = () =>
+  js(`
+    const title = Array.from(document.querySelectorAll('*'))
+      .find((el) => el.children.length === 0 && el.textContent.trim() === 'Browser');
+    const section = title?.parentElement;
+    return {
+      text: section?.innerText ?? '',
+      switches: section?.querySelectorAll('[role="switch"], input[type="checkbox"]').length ?? -1,
+      on: !!document.querySelector('[data-testid="browser-tabs-on"]'),
+    };`);
+
 const pressOpenInBrowser = async () => {
   const before = openedUrls().length;
   await clickText('button', 'Open in Browser');
@@ -286,6 +301,9 @@ const run = async () => {
 
   // Open in Browser from Settings: a listener on loopback alone.
   await openDesktopSettings();
+  const before = await browserSection();
+  assert.equal(before.switches, 0, 'the Browser section has a switch');
+  assert.equal(before.on, false, 'browser tabs are on before they were opened');
   await captureSettings('settings-browser-light-off');
   const first = await pressOpenInBrowser();
   const { port } = new URL(first);
@@ -303,6 +321,14 @@ const run = async () => {
     JSON.parse(readFileSync(join(browserDir, 'browser.json'), 'utf8')).port,
     Number(port)
   );
+  await eventually(async () => (await browserSection()).on || undefined, {
+    ...PATIENCE,
+    what: 'the "Browser tabs are on" row',
+  });
+  const after = await browserSection();
+  assert.equal(after.switches, 0, 'the Browser section has a switch');
+  assert.ok(after.text.includes(`port ${port}`), `no port in: ${after.text}`);
+  assert.ok(after.text.includes('Sign Out Browser Tabs'), `no sign-out in: ${after.text}`);
   await captureSettings('settings-browser-light-on');
   console.log(`PASS Open in Browser listens on loopback port ${port}: ${listeners.join(', ')}`);
 
@@ -441,36 +467,49 @@ const run = async () => {
   await waitFor(`[data-room-id="${roomId}"]`);
   console.log('PASS the tabs connect again by themselves when Dirac starts');
 
-  // Turning the tabs off: no listener, no folder, every browser forgotten.
+  // Sign Out Browser Tabs: asked first; a cancel changes nothing, the
+  // confirmation leaves no listener, no folder, every browser forgotten.
   await openDesktopSettings();
+  await eventually(async () => (await browserSection()).on || undefined, {
+    ...PATIENCE,
+    what: 'the "Browser tabs are on" row after a restart',
+  });
   await captureSettings('settings-browser-dark-on');
-  const toggle = await eventually(
-    () =>
-      js(`
-        const title = Array.from(document.querySelectorAll('*'))
-          .find((el) => el.children.length === 0 && el.textContent.trim() === 'Browser Tabs');
-        let box = title;
-        while (box && !box.querySelector('[role="switch"], input[type="checkbox"]')) box = box.parentElement;
-        return box?.querySelector('[role="switch"], input[type="checkbox"]') ?? null;`),
-    { ...PATIENCE, what: 'the Browser Tabs switch' }
+  await clickText('button', 'Sign Out Browser Tabs');
+  await waitFor('[data-testid="sign-out-browser-tabs"]');
+  if (shots)
+    writeFileSync(join(shots, 'settings-browser-dark-confirm.png'), await session.screenshot());
+  await click('[data-testid="sign-out-browser-tabs"] button[aria-label="Cancel"]');
+  await eventually(
+    async () => ((await exists('[data-testid="sign-out-browser-tabs"]')) ? undefined : true),
+    {
+      ...PATIENCE,
+      what: 'the confirmation to close',
+    }
   );
-  await session.click(elementId(toggle));
+  assert.ok(appListening(again).length > 0, 'a cancel stopped the listener');
+  await clickText('button', 'Sign Out Browser Tabs');
+  await clickText('[data-testid="sign-out-browser-tabs"] button', 'Sign Out');
   await eventually(() => (appListening(again).length ? undefined : true), {
     ...PATIENCE,
     what: 'the listener to stop',
   });
   assert.equal(existsSync(browserDir), false, 'the browser tabs folder is kept after turning off');
   await notRunning(one).waitFor(PATIENCE);
+  await eventually(async () => ((await browserSection()).on ? undefined : true), {
+    ...PATIENCE,
+    what: 'the "Browser tabs are on" row to go',
+  });
   await captureSettings('settings-browser-dark-off');
-  console.log('PASS turning the tabs off stops the listener and forgets the browsers');
+  console.log('PASS Sign Out Browser Tabs stops the listener and forgets the browsers');
 
   // Off stays off across a start.
   await quit();
   session = await startSession();
   const third = await eventually(appPid, { what: "the app's process" });
   await waitFor(`[data-room-id="${roomId}"]`);
-  assert.deepEqual(appListening(third), [], 'the app listens after the tabs were turned off');
-  console.log('PASS a start after turning off listens on nothing');
+  assert.deepEqual(appListening(third), [], 'the app listens after the tabs were signed out');
+  console.log('PASS a start after signing out listens on nothing');
 
   await browser.close();
   await quit();

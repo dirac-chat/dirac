@@ -910,7 +910,7 @@ function ServerSignOut() {
           title={tab ? 'Disconnect This Browser' : 'Sign Out of This Server'}
           description={
             tab
-              ? 'This browser stays connected to the Dirac app on this computer until you disconnect it here, or turn browser tabs off in the app. Your accounts stay signed in in the app.'
+              ? 'This browser stays connected to the Dirac app on this computer until you disconnect it here, or sign out browser tabs in the app (Settings, Desktop). Your accounts stay signed in in the app.'
               : 'This browser stays signed in to the Dirac server until you sign it out here. Your accounts stay signed in on the server, and other browsers are not affected.'
           }
           after={

@@ -1,5 +1,24 @@
 import React, { useEffect, useState } from 'react';
-import { Box, Button, Scroll, Spinner, Switch, Text, color } from 'folds';
+import { FocusTrap } from 'focus-trap-react';
+import {
+  Box,
+  Button,
+  Dialog,
+  Header,
+  Icon,
+  IconButton,
+  Icons,
+  Overlay,
+  OverlayBackdrop,
+  OverlayCenter,
+  Scroll,
+  Spinner,
+  Switch,
+  Text,
+  color,
+  config,
+} from 'folds';
+import { stopPropagation } from '../../../utils/keyboard';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -39,13 +58,68 @@ function ProxySetting({ settings }: ProxySettingProps) {
 }
 
 /**
- * The app in browser tabs: Open in Browser, and whether Dirac listens for
- * those tabs whenever it runs (turning it off signs every browser out).
+ * Asks before Sign Out Browser Tabs: every browser is signed out, and Dirac
+ * stops listening for them until Open in Browser is used again.
+ */
+function SignOutBrowserTabsPrompt({
+  onConfirm,
+  onCancel,
+}: {
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Overlay open backdrop={<OverlayBackdrop />}>
+      <OverlayCenter>
+        <FocusTrap
+          focusTrapOptions={{
+            initialFocus: false,
+            onDeactivate: onCancel,
+            clickOutsideDeactivates: true,
+            escapeDeactivates: stopPropagation,
+          }}
+        >
+          <Dialog variant="Surface" data-testid="sign-out-browser-tabs">
+            <Header
+              style={{
+                padding: `0 ${config.space.S200} 0 ${config.space.S400}`,
+                borderBottomWidth: config.borderWidth.B300,
+              }}
+              variant="Surface"
+              size="500"
+            >
+              <Box grow="Yes">
+                <Text size="H4">Sign Out Browser Tabs</Text>
+              </Box>
+              <IconButton size="300" onClick={onCancel} radii="300" aria-label="Cancel">
+                <Icon src={Icons.Cross} />
+              </IconButton>
+            </Header>
+            <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
+              <Text priority="400">
+                Every browser using Dirac on this computer is signed out, and Dirac stops listening
+                for them. Your accounts stay signed in here. Open in Browser starts them again.
+              </Text>
+              <Button variant="Critical" onClick={onConfirm}>
+                <Text size="B400">Sign Out</Text>
+              </Button>
+            </Box>
+          </Dialog>
+        </FocusTrap>
+      </OverlayCenter>
+    </Overlay>
+  );
+}
+
+/**
+ * The app in browser tabs: Open in Browser, and once browser tabs have been
+ * opened, that they are on, with the way to end them.
  */
 function BrowserTabsSetting() {
   const [status, setStatus] = useState<BrowserTabsStatus>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [asking, setAsking] = useState(false);
 
   useEffect(() => followBrowserTabs(setStatus), []);
 
@@ -62,9 +136,7 @@ function BrowserTabsSetting() {
   };
 
   const problem = error ?? status?.problem ?? undefined;
-  const listening = status?.enabled
-    ? `Dirac listens for them on this computer only (port ${status.port}) whenever it runs, so open tabs connect again by themselves after Dirac restarts. Turning this off signs every browser out.`
-    : 'Off: nothing listens. Open in Browser turns it on.';
+  const problemText = problem && <span style={{ color: color.Critical.Main }}>{problem}</span>;
 
   return (
     <Box direction="Column" gap="100">
@@ -77,7 +149,13 @@ function BrowserTabsSetting() {
       >
         <SettingTile
           title="Open in Browser"
-          description="Use Dirac in tabs of your web browser beside this window, with the same accounts. Also in the tray menu."
+          description={
+            <>
+              Use Dirac in tabs of your web browser beside this window, with the same accounts. Also
+              in the tray menu.
+              {!status?.enabled && problemText && <> {problemText}</>}
+            </>
+          }
           after={
             <Button
               size="300"
@@ -93,39 +171,48 @@ function BrowserTabsSetting() {
           }
         />
       </SequenceCard>
-      <SequenceCard
-        className={SequenceCardStyle}
-        variant="SurfaceVariant"
-        direction="Column"
-        gap="400"
-      >
-        <SettingTile
-          title="Browser Tabs"
-          description={
-            <>
-              {listening}
-              {problem && (
-                <>
-                  {' '}
-                  <span style={{ color: color.Critical.Main }}>{problem}</span>
-                </>
-              )}
-            </>
-          }
-          after={
-            status ? (
-              <Switch
+      {status?.enabled && (
+        <SequenceCard
+          className={SequenceCardStyle}
+          variant="SurfaceVariant"
+          direction="Column"
+          gap="400"
+          data-testid="browser-tabs-on"
+        >
+          <SettingTile
+            title="Browser tabs are on"
+            description={
+              <>
+                Only this computer can connect, on port {status.port}, and open tabs reconnect by
+                themselves after Dirac restarts.
+                {problemText && <> {problemText}</>}
+              </>
+            }
+            after={
+              <Button
+                size="300"
+                variant="Critical"
+                fill="Soft"
+                outlined
+                radii="300"
                 disabled={busy}
-                variant="Primary"
-                value={status.enabled}
-                onChange={(enabled: boolean) => act(() => setBrowserTabsEnabled(enabled))}
-              />
-            ) : (
-              <Spinner variant="Secondary" />
-            )
-          }
+                onClick={() => setAsking(true)}
+              >
+                <Text size="B300">Sign Out Browser Tabs</Text>
+              </Button>
+            }
+          />
+        </SequenceCard>
+      )}
+      {asking && (
+        <SignOutBrowserTabsPrompt
+          onCancel={() => setAsking(false)}
+          onConfirm={() => {
+            setAsking(false);
+            act(() => setBrowserTabsEnabled(false));
+          }}
         />
-      </SequenceCard>
+      )}
     </Box>
   );
 }
