@@ -866,6 +866,27 @@ async fn command(
     conn.respond(id, result);
 }
 
+/// What a piece of media was shown for, as a page names it in a media
+/// address: an event of a room, or the room itself (its avatar). The media
+/// cache drops what was noted for an event once it is deleted, and for a
+/// room once it is left ([`AccountBackend::note_media_owner`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaOwner {
+    pub room_id: matrix_sdk::ruma::OwnedRoomId,
+    pub event_id: Option<matrix_sdk::ruma::OwnedEventId>,
+}
+
+impl MediaOwner {
+    /// The owner a media address names in its `room` and `event` query
+    /// parameters; none without a valid room, and the room alone without a
+    /// valid event.
+    pub fn from_query(room: Option<&str>, event: Option<&str>) -> Option<Self> {
+        let room_id = matrix_sdk::ruma::OwnedRoomId::try_from(room?).ok()?;
+        let event_id = event.and_then(|event| matrix_sdk::ruma::OwnedEventId::try_from(event).ok());
+        Some(Self { room_id, event_id })
+    }
+}
+
 #[derive(Clone)]
 pub struct AccountBackend {
     inner: Arc<Inner>,
@@ -1289,6 +1310,50 @@ impl AccountBackend {
                     dirac_protocol::BackendError::internal(format!("reading the media cache: {e}"))
                 })
         }
+    }
+
+    /// Notes that the media of `source`, just served, were shown for `owner`
+    /// (see [`MediaOwner`]), so that the media cache drops them once that
+    /// event is deleted or the room is left, whether or not the event is
+    /// still cached then. When the event was deleted already, they are
+    /// dropped now. Ignored while the account does not run.
+    pub async fn note_media_owner(
+        &self,
+        source: &matrix_sdk::ruma::events::room::MediaSource,
+        owner: &MediaOwner,
+    ) {
+        let Phase::Active(active) = self.inner.phase.borrow().clone() else {
+            return;
+        };
+        if let Err(error) = active
+            .client
+            .media()
+            .note_media_owner(source, &owner.room_id, owner.event_id.as_deref())
+            .await
+        {
+            tracing::warn!(%error, "could not note what media were shown for");
+        }
+    }
+
+    /// Whether the media of `source`, or what was shown for `owner`, belong
+    /// to a message deleted while the account ran: a host keeps nothing of
+    /// them in memory, and fetches them anew if asked.
+    pub fn media_withdrawn(
+        &self,
+        source: &matrix_sdk::ruma::events::room::MediaSource,
+        owner: Option<&MediaOwner>,
+    ) -> bool {
+        let Phase::Active(active) = self.inner.phase.borrow().clone() else {
+            return false;
+        };
+        let media = active.client.media();
+        media.is_deleted_media(source)
+            || owner.is_some_and(|owner| {
+                owner
+                    .event_id
+                    .as_deref()
+                    .is_some_and(|event_id| media.is_deleted_event(&owner.room_id, event_id))
+            })
     }
 
     /// Starts a download of a whole file, a part at a time, for a native host

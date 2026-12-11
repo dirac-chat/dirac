@@ -133,6 +133,7 @@ import { usePushNotice } from '../../hooks/useNotice';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
 import { CompactedImageGroup } from './message/CompactedImageGroup';
+import { MediaShownForProvider } from '../../hooks/useMediaShownFor';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -802,7 +803,9 @@ function TimelineRowInner({
         hour24Clock={ctx.hour24Clock}
         dateFormatString={ctx.dateFormatString}
       >
-        {renderMessageBody(item, senderName, ctx, hiddenContentVisible, poll)}
+        <MediaShownForProvider roomId={ctx.roomId} eventId={item.eventId ?? undefined}>
+          {renderMessageBody(item, senderName, ctx, hiddenContentVisible, poll)}
+        </MediaShownForProvider>
       </Message>
     );
   }
@@ -1282,7 +1285,7 @@ export function RoomTimeline({
   itemsRef.current = items;
 
   // One image viewer for the timeline, stepping through all its pictures.
-  const imageViewer = useTimelineImageViewer(items);
+  const imageViewer = useTimelineImageViewer(items, room.roomId);
   const [timelineImageThumbnails] = useSetting(settingsAtom, 'timelineImageThumbnails');
   const thumbnailPreference = useMemo<ImageThumbnailPreference | undefined>(() => {
     if (!timelineImageThumbnails) return undefined;

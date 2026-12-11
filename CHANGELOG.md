@@ -5,6 +5,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - Clear Cache in Settings > About now also removes the pictures and files the app keeps on this device, so they are loaded again from the server; files of messages not yet sent stay. Its description now says plainly what is removed and what is kept.
+- In the desktop and Android apps and on a Dirac server, a picture or file you opened leaves the device's cache when its message is deleted or you leave the room, also when the message itself is no longer kept on the device, and the app no longer answers it from memory afterwards.
 
 ## [v2.0.0-alpha.5] - 2026-12-10
 

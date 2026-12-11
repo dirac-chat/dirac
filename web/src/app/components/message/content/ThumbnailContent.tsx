@@ -1,6 +1,7 @@
 import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { IThumbnailContent } from '../../../../types/matrix/common';
 import { isAppMediaUrl, receivedImage } from '../../../utils/media/receivedMedia';
+import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
@@ -14,6 +15,7 @@ export type ThumbnailContentProps = {
 };
 export function ThumbnailContent({ info, renderImage, renderLoading }: ThumbnailContentProps) {
   const mx = useMediaClient();
+  const shownUrls = useShownMediaUrls(mx);
   const useAuthentication = useMediaAuthentication();
   const thumbInfo = info.thumbnail_info;
   const thumbMxcUrl = info.thumbnail_file?.url ?? info.thumbnail_url;
@@ -31,7 +33,7 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
         throw new Error('Failed to load thumbnail');
       }
 
-      const mediaUrl = mxcUrlToHttp(mx, thumbMxcUrl, useAuthentication);
+      const mediaUrl = mxcUrlToHttp(shownUrls, thumbMxcUrl, useAuthentication);
       if (!mediaUrl) throw new Error('Invalid media URL');
       if (encInfo) {
         const fileContent = await downloadDecryptedMedia(
@@ -48,7 +50,7 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
         return URL.createObjectURL(await receivedImage(fileContent, mimeType));
       }
       return mediaUrl;
-    }, [mx, thumbMxcUrl, useAuthentication, mimeType, encInfo])
+    }, [mx, shownUrls, thumbMxcUrl, useAuthentication, mimeType, encInfo])
   );
 
   useEffect(() => {

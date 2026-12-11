@@ -21,7 +21,7 @@ import {
   maybeDecodeHeicForDisplay,
 } from '../../utils/media/codecs/heicCodec';
 import { FALLBACK_MIMETYPE } from '../../utils/mimeTypes';
-import { readWithin } from '../../utils/media/mediaClient';
+import { mediaShownFor, readWithin } from '../../utils/media/mediaClient';
 import { isAppMediaUrl, receivedImage } from '../../utils/media/receivedMedia';
 import { mediaStableId } from '../../utils/downloadName';
 import { StartDownloadParams } from '../../hooks/useMediaDownload';
@@ -184,7 +184,10 @@ export type TimelineImageViewer = {
  * previous and next pictures of the loaded timeline, and its gallery strip
  * shows all of them.
  */
-export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): TimelineImageViewer => {
+export const useTimelineImageViewer = (
+  items: ReadonlyArray<TimelineItem>,
+  roomId: string
+): TimelineImageViewer => {
   const mx = useMediaClient();
   const useAuthentication = useMediaAuthentication();
   const ignoredUserList = useIgnoredUsers();
@@ -215,12 +218,15 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
       matrixUrl: string,
       encInfo: EncryptedAttachmentInfo | undefined,
       mimeType: string | undefined,
-      thumbnail: boolean
+      thumbnail: boolean,
+      eventId: string
     ): Promise<ImageViewerResolvedImage> => {
-      const mediaUrl =
+      // Named as the timeline names it, so that both share what is loaded.
+      const address =
         thumbnail && !encInfo
           ? mxcUrlToHttp(mx, matrixUrl, useAuthentication, 192, 192, 'scale')
           : mxcUrlToHttp(mx, matrixUrl, useAuthentication);
+      const mediaUrl = address && mediaShownFor(address, { roomId, eventId });
       if (!mediaUrl) throw new Error('Invalid media URL');
       const maxBytes = thumbnail ? PREVIEW_LIMIT : undefined;
 
@@ -270,7 +276,7 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
       }
       return { src: mediaUrl, ownedSrc: false };
     },
-    [mx, useAuthentication]
+    [mx, useAuthentication, roomId]
   );
 
   // Encrypted originals are large: the strip loads them one at a time, and
@@ -310,7 +316,14 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
           const found = await previous;
           if (found || signal?.aborted) return found;
           const load = () =>
-            resolveImage('thumbnail', candidate.url, candidate.encInfo, candidate.mimeType, true);
+            resolveImage(
+              'thumbnail',
+              candidate.url,
+              candidate.encInfo,
+              candidate.mimeType,
+              true,
+              image.eventId
+            );
           const original = candidate.url === image.url && !!candidate.encInfo;
           try {
             return await (original ? loadOriginal(load, signal) : load());
@@ -359,7 +372,8 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
           image.url,
           image.encInfo,
           image.mimeType,
-          false
+          false,
+          image.eventId
         );
         // A picture removed while it loaded is not shown: the viewer closes.
         if (
@@ -461,9 +475,11 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
 
   const shownImage = state && images.find((image) => image.eventId === state.eventId);
   const original = useMemo(() => {
-    const src = shownImage && mxcUrlToHttp(mx, shownImage.url, useAuthentication);
+    const address = shownImage && mxcUrlToHttp(mx, shownImage.url, useAuthentication);
+    const src =
+      shownImage && address && mediaShownFor(address, { roomId, eventId: shownImage.eventId });
     return shownImage && src ? downloadOf(shownImage, src) : undefined;
-  }, [shownImage, mx, useAuthentication]);
+  }, [shownImage, mx, useAuthentication, roomId]);
 
   const viewer =
     state && !gone ? (

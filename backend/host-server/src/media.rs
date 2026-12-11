@@ -30,7 +30,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dirac_core::{
-    Backend, Within,
+    Backend, MediaOwner, Within,
     protocol::{BackendError, ErrorCode},
 };
 use futures_util::{
@@ -40,7 +40,7 @@ use futures_util::{
 use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     ruma::{
-        OwnedMxcUri, UInt,
+        MxcUri, OwnedMxcUri, UInt,
         events::room::{EncryptedFile, MediaSource},
         media::Method as ResizeMethod,
     },
@@ -86,6 +86,22 @@ impl Cache {
         }
     }
 
+    /// Forgets what is kept of the media at `uri` of an account, in every
+    /// form it was asked for.
+    fn forget_media(&self, account: &str, uri: &MxcUri) {
+        let prefix = format!("{account}\n");
+        let of = |key: &str| {
+            let Some(address) = key.strip_prefix(&prefix) else {
+                return false;
+            };
+            let (path, query) = address
+                .split_once('?')
+                .map_or((address, None), |(p, q)| (p, Some(q)));
+            parse(path, query).is_ok_and(|media| mxc_of(&media.request.source) == uri)
+        };
+        self.kept.lock().unwrap().retain(|(k, _)| !of(k));
+    }
+
     /// Forgets what is kept of an account's media.
     fn forget_account(&self, account: &str) {
         let prefix = format!("{account}\n");
@@ -127,6 +143,18 @@ pub struct MediaUrl {
     pub within: Option<u64>,
     /// The name of a download, which streams the whole file as an attachment.
     pub download: Option<String>,
+    /// What the page shows the media for (`room`, `event`), noted once they
+    /// are served so that the media cache drops them when that event is
+    /// deleted or the room left.
+    pub owner: Option<MediaOwner>,
+}
+
+/// The `mxc://` address of a media source.
+fn mxc_of(source: &MediaSource) -> &MxcUri {
+    match source {
+        MediaSource::Plain(uri) => uri,
+        MediaSource::Encrypted(file) => &file.url,
+    }
 }
 
 fn query_pairs(query: &str) -> impl Iterator<Item = (String, String)> + '_ {
@@ -221,11 +249,16 @@ pub fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String> {
     if download.is_some() && !matches!(request.format, MediaFormat::File) {
         return Err("only a whole file downloads".to_owned());
     }
+    let owner = MediaOwner::from_query(
+        params.get("room").map(String::as_str),
+        params.get("event").map(String::as_str),
+    );
     Ok(MediaUrl {
         account: account.clone(),
         request,
         within,
         download,
+        owner,
     })
 }
 
@@ -415,12 +448,24 @@ pub async fn respond(
     }
     let decrypted = matches!(media.request.source, MediaSource::Encrypted(_));
     let queued = queued(&media.request.source);
+    let note = async |backend: &Backend| {
+        if let Some(owner) = &media.owner
+            && !queued
+        {
+            backend
+                .note_media_owner(&media.account, &media.request.source, owner)
+                .await;
+        }
+    };
     if let Some(limit) = media.within {
         return match backend
             .media_content_within(&media.account, &media.request, limit, None)
             .await
         {
-            Ok(Within::Body(body)) => body_response(&body, range, decrypted || queued, head),
+            Ok(Within::Body(body)) => {
+                note(backend).await;
+                body_response(&body, range, decrypted || queued, head)
+            }
             Ok(Within::TooLarge(size)) => {
                 let mut answer = failure(TOO_LARGE, "larger than asked for");
                 if let Some(size) = size
@@ -437,16 +482,32 @@ pub async fn respond(
         let backend = backend.clone();
         let account = media.account.clone();
         let request = media.request.clone();
+        let owner = media.owner.clone().filter(|_| !queued);
         async move {
-            backend
+            let fetched = backend
                 .media_content(&account, &request)
                 .await
                 .map(Arc::new)
-                .map_err(|error| (failure_status(&error), error.message))
+                .map_err(|error| (failure_status(&error), error.message));
+            if fetched.is_ok()
+                && let Some(owner) = &owner
+            {
+                backend
+                    .note_media_owner(&account, &request.source, owner)
+                    .await;
+            }
+            fetched
         }
         .boxed()
     };
-    let fetched = if queued {
+    // The media of a message deleted meanwhile are neither given out from
+    // memory nor kept there again.
+    let withdrawn = !queued
+        && backend.media_withdrawn(&media.account, &media.request.source, media.owner.as_ref());
+    if withdrawn {
+        cache.forget_media(&media.account, mxc_of(&media.request.source));
+    }
+    let fetched = if queued || withdrawn {
         fetch().await
     } else {
         let key = format!("{}\n{}?{}", media.account, path, query.unwrap_or_default());
@@ -591,6 +652,55 @@ mod tests {
         );
         assert!(parse("/%40a%3Aexample.org/sideways/example.org/abc", None).is_err());
         assert!(parse("/only/three/parts", None).is_err());
+    }
+
+    #[test]
+    fn an_address_names_the_message_its_media_are_shown_for() {
+        let path = "/%40a%3Aexample.org/download/example.org/abc";
+        let url = parse(path, Some("room=%21pictures%3Aexample.org&event=%24shown")).unwrap();
+        assert_eq!(
+            url.owner,
+            MediaOwner::from_query(Some("!pictures:example.org"), Some("$shown"))
+        );
+        assert_eq!(url.owner.unwrap().event_id.unwrap().as_str(), "$shown");
+        let room = parse(path, Some("room=%21pictures%3Aexample.org")).unwrap();
+        assert!(room.owner.is_some_and(|owner| owner.event_id.is_none()));
+        assert!(parse(path, None).unwrap().owner.is_none());
+        // Not a room: nothing is noted, and the media are still served.
+        assert!(
+            parse(path, Some("room=pictures&event=%24shown"))
+                .unwrap()
+                .owner
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_media_of_a_deleted_message_leave_memory_in_every_form() {
+        let cache = Cache::default();
+        let body = Arc::new(b"pixels".to_vec());
+        for key in [
+            "@a:example.org\n/%40a%3Aexample.org/download/example.org/gone?room=%21r%3Aexample.org",
+            "@a:example.org\n/%40a%3Aexample.org/thumbnail/example.org/gone?width=96&height=96",
+            "@a:example.org\n/%40a%3Aexample.org/download/example.org/kept?",
+            "@b:example.org\n/%40b%3Aexample.org/download/example.org/gone?",
+        ] {
+            cache.keep(key, body.clone());
+        }
+        cache.forget_media(
+            "@a:example.org",
+            &OwnedMxcUri::from("mxc://example.org/gone"),
+        );
+        let kept: Vec<String> = cache
+            .kept
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept.iter().any(|k| k.ends_with("/kept?")));
+        assert!(kept.iter().any(|k| k.starts_with("@b:example.org")));
     }
 
     #[test]

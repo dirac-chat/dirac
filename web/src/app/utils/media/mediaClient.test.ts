@@ -9,6 +9,7 @@ import {
   mayRetryOutsideWebview,
   fetchedByBackendOnFailure,
   nativeDecryptingSrc,
+  mediaShownFor,
   nativeMediaSrc,
   nativePlayableSrc,
   nativeWithin,
@@ -68,6 +69,29 @@ test('in a browser nothing is decrypted natively', () => {
       // The same address the video player gets.
       assert.equal(src, nativeMediaSrc(mx, file.url, file));
     });
+  });
+});
+
+test("an address of the apps' backend names the message it is shown for, and keeps it decrypted", () => {
+  inApp('SCHEME://localhost/', () => {
+    const shownFor = { roomId: '!pictures:example.org', eventId: '$shown' };
+    const download = mediaShownFor(nativeMediaSrc(mx, file.url) as string, shownFor);
+    const params = new URL(download).searchParams;
+    assert.equal(params.get('room'), shownFor.roomId);
+    assert.equal(params.get('event'), shownFor.eventId);
+    // Decrypted, it still names it, beside the key.
+    const decrypted = new URL(nativeDecryptingSrc(download, file) as string);
+    assert.equal(decrypted.searchParams.get('room'), shownFor.roomId);
+    assert.equal(decrypted.searchParams.get('event'), shownFor.eventId);
+    assert.deepEqual(fileOf(decrypted.href), file);
+    // The room alone: what a room's own picture is shown for.
+    const avatar = new URL(mediaShownFor(download, { roomId: shownFor.roomId })).searchParams;
+    assert.equal(avatar.get('room'), shownFor.roomId);
+    assert.equal(avatar.get('event'), null);
+    // An address of the homeserver itself is left as it is.
+    const homeserver = 'https://matrix.example.org/_matrix/client/v1/media/download/a/b';
+    assert.equal(mediaShownFor(homeserver, shownFor), homeserver);
+    assert.equal(mediaShownFor(download, undefined), download);
   });
 });
 

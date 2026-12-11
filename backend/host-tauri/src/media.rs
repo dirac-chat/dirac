@@ -24,13 +24,13 @@ use std::{
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use dirac_core::{
-    Backend, Budget, Within,
+    Backend, Budget, MediaOwner, Within,
     protocol::{BackendError, ErrorCode},
 };
 use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     ruma::{
-        OwnedMxcUri, UInt,
+        MxcUri, OwnedMxcUri, UInt,
         events::room::{EncryptedFile, MediaSource},
         media::Method,
     },
@@ -370,6 +370,23 @@ impl Cache {
 }
 
 impl Kept {
+    /// Forgets the bodies of the media at `uri` of an account, in every form
+    /// it was asked for.
+    fn forget_media(&self, account: &str, uri: &MxcUri) {
+        let of = |key: &str| {
+            let (path, query) = key
+                .split_once('?')
+                .map_or((key, None), |(p, q)| (p, Some(q)));
+            parse(path, query)
+                .is_ok_and(|media| media.account == account && mxc_of(&media.request.source) == uri)
+        };
+        self.entries.lock().unwrap().retain(|(k, _)| !of(k));
+        let mut large = self.large.lock().unwrap();
+        if large.as_ref().is_some_and(|(k, _)| of(k)) {
+            *large = None;
+        }
+    }
+
     /// Forgets the bodies of an account (named as in a media address).
     fn forget_account(&self, account: &str) {
         let of = |key: &str| {
@@ -413,6 +430,18 @@ pub(crate) struct MediaUrl {
     /// as a tile of the gallery strip, is skipped rather than read whole
     /// when the file is larger.
     pub within: Option<u64>,
+    /// What the page shows the media for (`room`, `event`), noted once they
+    /// are served so that the media cache drops them when that event is
+    /// deleted or the room left.
+    pub owner: Option<MediaOwner>,
+}
+
+/// The `mxc://` address of a media source.
+fn mxc_of(source: &MediaSource) -> &MxcUri {
+    match source {
+        MediaSource::Plain(uri) => uri,
+        MediaSource::Encrypted(file) => &file.url,
+    }
 }
 
 fn query_pairs(query: &str) -> impl Iterator<Item = (String, String)> + '_ {
@@ -505,10 +534,15 @@ pub(crate) fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String>
                 .map_err(|_| format!("not a number of bytes: {value}"))
         })
         .transpose()?;
+    let owner = MediaOwner::from_query(
+        params.get("room").map(String::as_str),
+        params.get("event").map(String::as_str),
+    );
     Ok(MediaUrl {
         account: account.clone(),
         request,
         within,
+        owner,
     })
 }
 
@@ -1035,9 +1069,27 @@ pub(crate) async fn respond(
         let backend = backend.clone();
         let account = media.account.clone();
         let request = media.request.clone();
-        async move { fetch_body(&backend, &account, &request, cap).await }
+        let owner = media.owner.clone();
+        async move {
+            let fetched = fetch_body(&backend, &account, &request, cap).await;
+            if fetched.is_ok()
+                && let Some(owner) = &owner
+            {
+                backend
+                    .note_media_owner(&account, &request.source, owner)
+                    .await;
+            }
+            fetched
+        }
     };
-    let fetched = if queued {
+    // The media of a message deleted meanwhile are neither given out from
+    // memory nor kept there again.
+    let withdrawn = !queued
+        && backend.media_withdrawn(&media.account, &media.request.source, media.owner.as_ref());
+    if withdrawn {
+        cache.forget_media(&media.account, mxc_of(&media.request.source));
+    }
+    let fetched = if queued || withdrawn {
         fetch().await
     } else {
         let fetch_key = match cap {
@@ -1314,6 +1366,65 @@ mod tests {
         );
         assert_eq!(parse(file, None).unwrap().within, None);
         assert!(parse(file, Some("within=lots")).is_err());
+    }
+
+    #[test]
+    fn an_address_names_the_message_its_media_are_shown_for() {
+        let file = "/%40ann%3Aexample.org/download/example.org/abc";
+        let url = parse(file, Some("room=%21pictures%3Aexample.org&event=%24shown")).unwrap();
+        let owner = url.owner.expect("an owner");
+        assert_eq!(owner.room_id.as_str(), "!pictures:example.org");
+        assert_eq!(owner.event_id.unwrap().as_str(), "$shown");
+        let room = parse(file, Some("room=%21pictures%3Aexample.org")).unwrap();
+        assert!(room.owner.is_some_and(|owner| owner.event_id.is_none()));
+        assert!(parse(file, None).unwrap().owner.is_none());
+        assert!(parse(file, Some("room=pictures")).unwrap().owner.is_none());
+    }
+
+    #[test]
+    fn the_media_of_a_deleted_message_leave_memory_in_every_form() {
+        let cache = Cache::default();
+        for key in [
+            "/%40ann%3Aexample.org/download/example.org/gone?room=%21r%3Aexample.org",
+            "/%40ann%3Aexample.org/thumbnail/example.org/gone?width=96&height=96",
+            "/%40ann%3Aexample.org/download/example.org/kept",
+            "/%40bob%3Aexample.org/download/example.org/gone",
+        ] {
+            cache.put(key.to_owned(), std::sync::Arc::new(vec![1]));
+        }
+        cache.put(
+            "/%40ann%3Aexample.org/download/example.org/gone?event=%24large".to_owned(),
+            std::sync::Arc::new(vec![0; LARGE_BODY + 1]),
+        );
+        cache.forget_media(
+            "@ann:example.org",
+            &OwnedMxcUri::from("mxc://example.org/gone"),
+        );
+        assert!(
+            cache
+                .get("/%40ann%3Aexample.org/download/example.org/gone?room=%21r%3Aexample.org")
+                .is_none()
+        );
+        assert!(
+            cache
+                .get("/%40ann%3Aexample.org/thumbnail/example.org/gone?width=96&height=96")
+                .is_none()
+        );
+        assert!(
+            cache
+                .get("/%40ann%3Aexample.org/download/example.org/gone?event=%24large")
+                .is_none()
+        );
+        assert!(
+            cache
+                .get("/%40ann%3Aexample.org/download/example.org/kept")
+                .is_some()
+        );
+        assert!(
+            cache
+                .get("/%40bob%3Aexample.org/download/example.org/gone")
+                .is_some()
+        );
     }
 
     #[test]

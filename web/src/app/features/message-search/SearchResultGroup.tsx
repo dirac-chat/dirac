@@ -73,6 +73,7 @@ import { useAccount, useCommand } from '../../../backend/hooks';
 import { Embedded, RoomSummary, SearchFilter } from '../../../backend/protocol.gen';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import { readPollStart } from '../../utils/pollContent';
+import { MediaShownForProvider } from '../../hooks/useMediaShownFor';
 
 const POLL_START_TYPES = ['m.poll.start', 'org.matrix.msc3381.poll.start'];
 
@@ -611,7 +612,9 @@ function SearchResultGroupView({
                     senderColor={(sender) => senderLook(sender).color}
                   />
                 )}
-                {renderBody(event, displayName)}
+                <MediaShownForProvider roomId={room.roomId} eventId={event.event_id}>
+                  {renderBody(event, displayName)}
+                </MediaShownForProvider>
                 {item.indexed && item.indexed.reactions.length > 0 && (
                   <SearchResultReactions reactions={item.indexed.reactions} />
                 )}

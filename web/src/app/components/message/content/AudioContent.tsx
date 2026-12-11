@@ -5,6 +5,7 @@ import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { Range } from 'react-range';
 import { nativePlayableSrc } from '../../../utils/media/mediaClient';
 import { receivedBlob } from '../../../utils/media/receivedMedia';
+import { useMediaShownFor, useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { IAudioInfo } from '../../../../types/matrix/common';
@@ -52,6 +53,8 @@ export function AudioContent({
   renderMediaControl,
 }: AudioContentProps) {
   const mx = useMediaClient();
+  const shownUrls = useShownMediaUrls(mx);
+  const shownFor = useMediaShownFor();
   const useAuthentication = useMediaAuthentication();
 
   // The current load, aborted once nobody listens: the apps' backend stops
@@ -64,9 +67,9 @@ export function AudioContent({
       const controller = new AbortController();
       loadingRef.current = controller;
       // The apps' backend serves the file, decrypted.
-      const native = await nativePlayableSrc(mx, url, encInfo, controller.signal);
+      const native = await nativePlayableSrc(mx, url, encInfo, controller.signal, shownFor);
       if (native) return native;
-      const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
+      const mediaUrl = mxcUrlToHttp(shownUrls, url, useAuthentication);
       if (!mediaUrl) throw new Error('Invalid media URL');
       const fileContent = encInfo
         ? await downloadEncryptedMedia(
@@ -76,7 +79,7 @@ export function AudioContent({
           )
         : await downloadMedia(mediaUrl, mx.getAccessToken());
       return URL.createObjectURL(receivedBlob(fileContent, 'playback'));
-    }, [mx, url, useAuthentication, mimeType, encInfo])
+    }, [mx, shownUrls, shownFor, url, useAuthentication, mimeType, encInfo])
   );
 
   const audioRef = useRef<HTMLAudioElement | null>(null);

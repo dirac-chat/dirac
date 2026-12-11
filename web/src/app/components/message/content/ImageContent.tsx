@@ -25,6 +25,7 @@ import {
 } from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { isAppMediaUrl, receivedImage } from '../../../utils/media/receivedMedia';
+import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import * as css from './style.css';
 import { bytesToSize } from '../../../utils/common';
@@ -145,6 +146,7 @@ export const ImageContent = as<'div', ImageContentProps>(
     ref
   ) => {
     const mx = useMediaClient();
+    const shownUrls = useShownMediaUrls(mx);
     const useAuthentication = useMediaAuthentication();
     const [hovered, setHovered] = useState(false);
     const cachedPack = packMedia && !encInfo;
@@ -287,7 +289,7 @@ export const ImageContent = as<'div', ImageContentProps>(
     const [srcState, loadSrc] = useAsyncCallback(
       useCallback(async (): Promise<ImageContentResolvedSrc> => {
         const mediaUrl = mxcUrlToHttp(
-          mx,
+          shownUrls,
           preferredSource.url,
           useAuthentication,
           preferredSource.width,
@@ -343,7 +345,7 @@ export const ImageContent = as<'div', ImageContentProps>(
           return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
         }
         return { src: mediaUrl, owned: false };
-      }, [mx, preferredSource, useAuthentication, encInfoKey, mediaPool])
+      }, [mx, shownUrls, preferredSource, useAuthentication, encInfoKey, mediaPool])
     );
 
     const handleLoad = () => {
@@ -505,7 +507,7 @@ export const ImageContent = as<'div', ImageContentProps>(
     const hideTooltipText = mediaHideActionTooltip(visibility.hideAction, visibility.reason);
 
     const original = useMemo<StartDownloadParams | undefined>(() => {
-      const src = mxcUrlToHttp(mx, url, useAuthentication);
+      const src = mxcUrlToHttp(shownUrls, url, useAuthentication);
       if (!src) return undefined;
       return {
         src,
@@ -518,7 +520,7 @@ export const ImageContent = as<'div', ImageContentProps>(
         kind: 'image',
         size: typeof info?.size === 'number' ? info.size : undefined,
       };
-    }, [mx, url, useAuthentication, encInfo, mimeType, info, filename, body]);
+    }, [shownUrls, url, useAuthentication, encInfo, mimeType, info, filename, body]);
 
     return (
       <Box

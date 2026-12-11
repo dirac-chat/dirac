@@ -4,6 +4,7 @@ import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { IFileInfo } from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { receivedBlob } from '../../../utils/media/receivedMedia';
+import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { bytesToSize } from '../../../utils/common';
 import {
@@ -80,13 +81,14 @@ type ReadTextFileProps = {
 };
 export function ReadTextFile({ body, mimeType, url, encInfo, renderViewer }: ReadTextFileProps) {
   const mx = useMediaClient();
+  const shownUrls = useShownMediaUrls(mx);
   const useAuthentication = useMediaAuthentication();
   const [textViewer, setTextViewer] = useState(false);
   useModalHistoryClose('text-file-viewer', () => setTextViewer(false), textViewer);
 
   const [textState, loadText] = useAsyncCallback(
     useCallback(async () => {
-      const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
+      const mediaUrl = mxcUrlToHttp(shownUrls, url, useAuthentication);
       if (!mediaUrl) throw new Error('Invalid media URL');
       const fileContent = encInfo
         ? await downloadDecryptedMedia(mediaUrl, mimeType, encInfo, mx.getAccessToken())
@@ -95,7 +97,7 @@ export function ReadTextFile({ body, mimeType, url, encInfo, renderViewer }: Rea
       const text = fileContent.text();
       setTextViewer(true);
       return text;
-    }, [mx, useAuthentication, mimeType, encInfo, url])
+    }, [mx, shownUrls, useAuthentication, mimeType, encInfo, url])
   );
 
   return (
@@ -155,20 +157,21 @@ export type ReadPdfFileProps = {
 };
 export function ReadPdfFile({ body, mimeType, url, encInfo, renderViewer }: ReadPdfFileProps) {
   const mx = useMediaClient();
+  const shownUrls = useShownMediaUrls(mx);
   const useAuthentication = useMediaAuthentication();
   const [pdfViewer, setPdfViewer] = useState(false);
   useModalHistoryClose('pdf-file-viewer', () => setPdfViewer(false), pdfViewer);
 
   const [pdfState, loadPdf] = useAsyncCallback(
     useCallback(async () => {
-      const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
+      const mediaUrl = mxcUrlToHttp(shownUrls, url, useAuthentication);
       if (!mediaUrl) throw new Error('Invalid media URL');
       const fileContent = encInfo
         ? await downloadDecryptedMedia(mediaUrl, mimeType, encInfo, mx.getAccessToken())
         : await downloadMedia(mediaUrl, mx.getAccessToken());
       setPdfViewer(true);
       return URL.createObjectURL(receivedBlob(fileContent, 'download'));
-    }, [mx, url, useAuthentication, mimeType, encInfo])
+    }, [mx, shownUrls, url, useAuthentication, mimeType, encInfo])
   );
 
   return (
@@ -218,11 +221,12 @@ export type DownloadFileProps = {
 };
 export function DownloadFile({ body, mimeType, url, info, encInfo }: DownloadFileProps) {
   const mx = useMediaClient();
+  const shownUrls = useShownMediaUrls(mx);
   const useAuthentication = useMediaAuthentication();
   const startDownload = useMediaDownload();
 
   const handleDownload = () => {
-    const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
+    const mediaUrl = mxcUrlToHttp(shownUrls, url, useAuthentication);
     if (!mediaUrl) return;
     startDownload({
       src: mediaUrl,

@@ -38,6 +38,7 @@ import {
 import { Reactions } from './Reactions';
 import * as css from './CompactedImageGroup.css';
 import { MessageMenuItemText } from './styles.css';
+import { MediaShownForProvider } from '../../../hooks/useMediaShownFor';
 
 type GroupActions = {
   roomId: string;
@@ -154,26 +155,28 @@ function CompactedImageTile({
       onContextMenu={handleTileContextMenu}
       {...longPressHandlers}
     >
-      <MImage
-        content={content}
-        outlined={outlineAttachment}
-        renderImageContent={(props) => (
-          <ImageContent
-            {...props}
-            autoPlay={mediaAutoLoad}
-            senderId={item.sender}
-            onImageViewerRequest={
-              onImageViewerRequest && eventId
-                ? (alt) => onImageViewerRequest(eventId, alt)
-                : undefined
-            }
-            thumbnailPreference={thumbnailPreference}
-            showDeveloperTools={showDeveloperTools}
-            renderImage={(imgProps) => <Image {...imgProps} />}
-            renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
-          />
-        )}
-      />
+      <MediaShownForProvider roomId={roomId} eventId={eventId ?? undefined}>
+        <MImage
+          content={content}
+          outlined={outlineAttachment}
+          renderImageContent={(props) => (
+            <ImageContent
+              {...props}
+              autoPlay={mediaAutoLoad}
+              senderId={item.sender}
+              onImageViewerRequest={
+                onImageViewerRequest && eventId
+                  ? (alt) => onImageViewerRequest(eventId, alt)
+                  : undefined
+              }
+              thumbnailPreference={thumbnailPreference}
+              showDeveloperTools={showDeveloperTools}
+              renderImage={(imgProps) => <Image {...imgProps} />}
+              renderViewer={(viewerProps) => <ImageViewer {...viewerProps} />}
+            />
+          )}
+        />
+      </MediaShownForProvider>
       {isFailedToSend(item) && (
         <MessageFailedToSend roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
       )}

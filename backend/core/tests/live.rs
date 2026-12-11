@@ -58,7 +58,7 @@ use dirac_core::protocol::{
         VerificationParams,
     },
 };
-use dirac_core::{Backend, host::native::DirHost};
+use dirac_core::{Backend, MediaOwner, host::native::DirHost};
 use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters},
     ruma::events::room::MediaSource,
@@ -15514,6 +15514,226 @@ async fn deleted_media_leave_the_media_cache() {
         )
         .await;
         gone(&kept, "the room was left").await;
+    }
+
+    drop(ui);
+    drop(sender_ui);
+    backend.shutdown().await;
+    sender_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&me_dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}
+
+/// The media of a message this device never cached the event of (shown from
+/// a search result, or from far back in history) leave the media cache too
+/// when the message is deleted or the room is left: the host noted what the
+/// page showed them for when it served them.
+#[tokio::test(flavor = "multi_thread")]
+async fn media_shown_for_a_message_not_cached_leave_the_media_cache() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let sender_dir = data_dir("noted-media-sender");
+    let (sender_backend, host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender = login(&mut sender_ui, &homeserver, &accounts[0]).await;
+    let sender_rooms = sender_ui
+        .subscribe::<p::Rooms>(Some(&sender), Empty {})
+        .await;
+    let me_dir = data_dir("noted-media-me");
+    let backend = start(&me_dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[1]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let mut seed = 90;
+
+    for encrypted in [true, false] {
+        let what = if encrypted {
+            "encrypted"
+        } else {
+            "unencrypted"
+        };
+        let mut request = json!({
+            "name": format!("Archive, {what}"),
+            "preset": "private_chat",
+            "invite": [me.as_str()],
+            "initial_state": [{
+                "type": "m.room.history_visibility",
+                "state_key": "",
+                "content": { "history_visibility": "shared" },
+            }],
+        });
+        if encrypted {
+            request["initial_state"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({
+                    "type": "m.room.encryption",
+                    "state_key": "",
+                    "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                }));
+        }
+        let room_id = sender_ui
+            .request::<p::RoomCreate>(Some(&sender), CreateRoomParams { request })
+            .await
+            .room_id;
+        // The timeline opens only once the new room is known to the account.
+        sender_ui
+            .wait(sender_rooms, "the new room in the sender's list", |r| {
+                r.keyed.get(&room_id).map(|_| ())
+            })
+            .await;
+        let sender_timeline = sender_ui
+            .subscribe::<p::Timeline>(Some(&sender), live_timeline(&room_id))
+            .await;
+
+        // Two pictures, long before this account joins: what it reads of
+        // them comes as a search result would give it.
+        let mut pictures = Vec::new();
+        for name in ["deleted.png", "left.png"] {
+            seed += 1;
+            host.put_file(name, some_bytes(48 * 1024, seed));
+            sender_ui
+                .request::<p::TimelineSendAttachment>(
+                    Some(&sender),
+                    attachment(&room_id, Focus::Live, name, name, json!({})),
+                )
+                .await;
+            let (event_id, content) = sender_ui
+                .wait(sender_timeline, "the picture sent", |r| {
+                    let item = *attachments(&r.list, name).first()?;
+                    let content = item["body"]["content"].clone();
+                    let event_id = item["eventId"].as_str()?.to_owned();
+                    (content.get("url").is_some() || content.get("file").is_some())
+                        .then_some((event_id, content))
+                })
+                .await;
+            let source = match content.get("file") {
+                Some(file) => MediaSource::Encrypted(Box::new(
+                    serde_json::from_value(file.clone()).expect("an encrypted file"),
+                )),
+                None => MediaSource::Plain(content["url"].as_str().unwrap().into()),
+            };
+            assert_eq!(
+                matches!(source, MediaSource::Encrypted(_)),
+                encrypted,
+                "{what}"
+            );
+            pictures.push((event_id, seed, source));
+        }
+        // More than the account's cache of a room holds when it is warmed.
+        for n in 0..60 {
+            sender_ui
+                .request::<p::TimelineSend>(
+                    Some(&sender),
+                    SendParams {
+                        room_id: room_id.clone(),
+                        focus: Focus::Live,
+                        show_hidden: false,
+                        content: json!({ "msgtype": "m.text", "body": format!("later {n}") }),
+                        event_type: None,
+                        reply_to: None,
+                        txn_id: None,
+                    },
+                )
+                .await;
+        }
+        sender_ui
+            .wait(sender_timeline, "the later messages sent", |r| {
+                messages(&r.list)
+                    .iter()
+                    .any(|(item, text)| *text == "later 59" && item["eventId"].is_string())
+                    .then_some(())
+            })
+            .await;
+        sender_ui.unsubscribe(sender_timeline);
+
+        ui.wait(rooms, "the invitation", |r| {
+            r.keyed.get(&room_id).map(|_| ())
+        })
+        .await;
+        ui.request::<p::RoomJoin>(
+            Some(&me),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: vec![],
+            },
+        )
+        .await;
+        ui.wait(rooms, "the room joined", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+
+        // This device shows both and keeps them, as a host serves them.
+        let mut requests = Vec::new();
+        for (event_id, seed, source) in &pictures {
+            let request = MediaRequestParameters {
+                source: source.clone(),
+                format: MediaFormat::File,
+            };
+            assert_eq!(
+                backend
+                    .media_content(&me, &request)
+                    .await
+                    .expect("the file"),
+                some_bytes(48 * 1024, *seed),
+                "{what}: the file as sent"
+            );
+            let owner = MediaOwner::from_query(Some(&room_id), Some(event_id)).unwrap();
+            backend.note_media_owner(&me, &request.source, &owner).await;
+            assert!(
+                backend.cached_media(&me, &request).await.unwrap().is_some(),
+                "{what}: the file is kept"
+            );
+            requests.push(request);
+        }
+        let gone = async |request: &MediaRequestParameters, why: &str| {
+            for _ in 0..150 {
+                if backend.cached_media(&me, request).await.unwrap().is_none() {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            panic!("{what}: the file is still kept after {why}");
+        };
+
+        // The other account deletes the first.
+        let path = format!(
+            "/_matrix/client/v3/rooms/{room_id}/redact/{}/noted-gone-{what}",
+            pictures[0].0
+        );
+        sender_ui
+            .request::<p::RawRequest>(
+                Some(&sender),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path,
+                    query: None,
+                    body: Some(json!({})),
+                },
+            )
+            .await;
+        gone(&requests[0], "its message was deleted").await;
+        assert!(
+            backend
+                .cached_media(&me, &requests[1])
+                .await
+                .unwrap()
+                .is_some(),
+            "{what}: another message's file went with the deleted one"
+        );
+
+        // This account leaves the room.
+        ui.request::<p::RoomLeave>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+        gone(&requests[1], "the room was left").await;
     }
 
     drop(ui);

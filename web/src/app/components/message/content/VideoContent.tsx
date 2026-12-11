@@ -28,6 +28,7 @@ import {
 } from '../../../utils/media/mediaClient';
 import { loopsByRestart, notePause, notePlay, restartVideo } from '../../../utils/media/videoLoop';
 import { receivedBlob } from '../../../utils/media/receivedMedia';
+import { useMediaShownFor, useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { bytesToSize, millisecondsToMinutesAndSeconds } from '../../../utils/common';
@@ -97,6 +98,8 @@ export const VideoContent = as<'div', VideoContentProps>(
     const VIDEO_LOOP_LIMIT_MS = 5 * 60 * 1000;
     const loops = typeof info.duration === 'number' ? info.duration <= VIDEO_LOOP_LIMIT_MS : true;
     const mx = useMediaClient();
+    const shownUrls = useShownMediaUrls(mx);
+    const shownFor = useMediaShownFor();
     const useAuthentication = useMediaAuthentication();
     const blurHash = validBlurHash(info.thumbnail_info?.[MATRIX_BLUR_HASH_PROPERTY_NAME]);
     const encInfoKey = useMemo(() => (encInfo ? JSON.stringify(encInfo) : ''), [encInfo]);
@@ -139,13 +142,19 @@ export const VideoContent = as<'div', VideoContentProps>(
         const controller = new AbortController();
         loading.current = controller;
         resumes.current = 0;
-        const mediaUrl = mxcUrlToHttp(mx, url, useAuthentication);
+        const mediaUrl = mxcUrlToHttp(shownUrls, url, useAuthentication);
         if (!mediaUrl) throw new Error('Invalid media URL');
         const parsedEncInfo = encInfoKey
           ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
           : undefined;
         // The apps' backend serves the file, decrypted.
-        const native = await nativePlayableSrc(mx, url, parsedEncInfo, controller.signal);
+        const native = await nativePlayableSrc(
+          mx,
+          url,
+          parsedEncInfo,
+          controller.signal,
+          shownFor
+        );
         if (native) return native;
         const fileContent = parsedEncInfo
           ? await downloadEncryptedMedia(
@@ -155,7 +164,7 @@ export const VideoContent = as<'div', VideoContentProps>(
             )
           : await downloadMedia(mediaUrl, mx.getAccessToken());
         return URL.createObjectURL(receivedBlob(fileContent, 'playback'));
-      }, [mx, url, useAuthentication, mimeType, encInfoKey])
+      }, [mx, shownUrls, shownFor, url, useAuthentication, mimeType, encInfoKey])
     );
 
     useEffect(() => {

@@ -345,6 +345,33 @@ export const mxcToNative = (
 };
 
 /**
+ * What a piece of media is shown for: an event of a room, or the room
+ * itself. The apps' backend notes it beside the media it keeps, and drops
+ * them once that event is deleted or the room is left.
+ */
+export type MediaShownFor = { roomId: string; eventId?: string };
+
+/** The query parameters of a native media address that name what it is shown for. */
+const SHOWN_FOR_PARAMS = ['room', 'event'] as const;
+
+/**
+ * `src` naming what it is shown for, when it is an address the apps'
+ * backend serves; any other address as it is.
+ */
+export const mediaShownFor = (src: string, shownFor: MediaShownFor | undefined): string => {
+  if (!shownFor || !isNativeMediaSrc(src)) return src;
+  try {
+    const url = new URL(src);
+    url.searchParams.set('room', shownFor.roomId);
+    if (shownFor.eventId) url.searchParams.set('event', shownFor.eventId);
+    else url.searchParams.delete('event');
+    return url.href;
+  } catch {
+    return src;
+  }
+};
+
+/**
  * The parts of a native media address after its base: account, kind,
  * server and media ID. The apps' base has no path; a Dirac server's is
  * `/_dirac/media/`.
@@ -409,8 +436,13 @@ export const nativeDecryptingSrc = (src: string, encrypted: object): string | un
   const { url: keyFor } = encrypted as { url?: unknown };
   if (keyFor !== undefined && keyFor !== mxcUrl) return undefined;
   url.pathname = url.pathname.replace(/\/download\//, '/encrypted/');
+  // What the address is shown for stays; the rest belongs to the download.
+  const shownFor = SHOWN_FOR_PARAMS.map((name) => [name, url.searchParams.get(name)] as const);
   url.search = '';
   url.searchParams.set('file', base64Url(JSON.stringify({ ...encrypted, url: mxcUrl })));
+  shownFor.forEach(([name, value]) => {
+    if (value !== null) url.searchParams.set(name, value);
+  });
   return url.href;
 };
 
@@ -427,10 +459,12 @@ export const nativePlayableSrc = async (
   mx: Pick<MediaClient, 'getUserId'>,
   mxcUrl: string,
   encrypted?: object,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  shownFor?: MediaShownFor
 ): Promise<string | undefined> => {
-  const src = nativeMediaSrc(mx, mxcUrl, encrypted);
-  if (!src) return src;
+  const plain = nativeMediaSrc(mx, mxcUrl, encrypted);
+  if (!plain) return plain;
+  const src = mediaShownFor(plain, shownFor);
   if (/^https?:/.test(src)) {
     // The player gives up on a file the backend is still fetching, so the
     // backend has it first.

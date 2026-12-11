@@ -42,6 +42,7 @@ use std::{
 };
 
 pub use account::AccountBackend;
+pub use account::MediaOwner;
 pub use account::set_in_background;
 #[cfg(not(target_family = "wasm"))]
 pub use account::{Budget, MediaDownload, Session, Within};
@@ -288,6 +289,34 @@ impl Backend {
     ) -> Result<Option<Vec<u8>>> {
         let account = self.inner.account(Some(account))?;
         account.cached_media(request).await
+    }
+
+    /// Notes that the media of `source` of an account, named by its MXID,
+    /// were just served for `owner`, as a host does once it answered a media
+    /// address that names one (see [`MediaOwner`]).
+    pub async fn note_media_owner(
+        &self,
+        account: &str,
+        source: &matrix_sdk::ruma::events::room::MediaSource,
+        owner: &MediaOwner,
+    ) {
+        if let Ok(account) = self.inner.account(Some(account)) {
+            account.note_media_owner(source, owner).await;
+        }
+    }
+
+    /// Whether the media of `source` of an account, named by its MXID, or
+    /// what was shown for `owner`, belong to a message deleted while it ran:
+    /// a host drops what it holds of them in memory.
+    pub fn media_withdrawn(
+        &self,
+        account: &str,
+        source: &matrix_sdk::ruma::events::room::MediaSource,
+        owner: Option<&MediaOwner>,
+    ) -> bool {
+        self.inner
+            .account(Some(account))
+            .is_ok_and(|account| account.media_withdrawn(source, owner))
     }
 
     /// Artwork for a native notification, bound to the sign-in which
