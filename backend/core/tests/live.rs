@@ -52,8 +52,9 @@ use dirac_core::protocol::{
         SetStateParams, TypingParams, UserParams, WarmParams,
     },
     timeline::{
-        CancelEditParams, Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams,
-        ReactParams, RedactParams, SendAttachmentParams, SendParams, TimelineParams,
+        CancelEditParams, Direction, EditParams, FillGapParams, Focus, ItemParams, MarkReadParams,
+        PaginateParams, ReactParams, RedactParams, SendAttachmentParams, SendParams,
+        TimelineParams,
     },
     verification::{
         AcceptVerificationParams, CancelVerificationParams, RequestDeviceVerificationParams,
@@ -31147,7 +31148,10 @@ async fn a_read_of_what_was_seen_stops_there() {
         .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
         .await;
     // A first sync can bring the newest message only (Continuwuity): the
-    // rest are paged in, as the page does when what it shows is short.
+    // rest are paged in, as the page does when what it shows is short. A
+    // sync that skipped some while the room was shown leaves them missing
+    // before the newest one (`gapBefore`), and the page fills that gap as it
+    // nears the view.
     ui.request::<p::TimelinePaginate>(
         Some(&me),
         PaginateParams {
@@ -31159,6 +31163,38 @@ async fn a_read_of_what_was_seen_stops_there() {
         },
     )
     .await;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while tokio::time::Instant::now() < deadline {
+        let replica = ui.replica(timeline);
+        if ids.iter().all(|id| {
+            replica
+                .list
+                .iter()
+                .any(|item| item["eventId"] == id.as_str())
+        }) {
+            break;
+        }
+        let gap = replica
+            .list
+            .iter()
+            .find(|item| item["gapBefore"] == true)
+            .and_then(|item| item["eventId"].as_str())
+            .map(str::to_owned);
+        if let Some(event_id) = gap {
+            ui.request::<p::TimelineFillGap>(
+                Some(&me),
+                FillGapParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Live,
+                    show_hidden: false,
+                    event_id,
+                    count: 20,
+                },
+            )
+            .await;
+        }
+        ui.pump(std::time::Duration::from_millis(200)).await;
+    }
     ui.wait(timeline, "the three messages", |r| {
         ids.iter()
             .all(|id| r.list.iter().any(|item| item["eventId"] == id.as_str()))
