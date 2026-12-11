@@ -3,6 +3,7 @@ import { Box, Button, Spinner, Text, color, config, toRem } from 'folds';
 import { deviceVerification, verificationCheckDescription } from '../recovery/recoveryNeed';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import {
+  AccountProvider,
   useAccount,
   useCommand,
   useStreamStatus,
@@ -10,15 +11,16 @@ import {
   useSessionVerification,
   useShownSessionVerification,
 } from '../../../backend/hooks';
-import { EndedElsewhere, Verification } from '../../../backend/protocol.gen';
+import { AccountSummary, EndedElsewhere, Verification } from '../../../backend/protocol.gen';
 import { RecoveryDialog } from '../recovery/RecoveryDialogs';
 import { BackupProgress } from '../recovery/BackupProgress';
 import { IDENTITY_REPLACED_NOTICE, messageKeysDescription } from '../recovery/messageKeys';
-import { useMessageKeys } from '../recovery/MessageKeysProvider';
+import { MessageKeysProvider, useMessageKeys } from '../recovery/MessageKeysProvider';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { deviceOnlyAdvice, isLive, notVouchedSummary, otherDeviceLabel } from './verification';
 import { QrCodeView, QrScanner, useCanScan } from './qr';
 import { BackendError } from '../../../backend/client';
+import { showableAccount } from '../../state/backend';
 
 // What another device of the account did with a request shown here.
 const ENDED_ELSEWHERE: Record<EndedElsewhere, string> = {
@@ -147,7 +149,8 @@ function OtherDeviceOutcome({
   );
 }
 
-export function DeviceVerification() {
+/** The verification under way of the account around it; with `named`, says whose it is. */
+export function AccountVerification({ named }: { named: boolean }) {
   const account = useAccount();
   const verification = useStreamValue('verification', {}, account) ?? undefined;
   // A verified device asks one other device, from Settings > Devices.
@@ -400,6 +403,11 @@ export function DeviceVerification() {
       testId="verification-dialog"
       phase={phase}
     >
+      {named && (
+        <Text size="T200" priority="300" data-testid="verification-account">
+          For your account <b>{account}</b>
+        </Text>
+      )}
       {phase === 'requested' && incoming && (
         <>
           <Text size="T300">
@@ -719,4 +727,41 @@ export function DeviceVerification() {
       {failure}
     </RecoveryDialog>
   );
+}
+
+function VerificationOf({ named }: { named: boolean }) {
+  const account = useAccount();
+  const under = !!useStreamValue('verification', {}, account);
+  // Known by the time a request comes: who verifies whom rests on it.
+  useSessionVerification(account);
+  // Most accounts never have one; from the first on, what was closed or seen
+  // of them is remembered.
+  const [had, setHad] = useState(under);
+  if (under && !had) setHad(true);
+  if (!had) return null;
+  return (
+    <MessageKeysProvider>
+      <AccountVerification named={named} />
+    </MessageKeysProvider>
+  );
+}
+
+/**
+ * The verification under way of each signed-in account, over whatever is
+ * open: a request is for the user, not for the account they look at. One of
+ * an account that is not open names it. `shown` is the open account; a
+ * switch to another leaves the dialog as it is.
+ */
+export function DeviceVerification({
+  accounts,
+  shown,
+}: {
+  accounts: readonly AccountSummary[];
+  shown?: string;
+}) {
+  return accounts.filter(showableAccount).map(({ account, signIn, slot }) => (
+    <AccountProvider key={signIn ?? slot} account={account} signIn={signIn}>
+      <VerificationOf named={account !== shown} />
+    </AccountProvider>
+  ));
 }

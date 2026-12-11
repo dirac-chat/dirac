@@ -12,7 +12,7 @@ import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Text, configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
-import { DeviceVerification } from '../src/app/features/verification/DeviceVerification';
+import { AccountVerification } from '../src/app/features/verification/DeviceVerification';
 import {
   DeleteMessageBackup,
   FinishReset,
@@ -314,7 +314,7 @@ function Page() {
       </MessageKeysProvider>
     );
   }
-  return <DeviceVerification key={generation} />;
+  return <AccountVerification key={generation} named={false} />;
 }
 
 createRoot(document.getElementById('root') as HTMLElement).render(

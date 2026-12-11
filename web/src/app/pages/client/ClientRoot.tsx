@@ -93,6 +93,7 @@ import { AccountSummary } from '../../../backend/protocol.gen';
 import { ReadFailureToasts } from '../../features/room/NoticeToasts';
 import { MessageKeysProvider } from '../../features/recovery/MessageKeysProvider';
 import { useAndroidNotificationTaps } from '../../hooks/useAndroidNotificationTaps';
+import { DeviceVerification } from '../../features/verification/DeviceVerification';
 import { AccountNotifications } from './ClientNonUIFeatures';
 import { FeatureErrorBoundary } from '../../components/error-boundary';
 import {
@@ -886,12 +887,16 @@ export function ClientRoot({ children }: ClientRootProps) {
     account,
   });
 
-  const withNotifications = (page: ReactNode) => (
+  const aroundPages = (page: ReactNode) => (
     <>
       <FeatureErrorBoundary label="Notifications">
         <AccountNotifications accounts={accounts} shown={account} />
       </FeatureErrorBoundary>
       {page}
+      {/* For every account, whichever is open and wherever the user is. */}
+      <FeatureErrorBoundary label="Device verification">
+        <DeviceVerification accounts={accounts} shown={account} />
+      </FeatureErrorBoundary>
       <AccountRecoveryOverlay accounts={accounts} shown={account} />
     </>
   );
@@ -907,24 +912,24 @@ export function ClientRoot({ children }: ClientRootProps) {
     });
   } else if (account && accountRoute.previousKey !== undefined) {
     if (accountRoute.previousKey === locationKey) {
-      return withNotifications(
+      return aroundPages(
         <Navigate to={getLastActivePath(account, signIn) ?? getHomePath()} replace />
       );
     }
     setAccountRoute({ account });
   }
 
-  if (!active) return withNotifications(<LeaveForLogin />);
+  if (!active) return aroundPages(<LeaveForLogin />);
   const opening = accountOpening(active);
   if (opening !== 'ready' && opening !== 'waiting') {
-    return withNotifications(<AccountProblem summary={active} />);
+    return aroundPages(<AccountProblem summary={active} />);
   }
-  if (stale) return withNotifications(<Navigate replace to={getHomePath()} />);
+  if (stale) return aroundPages(<Navigate replace to={getHomePath()} />);
   if (ownerGone)
-    return withNotifications(
+    return aroundPages(
       <Navigate replace to={getLastActivePath(active.account, active.signIn) ?? getHomePath()} />
     );
-  return withNotifications(
+  return aroundPages(
     // Mounted afresh for each sign-in, also one of the same user.
     <AccountProvider
       key={active.signIn ?? `${active.slot} ${active.account}`}

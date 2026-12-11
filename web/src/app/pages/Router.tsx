@@ -64,7 +64,6 @@ import { RestoreMovedTexts } from '../features/room/message/RestoreMovedTexts';
 import { OwnPresence } from '../features/presence/OwnPresence';
 import { ShareTargetManager } from '../features/share/ShareTargetManager';
 import { SearchModalRenderer } from '../features/search';
-import { DeviceVerification } from '../features/verification/DeviceVerification';
 import { SignInVerification } from '../features/recovery/SignInVerification';
 import { OldSearchIndex } from '../features/message-search/OldSearchIndex';
 import { ConnectionStateBinder } from '../state/hooks/connectionState';
@@ -255,9 +254,6 @@ export const createRouter = (
                           crashes can't take the rest of the client down with it. */}
                       <FeatureErrorBoundary label="Notifications">
                         <ClientNonUIFeatures />
-                      </FeatureErrorBoundary>
-                      <FeatureErrorBoundary label="Device verification">
-                        <DeviceVerification />
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Sign-in verification">
                         <SignInVerification />

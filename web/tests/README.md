@@ -188,6 +188,7 @@ With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both c
 | unread | `node tests/unread.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | uploads | `node tests/uploads.browser.mjs` | 8096 (and a free port, for its upload gate) | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | verification | `node tests/verification.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
+| verification-routes | `node tests/verification-routes.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four), `V193_TEST_URL` (a served v1.9.3 build, which then asks too), `ROUTES_ONLY`, `ROOM_TEST_SCREENSHOT` |
 | web-update | `node tests/web-update.browser.mjs` | 8109 (builds and serves two production bundles) | `WEB_UPDATE_TEST_PORT` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_RTC_FOCUS` (if the homeserver does not offer MatrixRTC), `DIRAC_TEST_ACCOUNTS` (two), `WEB_UPDATE_NO_RETENTION=1` (negative control) |
 
 `pack-media-latency` shares `PACK_TEST_URL` with the other pack suites but defaults to port 8089. `room-display-name` and `indexed-mentions` use the `recent-mentions` harness page, and `sticker-animation`, `animation-review` and `pack-media-latency` use the `pack-media` one.
