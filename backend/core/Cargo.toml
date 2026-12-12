@@ -74,6 +74,11 @@ libc = "0.2.191"
 matrix-sdk = { workspace = true, features = ["js", "indexeddb"] }
 matrix-sdk-ui = { workspace = true, features = ["js"] }
 matrix-sdk-indexeddb.workspace = true
+# The one request that is not the SDK's to send (`account/verification/wake.rs`).
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["ReferrerPolicy", "RequestCredentials", "RequestInit", "RequestMode"] }
 
 [features]
 # Pause points that tests hold a stream at, to make something happen in a

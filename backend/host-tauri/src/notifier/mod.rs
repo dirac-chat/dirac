@@ -309,12 +309,24 @@ pub struct SignInRequest {
 }
 
 impl SignInRequest {
-    /// The request of `verification` that waits for the user, if there is
-    /// one.
-    fn waiting(verification: Option<&Verification>, verifies: bool, now: u64) -> Option<Self> {
-        let verification = verification?;
-        let waits = verification.incoming
+    /// Whether another device of `account` sent it. Another user's request is
+    /// no sign-in, though it can come from device to device too.
+    fn is(verification: &Verification, account: &str) -> bool {
+        verification.incoming
+            && verification.other_user_id == account
             && verification.room_id.is_none()
+    }
+
+    /// The request of `verification` that waits for the user of `account`,
+    /// if there is one.
+    fn waiting(
+        verification: Option<&Verification>,
+        account: &str,
+        verifies: bool,
+        now: u64,
+    ) -> Option<Self> {
+        let verification = verification?;
+        let waits = Self::is(verification, account)
             && verification.phase == VerificationPhase::Requested
             && verification.expires_at.is_none_or(|at| at > now);
         waits.then(|| SignInRequest {
@@ -553,6 +565,8 @@ struct AccountKnown {
     verification: Option<Verification>,
     /// The flow ID of the verification request shown last in this run.
     sign_in_shown: Option<String>,
+    /// The last one that ended, whose notification was taken down.
+    sign_in_ended: Option<String>,
     /// The calls that ring the account, as the backend said last (the
     /// desktop app).
     rings: Vec<IncomingCall>,
@@ -873,7 +887,8 @@ fn account_label(state: &State, account: &str) -> Option<String> {
 /// the user, once it is known whether this device is verified.
 fn sign_in_request(state: &State, account: &str, now: u64) -> Option<Shown> {
     let known = state.accounts.get(account)?;
-    let request = SignInRequest::waiting(known.verification.as_ref(), known.verified?, now)?;
+    let request =
+        SignInRequest::waiting(known.verification.as_ref(), account, known.verified?, now)?;
     Some(Shown::SignIn {
         account: account.to_owned(),
         account_label: account_label(state, account),
@@ -1679,9 +1694,22 @@ impl Notifier {
             let Some(known) = state.accounts.get_mut(account) else {
                 return;
             };
-            let waiting = SignInRequest::waiting(known.verification.as_ref(), true, now);
+            let waiting = SignInRequest::waiting(known.verification.as_ref(), account, true, now);
             let shown = waiting.is_none() && known.sign_in_shown.take().is_some();
-            (waiting, shown)
+            // One an earlier run showed can end before this run was told
+            // that it waits.
+            let ended = known.verification.as_ref().filter(|ended| {
+                waiting.is_none()
+                    && SignInRequest::is(ended, account)
+                    && known.sign_in_ended.as_ref() != Some(&ended.flow_id)
+            });
+            let ended = ended.map(|ended| ended.flow_id.clone());
+            let slot = known.slot.clone();
+            if ended.is_some() {
+                known.sign_in_ended.clone_from(&ended);
+            }
+            let left = ended.is_some_and(|id| state.ledger.get(&slot, &id, now).is_some());
+            (waiting, shown || left)
         };
         // One an earlier run left stays until the backend has taken it up
         // again; it goes by itself when it runs out.

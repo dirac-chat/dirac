@@ -3360,3 +3360,205 @@ async fn an_invitation_is_told_by_its_push() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&sender_dir);
 }
+
+/// A push that says to look for a verification request proves nothing, and
+/// anyone who knew the phone's token could have it sent. It tells the user
+/// of a request only where the homeserver hands this device one, from
+/// another device of the account; with none, or with another user's, it
+/// tells nothing. Sent again once the request ended, it finds that out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_to_look_tells_only_a_request_of_the_accounts_own_device() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= 18,
+        "this test needs an eighteenth account"
+    );
+    let dir = data_dir("push-look");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut phone = Ui::connect(&backend);
+    let me = login(&mut phone, &homeserver, &accounts[17]).await;
+    let stranger_dir = data_dir("push-look-stranger");
+    let stranger_backend = start(&stranger_dir).await;
+    let mut stranger = Ui::connect(&stranger_backend);
+    let bob = login(&mut stranger, &homeserver, &accounts[4]).await;
+
+    let session = phone
+        .subscribe::<p::SessionStream>(Some(&me), Empty {})
+        .await;
+    let phone_id = phone
+        .wait(session, "the phone to be verified", |r| {
+            (r.value["verified"] == true && r.value["roomListLoaded"] == true)
+                .then(|| r.value["deviceId"].as_str().unwrap().to_owned())
+        })
+        .await;
+    let bob_session = stranger
+        .subscribe::<p::SessionStream>(Some(&bob), Empty {})
+        .await;
+    let bob_id = stranger
+        .wait(bob_session, "the stranger's device", |r| {
+            (r.value["roomListLoaded"] == true)
+                .then(|| r.value["deviceId"].as_str().unwrap().to_owned())
+        })
+        .await;
+    // The phone knows the stranger's devices, as after sharing a room.
+    let identity = phone
+        .subscribe::<p::UserVerificationStream>(
+            Some(&me),
+            dirac_core::protocol::rooms::UserParams {
+                user_id: bob.clone(),
+            },
+        )
+        .await;
+    phone
+        .wait(identity, "the stranger's identity", |r| {
+            (!r.value.is_null()).then_some(())
+        })
+        .await;
+    let key = format!("dirac-test-{}-key", dirac_core::util::random_id());
+    set_token(&mut phone, &me, &key).await;
+    let tag = kept_tag(&mut phone, &host, &me).await;
+    let flow = phone
+        .subscribe::<p::VerificationStream>(Some(&me), Empty {})
+        .await;
+    until_sync(&mut phone, &me, "running").await;
+    backend.set_background(true);
+    until_sync(&mut phone, &me, "idle").await;
+    let look = |tag: &str| Push {
+        tag: tag.to_owned(),
+        room_id: None,
+        event_id: None,
+        unread: None,
+        high_priority: true,
+    };
+    let waits = |r: &Replica| r.value["incoming"] == true && r.value["phase"] == "requested";
+
+    // Nothing waits: nothing is told, and the phone soon rests again.
+    let started = std::time::Instant::now();
+    assert_eq!(
+        push_through(&backend, &mut phone, &mut [], look(&tag)).await,
+        PushOutcome::Nothing
+    );
+    eprintln!("looked for nothing for {:?}", started.elapsed());
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    // Nor does a tag of no account here get as far as looking.
+    assert_eq!(
+        push_through(&backend, &mut phone, &mut [], look("guessed")).await,
+        PushOutcome::UnknownAccount
+    );
+    assert!(phone.replica(flow).value.is_null());
+
+    // Another user sends this device a request straight, and wakes it.
+    let forged = format!("forged-{}", dirac_core::util::random_id());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    stranger
+        .request::<p::RawRequest>(
+            Some(&bob),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/sendToDevice/m.key.verification.request/{forged}"
+                ),
+                query: None,
+                body: Some(json!({ "messages": { me.as_str(): { phone_id.as_str(): {
+                    "from_device": bob_id,
+                    "methods": ["m.sas.v1"],
+                    "timestamp": now,
+                    "transaction_id": forged,
+                }}}})),
+            },
+        )
+        .await;
+    assert_eq!(
+        push_through(&backend, &mut phone, &mut [], look(&tag)).await,
+        PushOutcome::Nothing,
+        "another user's request was told as a sign-in"
+    );
+    // It had come: the page names who asks.
+    phone
+        .wait(flow, "the stranger's request", |r| {
+            (r.value["flowId"] == forged.as_str() && r.value["otherUserId"] == bob.as_str())
+                .then_some(())
+        })
+        .await;
+
+    // Another device of the account asks, and is told.
+    let new_dir = data_dir("push-look-new");
+    let new_backend = start(&new_dir).await;
+    let mut new = Ui::connect(&new_backend);
+    login(&mut new, &homeserver, &accounts[17]).await;
+    let new_session = new.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    new.wait(new_session, "the new login to be unverified", |r| {
+        (r.value["verified"] == false).then_some(())
+    })
+    .await;
+    let new_flow = new
+        .subscribe::<p::VerificationStream>(Some(&me), Empty {})
+        .await;
+    new.request::<p::VerificationRequest>(Some(&me), RequestVerificationParams::default())
+        .await;
+    let flow_id = new
+        .wait(new_flow, "the request to be out", |r| {
+            (r.value["phase"] == "requested")
+                .then(|| r.value["flowId"].as_str().unwrap().to_owned())
+        })
+        .await;
+    let pushed = {
+        let (backend, push) = (backend.clone(), look(&tag));
+        tokio::spawn(async move { backend.push(push).await })
+    };
+    phone
+        .wait(flow, "the request of the account's device", |r| {
+            (r.value["flowId"] == flow_id.as_str() && waits(r)).then_some(())
+        })
+        .await;
+    phone
+        .request::<p::NotificationsAck>(
+            Some(&me),
+            p::notifications::AckParams {
+                event_ids: vec![flow_id.clone()],
+                read_elsewhere: vec![],
+            },
+        )
+        .await;
+    while !pushed.is_finished() {
+        phone.pump(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(pushed.await.unwrap(), PushOutcome::Notified);
+
+    // It is given up while the phone sleeps. The next push finds that out,
+    // and what the phone showed can go.
+    new.request::<p::VerificationCancel>(
+        Some(&me),
+        CancelVerificationParams {
+            flow_id: flow_id.clone(),
+            mismatch: false,
+        },
+    )
+    .await;
+    new.wait(new_flow, "the request to be given up", |r| {
+        (r.value["phase"] == "cancelled").then_some(())
+    })
+    .await;
+    new.pump(std::time::Duration::from_secs(2)).await;
+    assert!(waits(phone.replica(flow)), "the phone was not asleep");
+    push_through(&backend, &mut phone, &mut [], look(&tag)).await;
+    phone
+        .wait(flow, "the request to be gone from the phone", |r| {
+            (!waits(r)).then_some(())
+        })
+        .await;
+
+    drop((phone, stranger, new));
+    for stopped in [backend, stranger_backend, new_backend] {
+        stopped.shutdown().await;
+    }
+    for dir in [dir, stranger_dir, new_dir] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

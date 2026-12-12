@@ -55,7 +55,7 @@ Without a store key, whoever can read the data directory can read every account'
 | `DIRAC_SERVER_TRUSTED_PROXIES` | none | Peers whose `X-Forwarded-Proto` and `X-Forwarded-For` count: addresses, ranges such as `10.0.0.0/8`, or `private` for any private or loopback address. |
 | `DIRAC_SERVER_ALLOW_HTTP` | off | Serves plain HTTP to other machines. |
 | `DIRAC_SERVER_DEVICE_NAME` | `Dirac server` | The name new sessions give their device. |
-| `DIRAC_SERVER_PROXY` | none | A proxy for the homeservers. |
+| `DIRAC_SERVER_PROXY` | none | A proxy for the homeservers and the push gateway. |
 | `DIRAC_SERVER_STORE_KEY_FILE` | none | The store key; without it nothing is encrypted. |
 | `DIRAC_SERVER_CALLS` | `relay` | `relay`: a call's media goes through the server's relay, which browsers must reach on its UDP port (a call that cannot fails and says so); `direct`: it goes from the browser to the call's server, which sees the device's address; `off`: no calls. A call's requests and signaling go through the server in both. |
 | `DIRAC_SERVER_TURN_LISTEN` | `0.0.0.0:3478` | Where the call relay listens (UDP), with calls `relay`. |

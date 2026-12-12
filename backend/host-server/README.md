@@ -65,6 +65,8 @@ The data folder records whether its data was made with a key, and which. The ser
 
 A browser that uses the server contacts the server and nothing else: everything an account does, from its sync to its pictures, link previews and downloads, goes from the server to the homeserver. The server's Content Security Policy makes the browser hold to that: a page, frame or worker of the server can load from and connect to the server only, so a part of the client that tried otherwise would be refused by the browser itself. The test suite `web/tests/server-traffic.browser.mjs` records everything a browser opens through a whole session and fails on any other host.
 
+One thing goes from the server to a host that is not the homeserver's: when you ask your other devices to verify a sign-in on this server and the account has an Android phone with Dirac, the server asks Dirac's push gateway (`push.dirac.chat`) to wake that phone. The gateway sees the server's address (or its proxy's or VPN's), the phone's push token and a random tag, as it does from the homeserver for every message, and nothing about the browser.
+
 Three things still reach other hosts from the browser:
 
 - Single sign-on opens the homeserver's sign-in page in the browser, which the sign-in form says: the homeserver and its sign-in provider see the device's address while you sign in, and the homeserver learns the address the browser uses for this server. Signing in with a password goes through the server only.
@@ -141,4 +143,4 @@ Check it, from a throwaway container on the same network (`docker ps` shows the 
 1. `docker run --rm --network container:<vpn container> curlimages/curl -s https://ifconfig.me` prints the VPN's address, not yours.
 2. Cut the tunnel: on the host, drop traffic to the VPN server for a moment (`sudo iptables -I DOCKER-USER -d <VPN server address> -j DROP`). The same command now fails instead of printing your address, and `docker run --rm --network container:<vpn container> busybox nslookup example.org` finds nothing. Remove the rule afterwards (`sudo iptables -D DOCKER-USER -d <VPN server address> -j DROP`).
 
-`DIRAC_SERVER_PROXY` sends the homeserver requests of every account through a proxy instead, but only those: the VPN covers everything the server does.
+`DIRAC_SERVER_PROXY` sends the requests of every account (to the homeserver, and to the push gateway) through a proxy instead, but only those: the VPN covers everything the server does.

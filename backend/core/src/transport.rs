@@ -179,7 +179,7 @@ pub(crate) fn configure(builder: ClientBuilder, proxy: Option<String>) -> Result
     configure_where(HTTPS_ONLY, builder, proxy)
 }
 
-fn configure_where(
+pub(crate) fn configure_where(
     https_only: bool,
     builder: ClientBuilder,
     proxy: Option<String>,

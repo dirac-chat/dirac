@@ -1510,6 +1510,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hmac",
  "image",
+ "js-sys",
  "libc",
  "matrix-sdk",
  "matrix-sdk-base",
@@ -1528,6 +1529,9 @@ dependencies = [
  "unicode-normalization",
  "unicode-segmentation",
  "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "zeroize",
 ]
 

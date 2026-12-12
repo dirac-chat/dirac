@@ -21,7 +21,7 @@ use matrix_sdk::{
     Client,
     executor::spawn,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId,
+        MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, UserId,
         events::key::verification::{
             VerificationMethod,
             cancel::{CancelCode, ToDeviceKeyVerificationCancelEvent},
@@ -290,23 +290,27 @@ impl Verifications {
         }
     }
 
-    /// Whether a request is kept that can be answered still, shown or not.
+    /// Whether a request of another device of the account is kept that can be
+    /// answered still, shown or not.
     pub(crate) fn keeps_open_request(&self) -> bool {
         self.pending
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(Pending::open)
+            .is_some_and(|kept| matches!(kept, Pending::Device { .. }) && kept.open())
     }
 
-    /// The flow ID of the request another device of the account waits for an
-    /// answer to, as the UIs show it.
-    pub(crate) fn asked_by_own_device(&self) -> Option<String> {
+    /// The flow ID of the request another device of the account, whose user
+    /// is `own`, waits for an answer to, as the UIs show it. A request of
+    /// another user is none of these, though it can come from device to
+    /// device too.
+    pub(crate) fn asked_by_own_device(&self, own: &UserId) -> Option<String> {
         self.state
             .borrow()
             .as_ref()
             .filter(|shown| {
                 shown.incoming
+                    && shown.other_user_id == own.as_str()
                     && shown.room_id.is_none()
                     && shown.phase == VerificationPhase::Requested
             })
@@ -564,14 +568,26 @@ mod tests {
         assert!(!kept(&active).await);
     }
 
+    /// Waits until the request kept is forgotten, which the account does on
+    /// its own once it has looked at it.
+    async fn forgotten(active: &Active, why: &str) {
+        for _ in 0..200 {
+            if !kept(active).await {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("still kept: {why}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn nothing_is_told_of_a_device_that_is_gone_or_of_an_old_request() {
         let (active, _keep) = left_unanswered(11 * MINUTE, false).await;
+        forgotten(&active, "the device signed out since").await;
         assert!(active.verifications.state.borrow().is_none());
-        assert!(!kept(&active).await, "the device signed out since");
 
         let (active, _keep) = left_unanswered(OFFERED + MINUTE, true).await;
+        forgotten(&active, "it was sent more than a day ago").await;
         assert!(active.verifications.state.borrow().is_none());
-        assert!(!kept(&active).await, "it was sent more than a day ago");
     }
 }

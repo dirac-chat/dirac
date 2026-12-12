@@ -2001,7 +2001,11 @@ fn a_new_sign_in_s_request_is_shown_once_and_goes_when_it_is_answered() {
         in_room["otherUserId"] = json!(BO);
         let mut own = verification_value("flow-5", "requested", Some(later));
         own["incoming"] = json!(false);
-        for value in [in_room, own] {
+        // Another user can send one straight to this device too: it is no
+        // sign-in to the account, whatever its device is called.
+        let mut stranger = verification_value("flow-6", "requested", Some(later));
+        stranger["otherUserId"] = json!(BO);
+        for value in [in_room, own, stranger] {
             notifier.take_in(snap(verification, value)).await;
         }
         assert_eq!(sign_ins(&recorder).len(), 2);
@@ -2048,7 +2052,8 @@ fn a_request_in_front_of_the_user_or_with_notifications_off_is_not_notified() {
 fn a_request_told_before_the_app_stopped_is_not_told_again_and_goes_when_it_ends() {
     let dir = temp_dir("sign-in-again");
     let later = now_ms() + 600_000;
-    for (run, shown) in [(1, 1), (2, 0)] {
+    // The third run is told of the request only once it ended.
+    for (run, shown) in [(1, 1), (2, 0), (3, 0)] {
         let recorder = Arc::new(Recorder::default());
         let notifier = Notifier::new(recorder.clone(), Trigger::Native, Some(dir.clone()));
         tauri::async_runtime::block_on(async {
@@ -2059,13 +2064,15 @@ fn a_request_told_before_the_app_stopped_is_not_told_again_and_goes_when_it_ends
             // Nothing yet: what the earlier run showed stays.
             notifier.take_in(snap(verification, Value::Null)).await;
             assert_eq!(sign_in_closes(&recorder), 0, "run {run}");
-            let asked = verification_value("flow", "requested", Some(later));
-            notifier.take_in(snap(verification, asked)).await;
+            if run != 3 {
+                let asked = verification_value("flow", "requested", Some(later));
+                notifier.take_in(snap(verification, asked)).await;
+            }
             assert_eq!(sign_ins(&recorder).len(), shown, "run {run}");
-            if run == 2 {
+            if run != 1 {
                 let ended = verification_value("flow", "cancelled", Some(later));
                 notifier.take_in(snap(verification, ended)).await;
-                assert_eq!(sign_in_closes(&recorder), 1);
+                assert_eq!(sign_in_closes(&recorder), 1, "run {run}");
             }
         });
     }

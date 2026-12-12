@@ -1893,16 +1893,16 @@ impl Active {
                 BackendError::internal(format!("asking the other devices: {error}"))
             })?;
         self.verifications
-            .follow_asked(request, params.can_scan, None, reserved)?;
-        self.wake_phones(None);
+            .follow_asked(request.clone(), params.can_scan, None, reserved)?;
+        self.wake_phones(request, None);
         Ok(())
     }
 
     /// Wakes the account's phones for the request just sent, see `wake`.
-    fn wake_phones(&self, asked: Option<OwnedDeviceId>) {
+    fn wake_phones(&self, request: VerificationRequest, asked: Option<OwnedDeviceId>) {
         let client = self.client.clone();
         self.keep(spawn(async move {
-            wake::wake_phones(&client, asked.as_deref()).await
+            wake::wake_for(&client, request, asked.as_deref()).await
         }));
     }
 
@@ -2014,12 +2014,12 @@ impl Active {
             .await
             .map_err(|error| BackendError::internal(format!("asking the device: {error}")))?;
         self.verifications.follow_asked(
-            request,
+            request.clone(),
             params.can_scan,
             Some(device_id.clone()),
             reserved,
         )?;
-        self.wake_phones(Some(device_id));
+        self.wake_phones(request, Some(device_id));
         Ok(())
     }
 

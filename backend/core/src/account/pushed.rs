@@ -1260,11 +1260,19 @@ impl Active {
                 .sync_encryption_until(|| {
                     let times = looked.fetch_add(1, Ordering::SeqCst) + 1;
                     let verifications = &active.verifications;
-                    verifications.asked_by_own_device().is_some()
+                    // One told already may have ended since, which is what
+                    // the push can be about: its end is looked for as a new
+                    // one is.
+                    let news = verifications
+                        .asked_by_own_device(&active.user_id)
+                        .is_some_and(|asked| !active.pushes.acked_event(&asked));
+                    let asked = verifications.asked_by_own_device(&active.user_id).is_some();
+                    news
                         || Instant::now() >= looked_until
                         // Sent before the push was: the first answers hold
                         // it, and it then waits for its device's keys.
-                        || (times >= LOOKS_FOR_REQUEST && !verifications.keeps_open_request())
+                        || (times >= LOOKS_FOR_REQUEST
+                            && (asked || !verifications.keeps_open_request()))
                 })
                 .await;
             if let Err(error) = synced {
@@ -1283,7 +1291,7 @@ impl Active {
         // request shows a moment later.
         let settled = looked_until.min(Instant::now() + SYNC_GRACE);
         let flow_id = loop {
-            if let Some(flow_id) = self.verifications.asked_by_own_device() {
+            if let Some(flow_id) = self.verifications.asked_by_own_device(&self.user_id) {
                 break flow_id;
             }
             let left = settled.saturating_duration_since(Instant::now());
@@ -1296,7 +1304,10 @@ impl Active {
             .pushes
             .until(deadline, || {
                 self.pushes.acked_event(&flow_id)
-                    || self.verifications.asked_by_own_device().is_none()
+                    || self
+                        .verifications
+                        .asked_by_own_device(&self.user_id)
+                        .is_none()
             })
             .await;
         if self.pushes.acked_event(&flow_id) {
