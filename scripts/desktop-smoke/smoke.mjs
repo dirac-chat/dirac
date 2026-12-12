@@ -21,9 +21,11 @@ const tiers = [
   '1 offline launch and discovery',
   '2 password, peer, session restore and logout',
   '3 open call and publish MatrixRTC membership',
+  // Through the page's own elements, which the Mac driver does not reach.
+  ...(mac ? [] : ['4 read an open direct chat at once']),
 ];
 const selected = process.argv[2];
-assert.ok(selected === undefined || /^[123]$/.test(selected), 'choose a tier number from 1 through 3');
+assert.ok(selected === undefined || /^[1234]$/.test(selected), 'choose a tier number from 1 through 4');
 const chosen = (name) => !selected || name.startsWith(selected);
 const results = {
   platform,
@@ -451,6 +453,68 @@ await runTier(tiers[2], async () => {
   checkpoint = 'end the call and remove its MatrixRTC membership';
   await clickText('End');
   await eventually(async () => !(await progress()).inCall, { what: 'peer sees call teardown' });
+});
+
+if (!mac) await runTier(tiers[3], async () => {
+  checkpoint = 'read the run-local direct chat fixture';
+  fixture ??= readFixture();
+  const details = { ...await progress(), url: fixture.url };
+  checkpoint = 'sign in and open the direct chat';
+  await start();
+  await resetFixtureSession(details.roomName, textPresent, logout);
+  await login(details);
+  const row = `[data-room-id=${JSON.stringify(details.direct)}]`;
+  await first(['[data-testid="home-tab"]']);
+  const open = () => session.execute('location.hash = arguments[0]',
+    `#/direct/${encodeURIComponent(details.direct)}/`);
+  await open();
+  await first(['[data-testid="timeline"] [data-item-id]']);
+  // Questions a sign-in or an encrypted room brings up.
+  for (let look = 0; look < 10; look += 1) {
+    await session.execute(`document.querySelector('[data-testid="verify-later"]')?.click();
+      [...document.querySelectorAll('button')].find((el) => el.innerText.trim() === 'Keep off')?.click();`);
+    await delay(500);
+  }
+  if (installedProcess) {
+    checkpoint = 'bring the window to the front';
+    execFileSync('powershell', ['-NoProfile', '-Command',
+      `(New-Object -ComObject WScript.Shell).AppActivate(${installedProcess.pid})`], { timeout: 30_000 });
+  }
+  await click(locators.composer);
+  const window = await session.execute(
+    'return { focus: document.hasFocus(), shown: document.visibilityState }');
+  results.directChat = { window, reads: [] };
+  for (let round = 0; round < 6; round += 1) {
+    checkpoint = 'the peer sees its message read';
+    const reply = await fetch(`${fixture.url}/lease/${platform}/direct`, {
+      method: 'POST', headers: { authorization: `Bearer ${fixture.lease}` },
+      signal: AbortSignal.timeout(30_000),
+    }).catch(() => undefined);
+    if (!reply?.ok) throw blocked('fixture tunnel or peer unavailable');
+    const { read, took, late } = await reply.json();
+    results.directChat.reads.push(read ? took : 'never');
+    if (!read) {
+      results.directChat.missed = {
+        readAfterAll: late,
+        ...await session.execute(`const timeline = document.querySelector('[data-testid="timeline"]');
+          const scroll = [timeline, ...timeline.querySelectorAll('*')]
+            .find((el) => el.scrollHeight > el.clientHeight + 200);
+          return { focus: document.hasFocus(), shown: document.visibilityState,
+            rows: timeline.querySelectorAll('[data-item-id]').length,
+            below: scroll && Math.round(scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight),
+            height: scroll?.clientHeight, window: window.innerHeight,
+            jump: document.body.innerText.includes('Jump to Latest'),
+            offline: !navigator.onLine, dialog: !!document.querySelector('#portalContainer > *'),
+            badge: !!document.querySelector(arguments[0]) };`,
+          `${row} [data-testid="unread-badge"]`),
+      };
+    }
+    assert.ok(read && took < 4_000, 'the open direct chat was not read at once');
+    checkpoint = 'nothing of the open direct chat stays unread';
+    await eventually(() => session.execute(
+      'return !!document.querySelector(arguments[0]) && !document.querySelector(arguments[1])',
+      row, `${row} [data-testid="unread-badge"]`), { timeout: 5_000, what: 'the badge to go' });
+  }
 });
 
 if (mac && share === 'picker' && chosen(tiers[2])) {

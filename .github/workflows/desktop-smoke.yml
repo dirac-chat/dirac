@@ -9,9 +9,9 @@ on:
         options: [baseline, picker]
         default: baseline
       mode:
-        description: Both smoke platforms, macOS smoke only, or the universal macOS release bundle
+        description: Both smoke platforms, one of them, or the universal macOS release bundle
         type: choice
-        options: [smoke, mac-smoke, mac-bundle]
+        options: [smoke, windows-smoke, mac-smoke, mac-bundle]
         default: smoke
 
 permissions:
@@ -58,7 +58,7 @@ jobs:
       - name: Start disposable Synapse, peer and quick tunnel
         timeout-minutes: 10
         env:
-          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || 'windows,macos' }}
+          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || inputs.mode == 'windows-smoke' && 'windows' || 'windows,macos' }}
         run: |
           fixture="$RUNNER_TEMP/desktop-smoke-fixture"
           mkdir -m 700 "$fixture"
@@ -119,7 +119,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.mode == 'mac-smoke' && '["macos"]' || '["windows","macos"]') }}
+        platform: ${{ fromJSON(inputs.mode == 'mac-smoke' && '["macos"]' || inputs.mode == 'windows-smoke' && '["windows"]' || '["windows","macos"]') }}
     env:
       SMOKE_PLATFORM: ${{ matrix.platform }}
       SMOKE_SHARE: ${{ inputs.mac_share }}

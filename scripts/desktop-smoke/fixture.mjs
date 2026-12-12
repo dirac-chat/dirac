@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { directChat, friendsView } from '../../web/tests/support/dmReads.mjs';
 import { device, eventually } from '../../web/tests/support/homeserver.mjs';
 
 const image = 'matrixdotorg/synapse@sha256:b425a347880b59350e76cee66da0a0aa68476b564c356952a9597f2e3fc2cfcc'; // 1.166.0
@@ -33,6 +34,8 @@ function docker(args) {
 function stop() {
   if (stopping) return;
   stopping = true;
+  // Their reading of the direct chat keeps the process up.
+  rooms.forEach((lane) => lane.view.close());
   tunnel?.kill();
   bridge?.closeAllConnections();
   bridge?.close();
@@ -111,16 +114,29 @@ async function serve(request, response) {
       rtc_transports: [{ type: 'livekit', livekit_service_url: `${publicUrl}/sfu` }],
     });
   }
-  const match = /^\/lease\/([a-z]+)(\/done)?$/.exec(path);
+  const match = /^\/lease\/([a-z]+)(\/done|\/direct)?$/.exec(path);
   if (match) {
     const lane = rooms.get(match[1]);
     if (request.headers.authorization !== `Bearer ${lease}` || !lane) return respond(response, 404);
+    if (match[2] === '/direct' && request.method === 'POST') {
+      // The peer writes into the direct chat and says when it sees that read.
+      const eventId = await lane.chat.write();
+      const sent = performance.now();
+      const read = await lane.view.readOf(eventId);
+      const took = Math.round(performance.now() - sent);
+      if (read) return respond(response, 200, { read, took });
+      // Whether the read never came, or only the peer was not told of it.
+      const again = await friendsView(lane.chat);
+      const late = await again.readOf(eventId, { timeout: 1_000 });
+      await again.close();
+      return respond(response, 200, { read, took, late });
+    }
     if (match[2] && request.method === 'POST') {
       lane.done = true;
       return respond(response, 200);
     }
     if (!match[2] && request.method === 'GET') {
-      const { peer, done, ...details } = lane;
+      const { peer, done, chat, view, ...details } = lane;
       return respond(response, 200, { ...details, sfuSecret, sfuPort });
     }
   }
@@ -213,7 +229,9 @@ rc_invites:
     const roomName = `Desktop Smoke ${platform}`;
     const room = await owner.createRoom({ name: roomName, preset: 'private_chat', invite: [peer.userId] });
     await peer.join(room);
+    const chat = await directChat(upstream, account, peerAccount);
     rooms.set(platform, {
+      chat, view: await friendsView(chat), direct: chat.roomId,
       account, peer, room, roomName, userId: owner.userId,
       outgoing: `desktop says ${random().slice(0, 12)}`, incoming: `peer says ${random().slice(0, 12)}`,
       replied: false, inCall: false, rtcTokenIssued: false, done: false,

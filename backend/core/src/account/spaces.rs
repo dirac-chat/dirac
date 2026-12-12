@@ -174,11 +174,22 @@ impl Active {
     }
 
     pub(super) async fn mark_room_read(&self, params: MarkRoomReadParams) -> Result<()> {
-        self.mark_room_read_with(params, None).await
+        let room = self.room(&params.room_id)?;
+        // The threads with something unread that notifies, as the room's
+        // count found them: v1.9.3 marked those too from a room's own menu.
+        let notifying = match params.main_only {
+            true => None,
+            false => Some(self.book.get(&room, &self.rules()).await.notifying),
+        };
+        let target = read_target(&room, notifying.as_deref().map(Vec::as_slice)).await;
+        let room_id = params.room_id.clone();
+        let writes = ReadWrites::for_one_room();
+        self.write_room_read(&room_id, target, params, &writes)
+            .await
     }
 
     pub(super) async fn mark_rooms_read(&self, params: MarkRoomsReadParams) -> Vec<String> {
-        let writes = ReadBatch::default();
+        let writes = ReadWrites::default();
         let writes = &writes;
         let mut seen = HashSet::new();
         // Clear the visible badges first. The remaining rooms still get the
@@ -236,7 +247,7 @@ impl Active {
                                 // newer wish stands.
                                 keep_marked_unread: !marked,
                             },
-                            Some(writes),
+                            writes,
                         )
                         .await;
                     result.err().map(|error| {
@@ -253,36 +264,19 @@ impl Active {
         failed
     }
 
-    async fn mark_room_read_with(
-        &self,
-        params: MarkRoomReadParams,
-        batch: Option<&ReadBatch>,
-    ) -> Result<()> {
-        let room = self.room(&params.room_id)?;
-        // The threads with something unread that notifies, as the room's
-        // count found them: v1.9.3 marked those too from a room's own menu.
-        let notifying = match params.main_only {
-            true => None,
-            false => Some(self.book.get(&room, &self.rules()).await.notifying),
-        };
-        let target = read_target(&room, notifying.as_deref().map(Vec::as_slice)).await;
-        let room_id = params.room_id.clone();
-        self.write_room_read(&room_id, target, params, batch).await
-    }
-
     /// Writes a room's read up to `target`, chosen when the user asked.
     async fn write_room_read(
         &self,
         room_id: &str,
         target: Option<OwnedEventId>,
         params: MarkRoomReadParams,
-        batch: Option<&ReadBatch>,
+        writes: &ReadWrites,
     ) -> Result<()> {
         let room = self.room(room_id)?;
         if let Some(mut target) = target {
             let mut turn = self.read_turn(room.room_id()).await;
-            if batch.is_none() {
-                // The user asked: placing the receipts of other devices does
+            if writes.one_room {
+                // The user waits: placing the receipts of other devices does
                 // not hold the read back.
                 target = matrix_sdk::timeout::timeout(
                     self.keep_room_read_position(&room, target.clone()),
@@ -293,19 +287,12 @@ impl Active {
             }
             if !self.read_goes_back(&room, &turn, &target).await {
                 self.reading_here(room.room_id(), &target).await;
-                write_markers(
-                    &room,
-                    target.clone(),
-                    params.private,
-                    params.keep_marked_unread,
-                    batch,
-                )
-                .await?;
+                write_markers(&room, target.clone(), params.private, writes).await?;
                 *turn = Some(target);
             }
         }
         if !params.keep_marked_unread {
-            clear_unread_mark(&room, batch).await?;
+            clear_unread_mark(&room, writes).await?;
         }
         Ok(())
     }
@@ -365,7 +352,9 @@ pub(crate) async fn mark_read(
     threads: Option<&[OwnedEventId]>,
 ) -> Result<()> {
     if let Some(target) = read_target(room, threads).await {
-        write_markers(room, target, private, false, None).await?;
+        let writes = ReadWrites::for_one_room();
+        write_markers(room, target, private, &writes).await?;
+        clear_unread_mark(room, &writes).await?;
     }
     Ok(())
 }
@@ -413,8 +402,7 @@ async fn write_markers(
     room: &Room,
     target: OwnedEventId,
     private: bool,
-    keep_marked_unread: bool,
-    batch: Option<&ReadBatch>,
+    writes: &ReadWrites,
 ) -> Result<()> {
     let receipts = Receipts::new().fully_read_marker(target.clone());
     let receipts = if private {
@@ -422,51 +410,29 @@ async fn write_markers(
     } else {
         receipts.public_read_receipt(target)
     };
-    if batch.is_none() && !keep_marked_unread {
-        return room
-            .send_multiple_receipts(receipts)
-            .await
-            .context("marking the room as read");
-    }
-    // Same request and manual-flag check as send_multiple_receipts. The
-    // batch needs each HTTP answer to coordinate throttling between rooms.
+    // The request of `send_multiple_receipts`, sent here because its answer
+    // says when to come back, and the SDK does not try again in a browser.
     let mut request = set_read_marker::v3::Request::new(room.room_id().to_owned());
     request.fully_read = receipts.fully_read;
     request.read_receipt = receipts.public_read_receipt;
     request.private_read_receipt = receipts.private_read_receipt;
     let client = room.client();
-    if let Some(batch) = batch {
-        batch
-            .write(|| async {
-                client
-                    .send(request.clone())
-                    .with_request_config(client.request_config().disable_retry())
-                    .await
-                    .context("marking the room as read")
-            })
-            .await?;
-        if !keep_marked_unread {
-            clear_unread_mark(room, Some(batch)).await?;
-        }
-    } else {
-        client
-            .send(request)
-            .await
-            .context("marking the room as read")?;
-    }
+    writes
+        .write(|| async {
+            client
+                .send(request.clone())
+                .with_request_config(client.request_config().disable_retry())
+                .await
+                .context("marking the room as read")
+        })
+        .await?;
     Ok(())
 }
 
-async fn clear_unread_mark(room: &Room, batch: Option<&ReadBatch>) -> Result<()> {
+async fn clear_unread_mark(room: &Room, writes: &ReadWrites) -> Result<()> {
     if !room.is_marked_unread() {
         return Ok(());
     }
-    let Some(batch) = batch else {
-        return room
-            .set_unread_flag(false)
-            .await
-            .context("clearing the unread mark");
-    };
     let client = room.client();
     let request = set_room_account_data::v3::Request::new(
         room.own_user_id().to_owned(),
@@ -474,7 +440,7 @@ async fn clear_unread_mark(room: &Room, batch: Option<&ReadBatch>) -> Result<()>
         &MarkedUnreadEventContent::new(false),
     )
     .context("preparing unread account data")?;
-    batch
+    writes
         .write(|| async {
             client
                 .send(request.clone())
@@ -486,17 +452,39 @@ async fn clear_unread_mark(room: &Room, batch: Option<&ReadBatch>) -> Result<()>
     Ok(())
 }
 
+/// How long marking one room read goes on before the user is told that it
+/// could not be done: through a homeserver's rate limits, which say when it
+/// will be taken, and through failures, which do not.
+const LIMITED_PATIENCE: Duration = Duration::from_secs(15);
+const FAILING_PATIENCE: Duration = Duration::from_secs(5);
+
+/// The writes of one Mark as Read, tried again where the homeserver limits
+/// how fast they come, cannot be reached or fails.
 #[derive(Default)]
-struct ReadBatch {
+struct ReadWrites {
+    /// When the homeserver takes the next write, for all rooms of a list.
     resume_at: Mutex<Option<Instant>>,
+    /// One room, whose user waits for the answer: as many tries as fit into
+    /// the patience above. For a list of rooms, each write is tried three
+    /// times, however long the homeserver has it wait.
+    one_room: bool,
 }
 
-impl ReadBatch {
+impl ReadWrites {
+    fn for_one_room() -> Self {
+        Self {
+            resume_at: Mutex::default(),
+            one_room: true,
+        }
+    }
+
     async fn write<T, F: std::future::Future<Output = Result<T>> + SendOutsideWasm>(
         &self,
         mut send: impl FnMut() -> F + SendOutsideWasm,
     ) -> Result<T> {
-        for attempt in 0..3 {
+        let started = Instant::now();
+        let mut attempt = 0;
+        loop {
             loop {
                 let resume_at = *self.resume_at.lock().unwrap();
                 match resume_at.and_then(|time| time.checked_duration_since(Instant::now())) {
@@ -508,29 +496,41 @@ impl ReadBatch {
                 Ok(result) => return Ok(result),
                 Err(error) => error,
             };
-            if let Some(info) = error.matrix.as_ref().filter(|info| info.status == 429) {
-                let delay = Duration::from_millis(u64::from(info.retry_after_ms.unwrap_or(1000)));
-                {
-                    let mut resume_at = self.resume_at.lock().unwrap();
-                    *resume_at = (*resume_at).max(Some(Instant::now() + delay));
+            let limited = error
+                .matrix
+                .as_ref()
+                .filter(|info| info.status == 429)
+                .map(|info| Duration::from_millis(u64::from(info.retry_after_ms.unwrap_or(1000))));
+            let failing = error.code == ErrorCode::Network
+                || error.matrix.as_ref().is_some_and(|info| info.status >= 500);
+            let delay = match limited {
+                Some(delay) => delay,
+                None if failing => Duration::from_millis(500 << attempt.min(3)),
+                None => return Err(error),
+            };
+            if self.one_room {
+                let patience = match limited {
+                    Some(_) => LIMITED_PATIENCE,
+                    None => FAILING_PATIENCE,
+                };
+                if started.elapsed() + delay > patience {
+                    return Err(error);
                 }
-                // The notice's Retry can start a new batch as soon as the
-                // current one returns.
-                if attempt == 2 {
-                    sleep(delay).await;
-                }
-            } else if attempt < 2
-                && (error.code == ErrorCode::Network
-                    || error.matrix.as_ref().is_some_and(|info| info.status >= 500))
-            {
-                sleep(Duration::from_millis(500 << attempt)).await;
-            } else {
+            }
+            if limited.is_some() {
+                let mut resume_at = self.resume_at.lock().unwrap();
+                *resume_at = (*resume_at).max(Some(Instant::now() + delay));
+            }
+            let last = !self.one_room && attempt == 2;
+            // After the last of a limited write too: the notice's Retry can
+            // start a new batch as soon as this one returns.
+            if limited.is_some() || !last {
+                sleep(delay).await;
+            }
+            if last {
                 return Err(error);
             }
-            if attempt == 2 {
-                return Err(error);
-            }
+            attempt += 1;
         }
-        unreachable!()
     }
 }

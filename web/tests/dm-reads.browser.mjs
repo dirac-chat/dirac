@@ -2,13 +2,15 @@
 // every message that comes: the receipt goes out at once, and nothing of the
 // chat stays unread. Other clients read the chat before and left receipts of
 // every kind, and what comes cannot be decrypted, so that the homeserver is
-// asked for its counts. Mark as Read that the homeserver refuses says so and
-// is tried again from there. It needs what the `app` suite needs; see the
+// asked for its counts. A homeserver that limits, fails or delays the read gets
+// it all the same. Mark as Read that the homeserver refuses says so and is
+// tried again from there. It needs what the `app` suite needs; see the
 // README.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually } from './support/homeserver.mjs';
+import { directChat, friendsView } from './support/dmReads.mjs';
+import { eventually } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -32,63 +34,24 @@ const pause = (ms) =>
     setTimeout(resolve, ms);
   });
 
-const me = await device(homeserver, account);
-const friend = await device(homeserver, peer);
-const roomId = await friend.createRoom({
-  invite: [me.userId],
-  is_direct: true,
-  preset: 'trusted_private_chat',
-  initial_state: [
-    {
-      type: 'm.room.encryption',
-      state_key: '',
-      content: { algorithm: 'm.megolm.v1.aes-sha2' },
-    },
-  ],
-});
-await me.join(roomId);
-await me.setAccountData('m.direct', {
-  ...(await me.getAccountData('m.direct').catch(() => ({}))),
-  [friend.userId]: [roomId],
-});
-const sealed = (root) => ({
-  algorithm: 'm.megolm.v1.aes-sha2',
-  ciphertext: 'AwgAEnACgAkLmt6qF84IK',
-  device_id: 'ELSEWHERE',
-  sender_key: 'c2VuZGVy',
-  session_id: 'a-session-nobody-has',
-  ...(root ? { 'm.relates_to': { rel_type: 'm.thread', event_id: root } } : {}),
-});
-const write = (who, root) => who.sendEvent(roomId, 'm.room.encrypted', sealed(root));
-const receipt = (kind, eventId, body) =>
-  me.post(
-    `/rooms/${encodeURIComponent(roomId)}/receipt/${kind}/${encodeURIComponent(eventId)}`,
-    body
-  );
-let last;
-for (let index = 0; index < 30; index += 1) {
-  // eslint-disable-next-line no-await-in-loop
-  last = await write(index % 3 === 0 ? me : friend);
-}
-const root = last;
-await receipt('m.read', await write(friend, root), { thread_id: root });
-for (let index = 0; index < 60; index += 1) {
-  // eslint-disable-next-line no-await-in-loop
-  last = await write(friend);
-}
-await receipt('m.read.private', last, {});
-await receipt('m.read', last, { thread_id: 'main' });
-await receipt('m.read', last, {});
+const chat = await directChat(homeserver, account, peer);
+const { roomId, write } = chat;
 
 const reads = [];
 let refuse = false;
+/** Answers given to the next reads instead of the homeserver's, in turn. */
+let faulty = [];
+/** How long every read is held on its way, as a slow homeserver does. */
+let slowness = 0;
 const proxy = await matrixProxy(homeserver, async (method, url) => {
   if (method !== 'POST' || !/\/(read_markers|receipt\/.*)$/.test(url.pathname)) return undefined;
   if (!decodeURIComponent(url.pathname).includes(roomId)) return undefined;
   if (refuse) {
     return { status: 403, body: { errcode: 'M_FORBIDDEN', error: 'Test refusal' } };
   }
+  if (faulty.length > 0) return faulty.shift();
   reads.push(performance.now());
+  if (slowness > 0) await pause(slowness);
   return undefined;
 });
 
@@ -121,7 +84,7 @@ try {
     /* eslint-disable no-await-in-loop */
     const before = await lastRow();
     reads.length = 0;
-    await write(friend);
+    await write();
     while ((await lastRow()) === before) await pause(10);
     const shown = performance.now();
     const read = await eventually(() => reads[0], { timeout: 15_000 }).catch(() => undefined);
@@ -136,15 +99,82 @@ try {
     /* eslint-enable no-await-in-loop */
   }
 
+  // The homeserver limits how fast reads come, fails, or takes its time: the
+  // read goes through all the same, while the chat is just left open.
+  const limited = {
+    status: 429,
+    body: { errcode: 'M_LIMIT_EXCEEDED', error: 'Too many requests', retry_after_ms: 1500 },
+  };
+  const limitedBare = { status: 429, body: { errcode: 'M_LIMIT_EXCEEDED', error: 'Too many' } };
+  const failed = { status: 502, body: { errcode: 'M_UNKNOWN', error: 'Bad gateway' } };
+  const view = await friendsView(chat);
+  const troubles = [
+    { what: 'one 429', answers: [limited] },
+    { what: 'three 429s in a row', answers: [limited, limitedBare, limited] },
+    { what: 'two 502s in a row', answers: [failed, failed] },
+    { what: 'answers held for 8 s', held: 8_000 },
+  ];
+  for (let index = 0; index < troubles.length; index += 1) {
+    /* eslint-disable no-await-in-loop */
+    const { what, answers = [], held = 0 } = troubles[index];
+    faulty = [...answers];
+    slowness = held;
+    await write();
+    // One more while the read of the first is refused or on its way.
+    await pause(700);
+    const newest = await write();
+    const started = performance.now();
+    const seen = await view.readOf(newest, { timeout: 45_000 });
+    console.log(
+      `${what}: ${seen ? `read after ${Math.round(performance.now() - started)} ms` : 'never read'}`
+    );
+    if (!seen) faults.push(`${what}: the open chat was not read`);
+    await badge
+      .waitFor({ state: 'detached', timeout: 15_000 })
+      .catch(() => faults.push(`${what}: the open chat stays unread`));
+    if (faulty.length) faults.push(`${what}: ${faulty.length} answers were never asked for`);
+    faulty = [];
+    slowness = 0;
+    /* eslint-enable no-await-in-loop */
+  }
+
+  // The same for Mark as Read, on the chat left unread.
+  const leave = async () => {
+    await page.getByTestId('home-tab').click();
+    await page.goto(`${base}/#/home/`);
+    await rows.first().waitFor({ state: 'detached', ...patience });
+  };
+  const markRead = async () => {
+    await entry.click({ button: 'right' });
+    await page.getByRole('button', { name: 'Mark as Read', exact: true }).click();
+  };
+  await leave();
+  for (let index = 0; index < troubles.length; index += 1) {
+    /* eslint-disable no-await-in-loop */
+    const { what, answers = [], held = 0 } = troubles[index];
+    const newest = await write();
+    await badge.waitFor(patience);
+    faulty = [...answers];
+    slowness = held;
+    await markRead();
+    const seen = await view.readOf(newest, { timeout: 45_000 });
+    console.log(`Mark as Read, ${what}: ${seen ? 'read' : 'never read'}`);
+    if (!seen) faults.push(`Mark as Read, ${what}: the chat was not read`);
+    await page.mouse.move(4, 4);
+    await badge
+      .waitFor({ state: 'detached', timeout: 15_000 })
+      .catch(() => faults.push(`Mark as Read, ${what}: the chat stays unread`));
+    faulty = [];
+    slowness = 0;
+    /* eslint-enable no-await-in-loop */
+  }
+  await view.close();
+
   // Refused, Mark as Read says so; tried again from there, it reads the room.
-  await page.getByTestId('home-tab').click();
-  await page.goto(`${base}/#/home/`);
-  await rows.first().waitFor({ state: 'detached', ...patience });
-  await write(friend);
+  await write();
   await badge.waitFor(patience);
   refuse = true;
-  await entry.click({ button: 'right' });
-  await page.getByRole('button', { name: 'Mark as Read', exact: true }).click();
+  await markRead();
   const notice = page
     .getByRole('paragraph')
     .filter({ hasText: 'Could not mark the room as read.' });
