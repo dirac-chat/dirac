@@ -9,7 +9,7 @@
 export const NOTICE_AFTER_MS = 1_000;
 
 export const NOTICE_TEXT =
-  'Opening the data on this device. If your system asks to unlock its keychain or keyring, Dirac waits for that.';
+  'Opening the data on this device. The first start after an update can take a minute or more. If your system asks to unlock its keychain or keyring, Dirac waits for that.';
 
 /**
  * Calls `show` once `NOTICE_AFTER_MS` have passed, unless the returned
