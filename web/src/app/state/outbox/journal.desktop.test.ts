@@ -29,6 +29,8 @@ const kept = {
   files: new Map<string, Uint8Array[]>(),
 };
 let refuse: string | undefined;
+/** How often the page said that nothing it needs is left in the webview. */
+let saidMoved = 0;
 const backend: Record<string, (args: never, options?: never) => unknown> = {
   page_storage_load: () => [],
   page_journal_load: () => ({
@@ -43,6 +45,9 @@ const backend: Record<string, (args: never, options?: never) => unknown> = {
     const parts = kept.files.get(file);
     assert.equal(parts?.length, part, 'parts come in order');
     parts?.push(bytes);
+  },
+  page_journal_moved: () => {
+    saidMoved += 1;
   },
   page_journal_part: ({ file, part }: { file: string; part: number }) =>
     new Uint8Array(kept.files.get(file)?.[part] ?? []).buffer,
@@ -122,6 +127,7 @@ test('what an earlier version wrote to the webview is taken along, and its datab
   await assert.rejects(page.takeJournalRecords(ACCOUNT, DEVICE));
   assert.ok((await databases()).includes('dirac-submissions'));
   refuse = undefined;
+  assert.equal(saidMoved, 0, 'the host must not delete what has not moved');
 
   const [record] = await page.takeJournalRecords(ACCOUNT, DEVICE);
   assert.equal(record.entryId, 'earlier');
@@ -129,6 +135,7 @@ test('what an earlier version wrote to the webview is taken along, and its datab
   assert.deepEqual(await contentsOf(record), [undefined, 'second']);
   assert.ok(kept.retired.has('ended'));
   assert.ok(!(await databases()).includes('dirac-submissions'));
+  assert.equal(saidMoved, 1);
   await page.deleteJournalRecord(ACCOUNT, 'earlier');
   assert.equal(kept.records.size + kept.files.size, 0);
 });

@@ -261,12 +261,16 @@ const runInBackend: JournalStore['run'] = async (step, added = []) => {
 
 /**
  * Takes what an earlier version wrote to the webview's database along, then
- * deletes that database. Cut short, it is done again: what is there by then
+ * deletes that database and tells the host, which on Windows deletes the
+ * files the webview keeps of it at the next start. Cut short, it is done again: what is there by then
  * is written again, under the same keys.
  */
 const moveFromWebview = async (): Promise<void> => {
   const names = await indexedDB.databases();
-  if (!names.some(({ name }) => name === DB_NAME)) return;
+  if (!names.some(({ name }) => name === DB_NAME)) {
+    await invoke<void>(`${PLUGIN}|page_journal_moved`);
+    return;
+  }
   let old: Kept | undefined;
   const contents = await webviewJournal.run((kept) => {
     old = kept;
@@ -290,6 +294,7 @@ const moveFromWebview = async (): Promise<void> => {
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });
+  await invoke<void>(`${PLUGIN}|page_journal_moved`);
 };
 
 let moved: Promise<void> | undefined;

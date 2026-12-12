@@ -572,7 +572,7 @@ async fn page_storage_write(
     tauri::async_runtime::spawn_blocking(move || {
         let _writing = writing;
         storage.write(clear, &changes)?;
-        webview_storage::note_moved(&root);
+        webview_storage::note_moved(&root, &webview_storage::LOCAL_STORAGE);
         Ok(())
     })
     .await
@@ -650,6 +650,18 @@ async fn page_journal_apply(
     changes: Vec<dirac_core::page_journal::Change>,
 ) -> Result<(), String> {
     with_page_journal(&state, move |journal| journal.apply(&changes)).await
+}
+
+/// The page's databases in the webview hold nothing the page still needs:
+/// what it was sending has moved to the backend, or there was none.
+#[tauri::command]
+async fn page_journal_moved(state: State<'_, HostState>) -> Result<(), String> {
+    let root = state.process.root().to_owned();
+    with_page_journal(&state, move |_| {
+        webview_storage::note_moved(&root, &webview_storage::DATABASES);
+        Ok(())
+    })
+    .await
 }
 
 /// Reserves a file for the backend to fill with what it makes for the user
@@ -948,7 +960,8 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             page_journal_load,
             page_journal_put_part,
             page_journal_part,
-            page_journal_apply
+            page_journal_apply,
+            page_journal_moved
         ])
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -1014,10 +1027,9 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             if store_key::ENCRYPTS_HERE
                 && let Ok(webview_data) = app.path().app_local_data_dir()
             {
-                webview_storage::clear_old(
-                    &root,
-                    &webview_storage::webview2_local_storage(&webview_data),
-                );
+                for kept in [webview_storage::LOCAL_STORAGE, webview_storage::DATABASES] {
+                    webview_storage::clear_old(&root, &webview_data, &kept);
+                }
             }
             // On Android the process may have started for a push, with the
             // backend already set up there (`android.rs`): the app then uses

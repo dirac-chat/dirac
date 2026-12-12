@@ -1,4 +1,5 @@
 /* eslint-disable no-void */
+import { pageKeptByBackend } from '../../backend/pageStorage';
 import {
   packVariantOwner,
   clearPackMediaRegistry,
@@ -143,6 +144,9 @@ let bypassUntil = 0;
 const transactions = new Set<IDBTransaction>();
 
 const openDb = (): Promise<IDBDatabase> => {
+  // In the desktop app the webview's databases are files in the clear: the
+  // images stay in memory, and the backend's media store keeps the files.
+  if (pageKeptByBackend()) return Promise.reject(new Error('Kept in memory only'));
   if (Date.now() < bypassUntil) return Promise.reject(new Error('Pack storage unavailable'));
   if (dbPromise) return dbPromise;
   const pending = new Promise<IDBDatabase>((resolve, reject) => {

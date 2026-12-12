@@ -21,6 +21,7 @@ Lets the window run the backend: talk to it, hand it files, among them the files
 - `allow-page-journal-put-part`
 - `allow-page-journal-part`
 - `allow-page-journal-apply`
+- `allow-page-journal-moved`
 
 ## Permission Table
 
@@ -209,6 +210,32 @@ Enables the page_journal_load command without any pre-configured scope.
 <td>
 
 Denies the page_journal_load command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-page-journal-moved`
+
+</td>
+<td>
+
+Enables the page_journal_moved command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-page-journal-moved`
+
+</td>
+<td>
+
+Denies the page_journal_moved command without any pre-configured scope.
 
 </td>
 </tr>

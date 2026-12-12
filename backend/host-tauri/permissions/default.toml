@@ -18,4 +18,5 @@ permissions = [
   "allow-page-journal-put-part",
   "allow-page-journal-part",
   "allow-page-journal-apply",
+  "allow-page-journal-moved",
 ]

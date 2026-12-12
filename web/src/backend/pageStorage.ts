@@ -277,10 +277,11 @@ let loadProblem: string | undefined;
 /**
  * The webview's own databases that the page must not keep while the backend
  * keeps its storage: they are files in the clear. The saved pictures of
- * people and rooms (`avatar-media-store.ts`) stay in memory instead, beside
- * the backend's media store, and what earlier versions saved there goes.
+ * people and rooms (`avatar-media-store.ts`) and of emoji and stickers
+ * (`pack-media-store.ts`) stay in memory instead, beside the backend's media
+ * store, and what earlier versions saved there goes.
  */
-export const WEBVIEW_DATABASES_LEFT = ['dirac-avatar-media'];
+export const WEBVIEW_DATABASES_LEFT = ['dirac-avatar-media', 'dirac-pack-media'];
 
 let keptByBackend = false;
 
