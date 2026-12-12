@@ -268,7 +268,7 @@ jobs:
           code=0; node scripts/desktop-smoke/smoke.mjs ${SMOKE_TIER:+"$SMOKE_TIER"} || code=$?
           grep -i notif "$RUNNER_TEMP/dirac.log" | head -20 || true
           osascript -e 'tell application "System Events" to get {name, bundle identifier} of processes whose name contains "otif"' || true
-          log show --last 6m --style compact --predicate 'process IN {"usernoted", "NotificationCenter"} AND eventMessage CONTAINS "chat.dirac"' | tail -40 | cut -c1-300 || true
+          log show --last 6m --style compact --predicate 'process IN {"usernoted", "NotificationCenter"} AND eventMessage CONTAINS "chat.dirac"' | grep -v "^Timestamp" | cut -c1-330 || true
           exit "$code"
       - name: Record early failures and remove the fixture credentials
         if: always()
