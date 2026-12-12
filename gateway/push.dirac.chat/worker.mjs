@@ -37,8 +37,7 @@ function tooMany() {
 function reply(status, body, headers = {}) {
   return Response.json(body, {
     status,
-    // Dirac's web client asks too, and may read how it went.
-    headers: { 'cache-control': 'no-store', 'access-control-allow-origin': '*', ...headers },
+    headers: { 'cache-control': 'no-store', ...headers },
   });
 }
 
@@ -72,7 +71,9 @@ function prepareMessages(notification) {
   if (room_id !== undefined && !isText(room_id, 1024)) return null;
   if (event_id !== undefined && (!room_id || !isText(event_id, 1024))) return null;
   // Not from a homeserver: a device of the account asks its phones to look for
-  // its verification request, which no homeserver pushes.
+  // its verification request, which no homeserver pushes. Nobody can tell here
+  // who asks, and nobody has to: the phone shows a request only once its own
+  // homeserver has handed it one.
   if (wake !== undefined && (wake !== 'verification' || room_id !== undefined || counts !== undefined)) {
     return null;
   }
@@ -115,7 +116,7 @@ function prepareMessages(notification) {
   }
   // The response identifies a pushkey alone, which several registrations can share.
   for (const token of validPushkeys) rejected.delete(token);
-  return { messages, rejected };
+  return { messages, rejected, wake: wake !== undefined };
 }
 
 export function createWorker({
@@ -146,15 +147,27 @@ export function createWorker({
         return reply(400, {});
       }
       if (!prepared) return reply(400, {});
-      const { messages, rejected } = prepared;
+      const { rejected, wake } = prepared;
+      let { messages } = prepared;
       if (!messages.length) return reply(200, { rejected: [...rejected] });
 
       // One device cannot be flooded through any number of addresses. Nothing
       // has been sent yet, so the homeserver's retry repeats no delivery.
+      // A wake has far smaller budgets of its own, per caller and per device:
+      // it is sent a few times for one new sign-in, and what is refused here
+      // takes nothing from the device's messages.
+      if (wake && !await allowed(env.WAKE_ADDRESS_LIMITER, address)) return tooMany();
+      const limiter = wake ? env.WAKE_PUSHKEY_LIMITER : env.PUSHKEY_LIMITER;
       const pushkeys = [...new Set(messages.map(({ token }) => token))];
       const keys = await Promise.all(pushkeys.map(pushkeyKey));
-      const verdicts = await Promise.all(keys.map((key) => allowed(env.PUSHKEY_LIMITER, key)));
-      if (verdicts.includes(false)) return tooMany();
+      const verdicts = await Promise.all(keys.map((key) => allowed(limiter, key)));
+      if (wake) {
+        // Nobody retries a wake: a device that had its share is left out, and
+        // whoever used that up keeps the account's others from nothing.
+        const left = new Set(pushkeys.filter((_, index) => verdicts[index]));
+        messages = messages.filter(({ token }) => left.has(token));
+        if (!messages.length) return tooMany();
+      } else if (verdicts.includes(false)) return tooMany();
 
       let access;
       try {

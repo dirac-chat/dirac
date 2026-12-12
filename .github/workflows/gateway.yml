@@ -35,6 +35,8 @@ jobs:
           grep -F 'env.FCM_SERVICE_ACCOUNT_JSON' "$RUNNER_TEMP/dirac-push-dry-run.log"
           grep -F 'env.ADDRESS_LIMITER' "$RUNNER_TEMP/dirac-push-dry-run.log"
           grep -F 'env.PUSHKEY_LIMITER' "$RUNNER_TEMP/dirac-push-dry-run.log"
+          grep -F 'env.WAKE_ADDRESS_LIMITER' "$RUNNER_TEMP/dirac-push-dry-run.log"
+          grep -F 'env.WAKE_PUSHKEY_LIMITER' "$RUNNER_TEMP/dirac-push-dry-run.log"
 
   deploy:
     needs: test

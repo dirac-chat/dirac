@@ -143,14 +143,23 @@ test('delivers room and account read clears and acknowledges positive badge-only
 });
 
 test('wakes the phones of an account for its verification request, with nothing but the tag', async () => {
-  const { notify, messages } = setup();
+  const { notify, messages, logs } = setup();
   const answer = await notify({ devices: [device], wake: 'verification' });
   assert.equal(answer.status, 200);
-  // The web client asks from its own origin.
-  assert.equal(answer.headers.get('access-control-allow-origin'), '*');
+  // A web client asks too, and no page may read the answer.
+  assert.equal(answer.headers.get('access-control-allow-origin'), null);
   assert.deepEqual(JSON.parse(messages[0].data.payload), { tag: 'test-tag', wake: 'verification' });
   assert.equal(messages[0].android.ttl, '600s');
   assert.equal(messages[0].android.priority, 'high');
+  // One sent once the request ended waits until the phone next works.
+  assert.equal((await notify({ devices: [device], wake: 'verification', prio: 'low' })).status, 200);
+  assert.equal(messages.pop().android.priority, 'normal');
+  // Nothing a caller adds reaches the phone, and nothing is logged.
+  const dressed = { devices: [{ ...device, data: { ...device.data, title: 'Your account is at risk' } }],
+    wake: 'verification', title: 'Your account is at risk', content: { body: 'Open example.test' } };
+  assert.equal((await notify(dressed)).status, 200);
+  assert.deepEqual(messages.pop().data, { v: '1', payload: JSON.stringify({ tag: 'test-tag', wake: 'verification' }) });
+  assert.deepEqual(logs, []);
   // Nothing else goes by that name, nor with it.
   assert.equal((await notify({ devices: [device], wake: 'other' })).status, 400);
   assert.equal((await notify({ ...notification, wake: 'verification' })).status, 400);
@@ -415,6 +424,37 @@ test('limits each pushkey across addresses and sends nothing in a refused reques
   assert(!PUSHKEY_LIMITER.keys.includes(device.pushkey));
 });
 
+test('limits wakes far lower, per caller and per device, and takes nothing from messages', async () => {
+  const { worker, messages } = setup();
+  const limited = {
+    ...env,
+    ADDRESS_LIMITER: fakeLimiter(100),
+    PUSHKEY_LIMITER: fakeLimiter(2),
+    WAKE_ADDRESS_LIMITER: fakeLimiter(4),
+    WAKE_PUSHKEY_LIMITER: fakeLimiter(2),
+  };
+  const wake = (address, ...pushkeys) => worker.fetch(from(address, {
+    wake: 'verification', devices: pushkeys.map((pushkey) => ({ ...device, pushkey })),
+  }), limited);
+  assert.equal((await wake('192.0.2.1', 'one')).status, 200);
+  assert.equal((await wake('192.0.2.2', 'one')).status, 200);
+  // Over its share from any address; the account's other phone is woken still.
+  assert.equal((await wake('192.0.2.3', 'one')).status, 429);
+  messages.length = 0;
+  assert.equal((await wake('192.0.2.3', 'one', 'two')).status, 200);
+  assert.deepEqual(messages.map(({ token }) => token), ['two']);
+  // Its messages come all the same.
+  const event = { ...notification, devices: [{ ...device, pushkey: 'one' }] };
+  assert.equal((await worker.fetch(from('192.0.2.3', event), limited)).status, 200);
+  // One caller cannot go through many phones.
+  for (const pushkey of ['three', 'four', 'five', 'six']) {
+    assert.equal((await wake('198.51.100.7', pushkey)).status, 200);
+  }
+  assert.equal((await wake('198.51.100.7', 'seven')).status, 429);
+  assert.equal((await worker.fetch(from('198.51.100.7'), limited)).status, 200);
+  assert([...limited.WAKE_PUSHKEY_LIMITER.keys].every((key) => /^[0-9a-f]{64}$/.test(key)));
+});
+
 test('a missing or failing limiter lets push through', async () => {
   const { worker, messages } = setup();
   const broken = { limit: async () => { throw new Error('unavailable'); } };
@@ -423,10 +463,12 @@ test('a missing or failing limiter lets push through', async () => {
   assert.equal(messages.length, 2);
 });
 
-test('configures both rate limiters with the period the Worker sends as Retry-After', () => {
+test('configures the rate limiters with the period the Worker sends as Retry-After', () => {
   const { ratelimits } = JSON.parse(readFileSync(new URL('./wrangler.jsonc', import.meta.url), 'utf8'));
   assert.deepEqual(ratelimits, [
     { name: 'ADDRESS_LIMITER', namespace_id: '4101', simple: { limit: 600, period: 60 } },
     { name: 'PUSHKEY_LIMITER', namespace_id: '4102', simple: { limit: 120, period: 60 } },
+    { name: 'WAKE_ADDRESS_LIMITER', namespace_id: '4103', simple: { limit: 30, period: 60 } },
+    { name: 'WAKE_PUSHKEY_LIMITER', namespace_id: '4104', simple: { limit: 6, period: 60 } },
   ]);
 });

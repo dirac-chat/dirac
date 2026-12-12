@@ -12,7 +12,9 @@
   },
   "ratelimits": [
     { "name": "ADDRESS_LIMITER", "namespace_id": "4101", "simple": { "limit": 600, "period": 60 } },
-    { "name": "PUSHKEY_LIMITER", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } }
+    { "name": "PUSHKEY_LIMITER", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } },
+    { "name": "WAKE_ADDRESS_LIMITER", "namespace_id": "4103", "simple": { "limit": 30, "period": 60 } },
+    { "name": "WAKE_PUSHKEY_LIMITER", "namespace_id": "4104", "simple": { "limit": 6, "period": 60 } }
   ],
   "routes": [
     { "pattern": "push.dirac.chat", "custom_domain": true }
