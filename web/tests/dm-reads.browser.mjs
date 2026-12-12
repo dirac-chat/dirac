@@ -43,6 +43,8 @@ const reads = [];
 let refuse = false;
 /** Answers given to the next reads instead of the homeserver's, in turn. */
 let faulty = [];
+/** How many of the next reads never get an answer, as on a poor connection. */
+let lost = 0;
 /** How long every read is held on its way, as a slow homeserver does. */
 let slowness = 0;
 const proxy = await matrixProxy(homeserver, async (method, url) => {
@@ -50,6 +52,10 @@ const proxy = await matrixProxy(homeserver, async (method, url) => {
   if (!decodeURIComponent(url.pathname).includes(roomId)) return undefined;
   if (refuse) {
     return { status: 403, body: { errcode: 'M_FORBIDDEN', error: 'Test refusal' } };
+  }
+  if (lost > 0) {
+    lost -= 1;
+    return new Promise(() => undefined);
   }
   if (faulty.length > 0) return faulty.shift();
   reads.push(performance.now());
@@ -166,18 +172,21 @@ try {
     { what: 'three 429s in a row', answers: [limited, limitedBare, limited] },
     { what: 'two 502s in a row', answers: [failed, failed] },
     { what: 'answers held for 8 s', held: 8_000 },
+    { what: 'a read lost on its way', gone: 1, within: 8_000 },
+    { what: 'two reads lost on their way', gone: 2, within: 13_000 },
   ];
   for (let index = 0; index < troubles.length; index += 1) {
     /* eslint-disable no-await-in-loop */
-    const { what, answers = [], held = 0 } = troubles[index];
+    const { what, answers = [], held = 0, gone = 0, within = 45_000 } = troubles[index];
     faulty = [...answers];
     slowness = held;
+    lost = gone;
     await write();
     // One more while the read of the first is refused or on its way.
     await pause(700);
     const newest = await write();
     const started = performance.now();
-    const seen = await view.readOf(newest, { timeout: 45_000 });
+    const seen = await view.readOf(newest, { timeout: within });
     console.log(
       `${what}: ${seen ? `read after ${Math.round(performance.now() - started)} ms` : 'never read'}`
     );
@@ -204,13 +213,14 @@ try {
   await leave();
   for (let index = 0; index < troubles.length; index += 1) {
     /* eslint-disable no-await-in-loop */
-    const { what, answers = [], held = 0 } = troubles[index];
+    const { what, answers = [], held = 0, gone = 0, within = 45_000 } = troubles[index];
     const newest = await write();
     await badge.waitFor(patience);
     faulty = [...answers];
     slowness = held;
+    lost = gone;
     await markRead();
-    const seen = await view.readOf(newest, { timeout: 45_000 });
+    const seen = await view.readOf(newest, { timeout: within });
     console.log(`Mark as Read, ${what}: ${seen ? 'read' : 'never read'}`);
     if (!seen) faults.push(`Mark as Read, ${what}: the chat was not read`);
     await page.mouse.move(4, 4);

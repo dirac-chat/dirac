@@ -420,8 +420,10 @@ async fn write_markers(
     writes
         .write(|| async {
             client
-                .send(request.clone())
-                .with_request_config(client.request_config().disable_retry())
+                .send_until_answered(
+                    request.clone(),
+                    Some(client.request_config().disable_retry()),
+                )
                 .await
                 .context("marking the room as read")
         })
