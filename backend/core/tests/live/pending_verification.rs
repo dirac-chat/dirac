@@ -27,10 +27,10 @@ async fn a_request_sent_while_the_app_was_closed_is_asked_when_it_opens() {
         return;
     };
     assert!(
-        accounts.len() >= 18,
-        "this test needs an eighteenth account"
+        accounts.len() >= VERIFIED_ACCOUNTS.end,
+        "this test needs an account of its own"
     );
-    let account = &accounts[17];
+    let account = &accounts[VERIFIED_ACCOUNTS.start + 6];
 
     // The phone: verified, and its app closed.
     let phone_dir = data_dir("pending-phone");

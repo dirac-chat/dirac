@@ -488,12 +488,25 @@ impl Ui {
         &mut self,
         patience: Duration,
         what: &str,
-        mut done: impl FnMut(&mut Self) -> Option<T>,
+        done: impl FnMut(&mut Self) -> Option<T>,
     ) -> T {
+        match self.done_within(patience, what, done).await {
+            Some(value) => value,
+            None => panic!("timed out waiting for: {what}"),
+        }
+    }
+
+    /// What `done` gives, or `None` when it gave nothing within `patience`.
+    async fn done_within<T>(
+        &mut self,
+        patience: Duration,
+        what: &str,
+        mut done: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<T> {
         let deadline = tokio::time::Instant::now() + patience;
         loop {
             if let Some(value) = done(self) {
-                return value;
+                return Some(value);
             }
             // Looked at again at least every 100 ms: what `done` asks about
             // can change with no message from the backend (a proxy saw a
@@ -503,7 +516,7 @@ impl Ui {
                 Ok(Some(down)) => self.apply(down),
                 Ok(None) => panic!("the backend went away while waiting for: {what}"),
                 Err(_) if next < deadline => {}
-                Err(_) => panic!("timed out waiting for: {what}"),
+                Err(_) => return None,
             }
         }
     }
@@ -751,14 +764,22 @@ impl Ui {
         what: &str,
         check: impl Fn(&Replica) -> Option<T>,
     ) -> T {
-        self.until(what, |ui| {
-            let replica = &ui.subs[&id].1;
-            if let Some(error) = &replica.ended {
-                panic!("the stream ended while waiting for {what}: {error}");
-            }
-            check(replica)
-        })
-        .await
+        let done = self
+            .done_within(PATIENCE, what, |ui| {
+                let replica = &ui.subs[&id].1;
+                if let Some(error) = &replica.ended {
+                    panic!("the stream ended while waiting for {what}: {error}");
+                }
+                check(replica)
+            })
+            .await;
+        match done {
+            Some(value) => value,
+            None => panic!(
+                "timed out waiting for: {what}; the stream's value is {}",
+                self.replica(id).value
+            ),
+        }
     }
 }
 

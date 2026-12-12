@@ -3373,13 +3373,18 @@ async fn a_push_to_look_tells_only_a_request_of_the_accounts_own_device() {
         return;
     };
     assert!(
-        accounts.len() >= 18,
-        "this test needs an eighteenth account"
+        accounts.len() >= VERIFIED_ACCOUNTS.end,
+        "this test needs an account of its own"
     );
     let dir = data_dir("push-look");
     let (backend, host) = start_with_host(&dir).await;
     let mut phone = Ui::connect(&backend);
-    let me = login(&mut phone, &homeserver, &accounts[17]).await;
+    let me = login(
+        &mut phone,
+        &homeserver,
+        &accounts[VERIFIED_ACCOUNTS.start + 7],
+    )
+    .await;
     let stranger_dir = data_dir("push-look-stranger");
     let stranger_backend = start(&stranger_dir).await;
     let mut stranger = Ui::connect(&stranger_backend);
@@ -3491,7 +3496,12 @@ async fn a_push_to_look_tells_only_a_request_of_the_accounts_own_device() {
     let new_dir = data_dir("push-look-new");
     let new_backend = start(&new_dir).await;
     let mut new = Ui::connect(&new_backend);
-    login(&mut new, &homeserver, &accounts[17]).await;
+    login(
+        &mut new,
+        &homeserver,
+        &accounts[VERIFIED_ACCOUNTS.start + 7],
+    )
+    .await;
     let new_session = new.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
     new.wait(new_session, "the new login to be unverified", |r| {
         (r.value["verified"] == false).then_some(())

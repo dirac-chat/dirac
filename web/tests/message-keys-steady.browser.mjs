@@ -12,7 +12,8 @@
 //   one room are held back) turns that room's message readable where it stands.
 // With DIRAC_STEADY_ANDROID, the serial of a device or emulator with the test
 // app just started on cleared data and `adb reverse tcp:18555 tcp:18555`, that
-// app takes the place of the device verified with the Recovery Key.
+// app takes the place of the device verified with the Recovery Key, or by
+// emoji with DIRAC_STEADY_ANDROID_METHOD=Emoji.
 // It needs what the `app` suite needs, and an account that has never used
 // encryption; see the README.
 
@@ -44,6 +45,8 @@ const browser = await launchBackendBrowser(browserName);
 const PATIENCE = { timeout: 120_000 };
 const WATCH_MS = Number(process.env.DIRAC_STEADY_MINUTES ?? 3) * 60_000;
 const androidSerial = process.env.DIRAC_STEADY_ANDROID;
+const androidMethod = process.env.DIRAC_STEADY_ANDROID_METHOD ?? 'Recovery Key';
+assert.ok(['Recovery Key', 'Emoji'].includes(androidMethod), androidMethod);
 /** How long the homeserver's connection cuts every download of the backup. */
 const CUT_FOR_MS = 40_000;
 const ANDROID_GATE_PORT = 18555;
@@ -370,7 +373,7 @@ const run = async () => {
   // eslint-disable-next-line no-restricted-syntax
   for (const [method, verify] of verifications) {
     /* eslint-disable no-await-in-loop */
-    const onAndroid = androidSerial !== undefined && method === 'Recovery Key';
+    const onAndroid = androidSerial !== undefined && method === androidMethod;
     const gate = await gateFor(onAndroid ? ANDROID_GATE_PORT : 0);
     const page = await (onAndroid ? androidApp : newDevice)(gate.url);
     if (onAndroid) {

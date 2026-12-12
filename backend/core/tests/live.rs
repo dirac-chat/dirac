@@ -750,13 +750,21 @@ async fn timeline_commands_keep_thread_and_event_focus() {
     }
 }
 
+/// Accounts for tests that need an account whose identity no other test of
+/// the run made, or two with no direct chat yet: a verification goes into the
+/// direct chat there is, and one that Bob joined before asks no invitation.
+const VERIFIED_ACCOUNTS: std::ops::Range<usize> = 53..61;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_accounts_talk_and_survive_a_restart() {
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 2, "this test needs two accounts");
+    assert!(
+        accounts.len() >= VERIFIED_ACCOUNTS.end,
+        "this test needs accounts of its own"
+    );
     let dir = data_dir("talk");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
@@ -784,8 +792,8 @@ async fn two_accounts_talk_and_survive_a_restart() {
     assert!(ui.replica(accounts_sub).keyed.is_empty());
 
     // Both accounts log in to the same backend.
-    let alice = login(&mut ui, &homeserver, &accounts[0]).await;
-    let bob = login(&mut ui, &homeserver, &accounts[1]).await;
+    let alice = login(&mut ui, &homeserver, &accounts[VERIFIED_ACCOUNTS.start]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[VERIFIED_ACCOUNTS.start + 1]).await;
     assert_ne!(alice, bob);
     ui.wait(accounts_sub, "both accounts ready", |r| {
         (r.keyed.len() == 2
@@ -1320,11 +1328,30 @@ async fn two_accounts_talk_and_survive_a_restart() {
     })
     .await;
 
-    hold_the_identity(&mut ui, &alice, &accounts[0].password).await;
-    hold_the_identity(&mut ui, &bob, &accounts[1].password).await;
-    an_unverified_device_verifies_a_user(&mut ui, &homeserver, &accounts[0], &alice, &bob).await;
+    hold_the_identity(&mut ui, &alice, &accounts[VERIFIED_ACCOUNTS.start].password).await;
+    hold_the_identity(
+        &mut ui,
+        &bob,
+        &accounts[VERIFIED_ACCOUNTS.start + 1].password,
+    )
+    .await;
+    an_unverified_device_verifies_a_user(
+        &mut ui,
+        &homeserver,
+        &accounts[VERIFIED_ACCOUNTS.start],
+        &alice,
+        &bob,
+    )
+    .await;
     users_verify_each_other(&mut ui, &alice, &bob).await;
-    a_spare_device_steps_aside(&mut ui, &homeserver, &accounts[1], &alice, &bob).await;
+    a_spare_device_steps_aside(
+        &mut ui,
+        &homeserver,
+        &accounts[VERIFIED_ACCOUNTS.start + 1],
+        &alice,
+        &bob,
+    )
+    .await;
 
     // Removing an account logs it out and deletes what it stored.
     let bob_slot = ui.replica(accounts_sub).keyed[&bob]["slot"]
@@ -4699,12 +4726,67 @@ async fn an_identity_this_device_never_verified_does_not_verify_it() {
 /// device left out of them, or refused, as a test sets it.
 #[derive(Clone, Default)]
 struct OwnKeysRule {
-    /// The user and device left out of every answer while set.
-    leave_out: Arc<std::sync::Mutex<Option<(String, String)>>>,
+    /// The user and device every answer is changed about while set, and how.
+    change: Arc<std::sync::Mutex<Option<(String, String, OwnKeysChange)>>>,
     /// Every query is refused while set.
     refuse: Arc<std::sync::atomic::AtomicBool>,
     /// The next answer is held back until released.
     hold: Arc<Hold>,
+}
+
+/// What an answer about the account's own keys says of this device instead
+/// of the truth.
+#[derive(Clone, Copy, Debug)]
+enum OwnKeysChange {
+    /// The identity's signature on it is a wrong one.
+    WrongSignature,
+    /// The identity's signature on it is missing.
+    NoSignature,
+    /// It is left out.
+    NoDevice,
+    /// The account's identity is left out, with its signature.
+    NoIdentity,
+    /// There is nothing in the answer.
+    Nothing,
+}
+
+impl OwnKeysChange {
+    fn apply(self, user: &str, device: &str, body: &mut Value) {
+        let own = format!("ed25519:{device}");
+        if let Some(signatures) =
+            body["device_keys"][user][device]["signatures"][user].as_object_mut()
+        {
+            match self {
+                Self::WrongSignature => signatures
+                    .iter_mut()
+                    .filter(|(key, _)| **key != own)
+                    .for_each(|(_, signature)| *signature = json!("A".repeat(86))),
+                Self::NoSignature | Self::NoIdentity => signatures.retain(|key, _| *key == own),
+                Self::NoDevice | Self::Nothing => {}
+            }
+        }
+        let mut remove = |part: &str, key: Option<&str>| {
+            let part = match key {
+                Some(_) => &mut body[part][user],
+                None => &mut body[part],
+            };
+            if let Some(entries) = part.as_object_mut() {
+                entries.remove(key.unwrap_or(user));
+            }
+        };
+        match self {
+            Self::WrongSignature | Self::NoSignature => {}
+            Self::NoDevice => remove("device_keys", Some(device)),
+            Self::NoIdentity | Self::Nothing => {
+                for part in ["master_keys", "self_signing_keys", "user_signing_keys"] {
+                    remove(part, None);
+                }
+                if matches!(self, Self::Nothing) {
+                    remove("device_keys", Some(device));
+                }
+            }
+        }
+    }
 }
 
 impl OwnKeysRule {
@@ -4722,17 +4804,15 @@ impl OwnKeysRule {
         if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
             return Verdict::Answer(502, json!({ "errcode": "M_UNKNOWN", "error": "refused" }));
         }
-        let leave_out = self.leave_out.lock().unwrap().clone();
+        let change = self.change.lock().unwrap().clone();
         let hold = self.hold.clone();
         Verdict::Later(Box::new(move |status, mut body| {
             Box::pin(async move {
                 let body = if hold.take() {
                     hold.hold_answer(None, status, body).await.1
                 } else {
-                    if let Some((user, device)) = &leave_out
-                        && let Some(devices) = body["device_keys"][user.as_str()].as_object_mut()
-                    {
-                        devices.remove(device.as_str());
+                    if let Some((user, device, change)) = &change {
+                        change.apply(user, device, &mut body);
                     }
                     body
                 };
@@ -4837,16 +4917,13 @@ async fn own_key_answers_count_in_order_and_are_asked_again() {
     ui.request::<p::DevicesRefresh>(Some(&me), Empty {}).await;
     rule.hold.caught().await;
     // A newer query, which a new device of the account brings, is answered
-    // without this device.
-    *rule.leave_out.lock().unwrap() = Some((me.clone(), device_id));
+    // with a wrong signature on this device.
+    *rule.change.lock().unwrap() = Some((me.clone(), device_id, OwnKeysChange::WrongSignature));
     let third = sdk_client(&homeserver, account).await;
     ui.wait(
         session,
         "the newer answer to withdraw the verification",
-        |r| {
-            (r.value.get("verified").is_none() && r.value["verificationError"] == true)
-                .then_some(())
-        },
+        |r| (r.value["verified"] != true).then_some(()),
     )
     .await;
     // The older answer comes last, and changes nothing.
@@ -4854,10 +4931,10 @@ async fn own_key_answers_count_in_order_and_are_asked_again() {
     stays_unverified(&mut ui, session, "after the older answer came last").await;
     ui.unsubscribe(devices);
 
-    // The homeserver fails for a while, and then serves this device again,
+    // The homeserver fails for a while, and then serves the right signature,
     // with no change of keys: the account asks again by itself.
     rule.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
-    *rule.leave_out.lock().unwrap() = None;
+    *rule.change.lock().unwrap() = None;
     tokio::time::sleep(std::time::Duration::from_secs(8)).await;
     stays_unverified(&mut ui, session, "while the homeserver fails").await;
     rule.refuse
@@ -4875,35 +4952,24 @@ async fn own_key_answers_count_in_order_and_are_asked_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An answer of the homeserver that contradicts this device's own keys, as
-/// one that leaves this device out, withdraws its verification at once,
-/// although the crypto store still holds the signature; an answer that
-/// agrees again gives it back.
+/// An answer of the homeserver that contradicts this device's own keys (a
+/// wrong signature of the identity) withdraws its verification; an answer
+/// that agrees again gives it back, with no further change of keys. One that
+/// only leaves something out never withdraws it: not its signature, not this
+/// device, not the identity, not everything, in the session or the list of
+/// devices, nor after the app starts again on such an answer.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_answer_that_contradicts_this_device_withdraws_its_verification() {
+async fn only_an_answer_that_contradicts_this_device_withdraws_its_verification() {
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
     let account = &accounts[15];
     let _turn = SIXTEENTH_ACCOUNT.lock().await;
-    let leave_out = Arc::new(std::sync::Mutex::new(None::<(String, String)>));
+    let rule = OwnKeysRule::new();
     let gate = Proxy::start(&homeserver, {
-        let leave_out = leave_out.clone();
-        move |request| {
-            if (request.method, request.path) != ("POST", "/_matrix/client/v3/keys/query") {
-                return Verdict::Forward;
-            }
-            let leave_out = leave_out.clone();
-            Verdict::Edit(Box::new(move |status, mut body| {
-                if let Some((user, device)) = &*leave_out.lock().unwrap()
-                    && let Some(devices) = body["device_keys"][user.as_str()].as_object_mut()
-                {
-                    devices.remove(device.as_str());
-                }
-                (status, body)
-            }))
-        }
+        let rule = rule.clone();
+        move |request| rule.verdict(request)
     })
     .await;
 
@@ -4912,37 +4978,82 @@ async fn an_answer_that_contradicts_this_device_withdraws_its_verification() {
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &gate.url, account).await;
     hold_recovery(&mut ui, &me, &account.password).await;
+    let verified = |r: &support::Replica| {
+        (r.value["verified"] == true && r.value["verificationChecking"] != true)
+            .then(|| r.value["deviceId"].as_str().map(str::to_owned))
+            .flatten()
+    };
     let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
     let device_id = ui
-        .wait(session, "this device to be verified", |r| {
-            (r.value["verified"] == true)
-                .then(|| r.value["deviceId"].as_str().map(str::to_owned))
-                .flatten()
-        })
+        .wait(session, "this device to be verified", verified)
         .await;
+    let own_row = |r: &support::Replica| {
+        r.value["devices"]
+            .as_array()?
+            .iter()
+            .find(|row| row["deviceId"] == device_id.as_str())
+            .cloned()
+    };
+    let devices = ui.subscribe::<p::Devices>(Some(&me), Empty {}).await;
+    ui.wait(devices, "this device's row to be verified", |r| {
+        (r.value["status"] == "ready" && own_row(r)?["verified"] == true).then_some(())
+    })
+    .await;
 
-    // The homeserver leaves this device out; a new device of the account
-    // makes this device ask for the account's keys.
-    *leave_out.lock().unwrap() = Some((me.clone(), device_id));
+    // A new device of the account has the SDK and the backend ask for the
+    // account's keys, and the list is read again: neither the session nor the
+    // row of this device ever says anything but verified.
+    for change in [
+        OwnKeysChange::NoSignature,
+        OwnKeysChange::NoDevice,
+        OwnKeysChange::NoIdentity,
+        OwnKeysChange::Nothing,
+    ] {
+        *rule.change.lock().unwrap() = Some((me.clone(), device_id.clone(), change));
+        let other = sdk_client(&homeserver, account).await;
+        ui.request::<p::DevicesRefresh>(Some(&me), Empty {}).await;
+        let end = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        while let Some(left) = end.checked_duration_since(tokio::time::Instant::now()) {
+            ui.pump(left).await;
+            let value = &ui.replica(session).value;
+            assert_eq!(value["verified"], true, "{change:?}: {value}");
+            assert_ne!(value["verificationError"], true, "{change:?}: {value}");
+            let row = own_row(ui.replica(devices)).expect("this device's row");
+            assert_eq!(row["verified"], true, "{change:?}: {row}");
+        }
+        let _ = other.matrix_auth().logout().await;
+    }
+
+    // A wrong signature is a fact.
+    *rule.change.lock().unwrap() =
+        Some((me.clone(), device_id.clone(), OwnKeysChange::WrongSignature));
     let third = sdk_client(&homeserver, account).await;
-    let withdrawn = ui
-        .wait(
-            session,
-            "the contradiction to withdraw the verification",
-            |r| {
-                (r.value.get("verified").is_none() && r.value["verificationError"] == true)
-                    .then(|| r.value.clone())
-            },
-        )
-        .await;
-    eprintln!("this device while the answer leaves it out: {withdrawn}");
-    stays_unverified(&mut ui, session, "while the answer leaves it out").await;
+    ui.wait(
+        session,
+        "the contradiction to withdraw the verification",
+        |r| (r.value["verified"] != true).then_some(()),
+    )
+    .await;
+    stays_unverified(&mut ui, session, "while its signature is a wrong one").await;
 
-    // The homeserver serves it again: the next answer gives it back.
-    *leave_out.lock().unwrap() = None;
+    // The homeserver serves the right one again: the next answer gives it
+    // back.
+    *rule.change.lock().unwrap() = None;
+    ui.wait(session, "the verification to come back", verified)
+        .await;
     let _ = third.matrix_auth().logout().await;
-    ui.wait(session, "the verification to come back", |r| {
-        (r.value["verified"] == true).then_some(())
+
+    // Started again, with nothing but answers without the signature.
+    *rule.change.lock().unwrap() =
+        Some((me.clone(), device_id.clone(), OwnKeysChange::NoSignature));
+    drop(ui);
+    backend.shutdown().await;
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "this device, verified after a restart", |r| {
+        assert_ne!(r.value["verified"], false, "{}", r.value);
+        verified(r)
     })
     .await;
 
@@ -6146,8 +6257,11 @@ async fn a_new_device_is_verified_by_another() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 9, "this test needs a ninth account");
-    let account = &accounts[8];
+    assert!(
+        accounts.len() >= VERIFIED_ACCOUNTS.end,
+        "this test needs an account of its own"
+    );
+    let account = &accounts[VERIFIED_ACCOUNTS.start + 4];
     let ready = |r: &support::Replica, recovery: &str, verified: bool| {
         (r.value["recovery"] == recovery && r.value["verified"] == verified).then_some(())
     };
@@ -13978,13 +14092,13 @@ async fn recent_mentions_are_found_in_the_history() {
     // a homeserver failing her encryption sync (Continuwuity), which lost
     // the answer the membership test holds for her.
     assert!(
-        accounts.len() >= 17,
-        "this test needs a seventeenth account"
+        accounts.len() >= VERIFIED_ACCOUNTS.end,
+        "this test needs an account of its own"
     );
     let dir = data_dir("mentions");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let ivan = login(&mut ui, &homeserver, &accounts[16]).await;
+    let ivan = login(&mut ui, &homeserver, &accounts[VERIFIED_ACCOUNTS.start + 5]).await;
     let judy = login(&mut ui, &homeserver, &accounts[9]).await;
     let judy_local = judy
         .trim_start_matches('@')
@@ -22662,7 +22776,11 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
     let restored = third
         .request::<p::CryptoRestoreBackup>(Some(&heidi), Empty {})
         .await;
-    assert!(restored.imported >= 1, "{restored:?}");
+    // Opening recovery started a restore of its own, which may have been first.
+    assert!(
+        restored.imported + restored.skipped >= 1 && restored.failed == 0,
+        "{restored:?}"
+    );
     read_diary(&mut third, &heidi, &late_room).await;
     drop(third);
     third_backend.shutdown().await;
@@ -30940,7 +31058,10 @@ async fn a_request_read_back_is_not_offered_once_the_room_is_left() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 2, "this test needs two accounts");
+    assert!(
+        accounts.len() >= VERIFIED_ACCOUNTS.end,
+        "this test needs accounts of its own"
+    );
     // Bob's reads of the direct chat's history go through a link that can
     // hold the homeserver's answer.
     let reads = Hold::new("reads");
@@ -30965,10 +31086,20 @@ async fn a_request_read_back_is_not_offered_once_the_room_is_left() {
     let dir = data_dir("join-left");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let alice = login(&mut ui, &homeserver, &accounts[0]).await;
-    let bob = login(&mut ui, &proxy.url, &accounts[1]).await;
-    hold_the_identity(&mut ui, &alice, &accounts[0].password).await;
-    hold_the_identity(&mut ui, &bob, &accounts[1].password).await;
+    let alice = login(&mut ui, &homeserver, &accounts[VERIFIED_ACCOUNTS.start + 2]).await;
+    let bob = login(&mut ui, &proxy.url, &accounts[VERIFIED_ACCOUNTS.start + 3]).await;
+    hold_the_identity(
+        &mut ui,
+        &alice,
+        &accounts[VERIFIED_ACCOUNTS.start + 2].password,
+    )
+    .await;
+    hold_the_identity(
+        &mut ui,
+        &bob,
+        &accounts[VERIFIED_ACCOUNTS.start + 3].password,
+    )
+    .await;
     let alice_flow = ui
         .subscribe::<p::VerificationStream>(Some(&alice), Empty {})
         .await;
