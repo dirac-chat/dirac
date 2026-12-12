@@ -23,7 +23,7 @@ pub const CLICKED_EVENT: &str = "notification-clicked";
 #[serde(rename_all = "camelCase")]
 pub struct Clicked {
     account: String,
-    /// `room`, `notifications`, `invites`, `verification` or `call`.
+    /// `room`, `invites`, `verification` or `call`.
     opens: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     room_id: Option<String>,
@@ -34,14 +34,8 @@ pub struct Clicked {
 
 impl Clicked {
     pub fn new(key: &Key, said: Option<&Said>) -> Self {
-        // On Linux and macOS a message opens the list of notifications.
-        let message = if cfg!(windows) {
-            "room"
-        } else {
-            "notifications"
-        };
         let (account, opens, room_id) = match key {
-            Key::Room { account, room_id } => (account, message, Some(room_id.clone())),
+            Key::Room { account, room_id } => (account, "room", Some(room_id.clone())),
             Key::Invites { account } => (account, "invites", None),
             Key::SignIn { account } => (account, "verification", None),
             Key::Call { account, .. } => (account, "call", None),
@@ -232,12 +226,7 @@ mod tests {
         };
         let clicked = serde_json::to_value(Clicked::new(&room, Some(&said))).unwrap();
         assert_eq!(clicked["account"], "@ana:example.org");
-        let opens = if cfg!(windows) {
-            "room"
-        } else {
-            "notifications"
-        };
-        assert_eq!(clicked["opens"], opens);
+        assert_eq!(clicked["opens"], "room");
         assert_eq!(clicked["roomId"], "!a:example.org");
         assert_eq!(clicked["eventId"], "$1");
         let call = Key::Call {

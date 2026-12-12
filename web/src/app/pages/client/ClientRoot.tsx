@@ -609,7 +609,7 @@ function useShellNotifications(active: string | undefined) {
         if (opens === 'verification') return openVerification(account);
         if (opens === 'call') return switchTo(account, { kind: 'home' });
         if (opens === 'room' && roomId) return switchTo(account, { kind: 'room', roomId, eventId });
-        return switchTo(account, { kind: opens === 'invites' ? 'invites' : 'notifications' });
+        return switchTo(account, { kind: 'invites' });
       };
       open().then((outcome) => {
         if (outcome?.status === 'failed') reportNotificationError(outcome.message);

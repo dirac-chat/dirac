@@ -13,8 +13,8 @@
 //! the session bus, each call with a deadline, off the UI thread. A room has
 //! one notification at most, which a newer one replaces, and only `MAX_LIVE`
 //! are shown at once. One listener follows the clicks and closes for all of
-//! them. A click brings the window forward and has the page open the
-//! account's notifications or invitations.
+//! them. A click brings the window forward and has the page open the room,
+//! or the account's invitations.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -626,7 +626,9 @@ async fn listen(app: AppHandle, mut signals: zbus::MessageStream) {
                 };
                 let token = this.tokens.lock().unwrap().remove(&id);
                 bring_forward(&app, token);
-                let clicked = Clicked::new(&key, None);
+                let said = this.said.lock().unwrap().get(&key).cloned();
+                let said = said.filter(|(shown, _)| *shown == id).map(|(_, said)| said);
+                let clicked = Clicked::new(&key, said.as_ref());
                 if let Err(error) = app.emit_to("main", CLICKED_EVENT, clicked) {
                     eprintln!("failed to tell the page about a notification click: {error}");
                 }

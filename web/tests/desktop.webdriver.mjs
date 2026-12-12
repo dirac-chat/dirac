@@ -1886,8 +1886,8 @@ const run = async () => {
     await waitFor(`[data-room-id="${talk}"]`);
 
     // A mention while the window is hidden in the tray is one notification,
-    // and a click on it, at once, brings the window back with the inbox's
-    // notifications open.
+    // and a click on it, at once, brings the window back with the room open
+    // at the message.
     const [mainWindow] = shownWindows();
     assert.ok(mainWindow, 'no window of the app is shown');
     await askWindowToClose(mainWindow);
@@ -1924,13 +1924,27 @@ const run = async () => {
       ...PATIENCE,
       what: 'the window to come back',
     });
-    await eventually(
-      () => js("return document.hasFocus() && location.hash.includes('/home/notifications')"),
-      { ...PATIENCE, what: 'the focused window to show the inbox notifications' }
-    );
+    const openAt = (event, what) =>
+      eventually(
+        () =>
+          js(
+            `const at = decodeURIComponent(location.hash);
+             return (document.hasFocus() && arguments[0].every((part) => at.includes(part))) || null;`,
+            [talk, event]
+          ),
+        { ...PATIENCE, what }
+      );
+    await openAt(mention, 'the focused window to show the room at the message');
     await shot('7-notification-clicked');
     assert.equal(daemon.notifications.length - before, 1, JSON.stringify(daemon.notifications));
     console.log(`notification, ${width}×${height}: ${JSON.stringify({ ...notification, hints })}`);
+
+    // The room was read there: the rest is about a message not read yet.
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
+    before = daemon.notifications.length;
+    const unseen = await mentionMe('and one to look at later');
+    await newNotification(before);
 
     // The page cannot make up a notification: the app shows none for an
     // event the backend did not announce, and a burst of requests for one
@@ -1952,7 +1966,7 @@ const run = async () => {
        const { invoke } = window.__TAURI_INTERNALS__;
        Promise.allSettled(Array.from({ length: 50 }, () => invoke('show_notification', args)))
          .then((results) => done(results.map((r) => r.status)));`,
-      { account: me.userId, roomId: talk, eventId: mention }
+      { account: me.userId, roomId: talk, eventId: unseen }
     );
     assert.deepEqual(burst, Array(50).fill('fulfilled'));
     const burstShown = daemon.notifications.slice(before);
@@ -1981,30 +1995,27 @@ const run = async () => {
       });
     before = daemon.notifications.length;
     assert.equal((await putPicture('$another')).ok, true);
-    assert.equal((await putPicture(mention, 'AQID')).ok, false, 'a picture cut short');
+    assert.equal((await putPicture(unseen, 'AQID')).ok, false, 'a picture cut short');
     assert.equal(daemon.notifications.length, before);
-    assert.equal((await putPicture(mention)).ok, true);
+    assert.equal((await putPicture(unseen)).ok, true);
     const [withPicture] = daemon.notifications.slice(before);
     assert.equal(withPicture.replacesId, burstShown[0].id);
     assert.equal(withPicture.body, burstShown[0].body);
     assert.deepEqual(withPicture.hints['image-data'], [2, 1, 8, true, 8, 4, [...late.rgba]]);
 
     // If the server refuses a replacement, clicking the existing
-    // notification still opens the inbox.
+    // notification still opens the room at its message.
     await js("location.hash = '#/home/'");
     await waitFor(`[data-room-id="${talk}"]`);
     daemon.refuseOnNext();
     const refused = await invoke('show_notification', {
       account: me.userId,
       roomId: talk,
-      eventId: mention,
+      eventId: unseen,
     });
     assert.equal(refused.ok, false, JSON.stringify(refused));
     daemon.click(burstShown[0].id);
-    await eventually(() => js("return location.hash.includes('/home/notifications') || null"), {
-      ...PATIENCE,
-      what: 'the notification to still open the inbox after a refused replacement',
-    });
+    await openAt(unseen, 'the notification to still open the room after a refused replacement');
 
     // Reading the room on another device closes its notification too.
     // Reopening the timeline can restore a position above this event.
@@ -2285,23 +2296,16 @@ const run = async () => {
       'the account switch must go straight to the clicked Inbox filter, as one step'
     );
 
-    // On Windows a click on a message's notification opens its room, in its
-    // account: the page is told here what the Windows app tells it.
-    const told = await invoke('plugin:event|emit', {
-      event: 'notification-clicked',
-      payload: { account: me.userId, opens: 'room', roomId: talk, eventId: mention },
-    });
-    assert.ok(told.ok, JSON.stringify(told));
+    // A click on the notification of a message to the account not on the
+    // screen opens the room in that account.
+    before = daemon.notifications.length;
+    const elsewhere = await mentionMe('while the other account is open');
+    daemon.click((await newNotification(before)).id);
+    await openAt(elsewhere, "the first account's room at the message clicked");
     await eventually(
       () =>
-        js(
-          `const at = decodeURIComponent(location.hash);
-           return (at.includes(arguments[0]) && at.includes(arguments[1]) &&
-             document.body.innerText.includes('are you there?')) || null;`,
-          talk,
-          mention
-        ),
-      { ...PATIENCE, what: "the first account's room at the message clicked" }
+        js("return document.body.innerText.includes('while the other account is open') || null"),
+      { ...PATIENCE, what: 'the message clicked to show' }
     );
     // Not the room it opens at again: a message is read there at once.
     await js("location.hash = '#/home/'");
@@ -2422,10 +2426,10 @@ const run = async () => {
     assert.ok(Date.now() - askedAt < 8000, `the request took ${Date.now() - askedAt} ms`);
     daemon.stall(false);
     daemon.click(beforeStall.id);
-    await eventually(() => js("return location.hash.includes('/home/notifications') || null"), {
-      ...PATIENCE,
-      what: 'the original notification to still open the inbox after the daemon recovers',
-    });
+    await openAt(
+      afterRestartEvent,
+      'the original notification to still open the room after the daemon recovers'
+    );
   }
 };
 

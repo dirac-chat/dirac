@@ -519,8 +519,7 @@ export const getTauriFetch = (): Promise<typeof fetch> => {
 export type ShellNotificationClick = {
   /** The account the notification was for. */
   account: string;
-  /** What the page's own notification of the kind opens. */
-  opens: 'room' | 'notifications' | 'invites' | 'verification' | 'call';
+  opens: 'room' | 'invites' | 'verification' | 'call';
   roomId?: string;
   /** The event the notification was for, while the app knows it. */
   eventId?: string;
