@@ -260,6 +260,7 @@ jobs:
           launchctl bootstrap "gui/$(id -u)" "$agent" || launchctl load -w "$agent" || true
           for i in $(seq 20); do pgrep -x NotificationCenter && break; sleep 1; done
           pgrep -x NotificationCenter || { open /System/Library/CoreServices/NotificationCenter.app; sleep 5; pgrep -lf NotificationCenter || true; }
+          defaults write chat.dirac NSAppSleepDisabled -bool YES
           open --env RUST_LOG=info,dirac_core=debug,matrix_sdk::sliding_sync=debug,matrix_sdk::http_client=debug --stdout "$RUNNER_TEMP/dirac.log" --stderr "$RUNNER_TEMP/dirac.log" "$SMOKE_APP"
           "$SMOKE_APPIUM" --address 127.0.0.1 --port 4444 --log-level error \
             > "$RUNNER_TEMP/desktop-smoke-appium.log" 2>&1 &

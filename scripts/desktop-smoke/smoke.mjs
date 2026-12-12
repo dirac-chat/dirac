@@ -621,7 +621,7 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
     });
   }
   await stage('PROBE', async () => {
-    for (const wait of [0, 0, 0, 5, 15, 30, 45, 0, 0]) {
+    for (const wait of [0, 15, 30, 45, 60, 0]) {
       if (wait === 0) {
         if (mac) {
           run('open', [process.env.SMOKE_APP]);
