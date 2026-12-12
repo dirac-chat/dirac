@@ -191,6 +191,14 @@ jobs:
           echo "SMOKE_APPIUM=$tools/node_modules/.bin/appium" >> "$GITHUB_ENV"
       # Both jobs are already running. A dependency on the fixture would wait
       # for its job to finish and tear down the tunnel before we can use it.
+      - name: Wait for the fixture
+        shell: bash
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          for i in $(seq 60); do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --jq '.artifacts[].name' | grep -q "^desktop-smoke-lease-$GITHUB_RUN_ATTEMPT"; then break; fi
+            sleep 10
+          done
       - uses: actions/download-artifact@v8
         if: always()
         id: lease
