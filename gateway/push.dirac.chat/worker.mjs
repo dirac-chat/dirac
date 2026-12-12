@@ -77,9 +77,10 @@ function prepareMessages(notification) {
   if (wake !== undefined && (wake !== 'verification' || room_id !== undefined || counts !== undefined)) {
     return null;
   }
-  // A positive badge count alone cannot wake a room; a zero clears the account.
-  const shouldSend = event_id !== undefined || unread === 0 || wake !== undefined;
-  const clears = event_id === undefined && wake === undefined;
+  // A homeserver sends the count alone once it changed, as a read on another
+  // device does. It does not say which room was read: the app looks.
+  const countOnly = event_id === undefined && unread !== undefined;
+  const shouldSend = event_id !== undefined || countOnly || wake !== undefined;
   const messages = [];
   const rejected = new Set();
   const validPushkeys = new Set();
@@ -105,12 +106,12 @@ function prepareMessages(notification) {
       android: {
         // Only what shows something may wake the phone: Android lowers
         // the priority of apps whose high-priority messages show nothing. A
-        // clear waits until the phone is next awake, the latest of an account
+        // count waits until the phone is next awake, the latest of an account
         // in place of those before it; the app checks what is unread then.
-        priority: clears || prio === 'low' ? 'normal' : 'high',
+        priority: countOnly || prio === 'low' ? 'normal' : 'high',
         restricted_package_name: device.app_id,
         ttl: wake ? '600s' : '86400s',
-        ...(clears && { collapse_key: tag }),
+        ...(countOnly && { collapse_key: tag }),
       },
     });
   }

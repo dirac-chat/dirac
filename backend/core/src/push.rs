@@ -28,7 +28,8 @@ pub struct Push {
     /// The homeserver's count of what the account has unread (the push's
     /// `counts.unread`), when the push has `counts`: the spec leaves a zero
     /// out, so `counts` without `unread` is `Some(0)`. `Some(0)` says that
-    /// everything was read, here or elsewhere.
+    /// everything was read, here or elsewhere; more, without an event, that
+    /// the count changed, which a read of one room elsewhere does.
     pub unread: Option<u64>,
     /// Whether it arrived at high priority.
     pub high_priority: bool,

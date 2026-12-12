@@ -34,7 +34,7 @@
 //! brings is checked against the account's own receipts and read marker.
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -126,10 +126,17 @@ const REFETCH_PATIENCE: Duration = Duration::from_secs(15);
 /// (`elsewhere`): the phone often has the event before that device showed it.
 const READ_WAIT: Duration = Duration::from_millis(1500);
 
-/// How many of the notifications told before are checked against the
-/// receipts when a push comes, the newest; and how often at most.
-const TIDIED: usize = 16;
+/// How often at most the push of an event also has what was told before
+/// checked against the receipts (`tidy`).
 const TIDY_BETWEEN: Duration = Duration::from_secs(20);
+
+/// How many rooms told of are checked, those told of last: as many as
+/// Android shows notifications of an app.
+const ROOMS_CHECKED: usize = 50;
+
+/// How long such a check may take. One that cannot be answered now is made
+/// again, and must not hold up the next alert.
+const CHECK_BUDGET: Duration = Duration::from_secs(10);
 
 const ENCRYPTED: &str = "m.room.encrypted";
 
@@ -204,6 +211,14 @@ fn trim_posted(posted: &mut Vec<Posted>) {
     });
 }
 
+/// What a check of notifications told against the receipts found.
+struct Checked {
+    unread: HashSet<OwnedEventId>,
+    /// Where not everything could be checked; what could not counts as
+    /// unread.
+    unsure: HashSet<OwnedRoomId>,
+}
+
 /// A notification told, as listed for later runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -217,6 +232,10 @@ struct Posted {
     /// in a later run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     deleted: bool,
+    /// The account's receipts in the room when this, unread by them, was
+    /// last checked: as long as they are the same, it is unread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unread_by: Option<Vec<OwnedEventId>>,
 }
 
 /// An event told unread, or kept to judge once it can be read.
@@ -390,6 +409,7 @@ impl Pushes {
                     event_id,
                     edits,
                     deleted: false,
+                    unread_by: None,
                 });
                 trim_posted(&mut posted);
             }
@@ -435,6 +455,7 @@ impl Pushes {
                     event_id: id.to_owned(),
                     edits: None,
                     deleted: true,
+                    unread_by: None,
                 });
                 changed = true;
             }
@@ -561,6 +582,20 @@ impl Pushes {
         }
     }
 
+    /// Keeps the receipts by which what is listed of these rooms is unread.
+    fn note_unread_by(&self, checked: HashMap<OwnedRoomId, Vec<OwnedEventId>>) {
+        if checked.is_empty() {
+            return;
+        }
+        for p in self.posted.lock().unwrap().iter_mut() {
+            if let Some(receipts) = checked.get(&p.room_id) {
+                p.unread_by = Some(receipts.clone());
+            }
+        }
+        self.posted_gen.fetch_add(1, Ordering::SeqCst);
+        self.posted_changed.notify_one();
+    }
+
     /// Takes an event off the list: read before it was told.
     pub(crate) fn unlist_posted(&self, id: OwnedEventId) {
         self.forget_posted(&HashSet::from([id]));
@@ -628,6 +663,7 @@ impl Pushes {
                         event_id: one.event_id.clone(),
                         edits: None,
                         deleted: true,
+                        unread_by: None,
                     });
                 }
             }
@@ -1148,12 +1184,15 @@ impl Active {
             if push.unread == Some(0) {
                 return self.clear(deadline).await;
             }
+            // Some is still unread: homeservers send the count when it
+            // changes, which a read on another device does. They do not say
+            // which room was read.
+            if push.unread.is_some() {
+                return self.take_down_read(deadline).await;
+            }
             // Neither an event nor a count: another device of the account
             // asks this one to look for its verification request.
-            if push.unread.is_none() {
-                return self.look_for_request(deadline).await;
-            }
-            return PushOutcome::Nothing;
+            return self.look_for_request(deadline).await;
         };
         let Ok(event_id) = OwnedEventId::try_from(event_id.as_str()) else {
             return failed(ErrorCode::BadRequest, "not an event ID");
@@ -1752,7 +1791,16 @@ impl Active {
     /// account's receipts now. One that cannot be checked counts as unread:
     /// a clear never takes down what may be unread.
     async fn unread_of(&self, shown: &[(OwnedRoomId, OwnedEventId)]) -> HashSet<OwnedEventId> {
-        let all = || shown.iter().map(|(_, id)| id.clone()).collect();
+        self.checked(shown).await.unread
+    }
+
+    /// [`Self::unread_of`], and the rooms where not everything could be
+    /// checked.
+    async fn checked(&self, shown: &[(OwnedRoomId, OwnedEventId)]) -> Checked {
+        let all = || Checked {
+            unread: shown.iter().map(|(_, id)| id.clone()).collect(),
+            unsure: shown.iter().map(|(room, _)| room.clone()).collect(),
+        };
         // A browser keeps connections of its own.
         #[cfg(not(target_family = "wasm"))]
         crate::transport::fresh_for_push(&self.client);
@@ -1777,11 +1825,17 @@ impl Active {
             }
         };
         let mut unread = HashSet::new();
+        let mut unsure = HashSet::new();
         for (room_id, event_id) in shown {
             let raw = match fetched.get(event_id) {
                 Some(Ok(NotificationStatus::Event(item))) => match &item.raw_event {
                     RawNotificationEvent::Timeline(raw) => raw.clone(),
-                    RawNotificationEvent::Invite(_) => continue,
+                    // Not answered yet: no receipt says so, and a count of
+                    // zero does not on every homeserver.
+                    RawNotificationEvent::Invite(_) => {
+                        unread.insert(event_id.clone());
+                        continue;
+                    }
                 },
                 // Deleted, or its sender ignored: it shows no more. A
                 // deletion is written down first; until it is, it counts
@@ -1792,33 +1846,43 @@ impl Active {
                         .await
                     {
                         unread.insert(event_id.clone());
+                        unsure.insert(room_id.clone());
                     }
                     continue;
                 }
                 Some(Ok(NotificationStatus::EventFilteredOut)) => continue,
                 _ => {
                     unread.insert(event_id.clone());
+                    unsure.insert(room_id.clone());
                     continue;
                 }
             };
             let Some(room) = room_of(self, &client, room_id) else {
                 unread.insert(event_id.clone());
+                unsure.insert(room_id.clone());
                 continue;
             };
             let event = TimelineEvent::from_plaintext(raw);
             let fresh = client.get_room(room_id);
             // Not known: kept, as a clear never takes down what may be unread.
-            if notification_judged(&room, &event, fresh.as_ref()).await != Judged::Read {
-                unread.insert(event_id.clone());
+            match notification_judged(&room, &event, fresh.as_ref()).await {
+                Judged::Read => {}
+                Judged::Unread => {
+                    unread.insert(event_id.clone());
+                }
+                Judged::Unknown => {
+                    unread.insert(event_id.clone());
+                    unsure.insert(room_id.clone());
+                }
             }
         }
-        unread
+        Checked { unread, unsure }
     }
 
-    /// Takes down what was told before and is read by now, as the
-    /// homeserver has the account's receipts: a phone whose app does not run
-    /// hears of a read on another device only once nothing at all is unread
-    /// (`clear`), so it looks whenever a push wakes it.
+    /// Takes down what was told before and is read by now, for a push of an
+    /// event: not every homeserver pushes the count after a read, and that
+    /// push may be lost, so a phone whose app does not run also looks when
+    /// another push wakes it, now and then.
     async fn tidy(&self) {
         {
             let mut tidied = self.pushes.tidied.lock().unwrap();
@@ -1827,38 +1891,207 @@ impl Active {
             }
             *tidied = Some(Instant::now());
         }
+        // A running sync takes down what is read by itself.
         if matches!(self.sync.state().get(), State::Running) || !self.pushes.load_posted().await {
             return;
         }
-        let shown: Vec<(OwnedRoomId, OwnedEventId)> = self
-            .pushes
-            .posted
-            .lock()
-            .unwrap()
-            .iter()
-            .rev()
-            .filter(|p| !p.deleted)
-            .take(TIDIED)
-            .map(|p| (p.room_id.clone(), p.event_id.clone()))
-            .collect();
-        if shown.is_empty() {
-            return;
+        self.retire_read(Instant::now() + CHECK_BUDGET).await;
+    }
+
+    /// A count that is not zero: takes down what was read of what this
+    /// device told, and nothing else. It holds up no other push, and asks
+    /// the homeserver nothing where nothing is told.
+    async fn take_down_read(&self, deadline: Instant) -> PushOutcome {
+        if !self.pushes.load_posted().await {
+            return failed(
+                ErrorCode::Internal,
+                "the notifications told could not be read",
+            );
         }
-        let unread = self.unread_of(&shown).await;
-        let read: HashSet<OwnedEventId> = shown
+        let deadline = deadline.min(Instant::now() + CHECK_BUDGET);
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        // Within its own deadline, which the asking does not know.
+        match matrix_sdk::timeout::timeout(self.retire_read(deadline), remaining).await {
+            Ok(Some(true)) => PushOutcome::Cleared,
+            Ok(None) => PushOutcome::Nothing,
+            Ok(Some(false)) | Err(_) => failed(
+                ErrorCode::Timeout,
+                "what was read was not taken down in time",
+            ),
+        }
+    }
+
+    /// Takes down what this device told, in this run or an earlier one, and
+    /// the account has read by now as the homeserver has its receipts. One
+    /// small sync brings those; only a room where they changed since it was
+    /// last checked is asked about, by its newest told, and for the rest
+    /// where that is read. `None` when nothing was read, otherwise whether a
+    /// notifier acknowledged the take-downs by `deadline`: until then they
+    /// stay listed, for a later push. `Some(false)` too when the homeserver
+    /// could not be asked.
+    async fn retire_read(&self, deadline: Instant) -> Option<bool> {
+        // By room, the newest told first.
+        let mut told_of: Vec<(OwnedRoomId, Vec<Posted>)> = Vec::new();
+        for p in self.pushes.posted.lock().unwrap().iter().rev() {
+            if p.deleted {
+                continue;
+            }
+            if let Some((_, listed)) = told_of.iter_mut().find(|(room, _)| *room == p.room_id) {
+                listed.push(p.clone());
+            } else if told_of.len() < ROOMS_CHECKED {
+                told_of.push((p.room_id.clone(), vec![p.clone()]));
+            }
+        }
+        if told_of.is_empty() {
+            return None;
+        }
+        let rooms: Vec<&RoomId> = told_of.iter().map(|(room, _)| &**room).collect();
+        let Some(receipts) = self.receipts_in(&rooms).await else {
+            return Some(false);
+        };
+        let of = |room: &RoomId| {
+            let receipts = receipts.get(room).into_iter().flatten();
+            let ids: BTreeSet<_> = receipts.map(|(id, _)| id.clone()).collect();
+            ids.into_iter().collect::<Vec<OwnedEventId>>()
+        };
+        told_of.retain(|(room, listed)| {
+            let now = of(room);
+            // Where it never read anything, it read none of these.
+            !now.is_empty() && !listed.iter().any(|p| p.unread_by.as_ref() == Some(&now))
+        });
+        let mut read = Vec::new();
+        let mut unsure = HashSet::new();
+        for rest in [false, true] {
+            let asked: Vec<(OwnedRoomId, OwnedEventId)> = told_of
+                .iter()
+                .filter(|(room, _)| !rest || read.iter().any(|(known, _)| known == room))
+                .flat_map(|(_, listed)| if rest { &listed[1..] } else { &listed[..1] })
+                .map(|p| (p.room_id.clone(), p.event_id.clone()))
+                .collect();
+            if asked.is_empty() {
+                continue;
+            }
+            let checked = self.checked(&asked).await;
+            unsure.extend(checked.unsure);
+            read.extend(
+                asked
+                    .into_iter()
+                    .filter(|(_, id)| !checked.unread.contains(id)),
+            );
+        }
+        // A room where something was read is checked again until that is
+        // taken down.
+        let (found, unread): (Vec<_>, Vec<_>) = told_of
             .iter()
-            .filter(|(_, id)| !unread.contains(id))
-            .map(|(_, id)| id.clone())
-            .collect();
+            .map(|(room, _)| room)
+            .filter(|room| !unsure.contains(*room))
+            .map(|room| (room.clone(), of(room)))
+            .partition(|(room, _)| read.iter().any(|(known, _)| known == room));
+        self.pushes.note_unread_by(unread.into_iter().collect());
         if read.is_empty() {
-            return;
+            return (!unsure.is_empty()).then_some(false);
         }
-        self.told.lock().unwrap().retire(&read);
-        for (room, id) in shown.iter().filter(|(_, id)| read.contains(id)) {
-            self.take_down(Some(room.to_string()), Some(id.to_string()));
+        let mut ids: HashSet<OwnedEventId> = read.iter().map(|(_, id)| id.clone()).collect();
+        let seqs: Vec<u64> = {
+            let mut told = self.told.lock().unwrap();
+            // A room goes whole once all listed of it is read, as what is
+            // told is listed first: its notification can show more messages
+            // than are listed, all of them older. While the sync runs it
+            // may tell of one this moment, so each goes by itself.
+            let whole: HashSet<OwnedRoomId> = if matches!(self.sync.state().get(), State::Running) {
+                HashSet::new()
+            } else {
+                let posted = self.pushes.posted.lock().unwrap();
+                read.iter()
+                    .map(|(room, _)| room)
+                    .filter(|room| {
+                        posted
+                            .iter()
+                            .filter(|p| p.room_id == **room && !p.deleted)
+                            .all(|p| ids.contains(&p.event_id))
+                    })
+                    .cloned()
+                    .collect()
+            };
+            ids.extend(
+                told.shown()
+                    .into_iter()
+                    .filter(|(room, _)| whole.contains(room))
+                    .map(|(_, id)| id),
+            );
+            told.retire(&ids);
+            let each = read
+                .iter()
+                .filter(|(room, _)| !whole.contains(room))
+                .map(|(room, id)| (room, Some(id.to_string())));
+            whole
+                .iter()
+                .map(|room| (room, None))
+                .chain(each)
+                .map(|(room, id)| self.take_down(Some(room.to_string()), id))
+                .collect()
+        };
+        let acked = self
+            .pushes
+            .until(deadline, || {
+                self.pushes.acknowledged_by_anyone()
+                    && seqs.iter().all(|seq| self.pushes.acked_clear(*seq))
+            })
+            .await;
+        if acked {
+            self.pushes.forget_posted(&ids);
+            self.pushes.note_unread_by(found.into_iter().collect());
+            let ids: Vec<OwnedEventId> = ids.into_iter().collect();
+            self.pushes.forget_unread(&ids).await;
         }
-        let read: Vec<OwnedEventId> = read.into_iter().collect();
-        self.pushes.forget_unread(&read).await;
+        Some(acked)
+    }
+
+    /// The account's receipts in these rooms, with when, as the homeserver
+    /// has them now, by one request; `None` where it cannot say. The answer is read here
+    /// and goes into no store.
+    async fn receipts_in(
+        &self,
+        rooms: &[&RoomId],
+    ) -> Option<HashMap<OwnedRoomId, Vec<(OwnedEventId, u64)>>> {
+        // Synapse refuses a subscription that asks for no state at all.
+        let subscription = assign!(http::request::RoomSubscription::default(), {
+            required_state: vec![(StateEventType::RoomCreate, String::new())],
+            timeline_limit: uint!(1),
+        });
+        let mut request = http::Request::new();
+        request.conn_id = Some("dirac-receipts".to_owned());
+        request.timeout = Some(Duration::ZERO);
+        request.room_subscriptions = rooms
+            .iter()
+            .map(|room| ((*room).to_owned(), subscription.clone()))
+            .collect();
+        request.extensions.receipts = assign!(http::request::Receipts::default(), {
+            enabled: Some(true),
+            rooms: Some(vec![http::request::ExtensionRoomConfig::AllSubscribed]),
+        });
+        let answer = self
+            .client
+            .send(request)
+            .with_request_config(RequestConfig::new().timeout(CHECK_BUDGET).disable_retry())
+            .await;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                tracing::debug!(%error, "could not ask for the account's receipts");
+                return None;
+            }
+        };
+        let found = answer.extensions.receipts.rooms.iter().map(|(room, raw)| {
+            let content = raw
+                .get_field::<serde_json::Value>("content")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            let receipts = super::elsewhere::own_receipts(&content, &self.user_id);
+            (room.clone(), receipts)
+        });
+        Some(found.collect())
     }
 
     /// A push's event is read already: what its room showed before may be
@@ -1879,7 +2112,25 @@ impl Active {
         fresh: &Room,
         deadline: Instant,
     ) -> bool {
-        if !self.elsewhere.lately_by_receipts(fresh).await {
+        let lately = match self.elsewhere.lately_by_receipts(fresh).await {
+            Some(lately) => lately,
+            // None came: the user read nothing there yet, or reads there
+            // this moment. Tuwunel's answer then has neither the receipt
+            // that was replaced nor the new one.
+            None => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let rooms = [room.room_id()];
+                let now = matrix_sdk::timeout::timeout(self.receipts_in(&rooms), remaining).await;
+                match now.ok().flatten() {
+                    Some(now) => match now.get(room.room_id()) {
+                        Some(receipts) => self.elsewhere.lately_by(receipts).await,
+                        None => false,
+                    },
+                    None => false,
+                }
+            }
+        };
+        if !lately {
             return false;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -3476,6 +3727,7 @@ mod tests {
             event_id: OwnedEventId::try_from(id).unwrap(),
             edits: edits.map(|e| OwnedEventId::try_from(e).unwrap()),
             deleted: false,
+            unread_by: None,
         };
         let earlier = vec![
             posted("$a", None),
@@ -3556,6 +3808,7 @@ mod tests {
             event_id: OwnedEventId::try_from(id).unwrap(),
             edits: edits.map(|e| OwnedEventId::try_from(e).unwrap()),
             deleted: false,
+            unread_by: None,
         };
         let earlier = vec![posted("$e", Some("$m")), posted("$b", None)];
         // The next process: its first read fails too, the second does not.
@@ -4014,6 +4267,7 @@ mod tests {
             event_id: OwnedEventId::try_from(format!("$e{room}-{event}")).unwrap(),
             edits: None,
             deleted: false,
+            unread_by: None,
         };
         // One room told of early, then a busy room: the early room stays.
         let mut list = vec![posted(0, 0)];
@@ -4058,6 +4312,7 @@ mod tests {
             event_id: OwnedEventId::try_from("$told").unwrap(),
             edits: None,
             deleted: false,
+            unread_by: None,
         };
         pushes.note_posted(told.room_id.clone(), told.event_id.clone(), None);
         assert!(!pushes.save_posted().await, "written over the unread list");
@@ -4069,6 +4324,7 @@ mod tests {
             event_id: OwnedEventId::try_from("$earlier").unwrap(),
             edits: None,
             deleted: false,
+            unread_by: None,
         };
         std::fs::write(
             &file,

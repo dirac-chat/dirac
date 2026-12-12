@@ -8,6 +8,9 @@ use super::*;
 // The apps' runtime, as for every test here (not the crate of the same name).
 use super::tokio;
 
+/// One of these tests at a time: they share the account the user reads with.
+static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Longer than a device waits for another's read, with room for the sync.
 const SETTLED: Duration = Duration::from_secs(4);
 
@@ -114,6 +117,7 @@ async fn a_syncing_device_is_silent_for_a_room_the_user_is_in_on_another() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
+    let _turn = TURN.lock().await;
     let dirs = ["active", "idle", "sender"].map(|n| data_dir(&format!("elsewhere-{n}")));
     let active = start(&dirs[0]).await;
     let idle = start(&dirs[1]).await;
@@ -257,6 +261,7 @@ async fn a_pushed_device_is_silent_for_a_room_the_user_is_in_on_another() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
+    let _turn = TURN.lock().await;
     let run = format!("dirac-test-{}", dirac_core::util::random_id());
     let dirs = ["phone", "there", "kim"].map(|n| data_dir(&format!("elsewhere-{n}")));
     let (backend, host) = start_with_host(&dirs[0]).await;
@@ -363,7 +368,7 @@ async fn a_pushed_device_is_silent_for_a_room_the_user_is_in_on_another() {
     ui.wait(n.clears, "what they read there taken down", |r| {
         r.values
             .iter()
-            .any(|v| v["eventId"] == shown.as_str() && v["roomId"] == landing)
+            .any(|v| v["roomId"] == landing && v["eventId"].is_null())
             .then_some(())
     })
     .await;
@@ -391,4 +396,276 @@ async fn a_pushed_device_is_silent_for_a_room_the_user_is_in_on_another() {
     for dir in &dirs {
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// A push of the count alone, which a homeserver sends after a read on
+/// another device and which names no room, takes down the notification of
+/// the room read there, with every message in it, and no other: not one of
+/// a room still unread, nor an invitation nobody answered, which a count of
+/// zero leaves too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_count_takes_down_the_room_read_on_another_device_alone() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let _turn = TURN.lock().await;
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let dirs = ["count-phone", "count-there", "count-kim"].map(data_dir);
+    let (backend, host) = start_with_host(&dirs[0]).await;
+    let active = start(&dirs[1]).await;
+    let sender = start(&dirs[2]).await;
+    let (mut ui, mut active_ui, mut sender_ui) = (
+        Ui::connect(&backend),
+        Ui::connect(&active),
+        Ui::connect(&sender),
+    );
+    let me = login(&mut ui, &homeserver, &accounts[5]).await;
+    login(&mut active_ui, &homeserver, &accounts[5]).await;
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    ui.request::<p::NotificationsSetRules>(Some(&me), every_message())
+        .await;
+    let mut rooms = Vec::new();
+    for name in ["Pantry", "Loft"] {
+        rooms.push(room_with(&mut sender_ui, &kim, &mut ui, &me, name).await);
+    }
+    let (pantry, loft) = (rooms[0].as_str(), rooms[1].as_str());
+    set_token(&mut ui, &me, &format!("{run}-key")).await;
+    let tag = kept_tag(&mut ui, &host, &me).await;
+    let mut n = notifier(&mut ui, &me).await;
+    until_sync(&mut ui, &me, "running").await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &me, "idle").await;
+    let porch = sender_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Porch", "invite": [me.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    let count = |unread: u64| Push {
+        tag: tag.clone(),
+        room_id: None,
+        event_id: None,
+        unread: Some(unread),
+        high_priority: false,
+    };
+    let taken_down = |ui: &Ui, n: &Notifier, from: usize| -> Vec<Value> {
+        ui.replica(n.clears).values[from..]
+            .iter()
+            .filter(|v| !v.is_null())
+            .cloned()
+            .collect()
+    };
+
+    // More in one room than the backend lists of it.
+    let mut pantry_last = String::new();
+    for i in 0..10 {
+        pantry_last = send(&mut sender_ui, &kim, pantry, text(&format!("shelf {i}"))).await;
+        let outcome = push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, pantry, &pantry_last),
+        )
+        .await;
+        assert_eq!(outcome, PushOutcome::Notified);
+    }
+    let in_loft = send(&mut sender_ui, &kim, loft, text("a box")).await;
+    let invitation = invite_event(&mut sender_ui, &kim, &porch, &me).await;
+    for (room, id) in [(loft, &in_loft), (porch.as_str(), &invitation)] {
+        let outcome = push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, room, id)).await;
+        assert_eq!(outcome, PushOutcome::Notified);
+    }
+
+    // It changed, and nothing of what is shown was read.
+    let from = ui.replica(n.clears).values.len();
+    assert_eq!(
+        push_through(&backend, &mut ui, &mut [&mut n], count(3)).await,
+        PushOutcome::Nothing
+    );
+    assert_eq!(taken_down(&ui, &n, from), Vec::<Value>::new());
+
+    // The pantry read on the other device.
+    read_at(&mut active_ui, &me, pantry, &pantry_last).await;
+    // Nothing on the device takes it down yet: it is not forgotten.
+    assert!(matches!(
+        push_through(&backend, &mut ui, &mut [], count(2)).await,
+        PushOutcome::Failed(_)
+    ));
+    let from = ui.replica(n.clears).values.len();
+    let came = Instant::now();
+    assert_eq!(
+        push_through(&backend, &mut ui, &mut [&mut n], count(2)).await,
+        PushOutcome::Cleared
+    );
+    eprintln!("a changed count takes {:?}", came.elapsed());
+    let gone = taken_down(&ui, &n, from);
+    assert_eq!(gone.len(), 1, "one notification went, at once: {gone:?}");
+    assert_eq!(gone[0]["roomId"], pantry);
+    assert!(gone[0]["eventId"].is_null(), "the whole of it: {gone:?}");
+
+    // Once.
+    let from = ui.replica(n.clears).values.len();
+    assert_eq!(
+        push_through(&backend, &mut ui, &mut [&mut n], count(2)).await,
+        PushOutcome::Nothing
+    );
+    assert_eq!(taken_down(&ui, &n, from), Vec::<Value>::new());
+
+    // Everything read; the invitation still waits for an answer.
+    read_at(&mut active_ui, &me, loft, &in_loft).await;
+    assert_eq!(
+        push_through(&backend, &mut ui, &mut [&mut n], count(0)).await,
+        PushOutcome::Cleared
+    );
+    let gone = taken_down(&ui, &n, from);
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert_eq!(gone[0]["unreadRooms"], json!([porch]), "{gone:?}");
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    // Other tests share the account.
+    active_ui
+        .request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{}/leave", enc(&porch)),
+                query: None,
+                body: Some(json!({})),
+            },
+        )
+        .await;
+    drop((ui, active_ui, sender_ui));
+    for backend in [backend, active, sender] {
+        backend.shutdown().await;
+    }
+    for dir in &dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// End to end on the rig: what the homeserver itself pushes once a room is
+/// read on another device takes that room's notification down while another
+/// room stays unread. Continuwuity pushes nothing then.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_homeserver_pushes_after_a_read_takes_the_room_down() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let _turn = TURN.lock().await;
+    let (Some(gateway), Ok(capture)) = (fake_gateway(), std::env::var("DIRAC_TEST_PUSH_CAPTURE"))
+    else {
+        eprintln!("skipped: no fake push gateway on this rig");
+        return;
+    };
+    let key = format!("dirac-test-{}-key", dirac_core::util::random_id());
+    let dirs = ["badge-phone", "badge-there", "badge-kim"].map(data_dir);
+    let (backend, host) = start_with_host(&dirs[0]).await;
+    let active = start(&dirs[1]).await;
+    let sender = start(&dirs[2]).await;
+    let (mut ui, mut active_ui, mut sender_ui) = (
+        Ui::connect(&backend),
+        Ui::connect(&active),
+        Ui::connect(&sender),
+    );
+    let me = login(&mut ui, &homeserver, &accounts[5]).await;
+    login(&mut active_ui, &homeserver, &accounts[5]).await;
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    ui.request::<p::NotificationsSetRules>(Some(&me), every_message())
+        .await;
+    let mut rooms = Vec::new();
+    for name in ["Cabin", "Harbor"] {
+        rooms.push(room_with(&mut sender_ui, &kim, &mut ui, &me, name).await);
+    }
+    ui.request::<p::PushSetToken>(None, token_to(Some(&key), &gateway))
+        .await;
+    until_push_state(&mut ui, &me, "set").await;
+    kept_tag(&mut ui, &host, &me).await;
+    let mut n = notifier(&mut ui, &me).await;
+    until_sync(&mut ui, &me, "running").await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &me, "idle").await;
+    let mut last = Vec::new();
+    for room in &rooms {
+        let id = send(&mut sender_ui, &kim, room, text("to be read")).await;
+        let push = push_of(&captured(&capture, room, &id, &key).await, &key);
+        assert_eq!(
+            push_through(&backend, &mut ui, &mut [&mut n], push).await,
+            PushOutcome::Notified
+        );
+        last.push(id);
+    }
+
+    let before = counts_alone(&capture, &key).await.len();
+    let read = Instant::now();
+    read_at(&mut active_ui, &me, &rooms[0], &last[0]).await;
+    let posted = loop {
+        let all = counts_alone(&capture, &key).await;
+        if all.len() > before {
+            break all.last().cloned();
+        }
+        if read.elapsed() > Duration::from_secs(15) {
+            break None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    if let Some(posted) = posted {
+        eprintln!(
+            "the homeserver pushed {posted} {:?} after the read",
+            read.elapsed()
+        );
+        assert!(posted["notification"].get("room_id").is_none(), "{posted}");
+        let from = ui.replica(n.clears).values.len();
+        let outcome = push_through(&backend, &mut ui, &mut [&mut n], push_of(&posted, &key)).await;
+        eprintln!("taken down {:?} after the read", read.elapsed());
+        assert_eq!(outcome, PushOutcome::Cleared);
+        let gone = &ui.replica(n.clears).values[from..];
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert_eq!(gone[0]["roomId"], rooms[0].as_str(), "{gone:?}");
+    } else {
+        let continuwuity = reqwest::get(format!("{homeserver}/_continuwuity/server_version"))
+            .await
+            .expect("the homeserver answers")
+            .status()
+            .is_success();
+        assert!(continuwuity, "the homeserver pushed no count after a read");
+    }
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway))
+        .await;
+    drop((ui, active_ui, sender_ui));
+    for backend in [backend, active, sender] {
+        backend.shutdown().await;
+    }
+    for dir in &dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// The pushes of the count alone the fake gateway got for `key`, with
+/// something still unread.
+async fn counts_alone(capture: &str, key: &str) -> Vec<Value> {
+    let captures = reqwest::get(capture)
+        .await
+        .expect("the fake gateway answers")
+        .text()
+        .await
+        .expect("the captures");
+    let captures: Vec<Value> = serde_json::from_str(&captures).expect("captures as JSON");
+    captures
+        .into_iter()
+        .filter(|body| {
+            let notification = &body["notification"];
+            notification.get("event_id").is_none()
+                && notification["counts"]["unread"].as_u64() > Some(0)
+                && notification["devices"]
+                    .as_array()
+                    .is_some_and(|d| d.iter().any(|d| d["pushkey"] == key))
+        })
+        .collect()
 }

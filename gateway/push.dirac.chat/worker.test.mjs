@@ -119,7 +119,7 @@ test('sends a data-only envelope and matches priority and package for both apps'
   assert.equal(messages[1].android.restricted_package_name, 'chat.dirac.dev');
 });
 
-test('delivers room and account read clears and acknowledges positive badge-only updates', async () => {
+test('delivers a count alone, zero or not, without waking the phone', async () => {
   const { notify, messages } = setup();
   const counts = { unread: 0 };
   assert.equal((await notify({ devices: [device], counts, room_id: notification.room_id })).status, 200);
@@ -128,18 +128,23 @@ test('delivers room and account read clears and acknowledges positive badge-only
   });
   assert.equal((await notify({ devices: [device], counts: {} })).status, 200);
   assert.deepEqual(JSON.parse(messages[1].data.payload), { tag: 'test-tag', unread: 0 });
-  // Neither wakes the phone, and the account's latest replaces the others.
+  // Something is still unread; which room was read, no homeserver says.
+  assert.equal((await notify({ devices: [device], counts: { unread: 2 } })).status, 200);
+  assert.deepEqual(JSON.parse(messages[2].data.payload), { tag: 'test-tag', unread: 2 });
+  // None wakes the phone, and the account's latest replaces the others.
+  assert.equal(messages.length, 3);
   for (const { android } of messages) {
     assert.deepEqual(android, {
       priority: 'normal', restricted_package_name: 'chat.dirac', ttl: '86400s', collapse_key: 'test-tag',
     });
   }
-  assert.equal((await notify({ devices: [device], counts: { unread: 2 } })).status, 200);
-  assert.equal(messages.length, 2);
   const eventWithoutCounts = { ...notification, counts: undefined };
   assert.equal((await notify(eventWithoutCounts)).status, 200);
-  assert.equal(JSON.parse(messages[2].data.payload).unread, undefined);
-  assert.equal(messages[2].android.collapse_key, undefined);
+  assert.equal(JSON.parse(messages[3].data.payload).unread, undefined);
+  assert.equal(messages[3].android.collapse_key, undefined);
+  // Nothing at all to say.
+  assert.equal((await notify({ devices: [device] })).status, 200);
+  assert.equal(messages.length, 4);
 });
 
 test('wakes the phones of an account for its verification request, with nothing but the tag', async () => {
@@ -311,7 +316,7 @@ test('reports unusable registrations on badge-only requests without calling Goog
   const { notify, assertions, messages } = setup();
   const response = await notify({
     counts: { unread: 2 },
-    devices: [device, { ...device, pushkey: 'missing-tag', data: {} }],
+    devices: [{ ...device, pushkey: 'missing-tag', data: {} }],
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { rejected: ['missing-tag'] });

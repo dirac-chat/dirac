@@ -898,6 +898,8 @@ const cases = async (holder, sender) => {
   const directOther = await directWith(second);
   // Somewhere else for the second account to be.
   const elsewhereOther = await directWith(second);
+  // Stays unread while another chat of the account is read elsewhere.
+  const unopened = await directWith(mine);
   const group = await writer.createRoom({
     preset: 'private_chat',
     name: 'Trail crew',
@@ -1084,10 +1086,12 @@ const cases = async (holder, sender) => {
   await closeIfRunning();
   adb('logcat', '-b', 'events', '-c');
   const along = ['Reading along', 'Still reading along', 'And along'];
-  for (const [i, body] of along.entries()) {
-    const event = await writer.send(direct, body);
-    await sleep(i * 400);
+  for (let index = 0; index < along.length; index += 1) {
+    /* eslint-disable no-await-in-loop */
+    const event = await writer.send(direct, along[index]);
+    await sleep(index * 400);
     await mine.readUpTo(direct, event);
+    /* eslint-enable no-await-in-loop */
   }
   await until(
     'the pushes of what was read elsewhere',
@@ -1106,6 +1110,36 @@ const cases = async (holder, sender) => {
   await shown('a message left unread on the other device', saying('Where did you go?'));
   assert.ok(posted().length > 0, "the event log names the chat's notifications");
   passed('left unread on the other device: shown');
+
+  // Read there after all, while another chat stays unread: the homeserver's
+  // push of the changed count alone, for which Android wakes nothing and the
+  // app opens nothing, takes that one chat's notification down. Continuwuity
+  // sends no such push: there the next message's push does.
+  await closeIfRunning();
+  await writer.send(unopened, 'Nobody opened this one');
+  await shown('a chat nobody opens', saying('Nobody opened this one'));
+  await closeIfRunning();
+  const tellsReads = !(await fetch(`${homeserver}/_continuwuity/server_version`)).ok;
+  const readAt = Date.now();
+  await mine.readUpTo(direct, (await writer.latest(direct, 1))[0].event_id);
+  if (!tellsReads) {
+    await sleep(5_000);
+    await writer.send(unopened, 'Nor this one');
+  }
+  await until(
+    'the notification of the chat read elsewhere to go',
+    () => !records().some(roomRecord(me, direct)),
+    DELIVERY
+  );
+  const goneAfter = Date.now() - readAt;
+  await sleep(2_000);
+  assert.ok(records().some(roomRecord(me, unopened)), 'the unread chat lost its notification');
+  passed(
+    `read on the other device later: its notification went after ${goneAfter} ms, the unread chat's stayed (${
+      tellsReads ? `push: ${priority()} priority` : "with the next message's push"
+    })`
+  );
+  await mine.readUpTo(unopened, (await writer.latest(unopened, 1))[0].event_id);
 
   // A mention in a group room.
   await closeIfRunning();

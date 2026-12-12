@@ -25,7 +25,14 @@ internal data class DiracPendingPush(
     val catchUp: Map<String, Int>? = null,
 ) {
     /** A count-only push saying that nothing of the account is unread. */
-    val isClear: Boolean get() = catchUp == null && payload.eventId == null && !payload.isWake
+    val isClear: Boolean get() = catchUp == null && payload.eventId == null && payload.unread == 0
+
+    /**
+     * A count-only push saying that the count changed: something may have
+     * been read on another device, and the backend looks for what.
+     */
+    val isCount: Boolean get() =
+        catchUp == null && payload.eventId == null && payload.unread != null && payload.unread > 0
 
     /** Another device of the account asks to look for its verification request. */
     val isWake: Boolean get() = catchUp == null && payload.isWake
@@ -47,7 +54,9 @@ internal data class DiracRecorded(val push: DiracPendingPush, val added: Boolean
  * unread messages exist, so each account keeps at most [ACCOUNT_ALERTS]
  * alerts: beyond them its oldest collapse into one catch-up marker, for
  * which the backend announces what is still unread in those rooms. A clear
- * is never collapsed; no account's alerts touch another's.
+ * is never collapsed; no account's alerts touch another's. A changed count
+ * asks for a look at what was read since, so one waits at most, and it
+ * never holds up an alert.
  */
 internal class DiracPendingPushes(private val journal: File, private val legacy: File? = null) {
     // All callers share one store in the app process. The key provides FIFO
@@ -81,6 +90,15 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
         } else if (payload.isWake) {
             // One not with the backend yet looks for every request.
             queued?.values?.firstOrNull { it.isWake && it.key !in handing }?.let {
+                return DiracRecorded(it, false)
+            }
+        } else if (payload.unread != 0) {
+            // What waits for its turn looks later than now, so it covers
+            // this one; so does a clear that nothing came after.
+            queued?.values?.firstOrNull { it.isCount && it.key !in handing }?.let {
+                return DiracRecorded(it, false)
+            }
+            queued?.lastEntry()?.value?.takeIf { it.isClear && it.key !in handing }?.let {
                 return DiracRecorded(it, false)
             }
         } else {
@@ -190,16 +208,18 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
      * each other, so one in `skipped` (tried in this run already) lets the
      * next go; a clear waits until every earlier record of its account was
      * tried in this run (one that failed holds it no longer), and every
-     * later record waits for the clear.
+     * later record waits for the clear. A changed count goes when nothing
+     * else of the account can.
      */
     @Synchronized
     fun ready(busy: Set<String>, skipped: Set<String>): List<DiracPendingPush> =
         loaded().orEmpty().filterKeys { it !in busy }.values.mapNotNull { queued ->
             for (push in queued.values) {
-                if (push.isClear) return@mapNotNull push.takeIf { it.key !in skipped }
+                if (push.isCount) continue
                 if (push.key !in skipped) return@mapNotNull push
+                if (push.isClear) break
             }
-            null
+            queued.values.firstOrNull { it.isCount && it.key !in skipped }
         }.sortedBy { it.key }
 
     @Synchronized

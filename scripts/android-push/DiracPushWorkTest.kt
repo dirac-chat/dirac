@@ -20,6 +20,7 @@ class DiracPushWorkTest {
     private fun event(tag: String, id: Int, room: String = "!room:example.test") =
         DiracPushPayload(tag, room, "event-$id", 1)
     private fun clear(tag: String) = DiracPushPayload(tag, null, null, 0)
+    private fun count(tag: String, unread: Int = 2) = DiracPushPayload(tag, null, null, unread)
     private fun wake(tag: String) = DiracPushPayload(tag, null, null, null)
     private fun journal() = File(folder.newFolder(), "pending-pushes.journal")
     private fun DiracPendingPushes.add(payload: DiracPushPayload) = record(payload, false, 0).push
@@ -132,6 +133,42 @@ class DiracPushWorkTest {
         assertEquals(setOf(first, second, other), attempts.toSet())
         assertEquals("tried once in a run", 3, attempts.size)
         assertEquals(listOf(first), store.ready(emptySet(), emptySet()))
+    }
+
+    @Test
+    fun aChangedCountWaitsOnceAndHoldsUpNoAlert() = runBlocking {
+        assertEquals(count("account"), DiracPushPayload.fromFields("account", null, null, 2))
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
+        val changed = store.record(count("account"), false, 1).push
+        assertTrue(changed.isCount)
+        assertFalse("it does not say everything was read", changed.isClear)
+        assertFalse("one that waits looks for both", store.record(count("account", 1), false, 2).added)
+        assertTrue("another account's is its own", store.record(count("other"), false, 2).added)
+        val alert = store.add(event("account", 1))
+        val read = store.add(clear("account"))
+        val after = store.add(event("account", 2))
+        // It survives a stop, and goes after everything else, also a clear
+        // that failed.
+        val later = reopened(journal)
+        assertEquals(5, later.size())
+        val attempts = mutableListOf<DiracPendingPush>()
+        DiracPushDrain.drain(later, { 10_000 }) { item, _ ->
+            if (item.payload.tag == "account") attempts.add(item)
+            item != read
+        }
+        assertEquals(listOf(alert, read, changed), attempts)
+        assertEquals(listOf(read.key, after.key), keys(journal))
+        // With the backend already, it may have looked before this one.
+        val asked = reopened(journal)
+        val now = asked.record(count("account"), false, 3)
+        assertTrue(now.added)
+        asked.handing(now.push.key)
+        assertTrue(asked.record(count("account"), false, 4).added)
+        // A clear that waits last looks at everything.
+        val clears = DiracPendingPushes(journal())
+        clears.add(clear("account"))
+        assertFalse(clears.record(count("account"), false, 5).added)
     }
 
     @Test

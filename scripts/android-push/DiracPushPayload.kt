@@ -25,7 +25,7 @@ internal data class DiracPushPayload(
                 return DiracPushPayload(tag, null, null, null)
             }
             if (roomId != null && roomId.isBlank()) return null
-            if (eventId == null && unread != 0) return null
+            if (eventId == null && unread == null) return null
             if (eventId != null && (eventId.isBlank() || roomId == null)) return null
             return DiracPushPayload(tag, roomId, eventId, unread)
         }

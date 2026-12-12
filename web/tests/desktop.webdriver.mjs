@@ -66,6 +66,10 @@ const files = mkdtempSync(join(tmpdir(), 'dirac-desktop-'));
 
 const wd = webdriver(process.env.WEBDRIVER_URL ?? 'http://127.0.0.1:4444');
 const PATIENCE = { timeout: 60_000 };
+const sleep = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 const me = await device(homeserver, accounts[0]);
 const friend = await device(homeserver, accounts[1]);
@@ -2137,6 +2141,46 @@ const run = async () => {
     await eventually(() => daemon.closed.includes(unread.id) || undefined, {
       ...PATIENCE,
       what: 'the notification of the room just read to close',
+    });
+
+    // In the tray while the account is in the room on another device: what
+    // is read there as it comes shows no notification here, not even for a
+    // moment; what is left unread there does.
+    await askWindowToClose(shownWindows()[0]);
+    await eventually(() => shownWindows().length === 0 || undefined, {
+      ...PATIENCE,
+      what: 'the window to hide in the tray again',
+    });
+    before = daemon.notifications.length;
+    for (let i = 0; i < 6; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const along = await mentionMe(`read along elsewhere ${i}`);
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(i * 200);
+      // eslint-disable-next-line no-await-in-loop
+      await me.readUpTo(talk, along);
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(300);
+    }
+    await sleep(4_000);
+    assert.deepEqual(
+      daemon.notifications.slice(before),
+      [],
+      'the app in the tray told of a room being read on another device'
+    );
+    const leftAt = Date.now();
+    const left = await mentionMe('left unread elsewhere');
+    const leftUnread = await newNotification(before);
+    console.log(`in the tray: silent for 6 read elsewhere, told ${Date.now() - leftAt} ms`);
+    await me.readUpTo(talk, left);
+    await eventually(() => daemon.closed.includes(leftUnread.id) || undefined, {
+      ...PATIENCE,
+      what: 'the notification shown from the tray to close once read elsewhere',
+    });
+    execFileSync(app, [], { stdio: 'ignore', timeout: 60_000 });
+    await eventually(() => shownWindows().length > 0 || undefined, {
+      ...PATIENCE,
+      what: 'the window back from the tray again',
     });
 
     // A call rings with a notification while the window is hidden. It goes

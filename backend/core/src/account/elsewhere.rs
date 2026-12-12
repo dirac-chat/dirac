@@ -240,28 +240,38 @@ impl Elsewhere {
 
     /// Whether the account's receipts in the room, as `room` holds them
     /// (the notification client's), say that the user was there on another
-    /// device lately.
-    pub(super) async fn lately_by_receipts(&self, room: &Room) -> bool {
-        self.load(&mut *self.loaded.lock().await).await;
-        let now = now_ms();
+    /// device lately; `None` where it holds none.
+    pub(super) async fn lately_by_receipts(&self, room: &Room) -> Option<bool> {
+        let mut held = Vec::new();
         for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
             for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
                 if let Ok(Some((event_id, receipt))) = room
                     .load_user_receipt(kind, &thread, room.own_user_id())
                     .await
-                    && receipt.ts.is_some_and(|ts| recent(ts.get().into(), now))
-                    && !self.mine(&event_id)
                 {
-                    return true;
+                    held.push((event_id, receipt.ts.map_or(0, |ts| ts.get().into())));
                 }
             }
         }
-        false
+        if held.is_empty() {
+            return None;
+        }
+        Some(self.lately_by(&held).await)
+    }
+
+    /// Whether one of these receipts of the account, with when, says that
+    /// the user was there on another device lately.
+    pub(super) async fn lately_by(&self, receipts: &[(OwnedEventId, u64)]) -> bool {
+        self.load(&mut *self.loaded.lock().await).await;
+        let now = now_ms();
+        receipts
+            .iter()
+            .any(|(event_id, at)| recent(*at, now) && !self.mine(event_id))
     }
 }
 
 /// The account's own receipts in a receipt event's content, with when.
-fn own_receipts(content: &serde_json::Value, me: &UserId) -> Vec<(OwnedEventId, u64)> {
+pub(super) fn own_receipts(content: &serde_json::Value, me: &UserId) -> Vec<(OwnedEventId, u64)> {
     let mut found = Vec::new();
     for (event_id, kinds) in content.as_object().into_iter().flatten() {
         let Ok(event_id) = OwnedEventId::try_from(event_id.as_str()) else {
