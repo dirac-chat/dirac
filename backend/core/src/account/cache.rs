@@ -212,6 +212,40 @@ pub(super) const COMMANDS_PATIENCE: std::time::Duration = std::time::Duration::f
 /// but itself.
 pub(super) const ALONE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// Set in the state store once `sweep_sent_files` went through.
+#[cfg(any(test, target_family = "wasm"))]
+const SENT_FILES_SWEPT: &[u8] = b"dirac.sent-files-swept";
+
+/// Deletes, once for each account's stores, the copies of sent files that
+/// earlier versions left in a browser's media store. Nothing there is read
+/// in a browser but what the send queue has still to upload, which is
+/// pinned, and stays.
+#[cfg(any(test, target_family = "wasm"))]
+pub(super) async fn sweep_sent_files(client: &Client) -> Result<()> {
+    let store = client.state_store();
+    if store
+        .get_custom_value(SENT_FILES_SWEPT)
+        .await
+        .context("reading whether the sent files were swept")?
+        .is_some()
+    {
+        return Ok(());
+    }
+    client
+        .media_store()
+        .lock()
+        .await
+        .map_err(|e| BackendError::internal(format!("opening the media cache: {e}")))?
+        .remove_unpinned_media_content()
+        .await
+        .map_err(|e| BackendError::internal(format!("sweeping the sent files: {e}")))?;
+    store
+        .set_custom_value(SENT_FILES_SWEPT, b"1".to_vec())
+        .await
+        .context("recording that the sent files were swept")?;
+    Ok(())
+}
+
 /// Waits until nothing but `client` itself holds the client, for
 /// [`ALONE_PATIENCE`] at most, and says whether it came to that. Something
 /// the SDK had under way when the account stopped (a request in flight, a
@@ -433,6 +467,39 @@ mod tests {
             source: MediaSource::Plain(OwnedMxcUri::from(uri)),
             format: MediaFormat::File,
         }
+    }
+
+    /// The sweep of sent files takes what no upload waits for, once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn sent_files_are_swept_once_and_unsent_ones_stay() {
+        let (account, active, dir, _) = signed_in(joins).await;
+        let client = active.client.clone();
+        drop(active);
+        let sent = file("mxc://example.org/sent");
+        let unsent = file("mxc://send-queue.localhost/unsent");
+        let later = file("mxc://example.org/later");
+        let add = async |request: &MediaRequestParameters, pinned| {
+            let media = client.media_store().lock().await.unwrap();
+            media
+                .add_media_content(request, b"bytes".to_vec(), pinned)
+                .await
+                .unwrap();
+        };
+        let kept = async |request: &MediaRequestParameters| {
+            let media = client.media_store().lock().await.unwrap();
+            media.get_media_content(request).await.unwrap().is_some()
+        };
+        add(&sent, IgnoreMediaRetentionPolicy::No).await;
+        add(&unsent, IgnoreMediaRetentionPolicy::Yes).await;
+        super::sweep_sent_files(&client).await.unwrap();
+        assert!(!kept(&sent).await, "a sent file was kept");
+        assert!(kept(&unsent).await, "the file of an unsent message went");
+        add(&later, IgnoreMediaRetentionPolicy::No).await;
+        super::sweep_sent_files(&client).await.unwrap();
+        assert!(kept(&later).await, "swept a second time");
+        drop(client);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A clear drops the rooms, the event cache with what was known of

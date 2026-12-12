@@ -70,6 +70,8 @@ pub struct Homeserver {
 pub struct Service {
     store: Arc<Store>,
     settings: watch::Sender<Settings>,
+    /// When it was last switched on, in milliseconds (`enabled_since`).
+    enabled_since: std::sync::atomic::AtomicU64,
     choices: Mutex<HashMap<(String, String), RoomChoice>>,
     homeservers: Mutex<HashMap<String, Arc<Homeserver>>>,
     /// Bytes received per local hour (`meter::hour_key`), as recorded.
@@ -114,6 +116,8 @@ pub fn flight_key(account: &str, mxc: &str, thumbnail: bool) -> String {
 
 /// The name the settings are kept under.
 const SETTINGS: &str = "settings";
+/// The name the time it was last switched on is kept under.
+const ENABLED_SINCE: &str = "enabledSince";
 /// How long hourly usage is kept: longer than the longest period.
 const KEEP_USAGE_DAYS: i64 = 40;
 
@@ -141,6 +145,17 @@ impl Service {
             None => Settings::default(),
         };
         store.set_budgets(budgets(&settings), now_ms())?;
+        let enabled_since = match store.setting(ENABLED_SINCE)?.and_then(|at| at.parse().ok()) {
+            Some(at) => at,
+            // Switched on before the time was kept.
+            None => {
+                let now = now_ms();
+                if settings.enabled {
+                    store.set_setting(ENABLED_SINCE, &now.to_string())?;
+                }
+                now
+            }
+        };
         let choices = store
             .room_choices()?
             .into_iter()
@@ -152,6 +167,7 @@ impl Service {
         Ok(Arc::new(Self {
             store: Arc::new(store),
             settings: watch::channel(settings).0,
+            enabled_since: enabled_since.into(),
             choices: Mutex::new(choices),
             homeservers: Mutex::new(HashMap::new()),
             hours: Mutex::new(hours),
@@ -214,10 +230,25 @@ impl Service {
         self.settings.subscribe()
     }
 
+    /// When the pre-fetch was last switched on, in milliseconds; None while
+    /// it is off. What was sent before is not new to it.
+    pub fn enabled_since(&self) -> Option<u64> {
+        self.settings.borrow().enabled.then(|| {
+            self.enabled_since
+                .load(std::sync::atomic::Ordering::Relaxed)
+        })
+    }
+
     /// Keeps new settings and applies them: budgets lowered clean at once,
     /// and switching off clears nothing (Clear does that).
     pub fn set_settings(&self, settings: Settings) -> Result<(), String> {
         let text = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+        if settings.enabled && !self.settings.borrow().enabled {
+            let now = now_ms();
+            self.store.set_setting(ENABLED_SINCE, &now.to_string())?;
+            self.enabled_since
+                .store(now, std::sync::atomic::Ordering::Relaxed);
+        }
         self.store.set_setting(SETTINGS, &text)?;
         self.store.set_budgets(budgets(&settings), now_ms())?;
         self.settings.send_replace(settings);
@@ -474,7 +505,12 @@ mod tests {
             network_period: Period::Day,
             ..Settings::default()
         };
+        assert_eq!(service.enabled_since(), None);
         service.set_settings(chosen.clone()).unwrap();
+        let since = service.enabled_since();
+        assert!(since.is_some());
+        service.set_settings(chosen.clone()).unwrap();
+        assert_eq!(service.enabled_since(), since, "it was on already");
         service
             .set_room_choice("@a:x", "!r:x", Some(RoomChoice::Always))
             .unwrap();
@@ -486,6 +522,7 @@ mod tests {
             service.room_choice("@a:x", "!r:x"),
             Some(RoomChoice::Always)
         );
+        assert_eq!(service.enabled_since(), since, "still the same time");
         assert_eq!(service.room_choice("@a:x", "!other:x"), None);
         assert_eq!(service.used(Period::Hour), 1234);
         assert_eq!(service.used(Period::Month), 1234);

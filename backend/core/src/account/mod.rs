@@ -406,6 +406,10 @@ pub(crate) struct Active {
     /// from it first.
     #[cfg(not(target_family = "wasm"))]
     pub prefetch: Option<Arc<crate::prefetch::Service>>,
+    /// The events the search index read that a sync left out, for the media
+    /// pre-fetch.
+    #[cfg(not(target_family = "wasm"))]
+    left_out: tokio::sync::broadcast::Sender<prefetch::LeftOut>,
     tasks: Tasks,
 }
 

@@ -262,6 +262,18 @@ impl Pending {
 }
 
 impl Cache {
+    /// Empties it of an account whenever `host` deletes the account's stored
+    /// media (Clear Cache), for as long as it exists.
+    pub(crate) fn follow(&self, host: &dirac_core::host::native::DirHost) {
+        let copies = Arc::downgrade(&self.0);
+        host.on_media_cleared(move |account| {
+            copies
+                .upgrade()
+                .inspect(|copies| copies.forget_account(account))
+                .is_some()
+        });
+    }
+
     #[cfg(test)]
     fn with_limits(abandoned_after: Duration, deadline: Option<Duration>) -> Self {
         Self(Arc::new(Kept {
@@ -394,8 +406,9 @@ impl Kept {
         }
     }
 
-    /// Forgets the bodies of an account (named as in a media address).
-    fn forget_account(&self, account: &str) {
+    /// Forgets the bodies of an account (named as in a media address). A
+    /// fetch under way still answers those that wait for it, and is not kept.
+    pub(crate) fn forget_account(&self, account: &str) {
         let of = |key: &str| {
             let path = key.split('?').next().unwrap_or_default();
             parse(path, None).is_ok_and(|media| media.account == account)
@@ -405,6 +418,7 @@ impl Kept {
                     .next()
                     .is_some_and(|first| percent_decode_str(first).decode_utf8_lossy() == account)
         };
+        self.pending.lock().unwrap().retain(|k, _| !of(k));
         self.entries.lock().unwrap().retain(|(k, _)| !of(k));
         let mut large = self.large.lock().unwrap();
         if large.as_ref().is_some_and(|(k, _)| of(k)) {
@@ -1948,6 +1962,42 @@ mod tests {
                 .is_ok()
         );
         assert!(cache.pending.lock().unwrap().is_empty());
+    }
+
+    /// Clearing an account's stored media empties the memory of them, also
+    /// of a fetch that was under way; another account's stay.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cleared_account_leaves_memory() {
+        use dirac_core::host::Host as _;
+        let dir = std::env::temp_dir().join(format!("dirac-{}", dirac_core::util::random_id()));
+        let host = dirac_core::host::native::DirHost::new(&dir, "Dirac test");
+        let cache = Cache::default();
+        cache.follow(&host);
+        let of = |account: &str, id: &str| format!("/{account}/download/example.org/{id}");
+        let (a, b) = ("%40a%3Aexample.org", "%40b%3Aexample.org");
+        cache.put(of(a, "kept"), std::sync::Arc::new(vec![1]));
+        cache.put(of(b, "kept"), std::sync::Arc::new(vec![1]));
+        let (send, body) = tokio::sync::oneshot::channel::<Vec<u8>>();
+        let early = {
+            let (cache, key) = (cache.clone(), of(a, "early"));
+            tokio::spawn(async move {
+                cache
+                    .get_or_fetch(&key, || async {
+                        Ok(std::sync::Arc::new(body.await.unwrap()))
+                    })
+                    .await
+            })
+        };
+        while cache.pending.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        host.media_cleared("@a:example.org");
+        send.send(vec![2]).unwrap();
+        assert!(early.await.unwrap().is_ok());
+        assert!(cache.get(&of(a, "kept")).is_none());
+        assert!(cache.get(&of(a, "early")).is_none());
+        assert!(cache.get(&of(b, "kept")).is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

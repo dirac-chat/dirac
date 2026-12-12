@@ -3932,6 +3932,9 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
         }
     )
     .then(|| active.search.cutoff());
+    // Told to the media pre-fetch once the page is written.
+    #[cfg(not(target_family = "wasm"))]
+    let left_out = left_out_of(active, job, &page);
     let walked = walk(job, page, response.end, live_since).map_err(|message| FetchFailure {
         refused: true,
         ..FetchFailure::from(message)
@@ -3965,9 +3968,39 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
         .await
         .then_some(())
         .ok_or_else(|| "the page could not be written to the index".to_owned())?;
+    #[cfg(not(target_family = "wasm"))]
+    if !left_out.is_empty() {
+        let _ = active.left_out.send(super::prefetch::LeftOut {
+            room_id: room.room_id().to_owned(),
+            events: left_out,
+        });
+    }
     #[cfg(test)]
     active.search.fetch_step("written").await;
     Ok(())
+}
+
+/// The events of `page`, newest first, that a sync left out, for the media
+/// pre-fetch, which hears only syncs. A stretch that goes back to no event
+/// known here is of a room just seen: its history, not what a sync left out.
+#[cfg(not(target_family = "wasm"))]
+fn left_out_of(
+    active: &Active,
+    job: &Job,
+    page: &[(Value, Option<Change>)],
+) -> Vec<Raw<AnySyncTimelineEvent>> {
+    let Job::Gap { stop_event, .. } = job else {
+        return Vec::new();
+    };
+    if stop_event.is_empty() || active.left_out.receiver_count() == 0 {
+        return Vec::new();
+    }
+    page.iter()
+        .take_while(|(event, _)| {
+            event.get("event_id").and_then(Value::as_str) != Some(stop_event.as_str())
+        })
+        .filter_map(|(event, _)| Some(Raw::from_json(serde_json::value::to_raw_value(event).ok()?)))
+        .collect()
 }
 
 /// What a page of history does for its job.

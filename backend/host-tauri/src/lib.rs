@@ -398,6 +398,8 @@ impl HostState {
     }
 
     fn new(process: Arc<process::Process>, downloads: PathBuf, shares: Option<PathBuf>) -> Self {
+        let media = media::Cache::default();
+        media.follow(&process.host);
         Self {
             host: process.host.clone(),
             process,
@@ -406,7 +408,7 @@ impl HostState {
             developer_tools: Mutex::new(HashMap::new()),
             partial: Mutex::new(HashMap::new()),
             staged: Mutex::new(HashMap::new()),
-            media: media::Cache::default(),
+            media,
             saves: save::Saves::new(downloads),
             shares,
         }

@@ -296,6 +296,83 @@ const plantedKept = (page, slot) =>
     }
   }, plantedDirectory(slot));
 
+/** What the browser's media stores say they keep: the files themselves are
+ * in another object store. */
+const mediaRecords = (page) =>
+  page.evaluate(async () => {
+    const stores = (await indexedDB.databases()).filter(({ name }) => name?.endsWith('::media'));
+    const records = await Promise.all(
+      stores.map(
+        ({ name }) =>
+          new Promise((resolve, reject) => {
+            const opening = indexedDB.open(name);
+            opening.onerror = () => reject(opening.error);
+            opening.onsuccess = () => {
+              const db = opening.result;
+              const all = db.transaction('media_metadata').objectStore('media_metadata').getAll();
+              all.onerror = () => reject(all.error);
+              all.onsuccess = () => {
+                db.close();
+                resolve(all.result);
+              };
+            };
+          })
+      )
+    );
+    return records.flat();
+  });
+
+/** Leaves what an earlier version did in the tab's only account: `pinned`,
+ * the record of a file to upload, and one of a file already sent, with no
+ * word that such files were swept. */
+const plantSentFile = (page, pinned) =>
+  page.evaluate(async (record) => {
+    const change = (name, store, how) =>
+      new Promise((resolve, reject) => {
+        const opening = indexedDB.open(name);
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const db = opening.result;
+          const done = (value) => {
+            db.close();
+            resolve(value);
+          };
+          if (!db.objectStoreNames.contains(store)) {
+            done(false);
+            return;
+          }
+          const transaction = db.transaction(store, 'readwrite');
+          how(transaction.objectStore(store));
+          transaction.onerror = () => reject(transaction.error);
+          transaction.oncomplete = () => done(true);
+        };
+      });
+    // The first part of these says whether the file is to be kept (1).
+    const unpinned = (key) => [0, ...key.slice(1)];
+    const sent = {
+      ...record,
+      id: `${record.id}-sent`,
+      uri: `${record.uri}-sent`,
+      content_size: unpinned(record.content_size),
+      last_access: unpinned(record.last_access),
+      retention: unpinned(record.retention),
+    };
+    const names = (await indexedDB.databases()).map(({ name }) => name ?? '');
+    const media = names.filter((name) => name.endsWith('::media'));
+    if (media.length !== 1) throw new Error(`media stores: ${media.join()}`);
+    await change(media[0], 'media_metadata', (store) => {
+      store.put(record);
+      store.put(sent);
+    });
+    await Promise.all(
+      names
+        .filter((name) => name.startsWith(media[0].slice(0, -'::media'.length)))
+        .map((name) =>
+          change(name, 'custom', (store) => store.delete('dirac.sent-files-swept'))
+        )
+    );
+  }, pinned);
+
 /** The names of the search index directories of the slot's logins. */
 const loginDirectories = (page, slot) =>
   page.evaluate(async (prefix) => {
@@ -569,38 +646,14 @@ try {
   // The browser's media stores hold the file while it waits, and nothing of
   // it once it is sent: the page never reads a copy there, which a later
   // deletion of the message could miss.
-  const filesKept = () =>
-    first.evaluate(async () => {
-      const stores = (await indexedDB.databases()).filter(({ name }) => name?.endsWith('::media'));
-      const counts = await Promise.all(
-        stores.map(
-          ({ name }) =>
-            new Promise((resolve, reject) => {
-              const opening = indexedDB.open(name);
-              opening.onerror = () => reject(opening.error);
-              opening.onsuccess = () => {
-                const db = opening.result;
-                const count = db
-                  .transaction('media_metadata')
-                  .objectStore('media_metadata')
-                  .count();
-                count.onerror = () => reject(count.error);
-                count.onsuccess = () => {
-                  db.close();
-                  resolve(count.result);
-                };
-              };
-            })
-        )
-      );
-      return counts.reduce((sum, count) => sum + count, 0);
-    });
-  assert.equal(await filesKept(), 1, 'the file waiting to be uploaded');
+  const filesKept = await mediaRecords(first);
+  assert.equal(filesKept.length, 1, 'the file waiting to be uploaded');
+  const [pinnedFile] = filesKept;
   uploads.release();
   await until(first, aliceTimeline, 'the attachment to be sent', (s) =>
     s.items.some((i) => i.kind === 'event' && i.eventId && i.body.content?.body === 'held.png')
   );
-  assert.equal(await filesKept(), 0, 'files kept in the browser once sent');
+  assert.deepEqual(await mediaRecords(first), [], 'files kept in the browser once sent');
 
   // Canceling an upload under way stops its request: the browser closes the
   // connection itself, and the answer says the message was taken back.
@@ -1531,8 +1584,13 @@ try {
   );
 
   // What an old login left beside the running one's index is deleted when
-  // the account starts again, and the running one's is kept.
+  // the account starts again, and the running one's is kept. So are the
+  // copies of sent files an earlier version left in the browser, once for
+  // the account: a file still to be uploaded stays.
   await plantIndex(second, aliceSlot);
+  assert.deepEqual(await mediaRecords(second), [], 'nothing kept before');
+  await plantSentFile(second, pinnedFile);
+  assert.equal((await mediaRecords(second)).length, 2, 'a sent file and one to upload');
   await second.reload();
   await second.waitForFunction(() => window.backendHarness !== undefined);
   reloaded = await open(second, 'accounts', {});
@@ -1546,6 +1604,10 @@ try {
     found.includes('herons on the breakwater')
   );
   await pollUntil('the left index deleted', async () => !(await plantedKept(second, aliceSlot)));
+  await pollUntil(
+    'the sent file removed',
+    async () => (await mediaRecords(second)).map(({ id }) => id).join() === pinnedFile.id
+  );
   assert.deepEqual(await loginDirectories(second, aliceSlot), newDirectories);
 
   // The running login's index was being made again (the settings' reset)

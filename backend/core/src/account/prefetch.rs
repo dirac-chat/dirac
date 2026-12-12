@@ -1,7 +1,9 @@
 //! An account's media pre-fetch: the pictures other people post are
 //! fetched as they arrive through sync, thumbnails first, into the host's
 //! pre-fetch store (`crate::prefetch`). New arrivals only: nothing older is
-//! fetched when the feature is switched on, nor after a restart.
+//! fetched when the feature is switched on, nor after a restart. What a
+//! sync left out (a `limited` timeline) is fetched once something reads it:
+//! the event cache as it fills the gap, or the search index.
 //!
 //! It always yields: to media the user is waiting for, to a homeserver that
 //! shows strain, to a sync that is not live, and to the network limit.
@@ -37,7 +39,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::sync_service::State;
 use sha2::{Digest, Sha256};
-use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, broadcast, mpsc};
 
 use super::Active;
 use crate::prefetch::{
@@ -104,8 +106,20 @@ impl Job {
 
 enum Heard {
     Jobs(Vec<Job>),
+    /// Of an event a sync left out: after what arrived since, and nothing
+    /// that was heard or is stored already.
+    Late(Vec<Job>),
     Redacted(OwnedEventId),
     Left(OwnedRoomId),
+}
+
+/// Events a sync left out, as something that is not the event cache read
+/// them (the search index): `Active::left_out`.
+#[derive(Clone)]
+pub(super) struct LeftOut {
+    pub room_id: OwnedRoomId,
+    /// Newest first, decrypted where their key is here.
+    pub events: Vec<Raw<AnySyncTimelineEvent>>,
 }
 
 /// How a fetch ended.
@@ -129,10 +143,23 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
     let account = me.to_string();
     let homeserver = service.homeserver(client.homeserver().as_str());
     let (heard, mut hearing) = mpsc::unbounded_channel();
+    let ears = Ears {
+        service: service.clone(),
+        account: account.clone(),
+        me: Some(me),
+        heard,
+        waiting: Arc::default(),
+    };
     let _listening = Listening {
-        handles: listen(&client, &service, &account, heard),
+        handles: listen(&client, &ears),
         client: client.clone(),
     };
+    // Sync event handlers hear only what a sync brings. What one left out
+    // is read later, by the event cache or by the search index.
+    let mut filled = client
+        .event_cache()
+        .map(|cache| cache.subscribe_to_filled_gaps());
+    let mut left_out = active.left_out.subscribe();
     let mut settings = service.subscribe();
     let mut sync = active.sync.state();
     let mut refused = active.refused.subscribe();
@@ -149,6 +176,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
     let mut running: FuturesUnordered<BoxFuture<'static, (Job, Fetched, Flight)>> =
         FuturesUnordered::new();
     let mut gone = Gone::default();
+    let mut known: Recent<OwnedEventId> = Recent::default();
     loop {
         let enabled = settings.borrow().enabled;
         if !enabled {
@@ -185,12 +213,34 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
                 Some(Heard::Jobs(jobs)) => {
                     if settings.borrow().enabled {
                         for job in jobs {
+                            known.note(job.event_id.clone());
                             // Joined again since it was left.
                             gone.rooms.forget(&job.room_id);
                             let queue = if job.pool == Pool::Thumb { &mut thumbs } else { &mut full };
                             queue.push(job);
                             if queue.len() > QUEUE_KEPT {
                                 queue.remove(0);
+                            }
+                        }
+                    }
+                }
+                Some(Heard::Late(jobs)) => {
+                    let wanted = settings.borrow().enabled
+                        && jobs.first().is_some_and(|job| {
+                            !known.has(&job.event_id) && !gone.events.has(&job.event_id)
+                        });
+                    if wanted {
+                        for job in jobs {
+                            known.note(job.event_id.clone());
+                            let (store, account) = (service.store().clone(), account.clone());
+                            let (mxc, format) = (job.mxc().to_string(), job.format());
+                            if blocking(move || store.has(&account, &mxc, &format)).await == Some(true) {
+                                continue;
+                            }
+                            // The end of a queue is fetched first.
+                            let queue = if job.pool == Pool::Thumb { &mut thumbs } else { &mut full };
+                            if queue.len() < QUEUE_KEPT {
+                                queue.insert(0, job);
                             }
                         }
                     }
@@ -227,6 +277,18 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
                     blocking(move || store.remove_sender(&account, user.as_str())).await;
                 }
             }
+            gap = next_of(filled.as_mut()) => {
+                if let Some(room) = client.get_room(&gap.room_id) {
+                    // The cache tells them oldest first.
+                    let events = gap.events.into_iter().rev().map(|event| event.into_raw()).collect();
+                    ears.left_out(events, &room).await;
+                }
+            }
+            read = next_of(Some(&mut left_out)) => {
+                if let Some(room) = client.get_room(&read.room_id) {
+                    ears.left_out(read.events, &room).await;
+                }
+            }
             changed = settings.changed() => if changed.is_err() { break },
             Some(_) = sync.next() => live = is_live(&active),
             Some(_) = refused.next() => live = is_live(&active),
@@ -235,6 +297,23 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
             _ = tokio::time::sleep(timer) => {}
         }
     }
+}
+
+/// The next message of `from`; never where there is none to come. What a
+/// slow reader missed is not pre-fetched.
+async fn next_of<T: Clone>(from: Option<&mut broadcast::Receiver<T>>) -> T {
+    if let Some(from) = from {
+        loop {
+            match from.recv().await {
+                Ok(message) => return message,
+                Err(broadcast::error::RecvError::Lagged(missed)) => {
+                    tracing::debug!(missed, "filled gaps the pre-fetch did not hear");
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }
+    std::future::pending().await
 }
 
 /// The handlers of a pre-fetch task, removed when it ends, also when it is
@@ -525,14 +604,13 @@ async fn message_heard(
     service: &Service,
     account: &str,
     me: Option<&OwnedUserId>,
-    heard: &mpsc::UnboundedSender<Heard>,
-) {
+) -> Vec<Job> {
     let settings = service.settings();
     if !settings.enabled || Some(&event.sender) == me {
-        return;
+        return Vec::new();
     }
     let Some(weight) = eligible(room, &event.sender, service, account, &settings).await else {
-        return;
+        return Vec::new();
     };
     let base = Base {
         room_id: room.room_id().to_owned(),
@@ -541,7 +619,7 @@ async fn message_heard(
         event_ts: u64::from(event.origin_server_ts.get()),
         weight,
     };
-    let jobs = match &event.content.msgtype {
+    match &event.content.msgtype {
         MessageType::Image(image) => {
             let info = image.info.as_deref();
             picture_jobs(
@@ -570,9 +648,6 @@ async fn message_heard(
             jobs
         }
         _ => Vec::new(),
-    };
-    if !jobs.is_empty() {
-        let _ = heard.send(Heard::Jobs(jobs));
     }
 }
 
@@ -583,14 +658,13 @@ async fn sticker_heard(
     service: &Service,
     account: &str,
     me: Option<&OwnedUserId>,
-    heard: &mpsc::UnboundedSender<Heard>,
-) {
+) -> Vec<Job> {
     let settings = service.settings();
     if !settings.enabled || Some(&event.sender) == me {
-        return;
+        return Vec::new();
     }
     let Some(weight) = eligible(room, &event.sender, service, account, &settings).await else {
-        return;
+        return Vec::new();
     };
     let base = Base {
         room_id: room.room_id().to_owned(),
@@ -600,145 +674,170 @@ async fn sticker_heard(
         weight,
     };
     let limit = settings.picture_limit.unwrap_or(u64::MAX);
-    let job = base.job(
+    vec![base.job(
         Pool::Full,
         event.content.source.clone().into(),
         None,
         event.content.info.size.map(u64::from),
         limit,
-    );
-    let _ = heard.send(Heard::Jobs(vec![job]));
+    )]
+}
+
+/// What hears the events of an account: from sync, and those a sync left out
+/// once something reads them. It holds no client: the client holds its
+/// handlers, and after the account stopped nothing of it may keep the client
+/// alive, which a clear of the cache or a sign-out waits for.
+#[derive(Clone)]
+struct Ears {
+    service: Arc<Service>,
+    account: String,
+    me: Option<OwnedUserId>,
+    heard: mpsc::UnboundedSender<Heard>,
+    /// Events waiting for their key (`Held`).
+    waiting: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Ears {
+    /// The fetches an event asks for.
+    async fn jobs_of(&self, event: &AnySyncTimelineEvent, room: &Room) -> Vec<Job> {
+        let AnySyncTimelineEvent::MessageLike(event) = event else {
+            return Vec::new();
+        };
+        match event {
+            AnySyncMessageLikeEvent::RoomMessage(SyncMessageLikeEvent::Original(message)) => {
+                self.message(message, room).await
+            }
+            AnySyncMessageLikeEvent::Sticker(SyncMessageLikeEvent::Original(sticker)) => {
+                self.sticker(sticker, room).await
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    async fn message(&self, event: &OriginalSyncRoomMessageEvent, room: &Room) -> Vec<Job> {
+        message_heard(event, room, &self.service, &self.account, self.me.as_ref()).await
+    }
+
+    async fn sticker(&self, event: &OriginalSyncStickerEvent, room: &Room) -> Vec<Job> {
+        sticker_heard(event, room, &self.service, &self.account, self.me.as_ref()).await
+    }
+
+    fn tell(&self, jobs: Vec<Job>, late: bool) {
+        if !jobs.is_empty() {
+            let _ = self.heard.send(if late {
+                Heard::Late(jobs)
+            } else {
+                Heard::Jobs(jobs)
+            });
+        }
+    }
+
+    /// Reads an event that came before its room's key once the key comes. A
+    /// waiter ends with the pre-fetch task, whose end closes `heard`.
+    fn wait_for_key(&self, event: Raw<OriginalSyncRoomEncryptedEvent>, room: Room, late: bool) {
+        if !self.service.settings().enabled || self.heard.is_closed() {
+            return;
+        }
+        let Some(held) = Held::new(self.waiting.clone()) else {
+            return;
+        };
+        let ears = self.clone();
+        tokio::spawn(async move {
+            let _held = held;
+            let Some(keys) = room.client().encryption().room_keys_received_stream().await else {
+                return;
+            };
+            let mut keys = std::pin::pin!(keys);
+            let _ = tokio::time::timeout(KEY_PATIENCE, async {
+                loop {
+                    if let Ok(decrypted) = room.decrypt_event(&event, None).await
+                        && let Ok(read) = decrypted.raw().deserialize()
+                    {
+                        ears.tell(ears.jobs_of(&read, &room).await, late);
+                        return;
+                    }
+                    tokio::select! {
+                        key = keys.next() => if key.is_none() {
+                            return;
+                        },
+                        () = ears.heard.closed() => return,
+                    }
+                }
+            })
+            .await;
+        });
+    }
+
+    /// Hears the events of `room` that a sync left out, newest first. Those
+    /// sent before the pre-fetch was switched on are not new; what they
+    /// deleted is deleted all the same.
+    async fn left_out(&self, events: Vec<Raw<AnySyncTimelineEvent>>, room: &Room) {
+        let rules = room.clone_info().room_version_rules_or_default().redaction;
+        let events: Vec<AnySyncTimelineEvent> = events
+            .iter()
+            .filter_map(|event| match event.deserialize() {
+                Ok(AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomEncrypted(
+                    SyncMessageLikeEvent::Original(sealed),
+                ))) => {
+                    if self.is_new(u64::from(sealed.origin_server_ts.get())) {
+                        self.wait_for_key(event.cast_ref_unchecked().clone(), room.clone(), true);
+                    }
+                    None
+                }
+                Ok(event) => Some(event),
+                Err(_) => None,
+            })
+            .collect();
+        for event in &events {
+            if let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomRedaction(
+                redaction,
+            )) = event
+                && let Some(event_id) = redaction.redacts(&rules)
+            {
+                let _ = self.heard.send(Heard::Redacted(event_id.to_owned()));
+            }
+        }
+        for event in &events {
+            if self.is_new(u64::from(event.origin_server_ts().get())) {
+                self.tell(self.jobs_of(event, room).await, true);
+            }
+        }
+    }
+
+    fn is_new(&self, sent_at: u64) -> bool {
+        self.service
+            .enabled_since()
+            .is_some_and(|since| sent_at >= since)
+    }
 }
 
 /// Listens to sync for the media to fetch, and for what deletes it.
-fn listen(
-    client: &Client,
-    service: &Arc<Service>,
-    account: &str,
-    heard: mpsc::UnboundedSender<Heard>,
-) -> Vec<EventHandlerHandle> {
-    let me = client.user_id().map(ToOwned::to_owned);
+fn listen(client: &Client, ears: &Ears) -> Vec<EventHandlerHandle> {
     let messages = {
-        let (heard, service, account, me) = (
-            heard.clone(),
-            service.clone(),
-            account.to_owned(),
-            me.clone(),
-        );
+        let ears = ears.clone();
         client.add_event_handler(move |event: OriginalSyncRoomMessageEvent, room: Room| {
-            let (heard, service, account, me) =
-                (heard.clone(), service.clone(), account.clone(), me.clone());
-            async move { message_heard(&event, &room, &service, &account, me.as_ref(), &heard).await }
+            let ears = ears.clone();
+            async move { ears.tell(ears.message(&event, &room).await, false) }
         })
     };
     let stickers = {
-        let (heard, service, account, me) = (
-            heard.clone(),
-            service.clone(),
-            account.to_owned(),
-            me.clone(),
-        );
+        let ears = ears.clone();
         client.add_event_handler(move |event: OriginalSyncStickerEvent, room: Room| {
-            let (heard, service, account, me) =
-                (heard.clone(), service.clone(), account.clone(), me.clone());
-            async move { sticker_heard(&event, &room, &service, &account, me.as_ref(), &heard).await }
+            let ears = ears.clone();
+            async move { ears.tell(ears.sticker(&event, &room).await, false) }
         })
     };
-    // An event that came before its room's key: read once the key comes.
     let undecrypted = {
-        let (heard, service, account, me) = (
-            heard.clone(),
-            service.clone(),
-            account.to_owned(),
-            me.clone(),
-        );
-        let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        // The handler holds no client (the client holds it), and a waiter
-        // ends with the pre-fetch task, whose end closes `heard`: nothing of
-        // it keeps the client alive after the account stopped, which a clear
-        // of the cache or a sign-out waits for.
+        let ears = ears.clone();
         client.add_event_handler(
             move |event: Raw<OriginalSyncRoomEncryptedEvent>, room: Room| {
-                let (heard, service, account, me, waiting) = (
-                    heard.clone(),
-                    service.clone(),
-                    account.clone(),
-                    me.clone(),
-                    waiting.clone(),
-                );
-                async move {
-                    if !service.settings().enabled || heard.is_closed() {
-                        return;
-                    }
-                    let held = Held::new(waiting.clone());
-                    if held.is_none() {
-                        return;
-                    }
-                    tokio::spawn(async move {
-                        let _held = held;
-                        let Some(keys) =
-                            room.client().encryption().room_keys_received_stream().await
-                        else {
-                            return;
-                        };
-                        let mut keys = std::pin::pin!(keys);
-                        let ended = heard.clone();
-                        let _ = tokio::time::timeout(KEY_PATIENCE, async {
-                            loop {
-                                if let Ok(decrypted) = room.decrypt_event(&event, None).await
-                                    && let Ok(read) = decrypted.raw().deserialize()
-                                {
-                                    match read {
-                                        AnySyncTimelineEvent::MessageLike(
-                                            AnySyncMessageLikeEvent::RoomMessage(
-                                                SyncMessageLikeEvent::Original(message),
-                                            ),
-                                        ) => {
-                                            message_heard(
-                                                &message,
-                                                &room,
-                                                &service,
-                                                &account,
-                                                me.as_ref(),
-                                                &heard,
-                                            )
-                                            .await;
-                                        }
-                                        AnySyncTimelineEvent::MessageLike(
-                                            AnySyncMessageLikeEvent::Sticker(
-                                                SyncMessageLikeEvent::Original(sticker),
-                                            ),
-                                        ) => {
-                                            sticker_heard(
-                                                &sticker,
-                                                &room,
-                                                &service,
-                                                &account,
-                                                me.as_ref(),
-                                                &heard,
-                                            )
-                                            .await;
-                                        }
-                                        _ => {}
-                                    }
-                                    return;
-                                }
-                                tokio::select! {
-                                    key = keys.next() => if key.is_none() {
-                                        return;
-                                    },
-                                    () = ended.closed() => return,
-                                }
-                            }
-                        })
-                        .await;
-                    });
-                }
+                let ears = ears.clone();
+                async move { ears.wait_for_key(event, room, false) }
             },
         )
     };
     let redactions = {
-        let heard = heard.clone();
+        let heard = ears.heard.clone();
         client.add_event_handler(move |event: SyncRoomRedactionEvent, room: Room| {
             let heard = heard.clone();
             async move {
@@ -749,6 +848,7 @@ fn listen(
             }
         })
     };
+    let (heard, me) = (ears.heard.clone(), ears.me.clone());
     let membership = client.add_event_handler(move |event: SyncRoomMemberEvent, room: Room| {
         let (heard, me) = (heard.clone(), me.clone());
         async move {

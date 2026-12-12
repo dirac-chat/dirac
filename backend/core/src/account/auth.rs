@@ -3503,6 +3503,8 @@ impl Inner {
             media_waiting: tokio::sync::watch::channel(0).0,
             #[cfg(not(target_family = "wasm"))]
             prefetch: self.host.prefetch(),
+            #[cfg(not(target_family = "wasm"))]
+            left_out: tokio::sync::broadcast::channel(64).0,
             opening: Default::default(),
             tasks: Default::default(),
         });
@@ -3796,6 +3798,16 @@ impl Inner {
         )));
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
+        #[cfg(target_family = "wasm")]
+        active.keep(spawn({
+            let client = active.client.clone();
+            async move {
+                // Tried again at the next start.
+                if let Err(error) = super::cache::sweep_sent_files(&client).await {
+                    tracing::warn!(%error, "could not remove the copies of sent files");
+                }
+            }
+        }));
         #[cfg(not(target_family = "wasm"))]
         if let Some(service) = active.prefetch.clone() {
             service.note_slot(&self.slot, active.user_id.as_str());
@@ -4403,6 +4415,9 @@ impl Inner {
                 .await
                 .map_err(|e| BackendError::internal(e.to_string()))?
                 .map_err(|e| BackendError::internal(format!("clearing the pre-fetch: {e}")))?;
+        }
+        if let Some(me) = client.user_id() {
+            self.host.media_cleared(me.as_str());
         }
         tracing::info!(
             rooms = dropped.rooms,

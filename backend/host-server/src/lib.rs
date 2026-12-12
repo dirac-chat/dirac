@@ -77,7 +77,7 @@ pub struct Server {
     /// The app's mark, for the server's own pages.
     mark: String,
     web: web::Web,
-    media: media::Cache,
+    media: Arc<media::Cache>,
     pub stage: stage::Staging,
     /// Set once the server stops: every socket closes.
     pub closing: tokio::sync::watch::Sender<bool>,
@@ -232,6 +232,15 @@ impl Server {
         stage: stage::Staging,
     ) -> Self {
         let mark = page::mark(&web);
+        let media = Arc::new(media::Cache::default());
+        // Clear Cache empties the memory too; the host may outlive this.
+        let copies = Arc::downgrade(&media);
+        host.on_media_cleared(move |account| {
+            copies
+                .upgrade()
+                .inspect(|copies| copies.forget_account(account))
+                .is_some()
+        });
         Self {
             backend,
             host,
@@ -240,7 +249,7 @@ impl Server {
             mode,
             mark,
             web,
-            media: media::Cache::default(),
+            media,
             stage,
             closing: tokio::sync::watch::Sender::new(false),
             signed_out: tokio::sync::broadcast::Sender::new(16),
@@ -712,4 +721,33 @@ fn turn_unreachable(config: &config::Config, port: u16) -> Option<String> {
             config.turn_listen
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dirac_core::host::Host as _;
+
+    /// Clear Cache empties what the server keeps in memory of the account,
+    /// and of no other.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cleared_account_leaves_the_servers_memory() {
+        let dir = std::env::temp_dir().join(format!("dirac-{}", dirac_core::util::random_id()));
+        let host = Arc::new(DirHost::new(dir.join("data"), "Dirac test"));
+        let backend = Backend::start(host.clone()).await.unwrap();
+        let assets: web::Assets =
+            Arc::new(|path| (path == "index.html").then(|| b"<html><head></head></html>".to_vec()));
+        let server =
+            Server::for_tabs(backend.clone(), host.clone(), &dir.join("tabs"), 0, assets).unwrap();
+        for account in ["@a:example.org", "@b:example.org"] {
+            server
+                .media
+                .keep(&format!("{account}\n/x?"), Arc::new(vec![1]));
+        }
+        host.media_cleared("@a:example.org");
+        assert_eq!(server.media.kept_of("@a:example.org"), 0);
+        assert_eq!(server.media.kept_of("@b:example.org"), 1);
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

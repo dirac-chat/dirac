@@ -762,7 +762,7 @@ async fn thumbnails_are_made_here_of_encrypted_pictures_once() {
     )
     .await;
     let dir = data_dir("made");
-    let (backend, _host, service) = start_prefetching(&dir).await;
+    let (backend, host, service) = start_prefetching(&dir).await;
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &homeserver, &accounts[PREFETCH_ACCOUNTS.start + 1]).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
@@ -972,8 +972,18 @@ async fn thumbnails_are_made_here_of_encrypted_pictures_once() {
     assert!(stored(&service, &me, &fourth_url, &Format::File));
     assert_eq!(made_here(&service), 2);
     let settings = format!("{:?}", service.settings());
+    // The copies a host keeps in memory go too (`Host::media_cleared`).
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    host.on_media_cleared({
+        let told = told.clone();
+        move |account| {
+            told.lock().unwrap().push(account.to_owned());
+            true
+        }
+    });
     ui.request::<p::AccountClearCache>(Some(&me), Empty {})
         .await;
+    assert_eq!(*told.lock().unwrap(), [me.clone()]);
     let usage = service.store().usage();
     assert!(
         usage
@@ -988,4 +998,285 @@ async fn thumbnails_are_made_here_of_encrypted_pictures_once() {
         service.room_prefetch(&me, &room),
         dirac_core::protocol::prefetch::RoomPrefetch::Always
     );
+}
+
+/// Sends an event as `writer`, past any backend.
+async fn put_event(writer: &OtherClient, room_id: &str, kind: &str, txn: &str, content: Value) {
+    json_of(
+        writer
+            .http
+            .put(format!(
+                "{}/_matrix/client/v3/rooms/{room_id}/send/{kind}/{txn}",
+                writer.homeserver
+            ))
+            .bearer_auth(&writer.token)
+            .header("Content-Type", "application/json")
+            .body(content.to_string())
+            .send()
+            .await
+            .expect("the writer can send"),
+    )
+    .await;
+}
+
+/// Pictures posted while Dirac was closed, each followed by more messages
+/// than a sync brings back, are pre-fetched once what the sync left out is
+/// read: in an encrypted room, which nothing opens, by the search index; in
+/// a plain one by its timeline, as it is opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_a_sync_left_out_are_prefetched() {
+    const AFTER: usize = 60;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= PREFETCH_ACCOUNTS.end,
+        "this test needs accounts {PREFETCH_ACCOUNTS:?}"
+    );
+    let sender_dir = data_dir("left-out-sender");
+    let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    // The other way round from the tests that count what is fetched for the
+    // accounts they read as.
+    let sender_account = &accounts[PREFETCH_ACCOUNTS.start];
+    let sender = login(&mut sender_ui, &homeserver, sender_account).await;
+    let writer = OtherClient::login(&homeserver, sender_account).await;
+    let dir = data_dir("left-out");
+    let (backend, host, service) = start_prefetching(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[PREFETCH_ACCOUNTS.start + 3]).await;
+    stored_index_choice(&mut ui, &me, true).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let secret = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({
+            "name": "Left out, encrypted",
+            "initial_state": [{
+                "type": "m.room.encryption", "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    let plain = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({ "name": "Left out, plain" }),
+    )
+    .await;
+
+    // A picture of each room that comes with a sync: the rooms are known
+    // here, and the key of the encrypted one.
+    let secret_timeline = sender_ui
+        .subscribe::<p::Timeline>(Some(&sender), live_timeline(&secret))
+        .await;
+    let (before, _) = send_secret(
+        &mut sender_ui,
+        &sender_host,
+        (&sender, &secret),
+        secret_timeline,
+        "before",
+        png(64, 48, 21),
+    )
+    .await;
+    let before_plain = upload(&mut sender_ui, &sender_host, &sender, "bp", png(64, 48, 22)).await;
+    put_event(
+        &writer,
+        &plain,
+        "m.room.message",
+        "left-out-before",
+        json!({ "msgtype": "m.image", "body": "bp.png", "url": before_plain }),
+    )
+    .await;
+    let url = |file: &Value| file["url"].as_str().unwrap().to_owned();
+    until_stored("the plain picture before", || {
+        stored(&service, &me, &before_plain, &Format::File)
+    })
+    .await;
+    // DIAG
+    let diag = Instant::now();
+    while !stored(&service, &me, &url(&before), &Format::File) {
+        if diag.elapsed() > Duration::from_secs(15) {
+            eprintln!("DIAG room {}", ui.replica(rooms).keyed[&secret]);
+            let t = ui.subscribe::<p::Timeline>(Some(&me), live_timeline(&secret)).await;
+            ui.pump(Duration::from_secs(3)).await;
+            eprintln!("DIAG opened {secret}, {} rows", ui.replica(t).list.len());
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            panic!("DIAG stored after opening: {}", stored(&service, &me, &url(&before), &Format::File));
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The index knows the encrypted room up to here.
+    indexed_bodies(&mut ui, &me, &secret, "before.png").await;
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let (missed, _) = send_secret(
+        &mut sender_ui,
+        &sender_host,
+        (&sender, &secret),
+        secret_timeline,
+        "missed",
+        png(64, 48, 23),
+    )
+    .await;
+    let missed_plain = upload(&mut sender_ui, &sender_host, &sender, "mp", png(64, 48, 24)).await;
+    put_event(
+        &writer,
+        &plain,
+        "m.room.message",
+        "left-out-missed",
+        json!({ "msgtype": "m.image", "body": "mp.png", "url": missed_plain }),
+    )
+    .await;
+    for n in 0..AFTER {
+        let text = json!({ "msgtype": "m.text", "body": format!("after {n}") });
+        sender_ui
+            .request::<p::TimelineSend>(Some(&sender), send(&secret, text.clone()))
+            .await;
+        put_event(
+            &writer,
+            &plain,
+            "m.room.message",
+            &format!("left-out-{n}"),
+            text,
+        )
+        .await;
+    }
+    let last = format!("after {}", AFTER - 1);
+    sender_ui
+        .wait(secret_timeline, "the last message sent", |r| {
+            r.list
+                .iter()
+                .any(|item| {
+                    item["body"]["content"]["body"] == last.as_str() && item["eventId"].is_string()
+                })
+                .then_some(())
+        })
+        .await;
+
+    let backend = Backend::start(host.clone()).await.expect("backend starts");
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|account| account["phase"] == "ready")
+            .then_some(())
+    })
+    .await;
+    until_stored(
+        "the picture the sync left out of the encrypted room",
+        || stored(&service, &me, &url(&missed), &Format::File),
+    )
+    .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&plain))
+        .await;
+    ui.wait(timeline, "the plain room's newest message", |r| {
+        r.list
+            .iter()
+            .any(|item| item["body"]["content"]["body"] == last.as_str())
+            .then_some(())
+    })
+    .await;
+    let deadline = Instant::now() + PATIENCE;
+    while !stored(&service, &me, &missed_plain, &Format::File) {
+        assert!(
+            Instant::now() < deadline,
+            "the picture the sync left out of the plain room: not pre-fetched in time"
+        );
+        // Read back to it, as the user would.
+        ui.request::<p::TimelinePaginate>(
+            Some(&me),
+            PaginateParams {
+                room_id: plain.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                dir: dirac_protocol::timeline::Direction::Back,
+                count: 50,
+            },
+        )
+        .await;
+        ui.pump(Duration::from_millis(250)).await;
+    }
+    drop(ui);
+    backend.shutdown().await;
+}
+
+/// A picture waiting for its room's key does not keep Clear Cache from
+/// clearing: the clear stops the pre-fetch, and the wait with it.
+#[tokio::test(flavor = "multi_thread")]
+async fn clear_cache_does_not_wait_for_a_key_the_prefetch_waits_for() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= PREFETCH_ACCOUNTS.end,
+        "this test needs accounts {PREFETCH_ACCOUNTS:?}"
+    );
+    let sender_dir = data_dir("no-key-sender");
+    let sender_backend = start(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender_account = &accounts[PREFETCH_ACCOUNTS.start + 3];
+    let sender = login(&mut sender_ui, &homeserver, sender_account).await;
+    let writer = OtherClient::login(&homeserver, sender_account).await;
+    let dir = data_dir("no-key");
+    let (backend, _host, _service) = start_prefetching(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[PREFETCH_ACCOUNTS.start + 1]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({
+            "name": "No key",
+            "initial_state": [{
+                "type": "m.room.encryption", "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room))
+        .await;
+    // Of a session no one has: its key never comes.
+    put_event(
+        &writer,
+        &room,
+        "m.room.encrypted",
+        "no-key",
+        json!({
+            "algorithm": "m.megolm.v1.aes-sha2",
+            "ciphertext": "AwgAEhA",
+            "session_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "sender_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "device_id": "NOKEY",
+        }),
+    )
+    .await;
+    ui.wait(timeline, "the message that cannot be read", |r| {
+        r.list
+            .iter()
+            .any(|item| item["body"]["t"] == "utd")
+            .then_some(())
+    })
+    .await;
+    // The pre-fetch has it by now, too.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    ui.request::<p::AccountClearCache>(Some(&me), Empty {})
+        .await;
+    drop(ui);
+    backend.shutdown().await;
 }

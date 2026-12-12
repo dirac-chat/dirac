@@ -104,7 +104,7 @@ impl Bodies {
         Some(body)
     }
 
-    fn keep(&self, key: &str, body: Arc<Vec<u8>>) {
+    pub(crate) fn keep(&self, key: &str, body: Arc<Vec<u8>>) {
         let mut kept = self.kept.lock().unwrap();
         kept.retain(|(k, _)| k != key);
         kept.push_front((key.to_owned(), body));
@@ -132,8 +132,9 @@ impl Bodies {
         self.kept.lock().unwrap().retain(|(k, _)| !of(k));
     }
 
-    /// Forgets what is kept of an account's media.
-    fn forget_account(&self, account: &str) {
+    /// Forgets what is kept of an account's media. A fetch under way still
+    /// answers those that wait for it, and is not kept.
+    pub(crate) fn forget_account(&self, account: &str) {
         let prefix = format!("{account}\n");
         self.fetching
             .lock()
@@ -221,6 +222,14 @@ impl Cache {
             }
         }
         answer.send_replace(Some(fetched));
+    }
+
+    /// How many bodies of an account are kept.
+    #[cfg(test)]
+    pub(crate) fn kept_of(&self, account: &str) -> usize {
+        let prefix = format!("{account}\n");
+        let kept = self.kept.lock().unwrap();
+        kept.iter().filter(|(k, _)| k.starts_with(&prefix)).count()
     }
 }
 
@@ -911,6 +920,37 @@ mod tests {
         assert_eq!(kept.len(), 2, "{kept:?}");
         assert!(kept.iter().any(|k| k.ends_with("/kept?")));
         assert!(kept.iter().any(|k| k.starts_with("@b:example.org")));
+    }
+
+    /// What was fetched before an account's media were forgotten is not kept
+    /// when it comes; what is asked for after is.
+    #[tokio::test]
+    async fn a_fetch_under_way_is_not_kept_once_its_account_is_forgotten() {
+        let cache = Arc::new(Cache::default());
+        let key = "@a:example.org\n/%40a%3Aexample.org/download/example.org/x?".to_owned();
+        cache.keep("@b:example.org\n/other?", Arc::new(vec![0]));
+        let (send, body) = tokio::sync::oneshot::channel::<Vec<u8>>();
+        let early = {
+            let (cache, key) = (cache.clone(), key.clone());
+            tokio::spawn(async move {
+                cache
+                    .get_or_fetch(key, || async { Ok(Arc::new(body.await.unwrap())) }.boxed())
+                    .await
+            })
+        };
+        while cache.fetching.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        cache.forget_account("@a:example.org");
+        send.send(b"early".to_vec()).unwrap();
+        assert_eq!(*early.await.unwrap().unwrap(), b"early");
+        assert_eq!(cache.kept_of("@a:example.org"), 0);
+        let later = cache
+            .get_or_fetch(key, || async { Ok(Arc::new(b"later".to_vec())) }.boxed())
+            .await;
+        assert_eq!(*later.unwrap(), b"later");
+        assert_eq!(cache.kept_of("@a:example.org"), 1);
+        assert_eq!(cache.kept_of("@b:example.org"), 1);
     }
 
     #[test]

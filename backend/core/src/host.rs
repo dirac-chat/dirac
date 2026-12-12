@@ -356,6 +356,10 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         None
     }
 
+    /// The stored media of `account` were deleted (Clear Cache): a host that
+    /// keeps copies of them in memory drops those too.
+    fn media_cleared(&self, _account: &str) {}
+
     /// How long after the last input in a window that shows an account the
     /// account counts as idle (Matrix `unavailable`): [`IDLE_AFTER`] but in
     /// tests.
@@ -408,6 +412,10 @@ pub mod native {
     /// Opens an address in the system's browser.
     pub type Opener = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
 
+    /// Drops what is kept in memory of an account's media; false once it has
+    /// nothing to drop from any more (`DirHost::on_media_cleared`).
+    type DropMedia = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
     pub struct DirHost {
         root: PathBuf,
         device_name: String,
@@ -431,6 +439,7 @@ pub mod native {
         prefetch: Option<Arc<crate::prefetch::Service>>,
         /// Data kept under the first scheme (`with_scheme_0_inside`).
         scheme_0_inside: bool,
+        media_copies: Mutex<Vec<DropMedia>>,
     }
 
     impl DirHost {
@@ -449,7 +458,14 @@ pub mod native {
                 store_key: OnceLock::new(),
                 prefetch: None,
                 scheme_0_inside: false,
+                media_copies: Mutex::new(Vec::new()),
             }
+        }
+
+        /// Calls `drop_media` with each account whose stored media are
+        /// deleted, for as long as it answers true.
+        pub fn on_media_cleared(&self, drop_media: impl Fn(&str) -> bool + Send + Sync + 'static) {
+            self.media_copies.lock().unwrap().push(Box::new(drop_media));
         }
 
         /// Offers the media pre-fetch, its store in `media-prefetch` under
@@ -837,6 +853,13 @@ pub mod native {
 
         fn prefetch(&self) -> Option<Arc<crate::prefetch::Service>> {
             self.prefetch.clone()
+        }
+
+        fn media_cleared(&self, account: &str) {
+            self.media_copies
+                .lock()
+                .unwrap()
+                .retain(|drop_media| drop_media(account));
         }
 
         fn store_key(&self) -> Option<StoreKey> {
