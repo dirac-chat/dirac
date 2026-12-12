@@ -17,4 +17,10 @@ fn main() {
     tauri_plugin::Builder::new(COMMANDS)
         .android_path("android")
         .build();
+
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        // As in the app's own build script: the tests' SQLite is theirs
+        // alone, or the system's NSS that `trust.rs` loads crashes on it.
+        println!("cargo:rustc-link-arg=-Wl,--exclude-libs,ALL");
+    }
 }

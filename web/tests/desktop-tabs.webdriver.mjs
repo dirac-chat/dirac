@@ -43,6 +43,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright-core';
 import { closeTabsWhileLoading } from './support/closedTab.mjs';
+import { openFirefox } from './support/firefox.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 import { device, say } from './support/homeserver.mjs';
 
@@ -52,6 +53,7 @@ const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
 const opened = process.env.DIRAC_TEST_OPENED_URLS;
 const pw = process.env.PW_WS;
 const pwTrusting = process.env.PW_WS_TRUSTING;
+const firefoxPath = process.env.FIREFOX;
 const asksHttps = !!process.env.DIRAC_TEST_HTTPS_ASKS;
 const shots = process.env.DESKTOP_TEST_SCREENSHOTS;
 const data = process.env.XDG_DATA_HOME;
@@ -583,6 +585,21 @@ const run = async () => {
     await js(`location.hash = '#/home/' + encodeURIComponent(arguments[0]) + '/'`, roomId);
   } else {
     console.log('skipped: HTTPS in a browser that takes the certificate (PW_WS_TRUSTING)');
+  }
+
+  // A Firefox that never ran before: its profile, with the list of
+  // certificates it goes by, is made after the app's certificate was, and it
+  // takes it at once all the same.
+  if (firefoxPath) {
+    const firefox = await openFirefox(firefoxPath, await pressOpenInBrowser());
+    await eventually(
+      async () => (await firefox.urls()).some((url) => /^https:.*#\/./.test(url)) || undefined,
+      { ...PATIENCE, what: 'the tab in Firefox to be on HTTPS' }
+    );
+    await firefox.close();
+    console.log('PASS a new Firefox goes on over HTTPS');
+  } else {
+    console.log('skipped: a Firefox as the user has it (FIREFOX)');
   }
 
   const certificateFile = join(certificateDir, 'https.json');

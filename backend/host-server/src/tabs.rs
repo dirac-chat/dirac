@@ -38,8 +38,9 @@
 use std::{
     collections::VecDeque,
     path::Path,
+    pin::Pin,
     sync::{
-        Mutex, RwLock,
+        Mutex, OnceLock, RwLock,
         atomic::{AtomicU16, Ordering},
     },
     time::{Duration, Instant},
@@ -110,8 +111,15 @@ pub struct Tabs {
     token: Mutex<Option<([u8; 32], Instant)>>,
     /// What HTTPS is answered with, while the system trusts it.
     offer: RwLock<Option<Offer>>,
+    /// What is done before a page over HTTP asks for HTTPS.
+    before_asking: OnceLock<BeforeAsking>,
     departed: Mutex<VecDeque<Departed>>,
 }
+
+/// See [`Tabs::before_asking`].
+pub type BeforeAsking = Box<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+/// How long a page waits for it at most.
+const BEFORE_ASKING: Duration = Duration::from_secs(2);
 
 /// A tab on its way from HTTP to HTTPS.
 struct Departed {
@@ -136,6 +144,7 @@ impl Tabs {
             port: AtomicU16::new(port),
             token: Mutex::new(None),
             offer: RwLock::new(None),
+            before_asking: OnceLock::new(),
             departed: Mutex::new(VecDeque::new()),
         }
     }
@@ -147,6 +156,20 @@ impl Tabs {
 
     pub fn offered(&self) -> Option<Offer> {
         self.offer.read().unwrap().clone()
+    }
+
+    /// Has every page over HTTP wait for `what` before it asks whether its
+    /// browser takes the certificate. A browser remembers its no until it
+    /// starts again, so this is the time to have it trusted by one that came
+    /// since.
+    pub fn before_asking(&self, what: BeforeAsking) {
+        let _ = self.before_asking.set(what);
+    }
+
+    pub(crate) async fn ready_to_ask(&self) {
+        if let Some(what) = self.before_asking.get() {
+            let _ = tokio::time::timeout(BEFORE_ASKING, what()).await;
+        }
     }
 
     /// The address a tab of `session` moves to HTTPS by, once, bringing what

@@ -247,10 +247,13 @@ pub(crate) fn tabs_head(to: &str) -> String {
     format!("<script src=\"{TABS_SCRIPT_PATH}\" data-to=\"{to}\"></script>")
 }
 
-pub(crate) async fn tabs_script() -> Response<Body> {
+pub(crate) async fn tabs_script(State(server): State<Arc<Server>>) -> Response<Body> {
+    if let Some(tabs) = server.tabs() {
+        tabs.ready_to_ask().await;
+    }
     Response::builder()
         .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
-        .header(header::CACHE_CONTROL, "no-cache")
+        .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from(include_str!("tabs.js")))
         .unwrap()
 }

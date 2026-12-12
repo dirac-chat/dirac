@@ -1,7 +1,15 @@
 //! The desktop app's browser tabs, served by this crate on the app's own
 //! backend: who gets in, and who does not. No homeserver is needed.
 
-use std::{net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use dirac_core::{Backend, host::native::DirHost};
 use dirac_host_server::{
@@ -511,6 +519,27 @@ async fn a_tab_moves_to_https_with_its_session_and_what_it_kept() {
         )),
         "{html}"
     );
+    // It asks only after the app had its time to have the browser trust the
+    // certificate: a browser remembers its no.
+    let ready = Arc::new(AtomicBool::new(false));
+    state.before_asking(Box::new({
+        let ready = ready.clone();
+        move || {
+            let ready = ready.clone();
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                ready.store(true, Ordering::Relaxed);
+            })
+        }
+    }));
+    let script = client
+        .get(tabs.url("/_dirac/tabs.js"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(script.status(), 200);
+    assert!(ready.load(Ordering::Relaxed));
     let probe = client
         .get(format!("{secure}/_dirac/secure"))
         .send()

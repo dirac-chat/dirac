@@ -300,6 +300,19 @@ async fn blocking<T: Send + 'static>(what: impl FnOnce() -> T + Send + 'static) 
     }
 }
 
+/// Has the browsers and profiles that came since trust the certificate too,
+/// where each has a list of its own and none asks the user.
+#[cfg(target_os = "linux")]
+async fn spread<R: Runtime>(app: &AppHandle<R>) {
+    let secured = app.state::<Browser>().certificate.read();
+    if let Some(secured) = secured
+        && !secured.declined
+        && let Some(certificate) = secured.certificate()
+    {
+        blocking(move || trust::spread(&certificate, &secured.label())).await;
+    }
+}
+
 /// Answers HTTPS if the system trusts the certificate there is, and says
 /// how HTTPS stands. Changes nothing of the system's and asks nothing.
 async fn offer(browser: &Browser, server: &Server) -> (Https, Found) {
@@ -484,6 +497,14 @@ async fn listen<R: Runtime>(app: &AppHandle<R>, dir: &Path, port: u16) -> std::i
         .map_err(|e| std::io::Error::other(format!("the backend did not start: {e}")))?;
     let server = Server::for_tabs(backend, state.host.clone(), dir, port, assets(app))
         .map_err(std::io::Error::other)?;
+    #[cfg(target_os = "linux")]
+    if let Some(tabs) = server.tabs() {
+        let app = app.clone();
+        tabs.before_asking(Box::new(move || {
+            let app = app.clone();
+            Box::pin(async move { spread(&app).await })
+        }));
+    }
     let (stop, stopped) = tokio::sync::watch::channel(false);
     for listener in std::iter::once(v4).chain(v6) {
         let mut stopped = stopped.clone();

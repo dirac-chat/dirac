@@ -8,12 +8,16 @@
 //!   user, for adding it and for removing it. Chrome, Edge and Firefox.
 //! - macOS: the user's trust settings. macOS asks for the user's password or
 //!   fingerprint, for both. Safari, Chrome and Firefox.
-//! - Linux: the certificate store Chrome, Chromium, Edge, Brave and the like
-//!   share in the user's home (NSS), which asks nothing. It is written with
-//!   the system's own NSS, which those browsers read it with: a store
-//!   another version wrote may not count for them. A browser that runs reads
-//!   it once it starts again. Firefox keeps a store of its own in each
-//!   profile, which is left alone.
+//! - Linux: there is no one place. Chrome, Chromium, Edge, Brave and the like
+//!   share a certificate store (NSS) in the user's home, those in a Snap or
+//!   Flatpak each have their own, and Firefox and the browsers made from it
+//!   have one in every profile and read no other, so all of these are
+//!   written. None of them asks anything. They are written with the system's
+//!   own NSS, which the browsers of the system read them with: a store
+//!   another version wrote may not count for them. A browser that runs takes
+//!   the certificate at once if it was never shown it before, else once it
+//!   starts again. A browser or profile that comes later gets it by
+//!   [`spread`].
 
 /// Why a certificate is not trusted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +40,9 @@ impl std::fmt::Display for Refusal {
 pub const ASKS: bool = cfg!(any(windows, target_os = "macos"));
 
 pub use system::{trust, trusted, untrust};
+
+#[cfg(target_os = "linux")]
+pub use system::spread;
 
 #[cfg(windows)]
 mod system {
@@ -254,7 +261,7 @@ mod system {
 mod system {
     use std::{
         ffi::{CString, c_char, c_int, c_uint, c_void},
-        path::PathBuf,
+        path::{Path, PathBuf},
         ptr::null_mut,
         sync::Mutex,
     };
@@ -280,38 +287,196 @@ mod system {
         len: c_uint,
     }
 
-    /// NSS flags: a certificate trusted as itself and no authority (`P`).
-    const TERMINAL_RECORD: c_uint = 1 << 0;
-    const TRUSTED: c_uint = 1 << 1;
-
-    /// Where Chromium keeps its store: in `~/.pki/nssdb` if that is there,
-    /// else in the user's data folder (`crypto/nss_util.cc`).
-    fn store() -> Option<PathBuf> {
-        let home = PathBuf::from(std::env::var_os("HOME").filter(|home| !home.is_empty())?);
-        let old = home.join(".pki/nssdb");
-        if old.is_dir() {
-            return Some(old);
-        }
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute())
-            .unwrap_or_else(|| home.join(".local/share"));
-        Some(data.join("pki/nssdb"))
+    /// Who reads a store, which decides what a trusted certificate is marked
+    /// as there.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Reader {
+        /// Takes a certificate trusted as itself and no authority (`P`).
+        Chromium,
+        /// Takes only one marked as an authority (`C`), also where it is
+        /// the site's own. One that says it is none, as the app's, still
+        /// vouches for no other: Firefox checks that.
+        Firefox,
     }
 
-    /// The user's store, open through the system's NSS.
+    impl Reader {
+        /// The NSS flags (`certdb.h`).
+        fn flags(self) -> c_uint {
+            const TERMINAL_RECORD: c_uint = 1 << 0;
+            const TRUSTED: c_uint = 1 << 1;
+            const VALID_CA: c_uint = 1 << 3;
+            const TRUSTED_CA: c_uint = 1 << 4;
+            match self {
+                Self::Chromium => TERMINAL_RECORD | TRUSTED,
+                Self::Firefox => VALID_CA | TRUSTED_CA,
+            }
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Store {
+        dir: PathBuf,
+        reader: Reader,
+    }
+
+    /// The folders browsers look in, and where the user set them.
+    struct Places {
+        home: PathBuf,
+        data: PathBuf,
+        config: PathBuf,
+    }
+
+    /// Chromium and the browsers made from it, as Snaps and Flatpaks.
+    const CHROMIUM_SNAPS: [&str; 5] = ["chromium", "brave", "opera", "vivaldi", "microsoft-edge"];
+    const CHROMIUM_FLATPAKS: [&str; 9] = [
+        "org.chromium.Chromium",
+        "com.google.Chrome",
+        "com.google.ChromeDev",
+        "com.brave.Browser",
+        "com.microsoft.Edge",
+        "com.microsoft.EdgeDev",
+        "com.vivaldi.Vivaldi",
+        "com.opera.Opera",
+        "io.github.ungoogled_software.ungoogled_chromium",
+    ];
+    /// Where Firefox and the browsers made from it keep their profiles: in
+    /// the home folder, and in the folder for settings.
+    const FIREFOX_HOME: [&str; 5] = [
+        ".mozilla/firefox",
+        ".librewolf",
+        ".zen",
+        ".floorp",
+        ".waterfox",
+    ];
+    const FIREFOX_CONFIG: [&str; 6] = [
+        "mozilla/firefox",
+        "librewolf/librewolf",
+        "librewolf",
+        "zen",
+        "floorp",
+        "waterfox",
+    ];
+
+    /// The folders in `dir`, or none.
+    fn folders(dir: &Path) -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect();
+        found.sort();
+        found
+    }
+
+    impl Places {
+        fn of_user() -> Option<Self> {
+            let home = PathBuf::from(std::env::var_os("HOME").filter(|home| !home.is_empty())?);
+            let set = |name: &str, usual: &str| {
+                std::env::var_os(name)
+                    .map(PathBuf::from)
+                    .filter(|dir| dir.is_absolute())
+                    .unwrap_or_else(|| home.join(usual))
+            };
+            Some(Self {
+                data: set("XDG_DATA_HOME", ".local/share"),
+                config: set("XDG_CONFIG_HOME", ".config"),
+                home,
+            })
+        }
+
+        /// The store of the Chromiums of the system: in `~/.pki/nssdb` if
+        /// that is there, else in the user's data folder
+        /// (`crypto/nss_util.cc`).
+        fn own(&self) -> Store {
+            Self::chromium(&self.home, &self.data)
+        }
+
+        fn chromium(home: &Path, data: &Path) -> Store {
+            let old = home.join(".pki/nssdb");
+            Store {
+                dir: if old.is_dir() {
+                    old
+                } else {
+                    data.join("pki/nssdb")
+                },
+                reader: Reader::Chromium,
+            }
+        }
+
+        /// Every other store of a browser the user has.
+        fn others(&self) -> Vec<Store> {
+            let mut found = Vec::new();
+            // A Snap's home folder is its own.
+            for name in CHROMIUM_SNAPS {
+                let home = self.home.join("snap").join(name).join("current");
+                if home.is_dir() {
+                    found.push(Self::chromium(&home, &home.join(".local/share")));
+                }
+            }
+            // A Flatpak has the user's home folder, if it may, and a data
+            // folder of its own.
+            let flatpaks = self.home.join(".var/app");
+            for name in CHROMIUM_FLATPAKS {
+                let app = flatpaks.join(name);
+                if app.is_dir() {
+                    found.push(Store {
+                        dir: app.join("data/pki/nssdb"),
+                        reader: Reader::Chromium,
+                    });
+                }
+            }
+            let mut roots = Vec::new();
+            let mut firefox = |home: &Path, config: &Path| {
+                roots.extend(FIREFOX_HOME.map(|each| home.join(each)));
+                roots.extend(FIREFOX_CONFIG.map(|each| config.join(each)));
+            };
+            firefox(&self.home, &self.config);
+            for app in folders(&flatpaks) {
+                firefox(&app, &app.join("config"));
+            }
+            for snap in folders(&self.home.join("snap")) {
+                for home in ["common", "current"].map(|each| snap.join(each)) {
+                    firefox(&home, &home.join(".config"));
+                }
+            }
+            for root in roots {
+                // `profiles.ini` also names the profiles kept elsewhere.
+                let listed = std::fs::read_to_string(root.join("profiles.ini")).unwrap_or_default();
+                let elsewhere = listed
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("Path="))
+                    .map(PathBuf::from)
+                    .filter(|path| path.is_absolute());
+                for dir in folders(&root).into_iter().chain(elsewhere) {
+                    // Firefox makes the store at a profile's first start.
+                    if dir.join("cert9.db").is_file() {
+                        found.push(Store {
+                            dir,
+                            reader: Reader::Firefox,
+                        });
+                    }
+                }
+            }
+            found
+        }
+    }
+
+    /// One store, open through the system's NSS.
     struct Nss {
         library: Library,
         context: *mut c_void,
+        reader: Reader,
     }
 
     /// NSS is set up for one store at a time.
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
     impl Nss {
-        /// Opens the store; with `make`, makes it if there is none.
-        fn open(make: bool) -> Result<Option<Self>, String> {
-            let dir = store().ok_or("there is no home folder")?;
+        /// Opens `store`; with `make`, makes it if there is none.
+        fn open(store: &Store, make: bool) -> Result<Option<Self>, String> {
+            let dir = &store.dir;
             if !dir.join("cert9.db").is_file() {
                 if !make {
                     return Ok(None);
@@ -320,7 +485,7 @@ mod system {
                 std::fs::DirBuilder::new()
                     .recursive(true)
                     .mode(0o700)
-                    .create(&dir)
+                    .create(dir)
                     .map_err(|e| format!("{}: {e}", dir.display()))?;
             }
             // SAFETY: the system's library, which its browsers load too.
@@ -353,7 +518,11 @@ mod system {
                     0,
                 )
             };
-            let nss = Self { library, context };
+            let nss = Self {
+                library,
+                context,
+                reader: store.reader,
+            };
             if context.is_null() {
                 return Err(nss.error("the certificate store cannot be opened"));
             }
@@ -428,7 +597,8 @@ mod system {
                         .map_err(|e| e.to_string())?;
                     get(found, &mut trust) == 0
                 };
-                Ok(known && trust.ssl & (TERMINAL_RECORD | TRUSTED) == TERMINAL_RECORD | TRUSTED)
+                let flags = nss.reader.flags();
+                Ok(known && trust.ssl & flags == flags)
             })
         }
 
@@ -456,6 +626,14 @@ mod system {
                         .library
                         .get(b"PK11_InitPin\0")
                         .map_err(|e| e.to_string())?;
+                    let locked: Symbol<unsafe extern "C" fn(*mut c_void) -> c_int> = nss
+                        .library
+                        .get(b"PK11_NeedLogin\0")
+                        .map_err(|e| e.to_string())?;
+                    let open: Symbol<unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int> = nss
+                        .library
+                        .get(b"PK11_IsLoggedIn\0")
+                        .map_err(|e| e.to_string())?;
                     let import: Symbol<
                         unsafe extern "C" fn(
                             *mut c_void,
@@ -482,9 +660,15 @@ mod system {
                     if unused(slot) != 0 {
                         set_password(slot, std::ptr::null(), c"".as_ptr());
                     }
+                    // Firefox' Primary Password: without it nothing can be
+                    // marked as trusted there.
+                    if locked(slot) != 0 && open(slot, null_mut()) == 0 {
+                        free(slot);
+                        return Err("the certificate store has a password".to_owned());
+                    }
                     let imported = import(slot, found, 0, name.as_ptr(), 0) == 0;
                     let mut trust = Trust {
-                        ssl: TERMINAL_RECORD | TRUSTED,
+                        ssl: nss.reader.flags(),
                         ..Trust::default()
                     };
                     let changed = imported && change(database, found, &mut trust) == 0;
@@ -536,30 +720,183 @@ mod system {
         }
     }
 
+    /// Whether the Chromiums of the system trust it, whose store is always
+    /// there. The others are brought along ([`spread`]).
     pub fn trusted(certificate: &[u8]) -> bool {
         let _one = ONE_AT_A_TIME.lock().unwrap();
-        match Nss::open(false) {
+        let Some(places) = Places::of_user() else {
+            return false;
+        };
+        match Nss::open(&places.own(), false) {
             Ok(Some(nss)) => nss.is_trusted(certificate).unwrap_or(false),
             _ => false,
         }
     }
 
-    /// `name` is what the store lists it as.
+    /// `name` is what the stores list it as.
     pub fn trust(certificate: &[u8], name: &str) -> Result<(), Refusal> {
+        let added = {
+            let _one = ONE_AT_A_TIME.lock().unwrap();
+            let places = Places::of_user()
+                .ok_or_else(|| Refusal::Failed("there is no home folder".to_owned()))?;
+            put(&places.own(), certificate, name)
+        };
+        spread(certificate, name);
+        added.map_err(Refusal::Failed)
+    }
+
+    /// Puts it in `store` unless it is there.
+    fn put(store: &Store, certificate: &[u8], name: &str) -> Result<(), String> {
+        match Nss::open(store, true)? {
+            Some(nss) if nss.is_trusted(certificate)? => Ok(()),
+            Some(nss) => nss.add(certificate, name),
+            None => Err("there is no certificate store".to_owned()),
+        }
+    }
+
+    /// Has every other browser the user has by now trust it too.
+    pub fn spread(certificate: &[u8], name: &str) {
         let _one = ONE_AT_A_TIME.lock().unwrap();
-        Nss::open(true)
-            .and_then(|nss| match nss {
-                Some(nss) => nss.add(certificate, name),
-                None => Err("there is no certificate store".to_owned()),
-            })
-            .map_err(Refusal::Failed)
+        for store in Places::of_user().iter().flat_map(Places::others) {
+            if let Err(error) = put(&store, certificate, name) {
+                tracing::info!(%error, reader = ?store.reader, "a browser's store does not have the tabs' certificate");
+            }
+        }
     }
 
     pub fn untrust(certificate: &[u8], _name: &str) -> Result<(), Refusal> {
         let _one = ONE_AT_A_TIME.lock().unwrap();
-        match Nss::open(false).map_err(Refusal::Failed)? {
-            Some(nss) => nss.remove(certificate).map_err(Refusal::Failed),
-            None => Ok(()),
+        let Some(places) = Places::of_user() else {
+            return Ok(());
+        };
+        let mut result = Ok(());
+        for store in std::iter::once(places.own()).chain(places.others()) {
+            let removed = Nss::open(&store, false).and_then(|nss| match nss {
+                Some(nss) => nss.remove(certificate),
+                None => Ok(()),
+            });
+            if let Err(error) = removed {
+                result = Err(Refusal::Failed(error));
+            }
+        }
+        result
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A certificate for `*.dirac-test.localhost`, as the app makes them.
+        fn certificate() -> Vec<u8> {
+            dirac_host_server::https::Certificate::new(
+                "dirac-test.localhost",
+                dirac_host_server::https::now() + 1000,
+                None,
+            )
+            .unwrap()
+            .certificate
+        }
+
+        #[test]
+        fn each_kind_of_store_takes_the_certificate_and_gives_it_up() {
+            // SAFETY: the system's library, which its browsers load too.
+            if unsafe { Library::new("libnss3.so") }.is_err() {
+                eprintln!("skipped: this system has no NSS");
+                return;
+            }
+            let _one = ONE_AT_A_TIME.lock().unwrap();
+            let root = std::env::temp_dir().join(format!("dirac-nss-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let certificate = certificate();
+            for reader in [Reader::Chromium, Reader::Firefox] {
+                let dir = root.join(format!("{reader:?}"));
+                let store = Store { dir, reader };
+                let trusted = |store: &Store| {
+                    Nss::open(store, false)
+                        .unwrap()
+                        .is_some_and(|nss| nss.is_trusted(&certificate).unwrap())
+                };
+                assert!(!trusted(&store));
+                put(&store, &certificate, "Dirac test").unwrap();
+                assert!(trusted(&store));
+                put(&store, &certificate, "Dirac test").unwrap();
+                let nss = Nss::open(&store, false).unwrap().unwrap();
+                nss.remove(&certificate).unwrap();
+                drop(nss);
+                assert!(!trusted(&store));
+            }
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+
+        #[test]
+        fn every_browser_s_store_is_found() {
+            let home = std::env::temp_dir().join(format!("dirac-stores-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            let places = Places {
+                home: home.clone(),
+                data: home.join(".local/share"),
+                config: home.join(".config"),
+            };
+            assert_eq!(places.own().dir, home.join(".local/share/pki/nssdb"));
+            assert_eq!(places.others(), []);
+
+            let profiles = [
+                ".mozilla/firefox/a.default",
+                ".config/mozilla/firefox/b.default",
+                "snap/firefox/common/.mozilla/firefox/c.default",
+                ".var/app/org.mozilla.firefox/.mozilla/firefox/d.default",
+                ".var/app/org.mozilla.firefox/config/mozilla/firefox/e.default",
+                ".var/app/one.ablaze.floorp/.floorp/f.default",
+                ".zen/g.default",
+                "elsewhere/h",
+            ];
+            for profile in profiles {
+                std::fs::create_dir_all(home.join(profile)).unwrap();
+                std::fs::write(home.join(profile).join("cert9.db"), b"").unwrap();
+            }
+            // A profile that never ran, and what is no profile.
+            std::fs::create_dir_all(home.join(".mozilla/firefox/new.default")).unwrap();
+            std::fs::write(
+                home.join(".mozilla/firefox/profiles.ini"),
+                format!(
+                    "[Profile0]\nIsRelative=1\nPath=a.default\n[Profile1]\nIsRelative=0\nPath={}\n",
+                    home.join("elsewhere/h").display()
+                ),
+            )
+            .unwrap();
+            for dir in [
+                "snap/chromium/current/.pki/nssdb",
+                ".var/app/com.google.Chrome",
+                ".var/app/org.example.Editor",
+                ".pki/nssdb",
+            ] {
+                std::fs::create_dir_all(home.join(dir)).unwrap();
+            }
+
+            assert_eq!(places.own().dir, home.join(".pki/nssdb"));
+            let mut wanted: Vec<_> = profiles
+                .iter()
+                .map(|profile| (home.join(profile), Reader::Firefox))
+                .chain([
+                    (
+                        home.join("snap/chromium/current/.pki/nssdb"),
+                        Reader::Chromium,
+                    ),
+                    (
+                        home.join(".var/app/com.google.Chrome/data/pki/nssdb"),
+                        Reader::Chromium,
+                    ),
+                ])
+                .collect();
+            let mut found: Vec<_> = places
+                .others()
+                .into_iter()
+                .map(|store| (store.dir, store.reader))
+                .collect();
+            wanted.sort_by(|a, b| a.0.cmp(&b.0));
+            found.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(found, wanted);
+            std::fs::remove_dir_all(&home).unwrap();
         }
     }
 }

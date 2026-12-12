@@ -208,7 +208,7 @@ function BrowserTabsSetting() {
             title="HTTPS"
             description={
               status.https === 'on'
-                ? 'Tabs use HTTPS, with a certificate Dirac made for this computer alone. A browser that does not accept it stays on HTTP, and one that was already running may have to be restarted first.'
+                ? 'Tabs use HTTPS, with a certificate Dirac made for this computer alone. A browser that does not accept it yet stays on HTTP, and moves over by itself once it does.'
                 : `Tabs use HTTP, over which a browser loads only six things at once. HTTPS has no such limit. ${
                     status.https === 'off'
                       ? 'It needs this system to trust a certificate that Dirac makes for this computer alone.'
