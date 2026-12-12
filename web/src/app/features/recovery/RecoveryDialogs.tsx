@@ -30,6 +30,7 @@ import { PasswordInput } from '../../components/password-input';
 import { UiaStep, useUia } from '../../components/uia';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { setOverlayBackHandler } from '../../pages/client/androidBack';
+import { useShownAbove } from '../../state/surfacesAbove';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import {
   Actions,
@@ -189,6 +190,7 @@ export function RecoveryDialog(props: RecoveryDialogProps) {
     icon = Icons.ShieldUser,
     tone,
   } = props;
+  useShownAbove(aboveClient);
   if (phone) {
     return (
       <PhonePage

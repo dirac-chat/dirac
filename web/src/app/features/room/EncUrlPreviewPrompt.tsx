@@ -6,6 +6,7 @@ import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { useEncUrlPreview, useEncUrlPreviewPromptDismissed } from '../../state/hooks/encUrlPreview';
 import { mediaAutoLoadPromptOpenAtom } from '../../state/firstRunPrompts';
 import { syncJoinPromptOpenAtom } from '../../state/syncAcrossDevices';
+import { usePromptTurn } from '../../state/surfacesAbove';
 
 type EncUrlPreviewPromptProps = {
   /** Whether the room that is open is encrypted. */
@@ -36,7 +37,9 @@ export function EncUrlPreviewPrompt({ encrypted }: EncUrlPreviewPromptProps) {
   const mediaPromptOpen = useAtomValue(mediaAutoLoadPromptOpenAtom);
   const syncJoinPromptOpen = useAtomValue(syncJoinPromptOpenAtom);
 
-  const open = encrypted && !decided && !dismissed && !mediaPromptOpen && !syncJoinPromptOpen;
+  const open = usePromptTurn(
+    encrypted && !decided && !dismissed && !mediaPromptOpen && !syncJoinPromptOpen
+  );
 
   if (!open) return null;
 

@@ -7,6 +7,7 @@ import {
   syncJoinPromptDismissedAtom,
   syncJoinPromptEntryAtom,
 } from '../../state/syncAcrossDevices';
+import { usePromptTurn } from '../../state/surfacesAbove';
 
 /**
  * The startup join prompt, raised when a feature's account data mirror lands on
@@ -27,6 +28,7 @@ export function SyncJoinPrompt() {
   const entry = useAtomValue(syncJoinPromptEntryAtom);
   const setDismissed = useSetAtom(syncJoinPromptDismissedAtom);
   const feature = entry?.feature;
+  const turn = usePromptTurn(entry !== undefined);
 
   const dismiss = useCallback(() => {
     if (!feature) return;
@@ -35,7 +37,7 @@ export function SyncJoinPrompt() {
     );
   }, [feature, setDismissed]);
 
-  if (!entry) return null;
+  if (!entry || !turn) return null;
 
   return (
     <DrawerOrModal

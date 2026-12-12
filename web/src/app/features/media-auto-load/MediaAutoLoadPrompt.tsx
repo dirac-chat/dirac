@@ -5,6 +5,7 @@ import { Box, Button, Icon, Icons, Text, config } from 'folds';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { MediaAutoLoadMode, settingsAtom } from '../../state/settings';
 import { useSetSetting } from '../../state/hooks/settings';
+import { usePromptTurn } from '../../state/surfacesAbove';
 import {
   mediaAutoLoadPromptDismissedAtom,
   mediaAutoLoadPromptOpenAtom,
@@ -32,7 +33,7 @@ export function MediaAutoLoadPrompt() {
   const setDismissed = useSetAtom(mediaAutoLoadPromptDismissedAtom);
   // The same derived atom the encrypted link-preview prompt reads, so the two
   // can never disagree about whether this one is up — not even for one render.
-  const open = useAtomValue(mediaAutoLoadPromptOpenAtom);
+  const open = usePromptTurn(useAtomValue(mediaAutoLoadPromptOpenAtom));
 
   const choose = useCallback(
     (value: MediaAutoLoadMode) => {

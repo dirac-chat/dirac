@@ -31,6 +31,7 @@ import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT } from '../src/app/features/rec
 import { Devices } from '../src/app/features/settings/devices';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { ThemeKind, getTheme } from '../src/app/hooks/useTheme';
+import { MediaAutoLoadPrompt } from '../src/app/features/media-auto-load/MediaAutoLoadPrompt';
 import { UnverifiedTab } from '../src/app/pages/client/sidebar/UnverifiedTab';
 import { useAccount, useStreamValue } from '../src/backend/hooks';
 import type {
@@ -247,6 +248,10 @@ const api = {
   holdManagement(held: boolean) {
     managementHeld = held;
   },
+  /** Mounts a prompt that opens by itself in the Android app. */
+  prompt() {
+    openPrompt();
+  },
   /** What the page last asked of one other device. */
   deviceAsked: undefined as unknown,
   /** Whether the page asked for a new reset. */
@@ -295,10 +300,13 @@ function Closable({ children }: { children: (close: () => void) => React.ReactNo
 }
 
 let nextSession: () => void = () => undefined;
+let openPrompt: () => void = () => undefined;
 
 function Page() {
   const [generation, setGeneration] = useState(0);
   nextSession = () => setGeneration((current) => current + 1);
+  const [prompting, setPrompting] = useState(false);
+  openPrompt = () => setPrompting(true);
   if (view === 'reset') return <ResetNotice />;
   if (view === 'finish') return <Closable>{(close) => <FinishReset onClose={close} />}</Closable>;
   if (view === 'delete') {
@@ -323,6 +331,7 @@ function Page() {
       <MessageKeysProvider>
         <UnverifiedTab />
         <AccountVerification named={false} />
+        {prompting && <MediaAutoLoadPrompt />}
       </MessageKeysProvider>
     );
   }

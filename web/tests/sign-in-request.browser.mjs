@@ -44,10 +44,12 @@ const expired = request({ phase: 'cancelled', expired: true, flowId: 'late' });
 
 const errors = [];
 const pages = [];
-const open = async (phone) => {
-  const page = await browser.newPage({
-    viewport: phone ? { width: 390, height: 844 } : { width: 1100, height: 800 },
-  });
+const open = async (phone, context = browser) => {
+  const page = await context.newPage(
+    context === browser
+      ? { viewport: phone ? { width: 390, height: 844 } : { width: 1100, height: 800 } }
+      : undefined
+  );
   pages.push(page);
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`${base}/tests/crypto-dialogs.html?view=rail${phone ? '&phone' : ''}`);
@@ -117,9 +119,48 @@ const check = async (phone) => {
   assert.equal(await unverified.getByTestId('sign-in-request').count(), 0);
 };
 
+/**
+ * A prompt that opens by itself waits while a verification shows above
+ * everything: opened meanwhile it lay under it, unseen, and took its presses.
+ */
+const checkPrompt = async () => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36',
+  });
+  await context.addInitScript(() => {
+    // The Android app, as far as the prompt asks.
+    /** @type {any} */ (window).__TAURI_INTERNALS__ = {
+      invoke: () => new Promise(() => undefined),
+      transformCallback: () => 0,
+    };
+  });
+  const page = await open(true, context);
+  const prompt = page.getByText('Load media automatically on mobile data?');
+  await show(page, request());
+  const accept = page
+    .getByTestId('verification-dialog')
+    .getByRole('button', { name: 'Accept', exact: true });
+  await accept.waitFor(PATIENCE);
+  await page.evaluate(() => window.cryptoDialogs.prompt());
+  await page.waitForTimeout(500);
+  assert.equal(await prompt.count(), 0, 'the prompt waits');
+  await accept.click(PATIENCE);
+  await page.waitForFunction(() => window.cryptoDialogs.waiting('verification.accept') === 1);
+  await show(page, null);
+  await prompt.waitFor(PATIENCE);
+  // One that shows already stays, under a request that comes then.
+  await show(page, request({ flowId: 'next' }));
+  await accept.click({ trial: true, ...PATIENCE });
+  assert.equal(await prompt.count(), 1);
+  await context.close();
+};
+
 try {
   await check(false);
   await check(true);
+  await checkPrompt();
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ browser: browserName, signInRequest: true }));
 } catch (error) {
