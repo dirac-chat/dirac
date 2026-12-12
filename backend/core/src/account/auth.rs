@@ -8213,7 +8213,14 @@ pub(super) mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        assert_eq!(recorded(host.as_ref(), "slot").await, None);
+        // The record is written once the files are gone.
+        while recorded(host.as_ref(), "slot").await.is_some() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the record outlived the keys"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
