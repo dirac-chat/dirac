@@ -402,7 +402,9 @@ mod tests {
         matrix_sdk::test_utils::set_client_session(&client).await;
 
         assert!(wake_phones(&client, For::default()).await);
-        assert!(asked.lock().unwrap()[0].contains("/pushers"));
+        // A connection opened beside the one that was used stays empty.
+        let asked = asked.lock().unwrap();
+        assert!(asked.iter().any(|request| request.contains("/pushers")));
         let proxied = proxied.lock().unwrap();
         assert!(
             !proxied.is_empty(),
