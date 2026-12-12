@@ -1107,6 +1107,7 @@ mod tests {
                 .get("@me:example.org", "mxc://example.org/a", &Format::File, 8)
                 .is_err()
         );
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1140,6 +1141,7 @@ mod tests {
         // As it was after a restart.
         let store = Store::open(&dir, None, budgets).unwrap();
         assert!(store.has("@me:example.org", mxc, &Format::File).unwrap());
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1248,6 +1250,7 @@ mod tests {
                 .has("@me:example.org", "mxc://example.org/a", &Format::File)
                 .unwrap()
         );
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1284,6 +1287,7 @@ mod tests {
         assert_eq!(store.clear().unwrap(), 2);
         assert_eq!(files(), 0);
         assert_eq!(store.usage()[Pool::Full as usize], PoolUsage::default());
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1344,6 +1348,7 @@ mod tests {
         assert!(!kept(3));
         assert_eq!(generated(), 0);
         assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().count(), 0);
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1390,6 +1395,7 @@ mod tests {
         assert_eq!(store.usage()[Pool::Generated as usize].entries, 0);
         // Only the file is on disk.
         assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().count(), 1);
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1449,6 +1455,7 @@ mod tests {
             .set_budgets(Budgets([1600, 0, 1600, 500]), 100)
             .unwrap();
         assert!(store.usage()[Pool::Video as usize].bytes <= 500);
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1477,6 +1484,7 @@ mod tests {
         let store = Store::open_for_tests(&dir, &key, budgets).unwrap();
         assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().count(), 1);
         assert_eq!(store.usage()[Pool::Full as usize].entries, 1);
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1533,6 +1541,7 @@ mod tests {
         store.forget_slot("slot-1").unwrap();
         assert!(!store.has("@a:x", "mxc://x/1", &Format::File).unwrap());
         assert!(store.room_choices().unwrap().is_empty());
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1561,8 +1570,9 @@ mod tests {
         if cfg!(feature = "sqlcipher") {
             assert!(opened.is_ok());
         } else {
-            assert!(opened.err().unwrap().contains("cannot encrypt"));
+            assert!(opened.as_ref().err().unwrap().contains("cannot encrypt"));
         }
+        drop(opened);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

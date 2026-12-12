@@ -583,6 +583,7 @@ mod tests {
         assert_eq!(service.room_choice("@a:x", "!other:x"), None);
         assert_eq!(service.used(Period::Hour), 1234);
         assert_eq!(service.used(Period::Month), 1234);
+        drop(service);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -605,6 +606,7 @@ mod tests {
         service.count_received(1);
         let wait = service.over_limit().expect("paused");
         assert!(wait <= Duration::from_secs(3600), "{wait:?}");
+        drop(service);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -618,6 +620,7 @@ mod tests {
         assert!(service.try_fly("other".into()).is_some());
         drop(first);
         assert!(service.try_fly("made".into()).is_some());
+        drop(service);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -636,6 +639,7 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&printed.stdout), "");
         service.thumbnail_worker_unavailable("no seccomp here");
         assert!(service.thumbnail_worker().is_none());
+        drop(service);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -664,6 +668,7 @@ mod tests {
         assert_eq!(service.state().paused, Some(PrefetchPause::Battery));
         service.set_hold(None);
         assert_eq!(service.state().paused, None);
+        drop(service);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -676,6 +681,7 @@ mod tests {
         service.set_thumbnail_worker("/usr/bin/env", Vec::<String>::new());
         assert!(service.thumbnail_worker().is_none());
         assert!(!service.state().makes_thumbnails);
+        drop(service);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -717,6 +723,7 @@ mod tests {
         );
         service.set_room_choice("@a:x", "!r:x", None).unwrap();
         assert_eq!(service.keep(&meta, b"x", 3).unwrap(), Put::Stored);
+        drop(service);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

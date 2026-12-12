@@ -46,7 +46,7 @@ jobs:
           workspaces: backend
       - name: Lints
         run: cargo clippy -p dirac-host-tauri --all-targets -- -D warnings
-      - name: Store key and conversion tests
+      - name: Tests of what the app keeps on disk
         run: |
           cargo test -p dirac-host-tauri --lib -- --include-ignored store_key webview_storage process::tests::a_system_this_build
-          cargo test -p dirac-core --lib store_
+          cargo test -p dirac-core --lib -- store_ page_ prefetch::
