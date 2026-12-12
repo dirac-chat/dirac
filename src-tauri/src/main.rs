@@ -87,12 +87,11 @@ fn main() {
 
     // Must be the first plugin registered. When a second launch is attempted,
     // this fires in the already-running instance and surfaces its window
-    // instead of spawning a duplicate process/tray.
+    // instead of spawning a duplicate process/tray. One that is ending does
+    // not take the launch, which then waits its turn and starts the app.
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-        if let Err(err) = desktop::surface_main_window(app) {
-            eprintln!("failed to surface window from second instance: {err}");
-        }
+        desktop::take_second_start(app)
     }));
 
     #[cfg(desktop)]
@@ -226,7 +225,7 @@ fn main() {
     app.run(on_run_event);
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+#[cfg_attr(not(desktop), allow(unused_variables))]
 fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     // An exit the app did not ask for (`app.exit` gives a code) waits for the
     // question when it would lose a message being prepared.
@@ -237,8 +236,14 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     {
         if desktop::hold_exit_request(app) {
             api.prevent_exit();
+        } else {
+            desktop::mark_ending(app);
         }
         return;
+    }
+    #[cfg(desktop)]
+    if let tauri::RunEvent::ExitRequested { .. } = &event {
+        desktop::mark_ending(app);
     }
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen {

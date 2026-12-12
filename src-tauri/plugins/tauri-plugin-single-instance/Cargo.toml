@@ -1,0 +1,29 @@
+[package]
+name = "tauri-plugin-single-instance"
+version = "2.5.5"
+description = "Ensure a single instance of your tauri app is running."
+authors = ["Tauri Programme within The Commons Conservancy"]
+license = "Apache-2.0 OR MIT"
+edition = "2024"
+publish = false
+
+# Vendored, see VENDOR.md.
+[dependencies]
+tauri = "2"
+tracing = "0.1"
+tokio = { version = "1", features = ["net", "time", "io-util", "rt", "macros", "sync"] }
+
+[target.'cfg(target_os = "windows")'.dependencies.windows-sys]
+version = "0.61"
+features = [
+  "Win32_System_Threading",
+  "Win32_System_DataExchange",
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Security",
+  "Win32_System_LibraryLoader",
+  "Win32_Graphics_Gdi",
+]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5.9"

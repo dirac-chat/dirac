@@ -41,7 +41,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 notify-rust = "4.6.0"
 tauri = { version = "~2.12.7", features = ["tray-icon"] }
 tauri-plugin-clipboard-manager = "2.5"
-tauri-plugin-single-instance = "2.5.5"
+# Vendored: a start beside a copy that is ending waits for it (see
+# plugins/tauri-plugin-single-instance/VENDOR.md).
+tauri-plugin-single-instance = { path = "plugins/tauri-plugin-single-instance" }
 tauri-plugin-updater = "2.14.1"
 tauri-plugin-window-state = "2.5.0"
 # Resolves the desktop-settings path before the Tauri app exists (the webview

@@ -43,10 +43,41 @@ const TRAY_ID: &str = "main";
 const TRAY_TOGGLE_VISIBILITY_ID: &str = "tray-toggle-visibility";
 const TRAY_CLOSE_TO_TRAY_ID: &str = "tray-close-to-tray";
 
+/// The app is ending, and nothing holds that up any more.
+pub fn mark_ending(app: &AppHandle) {
+    if let Some(state) = app.try_state::<DesktopState>() {
+        state.is_quitting.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Dirac was started again while this copy runs. Shows the window, and says
+/// whether that start is served: not by a copy that is ending, whose window
+/// goes or is gone. Not on the main thread on Linux and macOS.
+pub fn take_second_start(app: &AppHandle) -> bool {
+    // This copy is itself starting, and is about to show its window.
+    let Some(state) = app.try_state::<DesktopState>() else {
+        return true;
+    };
+    if state.is_quitting.load(Ordering::SeqCst) {
+        return false;
+    }
+    if let Err(err) = surface_main_window(app) {
+        eprintln!("failed to surface window from second instance: {err}");
+    }
+    // An answer from the window: by then the main thread has done what it
+    // had to do before, such as closing it.
+    main_window(app)
+        .and_then(|window| window.is_visible())
+        .is_ok()
+        && main_window(app).is_ok()
+        && !state.is_quitting.load(Ordering::SeqCst)
+}
+
 /// As the app ends, once its windows are gone: a launch from now on starts
 /// a new copy rather than being handed to this one, which can no longer
 /// show a window, and the tray icon goes with the windows.
 pub fn let_go_as_the_app_ends(app: &AppHandle) {
+    mark_ending(app);
     tauri_plugin_single_instance::destroy(app);
     let _ = app.remove_tray_by_id(TRAY_ID);
     #[cfg(windows)]

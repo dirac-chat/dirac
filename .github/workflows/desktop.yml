@@ -65,7 +65,9 @@ jobs:
           cargo test --locked --bin dirac --no-run
       - name: Unit tests
         working-directory: src-tauri
-        run: cargo test --locked --bin dirac
+        run: |
+          cargo test --locked --bin dirac
+          cargo test --locked -p tauri-plugin-single-instance
       - name: Notifications against macOS
         if: runner.os == 'macOS'
         timeout-minutes: 5
