@@ -258,6 +258,50 @@ async fn a_slow_homeserver_that_limits_changes_still_has_the_account_online() {
     pair.backend.shutdown().await;
 }
 
+/// Nothing about anybody's presence can be read for longer than a homeserver
+/// keeps a device it does not hear from, first because it fails and then
+/// because it is limited: the account in use stays online all along. Nobody
+/// writes, so nothing but the homeserver's word tells the other.
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_that_fail_or_are_limited_take_nobody_offline() {
+    let mode = Arc::new(AtomicUsize::new(0));
+    let now = mode.clone();
+    let Some(mut pair) = Pair::new(0, "whereabouts-reads", move |seen| {
+        if seen.method != "GET" || !seen.path.contains("/presence/") {
+            return Verdict::Forward;
+        }
+        match now.load(SeqCst) {
+            0 => Verdict::Forward,
+            1 => Verdict::Answer(503, json!({ "errcode": "M_UNKNOWN", "error": "Down" })),
+            _ => Verdict::Answer(
+                429,
+                json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "Slow down", "retry_after_ms": 100_000 }),
+            ),
+        }
+    })
+    .await
+    else {
+        return;
+    };
+    pair.ui.window_in_use(&pair.me.clone()).await;
+    pair.list().await;
+    pair.until_seen("online", 60, "in use").await;
+    // Settled: the first minute reads more often.
+    tokio::time::sleep(Duration::from_secs(35)).await;
+    for (what, number) in [("failing", 1), ("limited", 2)] {
+        mode.store(number, SeqCst);
+        let seen = pair.watch(100).await;
+        mode.store(0, SeqCst);
+        assert!(
+            seen.iter().all(|s| s == "online"),
+            "{what}: {seen:?} {:?}",
+            pair.told()
+        );
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+    pair.backend.shutdown().await;
+}
+
 /// Two Diracs of one account: one runs with nobody at it (the desktop app in
 /// the tray), the other is in use. The account is online, whatever the idle
 /// one says, and never offline when the one in use goes.

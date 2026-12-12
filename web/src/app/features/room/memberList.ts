@@ -68,17 +68,22 @@ export type MemberGroup = 'offline' | 'unknown' | undefined;
  * tags alone, and nobody under "Offline". It starts once everyone in view
  * was answered for, so that the list is laid out once, and stays from then
  * on (`already`), so that no row moves back for a presence that was read
- * again.
+ * again. A homeserver known to say so from another list, or from this one
+ * before it was closed (`keepsPresence`), need not say it again: the list
+ * opens as it was left.
  */
 export const presenceSplitsMembers = (
   presence: ReadonlyMap<string, Presence | undefined>,
   inView: readonly string[],
   ownUserId: string,
-  already: boolean
+  already: boolean,
+  keepsPresence: boolean
 ): boolean =>
   already ||
-  (inView.every((userId) => presence.has(userId)) &&
-    [...presence].some(([userId, state]) => userId !== ownUserId && state === Presence.Offline));
+  (inView.length > 0 &&
+    inView.every((userId) => presence.has(userId)) &&
+    (keepsPresence ||
+      [...presence].some(([userId, state]) => userId !== ownUserId && state === Presence.Offline)));
 
 /**
  * Where a member stands by their presence once the list is split: under

@@ -12,7 +12,12 @@
 //     answers like one with presence off): no "Offline" heading at all, and
 //     Settings say so;
 //   - someone else in the room never said anything about their presence:
-//     not "Offline" either.
+//     not "Offline" either;
+//   - with SILENCE_SECONDS (more than 300, the time a message counts as being
+//     there): the person who wrote last falls silent for that long, while
+//     answers fail, the page hides and shows again, and the list is opened
+//     again: no row moves without a reason, and where the homeserver keeps no
+//     presence, none moves at all.
 //
 // Only Dirac tells the two accounts' presence. It needs what the `app` suite
 // needs, and three accounts. `SECTION_SCREENSHOTS` names a directory for a
@@ -22,6 +27,7 @@ import assert from 'node:assert/strict';
 import { device } from './support/homeserver.mjs';
 import { faultProxy } from './support/faultProxy.mjs';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { readMemberSections } from './support/memberSections.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -31,6 +37,7 @@ if (!homeserver || accounts.length < 3) {
   process.exit(0);
 }
 const CHAT_SECONDS = Number(process.env.CHAT_SECONDS ?? 45);
+const SILENCE_SECONDS = Number(process.env.SILENCE_SECONDS ?? 0);
 const only = process.env.SECTIONS_ONLY ? process.env.SECTIONS_ONLY.split(',') : undefined;
 const PATIENCE = { timeout: 60_000 };
 const browser = await launchBackendBrowser(process.env.BACKEND_TEST_BROWSER ?? 'msedge');
@@ -38,27 +45,7 @@ const failures = [];
 const startedAt = Date.now();
 const clock = () => `${((Date.now() - startedAt) / 1000).toFixed(0)}s`;
 
-/** The member list as it stands: who is listed under which heading. */
-const sectionsOf = (page) =>
-  page.evaluate(() => {
-    const drawer = document.querySelector('[data-testid="members-drawer"]');
-    const rows = [...(drawer?.querySelectorAll('[data-index]') ?? [])].sort(
-      (a, b) => Number(a.getAttribute('data-index')) - Number(b.getAttribute('data-index'))
-    );
-    const sections = [];
-    rows.forEach((row) => {
-      const member = row.querySelector('[data-user-id]');
-      if (!member) {
-        sections.push({ name: (row.textContent ?? '').split(' — ')[0], users: [] });
-        return;
-      }
-      sections.at(-1)?.users.push({
-        id: member.getAttribute('data-user-id'),
-        badge: member.querySelector('[data-presence]')?.getAttribute('data-presence') ?? null,
-      });
-    });
-    return sections;
-  });
+const sectionsOf = (page) => page.evaluate(readMemberSections);
 
 const sectionOf = (sections, userId) =>
   sections.find((section) => section.users.some((user) => user.id === userId))?.name;
@@ -256,6 +243,119 @@ const run = async () => {
     const sections = await sectionsOf(left.page);
     assert.notEqual(sectionOf(sections, quiet.userId), 'Offline');
   });
+
+  if (SILENCE_SECONDS > 0) {
+    await step('silence', async () => {
+      await quiet.send(chat, 'That is all from me');
+      await watch(10, [], { chatting: false });
+      // Every layout the list had: the headings and the rows, in order.
+      const layouts = sides.map(() => []);
+      const badges = sides.map(() => []);
+      const look = async () => {
+        for (const [index, side] of sides.entries()) {
+          // eslint-disable-next-line no-await-in-loop
+          const sections = await sectionsOf(side.page);
+          const layout = sections
+            .map(({ name, users }) => `${name}: ${users.map(({ id }) => names.get(id)).join(' ')}`)
+            .join(' | ');
+          if (layouts[index].at(-1)?.layout !== layout) {
+            layouts[index].push({ at: clock(), layout });
+            console.log(`  ${clock()} ${side.name} sees ${layout}`);
+          }
+          const badge = sections
+            .flatMap(({ users }) => users)
+            .find(({ id }) => id === quiet.userId)?.badge;
+          if (badges[index].at(-1) !== badge) {
+            badges[index].push(badge);
+            console.log(`  ${clock()} ${side.name} sees quiet as ${badge}`);
+          }
+        }
+      };
+      const setVisible = (visible) =>
+        Promise.all(
+          sides.map(({ page }) =>
+            page.evaluate(
+              (state) => {
+                Object.defineProperty(document, 'visibilityState', {
+                  configurable: true,
+                  get: () => state,
+                });
+                Object.defineProperty(document, 'hidden', {
+                  configurable: true,
+                  get: () => state === 'hidden',
+                });
+                document.dispatchEvent(new Event('visibilitychange'));
+              },
+              visible ? 'visible' : 'hidden'
+            )
+          )
+        );
+      const started = Date.now();
+      let looks = 0;
+      while (Date.now() < started + SILENCE_SECONDS * 1000) {
+        const second = (Date.now() - started) / 1000;
+        // By turns of a minute: plain; no answer about presence for a
+        // while; the page hidden for a moment.
+        const part = second % 60;
+        const failing = part >= 20 && part < 32;
+        [mine, theirs].forEach((proxy) => {
+          proxy.faults = failing ? { paths: '/presence/', unavailableShare: 1 } : {};
+        });
+        if (part >= 40 && part < 41) {
+          // eslint-disable-next-line no-await-in-loop
+          await setVisible(false);
+          // eslint-disable-next-line no-await-in-loop
+          await look();
+          // eslint-disable-next-line no-await-in-loop
+          await sides[0].page.waitForTimeout(1_500);
+          // eslint-disable-next-line no-await-in-loop
+          await look();
+          // eslint-disable-next-line no-await-in-loop
+          await setVisible(true);
+        }
+        // eslint-disable-next-line no-await-in-loop
+        await look();
+        looks += 1;
+        // eslint-disable-next-line no-await-in-loop
+        await sides[0].page.waitForTimeout(200);
+      }
+      console.log(`  ${looks} looks in ${SILENCE_SECONDS}s of silence`);
+      await shoot('silence-kept');
+      const settled = layouts.map((seen) => seen.at(-1).layout);
+      // Opened again, it is laid out the same.
+      for (const { page } of sides) {
+        const button = page.getByRole('button', { name: 'Members', exact: true });
+        // eslint-disable-next-line no-await-in-loop
+        await button.click();
+        // eslint-disable-next-line no-await-in-loop
+        await page.getByTestId('members-drawer').waitFor({ ...PATIENCE, state: 'detached' });
+        // eslint-disable-next-line no-await-in-loop
+        await button.click();
+      }
+      await watch(10, [], { chatting: false });
+      await look();
+      assert.deepEqual(
+        layouts.map((seen) => seen.at(-1).layout),
+        settled,
+        'laid out otherwise when opened again'
+      );
+      // The one who fell silent is no longer shown as there.
+      badges.forEach((seen) => assert.notEqual(seen.at(-1), 'online', 'still online'));
+      layouts.forEach((seen, index) => {
+        const told = `${sides[index].name}: ${JSON.stringify(seen)}`;
+        if (!withPresence) {
+          assert.equal(seen.length, 1, `a row moved: ${told}`);
+          assert.doesNotMatch(seen[0].layout, /Offline|Status unknown/, told);
+        } else {
+          // Once, when they stop counting as there, and never back.
+          assert.ok(seen.length <= 2, `rows moved more than once: ${told}`);
+          seen.forEach(({ layout }) =>
+            assert.doesNotMatch(layout, /Offline:[^|]*\b(me|friend)\b/, told)
+          );
+        }
+      });
+    });
+  }
 
   await step('settings', async () => {
     const { page } = left;

@@ -209,8 +209,9 @@ test('the list splits only once the homeserver said of someone else that they ar
   const splits = (
     entries: [string, Presence | undefined][],
     inView = entries.map(([userId]) => userId),
-    already = false
-  ) => presenceSplitsMembers(new Map(entries), inView, me, already);
+    already = false,
+    keepsPresence = false
+  ) => presenceSplitsMembers(new Map(entries), inView, me, already, keepsPresence);
 
   assert.equal(splits([]), false);
   // A homeserver without presence: the account itself, and whoever writes.
@@ -241,4 +242,10 @@ test('the list splits only once the homeserver said of someone else that they ar
   assert.equal(splits([[ada, Presence.Offline]], [ada, bea]), false);
   // Once split, it stays so: nobody moves back for an answer read again.
   assert.equal(splits([[ada, Presence.Online]], [ada], true), true);
+  assert.equal(splits([], [], true), true);
+  // Opened again where the homeserver said so before: laid out as it was,
+  // once there are answers.
+  assert.equal(splits([[ada, undefined]], [ada], false, true), true);
+  assert.equal(splits([[ada, undefined]], [ada, bea], false, true), false);
+  assert.equal(splits([], [], false, true), false);
 });

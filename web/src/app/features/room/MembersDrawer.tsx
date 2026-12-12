@@ -177,6 +177,12 @@ const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   },
 };
 
+/**
+ * The accounts whose homeserver said of someone that they are offline, and so
+ * keeps presence: a list opened again is laid out as it was.
+ */
+const KEEPS_PRESENCE = new Set<string>();
+
 type MembersDrawerProps = {
   roomId: string;
   onClose: () => void;
@@ -282,11 +288,21 @@ function MemberList({
   // Whether the list stands apart those who are offline, from when the
   // homeserver first said so of someone until it turns out to keep none.
   const hasSplit = useRef(false);
+  const keepsNone = ownPresence?.disabled === true;
   const split =
-    !ownPresence?.disabled && presenceSplitsMembers(grouping, inView, ownUserId, hasSplit.current);
+    !keepsNone &&
+    presenceSplitsMembers(
+      grouping,
+      inView,
+      ownUserId,
+      hasSplit.current,
+      KEEPS_PRESENCE.has(ownUserId)
+    );
   useEffect(() => {
     hasSplit.current = split;
-  }, [split]);
+    if (split) KEEPS_PRESENCE.add(ownUserId);
+    else if (keepsNone) KEEPS_PRESENCE.delete(ownUserId);
+  }, [split, keepsNone, ownUserId]);
   const groupOf = useMemo(
     () =>
       split && showPresence && filter === MEMBER_FILTERS[0]

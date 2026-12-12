@@ -41,6 +41,7 @@ import {
   checkAndroidPushWake,
   checkAndroidPushWithoutNotifier,
 } from './support/androidPushWake.mjs';
+import { checkListedAsHere, readMemberSections } from './support/memberSections.mjs';
 
 /** How long each step of a failure's diagnostics may take. */
 const DIAGNOSTIC_WAIT = 15_000;
@@ -1902,6 +1903,19 @@ const run = async () => {
   await phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
   await eventually(async () => (await myPresence()) === 'online', PATIENCE);
   await timeline.getByText('sent from the phone').waitFor(PATIENCE);
+
+  // In the member list, the user of the app and a friend who just wrote,
+  // with a client that tells no presence, are both listed as here.
+  await friend.send(talk, 'here I am');
+  await timeline.getByText('here I am').waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'More options', exact: true }).first().click(PATIENCE);
+  await page.getByTestId('room-menu-members').click(PATIENCE);
+  const members = page.getByTestId('members-drawer');
+  await members.locator('[data-user-id]').first().waitFor(PATIENCE);
+  await checkListedAsHere(() => page.evaluate(readMemberSections), [me.userId, friend.userId]);
+  await shot('5-members');
+  await back();
+  await members.waitFor({ ...PATIENCE, state: 'detached' });
 
   // Notifications: the app shows them itself, natively, also while its page
   // is frozen in the background (the permission was given at sign-in).

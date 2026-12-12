@@ -1312,6 +1312,9 @@ struct Own {
     /// The homeserver limits changes of presence until then: it is told by
     /// its sync alone.
     changes_after: Option<Instant>,
+    /// The homeserver limited a beat that keeps the account: none goes until
+    /// then ([`own_next`]).
+    beats_after: Option<Instant>,
     /// The account this is, for its own row.
     user: Option<OwnedUserId>,
     /// Since when the homeserver has not taken what Dirac tells, with
@@ -2020,8 +2023,7 @@ pub(crate) async fn own_task(active: Arc<Active>, idle_after: Duration) {
                     .filter(|_| wanted != PresenceState::Offline)
                     .map(|at| (at, Beat::LookAgain))
             } else {
-                own_due(&own, wanted, now)
-                    .map(|(at, beat)| (paused.map_or(at, |p| p.max(at)), beat))
+                own_next(&own, wanted, paused, now)
             };
             // The own row turns idle then, also while nothing is told.
             let idle_at = own.idle_at(now);
@@ -2078,13 +2080,13 @@ pub(crate) async fn own_task(active: Arc<Active>, idle_after: Duration) {
                 Beat::Learn => learn_teller(&active).await,
                 Beat::Read => read_own(&active).await,
                 Beat::Marker => {
-                    turn(presence).await;
+                    beat_turn(presence).await;
                     if still_wanted(&active) == PresenceState::Online {
                         send_marker(&active).await;
                     }
                 }
                 Beat::Idle => {
-                    turn(presence).await;
+                    beat_turn(presence).await;
                     if still_wanted(&active) == PresenceState::Unavailable {
                         sync_idle(&active).await;
                     }
@@ -2191,6 +2193,35 @@ fn own_due(own: &Own, wanted: PresenceState, now: Instant) -> Option<(Instant, B
             };
             if beat.0 >= read.0 { read } else { beat }
         }
+    })
+}
+
+/// [`own_due`], with what waits for a pause (`paused`: reads that failed or
+/// were limited) put off until it is over. The beats a homeserver counts on
+/// to keep the account ([`Teller::Change`]) wait only for a limit of their
+/// own: Synapse lets a device go after half a minute without one, whatever
+/// became of the reads of anybody's presence meanwhile.
+fn own_next(
+    own: &Own,
+    wanted: PresenceState,
+    paused: Option<Instant>,
+    now: Instant,
+) -> Option<(Instant, Beat)> {
+    let (at, beat) = own_due(own, wanted, now)?;
+    let free = |at: Instant| own.beats_after.map_or(at, |until| until.max(at));
+    if matches!(beat, Beat::Marker | Beat::Idle) {
+        return Some((free(at), beat));
+    }
+    let held = paused.map_or(at, |until| until.max(at));
+    let keeps = match wanted {
+        _ if own.teller != Some(Teller::Change) || own.deferring || own.read_at.is_none() => None,
+        PresenceState::Online => own.marked_at.map(|at| (at + OWN_BEAT, Beat::Marker)),
+        PresenceState::Unavailable => own.idle_told.map(|at| (at + OWN_BEAT, Beat::Idle)),
+        _ => None,
+    };
+    Some(match keeps {
+        Some((at, beat)) if free(at) < held => (free(at), beat),
+        _ => (held, beat),
     })
 }
 
@@ -2483,7 +2514,9 @@ async fn read_own(active: &Active) {
     let presence = &active.presence;
     let client = &active.client;
     let began = Instant::now();
-    turn(presence).await;
+    if !read_turn(presence).await {
+        return;
+    }
     let wanted = still_wanted(active);
     if wanted == PresenceState::Offline {
         return;
@@ -2651,8 +2684,7 @@ async fn raise(active: &Active, already: bool) {
         // Nobody can see the account's presence: nothing is told.
         return;
     }
-    turn(presence).await;
-    if still_wanted(active) != PresenceState::Online {
+    if !read_turn(presence).await || still_wanted(active) != PresenceState::Online {
         return;
     }
     if let Err(error) = empty_sync(active, "online").await {
@@ -2660,7 +2692,9 @@ async fn raise(active: &Active, already: bool) {
         return;
     }
     let began = Instant::now();
-    turn(presence).await;
+    if !read_turn(presence).await {
+        return;
+    }
     let asked = Instant::now();
     let read = match fetch(&active.client, &active.user_id).await {
         Ok(read) => read,
@@ -2848,7 +2882,7 @@ async fn send_marker(active: &Active) {
                 own.let_go();
                 own.marked_at = Some(now);
             }
-            own_failed(presence, error);
+            beat_failed(presence, error);
         }
     }
 }
@@ -2953,7 +2987,7 @@ async fn sync_idle(active: &Active) {
         }
         Err(error) => {
             presence.own.lock().unwrap().idle_told = Some(now);
-            own_failed(presence, error);
+            beat_failed(presence, error);
         }
     }
 }
@@ -2973,14 +3007,46 @@ fn own_answer(presence: &Presence, user: &UserId, outcome: Outcome) {
 /// Waits until a check may be sent, and counts it: the account's own reads
 /// keep to the pace of the others, and to the pause of a limit.
 async fn turn(presence: &Presence) {
+    while !read_turn(presence).await {
+        let until = presence.schedule.lock().unwrap().paused(Instant::now());
+        if let Some(until) = until {
+            sleep(until.saturating_duration_since(Instant::now())).await;
+        }
+    }
+}
+
+/// [`turn`] for a read or a change of the account's own beats: `false`,
+/// uncounted, when a pause is under way. They do not sit it out, which
+/// would hold the beats after them; they come up again once it is over.
+async fn read_turn(presence: &Presence) -> bool {
     loop {
         let now = Instant::now();
         let free = {
             let mut schedule = presence.schedule.lock().unwrap();
-            let free = schedule
-                .fill
-                .free_at(FILL, now)
-                .max(schedule.paused(now).unwrap_or(now));
+            if schedule.paused(now).is_some() {
+                return false;
+            }
+            let free = schedule.fill.free_at(FILL, now);
+            if free <= now {
+                schedule.fill.record(now);
+            }
+            free
+        };
+        if free <= now {
+            return true;
+        }
+        sleep(free.saturating_duration_since(now)).await;
+    }
+}
+
+/// [`turn`] for a beat that keeps the account ([`own_next`]): it keeps to
+/// the pace, and to no pause of the reads.
+async fn beat_turn(presence: &Presence) {
+    loop {
+        let now = Instant::now();
+        let free = {
+            let mut schedule = presence.schedule.lock().unwrap();
+            let free = schedule.fill.free_at(FILL, now);
             if free <= now {
                 schedule.fill.record(now);
             }
@@ -3078,6 +3144,15 @@ fn own_failed(presence: &Presence, error: BackendError) {
         // let the account go offline for as long.
         own.paused_until = Some(now + backoff(own.failures, FIRST_BACKOFF).min(OWN_BEAT));
     }
+}
+
+/// A beat that keeps the account failed ([`own_failed`]): one the homeserver
+/// limited is sent again when it said.
+fn beat_failed(presence: &Presence, error: BackendError) {
+    if let Outcome::Limited(pause) = outcome_of_error(error.clone()) {
+        presence.own.lock().unwrap().beats_after = Some(Instant::now() + pause);
+    }
+    own_failed(presence, error);
 }
 
 /// Whether a sync changed who is in the room.
@@ -4271,6 +4346,77 @@ mod tests {
         ));
         assert!(!answer(r#"{"errcode":"M_UNRECOGNIZED"}"#, "tuwunel"));
         assert!(!answer("null", "continuwuity"));
+    }
+
+    #[test]
+    fn reads_that_fail_never_hold_the_beats_that_keep_the_account() {
+        let now = Instant::now();
+        let mut own = Own {
+            windows: 1,
+            teller: Some(Teller::Change),
+            read_at: Some(now),
+            marked_at: Some(now + Duration::from_secs(45)),
+            kept: true,
+            ..Own::default()
+        };
+        let beat = now + Duration::from_secs(65);
+        let paused = Some(now + Duration::from_secs(300));
+        let next = |own: &Own, wanted, paused| own_next(own, wanted, paused, now);
+        // The minute's read comes first, unless reads wait: then the marker
+        // goes on time, also once the account is not sure to be kept.
+        assert_eq!(
+            next(&own, PresenceState::Online, None),
+            Some((now + OWN_READ_KEPT, Beat::Read))
+        );
+        for kept in [true, false] {
+            own.kept = kept;
+            assert_eq!(
+                next(&own, PresenceState::Online, paused),
+                Some((beat, Beat::Marker))
+            );
+        }
+        // A pause over before the marker is due holds only the read.
+        assert_eq!(
+            next(
+                &own,
+                PresenceState::Online,
+                Some(now + Duration::from_secs(62))
+            ),
+            Some((now + Duration::from_secs(62), Beat::Read))
+        );
+        // A limit of the marker itself holds it.
+        own.beats_after = Some(now + Duration::from_secs(90));
+        assert_eq!(
+            next(&own, PresenceState::Online, paused),
+            Some((now + Duration::from_secs(90), Beat::Marker))
+        );
+        own.beats_after = None;
+        // Idle alike.
+        own.idle_told = Some(now);
+        assert_eq!(
+            next(&own, PresenceState::Unavailable, paused),
+            Some((now + OWN_BEAT, Beat::Idle))
+        );
+        // A state set by hand is left alone, and the account is read before
+        // anything is told of it.
+        own.deferring = true;
+        assert_eq!(
+            next(&own, PresenceState::Online, paused),
+            Some((now + Duration::from_secs(300), Beat::Read))
+        );
+        own.deferring = false;
+        own.read_at = None;
+        assert_eq!(
+            next(&own, PresenceState::Online, paused),
+            Some((now + Duration::from_secs(300), Beat::Read))
+        );
+        // Elsewhere, nothing is told but after a read.
+        own.read_at = Some(now);
+        own.teller = Some(Teller::Marker);
+        assert_eq!(
+            next(&own, PresenceState::Online, paused),
+            Some((now + Duration::from_secs(300), Beat::Read))
+        );
     }
 
     #[test]

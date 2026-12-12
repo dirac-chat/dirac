@@ -136,7 +136,7 @@ With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both c
 | sign-out | `node tests/sign-out.browser.mjs` | 8096 | `SIGN_OUT_TEST_URL` | `SIGN_OUT_TEST_BROWSER` |
 | mark-read | `node tests/mark-read.browser.mjs` | 8096 (and a free port for its proxy) | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (two) |
 | media-filter | `node tests/media-filter.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
-| member sections | `node tests/member-sections.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `CHAT_SECONDS`, `SECTIONS_ONLY`, `SECTION_SCREENSHOTS` |
+| member sections | `node tests/member-sections.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `CHAT_SECONDS`, `SILENCE_SECONDS`, `SECTIONS_ONLY`, `SECTION_SCREENSHOTS` |
 | members | `node tests/members.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
 | message-edit | `npm run test:message-edit:browser` | 8082 | `EDITOR_TEST_URL` | `EDITOR_TEST_BROWSER` |
 | mobile-surfaces | `node tests/mobile-surfaces.browser.mjs` | 8085 | `MOBILE_SURFACES_TEST_URL` | `MOBILE_SURFACES_TEST_BROWSER`, `MOBILE_SURFACES_SCREENSHOT` |

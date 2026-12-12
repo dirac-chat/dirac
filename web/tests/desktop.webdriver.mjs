@@ -43,6 +43,7 @@ import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 import { startNotificationServer } from './support/notificationServer.mjs';
 import { askWindowToClose } from './support/x11.mjs';
 import { checkStarts } from './support/desktopStart.mjs';
+import { checkListedAsHere, readMemberSections } from './support/memberSections.mjs';
 
 const app = process.env.DIRAC_APP;
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -1605,6 +1606,23 @@ const run = async () => {
   // A call in a room: Element Call in the app's own webview, with media.
   await js('location.hash = arguments[0]', `#/home/${encodeURIComponent(talk)}/`);
   await waitFor('[data-testid="room-call"]');
+
+  // In the member list, the user of the app and a friend who just wrote,
+  // with a client that tells no presence, are both listed as here.
+  await friend.send(talk, 'here I am');
+  await eventually(() => timelineHas('here I am'), { ...PATIENCE, what: "the friend's message" });
+  const listed = await exists('[data-testid="members-drawer"]');
+  if (!listed) await click('button[aria-label="Members"]');
+  await waitFor('[data-testid="members-drawer"] [data-user-id]');
+  // Nobody touches the window here for longer than the suite's idle time.
+  await checkListedAsHere(
+    () => js(`return (${readMemberSections})()`),
+    [me.userId, friend.userId],
+    { badges: ['online', 'unavailable'] }
+  );
+  await shot('6-members');
+  if (!listed) await click('button[aria-label="Members"]');
+
   // What the webview offers a call, for when it fails.
   const probe = () =>
     session.executeAsync(`
