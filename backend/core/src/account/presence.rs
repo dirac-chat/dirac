@@ -342,6 +342,9 @@ impl Known {
 #[derive(Default)]
 struct Entry {
     known: Option<Known>,
+    /// When the homeserver last had them online or idle itself, in
+    /// milliseconds since the epoch.
+    there_ts: Option<u64>,
     /// When the last answer came.
     answered: Option<Instant>,
     /// When the user was last asked about, answered or not: any later look
@@ -425,9 +428,13 @@ struct Schedule {
     /// The homeserver keeps no presence: nobody else is asked about.
     disabled: bool,
     uses: u64,
-    /// Until when someone counts as there ([`ACTIVE_FOR`]), for those seen
-    /// doing something since the homeserver last had them there itself.
-    active: HashMap<OwnedUserId, Instant>,
+    /// Until when someone counts as there ([`ACTIVE_FOR`]), and since when
+    /// that is known, for those seen doing something since the homeserver
+    /// last had them there itself.
+    active: HashMap<OwnedUserId, (Instant, Instant)>,
+    /// The time of the latest thing each did that counted, in the last
+    /// [`ACTIVE_FOR`]: one that comes again counts for nothing.
+    did: HashMap<OwnedUserId, u64>,
     /// The account itself, as this Dirac has it ([`Own::row`]): its own row
     /// never waits for, nor follows, an answer that takes it for gone.
     own: Option<(OwnedUserId, PresenceState)>,
@@ -694,20 +701,35 @@ impl Schedule {
             Outcome::Disabled => unreachable!("handled above"),
         }
         let now_known = entry.known.clone();
-        if let (Some(was), Some(known)) = (&was, &now_known)
-            && let Some(at) = known.active_since(was)
-        {
-            self.count_active(user, at, now);
-        }
-        if now_known.as_ref().is_some_and(|k| {
+        let there = |k: &Known| {
             matches!(
                 k.presence,
                 PresenceState::Online | PresenceState::Unavailable
             )
-        }) {
+        };
+        let asked = entry.attempted;
+        if now_known.as_ref().is_some_and(there) {
+            entry.there_ts = Some(now_ms());
             // The homeserver has them there itself: when it takes them for
             // gone later, they went.
             self.active.remove(user);
+        } else if was.as_ref().is_some_and(there)
+            && now_known
+                .as_ref()
+                .is_some_and(|k| k.presence == PresenceState::Offline)
+            && self
+                .active
+                .get(user)
+                .is_some_and(|(_, since)| asked.is_some_and(|asked| asked >= *since))
+        {
+            // It had them there and, asked after what they did, says that
+            // they went.
+            self.active.remove(user);
+        }
+        if let (Some(was), Some(known)) = (&was, &now_known)
+            && let Some(at) = known.active_since(was)
+        {
+            self.count_active(user, at, now);
         }
         let entry = &self.entries[user];
         let after = entry.known.clone().map(|k| (k, entry.stale));
@@ -747,7 +769,7 @@ impl Schedule {
             }
             (Some((_, state)), _) => *state,
             (None, None | Some(PresenceState::Offline | PresenceState::Unknown))
-                if self.active.get(user).is_some_and(|until| *until > now) =>
+                if self.active.get(user).is_some_and(|(until, _)| *until > now) =>
             {
                 PresenceState::Online
             }
@@ -771,19 +793,34 @@ impl Schedule {
         let Some(left) = ACTIVE_FOR.checked_sub(ago).filter(|left| !left.is_zero()) else {
             return;
         };
-        let until = self.active.entry(user.to_owned()).or_insert(now);
+        let (until, since) = self.active.entry(user.to_owned()).or_insert((now, now));
         *until = (*until).max(now + left);
+        *since = now;
     }
 
     /// Someone did something, each at the time given: what that changes of
-    /// what is shown.
+    /// what is shown. The same thing counts once, however often a sync or a
+    /// list brings it, and one read back from a room's `history` only if the
+    /// homeserver has not had them there since: who wrote, and then went,
+    /// is gone.
     fn seen_active(
         &mut self,
         users: impl IntoIterator<Item = (OwnedUserId, u64)>,
+        history: bool,
         now: Instant,
     ) -> Vec<UserPresence> {
+        let oldest = now_ms().saturating_sub(ACTIVE_FOR.as_millis() as u64);
+        self.did.retain(|_, at| *at >= oldest);
         let mut changed = Vec::new();
         for (user, at) in users {
+            let there_ts = self.entries.get(&user).and_then(|entry| entry.there_ts);
+            if at < oldest
+                || self.did.get(&user).is_some_and(|did| *did >= at)
+                || (history && there_ts.is_some_and(|there| there >= at))
+            {
+                continue;
+            }
+            self.did.insert(user.clone(), at);
             let before = self.shown(&user, now).map(|shown| shown.presence);
             self.count_active(&user, at, now);
             let after = self.shown(&user, now);
@@ -801,7 +838,7 @@ impl Schedule {
         let over: Vec<OwnedUserId> = self
             .active
             .iter()
-            .filter(|(_, until)| **until <= now)
+            .filter(|(_, (until, _))| *until <= now)
             .map(|(user, _)| user.clone())
             .collect();
         for user in over {
@@ -817,7 +854,7 @@ impl Schedule {
             });
             self.pending.push(shown);
         }
-        self.active.values().min().copied()
+        self.active.values().map(|(until, _)| *until).min()
     }
 
     /// Takes what this Dirac knows of the account itself, and returns its
@@ -1580,13 +1617,14 @@ impl Presence {
     }
 
     /// These users did something, each at the time given (milliseconds
-    /// since the epoch).
-    fn seen_active(&self, users: impl IntoIterator<Item = (OwnedUserId, u64)>) {
+    /// since the epoch), just now or in a room's `history`
+    /// ([`Schedule::seen_active`]).
+    fn seen_active(&self, users: impl IntoIterator<Item = (OwnedUserId, u64)>, history: bool) {
         let changed = self
             .schedule
             .lock()
             .unwrap()
-            .seen_active(users, Instant::now());
+            .seen_active(users, history, Instant::now());
         if changed.is_empty() {
             return;
         }
@@ -1739,7 +1777,7 @@ pub(crate) async fn activity_task(active: Arc<Active>) {
                     *latest = (*latest).max(at);
                 }
                 seen.remove(&active.user_id);
-                presence.seen_active(seen);
+                presence.seen_active(seen, false);
             }
             // What was missed is in the events a list starts from.
             Err(broadcast::error::RecvError::Lagged(_)) => {}
@@ -1772,6 +1810,7 @@ async fn roster(room: &Room, presence: &Presence) -> Vec<OwnedUserId> {
                 .take(RECENT_EVENTS)
                 .filter_map(|event| deed(event.raw().json().get()))
                 .filter(|(user, _)| user != room.own_user_id()),
+            true,
         );
         let mut seen = HashSet::new();
         for event in events.iter().rev().take(RECENT_EVENTS) {
@@ -4201,15 +4240,23 @@ mod tests {
         schedule.answered(&user(0), said(PresenceState::Offline, Some(5)), now);
         // Long ago, as when a list catches up: nothing.
         let old = now_ms() - ACTIVE_FOR.as_millis() as u64 - 1000;
-        assert!(schedule.seen_active([(user(0), old)], now).is_empty());
-        let shown = schedule.seen_active([(user(0), now_ms()), (user(1), now_ms())], now);
+        assert!(
+            schedule
+                .seen_active([(user(0), old)], false, now)
+                .is_empty()
+        );
+        let shown = schedule.seen_active([(user(0), now_ms()), (user(1), now_ms())], false, now);
         assert_eq!(shown.len(), 2);
         assert!(shown.iter().all(|s| s.presence == PresenceState::Online));
         // The homeserver goes on as before: still there.
         schedule.answered(&user(0), said(PresenceState::Offline, Some(5)), now);
         assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Online));
         // More of the same changes nothing on screen.
-        assert!(schedule.seen_active([(user(0), now_ms())], now).is_empty());
+        assert!(
+            schedule
+                .seen_active([(user(0), now_ms())], false, now)
+                .is_empty()
+        );
         // Nothing more: the homeserver's answer again, or nothing known.
         let later = now + ACTIVE_FOR + Duration::from_secs(1);
         assert_eq!(schedule.let_go(later), None);
@@ -4226,10 +4273,83 @@ mod tests {
     fn someone_the_homeserver_saw_there_goes_when_it_says_so() {
         let now = Instant::now();
         let mut schedule = Schedule::default();
-        schedule.seen_active([(user(0), now_ms())], now);
+        schedule.seen_active([(user(0), now_ms())], false, now);
         schedule.answered(&user(0), said(PresenceState::Online, Some(5)), now);
         schedule.answered(&user(0), said(PresenceState::Offline, Some(5)), now);
         assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Offline));
+    }
+
+    #[test]
+    fn someone_who_wrote_and_then_went_is_gone() {
+        let now = Instant::now();
+        let wrote = now_ms() - 60_000;
+        let mut schedule = Schedule::default();
+        let offline = || said(PresenceState::Offline, Some(5));
+        // They wrote, the homeserver had them there since, and the list
+        // reads the room's events again before or after it says they went.
+        assert_eq!(
+            schedule
+                .seen_active([(user(0), wrote)], false, now)
+                .first()
+                .map(|s| s.presence),
+            Some(PresenceState::Online)
+        );
+        schedule.answered(&user(0), said(PresenceState::Unavailable, Some(5)), now);
+        schedule.seen_active([(user(0), wrote)], true, now);
+        schedule.answered(&user(0), offline(), now);
+        assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Offline));
+        for history in [true, false] {
+            assert!(
+                schedule
+                    .seen_active([(user(0), wrote)], history, now)
+                    .is_empty()
+            );
+        }
+        // An older message no sync brought tells nothing new either.
+        assert!(
+            schedule
+                .seen_active([(user(0), wrote + 1)], true, now)
+                .is_empty()
+        );
+        // A new one does.
+        schedule.seen_active([(user(0), now_ms() + 1)], false, now);
+        assert_eq!(state_shown(&schedule, 0, now), Some(PresenceState::Online));
+    }
+
+    #[test]
+    fn someone_who_goes_right_after_writing_is_gone_once_asked_about() {
+        let now = Instant::now();
+        let second = Duration::from_secs(1);
+        let mut schedule = Schedule::default();
+        schedule.sent(&user(0), Kind::Fill, now);
+        schedule.answered(&user(0), said(PresenceState::Online, Some(5)), now);
+        // Asked before the message came: the answer may be older than it.
+        schedule.sent(&user(0), Kind::Recheck, now + second);
+        schedule.seen_active([(user(0), now_ms())], false, now + second * 2);
+        let mut early = std::mem::take(&mut schedule);
+        early.answered(
+            &user(0),
+            said(PresenceState::Offline, Some(5)),
+            now + second * 3,
+        );
+        assert_eq!(
+            state_shown(&early, 0, now + second * 3),
+            Some(PresenceState::Online)
+        );
+        // Asked after it: they went.
+        schedule.sent(&user(0), Kind::Fill, now);
+        schedule.answered(&user(0), said(PresenceState::Online, Some(5)), now);
+        schedule.seen_active([(user(0), now_ms())], false, now + second);
+        schedule.sent(&user(0), Kind::Recheck, now + second * 2);
+        schedule.answered(
+            &user(0),
+            said(PresenceState::Offline, Some(5)),
+            now + second * 3,
+        );
+        assert_eq!(
+            state_shown(&schedule, 0, now + second * 3),
+            Some(PresenceState::Offline)
+        );
     }
 
     #[test]

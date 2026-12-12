@@ -376,10 +376,19 @@ const run = async (page) => {
   const shownAway = Date.now() - changed;
   await friendPresence.set('offline');
   changed = Date.now();
-  await eventually(
-    async () => (await row(friend.userId).locator('[data-presence]').count()) === 0,
-    PRESENCE_PATIENCE
-  );
+  try {
+    await eventually(
+      async () => (await row(friend.userId).locator('[data-presence]').count()) === 0,
+      PRESENCE_PATIENCE
+    );
+  } catch {
+    const badge = await row(friend.userId)
+      .locator('[data-presence]')
+      .first()
+      .getAttribute('data-presence');
+    const said = await friend.get(`/presence/${encodeURIComponent(friend.userId)}/status`);
+    assert.fail(`still shown ${badge} once offline; the homeserver says ${JSON.stringify(said)}`);
+  }
   console.log(
     `presence shown after a change: away ${shownAway} ms, offline ${Date.now() - changed} ms`
   );
