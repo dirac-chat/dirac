@@ -5,12 +5,14 @@
 //! `Dirac-Stage-Id` header, and every request but the last carries
 //! `Dirac-Stage-More: 1`. The parts go to a file on disk, readable by the
 //! server alone, which the backend reads and deletes when a command takes
-//! it. What a browser never finished is gone at the next start.
+//! it. A file whose request a browser gives up is deleted at once, and one
+//! that no further part came for within a day with the next file.
 
 use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -29,11 +31,33 @@ const MAX_PART: usize = 9 * 1024 * 1024;
 /// The most one file may hold.
 const MAX_FILE: u64 = 8 * 1024 * 1024 * 1024;
 
+/// How long a file waits for its next part.
+const PART_WITHIN: Duration = Duration::from_secs(24 * 60 * 60);
+
 struct Partial {
     /// The session that started it, which alone may add to it.
     owner: String,
-    path: PathBuf,
+    file: Unfinished,
     size: u64,
+    /// When its last part came.
+    at: Instant,
+}
+
+/// A file still being sent, deleted when it is dropped before it is whole.
+struct Unfinished(PathBuf);
+
+impl Unfinished {
+    fn whole(mut self) -> PathBuf {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if !self.0.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
 }
 
 pub struct Staging {
@@ -51,6 +75,13 @@ impl Staging {
             dir,
             partial: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Forgets the files whose next part has not come for `age`, as those of
+    /// a tab closed between two parts.
+    fn forget_older_than(&self, age: Duration) {
+        let mut partial = self.partial.lock().unwrap();
+        partial.retain(|_, file| file.at.elapsed() < age);
     }
 }
 
@@ -94,11 +125,12 @@ pub(crate) async fn route(
     };
     let owner = Auth::session_key(&token);
     let staging = &server.stage;
-    let (id, path, mut size, append) = match id {
+    let (id, staged, mut size, append) = match id {
         None => {
+            staging.forget_older_than(PART_WITHIN);
             let id = format!("server-{}", crate::auth::random_token());
-            let path = staging.dir.join(&id);
-            (id, path, 0, false)
+            let staged = Unfinished(staging.dir.join(&id));
+            (id, staged, 0, false)
         }
         Some(id) => {
             let taken = {
@@ -109,7 +141,7 @@ pub(crate) async fn route(
                 }
             };
             match taken {
-                Some(p) => (id, p.path, p.size, true),
+                Some(p) => (id, p.file, p.size, true),
                 None => return refuse(StatusCode::NOT_FOUND, "no such file is being sent"),
             }
         }
@@ -124,7 +156,7 @@ pub(crate) async fn route(
         }
         #[cfg(unix)]
         options.mode(0o600);
-        options.open(&path).await
+        options.open(&staged.0).await
     };
     let mut file = match file {
         Ok(file) => file,
@@ -163,23 +195,62 @@ pub(crate) async fn route(
         .err()
         .map(|_| (StatusCode::INTERNAL_SERVER_ERROR, "could not keep the file")))
     {
-        let _ = tokio::fs::remove_file(&path).await;
         return refuse(status, why);
     }
     if more {
-        staging
-            .partial
-            .lock()
-            .unwrap()
-            .insert(id.clone(), Partial { owner, path, size });
+        let partial = Partial {
+            owner,
+            file: staged,
+            size,
+            at: Instant::now(),
+        };
+        staging.partial.lock().unwrap().insert(id.clone(), partial);
     } else {
         tracing::debug!(%id, size, "staged a file");
         // The backend reads it when a command takes it, and deletes it then.
-        server.host.put_copy(id.clone(), path);
+        server.host.put_copy(id.clone(), staged.whole());
     }
     answer(
         StatusCode::OK,
         serde_json::json!({ "id": id }).to_string(),
         true,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_nobody_finishes_leaves_the_disk() {
+        let dir = std::env::temp_dir().join(format!("dirac-stage-{}", std::process::id()));
+        let staging = Staging::new(dir.clone()).unwrap();
+        let file = |name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, b"part").unwrap();
+            Unfinished(path)
+        };
+        // Its request was given up.
+        drop(file("given-up"));
+        assert!(!dir.join("given-up").exists());
+        // Its next part never came.
+        let waiting = Partial {
+            owner: "session".to_owned(),
+            file: file("waiting"),
+            size: 4,
+            at: Instant::now(),
+        };
+        staging
+            .partial
+            .lock()
+            .unwrap()
+            .insert("waiting".to_owned(), waiting);
+        staging.forget_older_than(PART_WITHIN);
+        assert!(dir.join("waiting").exists());
+        staging.forget_older_than(Duration::ZERO);
+        assert!(!dir.join("waiting").exists());
+        // A whole one stays for the command that takes it.
+        assert!(file("whole").whole().exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
