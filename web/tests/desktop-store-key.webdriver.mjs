@@ -156,15 +156,20 @@ const loginPage = (what) =>
 
 const signIn = async () => {
   await loginPage('the login page');
-  await js('location.hash = arguments[0]', `#/login/${encodeURIComponent(homeserver)}/`);
+  // The app may still go to its default homeserver's page after this: asked
+  // for again until the form is this homeserver's.
+  const page = `#/login/${encodeURIComponent(homeserver)}/`;
   await eventually(
     () =>
       js(
-        `const user = document.querySelector('input[name="usernameInput"]');
-         const server = Array.from(document.querySelectorAll('input'))
-           .some((input) => input.value === arguments[0]);
-         return !!user && server && !document.body.innerText.includes('Looking for homeserver');`,
-        homeserver
+        `const [server, page] = arguments;
+         const shown = Array.from(document.querySelectorAll('input, button'))
+           .some((el) => el.value === server || el.textContent.trim() === server);
+         if (!shown && location.hash !== page) location.hash = page;
+         return shown && !!document.querySelector('input[name="usernameInput"]') &&
+           !document.body.innerText.includes('Looking for homeserver');`,
+        homeserver,
+        page
       ),
     { what: "the homeserver's login form" }
   );
@@ -522,7 +527,18 @@ const run = async () => {
   const signedIn = await devices();
   const copied = [appData, ...platform.snapshots];
   const copyOf = (dir) => `${dir}-plain-copy`;
-  copied.forEach((dir) => cpSync(dir, copyOf(dir), { recursive: true }));
+  // WebKit's processes outlive the app by a moment and remove their journals:
+  // a copy one of those went missing under is made again.
+  await eventually(
+    () => {
+      copied.forEach((dir) => {
+        rmSync(copyOf(dir), { recursive: true, force: true });
+        cpSync(dir, copyOf(dir), { recursive: true });
+      });
+      return true;
+    },
+    { ...PATIENCE, what: 'the copy of the data folder' }
+  );
   if (update) {
     stage('install the update');
     await installOver(update, app);
