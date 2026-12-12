@@ -27,8 +27,28 @@ permissions:
 jobs:
   prepare-web:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     steps:
-      - run: 'true'
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # The backend's build script checks the web client's Element Call page with
+      # the web client's own dependencies.
+      - name: Install the web client's dependencies
+        run: npm ci --prefix web
+      - uses: ./.github/actions/backend-web
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-smoke-wasm-${{ github.run_attempt }}
+          path: web/backend-pkg
+          if-no-files-found: error
+          retention-days: 1
 
   fixture:
     if: inputs.mode != 'mac-bundle'
@@ -153,14 +173,28 @@ jobs:
           $app = Join-Path $dir 'Dirac.exe'
           if (!(Test-Path -LiteralPath $app)) { throw 'Installed Dirac.exe is missing' }
           "SMOKE_APP=$app" >> $env:GITHUB_ENV
+      - uses: Swatinem/rust-cache@v2
+        if: runner.os == 'macOS'
+        with: { workspaces: src-tauri, cache-on-failure: true }
+      - if: runner.os == 'macOS'
+        run: npm ci --prefix web
       - uses: actions/download-artifact@v8
         if: runner.os == 'macOS'
-        with: { name: probe-mac, path: '${{ runner.temp }}/probe', run-id: 48948528442, github-token: '${{ github.token }}' }
+        with:
+          name: desktop-smoke-wasm-${{ github.run_attempt }}
+          path: web/backend-pkg
       - if: runner.os == 'macOS'
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
         run: |
-          ditto -x -k "$RUNNER_TEMP/probe/Dirac.zip" "$RUNNER_TEMP"
+          npm run tauri build -- --config scripts/desktop-smoke/tauri.conf.json --bundles app
+          ditto src-tauri/target/release/bundle/macos/Dirac.app "$RUNNER_TEMP/Dirac.app"
           codesign --verify --deep --strict "$RUNNER_TEMP/Dirac.app"
           echo "SMOKE_APP=$RUNNER_TEMP/Dirac.app" >> "$GITHUB_ENV"
+          ditto -c -k --keepParent "$RUNNER_TEMP/Dirac.app" "$RUNNER_TEMP/Dirac.zip"
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'macOS'
+        with: { name: probe-mac, path: '${{ runner.temp }}/Dirac.zip', retention-days: 1 }
       - name: Install the matching Windows WebView2 driver
         if: runner.os == 'Windows'
         run: |
@@ -260,7 +294,6 @@ jobs:
           launchctl bootstrap "gui/$(id -u)" "$agent" || launchctl load -w "$agent" || true
           for i in $(seq 20); do pgrep -x NotificationCenter && break; sleep 1; done
           pgrep -x NotificationCenter || { open /System/Library/CoreServices/NotificationCenter.app; sleep 5; pgrep -lf NotificationCenter || true; }
-          defaults write chat.dirac NSAppSleepDisabled -bool YES
           open --env RUST_LOG=info,dirac_core=debug,matrix_sdk::sliding_sync=debug,matrix_sdk::http_client=debug --stdout "$RUNNER_TEMP/dirac.log" --stderr "$RUNNER_TEMP/dirac.log" "$SMOKE_APP"
           "$SMOKE_APPIUM" --address 127.0.0.1 --port 4444 --log-level error \
             > "$RUNNER_TEMP/desktop-smoke-appium.log" 2>&1 &
