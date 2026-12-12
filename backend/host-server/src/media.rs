@@ -21,7 +21,9 @@
 
 use std::{
     collections::{HashMap, VecDeque},
+    panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -33,10 +35,7 @@ use dirac_core::{
     Backend, MediaOwner, Within,
     protocol::{BackendError, ErrorCode},
 };
-use futures_util::{
-    FutureExt,
-    future::{BoxFuture, Shared},
-};
+use futures_util::{FutureExt, future::BoxFuture};
 use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     ruma::{
@@ -46,11 +45,19 @@ use matrix_sdk::{
     },
 };
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use tokio::sync::watch;
 
 /// Bodies kept in memory for the requests that come in a row for one file,
 /// as a video's do while it plays and seeks.
 const CACHED_BODIES: usize = 8;
 const CACHED_BYTES: usize = 512 * 1024 * 1024;
+/// How long a fetch goes on once no request waits for it: a video that seeks
+/// gives one request up for the next, a closed tab asks no more.
+const ABANDONED_AFTER: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(5)
+};
 /// The status of a file larger than the page asked for (`within`).
 const TOO_LARGE: u16 = 413;
 /// The status of the media of a message deleted while the server ran.
@@ -62,13 +69,32 @@ const QUEUED_MEDIA_SERVER: &str = "send-queue.localhost";
 type Fetched = Result<Arc<Vec<u8>>, (u16, String)>;
 
 /// Recent bodies, and fetches under way that several requests wait on.
+///
+/// Each fetch runs on its own, never in a request that waits for it: a
+/// browser gives requests up at any moment (a tab closes while its pictures
+/// load), and a fetch left half done without anybody to go on with it would
+/// keep what it holds of the media store from every other one.
+#[derive(Clone, Default)]
+pub struct Cache(Arc<Bodies>);
+
+/// What a [`Cache`] holds.
 #[derive(Default)]
-pub struct Cache {
+pub struct Bodies {
     kept: Mutex<VecDeque<(String, Arc<Vec<u8>>)>>,
-    fetching: Mutex<HashMap<String, Shared<BoxFuture<'static, Fetched>>>>,
+    /// Where the answer of each fetch under way comes. Who waits for it
+    /// subscribes while holding this lock.
+    fetching: Mutex<HashMap<String, Arc<watch::Sender<Option<Fetched>>>>>,
 }
 
-impl Cache {
+impl std::ops::Deref for Cache {
+    type Target = Bodies;
+
+    fn deref(&self) -> &Bodies {
+        &self.0
+    }
+}
+
+impl Bodies {
     fn kept(&self, key: &str) -> Option<Arc<Vec<u8>>> {
         let mut kept = self.kept.lock().unwrap();
         let at = kept.iter().position(|(k, _)| k == key)?;
@@ -101,39 +127,100 @@ impl Cache {
                 .map_or((address, None), |(p, q)| (p, Some(q)));
             parse(path, query).is_ok_and(|media| mxc_of(&media.request.source) == uri)
         };
+        // A fetch under way still answers who waits, and is not kept.
+        self.fetching.lock().unwrap().retain(|k, _| !of(k));
         self.kept.lock().unwrap().retain(|(k, _)| !of(k));
     }
 
     /// Forgets what is kept of an account's media.
     fn forget_account(&self, account: &str) {
         let prefix = format!("{account}\n");
+        self.fetching
+            .lock()
+            .unwrap()
+            .retain(|k, _| !k.starts_with(&prefix));
         self.kept
             .lock()
             .unwrap()
             .retain(|(k, _)| !k.starts_with(&prefix));
     }
+}
 
+impl Cache {
+    /// The body at `key`: kept, being fetched, or fetched now with `fetch`.
     async fn get_or_fetch(
         &self,
         key: String,
         fetch: impl FnOnce() -> BoxFuture<'static, Fetched>,
     ) -> Fetched {
-        if let Some(body) = self.kept(&key) {
-            return Ok(body);
-        }
-        let shared = {
+        let mut answer = {
             let mut fetching = self.fetching.lock().unwrap();
-            fetching
-                .entry(key.clone())
-                .or_insert_with(|| fetch().shared())
-                .clone()
+            if let Some(body) = self.kept(&key) {
+                return Ok(body);
+            }
+            match fetching.get(&key) {
+                Some(under_way) => under_way.subscribe(),
+                None => {
+                    let (sender, answer) = watch::channel(None);
+                    let sender = Arc::new(sender);
+                    fetching.insert(key.clone(), sender.clone());
+                    tokio::spawn(self.clone().run(key, sender, fetch()));
+                    answer
+                }
+            }
         };
-        let fetched = shared.await;
-        self.fetching.lock().unwrap().remove(&key);
-        if let Ok(body) = &fetched {
-            self.keep(&key, body.clone());
-        }
+        let fetched = answer.wait_for(Option::is_some).await;
         fetched
+            .ok()
+            .and_then(|fetched| fetched.clone())
+            .unwrap_or_else(|| Err((502, "the fetch stopped".to_owned())))
+    }
+
+    /// Runs `fetch` until it is done and keeps its body, or stops it once
+    /// nobody has waited for it for a while.
+    async fn run(
+        self,
+        key: String,
+        answer: Arc<watch::Sender<Option<Fetched>>>,
+        fetch: BoxFuture<'static, Fetched>,
+    ) {
+        let ours = |fetching: &HashMap<_, Arc<_>>| {
+            fetching
+                .get(&key)
+                .is_some_and(|under_way| Arc::ptr_eq(under_way, &answer))
+        };
+        // Dropped with this task, and with it whatever the fetch holds.
+        let mut fetch = AssertUnwindSafe(fetch).catch_unwind();
+        let fetched = loop {
+            let abandoned = async {
+                answer.closed().await;
+                tokio::time::sleep(ABANDONED_AFTER).await;
+            };
+            tokio::select! {
+                fetched = &mut fetch => break fetched,
+                () = abandoned => {
+                    let mut fetching = self.fetching.lock().unwrap();
+                    if answer.receiver_count() == 0 {
+                        if ours(&fetching) {
+                            fetching.remove(&key);
+                        }
+                        return;
+                    }
+                }
+            }
+        };
+        let fetched =
+            fetched.unwrap_or_else(|_| Err((502, "the file could not be read".to_owned())));
+        {
+            let mut fetching = self.fetching.lock().unwrap();
+            if ours(&fetching) {
+                fetching.remove(&key);
+                if let Ok(body) = &fetched {
+                    self.keep(&key, body.clone());
+                }
+            }
+        }
+        answer.send_replace(Some(fetched));
     }
 }
 
@@ -648,6 +735,107 @@ mod tests {
             (String::new(), Some("the hash differs".to_owned()))
         );
         assert_eq!(sent(vec![]).await, (String::new(), None));
+    }
+
+    /// A fetch that takes the one `store` first, as the media store's
+    /// connections are taken, and then waits for `come`.
+    fn held_fetch(
+        store: &Arc<tokio::sync::Mutex<()>>,
+        come: &Arc<tokio::sync::Semaphore>,
+    ) -> BoxFuture<'static, Fetched> {
+        let (store, come) = (store.clone(), come.clone());
+        async move {
+            let _held = store.lock_owned().await;
+            let _came = come.acquire_owned().await.unwrap();
+            Ok(Arc::new(b"pixels".to_vec()))
+        }
+        .boxed()
+    }
+
+    /// What a request for `key` gets, when it is answered at all.
+    async fn answered(cache: &Cache, key: &str, fetch: BoxFuture<'static, Fetched>) -> Fetched {
+        let request = cache.get_or_fetch(key.to_owned(), || fetch);
+        tokio::time::timeout(Duration::from_secs(10), request)
+            .await
+            .unwrap_or_else(|_| panic!("the request for {key} is never answered"))
+    }
+
+    /// A request for `key` that the browser gives up while it is fetched.
+    async fn given_up(cache: &Cache, key: &str, fetch: BoxFuture<'static, Fetched>) {
+        let request = cache.get_or_fetch(key.to_owned(), || fetch);
+        tokio::time::timeout(Duration::from_millis(20), request)
+            .await
+            .expect_err("the request was answered before it was given up");
+    }
+
+    #[tokio::test]
+    async fn a_request_given_up_holds_up_no_other() {
+        let cache = Cache::default();
+        let store = Arc::new(tokio::sync::Mutex::new(()));
+        let (never, now) = (
+            Arc::new(tokio::sync::Semaphore::new(0)),
+            Arc::new(tokio::sync::Semaphore::new(1)),
+        );
+        // Its file never comes: stopped, it gives the store back.
+        given_up(&cache, "closed", held_fetch(&store, &never)).await;
+        assert!(
+            answered(&cache, "another", held_fetch(&store, &now))
+                .await
+                .is_ok()
+        );
+        assert!(
+            answered(&cache, "closed", held_fetch(&store, &now))
+                .await
+                .is_ok()
+        );
+        assert!(cache.fetching.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_body_that_comes_after_its_request_was_given_up_is_kept_once() {
+        let cache = Cache::default();
+        let store = Arc::new(tokio::sync::Mutex::new(()));
+        let come = Arc::new(tokio::sync::Semaphore::new(0));
+        given_up(&cache, "closed", held_fetch(&store, &come)).await;
+        come.add_permits(1);
+        // The fetch ends by itself: done and kept, or stopped. Nothing of it
+        // stays among those under way.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !cache.fetching.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a finished fetch stays");
+        assert!(cache.kept.lock().unwrap().len() <= 1);
+        assert!(store.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn requests_for_one_file_share_its_fetch() {
+        let cache = Cache::default();
+        let store = Arc::new(tokio::sync::Mutex::new(()));
+        let come = Arc::new(tokio::sync::Semaphore::new(0));
+        let open = || async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            come.add_permits(1);
+        };
+        let second = || panic!("the file is fetched twice");
+        let (one, two, ()) = tokio::join!(
+            cache.get_or_fetch("file".to_owned(), || held_fetch(&store, &come)),
+            cache.get_or_fetch("file".to_owned(), second),
+            open()
+        );
+        assert!(Arc::ptr_eq(&one.unwrap(), &two.unwrap()));
+        assert!(cache.get_or_fetch("file".to_owned(), second).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_fetch_that_panics_is_answered() {
+        let cache = Cache::default();
+        let broken = async { panic!("broken") }.boxed();
+        assert_eq!(answered(&cache, "file", broken).await.unwrap_err().0, 502);
+        assert!(cache.fetching.lock().unwrap().is_empty());
     }
 
     #[test]

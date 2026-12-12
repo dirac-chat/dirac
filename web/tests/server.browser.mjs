@@ -10,6 +10,7 @@ import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { closeTabsWhileLoading } from './support/closedTab.mjs';
 import { SERVER_SECRET, diracServer, onServerSignIn } from './support/diracServer.mjs';
 import { device, eventually, png, say } from './support/homeserver.mjs';
 
@@ -241,6 +242,9 @@ const run = async () => {
   await second.getByText('sent from the first tab').waitFor(PATIENCE);
   await say(second, 'and from the second');
   await first.getByText('and from the second').waitFor(PATIENCE);
+
+  // Tabs closed while their pictures load stop nobody else's.
+  await closeTabsWhileLoading({ context, address: `${base}/manifest.json`, me, other: second });
 
   // With every tab closed the server stays signed in and keeps syncing:
   // messages sent meanwhile are there when a tab opens again.

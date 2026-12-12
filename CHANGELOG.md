@@ -28,6 +28,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The questions Dirac asks once, such as whether to load media on mobile data, wait while a verification is shown. On a phone, one that opened under it could not be seen and kept its buttons from working.
 - On a homeserver that renews logins, a login can no longer end because two requests renewed it at the same moment (the second renewal used up the first one's new login); this could happen in the desktop and Android apps.
 - With several accounts signed in, a request to verify comes up whichever account is open and wherever you are in the app, and says which account it is for. Before, it came up only while that account was the open one.
+- In browser tabs of the desktop app and on a Dirac server, closing a tab while its pictures were loading no longer stops the pictures of every other tab until Dirac is restarted.
+- On a Dirac server and in browser tabs of the desktop app, a file whose sending is broken off, as by closing the tab, no longer stays on the disk until the next start.
 
 ## [v2.0.0-alpha.5] - 2026-12-10
 

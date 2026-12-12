@@ -5,8 +5,8 @@
 // `.localhost`, never as 127.0.0.1 or `localhost`, and their cookie never
 // reaches another port of this machine under any other name; a page of
 // another site or a name rebound to 127.0.0.1 is refused; two tabs and the
-// window show the same account and
-// each other's messages; the tabs say Dirac is not running while the app is
+// window show the same account and each other's messages; tabs closed while
+// their pictures load stop no other tab's; the tabs say Dirac is not running while the app is
 // quit and connect again by themselves when it starts. Settings has no
 // switch for them: its "Browser tabs are on" row appears once they have been
 // opened, and its Sign Out Browser Tabs, after a confirmation, stops the
@@ -33,6 +33,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
+import { closeTabsWhileLoading } from './support/closedTab.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 import { device, say } from './support/homeserver.mjs';
 
@@ -438,6 +439,9 @@ const run = async () => {
   await two.getByText('sent from elsewhere').waitFor(PATIENCE);
   console.log('PASS two tabs and the window show the same account and each other');
 
+  await closeTabsWhileLoading({ context, address: `${base}/manifest.json`, me, other: two });
+  console.log('PASS tabs closed while their pictures load stop no other tab');
+
   // The app quits: the tabs say so, and nothing listens.
   await quit();
   await notRunning(one).waitFor(PATIENCE);
@@ -529,5 +533,6 @@ try {
   }
   const left = appPid();
   if (left) process.kill(Number(left));
-  process.exitCode = 1;
+  // The browser server's connection would keep a failed run from ending.
+  process.exit(1);
 }
