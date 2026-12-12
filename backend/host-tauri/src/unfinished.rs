@@ -438,8 +438,13 @@ mod tests {
         path
     }
 
+    /// Ends the journal's run. The lock is let go by name: a process another
+    /// test is starting just now holds a copy of it for a moment, which
+    /// closing this one would leave locked.
     fn ended(journal: Journal) {
-        drop(journal);
+        if let Some(lock) = journal.lock.lock().unwrap().take() {
+            lock.unlock().unwrap();
+        }
     }
 
     #[test]
