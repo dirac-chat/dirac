@@ -3,7 +3,13 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const sources = fileURLToPath(new URL('./android-push/', import.meta.url));
-const javaFiles = ['DiracPendingPushes.kt', 'DiracPushDrain.kt', 'DiracPushWork.kt', 'DiracPushWakeService.kt'];
+const javaFiles = [
+  'DiracPendingPushes.kt',
+  'DiracPushDrain.kt',
+  'DiracPushWork.kt',
+  'DiracPushWakeService.kt',
+  'DiracReadLooks.kt',
+];
 const gradleMarker = '// Dirac push work';
 const manifestMarker = 'Dirac push work';
 
@@ -63,6 +69,7 @@ android {
   const rules = join(app, 'proguard-dirac-push-work.pro');
   if (firebaseEnabled) {
     writeFileSync(rules, `-keep class chat.dirac.DiracPushWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
+-keep class chat.dirac.DiracReadLookWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
 -keep class chat.dirac.notifications.DiracNotifications {
     public static final int ID_SERVICE;
     public static android.app.Notification serviceNotification(android.content.Context);

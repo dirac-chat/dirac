@@ -1994,16 +1994,21 @@ const run = async () => {
   await pictureDrawn(screen, 'or at one?', talkColor);
   await pictureDrawn(screen, 'or at one?', friendColor, { expand: true });
   console.log("notification: Android draws the room's picture and the sender's");
-  await friend.setState(talk, 'm.room.member', friend.userId, friendMember);
-  await me.setState(talk, 'm.room.avatar', '', {});
   // Read on another device of the account, it goes.
   await reopen();
   await row.waitFor(PATIENCE);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 3_000);
+  });
+  assert.ok(await roomNotification(), 'opening the app took the notification down');
   await me.post(
     `/rooms/${encodeURIComponent(talk)}/receipt/m.read/${encodeURIComponent(second)}`,
     {}
   );
   await eventually(async () => (await roomNotification()) === undefined, { timeout: 30_000 });
+  // Only now: an event of the account's own reads the room as well.
+  await friend.setState(talk, 'm.room.member', friend.userId, friendMember);
+  await me.setState(talk, 'm.room.avatar', '', {});
   // A tap in the shade opens the app at the room, at the message.
   await back();
   await eventually(async () => !(await inFront()), { timeout: 5_000 });

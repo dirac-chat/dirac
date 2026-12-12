@@ -33,6 +33,69 @@ const hasFfmpeg = () => {
   }
 };
 
+const wait = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+/** How long the recording goes on once the app has drawn, in ms. */
+const AFTER_DRAWN = 4000;
+
+/**
+ * Records the screen into `file` while `launch` runs and `AFTER_DRAWN`
+ * longer. `launch` begins once the recording has its first frame, which is
+ * then the launcher's: screenrecord takes over two seconds to get there on a
+ * device that has just booted, under one later on, and its own time limit
+ * already runs meanwhile. The file is empty until that first frame.
+ */
+const recordScreen = async ({ adb, serial, file, launch }) => {
+  adb('shell', 'rm', '-f', RECORDED);
+  let said = '';
+  const recorder = spawn(
+    'adb',
+    [
+      ...(serial ? ['-s', serial] : []),
+      'shell',
+      `echo "recorder=$$"; exec screenrecord --time-limit 60 --bit-rate 8000000 ${RECORDED}`,
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+  recorder.stdout.on('data', (data) => {
+    said += data;
+  });
+  recorder.stderr.on('data', (data) => {
+    said += data;
+  });
+  let ended = false;
+  const done = new Promise((resolve) => {
+    recorder.on('exit', () => {
+      ended = true;
+      resolve();
+    });
+  });
+  try {
+    const size = () =>
+      Number(adb('shell', `stat -c %s ${RECORDED} 2>/dev/null || echo 0`).trim()) || 0;
+    const until = Date.now() + 30_000;
+    while (size() === 0) {
+      assert.ok(!ended && Date.now() < until, `the screen recording did not begin: ${said.trim()}`);
+      // eslint-disable-next-line no-await-in-loop
+      await wait(100);
+    }
+    await wait(300);
+    await launch();
+    await wait(AFTER_DRAWN);
+    assert.ok(!ended, `the screen recording ended early: ${said.trim()}`);
+  } finally {
+    const pid = /recorder=(\d+)/.exec(said)?.[1];
+    // Interrupted, it completes the file.
+    if (!ended && pid) adb('shell', `kill -INT ${pid} 2>/dev/null || true`);
+    await Promise.race([done, wait(15_000)]);
+    if (!ended) recorder.kill();
+  }
+  adb('pull', RECORDED, file);
+};
+
 /** The frames of `file`, `WIDTH` pixels wide, as R, G, B bytes, with their times in ms. */
 const decode = (file) => {
   const probe = execFileSync(
@@ -161,37 +224,18 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
     // the first start after an install does.
     adb('shell', 'am', 'start', '-n', `${pkg}/.MainActivity`);
     await page();
+    // Back once the app has drawn.
+    const launch = () => adb('shell', 'am', 'start', '-W', '-n', `${pkg}/.MainActivity`);
     for (const [index, start] of START_CASES.entries()) {
       const expected = start.chosen ?? start.system;
       adb('shell', 'am', 'force-stop', pkg);
       adb('shell', 'cmd', 'uimode', 'night', start.system === 'dark' ? 'yes' : 'no');
       adb('shell', 'input', 'keyevent', 'KEYCODE_HOME');
       // eslint-disable-next-line no-await-in-loop
-      await new Promise((resolve) => {
-        setTimeout(resolve, 1500);
-      });
-      const recorder = spawn('adb', [
-        ...(serial ? ['-s', serial] : []),
-        'shell',
-        'screenrecord',
-        '--time-limit',
-        '6',
-        '--bit-rate',
-        '8000000',
-        RECORDED,
-      ]);
-      const recorded = new Promise((resolve) => {
-        recorder.on('exit', resolve);
-      });
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((resolve) => {
-        setTimeout(resolve, 700);
-      });
-      adb('shell', 'am', 'start', '-n', `${pkg}/.MainActivity`);
-      // eslint-disable-next-line no-await-in-loop
-      await recorded;
+      await wait(1500);
       const file = join(work, `${start.name}.mp4`);
-      adb('pull', RECORDED, file);
+      // eslint-disable-next-line no-await-in-loop
+      await recordScreen({ adb, serial, file, launch });
       const frames = decode(file);
       assert.ok(frames.length > 2, `${start.name}: nothing recorded`);
       const launcher = frames[0];
@@ -265,13 +309,21 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
           localStorage.setItem('settings', JSON.stringify(settings));
           window.location.reload();
         }, next.chosen ?? null);
-        // eslint-disable-next-line no-await-in-loop
-        await new Promise((resolve) => {
-          setTimeout(resolve, 3000);
-        });
-        // While it runs, the bars follow the page's new theme at once.
+        // While it runs, the bars follow the page's new theme, once the
+        // page has loaded again.
         const now = next.chosen ?? start.system;
-        const changed = barsForLight(adb, pkg);
+        const follows = (shown) =>
+          shown?.status === (now === 'light') && shown.navigation === (now === 'light');
+        // The next case ends the app, which must have written the choice to
+        // its storage by then: a WebView does so within a few seconds.
+        // eslint-disable-next-line no-await-in-loop
+        await wait(3000);
+        let changed = barsForLight(adb, pkg);
+        for (let looked = 0; looked < 40 && !follows(changed); looked += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await wait(500);
+          changed = barsForLight(adb, pkg);
+        }
         console.log(
           `theme changed to ${now} while running: system bars ${changed?.raw || 'for dark'}`
         );
@@ -340,26 +392,8 @@ export const checkRecreatedActivity = async ({
   const work = mkdtempSync(join(tmpdir(), 'dirac-recreate-'));
   scales.forEach((setting) => adb('shell', 'settings', 'put', 'global', setting, '0'));
   try {
-    const recorder = spawn('adb', [
-      ...(serial ? ['-s', serial] : []),
-      'shell',
-      'screenrecord',
-      '--time-limit',
-      '8',
-      '--bit-rate',
-      '8000000',
-      RECORDED,
-    ]);
-    const recorded = new Promise((resolve) => {
-      recorder.on('exit', resolve);
-    });
-    await new Promise((resolve) => {
-      setTimeout(resolve, 700);
-    });
-    await launch();
-    await recorded;
     const file = join(work, `${name}.mp4`);
-    adb('pull', RECORDED, file);
+    await recordScreen({ adb, serial, file, launch });
     const frames = decode(file);
     assert.ok(frames.length > 2, `${name}: nothing recorded`);
     const launcher = frames[0];

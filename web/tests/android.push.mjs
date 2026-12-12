@@ -854,6 +854,9 @@ const cases = async (holder, sender) => {
   }
   shell(`am start -n ${pkg}/.MainActivity`);
   let page = await attach();
+  // The login screen is up: the page has made its own connection, which on a
+  // busy machine came after the sign-in's and took its place.
+  await page.locator('input').first().waitFor({ timeout: PATIENCE });
   const me = await signIn(page, accounts[0]);
   const other = await signIn(page, accounts[1]);
   assert.equal(me, mine.userId);
@@ -1116,7 +1119,8 @@ const cases = async (holder, sender) => {
   // Read there after all, while another chat stays unread: the homeserver's
   // push of the changed count alone, for which Android wakes nothing and the
   // app opens nothing, takes that one chat's notification down. Continuwuity
-  // sends no such push: there the next message's push does.
+  // sends no such push: there the phone looks for itself, a minute after the
+  // last message and then two minutes after that.
   await closeIfRunning();
   await writer.send(unopened, 'Nobody opened this one');
   await shown('a chat nobody opens', saying('Nobody opened this one'));
@@ -1124,21 +1128,17 @@ const cases = async (holder, sender) => {
   const tellsReads = !(await fetch(`${homeserver}/_continuwuity/server_version`)).ok;
   const readAt = Date.now();
   await mine.readUpTo(direct, (await writer.latest(direct, 1))[0].event_id);
-  if (!tellsReads) {
-    await sleep(5_000);
-    await writer.send(unopened, 'Nor this one');
-  }
   await until(
     'the notification of the chat read elsewhere to go',
     () => !records().some(roomRecord(me, direct)),
-    DELIVERY
+    tellsReads ? DELIVERY : 300_000
   );
   const goneAfter = Date.now() - readAt;
   await sleep(2_000);
   assert.ok(records().some(roomRecord(me, unopened)), 'the unread chat lost its notification');
   passed(
     `read on the other device later: its notification went after ${goneAfter} ms, the unread chat's stayed (${
-      tellsReads ? `push: ${priority()} priority` : "with the next message's push"
+      tellsReads ? `push: ${priority()} priority` : 'the phone looked for itself'
     })`
   );
   await mine.readUpTo(unopened, (await writer.latest(unopened, 1))[0].event_id);

@@ -497,4 +497,15 @@ class DiracPushWorkTest {
         assertEquals(listOf(first), attempted)
         assertEquals(listOf(first), store.ready(emptySet(), emptySet()))
     }
+
+    @Test
+    fun thePhoneLooksForReadsLessAndLessOftenAndForADayAtMost() {
+        val pauses = generateSequence(0) { it + 1 }.map(DiracReadLooks::pauseMinutes).takeWhile { it != null }
+            .filterNotNull().toList()
+        assertEquals(1L, pauses.first())
+        assertEquals("never more often than before", pauses.sorted(), pauses)
+        assertEquals(60L, pauses.last())
+        assertTrue("about a day", pauses.sum() in 23 * 60L..25 * 60L)
+        assertEquals(null, DiracReadLooks.pauseMinutes(pauses.size + 5))
+    }
 }

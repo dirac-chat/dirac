@@ -77,10 +77,11 @@ internal object DiracPushWork {
             File(context.noBackupFilesDir, "pending-pushes"),
         ).also { store = it }
 
+    /** `pushed`: it came from the homeserver, not from a look of this phone's own. */
     @Synchronized
-    fun receive(context: Context, push: DiracPushPayload, highPriority: Boolean): Boolean {
+    fun receive(context: Context, push: DiracPushPayload, highPriority: Boolean, pushed: Boolean = true): Boolean {
         val receipt = SystemClock.elapsedRealtime()
-        Log.i(LOG_TAG, "push received high=$highPriority")
+        Log.i(LOG_TAG, if (pushed) "push received high=$highPriority" else "looks for what was read")
         val recorded = try {
             store(context).record(push, highPriority, receipt)
         } catch (_: IOException) {
@@ -100,6 +101,7 @@ internal object DiracPushWork {
             wakeFor(context.applicationContext)
         }
         schedule(context)
+        if (pushed && (item.isCount || item.isClear)) DiracReadLooks.countCame(context, push.tag)
         return true
     }
 
@@ -357,6 +359,7 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 val drained = DiracPushDrain.drain(store, ::remaining, skipped,
                     acknowledged = { item ->
                         DiracPushWork.forgetAcknowledged(item.key)
+                        if (item.isEvent || item.isCatchUp) DiracReadLooks.told(context, item.payload.tag)
                         debugPushLog(context) { "handled key=${item.key} result=true" }
                     },
                 ) { item, budgetMs ->
