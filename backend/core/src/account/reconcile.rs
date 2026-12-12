@@ -1237,6 +1237,12 @@ mod tests {
             }
         }
 
+        /// Makes the last question about each room long ago, so that it may
+        /// be asked about again.
+        fn apart(&self) {
+            self.active.checks().last.clear();
+        }
+
         async fn end(self) {
             self.account.shutdown().await;
             let _ = std::fs::remove_dir_all(&self.dir);
@@ -1376,13 +1382,9 @@ mod tests {
     }
 
     /// How long after a question about a room the next may start, in these
-    /// tests.
-    const APART_HERE: Duration = Duration::from_millis(500);
-
-    /// Waits until a room may be asked about again.
-    async fn apart() {
-        sleep(APART_HERE + Duration::from_millis(50)).await;
-    }
+    /// tests: longer than any stall of a busy machine. `Fixture::apart` is
+    /// what makes it pass.
+    const APART_HERE: Duration = Duration::from_secs(60 * 60);
 
     fn hall() -> OwnedRoomId {
         RoomId::parse(HALL).unwrap()
@@ -1843,7 +1845,7 @@ mod tests {
         assert_eq!(f.room(HALL).state(), RoomState::Left);
         assert_eq!(f.own_event_id(HALL).await.as_deref(), Some("$leave"));
 
-        apart().await;
+        f.apart();
         assert_eq!(
             f.active.reconcile_joined_rooms().await.unwrap(),
             restored(1)
@@ -1888,7 +1890,7 @@ mod tests {
         assert!(!picked.contains(&HALL.to_owned()), "{picked:?}");
         assert_eq!(closed, [HALL]);
 
-        apart().await;
+        f.apart();
         assert_eq!(
             f.active.reconcile_joined_rooms().await.unwrap(),
             restored(1)
@@ -2144,7 +2146,7 @@ mod tests {
         };
         assert!(stopped.await, "the message was never stopped");
 
-        apart().await;
+        f.apart();
         assert_eq!(
             f.active.reconcile_joined_rooms().await.unwrap(),
             restored(1)
@@ -2629,7 +2631,7 @@ mod tests {
             f.active.settle_membership(&f.room(HALL)).await.unwrap(),
             Settled::Recorded(RoomState::Joined, RoomState::Left)
         ));
-        apart().await;
+        f.apart();
         armed.store(true, SeqCst);
         let active = f.active.clone();
         let room = f.room(HALL);
@@ -2763,7 +2765,7 @@ mod tests {
             Settled::Recorded(RoomState::Joined, RoomState::Left)
         ));
         assert_eq!(f.own_event_id(HALL).await.as_deref(), Some("$left"));
-        apart().await;
+        f.apart();
         f.log.lock().unwrap().clear();
         assert!(matches!(
             f.active.settle_membership(&f.room(HALL)).await.unwrap(),
@@ -2935,7 +2937,7 @@ mod tests {
         assert_eq!(f.asked(), ["ask hall"]);
         // Once it is done, and a while after it began, the next refusal
         // checks again.
-        apart().await;
+        f.apart();
         f.active.check_in_background(&hall());
         until("a second question", || f.asked().len() == 2).await;
         assert_eq!(f.asked(), ["ask hall", "ask hall"]);
@@ -2959,7 +2961,7 @@ mod tests {
         // longer to answer than a check is apart from the next.
         f.active.check_in_background(&hall());
         gate.reached().await;
-        apart().await;
+        f.apart();
         // The UI's check, a pass, another refusal and a doubt ask nothing
         // meanwhile; the pass leaves the room for later.
         assert!(!f.active.check_room(&hall()).await.unwrap());
@@ -3020,7 +3022,7 @@ mod tests {
         assert_eq!(asked(), ["ask hall", "joined_rooms", "ask hall"]);
         // A while after the last question began, the room may be checked
         // again.
-        apart().await;
+        f.apart();
         assert!(!f.active.check_room(&hall()).await.unwrap());
         assert_eq!(
             asked(),

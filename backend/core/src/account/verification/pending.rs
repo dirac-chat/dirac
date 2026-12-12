@@ -460,7 +460,10 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::account::{Active, auth::tests::signed_in};
+    use crate::account::{
+        Active,
+        auth::tests::{restarted, signed_in},
+    };
 
     const MINUTE: u64 = 60 * 1000;
 
@@ -497,10 +500,16 @@ mod tests {
             methods: vec!["m.sas.v1".into()],
             sent: now() - ago,
         };
+        // The last run knew the account's devices.
+        let own = active.client.user_id().unwrap();
+        let encryption = active.client.encryption();
+        encryption.request_user_identity(own).await.unwrap();
         let bytes = serde_json::to_vec(&request).unwrap();
         let store = active.client.state_store();
         store.set_custom_value(KEY, bytes).await.unwrap();
-        active.verifications.resume_request(&active.client).await;
+        drop(active);
+        // The next run takes the request up by itself.
+        let (account, active) = restarted(account, &dir).await;
         (active, (account, dir, log))
     }
 
