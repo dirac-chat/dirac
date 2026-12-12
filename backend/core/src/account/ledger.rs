@@ -124,8 +124,8 @@ mod checkpoint;
 mod own;
 mod samples;
 use checkpoint::{Checkpoint, Membership, Now, Policy, Record, Seen, Stamp, Stored};
-use own::{OwnReads, RoomReads};
-pub(super) use own::{ReadHere, Scope, ThreadView};
+pub(super) use own::{MarkHere, ReadHere, Scope, ThreadView};
+use own::{OwnMarks, OwnReads, RoomReads};
 use samples::{Sample, Samples, Slot, own_slots, sliding_of};
 
 /// What a room's counts were made by. When any of it changes, what was
@@ -325,8 +325,9 @@ pub(crate) struct Counting {
     /// (`Book::shown`), or nothing to go by yet. It shows, but nothing reads
     /// the room on its say, and it is never kept as the room's record.
     pub provisional: bool,
-    /// A record's: whether the user had marked the room unread then. Read
-    /// from the room as it is now otherwise.
+    /// Whether the user marked the room unread: a record's, as it was then,
+    /// or what the user made of it here that the homeserver's word is not in
+    /// for yet (`own`). Read from the room as it is now otherwise.
     pub marked_unread: Option<bool>,
     /// A record's: how many times what the device holds was looked at again
     /// while the record stands, so that a list of its messages is fetched
@@ -1200,6 +1201,8 @@ pub(crate) struct Book {
     samples: Samples,
     /// The reads made on this device.
     own: OwnReads,
+    /// The unread marks set and cleared on this device.
+    marks: OwnMarks,
     /// The threads the account's own receipts of this run's syncs are for,
     /// by room, on a homeserver that gives one count for the whole room: a
     /// read of any thread takes that count back.
@@ -1304,6 +1307,7 @@ impl Default for Book {
             forgotten: Mutex::default(),
             samples: Samples::default(),
             own: OwnReads::default(),
+            marks: OwnMarks::default(),
             threads_read: Mutex::default(),
             server_read: Mutex::default(),
             again: broadcast::channel(1024).0,
@@ -1516,6 +1520,22 @@ impl Book {
         }
     }
 
+    /// Notes the room's unread mark in a sync; whether it shows otherwise now.
+    fn note_mark(&self, room_id: &RoomId, update: &JoinedRoomUpdate) -> bool {
+        let mut changed = false;
+        for event in &update.account_data {
+            // Only the stable type, which is the one written here.
+            let kind = event.get_field::<String>("type").ok().flatten();
+            if kind.as_deref() != Some("m.marked_unread") {
+                continue;
+            }
+            let content = event.get_field::<serde_json::Value>("content");
+            let unread = content.ok().flatten().is_some_and(|c| c["unread"] == true);
+            changed |= self.marks.came(room_id, unread);
+        }
+        changed
+    }
+
     /// Forgets a room that is gone.
     pub fn forget(&self, room_id: &RoomId) {
         {
@@ -1533,6 +1553,7 @@ impl Book {
         }
         self.samples.forget(&room_id.to_owned());
         self.own.forget(room_id);
+        self.marks.forget(room_id);
         self.threads_read.lock().unwrap().remove(room_id);
         self.server_read.lock().unwrap().remove(room_id);
         self.restored.lock().unwrap().remove(room_id);
@@ -2145,6 +2166,7 @@ impl Book {
                 None => Counting::pending(kind_now().await, rules),
             };
         };
+        counting.marked_unread = self.marks.of(room_id);
         if applied.state.applied == 0 {
             // Without records, counted from the stores before a sync of
             // this run is in, as before them: shown, but provisional.
@@ -2178,8 +2200,9 @@ impl Book {
                 if fresh
                     && !counting.pending
                     && !counting.provisional
-                    // Not before the homeserver has the user's read.
-                    && !self.own.of(room_id).sending() =>
+                    // Not before the homeserver has the user's read and mark.
+                    && !self.own.of(room_id).sending()
+                    && !self.marks.sending(room_id) =>
             {
                 let name = memory
                     .basis
@@ -2194,7 +2217,9 @@ impl Book {
                         parts: memory.last,
                         server_read: &server_read,
                         receipts: &counting.receipts,
-                        marked_unread: room.is_marked_unread(),
+                        marked_unread: counting
+                            .marked_unread
+                            .unwrap_or_else(|| room.is_marked_unread()),
                         parts_current: memory.reads != 0 && memory.last_reads == memory.reads,
                         own_newest: memory.own_newest.as_ref(),
                     },
@@ -3232,7 +3257,8 @@ pub(super) async fn drive(
                             book.note_threads_read(room_id, update, user_id);
                             let now = sliding_of(&room);
                             let moved = sliding.insert(room_id.clone(), now) != Some(now);
-                            if moved || unread::may_change_counts(update, user_id) {
+                            let marked = book.note_mark(room_id, update);
+                            if moved || marked || unread::may_change_counts(update, user_id) {
                                 wakes.push(Wake::Room(room_id.clone()));
                             }
                         }
@@ -3243,6 +3269,7 @@ pub(super) async fn drive(
                         wakes
                     }
                     Err(RecvError::Lagged(_)) => {
+                        book.marks.missed();
                         // The names may have changed in what was missed.
                         book.matcher.forget_names();
                         vec![Wake::All]

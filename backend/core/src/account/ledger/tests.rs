@@ -709,6 +709,22 @@ impl Lab {
         }
     }
 
+    /// A sync with the room's unread mark, as the driver takes it.
+    async fn marked(&mut self, marks: &[bool]) {
+        let mut updates = self.drive_updates();
+        let events: Vec<Value> = marks
+            .iter()
+            .map(|unread| json!({ "type": "m.marked_unread", "content": { "unread": unread } }))
+            .collect();
+        self.apply(json!({ "account_data": { "events": events } }))
+            .await;
+        while let Ok(update) = updates.try_recv() {
+            for (room_id, update) in &update.joined {
+                self.book.note_mark(room_id, update);
+            }
+        }
+    }
+
     /// Whether a sample of the room is wished for.
     fn sample_wanted(&self) -> bool {
         self.book.samples.is_wanted(&self.room_id)
@@ -4843,4 +4859,67 @@ async fn a_count_takes_in_the_notifications_told_before_it() {
     assert!(later > other);
     assert_eq!(counting.told, first);
     assert_eq!(lab.count().await.told, later);
+}
+
+/// The user's unread mark shows as they set or clear it, with the homeserver
+/// still to answer, and goes by the homeserver's word once that is in.
+#[tokio::test]
+async fn an_unread_mark_shows_at_once_and_goes_back_only_if_refused() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (0, 0)).await;
+    lab.sync_with(vec![], (0, 0), None, Some(lab.receipt("$one", None)))
+        .await;
+    let shown = async |lab: &Lab| {
+        let counting = lab.count().await;
+        super::as_unread(&lab.rules, &lab.room(), &counting).marked_unread
+    };
+    assert!(!shown(&lab).await);
+
+    // Refused, either way: as it was.
+    let set = lab.book.mark_here(&lab.room(), true).unwrap();
+    assert!(shown(&lab).await);
+    assert!(lab.book.mark_here(&lab.room(), true).is_none());
+    drop(set);
+    assert!(!shown(&lab).await);
+    lab.marked(&[true]).await;
+    assert!(shown(&lab).await);
+    let clear = lab.book.mark_here(&lab.room(), false).unwrap();
+    assert!(!shown(&lab).await);
+    drop(clear);
+    assert!(shown(&lab).await);
+
+    // Taken: it stands until its sync, and then another device's shows.
+    let clear = lab.book.mark_here(&lab.room(), false).unwrap();
+    clear.taken();
+    assert!(!shown(&lab).await);
+    lab.sync(vec![], (0, 0)).await;
+    assert!(!shown(&lab).await);
+    lab.marked(&[false]).await;
+    assert!(!shown(&lab).await);
+    lab.marked(&[true]).await;
+    assert!(shown(&lab).await);
+
+    // Its sync came before the answer, and another device's after it.
+    let clear = lab.book.mark_here(&lab.room(), false).unwrap();
+    lab.marked(&[false]).await;
+    lab.marked(&[true]).await;
+    clear.taken();
+    assert!(shown(&lab).await);
+
+    // One that undid another before that came back: the first one's sync
+    // changes nothing.
+    lab.marked(&[false]).await;
+    lab.book.mark_here(&lab.room(), true).unwrap().taken();
+    assert!(lab.book.may_be_marked(&lab.room()));
+    assert!(shown(&lab).await);
+    lab.book.mark_here(&lab.room(), false).unwrap().taken();
+    assert!(!shown(&lab).await);
+    lab.marked(&[true]).await;
+    assert!(!shown(&lab).await);
+    lab.marked(&[false]).await;
+    assert!(!shown(&lab).await);
+    assert!(!lab.book.may_be_marked(&lab.room()));
+    lab.marked(&[true]).await;
+    assert!(shown(&lab).await);
 }

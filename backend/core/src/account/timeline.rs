@@ -39,6 +39,7 @@ use matrix_sdk::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UserId,
         api::client::receipt::create_receipt::v3::ReceiptType,
         events::{
+            marked_unread::MarkedUnreadEventContent,
             poll::start::PollKind,
             relation::RelationType,
             room::message::{MessageType, RoomMessageEventContent},
@@ -3144,6 +3145,13 @@ impl Active {
         // The event the user has seen, for a read the page makes on its own:
         // nothing after it that the timeline shows is read with it.
         let seen = params.up_to.as_deref().map(event_id).transpose()?;
+        // The mark goes with the read, as the count does; reading a thread
+        // leaves it, and Mark as Read clears it itself.
+        let mark = match &params.focus {
+            Focus::Thread { .. } => None,
+            Focus::Live if seen.is_none() => None,
+            _ => self.book.mark_here(timeline.room(), false),
+        };
         match &params.focus {
             Focus::Live => {
                 let Some(seen) = &seen else {
@@ -3174,16 +3182,15 @@ impl Active {
                 self.place_stored_reads(timeline.room(), &target, &mut ahead)
                     .await?;
                 let mut turn = self.read_turn(timeline.room().room_id()).await;
-                if self.read_goes_back(timeline.room(), &turn, &target).await {
-                    // A read that covered more was written meanwhile.
-                    here.taken();
-                    return Ok(());
+                // Nothing to write where a read that covered more was written
+                // meanwhile.
+                if !self.read_goes_back(timeline.room(), &turn, &target).await {
+                    self.reading_here(timeline.room().room_id(), &target).await;
+                    self.write_seen_read(timeline.room(), &target, &mut ahead, params.private)
+                        .await?;
+                    *turn = Some(target);
                 }
-                self.reading_here(timeline.room().room_id(), &target).await;
-                self.write_seen_read(timeline.room(), &target, &mut ahead, params.private)
-                    .await?;
                 here.taken();
-                *turn = Some(target);
             }
             Focus::Thread { root_id } => {
                 // A thread is read up to its newest reply that still says it
@@ -3281,10 +3288,13 @@ impl Active {
             },
         }
         let room = timeline.room();
-        if room.is_marked_unread() {
-            room.set_unread_flag(false)
+        if self.book.may_be_marked(room) {
+            room.set_account_data(MarkedUnreadEventContent::new(false))
                 .await
                 .context("clearing the unread mark")?;
+        }
+        if let Some(mark) = mark {
+            mark.taken();
         }
         Ok(())
     }

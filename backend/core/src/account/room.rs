@@ -1332,13 +1332,23 @@ impl Active {
                     .context("writing account data")?;
             }
             Some(room_id) => {
-                self.room(room_id)?
-                    .set_account_data_raw(
-                        params.event_type.as_str().into(),
-                        Raw::from_json(content),
-                    )
-                    .await
-                    .context("writing room account data")?;
+                let room = self.room(room_id)?;
+                // Marked unread or not by the user: it shows at once.
+                let mark = match params.event_type.as_str() {
+                    "m.marked_unread" => {
+                        self.book.mark_here(&room, params.content["unread"] == true)
+                    }
+                    _ => None,
+                };
+                room.set_account_data_raw(
+                    params.event_type.as_str().into(),
+                    Raw::from_json(content),
+                )
+                .await
+                .context("writing room account data")?;
+                if let Some(mark) = mark {
+                    mark.taken();
+                }
             }
         }
         let room_id = params

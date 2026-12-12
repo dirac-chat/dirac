@@ -33,7 +33,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use super::{
     Active,
-    ledger::{self, ReadHere, Scope},
+    ledger::{self, MarkHere, ReadHere, Scope},
     unread,
 };
 use crate::{
@@ -188,10 +188,15 @@ impl Active {
         let target = read_target(&room, notifying.as_deref().map(Vec::as_slice)).await;
         let room_id = params.room_id.clone();
         // Read here from now on: the rest waits for the homeserver.
+        let mark = match params.keep_marked_unread {
+            true => None,
+            false => self.book.mark_here(&room, false),
+        };
         let here = match &target {
             Some(target) => Some(self.book.read_here(&room, Scope::All, target, None).await),
             None => None,
         };
+        let here = (here, mark);
         let writes = ReadWrites::for_one_room();
         self.write_room_read(&room_id, target, here, params, &writes)
             .await
@@ -209,7 +214,7 @@ impl Active {
             .filter(|id| seen.insert(id.clone()))
             .partition(|id| {
                 self.room(id).is_ok_and(|room| {
-                    room.is_marked_unread()
+                    self.book.may_be_marked(&room)
                         || self
                             .book
                             .published(room.room_id())
@@ -237,9 +242,10 @@ impl Active {
                                 }
                                 None => None,
                             };
-                            (target, here, room.is_marked_unread())
+                            let marked = self.book.may_be_marked(&room);
+                            (target, (here, self.book.mark_here(&room, false)), marked)
                         }
-                        Err(_) => (None, None, false),
+                        Err(_) => (None, (None, None), false),
                     };
                     (room_id, target, here, marked)
                 })
@@ -289,7 +295,7 @@ impl Active {
         &self,
         room_id: &str,
         target: Option<OwnedEventId>,
-        here: Option<ReadHere>,
+        (here, mark): (Option<ReadHere>, Option<MarkHere>),
         params: MarkRoomReadParams,
         writes: &ReadWrites,
     ) -> Result<()> {
@@ -315,8 +321,11 @@ impl Active {
                 here.taken();
             }
         }
-        if !params.keep_marked_unread {
+        if !params.keep_marked_unread && self.book.may_be_marked(&room) {
             clear_unread_mark(&room, writes).await?;
+        }
+        if let Some(mark) = mark {
+            mark.taken();
         }
         Ok(())
     }
@@ -379,7 +388,9 @@ pub(crate) async fn mark_read(
     if let Some(target) = read_target(room, threads).await {
         let writes = ReadWrites::for_one_room();
         write_markers(room, target, private, &writes).await?;
-        clear_unread_mark(room, &writes).await?;
+        if room.is_marked_unread() {
+            clear_unread_mark(room, &writes).await?;
+        }
     }
     Ok(())
 }
@@ -457,9 +468,6 @@ async fn write_markers(
 }
 
 async fn clear_unread_mark(room: &Room, writes: &ReadWrites) -> Result<()> {
-    if !room.is_marked_unread() {
-        return Ok(());
-    }
     let client = room.client();
     let request = set_room_account_data::v3::Request::new(
         room.own_user_id().to_owned(),

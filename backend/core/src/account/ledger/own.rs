@@ -276,3 +276,179 @@ impl Book {
         }
     }
 }
+
+/// A room's manual unread mark as the user sets or clears it here, by the
+/// same rule: it shows at once, and goes back to what the homeserver has
+/// only if that refuses it. It stands until the homeserver's own word of it
+/// is in, or a newer one.
+#[derive(Debug)]
+struct OwnMark {
+    id: u64,
+    unread: bool,
+    /// The homeserver took it.
+    taken: bool,
+    /// It came back with a sync, maybe before the answer did.
+    came: bool,
+    /// One made here before it, which it undid, has not come back yet: that
+    /// one is still to come, and older than this.
+    undid: bool,
+}
+
+#[derive(Default)]
+pub(super) struct OwnMarks {
+    last: std::sync::atomic::AtomicU64,
+    /// In the order they were made: the last one shows.
+    rooms: Mutex<HashMap<OwnedRoomId, Vec<OwnMark>>>,
+}
+
+impl OwnMarks {
+    /// What the user last made of the mark here, while the homeserver's word
+    /// of it is not in.
+    pub fn of(&self, room_id: &RoomId) -> Option<bool> {
+        let rooms = self.rooms.lock().unwrap();
+        rooms.get(room_id)?.last().map(|mark| mark.unread)
+    }
+
+    /// Whether one is on its way to the homeserver.
+    pub fn sending(&self, room_id: &RoomId) -> bool {
+        let rooms = self.rooms.lock().unwrap();
+        let marks = rooms.get(room_id);
+        marks.is_some_and(|marks| marks.iter().any(|mark| !mark.taken))
+    }
+
+    pub fn forget(&self, room_id: &RoomId) {
+        self.rooms.lock().unwrap().remove(room_id);
+    }
+
+    /// A sync brought the room's mark; whether that changes what shows.
+    pub fn came(&self, room_id: &RoomId, unread: bool) -> bool {
+        self.change(room_id, |marks| {
+            // Of the ones the homeserver has, this is the last word: one of
+            // them, or newer than them, if not the one they undid.
+            marks.retain_mut(|mark| {
+                !mark.taken || (mark.unread != unread && std::mem::take(&mut mark.undid))
+            });
+            for mark in marks {
+                mark.came |= mark.unread == unread;
+            }
+        })
+    }
+
+    /// Syncs were missed, and maybe the marks in them: those taken no longer
+    /// wait for theirs.
+    pub fn missed(&self) {
+        self.rooms.lock().unwrap().retain(|_, marks| {
+            marks.retain(|mark| !mark.taken);
+            !marks.is_empty()
+        });
+    }
+
+    fn change(&self, room_id: &RoomId, change: impl FnOnce(&mut Vec<OwnMark>)) -> bool {
+        let mut rooms = self.rooms.lock().unwrap();
+        let Some(marks) = rooms.get_mut(room_id) else {
+            return false;
+        };
+        let before = marks.len();
+        change(marks);
+        let changed = marks.len() != before;
+        if marks.is_empty() {
+            rooms.remove(room_id);
+        }
+        changed
+    }
+}
+
+/// A change of the mark on its way to the homeserver. It stands once it is
+/// `taken`, and is taken back when it is dropped before.
+#[must_use]
+pub(crate) struct MarkHere {
+    book: Arc<Book>,
+    room: Room,
+    id: u64,
+    taken: bool,
+}
+
+impl MarkHere {
+    pub fn taken(mut self) {
+        self.taken = true;
+    }
+}
+
+impl Drop for MarkHere {
+    fn drop(&mut self) {
+        let room_id = self.room.room_id();
+        let flag = self.room.is_marked_unread();
+        self.book.marks.change(room_id, |marks| {
+            let Some(at) = marks.iter().position(|mark| mark.id == self.id) else {
+                return;
+            };
+            if !self.taken {
+                marks.remove(at);
+                return;
+            }
+            // Those before it that the homeserver has are no longer its word.
+            let id = self.id;
+            let unread = marks[at].unread;
+            let mut undid = false;
+            marks.retain(|mark| {
+                let over = mark.id < id && mark.taken;
+                undid |= over && mark.unread != unread;
+                !over
+            });
+            let Some(at) = marks.iter().position(|mark| mark.id == id) else {
+                return;
+            };
+            if marks[at].came || (unread == flag && !undid) {
+                marks.remove(at);
+            } else {
+                marks[at].taken = true;
+                marks[at].undid = undid;
+            }
+        });
+        let _ = self.book.again.send(room_id.to_owned());
+    }
+}
+
+impl Book {
+    /// Whether the homeserver may have the room marked unread, also by a mark
+    /// made here that has not come back yet.
+    pub(crate) fn may_be_marked(&self, room: &Room) -> bool {
+        let rooms = self.marks.rooms.lock().unwrap();
+        let marks = rooms.get(room.room_id());
+        room.is_marked_unread()
+            || marks.is_some_and(|marks| marks.iter().any(|mark| mark.unread || mark.undid))
+    }
+
+    /// Sets or clears the room's unread mark here now, as the user does.
+    /// `None` when it shows so already.
+    pub(crate) fn mark_here(self: &Arc<Self>, room: &Room, unread: bool) -> Option<MarkHere> {
+        let room_id = room.room_id();
+        let shown = self.marks.of(room_id);
+        if shown.unwrap_or_else(|| room.is_marked_unread()) == unread {
+            return None;
+        }
+        let id = {
+            let mut rooms = self.marks.rooms.lock().unwrap();
+            let id = self
+                .marks
+                .last
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                + 1;
+            rooms.entry(room_id.to_owned()).or_default().push(OwnMark {
+                id,
+                unread,
+                taken: false,
+                came: false,
+                undid: false,
+            });
+            id
+        };
+        let _ = self.again.send(room_id.to_owned());
+        Some(MarkHere {
+            book: self.clone(),
+            room: room.clone(),
+            id,
+            taken: false,
+        })
+    }
+}

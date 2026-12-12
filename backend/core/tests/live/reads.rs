@@ -11,7 +11,7 @@ use super::{
     Value, Verdict, data_dir, json, json_of, live, live_timeline, login, p, send_now, start, tokio,
 };
 use dirac_protocol::{
-    rooms::MarkRoomReadParams,
+    rooms::{MarkRoomReadParams, SetAccountDataParams},
     timeline::{EditParams, ReactParams, RedactParams},
 };
 
@@ -772,7 +772,10 @@ async fn a_read_clears_the_count_before_the_homeserver_answers() {
     let refusing = refuse.clone();
     let proxy = Proxy::start(&homeserver, move |request| {
         let left_out = |event: &Value| event["content"]["body"] == "left out";
-        if request.path.ends_with("/read_markers") || request.path.contains("/receipt/") {
+        if request.path.ends_with("/read_markers")
+            || request.path.contains("/receipt/")
+            || request.path.ends_with("/account_data/m.marked_unread")
+        {
             if refusing.load(std::sync::atomic::Ordering::SeqCst) {
                 return Verdict::Wait(Box::pin(async {
                     tokio::time::sleep(Duration::from_secs(2)).await;
@@ -890,6 +893,40 @@ async fn a_read_clears_the_count_before_the_homeserver_answers() {
             })
             .await;
 
+            // Marked unread by the user too: at once, and taken back where it
+            // is refused.
+            for refused in [true, false] {
+                refuse.store(refused, std::sync::atomic::Ordering::SeqCst);
+                let asked = Instant::now();
+                ui.start::<p::AccountSetData>(
+                    Some(&me),
+                    SetAccountDataParams {
+                        event_type: "m.marked_unread".to_owned(),
+                        content: json!({ "unread": true }),
+                        room_id: Some(room_id.clone()),
+                    },
+                );
+                while shown(&ui)["markedUnread"] != true {
+                    assert!(asked.elapsed() < AT_ONCE, "{what}: not marked unread");
+                    super::pump_for(&mut ui, Duration::from_millis(10)).await;
+                }
+                eprintln!(
+                    "[{what}, refused: {refused}] marked {:?} after",
+                    asked.elapsed()
+                );
+                if refused {
+                    ui.wait(rooms, "the refused mark taken back", |r| {
+                        (r.keyed.get(&room_id)?["unread"]["markedUnread"] == false).then_some(())
+                    })
+                    .await;
+                    continue;
+                }
+                while asked.elapsed() < ANSWER + Duration::from_secs(3) {
+                    super::pump_for(&mut ui, Duration::from_millis(50)).await;
+                    assert_eq!(shown(&ui)["markedUnread"], true, "{what}: mark lost");
+                }
+            }
+
             for refused in [true, false] {
                 if refused && ahead {
                     // Nothing is written there that could be refused.
@@ -923,7 +960,10 @@ async fn a_read_clears_the_count_before_the_homeserver_answers() {
                         );
                     }
                 }
-                while shown(&ui)["messages"] != 0 || shown(&ui)["dot"] != false {
+                while shown(&ui)["messages"] != 0
+                    || shown(&ui)["dot"] != false
+                    || shown(&ui)["markedUnread"] != false
+                {
                     assert!(
                         asked.elapsed() < AT_ONCE,
                         "{what}: still unread: {}",
@@ -937,7 +977,8 @@ async fn a_read_clears_the_count_before_the_homeserver_answers() {
                 );
                 if refused {
                     ui.wait(rooms, "the refused read taken back", |r| {
-                        (r.keyed.get(&room_id)?["unread"]["messages"] == before["messages"])
+                        let now = &r.keyed.get(&room_id)?["unread"];
+                        (now["messages"] == before["messages"] && now["markedUnread"] == true)
                             .then_some(())
                     })
                     .await;
@@ -948,6 +989,7 @@ async fn a_read_clears_the_count_before_the_homeserver_answers() {
                 while asked.elapsed() < ANSWER + Duration::from_secs(8) {
                     super::pump_for(&mut ui, Duration::from_millis(50)).await;
                     assert_eq!(shown(&ui)["messages"], 0, "{what}: unread again");
+                    assert_eq!(shown(&ui)["markedUnread"], false, "{what}: marked again");
                 }
             }
         }
