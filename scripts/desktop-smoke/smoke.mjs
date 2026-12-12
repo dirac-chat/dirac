@@ -617,6 +617,7 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
       screen('click', 'undisturb');
       shot('undisturbed');
       screen('center');
+      screen('patient');
     });
   }
   await stage('click the pop-up of a message', () =>

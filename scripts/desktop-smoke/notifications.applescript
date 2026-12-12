@@ -24,11 +24,14 @@ end textOf
 
 on shown()
 	set found to {}
-	tell application "System Events" to tell process "NotificationCenter"
-		repeat with w in windows
-			try
-				set found to found & (entire contents of w)
-			end try
+	-- macOS starts the process with the first thing it has to show.
+	tell application "System Events"
+		repeat with p in (processes whose bundle identifier is "com.apple.notificationcenterui")
+			repeat with w in windows of p
+				try
+					set found to found & (entire contents of w)
+				end try
+			end repeat
 		end repeat
 	end tell
 	return found

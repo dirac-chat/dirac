@@ -1,6 +1,7 @@
 # What the Windows smoke does on Windows' own screen, outside the app:
 #   shot <file>      a picture of the screen
 #   minimize <pid>   the process's window goes to the taskbar
+#   patient          pop-ups stay half a minute instead of five seconds
 #   center           opens or closes the notification center (Win+N)
 #   find <text>      whether a notification Windows holds of Dirac says the text
 #   click <place>    clicks the pop-up (popup), the first notification in the
@@ -17,6 +18,7 @@ public class Desk {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int how);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(uint what, uint n, IntPtr value, uint how);
   [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
 }
 "@
@@ -32,6 +34,10 @@ switch ($what) {
   'minimize' {
     [Desk]::ShowWindow((Get-Process -Id ([int]$value)).MainWindowHandle, 6) | Out-Null
     Start-Sleep -Seconds 1
+  }
+  'patient' {
+    # SPI_SETMESSAGEDURATION, kept and told to the shell.
+    if (-not [Desk]::SystemParametersInfo(0x2017, 0, [IntPtr]30, 3)) { throw 'the duration was not set' }
   }
   'center' {
     foreach ($key in 0x5B, 0x4E) { [Desk]::keybd_event($key, 0, 0, [UIntPtr]::Zero) }

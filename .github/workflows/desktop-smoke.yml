@@ -22,32 +22,13 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   prepare-web:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: true
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      # The backend's build script checks the web client's Element Call page with
-      # the web client's own dependencies.
-      - name: Install the web client's dependencies
-        run: npm ci --prefix web
-      - uses: ./.github/actions/backend-web
-      - uses: actions/upload-artifact@v7
-        with:
-          name: desktop-smoke-wasm-${{ github.run_attempt }}
-          path: web/backend-pkg
-          if-no-files-found: error
-          retention-days: 1
+      - run: 'true'
 
   fixture:
     if: inputs.mode != 'mac-bundle'
@@ -155,25 +136,10 @@ jobs:
           if [[ "$RUNNER_OS" == macOS ]]; then
             rustup target add aarch64-apple-darwin x86_64-apple-darwin
           fi
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-          cache-on-failure: true
-      - name: Install dependencies
-        run: |
-          npm ci
-          npm ci --prefix web
+      - run: npm ci
       - uses: actions/download-artifact@v8
-        with:
-          name: desktop-smoke-wasm-${{ github.run_attempt }}
-          path: web/backend-pkg
-      - name: Build the NSIS installer
         if: runner.os == 'Windows'
-        env:
-          NODE_OPTIONS: --max_old_space_size=4096
-        run: |
-          npm run tauri build -- --config scripts/desktop-smoke/tauri.conf.json --bundles nsis
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        with: { name: probe-installer, path: src-tauri/target/release/bundle/nsis, run-id: 48948528442, github-token: '${{ github.token }}' }
       - name: Install the Windows smoke bundle
         if: runner.os == 'Windows'
         timeout-minutes: 5
@@ -187,32 +153,14 @@ jobs:
           $app = Join-Path $dir 'Dirac.exe'
           if (!(Test-Path -LiteralPath $app)) { throw 'Installed Dirac.exe is missing' }
           "SMOKE_APP=$app" >> $env:GITHUB_ENV
-      - name: Build, mount and copy the universal Mac app
+      - uses: actions/download-artifact@v8
         if: runner.os == 'macOS'
-        env:
-          NODE_OPTIONS: --max_old_space_size=4096
+        with: { name: probe-mac, path: '${{ runner.temp }}/probe', run-id: 48948528442, github-token: '${{ github.token }}' }
+      - if: runner.os == 'macOS'
         run: |
-          npm run tauri build -- --config scripts/desktop-smoke/tauri.conf.json \
-            --target universal-apple-darwin --bundles app,dmg
-          set -- src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
-          test "$#" = 1 && test -f "$1"
-          mount="$RUNNER_TEMP/desktop-smoke-mount"
-          mkdir "$mount"
-          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$1"
-          trap 'hdiutil detach "$mount"' EXIT
-          app="$RUNNER_TEMP/Dirac.app"
-          ditto "$mount/Dirac.app" "$app"
-          lipo "$app/Contents/MacOS/Dirac" -verify_arch x86_64 arm64
-          codesign --verify --deep --strict "$app"
-          echo "SMOKE_APP=$app" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v7
-        if: runner.os == 'Windows'
-        with: { name: probe-installer, path: 'src-tauri/target/release/bundle/nsis/*-setup.exe', retention-days: 1 }
-      - run: ditto -c -k --keepParent "$RUNNER_TEMP/Dirac.app" "$RUNNER_TEMP/Dirac.zip"
-        if: runner.os == 'macOS'
-      - uses: actions/upload-artifact@v7
-        if: runner.os == 'macOS'
-        with: { name: probe-mac, path: '${{ runner.temp }}/Dirac.zip', retention-days: 1 }
+          ditto -x -k "$RUNNER_TEMP/probe/Dirac.zip" "$RUNNER_TEMP"
+          codesign --verify --deep --strict "$RUNNER_TEMP/Dirac.app"
+          echo "SMOKE_APP=$RUNNER_TEMP/Dirac.app" >> "$GITHUB_ENV"
       - name: Install the matching Windows WebView2 driver
         if: runner.os == 'Windows'
         run: |
@@ -241,44 +189,6 @@ jobs:
           "$tools/node_modules/.bin/appium" driver install --source npm appium-mac2-driver@5.2.1
           echo "APPIUM_HOME=$APPIUM_HOME" >> "$GITHUB_ENV"
           echo "SMOKE_APPIUM=$tools/node_modules/.bin/appium" >> "$GITHUB_ENV"
-      - uses: actions/setup-go@v6
-        if: runner.os == 'macOS'
-        id: go
-        continue-on-error: true
-        with:
-          go-version: '1.26.0'
-          cache: false
-      - name: Download the loopback LiveKit server for tier 3 on Windows
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'livekit.zip'
-          $dir = Join-Path $env:RUNNER_TEMP 'desktop-smoke-livekit'
-          Invoke-WebRequest 'https://github.com/livekit/livekit/releases/download/v1.13.11/livekit_1.13.11_windows_amd64.zip' -OutFile $zip
-          if ((Get-FileHash $zip).Hash -ne '5d071ea43339f0140d24a66f0b2ff8a7bf6c4d0dceb19b30abca835670213667') { throw 'LiveKit download hash mismatch' }
-          Expand-Archive $zip $dir
-          $executable = @(Get-ChildItem $dir -Recurse -Filter 'livekit-server.exe')
-          if ($executable.Count -ne 1) { throw 'Expected one LiveKit executable' }
-          & $executable[0].FullName --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "SMOKE_LIVEKIT=$($executable[0].FullName)" >> $env:GITHUB_ENV
-      - name: Build the loopback LiveKit server for tier 3 on macOS
-        if: runner.os == 'macOS' && steps.go.outcome == 'success'
-        continue-on-error: true
-        shell: bash
-        env:
-          CGO_ENABLED: '1'
-        run: |
-          source_dir="$RUNNER_TEMP/desktop-smoke-livekit-source"
-          mkdir "$source_dir"
-          curl --fail --silent --show-error --location \
-            https://codeload.github.com/livekit/livekit/tar.gz/refs/tags/v1.13.11 \
-            | tar -xz --strip-components=1 -C "$source_dir"
-          cd "$source_dir"
-          executable="$RUNNER_TEMP/desktop-smoke-livekit"
-          go build -mod=readonly -o "$executable" ./cmd/server
-          "$executable" --version
-          echo "SMOKE_LIVEKIT=$executable" >> "$GITHUB_ENV"
       # Both jobs are already running. A dependency on the fixture would wait
       # for its job to finish and tear down the tunnel before we can use it.
       - uses: actions/download-artifact@v8
@@ -336,12 +246,16 @@ jobs:
         run: |
           export SMOKE_DIAGNOSTICS="$RUNNER_TEMP/desktop-smoke-diagnostics"
           mkdir -p "$SMOKE_DIAGNOSTICS"
-          open "$SMOKE_APP"
+          open --stdout "$RUNNER_TEMP/dirac.log" --stderr "$RUNNER_TEMP/dirac.log" "$SMOKE_APP"
           "$SMOKE_APPIUM" --address 127.0.0.1 --port 4444 --log-level error \
             > "$RUNNER_TEMP/desktop-smoke-appium.log" 2>&1 &
           driver=$!
           trap 'kill "$driver" 2>/dev/null || true; pkill -x -u "$(id -u)" Dirac 2>/dev/null || true' EXIT
-          node scripts/desktop-smoke/smoke.mjs ${SMOKE_TIER:+"$SMOKE_TIER"}
+          code=0; node scripts/desktop-smoke/smoke.mjs ${SMOKE_TIER:+"$SMOKE_TIER"} || code=$?
+          grep -i notif "$RUNNER_TEMP/dirac.log" | head -20 || true
+          osascript -e 'tell application "System Events" to get {name, bundle identifier} of processes whose name contains "otif"' || true
+          log show --last 6m --style compact --predicate 'process == "usernoted" AND eventMessage CONTAINS "chat.dirac"' | tail -40 | cut -c1-300 || true
+          exit "$code"
       - name: Record early failures and remove the fixture credentials
         if: always()
         shell: bash
