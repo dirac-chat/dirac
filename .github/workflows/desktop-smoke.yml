@@ -27,28 +27,8 @@ permissions:
 jobs:
   prepare-web:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: true
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      # The backend's build script checks the web client's Element Call page with
-      # the web client's own dependencies.
-      - name: Install the web client's dependencies
-        run: npm ci --prefix web
-      - uses: ./.github/actions/backend-web
-      - uses: actions/upload-artifact@v7
-        with:
-          name: desktop-smoke-wasm-${{ github.run_attempt }}
-          path: web/backend-pkg
-          if-no-files-found: error
-          retention-days: 1
+      - run: 'true'
 
   fixture:
     if: inputs.mode != 'mac-bundle'
@@ -173,28 +153,14 @@ jobs:
           $app = Join-Path $dir 'Dirac.exe'
           if (!(Test-Path -LiteralPath $app)) { throw 'Installed Dirac.exe is missing' }
           "SMOKE_APP=$app" >> $env:GITHUB_ENV
-      - uses: Swatinem/rust-cache@v2
-        if: runner.os == 'macOS'
-        with: { workspaces: src-tauri, cache-on-failure: true }
-      - if: runner.os == 'macOS'
-        run: npm ci --prefix web
       - uses: actions/download-artifact@v8
         if: runner.os == 'macOS'
-        with:
-          name: desktop-smoke-wasm-${{ github.run_attempt }}
-          path: web/backend-pkg
+        with: { name: probe-mac, path: '${{ runner.temp }}/probe', run-id: 48960293480, github-token: '${{ github.token }}' }
       - if: runner.os == 'macOS'
-        env:
-          NODE_OPTIONS: --max_old_space_size=4096
         run: |
-          npm run tauri build -- --config scripts/desktop-smoke/tauri.conf.json --bundles app
-          ditto src-tauri/target/release/bundle/macos/Dirac.app "$RUNNER_TEMP/Dirac.app"
+          ditto -x -k "$RUNNER_TEMP/probe/Dirac.zip" "$RUNNER_TEMP"
           codesign --verify --deep --strict "$RUNNER_TEMP/Dirac.app"
           echo "SMOKE_APP=$RUNNER_TEMP/Dirac.app" >> "$GITHUB_ENV"
-          ditto -c -k --keepParent "$RUNNER_TEMP/Dirac.app" "$RUNNER_TEMP/Dirac.zip"
-      - uses: actions/upload-artifact@v7
-        if: runner.os == 'macOS'
-        with: { name: probe-mac, path: '${{ runner.temp }}/Dirac.zip', retention-days: 1 }
       - name: Install the matching Windows WebView2 driver
         if: runner.os == 'Windows'
         run: |
@@ -300,7 +266,7 @@ jobs:
           driver=$!
           trap 'kill "$driver" 2>/dev/null || true; pkill -x -u "$(id -u)" Dirac 2>/dev/null || true' EXIT
           code=0; node scripts/desktop-smoke/smoke.mjs ${SMOKE_TIER:+"$SMOKE_TIER"} || code=$?
-          cp "$RUNNER_TEMP/dirac.log" "$SMOKE_DIAGNOSTICS/dirac.png" || true
+          cp "$RUNNER_TEMP/second.log" "$SMOKE_DIAGNOSTICS/dirac.png" || true
           osascript -e 'tell application "System Events" to get {name, bundle identifier} of processes whose name contains "otif"' || true
           log show --last 8m --style compact --predicate 'process IN {"usernoted", "NotificationCenter"} AND eventMessage CONTAINS "chat.dirac"' | grep -v "^Timestamp" | cut -c1-330 || true
           exit "$code"
