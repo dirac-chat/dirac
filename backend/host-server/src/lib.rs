@@ -208,7 +208,8 @@ impl Server {
         // disk does not change.
         #[cfg(target_os = "linux")]
         if let Some(prefetch) = dirac_core::host::Host::prefetch(host.as_ref()) {
-            prefetch.set_thumbnail_worker("/proc/self/exe", ["thumbnail-worker"]);
+            prefetch
+                .set_thumbnail_worker("/proc/self/exe", [dirac_core::prefetch::thumbnail::WORKER]);
         }
         let backend = Backend::start(host.clone())
             .await

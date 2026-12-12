@@ -923,6 +923,20 @@ pub(crate) fn default_device_name() -> String {
 /// alike ([`dirac_core::runtime`]): owned here for the life of the process.
 static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
 
+/// Where the app was started by itself as the worker that makes thumbnails
+/// (`dirac_core::prefetch::thumbnail`), runs that and ends the process.
+/// Called before anything else, so that nothing of the app has started: the
+/// worker shuts itself in, and what it may not do kills it.
+#[cfg(target_os = "linux")]
+pub fn run_as_thumbnail_worker() {
+    if let Some(ended) = dirac_core::prefetch::thumbnail::run_as_worker(std::env::args_os()) {
+        // Not `exit`: what the app's libraries do at the end of a process
+        // is not allowed in here. The answer is written out already.
+        // SAFETY: ends this process at once.
+        unsafe { libc::_exit(ended) };
+    }
+}
+
 /// Gives Tauri the backend's runtime, whose threads have the stack the
 /// backend needs, instead of the default one Tauri would make. The app
 /// calls it first thing, before it builds anything of Tauri's: once Tauri

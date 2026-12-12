@@ -31,9 +31,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { device } from './support/homeserver.mjs';
+import { device, png } from './support/homeserver.mjs';
 import { desktopPlatform, installOver } from './support/desktopPlatform.mjs';
+import { prefetchSettings } from './support/prefetchSettings.mjs';
 import { scrubber } from './support/scrub.mjs';
+import { sealedPicture } from './support/sealedPicture.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 
 const app = process.env.DIRAC_APP;
@@ -46,7 +48,7 @@ const platform = desktopPlatform(identifier);
 const onLinux = process.platform === 'linux';
 if (!app || !homeserver || accounts.length < 2 || !platform.ready) {
   console.log(
-    `skipped: DIRAC_APP, DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS and ${platform.needs} are needed`
+    `skipped: DIRAC_APP, DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS and ${platform.needs} are needed`,
   );
   process.exit(0);
 }
@@ -108,9 +110,9 @@ const clickText = async (css, text) => {
         `return Array.from(document.querySelectorAll(arguments[0]))
            .find((el) => (el.innerText ?? '').trim() === arguments[1]) ?? null`,
         css,
-        text
+        text,
       ),
-    { ...PATIENCE, what: `${css} showing ${text}` }
+    { ...PATIENCE, what: `${css} showing ${text}` },
   );
   await session.click(elementId(element));
 };
@@ -139,9 +141,9 @@ const loginPage = (what) =>
     () =>
       js(
         `return Array.from(document.querySelectorAll('label, p, span')).some(
-           (el) => el.textContent.trim() === 'Homeserver')`
+           (el) => el.textContent.trim() === 'Homeserver')`,
       ),
-    { ...PATIENCE, what }
+    { ...PATIENCE, what },
   );
 
 const signIn = async () => {
@@ -154,9 +156,9 @@ const signIn = async () => {
          const server = Array.from(document.querySelectorAll('input'))
            .some((input) => input.value === arguments[0]);
          return !!user && server && !document.body.innerText.includes('Looking for homeserver');`,
-        homeserver
+        homeserver,
       ),
-    { what: "the homeserver's login form" }
+    { what: "the homeserver's login form" },
   );
   await typeInto('input[name="usernameInput"]', accounts[0].user);
   await typeInto('input[name="passwordInput"]', accounts[0].password);
@@ -184,7 +186,7 @@ const openRoom = async (room, text) => {
      };
      look();`,
     room,
-    text
+    text,
   );
   assert.ok(ms >= 0, `${text} did not show in the room`);
   return ms;
@@ -201,7 +203,7 @@ const sendFile = async (name, content) => {
        new ClipboardEvent('paste', { clipboardData: files, bubbles: true, cancelable: true })
      );`,
     name,
-    content
+    content,
   );
   await waitFor('[data-testid="upload-board"]');
   await waitFor('button[aria-label="Send"][aria-disabled="false"]');
@@ -213,9 +215,9 @@ const sendFile = async (name, content) => {
            Array.from(document.querySelectorAll('[data-testid="timeline"] [data-item-id]')).some(
              (row) => row.innerText.includes(arguments[0])
            )`,
-        name
+        name,
       ),
-    { what: 'the file sent shows in the room' }
+    { what: 'the file sent shows in the room' },
   );
 };
 
@@ -227,9 +229,9 @@ const encryptionShown = async () => {
     () =>
       js(
         `const el = document.querySelector('[data-testid="store-encryption"]');
-         return el ? { state: el.dataset.state, text: el.innerText } : null`
+         return el ? { state: el.dataset.state, text: el.innerText } : null`,
       ),
-    { ...PATIENCE, what: 'the line about the data on this device' }
+    { ...PATIENCE, what: 'the line about the data on this device' },
   );
   // The close button of the settings page's header.
   await js(
@@ -237,14 +239,14 @@ const encryptionShown = async () => {
        (el) => el.childElementCount === 0 && el.textContent === 'About');
      const header = title && title.closest('header');
      const buttons = header ? header.querySelectorAll('button') : [];
-     buttons[buttons.length - 1]?.click();`
+     buttons[buttons.length - 1]?.click();`,
   );
   await eventually(
     () => js(`return !document.querySelector('[data-testid="store-encryption"]') || null`),
     {
       ...PATIENCE,
       what: 'the settings to close',
-    }
+    },
   );
   return shown;
 };
@@ -317,7 +319,7 @@ const startKeyring = () => {
   keyring = spawn(
     'gnome-keyring-daemon',
     ['--foreground', '--unlock', '--components=secrets', '--replace'],
-    { stdio: ['pipe', 'ignore', 'ignore'] }
+    { stdio: ['pipe', 'ignore', 'ignore'] },
   );
   keyring.stdin.end('throwaway-test-password');
 };
@@ -355,7 +357,7 @@ const withoutSecretStore = async () => {
     .map((file) => file.slice(appData.length))
     // WebKit's own salt for media keys (EME) is not ours.
     .filter(
-      (file) => /key/i.test(file) && !file.endsWith('.json') && !file.startsWith('/mediakeys/')
+      (file) => /key/i.test(file) && !file.endsWith('.json') && !file.startsWith('/mediakeys/'),
     );
   assert.deepEqual(keyFiles, [], 'no key file was written');
 
@@ -370,7 +372,7 @@ const withoutSecretStore = async () => {
         return undefined;
       }
     },
-    { ...PATIENCE, what: 'the keyring to answer' }
+    { ...PATIENCE, what: 'the keyring to answer' },
   );
 
   // 2b. A Secret Service whose default keyring is the session one, which
@@ -408,11 +410,11 @@ const run = async () => {
     () => js(`return JSON.stringify({ ...localStorage }).includes(arguments[0])`, DRAFT),
     {
       what: 'the draft to be written down',
-    }
+    },
   );
   await js(
     `localStorage.setItem('settings',
-       JSON.stringify({ ...JSON.parse(localStorage.getItem('settings') ?? '{}'), messageSpacing: '500' }))`
+       JSON.stringify({ ...JSON.parse(localStorage.getItem('settings') ?? '{}'), messageSpacing: '500' }))`,
   );
   // A webview writes its storage to disk some seconds later.
   await new Promise((resolve) => {
@@ -486,7 +488,7 @@ const run = async () => {
   });
   const plainBytes = walk(root).reduce((sum, file) => sum + statSync(file).size, 0);
   console.log(
-    `store key: ${cutShort} of ${platform.kills.length} kills fell while the data was being encrypted`
+    `store key: ${cutShort} of ${platform.kills.length} kills fell while the data was being encrypted`,
   );
   assert.ok(platform.keyKept(), 'the key is in the secret store');
 
@@ -504,13 +506,13 @@ const run = async () => {
     () =>
       js(
         `return document.querySelector('[data-editable-name="RoomInput"]')?.innerText.includes(arguments[0])`,
-        DRAFT
+        DRAFT,
       ),
-    { what: 'the draft from before the update' }
+    { what: 'the draft from before the update' },
   );
   assert.equal(
     await js(`return JSON.parse(localStorage.getItem('settings')).messageSpacing`),
-    '500'
+    '500',
   );
 
   // 4. A full session on the encrypted data, then nothing in the clear.
@@ -522,15 +524,68 @@ const run = async () => {
   // databases, files in the clear.
   const databases = await session.executeAsync(
     `const done = arguments[0];
-     indexedDB.databases().then((all) => done(all.map(({ name }) => name)));`
+     indexedDB.databases().then((all) => done(all.map(({ name }) => name)));`,
   );
   assert.deepEqual(
     databases.filter((name) =>
-      ['dirac-submissions', 'dirac-avatar-media', 'dirac-pack-media'].includes(name)
+      ['dirac-submissions', 'dirac-avatar-media', 'dirac-pack-media'].includes(name),
     ),
-    []
+    [],
   );
   assert.ok(existsSync(join(root, 'page', 'submissions.sqlite3')), 'the backend keeps it');
+
+  // With the data encrypted, the pre-fetch makes a thumbnail of an encrypted
+  // picture sent without one: the app itself, started as the worker that
+  // shuts itself in. The room shows that, and it is on disk encrypted.
+  // Only Linux has that worker.
+  if (onLinux) {
+    stage('make a thumbnail');
+    const settings = prefetchSettings({ js, clickText });
+    await settings.open();
+    await settings.set(true);
+    await settings.close();
+    const picture = png(900, 'noise');
+    const posted = await friend.sendEvent(
+      open,
+      'm.room.message',
+      await sealedPicture(friend, picture, 900, 'chart.png'),
+    );
+    const keptFiles = () => walk(join(root, 'media-prefetch/files'));
+    // The picture, and the thumbnail made of it.
+    await eventually(() => keptFiles().length >= 2 || undefined, {
+      ...PATIENCE,
+      what: 'a thumbnail made of the encrypted picture',
+    });
+    await js(
+      `const link = document.querySelector('[data-room-id="' + arguments[0] + '"]');
+       (link.querySelector('a, button') ?? link).click();`,
+      open,
+    );
+    const width = await eventually(
+      () =>
+        js(
+          `const img = document.querySelector('[data-message-id="' + arguments[0] + '"] img');
+           return img && img.complete && img.naturalWidth > 0 ? img.naturalWidth : null;`,
+          posted,
+        ),
+      { ...PATIENCE, what: 'the encrypted picture in its room' },
+    );
+    assert.equal(width, 600, 'the room shows the thumbnail made of the picture');
+    await shot('4-made-thumbnail');
+    for (const file of keptFiles()) {
+      const bytes = readFileSync(file);
+      assert.ok(!bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])), file);
+      assert.ok(!bytes.includes(picture.subarray(0, 24)), file);
+    }
+    await eventually(() => !running('thumbnail-worker') || undefined, {
+      ...PATIENCE,
+      what: 'no worker to be left',
+    });
+    await settings.open();
+    await settings.set(false);
+    await settings.close();
+    console.log('ok: the desktop app makes a thumbnail of an encrypted picture');
+  }
   await quit();
   // Windows lets nobody read them while the app has them open.
   assert.deepEqual(plainDatabases(), [], 'a database is still in the clear');
@@ -553,7 +608,7 @@ const run = async () => {
   assert.deepEqual(backendFound, [], 'the backend keeps something in the clear');
   const elsewhere = inTheClear(
     [appData, ...platform.webviewData].filter((dir) => existsSync(dir)),
-    secrets
+    secrets,
   ).filter((line) => !line.startsWith(root));
   // The page's own storage is kept by the backend too (`pageStorage.ts`):
   // what the webview keeps holds nothing of the account.
@@ -561,12 +616,12 @@ const run = async () => {
   if (!onLinux) {
     // WebView2 keeps what the page deletes in its files: they were deleted.
     ['webview-cleared', 'webview-databases-cleared'].forEach((flag) =>
-      assert.ok(existsSync(join(root, 'page', flag)), `${flag}: the webview's old files went`)
+      assert.ok(existsSync(join(root, 'page', flag)), `${flag}: the webview's old files went`),
     );
   }
   assert.ok(
     !walk(root).some((file) => file.endsWith('.encrypting') || file.endsWith('-plain')),
-    'a copy is left over'
+    'a copy is left over',
   );
 
   // 5. The key is gone from the secret store: the app says so, keeps the data,
@@ -580,7 +635,7 @@ const run = async () => {
   await waitFor('[data-testid="backend-load-error"]');
   assert.ok(
     await js(`return document.body.innerText.includes('Saved Data Cannot Be Opened')`),
-    'the page says the data cannot be opened'
+    'the page says the data cannot be opened',
   );
   // It names what answered for the key, and the folder.
   const said = await js(`return document.body.innerText`);
@@ -595,7 +650,7 @@ const run = async () => {
       .filter((line) => !line.includes('stores.lock'))
       .sort(),
     before.filter((line) => !line.includes('stores.lock')),
-    'the data was changed while it could not be opened'
+    'the data was changed while it could not be opened',
   );
   assert.equal(platform.keyKept(), false, 'no key was made over the data');
   // Moving the data asks first, and Cancel moves nothing.
@@ -606,7 +661,7 @@ const run = async () => {
   assert.equal(
     readdirSync(appData).filter((name) => name.startsWith('backend-unreadable-')).length,
     0,
-    'nothing moved before the user confirmed'
+    'nothing moved before the user confirmed',
   );
   await clickText('button', 'Sign In Again');
   await waitFor('[data-testid="store-key-confirm"]');
@@ -633,7 +688,7 @@ const run = async () => {
       old: { start: median(timings.old.start), open: median(timings.old.open) },
       new: { start: median(timings.new.start), open: median(timings.new.open) },
       all: timings,
-    })}`
+    })}`,
   );
 };
 

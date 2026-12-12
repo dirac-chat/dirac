@@ -9,12 +9,7 @@ fn main() -> std::process::ExitCode {
     // thumbnails of pictures, which it starts for each one
     // (`dirac_core::prefetch::thumbnail`). It reads its standard input;
     // `thumbnail-worker --probe <test>` tests its confinement instead.
-    if std::env::args().nth(1).as_deref() == Some("thumbnail-worker") {
-        let probe = match std::env::args().nth(2).as_deref() {
-            Some("--probe") => Some(std::env::args().nth(3).unwrap_or_default()),
-            _ => None,
-        };
-        let ended = dirac_core::prefetch::thumbnail::worker_main(probe.as_deref());
+    if let Some(ended) = dirac_core::prefetch::thumbnail::run_as_worker(std::env::args_os()) {
         return std::process::ExitCode::from(ended as u8);
     }
     // `dirac-server health`: whether the server here answers, for a

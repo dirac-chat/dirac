@@ -1,6 +1,7 @@
 // What the suites that run against a real homeserver share: a second device
 // of a test account, and a picture to upload.
 
+import { randomBytes } from 'node:crypto';
 import { crc32, deflateSync } from 'node:zlib';
 
 /**
@@ -163,8 +164,8 @@ export const device = async (homeserver, { user, password }) => {
   };
 };
 
-/** A plain square PNG. */
-export const png = (size, [red, green, blue]) => {
+/** A square PNG of one color, or of noise, which does not compress. */
+export const png = (size, color) => {
   const chunk = (type, data) => {
     const body = Buffer.concat([Buffer.from(type), data]);
     const frame = Buffer.alloc(8 + body.length);
@@ -177,9 +178,17 @@ export const png = (size, [red, green, blue]) => {
   header.writeUInt32BE(size, 0);
   header.writeUInt32BE(size, 4);
   header.set([8, 2, 0, 0, 0], 8);
-  const line = Buffer.concat([Buffer.from([0]), Buffer.alloc(size * 3)]);
-  for (let x = 0; x < size; x += 1) line.set([red, green, blue], 1 + x * 3);
-  const pixels = Buffer.concat(Array.from({ length: size }, () => line));
+  const row = () =>
+    Buffer.concat([
+      Buffer.from([0]),
+      color === 'noise'
+        ? randomBytes(size * 3)
+        : Buffer.concat(Array.from({ length: size }, () => Buffer.from(color))),
+    ]);
+  const line = row();
+  const pixels = Buffer.concat(
+    Array.from({ length: size }, () => (color === 'noise' ? row() : line))
+  );
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk('IHDR', header),

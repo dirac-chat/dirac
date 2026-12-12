@@ -5,13 +5,15 @@
 //! <base>/<account>/download/<server>/<media ID>
 //! <base>/<account>/thumbnail/<server>/<media ID>?width=96&height=96&method=crop&animated=true
 //! <base>/<account>/encrypted/<server>/<media ID>?file=<the event's `file`, as base64url JSON>
+//! <base>/<account>/encrypted/<server>/<media ID>?file=...&width=600&height=800
 //! <base>/share/<ID>
 //! ```
 //!
 //! `<base>` is `dirac-media://localhost` where the webview takes custom
 //! schemes as they are, and `http://dirac-media.localhost` on Windows and
 //! Android. `<account>` is the MXID, percent-encoded. Encrypted media comes
-//! back decrypted. `share/<ID>` is a file shared to the Android app, from
+//! back decrypted; with a size, as the thumbnail the pre-fetch made of it,
+//! else whole. `share/<ID>` is a file shared to the Android app, from
 //! the copy the share target made of it ([`shared_file`]). The answer honors
 //! a `Range` header, which video needs to seek.
 
@@ -540,9 +542,21 @@ pub(crate) fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String>
             if file.url != mxc {
                 return Err("the file belongs to another address".to_owned());
             }
+            // No homeserver can make a thumbnail of it: with a size, it is
+            // the one the pre-fetch made here, else the whole picture.
+            let sized = params.contains_key("width") || params.contains_key("height");
+            let format = if sized {
+                MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
+                    Method::Scale,
+                    dimension(params.get("width"))?,
+                    dimension(params.get("height"))?,
+                ))
+            } else {
+                MediaFormat::File
+            };
             MediaRequestParameters {
                 source: MediaSource::Encrypted(Box::new(file)),
-                format: MediaFormat::File,
+                format,
             }
         }
         other => return Err(format!("unknown kind of media {other}")),
@@ -1695,6 +1709,27 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(media.request.source, MediaSource::Encrypted(_)));
+        assert!(matches!(media.request.format, MediaFormat::File));
+
+        // With a size, a thumbnail of it.
+        let sized = parse(
+            "/%40ann%3Aexample.org/encrypted/example.org/secret",
+            Some(&format!("file={encoded}&width=600&height=800")),
+        )
+        .unwrap();
+        assert!(matches!(sized.request.source, MediaSource::Encrypted(_)));
+        let MediaFormat::Thumbnail(size) = sized.request.format else {
+            panic!("not a thumbnail");
+        };
+        assert_eq!((size.width, size.height), (600u32.into(), 800u32.into()));
+        assert!(
+            parse(
+                "/%40ann%3Aexample.org/encrypted/example.org/secret",
+                Some(&format!("file={encoded}&width=600")),
+            )
+            .is_err(),
+            "a width alone"
+        );
 
         let elsewhere = parse(
             "/%40ann%3Aexample.org/encrypted/example.org/other",

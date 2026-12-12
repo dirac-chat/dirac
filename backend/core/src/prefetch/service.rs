@@ -207,7 +207,8 @@ impl Service {
     }
 
     /// A command that starts a thumbnail worker, with nothing of this
-    /// process's environment: None where the host has none, or where what
+    /// process's environment but where its libraries are, should it need to be
+    /// told (it is the same program): None where the host has none, or where what
     /// it makes could not be kept encrypted (`Store::is_sealed`).
     pub fn thumbnail_worker(&self) -> Option<tokio::process::Command> {
         if !self.store.is_sealed() {
@@ -222,6 +223,9 @@ impl Service {
         let (program, args) = self.worker.get()?;
         let mut command = tokio::process::Command::new(program);
         command.args(args).env_clear();
+        if let Some(libraries) = std::env::var_os("LD_LIBRARY_PATH") {
+            command.env("LD_LIBRARY_PATH", libraries);
+        }
         Some(command)
     }
 
@@ -636,7 +640,13 @@ mod tests {
         assert!(std::env::vars_os().next().is_some());
         let printed = service.thumbnail_worker().unwrap().output().await.unwrap();
         assert!(printed.status.success());
-        assert_eq!(String::from_utf8_lossy(&printed.stdout), "");
+        let printed = String::from_utf8_lossy(&printed.stdout);
+        assert!(
+            printed
+                .lines()
+                .all(|line| line.starts_with("LD_LIBRARY_PATH=")),
+            "{printed}"
+        );
         service.thumbnail_worker_unavailable("no seccomp here");
         assert!(service.thumbnail_worker().is_none());
         drop(service);

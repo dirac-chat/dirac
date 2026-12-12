@@ -1,14 +1,22 @@
 //! The thumbnail worker as the server runs it: `dirac-server
 //! thumbnail-worker`, a process of its own that shuts itself in (Linux),
-//! fed pictures through `dirac_core::prefetch::thumbnail`.
+//! fed pictures through `dirac_core::prefetch::thumbnail`. With
+//! `DIRAC_THUMBNAIL_WORKER` set to the desktop app's program, as that app
+//! runs it.
 
 use std::time::{Duration, Instant};
 
 use dirac_core::prefetch::thumbnail::{Refusal, WALL_TIME, in_worker};
 use image::{ImageEncoder, Rgb, RgbImage, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder};
 
+/// The program that runs as the worker.
+fn program() -> std::ffi::OsString {
+    std::env::var_os("DIRAC_THUMBNAIL_WORKER")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_dirac-server").into())
+}
+
 fn worker() -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_dirac-server"));
+    let mut command = tokio::process::Command::new(program());
     command.arg("thumbnail-worker").env_clear();
     command
 }
@@ -230,7 +238,7 @@ mod confinement {
     };
 
     fn bin() -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_dirac-server"));
+        let mut command = Command::new(super::program());
         command.arg("thumbnail-worker").env_clear();
         command
     }
@@ -268,6 +276,7 @@ mod confinement {
             std::thread::sleep(Duration::from_millis(20));
         };
         let limits = std::fs::read_to_string(format!("{proc}/limits")).unwrap();
+        let statm = std::fs::read_to_string(format!("{proc}/statm")).unwrap();
         let mut fds: Vec<String> = std::fs::read_dir(format!("{proc}/fd"))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -288,11 +297,23 @@ mod confinement {
                 .take(2)
                 .collect::<Vec<_>>()
         };
-        let memory = dirac_core::prefetch::thumbnail::WORKER_MEMORY.to_string();
-        assert_eq!(
-            limit("Max address space"),
-            [memory.as_str(), memory.as_str()]
+        // Beyond what it was mapped to before it shut itself in, which is
+        // about what it has now.
+        let pages: u64 = statm.split(' ').next().unwrap().parse().unwrap();
+        // SAFETY: sysconf with a valid name.
+        let mapped = pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+        let memory: Vec<u64> = limit("Max address space")
+            .iter()
+            .map(|bytes| bytes.parse().expect("a limit"))
+            .collect();
+        assert_eq!(memory[0], memory[1]);
+        let beyond = memory[0] - dirac_core::prefetch::thumbnail::WORKER_MEMORY;
+        assert!(
+            beyond.abs_diff(mapped) < 16 * 1024 * 1024,
+            "{beyond} beyond the allowance, {mapped} mapped"
         );
+        assert!(status.contains("Threads:\t1\n"), "{status}");
+        eprintln!("worker: {} MB mapped", mapped / (1024 * 1024));
         let cpu = dirac_core::prefetch::thumbnail::WORKER_CPU_SECONDS.to_string();
         assert_eq!(limit("Max cpu time"), [cpu.as_str(), cpu.as_str()]);
         assert_eq!(limit("Max file size"), ["0", "0"]);

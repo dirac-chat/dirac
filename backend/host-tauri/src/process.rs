@@ -480,8 +480,10 @@ impl Process {
 /// Offers the media pre-fetch, held back while the computer is on a metered
 /// connection or its battery. It runs while the app does, in the tray too.
 /// Nothing else depends on it: where its store does not open, the app goes
-/// without it. No thumbnail worker is set: what one makes of an encrypted
-/// picture may be kept only encrypted, and off Linux nothing confines it.
+/// without it. Thumbnails of encrypted pictures are made on Linux, by a worker
+/// process of this very program ([`crate::run_as_thumbnail_worker`]), while
+/// the stores have a key (`Service::thumbnail_worker`); elsewhere nothing
+/// confines such a worker.
 #[cfg(desktop)]
 fn open_prefetch(host: &DirHost) {
     if host.prefetch().is_some() {
@@ -491,6 +493,12 @@ fn open_prefetch(host: &DirHost) {
         Ok(()) => {
             if let Some(prefetch) = host.prefetch() {
                 crate::conditions::follow(&prefetch);
+                // This program also after an update replaced its file.
+                #[cfg(target_os = "linux")]
+                prefetch.set_thumbnail_worker(
+                    "/proc/self/exe",
+                    [dirac_core::prefetch::thumbnail::WORKER],
+                );
             }
         }
         Err(error) => tracing::error!(%error, "the media pre-fetch is not available"),

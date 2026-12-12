@@ -2,7 +2,7 @@
 //! encrypted picture sent without a thumbnail. Decoding a picture someone
 //! else sent is the riskiest thing the pre-fetch does, so it happens in a
 //! worker process of its own, which the host starts
-//! (`Service::set_thumbnail_worker`) and which runs [`worker_main`]:
+//! (`Service::set_thumbnail_worker`) and which runs [`run_as_worker`]:
 //!
 //! - only JPEG, PNG, GIF and WebP, told by their first bytes, whatever the
 //!   event says;
@@ -11,7 +11,8 @@
 //! - the decoder itself is held to the same and to [`MAX_ALLOC`] bytes;
 //! - on Linux the worker shuts itself in before it reads anything: it
 //!   closes every descriptor but its standard streams, moves to `/`, caps
-//!   its address space and processor time, gives up gaining privileges, has
+//!   its address space and processor time, makes sure that it runs on one
+//!   thread (the filter holds only that one), gives up gaining privileges, has
 //!   Landlock deny it every file and the network where the kernel has
 //!   Landlock, and installs a seccomp filter that kills it on any system
 //!   call but reading its input, writing its output and managing its
@@ -20,7 +21,7 @@
 //!   the filter already allows no call that opens a file or a socket. The
 //!   backend kills it after [`WALL_TIME`];
 //! - other systems have no such confinement yet, so their hosts start no
-//!   worker (the desktop app does not make thumbnails until they do);
+//!   worker (the desktop app makes thumbnails on Linux only);
 //! - of an animation only the first frame is used; EXIF orientation is
 //!   applied and the color profile kept.
 //!
@@ -50,8 +51,9 @@ pub const MAX_INPUT: usize = 64 * 1024 * 1024;
 pub const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 /// How long the backend waits for a worker.
 pub const WALL_TIME: std::time::Duration = std::time::Duration::from_secs(20);
-/// The address space a worker may use (Linux): the decoder's allowance and
-/// room for the program itself.
+/// The address space a worker may take beyond what its program and libraries
+/// are mapped to when it starts (Linux; the desktop app's are large): the
+/// decoder's allowance and room for its own work.
 pub const WORKER_MEMORY: u64 = MAX_ALLOC + 256 * 1024 * 1024;
 /// The processor time a worker may use (Linux).
 pub const WORKER_CPU_SECONDS: u64 = 10;
@@ -249,9 +251,32 @@ fn translucent(picture: &DynamicImage) -> bool {
 mod sandbox {
     use super::{WORKER_CPU_SECONDS, WORKER_MEMORY};
 
+    /// The address space this process has now: 0 where it cannot be told.
+    fn mapped() -> u64 {
+        let pages = std::fs::read_to_string("/proc/self/statm")
+            .ok()
+            .and_then(|statm| statm.split(' ').next()?.parse::<u64>().ok())
+            .unwrap_or(0);
+        // SAFETY: sysconf with a valid name.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        pages * u64::try_from(page).unwrap_or(0)
+    }
+
+    /// An error when this process has a second thread, which a library may
+    /// have started before `main`: what shuts this one in would leave that
+    /// one free.
+    pub(super) fn one_thread() -> Result<(), String> {
+        match std::fs::read_dir("/proc/self/task").map(Iterator::count) {
+            Ok(1) => Ok(()),
+            Ok(threads) => Err(format!("{threads} threads run already")),
+            Err(e) => Err(format!("the threads cannot be counted: {e}")),
+        }
+    }
+
     /// Closes every descriptor but the standard streams, moves to `/` and
     /// caps what the process may use.
     pub(super) fn settle() {
+        let mapped = mapped();
         // SAFETY: close_range only closes this process's descriptors.
         let closed = unsafe { libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 0u32) };
         if closed != 0 {
@@ -272,7 +297,7 @@ mod sandbox {
             // live rlimit; it only lowers this process's own limits.
             unsafe { libc::setrlimit(resource, &limit) };
         };
-        cap(libc::RLIMIT_AS, WORKER_MEMORY);
+        cap(libc::RLIMIT_AS, mapped + WORKER_MEMORY);
         cap(libc::RLIMIT_CPU, WORKER_CPU_SECONDS);
         // It writes no file and opens none beyond its standard streams.
         cap(libc::RLIMIT_FSIZE, 0);
@@ -459,6 +484,7 @@ mod sandbox {
 /// where it cannot be, and then nothing is decoded.
 #[cfg(target_os = "linux")]
 fn confine() -> Result<(), String> {
+    sandbox::one_thread()?;
     sandbox::settle();
     sandbox::no_new_privileges()?;
     sandbox::landlock();
@@ -470,12 +496,33 @@ fn confine() -> Result<(), String> {
     Err("no confinement on this system".to_owned())
 }
 
+/// What the host's program is started with to run as the worker.
+pub const WORKER: &str = "thumbnail-worker";
+
+/// Runs the worker when this program was started as one, with `args` (the
+/// program's name first), and says how it ended ([`exit`]); None when it was
+/// not. `--probe <test>` tests its confinement instead. To be called before
+/// the program does anything else.
+pub fn run_as_worker(args: impl IntoIterator<Item = std::ffi::OsString>) -> Option<i32> {
+    let mut args = args.into_iter().skip(1);
+    if args.next()? != WORKER {
+        return None;
+    }
+    let probe = args.next().filter(|flag| flag == "--probe").map(|_| {
+        args.next()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    });
+    Some(worker_main(probe.as_deref()))
+}
+
 /// The worker: reads a request from standard input, writes the thumbnail's
 /// type, a newline and the thumbnail to standard output. How it ends is in
 /// [`exit`]. What the host's program runs when started as the thumbnail
 /// worker; `probe` names a test of its confinement instead
 /// (`worker_probe`).
-pub fn worker_main(probe: Option<&str>) -> i32 {
+fn worker_main(probe: Option<&str>) -> i32 {
     if let Some(probe) = probe {
         return worker_probe(probe);
     }
