@@ -260,13 +260,13 @@ jobs:
           launchctl bootstrap "gui/$(id -u)" "$agent" || launchctl load -w "$agent" || true
           for i in $(seq 20); do pgrep -x NotificationCenter && break; sleep 1; done
           pgrep -x NotificationCenter || { open /System/Library/CoreServices/NotificationCenter.app; sleep 5; pgrep -lf NotificationCenter || true; }
-          open --stdout "$RUNNER_TEMP/dirac.log" --stderr "$RUNNER_TEMP/dirac.log" "$SMOKE_APP"
+          open --env RUST_LOG=info,dirac_core=debug,matrix_sdk::sliding_sync=debug,matrix_sdk::http_client=debug --stdout "$RUNNER_TEMP/dirac.log" --stderr "$RUNNER_TEMP/dirac.log" "$SMOKE_APP"
           "$SMOKE_APPIUM" --address 127.0.0.1 --port 4444 --log-level error \
             > "$RUNNER_TEMP/desktop-smoke-appium.log" 2>&1 &
           driver=$!
           trap 'kill "$driver" 2>/dev/null || true; pkill -x -u "$(id -u)" Dirac 2>/dev/null || true' EXIT
           code=0; node scripts/desktop-smoke/smoke.mjs ${SMOKE_TIER:+"$SMOKE_TIER"} || code=$?
-          grep -i notif "$RUNNER_TEMP/dirac.log" | head -20 || true
+          cp "$RUNNER_TEMP/dirac.log" "$SMOKE_DIAGNOSTICS/dirac.png" || true
           osascript -e 'tell application "System Events" to get {name, bundle identifier} of processes whose name contains "otif"' || true
           log show --last 8m --style compact --predicate 'process IN {"usernoted", "NotificationCenter"} AND eventMessage CONTAINS "chat.dirac"' | grep -v "^Timestamp" | cut -c1-330 || true
           exit "$code"

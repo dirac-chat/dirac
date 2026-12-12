@@ -620,18 +620,21 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
       screen('patient');
     });
   }
-  if (mac) await stage('PROBE', async () => {
+  await stage('PROBE', async () => {
     for (const wait of [0, 0, 0, 5, 15, 30, 45, 0, 0]) {
       if (wait === 0) {
-        run('open', [process.env.SMOKE_APP]);
-        await eventually(inFront, { what: 'front' });
+        if (mac) {
+          run('open', [process.env.SMOKE_APP]);
+          await eventually(inFront, { what: 'front' });
+        }
         await away();
       } else await delay(wait * 1000);
+      if (!mac) screen('clear');
       const at = new Date();
       const message = await progress('/message', 'POST');
       const posted = new Date();
       await delay(6000);
-      seen.push(`PROBE wait ${wait}: asked ${at.toISOString()} sent ${posted.toISOString()} ${message.event}`);
+      seen.push(`PROBE wait ${wait}: asked ${at.toISOString()} sent ${posted.toISOString()} ${message.event} ${mac ? '' : screen('find', sender).slice(0, 8)}`);
     }
   });
   await stage('click the pop-up of a message', () =>

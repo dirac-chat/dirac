@@ -44,6 +44,10 @@ switch ($what) {
     foreach ($key in 0x4E, 0x5B) { [Desk]::keybd_event($key, 0, 2, [UIntPtr]::Zero) }
     Start-Sleep -Seconds 3
   }
+  'clear' {
+    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+    [Windows.UI.Notifications.ToastNotificationManager]::History.Clear('chat.dirac')
+  }
   'find' {
     [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     $said = @([Windows.UI.Notifications.ToastNotificationManager]::History.GetHistory('chat.dirac') |
