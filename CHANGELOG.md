@@ -37,6 +37,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Clear Cache on a Dirac server and in the desktop and Android apps also drops the copies of pictures and files kept in memory.
 - Clear Cache no longer fails with "the account was busy" while the pre-fetch waits for the key to a message.
 - The media pre-fetch no longer gives up on a picture whose message arrives before the key to read it: it is fetched once the key comes, as was meant in the last version.
+- A room whose media pre-fetch is set to Never keeps nothing that was still waiting or being fetched when you chose it.
 - In a browser, the copies of sent pictures and files that earlier versions left behind are deleted, once, the next time Dirac starts.
 - On a homeserver that renews logins, a login can no longer end because two requests renewed it at the same moment (the second renewal used up the first one's new login); this could happen in the desktop and Android apps.
 - With several accounts signed in, a request to verify comes up whichever account is open and wherever you are in the app, and says which account it is for. Before, it came up only while that account was the open one.

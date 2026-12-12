@@ -134,6 +134,8 @@ pub enum Put {
     /// Made here, so in the clear, on a host without a store key: not
     /// stored.
     NotSealed,
+    /// Its room was set to Never while it was fetched: not kept.
+    Unwanted,
 }
 
 /// How much one pool holds.

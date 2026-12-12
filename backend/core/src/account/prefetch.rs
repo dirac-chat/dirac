@@ -422,6 +422,10 @@ fn start(
             break;
         };
         let job = thumbs.pop().expect("not empty");
+        // Set to Never while it waited.
+        if service.is_never(active.user_id.as_str(), job.room_id.as_str()) {
+            continue;
+        }
         running.push(fetch(active.clone(), service.clone(), job, permit));
     }
     while !full.is_empty() {
@@ -429,6 +433,10 @@ fn start(
             break;
         };
         let job = full.pop().expect("not empty");
+        // Set to Never while it waited.
+        if service.is_never(active.user_id.as_str(), job.room_id.as_str()) {
+            continue;
+        }
         running.push(fetch(active.clone(), service.clone(), job, permit));
     }
 }
@@ -537,8 +545,8 @@ async fn finish(
                 event_ts: job.event_ts,
                 weight: job.weight,
             };
-            let store = service.store().clone();
-            let put = blocking(move || store.put(&meta, &body, now_ms())).await;
+            let keeper = service.clone();
+            let put = blocking(move || keeper.keep(&meta, &body, now_ms())).await;
             if put == Some(Put::TooLarge) {
                 tracing::debug!(event = %job.event_id, "too large for its pool");
             }

@@ -15,7 +15,7 @@ use tokio::sync::{Notify, Semaphore, watch};
 use super::{
     gate::{FULL_AT_ONCE, Gate, Outcome, THUMBS_AT_ONCE},
     meter::{self, Period},
-    store::{Budgets, Pool, Store},
+    store::{Budgets, Meta, Pool, Put, Store},
 };
 use crate::store_key::StoreKey;
 use dirac_protocol::prefetch::{PrefetchPause, PrefetchPool, PrefetchState, RoomPrefetch};
@@ -298,6 +298,23 @@ impl Service {
             self.store.remove_room(account, room_id)?;
         }
         Ok(())
+    }
+
+    /// Whether the room was set to Never.
+    pub fn is_never(&self, account: &str, room_id: &str) -> bool {
+        self.room_choice(account, room_id) == Some(RoomChoice::Never)
+    }
+
+    /// Stores a fetched file, unless its room was set to Never since the
+    /// fetch began. `set_room_choice` notes the choice before it empties the
+    /// room, so a file stored too late for that is seen here.
+    pub fn keep(&self, meta: &Meta, body: &[u8], now: u64) -> Result<Put, String> {
+        let put = self.store.put(meta, body, now)?;
+        if self.is_never(&meta.account, &meta.room_id) {
+            self.store.remove_room(&meta.account, &meta.room_id)?;
+            return Ok(Put::Unwanted);
+        }
+        Ok(put)
     }
 
     /// Marks a fetch under way until the flight is dropped.
@@ -689,6 +706,17 @@ mod tests {
                 .has("@a:x", "mxc://x/1", &super::super::Format::File)
                 .unwrap()
         );
+
+        // One whose fetch was under way is not kept when it ends.
+        assert_eq!(service.keep(&meta, b"x", 2).unwrap(), Put::Unwanted);
+        assert!(
+            !service
+                .store()
+                .has("@a:x", "mxc://x/1", &super::super::Format::File)
+                .unwrap()
+        );
+        service.set_room_choice("@a:x", "!r:x", None).unwrap();
+        assert_eq!(service.keep(&meta, b"x", 3).unwrap(), Put::Stored);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
