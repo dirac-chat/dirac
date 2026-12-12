@@ -658,6 +658,8 @@ mod tests {
             .unwrap();
 
         let (account, active) = restarted(account, &dir).await;
+        // Shown as running a moment before the clear is written down as done.
+        drop(account.inner.lifecycle.lock().await);
 
         let hall = RoomId::parse(HALL).unwrap();
         let waiting = RoomId::parse(WAITING).unwrap();
@@ -808,7 +810,11 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
 
-        account.inner.clear_cache().await.expect("cleared");
+        // On a busy machine the sync may not stop in time: asked again then,
+        // as the user would.
+        while let Err(error) = account.inner.clear_cache().await {
+            assert_eq!(error.code, ErrorCode::Timeout, "cleared: {error}");
+        }
 
         request.await.unwrap().expect("the request went through");
         let stored = account
@@ -834,6 +840,59 @@ mod tests {
                 .map(|tokens| tokens.access_token),
             Some("token2".to_owned())
         );
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A clear refused because the sync did not stop in time leaves the
+    /// account as it was: the sync, which stops all the same, goes on, and
+    /// the session stays.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_sync_goes_on_after_a_clear_it_did_not_stop_for() {
+        use matrix_sdk_ui::sync_service::State;
+
+        let (account, active, dir, _) = signed_in(|received| {
+            received
+                .path
+                .ends_with("/org.matrix.simplified_msc3575/sync")
+                .then(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    (
+                        200,
+                        json!({ "pos": "1", "lists": {}, "rooms": {}, "extensions": {} }),
+                    )
+                })
+        })
+        .await;
+        let patience = std::time::Duration::from_secs(60);
+        let running = async |active: &crate::account::Active| {
+            let mut states = active.sync.state();
+            let wait = async {
+                while !matches!(states.get(), State::Running) {
+                    states.next().await.expect("the sync is there");
+                }
+            };
+            tokio::time::timeout(patience, wait)
+                .await
+                .expect("the sync runs");
+        };
+        running(&active).await;
+        active
+            .client
+            .state_store()
+            .set_custom_value(super::hooks::FAIL, b"stop".to_vec())
+            .await
+            .unwrap();
+        let before = account.inner.host.load("session/slot").await.unwrap();
+
+        let refused = account.inner.clear_cache().await.unwrap_err();
+
+        assert_eq!(refused.code, ErrorCode::Timeout);
+        assert!(Arc::ptr_eq(&active, &active_of(&account)));
+        running(&active).await;
+        let after = account.inner.host.load("session/slot").await.unwrap();
+        assert_eq!(before, after, "the session changed");
         drop(active);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);

@@ -2426,6 +2426,7 @@ impl Inner {
                 return Ok(());
             }
             if !super::stop_sync(&active.sync).await {
+                self.sync_goes_on(active);
                 return Err(BackendError::new(
                     ErrorCode::Timeout,
                     "the previous session did not stop",
@@ -4191,6 +4192,27 @@ impl Inner {
             .map_err(|e| BackendError::internal(format!("reading the stored session: {e}")))
     }
 
+    /// The sync of an account that goes on although its sync was asked to
+    /// stop and did not in time: it still stops, later, and nothing else
+    /// would start it again.
+    fn sync_goes_on(self: &Arc<Self>, active: &Active) {
+        use matrix_sdk_ui::sync_service::State;
+
+        let (this, sync, ended) = (self.clone(), active.sync.clone(), active.ended.clone());
+        active.keep(spawn(async move {
+            let mut states = sync.state();
+            while matches!(states.get(), State::Running | State::Offline) {
+                if states.next().await.is_none() {
+                    return;
+                }
+            }
+            if !ended.get() && !*this.background.borrow() && !this.closing() {
+                tracing::info!("the sync stopped late; starting it again");
+                sync.start().await;
+            }
+        }));
+    }
+
     async fn clear_running(self: &Arc<Self>, active: Arc<Active>) -> Result<()> {
         if active.ended.get() {
             return Err(BackendError::new(
@@ -4232,9 +4254,16 @@ impl Inner {
         // commands that come wait for the account to run again.
         self.update_summary(|s| s.phase = AccountPhase::Restoring);
         active.end_calls(super::LEAVE_PATIENCE).await;
-        if !super::stop_sync(&active.sync).await {
+        let stopped = super::stop_sync(&active.sync).await;
+        #[cfg(test)]
+        let stopped = stopped
+            && super::cache::hooks::failing(&active.client, b"stop")
+                .await
+                .is_ok();
+        if !stopped {
             // It may still be writing where it stands: nothing is cleared
             // under it.
+            self.sync_goes_on(&active);
             self.update_summary(|s| s.phase = AccountPhase::Ready);
             return Err(BackendError::new(
                 ErrorCode::Timeout,
