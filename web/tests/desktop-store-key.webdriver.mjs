@@ -1,7 +1,7 @@
-// The desktop app's store key, end to end, on Linux: the data folder an
-// earlier build kept in the clear, the app without a Secret Service (it goes
-// on in the clear and says so), the same folder encrypted in place once a
-// Secret Service runs, with the app killed in the middle of that at moments
+// The desktop app's store key, end to end, on Linux and Windows: the data
+// folder an earlier build kept in the clear, the app without a Secret Service
+// (it goes on in the clear and says so; Linux only), the same folder encrypted
+// in place once there is a secret store, with the app killed in the middle of that at moments
 // that fall where they fall, then a full session after which nothing the
 // account holds is found in the clear under the app's folders, and last the
 // key deleted from the keyring: the app says the data cannot be opened,
@@ -13,6 +13,9 @@
 // secret-tool, with no Secret Service started on the bus before it (it
 // starts gnome-keyring itself). `DIRAC_OLD_APP`, a build of an earlier
 // version, makes the first data folder; without it the app under test does.
+// On Windows the suite runs in `desktop-smoke.yml`, on an installed app:
+// `DIRAC_UPDATE`, an installer, is installed over `DIRAC_APP` once the first
+// folder is made.
 // `DESKTOP_TIMINGS` writes the cold starts and room openings it measured
 // there as JSON.
 
@@ -29,6 +32,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { device } from './support/homeserver.mjs';
+import { desktopPlatform, installOver } from './support/desktopPlatform.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 
@@ -36,18 +40,18 @@ const app = process.env.DIRAC_APP;
 const oldApp = process.env.DIRAC_OLD_APP;
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
-const dataHome = process.env.XDG_DATA_HOME;
-const cacheHome = process.env.XDG_CACHE_HOME;
-if (!app || !homeserver || accounts.length < 2 || !dataHome || !cacheHome) {
+const update = process.env.DIRAC_UPDATE;
+const identifier = process.env.DIRAC_APP_IDENTIFIER ?? 'chat.dirac.dev';
+const platform = desktopPlatform(identifier);
+const onLinux = process.platform === 'linux';
+if (!app || !homeserver || accounts.length < 2 || !platform.ready) {
   console.log(
-    'skipped: DIRAC_APP, DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS, XDG_DATA_HOME and XDG_CACHE_HOME are needed'
+    `skipped: DIRAC_APP, DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS and ${platform.needs} are needed`
   );
   process.exit(0);
 }
-const identifier = process.env.DIRAC_APP_IDENTIFIER ?? 'chat.dirac.dev';
-const appData = join(dataHome, identifier);
+const { appData, running } = platform;
 const root = join(appData, 'backend');
-const appCache = join(cacheHome, identifier);
 const shots = process.env.DESKTOP_TEST_SCREENSHOTS;
 const { scrub } = scrubber(homeserver);
 const PATIENCE = { timeout: 60_000 };
@@ -65,6 +69,8 @@ const SECRET_TEXTS = [
   `lighthouse keeper rota ${tag} night shift`,
   `open deck notice ${tag} tide at noon`,
 ];
+// What an earlier version's user left in a composer.
+const DRAFT = `half written ${tag} about the anchor chain`;
 // A file the app sends: the page writes it down until the backend has it.
 const FILE_NAME = `cargo-manifest-${tag}.txt`;
 const FILE_TEXT = `sealed cargo manifest ${tag} nine crates`;
@@ -108,14 +114,6 @@ const clickText = async (css, text) => {
   );
   await session.click(elementId(element));
 };
-const running = (binary) => {
-  try {
-    execFileSync('pgrep', ['-f', binary]);
-    return true;
-  } catch {
-    return false;
-  }
-};
 /** Ends the app's session and waits until no copy of it runs. */
 const quit = async (binary = app) => {
   await session?.end().catch(() => undefined);
@@ -123,7 +121,7 @@ const quit = async (binary = app) => {
   await eventually(() => !running(binary) || undefined, { ...PATIENCE, what: 'the app to quit' });
 };
 const start = async (binary = app) => {
-  session = await wd.session({ browserName: 'wry', 'tauri:options': { application: binary } });
+  session = await platform.start(wd, binary);
   await eventually(() => js('return document.body ? true : null'), PATIENCE);
 };
 
@@ -263,7 +261,9 @@ const inTheClear = (dirs, secrets) => {
     try {
       bytes = readFileSync(file);
     } catch {
-      // WebKit's processes outlive the app by a moment and remove their journals.
+      // WebKit's processes outlive the app by a moment and remove their
+      // journals; on Windows the app's end is waited for with the webview's.
+      if (!onLinux) found.push(`${file}: cannot be read`);
       continue;
     }
     for (const secret of secrets) {
@@ -322,38 +322,11 @@ const setDefaultKeyring = (collection) => {
     collection,
   ]);
 };
-const keyEntry = () => {
-  try {
-    return execFileSync('secret-tool', ['lookup', 'service', identifier, 'username', 'store-key'], {
-      encoding: 'utf8',
-    });
-  } catch {
-    return '';
-  }
-};
-
-const run = async () => {
-  // 1. The data an earlier build keeps in the clear.
-  const first = oldApp ?? app;
-  await start(first);
-  await signIn();
-  await me.send(vault, 'warming the session');
-  await friend.send(vault, SECRET_TEXTS[0]);
-  await openRoom(vault, SECRET_TEXTS[0]);
-  await shot('1-first-build');
-  await quit(first);
-  if (oldApp) {
-    await measure(oldApp, timings.old);
-    assert.ok(plainDatabases().length >= 4, 'the earlier build kept its stores in the clear');
-    assert.equal(marker(), undefined);
-  }
-  const signedIn = await devices();
-  const plainCopy = `${root}-plain-copy`;
-  cpSync(root, plainCopy, { recursive: true });
-
+/** On Linux a Secret Service may be missing, or forget at logout. */
+const withoutSecretStore = async () => {
   // 2. No Secret Service: the app goes on in the clear, says so, and
   // changes nothing.
-  assert.equal(keyEntry(), '', 'a key is in a keyring before the suite started one');
+  assert.equal(platform.keyKept(), false, 'a key is in a keyring before the suite started one');
   await start();
   await waitFor(`[data-room-id="${vault}"]`);
   const plain = await encryptionShown();
@@ -370,9 +343,7 @@ const run = async () => {
     );
   assert.deepEqual(keyFiles, [], 'no key file was written');
 
-  // 3. A Secret Service runs: the folder is encrypted in place, the app
-  // killed during that at moments that fall where they fall. Each start
-  // after a kill finishes what was left.
+  // A Secret Service runs.
   startKeyring();
   await eventually(
     () => {
@@ -397,18 +368,66 @@ const run = async () => {
   assert.match(forgetful.text, /logout/);
   await shot('2b-session-keyring');
   await quit();
-  assert.equal(keyEntry(), '', 'a key was kept in the session keyring');
+  assert.equal(platform.keyKept(), false, 'a key was kept in the session keyring');
   assert.equal(marker()?.keyed ?? false, false);
   assert.ok(plainDatabases().length >= 4, 'the data stays as it was');
   setDefaultKeyring(LOGIN_COLLECTION);
+};
 
+const run = async () => {
+  // 1. The data an earlier build keeps in the clear.
+  const earlier = oldApp ?? (update ? app : undefined);
+  const first = earlier ?? app;
+  await start(first);
+  await signIn();
+  await me.send(vault, 'warming the session');
+  await friend.send(vault, SECRET_TEXTS[0]);
+  await openRoom(vault, SECRET_TEXTS[0]);
+  // A draft, written down once its room is left, and a setting.
+  await waitFor('[data-editable-name="RoomInput"]');
+  await typeInto('[data-editable-name="RoomInput"]', DRAFT);
+  await openRoom(open, SECRET_TEXTS[2]);
+  await eventually(
+    () => js(`return JSON.stringify({ ...localStorage }).includes(arguments[0])`, DRAFT),
+    {
+      what: 'the draft to be written down',
+    }
+  );
+  await js(
+    `localStorage.setItem('settings',
+       JSON.stringify({ ...JSON.parse(localStorage.getItem('settings') ?? '{}'), messageSpacing: '500' }))`
+  );
+  // A webview writes its storage to disk some seconds later.
+  await new Promise((resolve) => {
+    setTimeout(resolve, 10_000);
+  });
+  await shot('1-first-build');
+  await quit(first);
+  if (earlier) {
+    await measure(earlier, timings.old);
+    assert.ok(plainDatabases().length >= 4, 'the earlier build kept its stores in the clear');
+    assert.equal(marker(), undefined);
+  }
+  const signedIn = await devices();
+  const copied = [appData, ...platform.snapshots];
+  const copyOf = (dir) => `${dir}-plain-copy`;
+  copied.forEach((dir) => cpSync(dir, copyOf(dir), { recursive: true }));
+  if (update) installOver(update, app);
+
+  if (onLinux) await withoutSecretStore();
+
+  // 3. There is a secret store: the folder is encrypted in place, the app
+  // killed during that at moments that fall where they fall. Each start
+  // after a kill finishes what was left.
   let cutShort = 0;
-  for (const delay of [150, 300, 450, 600, 750, 900, 1050, 1200, 1500, 2000]) {
+  for (const delay of platform.kills) {
     if (marker()?.keyed && !marker()?.converting) {
       // Done already: the next kill gets the data in the clear again, under
       // the same key.
-      rmSync(root, { recursive: true, force: true });
-      cpSync(plainCopy, root, { recursive: true });
+      copied.forEach((dir) => {
+        rmSync(dir, { recursive: true, force: true });
+        cpSync(copyOf(dir), dir, { recursive: true });
+      });
     }
     const child = spawn(app, [], { stdio: 'ignore' });
     // eslint-disable-next-line no-await-in-loop
@@ -424,23 +443,54 @@ const run = async () => {
       assert.ok(!file.endsWith('.encrypting') || marker()?.converting, `${file} is left over`);
     }
   }
-  console.log(`store key: ${cutShort} of 10 kills fell while the data was being encrypted`);
-  assert.ok(keyEntry().length === 64, 'the key is in the keyring');
-
-  await start();
-  await waitFor(`[data-room-id="${vault}"]`, { timeout: 120_000 });
-  assert.deepEqual(await devices(), signedIn, 'the session went on: no new sign-in');
-  assert.equal(marker()?.keyed, true);
-  assert.equal(marker()?.converting, undefined);
+  // The start after the last kill finishes what was left, whatever was done.
+  const signedInAgain = async (what) => {
+    const starting = Date.now();
+    await start();
+    await waitFor(`[data-room-id="${vault}"]`, { timeout: 120_000 });
+    console.log(`store key: the start that ${what} took ${Date.now() - starting} ms`);
+    assert.deepEqual(await devices(), signedIn, 'the session went on: no new sign-in');
+    assert.equal(marker()?.keyed, true);
+    assert.equal(marker()?.converting, undefined);
+  };
+  await signedInAgain('finished after the kills');
+  await openRoom(vault, SECRET_TEXTS[0]);
+  await quit();
   assert.deepEqual(plainDatabases(), [], 'a database is still in the clear');
+  // Once more from the beginning, and not cut short.
+  copied.forEach((dir) => {
+    rmSync(dir, { recursive: true, force: true });
+    cpSync(copyOf(dir), dir, { recursive: true });
+    rmSync(copyOf(dir), { recursive: true, force: true });
+  });
+  const plainBytes = walk(root).reduce((sum, file) => sum + statSync(file).size, 0);
+  console.log(
+    `store key: ${cutShort} of ${platform.kills.length} kills fell while the data was being encrypted`
+  );
+  assert.ok(platform.keyKept(), 'the key is in the secret store');
+
+  await signedInAgain(`encrypted ${Math.round(plainBytes / 1024)} KiB`);
   const shown = await encryptionShown();
   assert.equal(shown.state, 'encrypted', JSON.stringify(shown));
-  assert.match(shown.text, /Secret Service/);
+  assert.match(shown.text, platform.store);
   await shot('3-encrypted');
   // What was there before is there, without a download: the friend's
   // message is read from the device's own stores while the homeserver is
   // asked for nothing older.
   await openRoom(vault, SECRET_TEXTS[0]);
+  // So are the draft and the setting the webview kept.
+  await eventually(
+    () =>
+      js(
+        `return document.querySelector('[data-editable-name="RoomInput"]')?.innerText.includes(arguments[0])`,
+        DRAFT
+      ),
+    { what: 'the draft from before the update' }
+  );
+  assert.equal(
+    await js(`return JSON.parse(localStorage.getItem('settings')).messageSpacing`),
+    '500'
+  );
 
   // 4. A full session on the encrypted data, then nothing in the clear.
   await friend.send(vault, SECRET_TEXTS[1]);
@@ -453,11 +503,15 @@ const run = async () => {
      indexedDB.databases().then((all) => done(all.map(({ name }) => name)));`
   );
   assert.deepEqual(
-    databases.filter((name) => ['dirac-submissions', 'dirac-avatar-media'].includes(name)),
+    databases.filter((name) =>
+      ['dirac-submissions', 'dirac-avatar-media', 'dirac-pack-media'].includes(name)
+    ),
     []
   );
   assert.ok(existsSync(join(root, 'page', 'submissions.sqlite3')), 'the backend keeps it');
   await quit();
+  // Windows lets nobody read them while the app has them open.
+  assert.deepEqual(plainDatabases(), [], 'a database is still in the clear');
   await measure(app, timings.new);
   // Synapse's access tokens start with this, whatever device holds them.
   const localpart = me.userId.slice(1).split(':')[0];
@@ -466,6 +520,7 @@ const run = async () => {
     VAULT_NAME,
     OPEN_NAME,
     ...SECRET_TEXTS,
+    DRAFT,
     FILE_NAME,
     FILE_TEXT,
     me.userId,
@@ -475,32 +530,38 @@ const run = async () => {
   const backendFound = inTheClear([root], secrets);
   assert.deepEqual(backendFound, [], 'the backend keeps something in the clear');
   const elsewhere = inTheClear(
-    [appData, appCache].filter((dir) => existsSync(dir)),
+    [appData, ...platform.webviewData].filter((dir) => existsSync(dir)),
     secrets
   ).filter((line) => !line.startsWith(root));
   // The page's own storage is kept by the backend too (`pageStorage.ts`):
   // what the webview keeps holds nothing of the account.
   assert.deepEqual(elsewhere, [], "the webview's folders keep account data in the clear");
+  if (!onLinux) {
+    // WebView2 keeps what the page deletes in its files: they were deleted.
+    ['webview-cleared', 'webview-databases-cleared'].forEach((flag) =>
+      assert.ok(existsSync(join(root, 'page', flag)), `${flag}: the webview's old files went`)
+    );
+  }
   assert.ok(
     !walk(root).some((file) => file.endsWith('.encrypting') || file.endsWith('-plain')),
     'a copy is left over'
   );
 
-  // 5. The key is gone from the keyring: the app says so, keeps the data,
+  // 5. The key is gone from the secret store: the app says so, keeps the data,
   // and sets it aside only when asked; a sign-in follows.
   const before = walk(root)
     .map((file) => `${file.slice(root.length)} ${statSync(file).size}`)
     .sort();
-  execFileSync('secret-tool', ['clear', 'service', identifier, 'username', 'store-key']);
+  platform.deleteKey();
   await start();
   await waitFor('[data-testid="backend-load-error"]');
   assert.ok(
     await js(`return document.body.innerText.includes('Saved Data Cannot Be Opened')`),
     'the page says the data cannot be opened'
   );
-  // It names the program that answered for the keyring, and the folder.
+  // It names what answered for the key, and the folder.
   const said = await js(`return document.body.innerText`);
-  assert.match(said, /GNOME Keyring/, 'the keyring that answered is named');
+  assert.match(said, platform.lostStore, 'the secret store that answered is named');
   assert.ok(said.includes(root), 'the data folder is named');
   await shot('5-key-lost');
   await clickText('button', 'Try Again');
@@ -513,7 +574,7 @@ const run = async () => {
     before.filter((line) => !line.includes('stores.lock')),
     'the data was changed while it could not be opened'
   );
-  assert.equal(keyEntry(), '', 'no key was made over the data');
+  assert.equal(platform.keyKept(), false, 'no key was made over the data');
   // Moving the data asks first, and Cancel moves nothing.
   await clickText('button', 'Sign In Again');
   await waitFor('[data-testid="store-key-confirm"]');
