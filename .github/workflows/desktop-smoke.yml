@@ -9,13 +9,16 @@ on:
         options: [baseline, picker]
         default: baseline
       mode:
-        description: Both smoke platforms, one of them, or the universal macOS release bundle
+        description: Both smoke platforms, one of them, a Windows release updated to this build, or the universal macOS release bundle
         type: choice
-        options: [smoke, windows-smoke, mac-smoke, mac-bundle]
+        options: [smoke, windows-smoke, windows-upgrade, mac-smoke, mac-bundle]
         default: smoke
       reads:
         description: How many messages of the open direct chat are read, one after another
         default: '6'
+      upgrade_from:
+        description: The release windows-upgrade starts from
+        default: v2.0.0-alpha.5
 
 permissions:
   contents: read
@@ -61,7 +64,7 @@ jobs:
       - name: Start disposable Synapse, peer and quick tunnel
         timeout-minutes: 10
         env:
-          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || inputs.mode == 'windows-smoke' && 'windows' || 'windows,macos' }}
+          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || startsWith(inputs.mode, 'windows-') && 'windows' || 'windows,macos' }}
         run: |
           fixture="$RUNNER_TEMP/desktop-smoke-fixture"
           mkdir -m 700 "$fixture"
@@ -122,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.mode == 'mac-smoke' && '["macos"]' || inputs.mode == 'windows-smoke' && '["windows"]' || '["windows","macos"]') }}
+        platform: ${{ fromJSON(inputs.mode == 'mac-smoke' && '["macos"]' || startsWith(inputs.mode, 'windows-') && '["windows"]' || '["windows","macos"]') }}
     env:
       SMOKE_PLATFORM: ${{ matrix.platform }}
       SMOKE_SHARE: ${{ inputs.mac_share }}
@@ -173,9 +176,18 @@ jobs:
       - name: Install the Windows smoke bundle
         if: runner.os == 'Windows'
         timeout-minutes: 5
+        env:
+          SMOKE_UPGRADE_FROM: ${{ inputs.mode == 'windows-upgrade' && inputs.upgrade_from || '' }}
         run: |
           $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
           if ($installer.Count -ne 1) { throw 'Expected one NSIS installer' }
+          if ($env:SMOKE_UPGRADE_FROM) {
+            # The release is installed first; the suite installs this build over it.
+            "SMOKE_UPDATE=$($installer[0].FullName)" >> $env:GITHUB_ENV
+            $release = Join-Path $env:RUNNER_TEMP 'Dirac-release-setup.exe'
+            Invoke-WebRequest "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:SMOKE_UPGRADE_FROM/Dirac_x64-setup.exe" -OutFile $release
+            $installer = @(Get-Item $release)
+          }
           $dir = Join-Path $env:RUNNER_TEMP 'Dirac-smoke'
           $setup = Start-Process $installer[0].FullName -ArgumentList "/S /D=$dir" -PassThru
           if (!$setup.WaitForExit(180000)) { Stop-Process -Id $setup.Id; throw 'NSIS installation timed out' }
@@ -237,7 +249,7 @@ jobs:
           go-version: '1.26.0'
           cache: false
       - name: Download the loopback LiveKit server for tier 3 on Windows
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && inputs.mode != 'windows-upgrade'
         continue-on-error: true
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'livekit.zip'
@@ -288,10 +300,11 @@ jobs:
           path: ${{ runner.temp }}/desktop-smoke-lease
       - name: Run the Windows desktop smoke
         if: runner.os == 'Windows'
-        timeout-minutes: 10
+        timeout-minutes: ${{ inputs.mode == 'windows-upgrade' && 30 || 10 }}
         env:
           MSEDGEDRIVER_TELEMETRY_OPTOUT: '1'
           SMOKE_WEBVIEW2_PORT: '9222'
+          SMOKE_SCRIPT: ${{ inputs.mode == 'windows-upgrade' && 'store-upgrade.mjs' || 'smoke.mjs' }}
         run: |
           # Elevated WebView2 hosts ignore the launch flag EdgeDriver sets in
           # the environment. Apply Microsoft's app-specific machine policy on
@@ -309,7 +322,11 @@ jobs:
             New-ItemProperty -Path $policy -Name $exe -PropertyType String -Value "--remote-debugging-port=$env:SMOKE_WEBVIEW2_PORT --remote-debugging-address=127.0.0.1" | Out-Null
             $policyAdded = $true
             $driver = Start-Process tauri-driver -ArgumentList "--port 4444 --native-driver `"$env:SMOKE_EDGE_DRIVER`"" -PassThru
-            node scripts/desktop-smoke/smoke.mjs
+            if ($env:SMOKE_SCRIPT -eq 'store-upgrade.mjs') {
+              $env:DESKTOP_TEST_SCREENSHOTS = Join-Path $env:RUNNER_TEMP 'desktop-smoke-diagnostics'
+              New-Item -ItemType Directory -Force $env:DESKTOP_TEST_SCREENSHOTS | Out-Null
+            }
+            node "scripts/desktop-smoke/$env:SMOKE_SCRIPT"
             exit $LASTEXITCODE
           } finally {
             if ($driver) { Stop-Process -Id $driver.Id -ErrorAction SilentlyContinue }

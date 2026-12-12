@@ -248,7 +248,7 @@ rc_invites:
     const chat = await directChat(upstream, account, peerAccount);
     rooms.set(platform, {
       chat, view: await friendsView(chat), direct: chat.roomId,
-      account, peer, room, roomName, userId: owner.userId,
+      account, peerAccount, peer, room, roomName, userId: owner.userId,
       outgoing: `desktop says ${random().slice(0, 12)}`, incoming: `peer says ${random().slice(0, 12)}`,
       replied: false, inCall: false, rtcTokenIssued: false, done: false,
     });
