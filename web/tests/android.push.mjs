@@ -59,6 +59,8 @@ const compatibility = process.env.ANDROID_TEST_COMPAT === '1';
 // Artwork uses the shell-protected receiver compiled into test APKs.
 const testArtwork = process.env.ANDROID_TEST_NOTIFICATION_ARTWORK === '1';
 const artworkOnly = process.env.ANDROID_TEST_NOTIFICATION_ARTWORK === 'only';
+/** Only the messages whose key comes late, this many times. */
+const lateKeysOnly = Number(process.env.ANDROID_TEST_LATE_KEYS ?? 0);
 // A fresh install of this APK first (uninstalled before), and this one
 // installed over it once its accounts are signed in, before the first
 // message comes with the app closed: what an earlier build kept must serve.
@@ -912,7 +914,12 @@ const cases = async (holder, sender) => {
   });
   await mine.join(sealed);
   await listDirect(mine, sealed);
-  const sealedLater = senderProgram ? await directWith(mine, true) : undefined;
+  // A room for each message whose key comes late: the next of a session has it.
+  const sealedLater = [];
+  for (let left = senderProgram ? lateKeysOnly || 3 : 0; left > 0; left -= 1) {
+    // eslint-disable-next-line no-await-in-loop
+    sealedLater.push(await directWith(mine, true));
+  }
   /** @type {[number, number, number]} */
   const firstColor = [235, 190, 18];
   /** @type {[number, number, number]} */
@@ -942,6 +949,53 @@ const cases = async (holder, sender) => {
   if (upgradeTo) {
     adb('install', '-r', '-d', upgradeTo);
     passed('upgrade: installed over the signed-in earlier build, not opened since');
+  }
+
+  // A message's key held back: told without its text, then with it once the
+  // key came (with the next message's push, after which Android may end the
+  // app at once).
+  const lateKeys = async () => {
+    const stayed = [];
+    for (let index = 0; index < sealedLater.length; index += 1) {
+      const room = sealedLater[index];
+      /* eslint-disable no-await-in-loop */
+      await closeIfRunning();
+      holder.holdKeys();
+      await sender.send(room, 'The key comes later');
+      assert.ok(holder.held.length > 0, 'the room key was held back');
+      const told = await shown('an encrypted message without its key yet', roomRecord(me, room));
+      assert.match(told, /Encrypted message/);
+      assert.ok(!told.includes('The key comes later'), 'shown before its key came');
+      await holder.release();
+      await closeIfRunning();
+      await sender.send(room, 'Here is the key');
+      await shown(
+        'the message that brings the key',
+        (record) => roomRecord(me, room)(record) && record.includes('Here is the key')
+      );
+      const replaced = () =>
+        records().some(
+          (record) =>
+            roomRecord(me, room)(record) &&
+            record.includes('The key comes later') &&
+            record.includes('Here is the key') &&
+            !/Encrypted message/.test(record)
+        );
+      await until('the text in place of Encrypted message', async () => replaced(), 15_000).catch(
+        () => {
+          console.log(`Encrypted message stayed; what the phone did:\n${pushLog()}`);
+          stayed.push(room);
+        }
+      );
+      /* eslint-enable no-await-in-loop */
+    }
+    assert.equal(stayed.length, 0, `Encrypted message stayed ${stayed.length} times`);
+    passed(`encrypted, key later: told without its text, then with it (${sealedLater.length}x)`);
+  };
+  if (lateKeysOnly) {
+    assert.ok(sender, 'ANDROID_TEST_SENDER sends the encrypted messages');
+    await lateKeys();
+    return;
   }
 
   // The app closed.
@@ -1146,31 +1200,7 @@ const cases = async (holder, sender) => {
       (record) => roomRecord(me, sealed)(record) && record.includes('Meet at the north gate')
     );
     passed(`encrypted with its key: shown with its text (push: ${priority()} priority)`);
-
-    // Its key held back: told without its text, then with it once the
-    // key came (with the next message's push).
-    await closeIfRunning();
-    holder.holdKeys();
-    await sender.send(sealedLater, 'The key comes later');
-    assert.ok(holder.held.length > 0, 'the room key was held back');
-    const told = await shown(
-      'an encrypted message without its key yet',
-      roomRecord(me, sealedLater)
-    );
-    assert.match(told, /Encrypted message/);
-    assert.ok(!told.includes('The key comes later'), 'shown before its key came');
-    await holder.release();
-    await closeIfRunning();
-    await sender.send(sealedLater, 'Here is the key');
-    const replaced = await shown(
-      'the text in place of Encrypted message',
-      (record) =>
-        roomRecord(me, sealedLater)(record) &&
-        record.includes('The key comes later') &&
-        record.includes('Here is the key')
-    );
-    assert.ok(!/Encrypted message/.test(replaced), 'Encrypted message stayed');
-    passed('encrypted, key later: told without its text, then shown with it');
+    await lateKeys();
   }
 
   // Deleted before its push arrived: nothing is shown.

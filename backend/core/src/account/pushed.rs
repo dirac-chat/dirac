@@ -25,7 +25,10 @@
 //! the sync), it is fetched again and told with what it says now, which
 //! replaces the first notification; where it does not notify (any more:
 //! redacted, its sender ignored, the room left), the first is taken down
-//! (`readElsewhere` with its event).
+//! (`readElsewhere` with its event). Once a push is handled, Android may stop
+//! or end the process at once, so a push is handled only after the kept
+//! events whose keys are here were told (`read_kept`), and one is kept until
+//! a notifier acknowledged what it says.
 //!
 //! A count of zero closes existing notifications. An event a later push
 //! brings is checked against the account's own receipts and read marker.
@@ -106,6 +109,14 @@ const RETRY_AFTER_START: Duration = Duration::from_secs(1);
 /// how many answers of the homeserver are read when none of them held one.
 const LOOK_FOR_REQUEST: Duration = Duration::from_secs(20);
 const LOOKS_FOR_REQUEST: usize = 2;
+
+/// How long a push may take at its end to read the events kept unread whose
+/// keys are here: none is, as a rule, and one takes a fraction of a second.
+const KEPT_PATIENCE: Duration = Duration::from_secs(6);
+
+/// How long a notifier may take to acknowledge what a kept event says, or
+/// the notification without its content before it.
+const RETOLD_PATIENCE: Duration = Duration::from_secs(5);
 
 /// How long an event fetched again, once its key arrived, may take.
 const REFETCH_PATIENCE: Duration = Duration::from_secs(15);
@@ -216,6 +227,35 @@ struct Kept {
     event_id: OwnedEventId,
     /// A notification without its content went out for it.
     shown: bool,
+    /// The session of the key that reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+}
+
+/// The session whose key reads an encrypted event.
+fn session_of(event: &Raw<AnySyncTimelineEvent>) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Content {
+        session_id: Option<String>,
+    }
+    event
+        .get_field::<Content>("content")
+        .ok()
+        .flatten()?
+        .session_id
+}
+
+/// What reading a kept event again came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reread {
+    /// What it says went out: done once a notifier acknowledges it.
+    Told,
+    /// Nothing more is owed for it.
+    Settled,
+    /// Its key is missing, or does not read it.
+    Unreadable,
+    /// It could not be fetched or judged now.
+    Later,
 }
 
 pub(crate) struct Pushes {
@@ -230,6 +270,14 @@ pub(crate) struct Pushes {
     seq: AtomicU64,
     /// Events that could not be read, to judge again once they can.
     unread: Mutex<Vec<Kept>>,
+    /// Whether what an earlier run kept was taken into `unread`: nothing is
+    /// written before, which would lose it.
+    unread_in: tokio::sync::Mutex<bool>,
+    /// The kept events being read again.
+    rereading: Mutex<HashSet<OwnedEventId>>,
+    /// Kept events the key here does not read (it starts after them): not
+    /// fetched again with each push, only once another key comes.
+    unreadable: Mutex<HashSet<OwnedEventId>>,
     /// Keeps the writes of `unread` in order.
     saving: tokio::sync::Mutex<()>,
     /// How many subscribers acknowledge what they take.
@@ -298,6 +346,9 @@ impl Pushes {
             read_elsewhere: broadcast::channel(256).0,
             seq: AtomicU64::new(0),
             unread: Default::default(),
+            unread_in: Default::default(),
+            rereading: Default::default(),
+            unreadable: Default::default(),
             saving: Default::default(),
             acknowledgers: Default::default(),
             acked: Default::default(),
@@ -705,25 +756,39 @@ impl Pushes {
         }
     }
 
-    /// Takes in what an earlier run kept.
-    async fn load_unread(&self) -> Vec<Kept> {
+    /// Takes in what an earlier run kept, once; says whether it is in.
+    async fn load_unread(&self) -> bool {
+        let mut loaded = self.unread_in.lock().await;
+        if *loaded {
+            return true;
+        }
         let stored = match self.host.load(&unread_key(&self.slot)).await {
             Ok(Some(json)) => serde_json::from_str::<Vec<Kept>>(&json).unwrap_or_default(),
-            _ => Vec::new(),
+            Ok(None) => Vec::new(),
+            Err(error) => {
+                tracing::warn!(%error, "could not read the events told unread");
+                return false;
+            }
         };
         let mut unread = self.unread.lock().unwrap();
-        for kept in &stored {
-            if !unread.iter().any(|k| k.event_id == kept.event_id) {
-                unread.insert(0, kept.clone());
-            }
-        }
-        let over = unread.len().saturating_sub(UNREAD_KEPT);
-        unread.drain(..over);
-        unread.clone()
+        // Older than what this run kept, in their order.
+        let mut all: Vec<Kept> = stored
+            .into_iter()
+            .filter(|kept| !unread.iter().any(|k| k.event_id == kept.event_id))
+            .collect();
+        all.append(&mut unread);
+        let over = all.len().saturating_sub(UNREAD_KEPT);
+        all.drain(..over);
+        *unread = all;
+        *loaded = true;
+        true
     }
 
     /// Writes the list as it is now.
     async fn save_unread(&self) {
+        if !self.load_unread().await {
+            return;
+        }
         let _order = self.saving.lock().await;
         let json = serde_json::to_string(&*self.unread.lock().unwrap());
         let key = unread_key(&self.slot);
@@ -738,6 +803,7 @@ impl Pushes {
     }
 
     async fn keep_unread(&self, kept: Kept) {
+        self.load_unread().await;
         {
             let mut unread = self.unread.lock().unwrap();
             if let Some(old) = unread.iter().position(|k| k.event_id == kept.event_id) {
@@ -779,6 +845,7 @@ impl Pushes {
         if settled.is_empty() {
             return;
         }
+        self.load_unread().await;
         self.unread
             .lock()
             .unwrap()
@@ -989,6 +1056,79 @@ impl Active {
         deadline: Instant,
     ) -> PushOutcome {
         self.pusher.pushed();
+        self.pushes.load_unread().await;
+        let outcome = self.handle_pushed(push, deadline).await;
+        // One that failed is handed over again.
+        if push.event_id.is_some() && !matches!(outcome, PushOutcome::Failed(_)) {
+            self.read_kept(push, deadline).await;
+        }
+        outcome
+    }
+
+    /// Tells what the kept events say whose keys are here, with this push or
+    /// since an earlier one, before the push counts as handled. In a task of
+    /// the account's own, as the fetch of a push.
+    async fn read_kept(self: &Arc<Self>, push: &Push, deadline: Instant) {
+        if self.pushes.kept_of(|_| true).is_empty() {
+            return;
+        }
+        let (sender, done) = tokio::sync::oneshot::channel::<()>();
+        let active = self.clone();
+        let pushed = push.event_id.clone();
+        self.tasks.spawn_tracked(async move {
+            let _done = sender;
+            let mut readable = active.readable_kept().await;
+            let kept = active.pushes.kept_of(|_| true);
+            // Fetching an event this device has the key of asks for no other
+            // keys; one it lacks the key of did.
+            if readable.len() < kept.len()
+                && !kept
+                    .iter()
+                    .any(|k| Some(k.event_id.as_str()) == pushed.as_deref())
+                && let Ok(client) = notification_client(&active).await
+                && matches!(client.receive_room_keys().await, Ok(true))
+            {
+                readable = active.readable_kept().await;
+            }
+            for kept in readable {
+                reread(&active, &kept).await;
+            }
+        });
+        let patience = deadline
+            .saturating_duration_since(Instant::now())
+            .min(KEPT_PATIENCE);
+        let _ = matrix_sdk::timeout::timeout(done, patience).await;
+    }
+
+    /// The kept events whose keys are here, not known to be of no use.
+    async fn readable_kept(&self) -> Vec<Kept> {
+        let mut readable = Vec::new();
+        for kept in self.pushes.kept_of(|_| true) {
+            if self
+                .pushes
+                .unreadable
+                .lock()
+                .unwrap()
+                .contains(&kept.event_id)
+            {
+                continue;
+            }
+            let Some(session) = &kept.session_id else {
+                continue;
+            };
+            let held = self
+                .client
+                .encryption()
+                .has_room_key(&kept.room_id, session)
+                .await;
+            if matches!(held, Ok(true)) {
+                readable.push(kept);
+            }
+        }
+        readable
+    }
+
+    async fn handle_pushed(self: &Arc<Self>, push: &Push, deadline: Instant) -> PushOutcome {
         let Some(event_id) = &push.event_id else {
             // A push of the count alone: once it is zero, everything was
             // read, here or elsewhere. The count is the account's, so the
@@ -1021,11 +1161,7 @@ impl Active {
             if !place.turn(Some(deadline)).await {
                 return failed(ErrorCode::Timeout, "the push did not get its turn in time");
             }
-            if read_again(self, &kept).await {
-                self.pushes
-                    .forget_unread(std::slice::from_ref(&event_id))
-                    .await;
-            }
+            reread(self, &kept).await;
             if let Some(outcome) = self
                 .told_already(&event_id, &room_id, &place, deadline)
                 .await
@@ -1859,13 +1995,10 @@ impl Active {
                 room_id: room_id.clone(),
                 event_id: event_id.clone(),
                 shown: telling == Some(Telling::Sent),
+                session_id: session_of(event.raw()),
             };
             self.pushes.keep_unread(kept.clone()).await;
-            if read_again(self, &kept).await {
-                self.pushes
-                    .forget_unread(std::slice::from_ref(event_id))
-                    .await;
-            }
+            reread(self, &kept).await;
             let told = self.told.lock().unwrap().was_told(event_id);
             return fetched_of(telling, told);
         }
@@ -2263,13 +2396,12 @@ fn room_of(active: &Active, client: &NotificationClient, room_id: &OwnedRoomId) 
 }
 
 /// Fetches a kept event again and tells what it says now, or takes down
-/// what was told of it. Says whether it is settled; false while it still
-/// cannot be read, or fetched, or its room is not known here yet. Fetched
-/// as a push fetches (`fetch_fresh`): the receipts and push rules are those
+/// what was told of it. `Later` also while its room is not known here yet.
+/// Fetched as a push fetches (`fetch_fresh`): the receipts and push rules are those
 /// the homeserver has now, also while the normal sync is stopped.
-async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
+async fn read_again(active: &Arc<Active>, kept: &Kept) -> Reread {
     if active.client.get_room(&kept.room_id).is_none() {
-        return false;
+        return Reread::Later;
     }
     // Fetched again, never decrypted from what was kept: what the event is
     // now (redacted, say) decides.
@@ -2282,7 +2414,7 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
                 Some(kept.event_id.to_string()),
             );
         }
-        true
+        Reread::Settled
     };
     let (event, info, room, fresh) = match fetched {
         Ok(Fresh::Event {
@@ -2299,19 +2431,19 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
                 .search_deleted_seen(kept.room_id.as_str(), [kept.event_id.to_string()])
                 .await
             {
-                return false;
+                return Reread::Later;
             }
             return take_down();
         }
         Ok(Fresh::FilteredOut | Fresh::Refused) => return take_down(),
-        Ok(Fresh::Invite(_)) => return true,
-        Ok(Fresh::Failed(_)) | Err(_) => return false,
+        Ok(Fresh::Invite(_)) => return Reread::Settled,
+        Ok(Fresh::Failed(_)) | Err(_) => return Reread::Later,
     };
     match notification_judged(&room, &event, fresh.as_ref()).await {
         Judged::Read => return take_down(),
         Judged::Unread => {}
         // Tried again with the next key or push.
-        Judged::Unknown => return false,
+        Judged::Unknown => return Reread::Later,
     }
     if event
         .raw()
@@ -2321,27 +2453,119 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
         .as_deref()
         == Some(ENCRYPTED)
     {
-        return false;
+        return Reread::Unreadable;
     }
     match edit_of_deleted(active, &kept.room_id, &event).await {
         Ok(false) => {}
         Ok(true) => return take_down(),
-        Err(_) => return false,
+        Err(_) => return Reread::Later,
     }
     let rules_from = fresh
         .as_ref()
         .map_or_else(|| active.client.clone(), Room::client);
     match notice_by(active, &room, &event, info.as_deref(), &rules_from).await {
         Some(notification) => {
-            match tell_recorded(active, &kept.room_id, &event, notification, true).await {
+            // Told without its content in this run, it is told again only
+            // once a notifier took that: an acknowledgment names the event
+            // alone, and the next one is to be of what it says.
+            let id = kept.event_id.as_str();
+            let pushes = &active.pushes;
+            if active.told.lock().unwrap().was_told(&kept.event_id)
+                && pushes.acknowledged_by_anyone()
+            {
+                pushes
+                    .until(Instant::now() + RETOLD_PATIENCE, || pushes.acked_event(id))
+                    .await;
+            }
+            let acked = pushes.acked.lock().unwrap().0.remove(&id.to_owned());
+            let telling = tell_recorded(active, &kept.room_id, &event, notification, true).await;
+            if acked && telling != Some(Telling::Sent) {
+                pushes.acked.lock().unwrap().0.insert(id.to_owned());
+                pushes.wake();
+            }
+            match telling {
                 // Deleted meanwhile.
                 Some(Telling::Removed) => take_down(),
-                Some(telling) => !matches!(telling, Telling::Nobody),
+                Some(Telling::Nobody) => Reread::Later,
+                Some(Telling::Sent) => Reread::Told,
+                // With what it says, by the sync or before; acknowledged,
+                // or to be told again as a push's retry is.
+                Some(Telling::Already) => {
+                    if acked || !pushes.acknowledged_by_anyone() {
+                        return Reread::Settled;
+                    }
+                    match active.replay(&kept.event_id, &kept.room_id).await {
+                        Ok(Replayed::Told) => Reread::Told,
+                        Ok(Replayed::Nothing) => Reread::Settled,
+                        Ok(Replayed::Withdraw) => take_down(),
+                        Err(_) => Reread::Later,
+                    }
+                }
                 // Read by what the syncs brought meanwhile.
                 None => take_down(),
             }
         }
         None => take_down(),
+    }
+}
+
+/// Reads a kept event again, one reading of it at a time, and keeps it no
+/// more once nothing is owed for it: what it says told and acknowledged
+/// (where a notifier acknowledges), or nothing left to tell.
+async fn reread(active: &Arc<Active>, kept: &Kept) {
+    /// The event's place among those being read.
+    struct Reading<'a>(&'a Pushes, &'a OwnedEventId);
+    impl Drop for Reading<'_> {
+        fn drop(&mut self) {
+            self.0.rereading.lock().unwrap().remove(self.1);
+            self.0.wake();
+        }
+    }
+    let pushes = &active.pushes;
+    let id = &kept.event_id;
+    if !pushes
+        .until(Instant::now() + REFETCH_PATIENCE, || {
+            pushes.rereading.lock().unwrap().insert(id.clone())
+        })
+        .await
+    {
+        return;
+    }
+    let _reading = Reading(pushes, id);
+    // As it is now: settled meanwhile, or told.
+    let Some(kept) = pushes.kept(id) else {
+        return;
+    };
+    let settled = match read_again(active, &kept).await {
+        Reread::Settled => true,
+        Reread::Told => {
+            !pushes.acknowledged_by_anyone()
+                || pushes
+                    .until(Instant::now() + RETOLD_PATIENCE, || {
+                        pushes.acked_event(id.as_str())
+                    })
+                    .await
+        }
+        Reread::Unreadable => {
+            // With its key here, only another key can read it.
+            if let Some(session) = &kept.session_id
+                && matches!(
+                    active
+                        .client
+                        .encryption()
+                        .has_room_key(&kept.room_id, session)
+                        .await,
+                    Ok(true)
+                )
+            {
+                pushes.unreadable.lock().unwrap().insert(id.clone());
+            }
+            false
+        }
+        Reread::Later => false,
+    };
+    if settled {
+        pushes.forget_unread(std::slice::from_ref(id)).await;
     }
 }
 
@@ -2555,39 +2779,68 @@ pub(super) async fn posted_deletions_task(active: Arc<Active>) {
 
 /// Reads the events told unread once a key of their room arrives, and
 /// tells what they say, or takes the notification down; for as long as the
-/// account runs. What an earlier run kept is taken in and tried first.
+/// account runs. What an earlier run kept is taken in, and tried first where
+/// its key is here, and all of it when the account syncs (the app opened).
 pub(super) async fn unread_task(active: Arc<Active>) {
     let Some(keys) = active.client.encryption().room_keys_received_stream().await else {
         return;
     };
     pin_mut!(keys);
     // After listening: a key that arrives meanwhile is not missed.
-    let loaded = active.pushes.load_unread().await;
-    if !loaded.is_empty() {
+    active.pushes.load_unread().await;
+    let readable = active.readable_kept().await;
+    if !readable.is_empty() {
         matrix_sdk::sleep::sleep(RETRY_AFTER_START).await;
+        retry(&active, readable).await;
     }
-    retry(&active, loaded).await;
-    while let Some(received) = keys.next().await {
-        let rooms: Option<Vec<OwnedRoomId>> = received
-            .ok()
-            .map(|keys| keys.iter().map(|key| key.room_id.clone()).collect());
-        // Missed keys could be of any room.
-        let pending = active
-            .pushes
-            .kept_of(|room| rooms.as_ref().is_none_or(|rooms| rooms.contains(room)));
-        retry(&active, pending).await;
+    let mut state = active.sync.state();
+    let mut running = matches!(state.get(), State::Running);
+    // Those without a key wait a while for one each: once in a run.
+    let mut tried_all = false;
+    loop {
+        if running {
+            running = false;
+            let pending = if tried_all {
+                active.readable_kept().await
+            } else {
+                active.pushes.kept_of(|_| true)
+            };
+            tried_all = true;
+            retry(&active, pending).await;
+        }
+        tokio::select! {
+            received = keys.next() => {
+                let Some(received) = received else {
+                    return;
+                };
+                let rooms: Option<Vec<OwnedRoomId>> = received
+                    .ok()
+                    .map(|keys| keys.iter().map(|key| key.room_id.clone()).collect());
+                // Missed keys could be of any room.
+                let pending = active
+                    .pushes
+                    .kept_of(|room| rooms.as_ref().is_none_or(|rooms| rooms.contains(room)));
+                {
+                    let mut unreadable = active.pushes.unreadable.lock().unwrap();
+                    for kept in &pending {
+                        unreadable.remove(&kept.event_id);
+                    }
+                }
+                retry(&active, pending).await;
+            }
+            now = state.next() => match now {
+                Some(now) => running = matches!(now, State::Running),
+                None => return,
+            },
+        }
     }
 }
 
 async fn retry(active: &Arc<Active>, pending: Vec<Kept>) {
-    let mut settled = Vec::new();
     for kept in pending {
         active.pushes.order.quiet(RETRY_YIELD).await;
-        if read_again(active, &kept).await {
-            settled.push(kept.event_id);
-        }
+        reread(active, &kept).await;
     }
-    active.pushes.forget_unread(&settled).await;
 }
 
 #[cfg(test)]
@@ -3805,6 +4058,38 @@ mod tests {
         assert!(pushes.save_posted().await);
         let saved: Vec<Posted> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(saved, expected);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What a push keeps unread joins what an earlier run kept, also when the
+    /// push comes before that was read; an entry that names no session of its
+    /// key (an earlier build's) stays.
+    #[tokio::test]
+    async fn what_a_push_keeps_unread_never_writes_over_an_earlier_run_s() {
+        let dir = std::env::temp_dir().join(format!("dirac-unread-{}", crate::util::random_id()));
+        let host = Arc::new(crate::host::native::DirHost::new(&dir, "test"));
+        let slot = "unread-kept";
+        let earlier = r#"[{"roomId":"!a:example.org","eventId":"$earlier","shown":true}]"#;
+        host.save(&unread_key(slot), earlier).await.unwrap();
+        let kept = |id: &str| Kept {
+            room_id: OwnedRoomId::try_from("!a:example.org").unwrap(),
+            event_id: OwnedEventId::try_from(id).unwrap(),
+            shown: true,
+            session_id: Some("session".to_owned()),
+        };
+        let ids = |pushes: &Pushes| -> Vec<String> {
+            let kept = pushes.kept_of(|_| true);
+            kept.iter().map(|k| k.event_id.to_string()).collect()
+        };
+        let first = Pushes::new(host.clone(), slot.to_owned());
+        first.keep_unread(kept("$now")).await;
+        assert_eq!(ids(&first), ["$earlier", "$now"]);
+        let next = Pushes::new(host.clone(), slot.to_owned());
+        next.forget_unread(&[kept("$now").event_id]).await;
+        assert_eq!(ids(&next), ["$earlier"]);
+        let last = Pushes::new(host, slot.to_owned());
+        assert!(last.load_unread().await);
+        assert_eq!(ids(&last), ["$earlier"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

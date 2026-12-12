@@ -2681,6 +2681,195 @@ async fn a_cold_start_decrypts_a_message_from_another_client() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A message whose key is late is told unread, and the push after which the
+/// key is here is handled only once the message was told again with its text
+/// and a notifier took it: the process may end right after a push. The key
+/// comes with a later message's push, also where that message itself needs no
+/// key; and the process was started anew in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_is_handled_once_the_messages_its_key_reads_have_their_text() {
+    use matrix_sdk::ruma::{
+        OwnedUserId,
+        api::client::room::create_room::v3::{Request, RoomPreset},
+        events::room::message::RoomMessageEventContent,
+        serde::Raw,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let key = format!("dirac-test-{}-key", dirac_core::util::random_id());
+    let dir = data_dir("push-key-late");
+    let (backend, host) = start_with_host(&dir).await;
+    // The contact's homeserver holds its room keys back while told to.
+    let holding = Arc::new(AtomicBool::new(false));
+    type HeldKey = (String, Value, String);
+    let held: Arc<std::sync::Mutex<Vec<HeldKey>>> = Default::default();
+    let proxy = {
+        let (holding, held) = (holding.clone(), held.clone());
+        Proxy::start(&homeserver, move |seen| {
+            if holding.load(SeqCst) && seen.path.contains("/sendToDevice/") {
+                held.lock().unwrap().push((
+                    seen.path.to_owned(),
+                    seen.body.clone(),
+                    seen.token.unwrap_or_default().to_owned(),
+                ));
+                return Verdict::Answer(200, json!({}));
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+    let other = super::sdk_client(&proxy.url, &accounts[13]).await;
+    if other
+        .encryption()
+        .reset_cross_signing()
+        .await
+        .expect("the identity is made")
+        .is_some()
+    {
+        super::reset_identity_on(&other, &accounts[13].password).await;
+    }
+    super::send_outgoing(&other).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[12]).await;
+    set_token(&mut ui, &me, &key).await;
+    let tag = kept_tag(&mut ui, &host, &me).await;
+    let mut rooms = Vec::new();
+    for encrypted in [true, false] {
+        let mut request = Request::new();
+        request.preset = Some(RoomPreset::TrustedPrivateChat);
+        request.is_direct = true;
+        request.invite = vec![OwnedUserId::try_from(me.as_str()).expect("a user ID")];
+        if encrypted {
+            request.initial_state = vec![
+                Raw::from_json_string(
+                    json!({ "type": "m.room.encryption", "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" } })
+                    .to_string(),
+                )
+                .expect("a state event"),
+            ];
+        }
+        let room = other.create_room(request).await.expect("the room");
+        join(&mut ui, &me, room.room_id().as_str()).await;
+        rooms.push(room.room_id().to_owned());
+    }
+    ui.request::<p::NotificationsSetRules>(Some(&me), every_message())
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    super::send_outgoing(&other).await;
+
+    let send = |room: &matrix_sdk::ruma::OwnedRoomId, body: &'static str| {
+        let room = other.get_room(room).expect("the room");
+        async move {
+            room.send(RoomMessageEventContent::text_plain(body))
+                .await
+                .expect("sent")
+                .response
+                .event_id
+                .to_string()
+        }
+    };
+    let release = || async {
+        holding.store(false, SeqCst);
+        let keys = std::mem::take(&mut *held.lock().unwrap());
+        assert!(!keys.is_empty(), "a room key was held back");
+        for (path, body, token) in keys {
+            let sent = matrix_sdk::reqwest::Client::new()
+                .put(format!("{homeserver}{path}"))
+                .bearer_auth(token)
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .expect("the key is sent");
+            assert!(sent.status().is_success(), "{}", sent.status());
+        }
+    };
+    // What the notifier took by the time the push was handled, nothing after.
+    let acknowledged = |ui: &Ui, n: &Notifier, id: &str, body: &str| {
+        ui.replica(n.told).values[..n.acked]
+            .iter()
+            .any(|v| v["eventId"] == id && v["content"]["body"] == body)
+    };
+
+    // The key comes with the push of a message in the same session; then
+    // with one of a room in clear, which asks for no key of its own.
+    for (round, with) in [(0, &rooms[0]), (1, &rooms[1])] {
+        if round == 1 {
+            // A session of its own, whose key goes out anew.
+            other
+                .get_room(&rooms[0])
+                .expect("the room")
+                .discard_room_key()
+                .await
+                .expect("a new session next");
+        }
+        holding.store(true, SeqCst);
+        let late = send(&rooms[0], "the key comes later").await;
+        let backend =
+            Backend::start_with_background(Arc::new(DirHost::new(&dir, "Dirac test")), true)
+                .await
+                .expect("backend starts");
+        let mut ui = Ui::connect(&backend);
+        let mut n = notifier(&mut ui, &me).await;
+        let outcome = push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, rooms[0].as_str(), &late),
+        )
+        .await;
+        assert_eq!(outcome, PushOutcome::Notified);
+        assert!(
+            ui.replica(n.told)
+                .values
+                .iter()
+                .any(|v| v["eventId"] == late.as_str() && v["type"] == "m.room.encrypted"),
+            "told unread"
+        );
+        assert!(!acknowledged(&ui, &n, &late, "the key comes later"));
+        drop(ui);
+        backend.shutdown().await;
+
+        release().await;
+        let next = send(with, "here it is").await;
+        let backend =
+            Backend::start_with_background(Arc::new(DirHost::new(&dir, "Dirac test")), true)
+                .await
+                .expect("backend starts");
+        let mut ui = Ui::connect(&backend);
+        let mut n = notifier(&mut ui, &me).await;
+        let outcome = push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, with.as_str(), &next),
+        )
+        .await;
+        assert_eq!(outcome, PushOutcome::Notified);
+        assert!(acknowledged(&ui, &n, &next, "here it is"));
+        assert!(
+            acknowledged(&ui, &n, &late, "the key comes later"),
+            "round {round}: the push was handled before the earlier message had its text"
+        );
+        drop(ui);
+        backend.shutdown().await;
+    }
+
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A message whose room key reached this device earlier in the same run
 /// (here with the push of an earlier message): the notification sync
 /// decrypts it itself, and it is still told with its text and no warning,
