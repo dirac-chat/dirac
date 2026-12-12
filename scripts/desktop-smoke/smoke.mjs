@@ -484,18 +484,19 @@ if (!mac) await runTier(tiers[3], async () => {
   const window = await session.execute(
     'return { focus: document.hasFocus(), shown: document.visibilityState }');
   results.directChat = { window, reads: [] };
-  for (let round = 0; round < 6; round += 1) {
+  for (let round = 0; round < Number(process.env.SMOKE_READS || 6); round += 1) {
     checkpoint = 'the peer sees its message read';
     const reply = await fetch(`${fixture.url}/lease/${platform}/direct`, {
       method: 'POST', headers: { authorization: `Bearer ${fixture.lease}` },
       signal: AbortSignal.timeout(30_000),
     }).catch(() => undefined);
     if (!reply?.ok) throw blocked('fixture tunnel or peer unavailable');
-    const { read, took, late } = await reply.json();
+    const { read, took, late, requests } = await reply.json();
     results.directChat.reads.push(read ? took : 'never');
     if (!read) {
       results.directChat.missed = {
         readAfterAll: late,
+        requests,
         ...await session.execute(`const timeline = document.querySelector('[data-testid="timeline"]');
           const scroll = [timeline, ...timeline.querySelectorAll('*')]
             .find((el) => el.scrollHeight > el.clientHeight + 200);

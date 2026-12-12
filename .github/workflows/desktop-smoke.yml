@@ -13,6 +13,9 @@ on:
         type: choice
         options: [smoke, windows-smoke, mac-smoke, mac-bundle]
         default: smoke
+      reads:
+        description: How many messages of the open direct chat are read, one after another
+        default: '6'
 
 permissions:
   contents: read
@@ -123,6 +126,7 @@ jobs:
     env:
       SMOKE_PLATFORM: ${{ matrix.platform }}
       SMOKE_SHARE: ${{ inputs.mac_share }}
+      SMOKE_READS: ${{ inputs.reads }}
     steps:
       - name: Set smoke paths
         shell: bash

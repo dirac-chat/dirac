@@ -21,6 +21,7 @@ const data = join(directory, 'synapse');
 const registration = random();
 const sfuSecret = random();
 const rooms = new Map();
+const asked = [];
 let bridge;
 let tunnel;
 let upstream;
@@ -129,7 +130,12 @@ async function serve(request, response) {
       const again = await friendsView(lane.chat);
       const late = await again.readOf(eventId, { timeout: 1_000 });
       await again.close();
-      return respond(response, 200, { read, took, late });
+      const since = (time) => time && Math.round(time - sent);
+      const requests = asked
+        .filter((entry) => (entry.answered ?? entry.dropped ?? Infinity) > sent - 1_000)
+        .map(({ kind, at, answered, dropped, status }) =>
+          ({ kind, at: since(at), answered: since(answered), dropped: since(dropped), status }));
+      return respond(response, 200, { read, took, late, requests });
     }
     if (match[2] && request.method === 'POST') {
       lane.done = true;
@@ -144,6 +150,16 @@ async function serve(request, response) {
   // never available through the tunnel.
   if (!/^\/_matrix\/(client|media)\//.test(path) || /\/register(?:\/|$)/.test(path)) {
     return respond(response, 404);
+  }
+  // What reaches the homeserver of the app's syncs and reads, for a read that
+  // is missed: what was asked, when, and how long its answer took to leave.
+  const kind = path.endsWith('/sync') ? 'sync' : /\/(read_markers|receipt\/.*)$/.test(path) ? 'read' : undefined;
+  if (kind && request.method === 'POST') {
+    const entry = { kind, at: performance.now() };
+    asked.push(entry);
+    if (asked.length > 200) asked.shift();
+    response.once('finish', () => { entry.answered = performance.now(); entry.status = response.statusCode; });
+    response.once('close', () => { if (!entry.answered) entry.dropped = performance.now(); });
   }
   const forward = http.request(`${upstream}${request.url}`, {
     method: request.method,
