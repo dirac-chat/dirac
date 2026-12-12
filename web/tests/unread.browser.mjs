@@ -93,6 +93,9 @@ const errors = [];
 const consoleLines = [];
 /** @type {import('playwright-core').Page | undefined} */
 let page;
+// The device that is started again without its syncs.
+/** @type {import('playwright-core').Page | undefined} */
+let kept;
 
 const run = async () => {
   const me = await device(homeserver, accounts[0]);
@@ -464,8 +467,12 @@ const run = async () => {
   // A second device reaches the homeserver through a switch that can put
   // it out of reach.
   const cut = await outage(homeserver);
-  let kept = await signIn(cut.url);
+  kept = await signIn(cut.url);
   await kept.locator(`[data-room-id="${porch}"]`).waitFor(PATIENCE);
+  // A second device is asked once to verify itself. Left unanswered, the
+  // question comes up again with each start of it below, over the room that
+  // is to be read there, and a covered room is not read.
+  await kept.getByTestId('verify-later').click(PATIENCE);
 
   // `@room` from someone without the power to notify the whole room is a
   // mention all the same, as in earlier versions: a red count, not a dot.
@@ -532,8 +539,6 @@ const run = async () => {
   await kept.close();
   kept = await keptDevice.newPage();
   kept.on('pageerror', (error) => errors.push(error.message));
-  const keptConsole = [];
-  kept.on('console', (message) => keptConsole.push(`${message.type()}: ${message.text()}`));
   await kept.goto(`${base}/#/home/`);
   await kept.locator(`[data-room-id="${porch}"]`).waitFor(PATIENCE);
   await away(kept);
@@ -558,15 +563,7 @@ const run = async () => {
   await kept.waitForTimeout(6000);
   assert.deepEqual(receipts(), [], 'no receipt on the say of a kept count');
   cut.syncDown = false;
-  await eventually(async () => receipts().length > 0, PATIENCE).catch(async (error) => {
-    // Seen once on Continuwuity and not again: what the device asked for
-    // and what its page said, for the next time.
-    const asked = cut.seen.filter((line) => !line.includes('/presence/'));
-    console.log(`SEEN:\n${asked.slice(-40).join('\n')}`);
-    console.log(`KEPT CONSOLE:\n${keptConsole.slice(-40).join('\n')}`);
-    console.log(`KEPT VIEW: ${(await kept.locator('body').innerText()).slice(0, 2000)}`);
-    throw error;
-  });
+  await eventually(async () => receipts().length > 0, PATIENCE);
 
   // A room read by its receipt to its end, with the fully-read marker far
   // above: its kept count is nothing. More comes while the device is off.
@@ -682,6 +679,15 @@ try {
         .evaluate(() => document.querySelector('#favicon')?.dataset.state)
         .catch(() => undefined);
       console.error(['BADGES', JSON.stringify({ badges, favicon })].join(': '));
+    }
+    if (kept && !kept.isClosed()) {
+      const view = await kept
+        .evaluate(() => ({
+          over: document.querySelector('#portalContainer')?.innerText.slice(0, 500),
+          body: document.body.innerText.slice(0, 1500),
+        }))
+        .catch(() => undefined);
+      console.error(['KEPT', kept.url(), JSON.stringify(view)].join(': '));
     }
     const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
     console.error(['ERRORS', JSON.stringify(errors)].join(': '));
