@@ -321,12 +321,12 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
           noti.onclose = closed;
           noti.onerror = closed;
         });
-        // A click opens this account's list of notifications, whichever
+        // A click opens the room at the message, in this account, whichever
         // account is on the screen by then.
         noti.onclick = () => {
           if (!window.closed) {
             window.focus();
-            switchTo(account, { kind: 'notifications' }).catch(notificationFailed);
+            switchTo(account, { kind: 'room', roomId, eventId }).catch(notificationFailed);
           }
           noti.close();
           if (notifRef.current === noti) notifRef.current = undefined;

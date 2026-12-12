@@ -1,6 +1,7 @@
 // Drives the notifications of the real app against a real homeserver: a
 // direct message is announced with a sound, a room that is on screen stays
-// quiet, an ordinary room announces messages and polls that name the user,
+// quiet, an ordinary room announces messages and polls that name the user, a
+// click opens the room at the message in the account it was for,
 // an invitation is announced, a message written before an invitation was
 // accepted is not announced after it, what the account reads on another
 // device is neither announced nor left on the screen, two tabs announce an
@@ -518,7 +519,8 @@ const run = async (context, page) => {
   }, PATIENCE);
 
   // Deliver every notification for the first account while a different
-  // account's Notifications are visible, and open the owning account on click.
+  // account's Notifications are visible, and open the room at the message, in
+  // its own account, on a click.
   const other = await device(homeserver, accounts[3]);
   const otherRoom = await other.createRoom({ name: 'Other account room' });
   await page.getByTestId('add-account-tab').click(PATIENCE);
@@ -549,15 +551,28 @@ const run = async (context, page) => {
   const delivered = await recorded(page);
   assert.equal(delivered.sounds.length, priorSounds + 2);
   for (const id of background) assert.equal(delivered.notifications.filter(hasTag(id)).length, 1);
-  await page.evaluate((tag) => {
-    window.testNotifications.find((notification) => notification.tag === tag).onclick();
-  }, `${me.userId}:${background[1]}`);
-  await page.waitForFunction(
-    (id) => document.documentElement.dataset.account === id,
-    me.userId,
-    PATIENCE
-  );
-  await page.getByTestId('inbox-notifications').waitFor(PATIENCE);
+  const clickNotification = (eventId) =>
+    page.evaluate((tag) => {
+      window.testNotifications.find((notification) => notification.tag === tag).onclick();
+    }, `${me.userId}:${eventId}`);
+  const openAt = async (roomId, eventId, text) => {
+    await page.waitForFunction(
+      ([account, room, event]) =>
+        document.documentElement.dataset.account === account &&
+        decodeURIComponent(window.location.hash).includes(`/${room}/${event}`),
+      [me.userId, roomId, eventId],
+      PATIENCE
+    );
+    await page
+      .locator(`[data-message-id="${eventId}"]`)
+      .getByText(text, { exact: true })
+      .waitFor(PATIENCE);
+  };
+  await clickNotification(background[1]);
+  await openAt(lounge, background[1], 'Background mention two');
+  // And within the account that is open, another room's.
+  await clickNotification(hello);
+  await openAt(chat, hello, 'are you there?');
 
   const holdClaim = () =>
     page.evaluate(() => {
