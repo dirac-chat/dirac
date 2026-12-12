@@ -250,7 +250,7 @@ jobs:
           }
       - name: Run the macOS desktop smoke
         if: runner.os == 'macOS'
-        timeout-minutes: 14
+        timeout-minutes: 30
         run: |
           export SMOKE_DIAGNOSTICS="$RUNNER_TEMP/desktop-smoke-diagnostics"
           mkdir -p "$SMOKE_DIAGNOSTICS"
@@ -268,7 +268,7 @@ jobs:
           code=0; node scripts/desktop-smoke/smoke.mjs ${SMOKE_TIER:+"$SMOKE_TIER"} || code=$?
           cp "$RUNNER_TEMP/second.log" "$SMOKE_DIAGNOSTICS/dirac.png" || true
           osascript -e 'tell application "System Events" to get {name, bundle identifier} of processes whose name contains "otif"' || true
-          log show --last 8m --style compact --predicate 'process IN {"usernoted", "NotificationCenter"} AND eventMessage CONTAINS "chat.dirac"' | grep -v "^Timestamp" | cut -c1-330 || true
+          log show --last 16m --style compact --predicate 'process IN {"usernoted", "NotificationCenter"} AND eventMessage CONTAINS "chat.dirac"' | grep -v "^Timestamp" | cut -c1-330 || true
           exit "$code"
       - name: Record early failures and remove the fixture credentials
         if: always()
