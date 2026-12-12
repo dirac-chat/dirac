@@ -114,7 +114,7 @@ async function start() {
   checkpoint = 'start the installed app through the desktop driver';
   session = await webdriver(port).session(mac ? {
     platformName: 'Mac', 'appium:automationName': 'Mac2', 'appium:bundleId': 'chat.dirac',
-    'appium:appPath': app, 'appium:skipAppKill': false,
+    'appium:appPath': app, 'appium:skipAppKill': false, 'appium:newCommandTimeout': 0,
   } : windowsDebug ? {
     browserName: 'webview2', 'ms:edgeOptions': { debuggerAddress: `127.0.0.1:${windowsDebug}` },
   } : { browserName: 'wry', 'tauri:options': { application: app } });
@@ -621,15 +621,7 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
     });
   }
   await stage('PROBE', async () => {
-    if (mac) {
-      run('osascript', ['-e', 'tell application "Dirac" to quit']);
-      await delay(5000);
-      const log = join(dirname(app), 'second.log');
-      run('open', ['--env', 'RUST_LOG=info,dirac_core=debug,dirac_host_tauri=debug,matrix_sdk::sliding_sync=debug,matrix_sdk::http_client=debug,matrix_sdk_ui=debug',
-        '--stdout', log, '--stderr', log, app]);
-      await delay(15000);
-    }
-    for (const wait of [0, 15, 30, 45, 60, 0]) {
+    for (const wait of [0, 30, 60, 100, 0]) {
       if (wait === 0) {
         if (mac) {
           run('open', [process.env.SMOKE_APP]);

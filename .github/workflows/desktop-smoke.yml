@@ -155,7 +155,7 @@ jobs:
           "SMOKE_APP=$app" >> $env:GITHUB_ENV
       - uses: actions/download-artifact@v8
         if: runner.os == 'macOS'
-        with: { name: probe-mac, path: '${{ runner.temp }}/probe', run-id: 48960293480, github-token: '${{ github.token }}' }
+        with: { name: probe-mac, path: '${{ runner.temp }}/probe', run-id: 48948528442, github-token: '${{ github.token }}' }
       - if: runner.os == 'macOS'
         run: |
           ditto -x -k "$RUNNER_TEMP/probe/Dirac.zip" "$RUNNER_TEMP"
