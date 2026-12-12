@@ -252,6 +252,9 @@ const run = async () => {
       info: { w: 16, h: 16, mimetype: 'image/png' },
     });
   }
+  // The pictures are not the newest: a room may open with its newest event
+  // alone, and a picture shown on its own joins no group that loads above it.
+  await outside.send(gallery, 'That was the pier');
   const openVault = async (page) => {
     await page.locator(`[data-room-id="${vault}"]`).getByText('Vault', { exact: true }).click();
     await page.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
