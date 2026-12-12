@@ -83,6 +83,18 @@ class NotifierPlugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(result)
   }
 
+  /** The pushes that came at a lower priority than they were sent with, for Copy Diagnostics. */
+  @Command
+  fun downgradedPushes(invoke: Invoke) {
+    val noted = DiracNotifications.notedDowngrades(activity.applicationContext)
+    val result = JSObject()
+    result.put("count", noted.count)
+    val times = JSArray()
+    noted.times.forEach { times.put(it) }
+    result.put("times", times)
+    invoke.resolve(result)
+  }
+
   /** Asks the user to let the app notify, where Android asks. */
   @Command
   fun requestPermission(invoke: Invoke) {

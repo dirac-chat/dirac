@@ -248,8 +248,12 @@ const build = () => ({
   builtAt: Number(import.meta.env?.VITE_BUILD_TIME) || undefined,
 });
 
-/** Everything kept, as one object to copy. */
-export const diagnosticsReport = () => ({
+/**
+ * Everything kept, as one object to copy. `lowered` is what the Android app
+ * kept of pushes that came at a lower priority than they were sent with
+ * (`downgradedPushes` in `androidNotifications`); absent elsewhere.
+ */
+export const diagnosticsReport = (lowered?: { count: number; times: number[] }) => ({
   dirac: 'diagnostics',
   version: 1,
   build: build(),
@@ -263,6 +267,10 @@ export const diagnosticsReport = () => ({
       : undefined,
   media: JSON.parse(JSON.stringify(media)) as typeof media,
   counters: { ...counters },
+  downgradedPushes: lowered && {
+    count: lowered.count,
+    times: lowered.times.map((time) => new Date(time).toISOString()),
+  },
   ringDropped: dropped,
   entries: ring.map((entry) => ({ ...entry })),
 });

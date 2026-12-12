@@ -5,6 +5,7 @@ permissions = [
     "allow-set-focus",
     "allow-test",
     "allow-state",
+    "allow-downgraded-pushes",
     "allow-take-tap",
     "allow-open-settings",
     "allow-request-permission",

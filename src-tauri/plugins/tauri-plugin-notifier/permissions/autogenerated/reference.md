@@ -8,6 +8,7 @@ What the app's page may ask of its notifications
 - `allow-set-focus`
 - `allow-test`
 - `allow-state`
+- `allow-downgraded-pushes`
 - `allow-take-tap`
 - `allow-open-settings`
 - `allow-request-permission`
@@ -21,6 +22,32 @@ What the app's page may ask of its notifications
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`notifier:allow-downgraded-pushes`
+
+</td>
+<td>
+
+Enables the downgraded_pushes command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`notifier:deny-downgraded-pushes`
+
+</td>
+<td>
+
+Denies the downgraded_pushes command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

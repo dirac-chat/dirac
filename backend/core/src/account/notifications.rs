@@ -1034,10 +1034,12 @@ pub(crate) fn tell(active: &Active, mut notification: Notification, readable: bo
     } else {
         told.unread.insert(id.clone());
     }
-    drop(told);
+    // Under the lock too: what takes down a whole room looks in the list for
+    // anything of it that is unread (`Active::retire_read`).
     if let Ok(room_id) = OwnedRoomId::try_from(notification_room.as_str()) {
         active.pushes.note_posted(room_id, id, target);
     }
+    drop(told);
     active.pushes.wake();
     Telling::Sent
 }

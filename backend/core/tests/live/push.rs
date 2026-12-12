@@ -1912,6 +1912,135 @@ async fn a_push_is_judged_by_what_was_read_since() {
     let _ = std::fs::remove_dir_all(&sender_dir);
 }
 
+/// A push of a count holds up no message, however long the homeserver takes
+/// to say what was read: neither a count of zero nor one that changed. The
+/// clear that ends after the message leaves it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_of_a_count_that_hangs_holds_up_no_message() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    // While armed, the connection asked first (the count's) gets no answer.
+    #[derive(Default)]
+    struct Held {
+        armed: bool,
+        connection: Option<Value>,
+    }
+    let held = Arc::new(std::sync::Mutex::new(Held::default()));
+    let proxy = {
+        let held = held.clone();
+        Proxy::start(&homeserver, move |seen| {
+            let mut held = held.lock().unwrap();
+            if seen.method != "POST" || !seen.path.ends_with("/sync") || !held.armed {
+                return Verdict::Forward;
+            }
+            let asked = seen.body["conn_id"].clone();
+            if *held.connection.get_or_insert_with(|| asked.clone()) == asked {
+                Verdict::Hang
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("push-count-hangs");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let gwen = login(&mut ui, &proxy.url, &accounts[8]).await;
+    let sender_dir = data_dir("push-count-hangs-sender");
+    let sender_backend = start(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    let room = sender_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Landing", "invite": [gwen.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    join(&mut ui, &gwen, &room).await;
+    ui.request::<p::NotificationsSetRules>(Some(&gwen), every_message())
+        .await;
+    set_token(&mut ui, &gwen, &key).await;
+    let tag = kept_tag(&mut ui, &host, &gwen).await;
+    let mut n = notifier(&mut ui, &gwen).await;
+    until_sync(&mut ui, &gwen, "running").await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &gwen, "idle").await;
+
+    // Something shows, which a count makes the device ask about.
+    let first = send(&mut sender_ui, &kim, &room, text("told before")).await;
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &room, &first)
+        )
+        .await,
+        PushOutcome::Notified
+    );
+    let counted = |unread| Push {
+        tag: tag.clone(),
+        room_id: None,
+        event_id: None,
+        unread: Some(unread),
+        high_priority: false,
+    };
+    for unread in [0, 2] {
+        *held.lock().unwrap() = Held {
+            armed: true,
+            connection: None,
+        };
+        let count = {
+            let (backend, push) = (backend.clone(), counted(unread));
+            tokio::spawn(async move { backend.push(push).await })
+        };
+        let asked = std::time::Instant::now();
+        while held.lock().unwrap().connection.is_none() {
+            assert!(asked.elapsed() < std::time::Duration::from_secs(10));
+            ui.pump(std::time::Duration::from_millis(20)).await;
+        }
+        let body = format!("behind a count of {unread}");
+        let id = send(&mut sender_ui, &kim, &room, text(&body)).await;
+        assert_eq!(
+            push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, &room, &id)).await,
+            PushOutcome::Notified
+        );
+        assert!(
+            !count.is_finished(),
+            "the message waited for a count of {unread}"
+        );
+        eprintln!("behind a count of {unread}: {:?}", asked.elapsed());
+        *held.lock().unwrap() = Held::default();
+        let before = std::time::Instant::now();
+        while !count.is_finished() {
+            assert!(before.elapsed() < std::time::Duration::from_secs(60));
+            ui.pump(std::time::Duration::from_millis(50)).await;
+            n.ack(&mut ui).await;
+        }
+        eprintln!("the count came to {:?}", count.await.unwrap());
+        // Whatever it came to, what is unread stays.
+        for clear in ui.replica(n.clears).values.iter().filter(|v| v.is_object()) {
+            assert!(clear["eventId"].is_null(), "{clear}");
+            assert!(clear["roomId"].is_null(), "{clear}");
+            assert_eq!(clear["unreadRooms"], json!([room]), "{clear}");
+            assert!(clear["through"].is_u64(), "{clear}");
+        }
+    }
+    drop(ui);
+    backend.shutdown().await;
+    drop(sender_ui);
+    sender_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}
+
 /// A count of zero that comes late, after the process ended and started
 /// again: what the earlier run told and is still unread stays, what is
 /// read goes.

@@ -50,6 +50,16 @@ export type AndroidNotificationState = {
 export const androidNotificationState = (): Promise<AndroidNotificationState> =>
   invoke<AndroidNotificationState>('plugin:notifier|state');
 
+/**
+ * The pushes Android delivered at a lower priority than they were sent with:
+ * how many since the app was installed, and when the latest came
+ * (milliseconds since the epoch). Nothing of the pushes themselves.
+ */
+export type DowngradedPushes = { count: number; times: number[] };
+
+export const downgradedPushes = (): Promise<DowngradedPushes> =>
+  invoke<DowngradedPushes>('plugin:notifier|downgraded_pushes');
+
 /** Asks the user to let the app notify; Android asks only on 13 and later, and only twice. */
 export const requestAndroidNotificationPermission = async (): Promise<NotificationPermission> =>
   (await invoke<{ permission: NotificationPermission }>('plugin:notifier|request_permission'))

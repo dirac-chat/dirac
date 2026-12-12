@@ -32,6 +32,10 @@
 //!
 //! A count of zero closes existing notifications. An event a later push
 //! brings is checked against the account's own receipts and read marker.
+//! A push of a count, zero or not, holds up no event: an event's push waits
+//! for none (`Order`), what a count asks the homeserver goes over a
+//! connection of its own (`checking_client`), and what it takes down leaves
+//! what was told since (`ReadElsewhere::through`).
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -283,6 +287,9 @@ pub(crate) struct Pushes {
     /// The client that fetches pushed events, made for the first; pushes
     /// use it at once, each on its own.
     client: tokio::sync::OnceCell<Arc<NotificationClient>>,
+    /// The client that checks what was read of what was told
+    /// (`checking_client`), made for the first check.
+    checking: tokio::sync::OnceCell<Arc<NotificationClient>>,
     /// The pushes under way, in the order they were handed over.
     order: Arc<Order>,
     read_elsewhere: broadcast::Sender<ReadElsewhere>,
@@ -360,6 +367,7 @@ impl Pushes {
             host,
             slot,
             client: Default::default(),
+            checking: Default::default(),
             order: Default::default(),
             // A clear can take down an event in each room it leaves.
             read_elsewhere: broadcast::channel(256).0,
@@ -902,9 +910,10 @@ fn refused(error: &matrix_sdk::Error) -> bool {
 /// Pushes are fetched at once, each on its own, so that a slow one (a key
 /// that does not come, a homeserver slow to answer) holds up no other; what
 /// they publish keeps the order where it matters: an event's notification
-/// waits for those of its room handed over before it, and for every clear
-/// before it; a clear waits for every push before it, so that it closes
-/// what they told.
+/// waits for those of its room handed over before it; a clear waits for
+/// every push before it, so that it closes what they told. No event waits
+/// for a clear, which may take as long as the homeserver does not answer:
+/// a clear leaves what is unread when it looks, and what is told after.
 #[derive(Default)]
 pub(crate) struct Order {
     state: Mutex<OrderState>,
@@ -977,7 +986,8 @@ impl Order {
             .under_way
             .range(..place.seq)
             .any(|(_, room)| match (&place.room, room) {
-                (None, _) | (_, None) => true,
+                (None, _) => true,
+                (Some(_), None) => false,
                 (Some(mine), Some(theirs)) => mine == theirs,
             })
     }
@@ -1804,7 +1814,7 @@ impl Active {
         // A browser keeps connections of its own.
         #[cfg(not(target_family = "wasm"))]
         crate::transport::fresh_for_push(&self.client);
-        let Ok(client) = notification_client(self).await else {
+        let Ok(client) = checking_client(self).await else {
             return all();
         };
         let mut requests: Vec<NotificationItemsRequest> = Vec::new();
@@ -2539,23 +2549,27 @@ impl Active {
     /// `take_down`, the list of what was told left as it is.
     fn send_take_down(&self, room_id: Option<String>, event_id: Option<String>) -> u64 {
         let seq = self.pushes.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let through = event_id.is_none().then(|| self.book.stamped());
         let _ = self.pushes.read_elsewhere.send(ReadElsewhere {
             room_id,
             event_id,
             unread_rooms: Vec::new(),
+            through,
             seq,
         });
         seq
     }
 
     /// Takes down every notification of the account but those of the rooms
-    /// `staying`. Returns the value's `seq`.
+    /// `staying`, and of what is told from here on: called with `told`
+    /// locked, under which `staying` was decided. Returns the value's `seq`.
     fn take_down_but(&self, staying: impl Iterator<Item = String>) -> u64 {
         let seq = self.pushes.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.pushes.read_elsewhere.send(ReadElsewhere {
             room_id: None,
             event_id: None,
             unread_rooms: staying.collect(),
+            through: Some(self.book.stamped()),
             seq,
         });
         seq
@@ -2640,6 +2654,37 @@ async fn notification_client(active: &Active) -> Result<Arc<NotificationClient>,
             ))
         })
         .await;
+    made_client(made)
+}
+
+/// The client that checks what was read of what this device told: apart from
+/// the one that fetches pushed events, whose requests go one at a time, so
+/// that a check the homeserver leaves unanswered never holds up a message.
+/// It needs no room key: whether an event was read does not depend on what
+/// it says.
+async fn checking_client(active: &Active) -> Result<Arc<NotificationClient>, PushOutcome> {
+    let made = active
+        .pushes
+        .checking
+        .get_or_try_init(|| async {
+            let setup = NotificationProcessSetup::SingleProcess {
+                sync_service: active.sync.clone(),
+            };
+            let client = NotificationClient::new(active.client.clone(), setup).await?;
+            Ok::<_, matrix_sdk_ui::notification_client::Error>(Arc::new(
+                client
+                    .with_push_rules_filter(false)
+                    .with_connection_id("dirac-check")
+                    .without_encryption_sync(),
+            ))
+        })
+        .await;
+    made_client(made)
+}
+
+fn made_client(
+    made: Result<&Arc<NotificationClient>, matrix_sdk_ui::notification_client::Error>,
+) -> Result<Arc<NotificationClient>, PushOutcome> {
     match made {
         Ok(client) => Ok(client.clone()),
         Err(error) => {
@@ -3405,8 +3450,8 @@ mod tests {
     }
 
     /// Pushes of different rooms never wait on each other; those of one
-    /// room publish in the order they came, after any clear before them;
-    /// a clear waits for every push before it.
+    /// room publish in the order they came; a clear waits for every push
+    /// before it, and none waits for a clear.
     #[tokio::test]
     async fn pushes_keep_their_order_only_where_it_matters() {
         let order = Arc::new(Order::default());
@@ -3425,17 +3470,19 @@ mod tests {
         let clear = order.admit(None);
         let after = order.admit(Some(annex.clone()));
         assert!(!clear.turn(soon()).await);
-        assert!(
-            !after.turn(soon()).await,
-            "a push went before the clear before it"
-        );
+        let same = order.admit(Some(porch.clone()));
+        let before_all = order.admit(Some(room_id!("!attic:example.org").to_owned()));
+        assert!(before_all.turn(soon()).await, "a push waited for a clear");
         drop(first);
         assert!(second.turn(soon()).await);
         assert!(!clear.turn(soon()).await);
         let waiting = tokio::spawn(async move { clear.turn(None).await });
-        drop((other, second));
-        assert!(waiting.await.unwrap());
+        drop(second);
+        assert!(same.turn(soon()).await, "a push waited for a clear");
+        drop(other);
         assert!(after.turn(soon()).await);
+        assert!(waiting.await.unwrap());
+        drop((after, same, before_all));
     }
 
     /// What is read again waits for the pushes under way, not for ever.

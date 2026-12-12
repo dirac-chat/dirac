@@ -4,6 +4,7 @@ import java.io.DataOutputStream
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -36,12 +37,13 @@ class DiracPushWorkTest {
         // A stop while a line was written: never confirmed, cut away.
         journal.appendText("A\t0000000000000000099-")
         val store = reopened(journal)
+        // The clear waits for the push before it.
         assertEquals(listOf(first), store.ready(emptySet(), emptySet()))
         assertEquals(1, store.removedAtLoad)
         store.acknowledge(first)
         val third = reopened(journal).add(event("account", 3))
         val again = reopened(journal)
-        assertEquals(listOf(second), again.ready(emptySet(), emptySet()))
+        assertEquals(listOf(third, second), again.ready(emptySet(), emptySet()))
         again.acknowledge(second)
         assertEquals(listOf(third), reopened(journal).ready(emptySet(), emptySet()))
     }
@@ -148,8 +150,8 @@ class DiracPushWorkTest {
         val alert = store.add(event("account", 1))
         val read = store.add(clear("account"))
         val after = store.add(event("account", 2))
-        // It survives a stop, and goes after everything else, also a clear
-        // that failed.
+        // It survives a stop, and goes after everything else was tried. The
+        // clear goes after what came before it, and fails.
         val later = reopened(journal)
         assertEquals(5, later.size())
         val attempts = mutableListOf<DiracPendingPush>()
@@ -157,10 +159,13 @@ class DiracPushWorkTest {
             if (item.payload.tag == "account") attempts.add(item)
             item != read
         }
-        assertEquals(listOf(alert, read, changed), attempts)
-        assertEquals(listOf(read.key, after.key), keys(journal))
+        assertEquals(listOf(alert, after), attempts.filter { it.isEvent })
+        assertEquals(listOf(read, changed), attempts.filter { !it.isEvent })
+        assertTrue(attempts.indexOf(read) > attempts.indexOf(alert))
+        assertTrue(attempts.indexOf(changed) > attempts.indexOf(after))
+        assertEquals(listOf(read.key), keys(journal))
         // With the backend already, it may have looked before this one.
-        val asked = reopened(journal)
+        val asked = DiracPendingPushes(journal())
         val now = asked.record(count("account"), false, 3)
         assertTrue(now.added)
         asked.handing(now.push.key)
@@ -172,26 +177,88 @@ class DiracPushWorkTest {
     }
 
     @Test
-    fun aFailedPushHoldsAClearForOneTryAndLaterOnesWaitForTheClear() = runBlocking {
+    fun aFailedPushHoldsAClearForOneTryAndNothingWaitsForTheClear() = runBlocking {
         val journal = journal()
         val store = DiracPendingPushes(journal)
         val before = store.add(event("account", 1))
         val read = store.add(clear("account"))
         val after = store.add(event("account", 2))
         val attempts = mutableListOf<DiracPendingPush>()
-        // The earlier push fails: the clear goes after its one try, and what
-        // came after the clear still waits for it.
+        // The earlier push fails: the clear goes after its one try.
         DiracPushDrain.drain(store, { 10_000 }) { item, _ -> attempts.add(item); item == read }
-        assertEquals(listOf(before, read, after), attempts)
+        assertEquals(setOf(before, read, after), attempts.toSet())
+        assertEquals("each tried once", 3, attempts.size)
+        assertTrue(attempts.indexOf(read) > attempts.indexOf(before))
         assertEquals(listOf(before.key, after.key), keys(journal))
         attempts.clear()
-        // A clear that fails holds what came after it.
+        // A clear that fails holds nothing that came after it.
         val later = reopened(journal)
         val read2 = later.add(clear("account"))
         val after2 = later.add(event("account", 3))
         DiracPushDrain.drain(later, { 10_000 }) { item, _ -> attempts.add(item); false }
-        assertEquals(listOf(before, after, read2), attempts)
+        assertEquals(setOf(before, after, read2, after2), attempts.toSet())
+        assertEquals(4, attempts.size)
         assertEquals(listOf(before.key, after.key, read2.key, after2.key), keys(journal))
+    }
+
+    // The message behind a "nothing unread" push the homeserver does not
+    // answer, and behind one that a count changed.
+    @Test
+    fun aCountThatHangsHoldsUpNoMessageAlsoNotOneThatArrivesMeanwhile() = runBlocking {
+        for (hanging in listOf(clear("account"), count("account"))) {
+            val store = DiracPendingPushes(journal())
+            val stuck = store.add(hanging)
+            // The other places are no help: as many counts of other accounts
+            // hang as may be with the backend at a time.
+            repeat(3) { store.add(clear("other-$it")) }
+            val waiting = if (hanging.unread == 0) store.add(event("account", 1)) else null
+            val started = CompletableDeferred<Unit>()
+            val told = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val done = mutableListOf<DiracPendingPush>()
+            withTimeout(5_000) {
+                launch {
+                    started.await()
+                    // Nothing returns from the backend now: only its arrival
+                    // says that there is something to hand over.
+                    delay(50)
+                    store.add(event("account", 2))
+                    store.add(event("new", 3))
+                    told.await()
+                    assertFalse("the count had not come back", stuck in done)
+                    release.complete(Unit)
+                }
+                DiracPushDrain.drain(store, { 30_000 }) { item, _ ->
+                    if (item.lane.counts) {
+                        started.complete(Unit)
+                        release.await()
+                    }
+                    done.add(item)
+                    if (done.count { it.isEvent } == (if (waiting == null) 2 else 3)) told.complete(Unit)
+                    true
+                }
+            }
+            assertTrue("the count is done too", stuck in done)
+            assertFalse(store.hasPending())
+        }
+    }
+
+    @Test
+    fun aClearGoesOnlyOnceEveryEarlierMessageWasTried() = runBlocking {
+        val store = DiracPendingPushes(journal())
+        val earlier = (1..3).map { store.add(event("account", it)) }
+        val read = store.add(clear("account"))
+        val release = CompletableDeferred<Unit>()
+        val order = mutableListOf<DiracPendingPush>()
+        withTimeout(5_000) {
+            launch { delay(50); assertFalse(read in order); release.complete(Unit) }
+            DiracPushDrain.drain(store, { 30_000 }) { item, _ ->
+                if (item == earlier.last()) release.await()
+                order.add(item)
+                true
+            }
+        }
+        assertEquals(earlier + read, order)
     }
 
     @Test

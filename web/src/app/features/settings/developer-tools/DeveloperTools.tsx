@@ -17,16 +17,22 @@ import { diagnosticsReport } from '../../../utils/diagnostics';
 import { objectUrlStats } from '../../../utils/media/objectUrls';
 import { getMediaCacheStats } from '../../../utils/media-cache';
 import { copyToClipboard } from '../../../utils/dom';
+import {
+  androidNotifications,
+  downgradedPushes,
+  DowngradedPushes,
+} from '../../../utils/androidNotifications';
 
 /**
  * What Copy Diagnostics copies: the tab's media, connection and read record
- * (`utils/diagnostics`), with what its media caches hold now. No message
- * text, token or ID in the clear.
+ * (`utils/diagnostics`), with what its media caches hold now, and in the
+ * Android app the pushes that came at a lowered priority. No message text,
+ * token or ID in the clear.
  */
-export const diagnosticsText = (): string =>
+export const diagnosticsText = (lowered?: DowngradedPushes): string =>
   JSON.stringify(
     {
-      ...diagnosticsReport(),
+      ...diagnosticsReport(lowered),
       objectUrls: objectUrlStats(),
       mediaCache: {
         thumbnail: getMediaCacheStats('thumbnail'),
@@ -64,8 +70,12 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
     };
   }, [developerTools, account]);
   const [diagnosticsCopied, setDiagnosticsCopied] = useState<boolean>();
-  const copyDiagnostics = () => {
-    copyToClipboard(diagnosticsText()).then(setDiagnosticsCopied);
+  const copyDiagnostics = async () => {
+    // Copied without a wait elsewhere: a browser allows it only in the click.
+    const lowered = androidNotifications()
+      ? await downgradedPushes().catch(() => undefined)
+      : undefined;
+    setDiagnosticsCopied(await copyToClipboard(diagnosticsText(lowered)));
   };
   const [copyState, copy] = useAsyncCallback(
     useCallback(async () => {
@@ -154,7 +164,11 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                     )}
                     <SettingTile
                       title="Diagnostics"
-                      description="Copy what this tab recorded of its media, its connection and the rooms it marked as read, for a bug report. It holds no messages, tokens or IDs."
+                      description={
+                        androidNotifications()
+                          ? 'Copy what Dirac recorded of its media, its connection, the rooms it marked as read and the pushes Android delivered at a lower priority, for a bug report. It holds no messages, tokens or IDs.'
+                          : 'Copy what this tab recorded of its media, its connection and the rooms it marked as read, for a bug report. It holds no messages, tokens or IDs.'
+                      }
                       after={
                         <Button
                           onClick={copyDiagnostics}

@@ -1320,6 +1320,11 @@ impl Book {
         seq
     }
 
+    /// The highest `seq` given a notification so far, of any room.
+    pub(crate) fn stamped(&self) -> u64 {
+        self.told_last.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// The highest `seq` given a notification of the room.
     fn told_of(&self, room_id: &RoomId) -> u64 {
         self.told_rooms

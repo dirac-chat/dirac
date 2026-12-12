@@ -6,6 +6,7 @@ const COMMANDS: &[&str] = &[
     "set_focus",
     "test",
     "state",
+    "downgraded_pushes",
     "take_tap",
     "open_settings",
     "request_permission",

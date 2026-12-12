@@ -10,6 +10,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Icon
+import chat.dirac.notifications.DiracNotifications
 import org.json.JSONObject
 
 class DiracDebugPushReceiver : BroadcastReceiver() {
@@ -26,8 +27,12 @@ class DiracDebugPushReceiver : BroadcastReceiver() {
             if (intent.hasExtra("unread")) intent.getIntExtra("unread", -1) else null,
             intent.getStringExtra("wake") == "verification",
         ) ?: return
-        val recorded = DiracPushWork.receive(
-            context.applicationContext, push, intent.getBooleanExtra("high_priority", true),
+        val high = intent.getBooleanExtra("high_priority", true)
+        val recorded = DiracPushWork.receive(context.applicationContext, push, high)
+        // As Firebase numbers priorities: 1 is high, 2 normal.
+        val came = if (high) 1 else 2
+        DiracNotifications.notePushPriority(
+            context.applicationContext, intent.getIntExtra("sent_priority", came), came,
         )
         resultCode = if (recorded) Activity.RESULT_OK else Activity.RESULT_CANCELED
     }

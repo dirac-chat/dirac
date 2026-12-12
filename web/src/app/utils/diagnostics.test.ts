@@ -52,6 +52,17 @@ test('the ring keeps the latest entries only', () => {
   assert.equal(report.counters.tick, DIAGNOSTICS_RING_SIZE + 50);
 });
 
+test('pushes Android lowered are counted, with when they came and nothing else', () => {
+  resetDiagnostics();
+  const text = JSON.stringify(diagnosticsReport({ count: 12, times: [0, 60_000] }));
+  assert.deepEqual(JSON.parse(text).downgradedPushes, {
+    count: 12,
+    times: ['1970-01-01T00:00:00.000Z', '1970-01-01T00:01:00.000Z'],
+  });
+  // Outside the Android app there is no such record.
+  assert.equal('downgradedPushes' in JSON.parse(JSON.stringify(diagnosticsReport())), false);
+});
+
 test('media failures are told apart by cause', () => {
   assert.equal(mediaFailureCause(new Error('Media download failed: 503')), 'http-5xx');
   assert.equal(mediaFailureCause(new Error('Media download failed: 404')), 'http-404');

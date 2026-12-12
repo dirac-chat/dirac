@@ -1860,6 +1860,13 @@ eventId?: string,
  */
 unreadRooms?: Array<string>,
 /**
+ * Without an `eventId`: the highest `Notification::seq` sent when this
+ * was decided. A notification numbered higher was told since and is not
+ * part of it, whichever of the two streams comes first: its room's
+ * notification stays.
+ */
+through?: number,
+/**
  * Counts up with every value, so that two alike are still two.
  */
 seq: number, };

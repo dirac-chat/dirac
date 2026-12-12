@@ -132,6 +132,27 @@ object DiracNotifications {
     TapsTaken({ prefs.getString("taps_taken", null) }, { prefs.edit().putString("taps_taken", it).commit() })
   }
 
+  private fun downgradedPushes(context: Context): DowngradedPushes {
+    val prefs = context.applicationContext.getSharedPreferences("chat.dirac.notifications", Context.MODE_PRIVATE)
+    return DowngradedPushes(
+      { prefs.getString("downgraded_pushes", null) },
+      { prefs.edit().putString("downgraded_pushes", it).commit() },
+    )
+  }
+
+  /**
+   * Notes a push that came at a lower priority than it was sent with
+   * (Firebase's numbers for both): that it did, and when.
+   */
+  @JvmStatic
+  fun notePushPriority(context: Context, sent: Int, came: Int) {
+    if (!DowngradedPushes.lowered(sent, came)) return
+    synchronized(DowngradedPushes) { downgradedPushes(context).note(System.currentTimeMillis()) }
+  }
+
+  /** The pushes noted: how many, and when the latest came. */
+  internal fun notedDowngrades(context: Context): DowngradedPushes.Noted = downgradedPushes(context).noted()
+
   /** Creates Dirac's notification channels; cheap once they exist. */
   @JvmStatic
   fun ensureChannels(context: Context) {

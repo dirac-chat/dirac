@@ -1511,6 +1511,64 @@ fn a_read_elsewhere_the_system_still_shows_is_not_acknowledged() {
     });
 }
 
+/// What a push of a count takes down was decided before a message told
+/// since: the message's notification stays, whichever the notifier hears
+/// of first.
+#[test]
+fn a_read_elsewhere_leaves_what_was_told_after_it_was_decided() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room("!a", "Alpha", 1), room("!b", "Beta", 1)]),
+        )
+        .await;
+        let read = sub_of(&notifier, "readElsewhere", ANA);
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        for told in [numbered("!a", "$1", 10), numbered("!b", "$2", 11)] {
+            notifier
+                .take_in(snap(notifications, serde_json::to_value(told).unwrap()))
+                .await;
+        }
+        let closed = || recorder.closed.lock().unwrap().clone();
+        // The account had nothing unread at 10; room B's message came since.
+        notifier
+            .take_in(snap(read, json!({"through": 10, "seq": 1})))
+            .await;
+        assert_eq!(
+            closed().last(),
+            Some(&Close::LeftOver {
+                account: ANA.into(),
+                unread: vec!["!b".into()],
+                before: u64::MAX,
+            })
+        );
+        assert_eq!(acked(&notifier).1, vec![1]);
+        // Room B read as of 10: not closed, nor acknowledged, so that the
+        // backend looks again.
+        let before = closed();
+        notifier
+            .take_in(snap(read, json!({"roomId": "!b", "through": 10, "seq": 2})))
+            .await;
+        assert_eq!(closed(), before);
+        assert_eq!(acked(&notifier).1, vec![1]);
+        // It looked again, after the message.
+        notifier
+            .take_in(snap(read, json!({"roomId": "!b", "through": 11, "seq": 3})))
+            .await;
+        assert_eq!(
+            closed().last(),
+            Some(&Close::Rooms {
+                account: ANA.into(),
+                room_ids: vec!["!b".into()]
+            })
+        );
+        assert_eq!(acked(&notifier).1, vec![1, 3]);
+    });
+}
+
 #[test]
 fn turning_message_content_off_takes_the_text_out_of_what_shows() {
     let recorder = Arc::new(Recorder::default());

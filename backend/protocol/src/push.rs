@@ -110,6 +110,13 @@ pub struct ReadElsewhere {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<String>>")]
     pub unread_rooms: Vec<String>,
+    /// Without an `eventId`: the highest `Notification::seq` sent when this
+    /// was decided. A notification numbered higher was told since and is not
+    /// part of it, whichever of the two streams comes first: its room's
+    /// notification stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub through: Option<u64>,
     /// Counts up with every value, so that two alike are still two.
     pub seq: u64,
 }

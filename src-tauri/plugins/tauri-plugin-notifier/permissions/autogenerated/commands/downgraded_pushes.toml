@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-downgraded-pushes"
+description = "Enables the downgraded_pushes command without any pre-configured scope."
+commands.allow = ["downgraded_pushes"]
+
+[[permission]]
+identifier = "deny-downgraded-pushes"
+description = "Denies the downgraded_pushes command without any pre-configured scope."
+commands.deny = ["downgraded_pushes"]

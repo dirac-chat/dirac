@@ -25,7 +25,9 @@
 // - a room becomes read when its message is on screen (after a tap on its
 //   notification, from a closed app and from one in the background), and
 //   stays unread when the launcher opens the app in another room;
-// - a tap opens the right account at the room and the message.
+// - a tap opens the right account at the room and the message;
+// - with the debug push receiver, a push that came at a lower priority than
+//   it was sent with is noted for Copy Diagnostics.
 //
 // Needs a test build with Firebase (`src-tauri/google-services.json` for its
 // application ID) installed on the device adb sees (ANDROID_SERIAL), on an
@@ -1350,6 +1352,35 @@ const cases = async (holder, sender) => {
   await tapInShade('And one more while away');
   await opensAt(page, directOther, later, 'And one more while away');
   await isRead(page, other, directOther, later, 'tap, in the background');
+
+  // A push Android delivers at a lower priority than it was sent with is
+  // noted for Copy Diagnostics, one that came as it was sent is not. Only
+  // the debug push receiver can bring one at will.
+  const lowered = () =>
+    page.evaluate(() => window.__TAURI_INTERNALS__.invoke('plugin:notifier|downgraded_pushes'));
+  const before = await lowered();
+  const { tag } = (await pusherOf(mine)()).data;
+  const count = (sentPriority) =>
+    /result=-1/.test(
+      shell(
+        `am broadcast --include-stopped-packages -n ${pkg}/chat.dirac.DiracDebugPushReceiver ` +
+          `-a chat.dirac.DEBUG_PUSH --es tag '${tag}' --ei unread 2 ` +
+          `--ez high_priority false --ei sent_priority ${sentPriority}`
+      )
+    );
+  const from = Number(shell('date +%s%3N'));
+  if (count(2)) {
+    assert.ok(count(1), 'the lowered push was taken');
+    const after = await until('the lowered push to be noted', async () => {
+      const noted = await lowered();
+      return noted.count > before.count ? noted : undefined;
+    });
+    assert.equal(after.count, before.count + 1, 'the lowered push alone');
+    assert.equal(after.times.length, before.times.length + 1);
+    assert.ok(after.times.at(-1) >= from && after.times.at(-1) < from + 60_000, 'when it came');
+    assert.deepEqual(Object.keys(after).sort(), ['count', 'times'], 'and nothing else');
+    passed(`lowered pushes: noted for Copy Diagnostics (Android lowered ${before.count} itself)`);
+  } else console.log('lowered pushes: skipped, the app has no debug push receiver');
 
   // Android knows the accounts' chats as conversations, which the launcher
   // lists too. Those of a room that is left, or of an account that signs

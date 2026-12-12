@@ -635,6 +635,21 @@ impl AccountKnown {
         }
     }
 
+    /// The rooms told of since a take-down was decided, which said so by
+    /// the number of the newest notification then: what was read is older.
+    fn told_since(&self, through: Option<u64>) -> Vec<String> {
+        let Some(through) = through else {
+            return Vec::new();
+        };
+        let mut rooms = Vec::new();
+        for n in &self.recent {
+            if n.seq.is_some_and(|seq| seq > through) && !rooms.contains(&n.room_id) {
+                rooms.push(n.room_id.clone());
+            }
+        }
+        rooms
+    }
+
     /// Whether the room was read past the notification: numbered at or
     /// below what a state of the room that reads everything took in, or the
     /// event the room's newest when it was read.
@@ -1943,6 +1958,7 @@ impl Notifier {
             let Some(known) = state.accounts.get_mut(account) else {
                 return;
             };
+            let since = known.told_since(read.through);
             match (read.room_id, read.event_id) {
                 // One event, which is not to be told after all.
                 (Some(room_id), Some(event_id)) => Close::Event {
@@ -1950,6 +1966,10 @@ impl Notifier {
                     room_id,
                     event_id,
                 },
+                // Something of the room was told meanwhile, and its
+                // notification shows that too: not applied, and not
+                // acknowledged, so that the backend looks again.
+                (Some(room_id), None) if since.contains(&room_id) => return,
                 (Some(room_id), None) => {
                     let newest = known
                         .rooms
@@ -1961,7 +1981,7 @@ impl Notifier {
                         room_ids: vec![room_id],
                     }
                 }
-                (None, _) if read.unread_rooms.is_empty() => {
+                (None, _) if read.unread_rooms.is_empty() && since.is_empty() => {
                     known.recent.clear();
                     Close::Read {
                         account: account.to_owned(),
@@ -1970,12 +1990,12 @@ impl Notifier {
                 // Read everywhere but in rooms told of since: their
                 // notifications stay.
                 (None, _) => {
-                    known
-                        .recent
-                        .retain(|n| read.unread_rooms.contains(&n.room_id));
+                    let mut unread = read.unread_rooms;
+                    unread.extend(since);
+                    known.recent.retain(|n| unread.contains(&n.room_id));
                     Close::LeftOver {
                         account: account.to_owned(),
-                        unread: read.unread_rooms.clone(),
+                        unread,
                         before: u64::MAX,
                     }
                 }

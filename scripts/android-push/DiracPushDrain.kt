@@ -3,6 +3,7 @@ package chat.dirac
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** What one drain came to. */
@@ -20,12 +21,18 @@ internal object DiracPushDrain {
     const val DRAIN_BUDGET_MS = 130_000L
     private const val PUSH_HANDOFF_BUDGET_MS = 45_000L
     private const val CALLBACK_HEADROOM_MS = 1_000L
+    // For the pushes that may say something, and as many again for those that
+    // only count, so that those never take a place from the others.
     private const val MAX_CONCURRENT_ACCOUNTS = 4
 
     /**
      * Hands queued pushes to the backend: one at a time per account, up to
      * four accounts at once, each account taking its next push as soon as the
-     * previous one returns, so a slow or failing account holds no other.
+     * previous one returns, so a slow or failing account holds no other. The
+     * pushes that only count go beside these in the same way, with places of
+     * their own ([DiracLane]): however long one takes, no message waits for
+     * it. A push that arrives meanwhile is handed over at once, not when
+     * something else returns.
      * A push the backend retires goes from the queue; one that fails stays,
      * in its place, and is not tried again in this run (`skipped`, kept
      * across the drains of one run). Nothing is dropped for failing.
@@ -37,25 +44,26 @@ internal object DiracPushDrain {
         acknowledged: (DiracPendingPush) -> Unit = {},
         handover: suspend (DiracPendingPush, Long) -> Boolean,
     ): DiracDrained = coroutineScope {
-        val busy = mutableSetOf<String>()
+        val busy = mutableSetOf<DiracLane>()
         val done = Channel<Pair<DiracPendingPush, Boolean?>>(Channel.UNLIMITED)
-        var running = 0
         var retired = 0
         var failed = 0
         var stopped = false
         while (true) {
             if (remainingMs() <= CALLBACK_HEADROOM_MS) stopped = true
             if (!stopped) {
-                for (item in store.ready(busy, skipped).take(MAX_CONCURRENT_ACCOUNTS - running)) {
-                    busy.add(item.payload.tag)
-                    running += 1
+                for (item in store.ready(busy, skipped)) {
+                    if (busy.count { it.counts == item.lane.counts } >= MAX_CONCURRENT_ACCOUNTS) continue
+                    busy.add(item.lane)
                     launch { done.send(item to attempt(item, remainingMs, handover)) }
                 }
             }
-            if (running == 0) break
-            val (item, handled) = done.receive()
-            running -= 1
-            busy.remove(item.payload.tag)
+            if (busy.isEmpty()) break
+            val (item, handled) = select<Pair<DiracPendingPush, Boolean?>?> {
+                done.onReceive { it }
+                store.arrivals.onReceive { null }
+            } ?: continue
+            busy.remove(item.lane)
             when (handled) {
                 true -> {
                     store.acknowledge(item)

@@ -11,6 +11,15 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.util.TreeMap
 import java.util.UUID
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+
+/**
+ * Where a push waits its turn: an account's pushes that only count, apart
+ * from the ones that may say something. One of each is with the backend at a
+ * time, and the second kind never waits for the first.
+ */
+internal data class DiracLane(val tag: String, val counts: Boolean)
 
 internal data class DiracPendingPush(
     val key: String,
@@ -41,6 +50,8 @@ internal data class DiracPendingPush(
     val isCatchUp: Boolean get() = catchUp != null
 
     val isEvent: Boolean get() = catchUp == null && payload.eventId != null
+
+    val lane: DiracLane get() = DiracLane(payload.tag, isClear || isCount)
 }
 
 /** What recording a push came to: its record, and whether it is a new one. */
@@ -55,8 +66,8 @@ internal data class DiracRecorded(val push: DiracPendingPush, val added: Boolean
  * alerts: beyond them its oldest collapse into one catch-up marker, for
  * which the backend announces what is still unread in those rooms. A clear
  * is never collapsed; no account's alerts touch another's. A changed count
- * asks for a look at what was read since, so one waits at most, and it
- * never holds up an alert.
+ * asks for a look at what was read since, so one waits at most. Neither a
+ * clear nor a changed count ever holds up an alert ([ready]).
  */
 internal class DiracPendingPushes(private val journal: File, private val legacy: File? = null) {
     // All callers share one store in the app process. The key provides FIFO
@@ -64,6 +75,9 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
     private var sequence = 0L
     // Each account's records by key, read from the journal once per process.
     private var accounts: MutableMap<String, TreeMap<String, DiracPendingPush>>? = null
+    private val news = Channel<Unit>(Channel.CONFLATED)
+    /** Says that a push was recorded since it was last asked. */
+    val arrivals: ReceiveChannel<Unit> get() = news
     // Keys with the backend now, whoever handed them over.
     private val handing = mutableSetOf<String>()
     // Lines in the journal that no longer hold a live record.
@@ -111,6 +125,7 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
         val push = DiracPendingPush(newKey(++sequence), payload, highPriority, receivedAt)
         append(listOf(addLine(push)))
         accounts.getOrPut(payload.tag) { TreeMap() }[push.key] = push
+        news.trySend(Unit)
         if (push.isEvent) bound(payload.tag)
         // Collapses retire lines as acknowledgments do: the journal's size
         // follows the live records, handed over or not.
@@ -202,25 +217,37 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
     fun all(): List<DiracPendingPush> = loaded()?.values?.flatMap { it.values }?.sortedBy { it.key }.orEmpty()
 
     /**
-     * The next push to hand over of each account that has none with the
-     * backend now (`busy`), oldest first. Within an account the pushes keep
-     * their order around clears: alerts between two clears do not wait for
-     * each other, so one in `skipped` (tried in this run already) lets the
-     * next go; a clear waits until every earlier record of its account was
-     * tried in this run (one that failed holds it no longer), and every
-     * later record waits for the clear. A changed count goes when nothing
-     * else of the account can.
+     * The next push to hand over in each lane that has none with the backend
+     * now (`busy`), those that only count last, else oldest first.
+     *
+     * What may say something goes in the order it came, and waits for
+     * nothing: one in `skipped` (tried in this run already) lets the next
+     * go, and a clear or a changed count before it, waiting, with the
+     * backend or failed, is no reason to wait. The backend asks what is
+     * unread when it handles a clear, so one that goes late closes nothing
+     * that came after it and is still unread.
+     *
+     * A clear does wait until every earlier push of its account that may say
+     * something was tried in this run (one that failed holds it no longer),
+     * so that it also closes what they showed. A changed count goes when
+     * nothing else of the account is left to try.
      */
     @Synchronized
-    fun ready(busy: Set<String>, skipped: Set<String>): List<DiracPendingPush> =
-        loaded().orEmpty().filterKeys { it !in busy }.values.mapNotNull { queued ->
-            for (push in queued.values) {
-                if (push.isCount) continue
-                if (push.key !in skipped) return@mapNotNull push
-                if (push.isClear) break
+    fun ready(busy: Set<DiracLane>, skipped: Set<String>): List<DiracPendingPush> =
+        loaded().orEmpty().flatMap { (tag, queued) ->
+            val untried = queued.values.filter { it.key !in skipped }
+            val says = untried.firstOrNull { !it.lane.counts }
+            val clear = untried.firstOrNull { it.isClear }
+            val counts = when {
+                clear != null -> clear.takeIf { says == null || it.key < says.key }
+                says == null -> untried.firstOrNull { it.isCount }
+                else -> null
             }
-            queued.values.firstOrNull { it.isCount && it.key !in skipped }
-        }.sortedBy { it.key }
+            listOfNotNull(
+                says?.takeIf { DiracLane(tag, false) !in busy },
+                counts?.takeIf { DiracLane(tag, true) !in busy },
+            )
+        }.sortedWith(compareBy({ it.lane.counts }, { it.key }))
 
     @Synchronized
     fun acknowledge(push: DiracPendingPush) {
