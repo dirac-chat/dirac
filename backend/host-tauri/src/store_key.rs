@@ -39,13 +39,11 @@ use serde::Serialize;
 /// say the data is not encrypted on this system yet
 /// (`Encryption::NotYet`).
 ///
-/// - Windows: off until the `backend-windows.yml` job is green on the
-///   hosted runner; then add `windows`.
 /// - macOS: off until the app is signed with a Developer ID. An unsigned
 ///   build's signature changes with every update, so the Keychain asks
 ///   again for each one, and cannot ask while the screen sleeps; then add
 ///   `target_os = "macos"`.
-pub(crate) const ENCRYPTS_HERE: bool = cfg!(target_os = "linux");
+pub(crate) const ENCRYPTS_HERE: bool = cfg!(any(target_os = "linux", windows));
 
 /// The system's secret store for the app `identifier`, where this build
 /// encrypts the data (`ENCRYPTS_HERE`), or None.
