@@ -497,12 +497,19 @@ export type ShellNotificationClick = {
 };
 
 /**
- * Whether notifications go through the desktop app itself: in the Linux app,
- * whose WebKitGTK shows none of the page's own. Elsewhere the page shows them
- * as in a browser.
+ * Whether notifications go through the desktop app itself: in the Linux and
+ * the Mac app, whose web views show none of the page's own. Elsewhere the
+ * page shows them as in a browser.
  */
 export const shellNotifications = (): boolean =>
-  isDesktopApp() && /Linux/.test(navigator.userAgent);
+  isDesktopApp() && /Linux|Macintosh/.test(navigator.userAgent);
+
+/**
+ * Whether the system lets the desktop app show its own notifications: macOS
+ * asks the user once, and takes the answer back in System Settings.
+ */
+export const shellNotificationPermission = (): Promise<PermissionState> =>
+  invoke('notification_permission');
 
 /**
  * Tells the desktop app whether the user wants notifications. It shows

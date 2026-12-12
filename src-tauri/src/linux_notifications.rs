@@ -23,19 +23,20 @@ use std::{
     time::{Duration, Instant},
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine};
-use dirac_host_tauri::{
-    notifier::{BoxFuture, Close, Key, Notifier, Output, Settings, Shown, Trigger},
-    protocol::notifications::Notification,
+use dirac_host_tauri::notifier::{
+    BoxFuture, Close, Key, Notifier, Output, Settings, Shown, Trigger,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::shell_notifications::{
+    invites_body, message_body, Clicked, LaidBy, Picture, Pictures, Said, CLICKED_EVENT,
+};
+
 const BUS_NAME: &str = "org.freedesktop.Notifications";
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
 const INTERFACE: &str = "org.freedesktop.Notifications";
-const CLICKED_EVENT: &str = "notification-clicked";
 const SHOWN_FILE: &str = "linux-notifications.json";
 
 /// How long one call to the notification server may take. A server that
@@ -47,37 +48,18 @@ const COOL_DOWN: Duration = Duration::from_secs(30);
 /// is closed.
 pub(crate) const MAX_LIVE: usize = 10;
 
-/// What the page is told about a click.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Clicked {
-    account: String,
-    /// `notifications`, `invites` or `verification`.
-    opens: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    room_id: Option<String>,
-}
-
-impl From<&Key> for Clicked {
-    fn from(key: &Key) -> Self {
-        match key {
-            Key::Room { account, room_id } => Clicked {
-                account: account.clone(),
-                opens: "notifications",
-                room_id: Some(room_id.clone()),
-            },
-            Key::Invites { account } => Clicked {
-                account: account.clone(),
-                opens: "invites",
-                room_id: None,
-            },
-            Key::SignIn { account } => Clicked {
-                account: account.clone(),
-                opens: "verification",
-                room_id: None,
-            },
-        }
-    }
+/// `picture` as the `image-data` hint has it: width, height, bytes a row,
+/// whether it has an alpha channel, bits a channel, channels, pixels.
+fn hint(picture: Picture) -> zbus::Variant<'static> {
+    zbus::Variant::from((
+        picture.width,
+        picture.height,
+        picture.width * 4,
+        true,
+        8i32,
+        4i32,
+        picture.rgba,
+    ))
 }
 
 /// The notifications shown now, oldest first, and those that are to go but
@@ -191,29 +173,6 @@ pub(crate) fn body_text(body: &str, markup: bool) -> String {
         .replace('>', "&gt;")
 }
 
-/// The body of a message notification: who sent it, never what it says.
-pub(crate) fn message_body(notification: &Notification) -> String {
-    let name = notification
-        .sender_name
-        .as_deref()
-        .filter(|name| !name.trim().is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            notification
-                .sender
-                .trim_start_matches('@')
-                .split(':')
-                .next()
-                .unwrap_or_default()
-                .to_owned()
-        });
-    format!("New inbox notification from {name}")
-}
-
-pub(crate) fn invites_body(count: usize) -> String {
-    format!("You have {count} new invitation request.")
-}
-
 /// Notification IDs belong to one unique connection on one session bus.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Daemon {
@@ -258,78 +217,6 @@ impl Daemon {
     }
 }
 
-/// A notification's picture: its pixels row by row, four bytes each.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Picture {
-    width: i32,
-    height: i32,
-    rgba: Vec<u8>,
-}
-
-impl Picture {
-    /// The longest side taken; a server shows it far smaller.
-    const MAX_SIDE: u32 = 256;
-
-    /// As the `image-data` hint has it: width, height, bytes a row, whether
-    /// it has an alpha channel, bits a channel, channels, pixels.
-    fn hint(self) -> zbus::Variant<'static> {
-        zbus::Variant::from((
-            self.width,
-            self.height,
-            self.width * 4,
-            true,
-            8i32,
-            4i32,
-            self.rgba,
-        ))
-    }
-}
-
-impl TryFrom<crate::desktop::NotificationPicture> for Picture {
-    type Error = String;
-
-    fn try_from(sent: crate::desktop::NotificationPicture) -> Result<Self, String> {
-        let side = 1..=Self::MAX_SIDE;
-        if !side.contains(&sent.width) || !side.contains(&sent.height) {
-            return Err("the notification's picture has the wrong size".to_owned());
-        }
-        let bytes = sent.width as usize * 4 * sent.height as usize;
-        let rgba = STANDARD
-            .decode(sent.rgba)
-            .ok()
-            .filter(|rgba| rgba.len() == bytes)
-            .ok_or("the notification's picture is cut short")?;
-        Ok(Picture {
-            width: sent.width as i32,
-            height: sent.height as i32,
-            rgba,
-        })
-    }
-}
-
-/// What a room's notification says, for showing it again with a picture
-/// that came late.
-#[derive(Clone)]
-struct Said {
-    id: u32,
-    event_id: String,
-    title: String,
-    body: String,
-}
-
-/// Keeps a picture laid by for an event until its notification was shown,
-/// or was refused.
-pub struct LaidBy {
-    output: Arc<LinuxNotifications>,
-    event_id: String,
-}
-
-impl Drop for LaidBy {
-    fn drop(&mut self) {
-        self.output.pictures.lock().unwrap().remove(&self.event_id);
-    }
-}
-
 /// The connection to the notification server, with what it said it can do.
 #[derive(Clone)]
 struct Bus {
@@ -351,9 +238,9 @@ pub struct LinuxNotifications {
     app: AppHandle,
     live: Mutex<Live>,
     /// The pictures the page gave for the events it has shown now.
-    pictures: Mutex<HashMap<String, Picture>>,
+    pictures: Arc<Pictures>,
     /// What the rooms' notifications say, by room.
-    said: Mutex<HashMap<Key, Said>>,
+    said: Mutex<HashMap<Key, (u32, Said)>>,
     /// Held while a notification is shown, from looking up the one it
     /// replaces to recording it: requests that come together replace each
     /// other instead of each showing one. Every call has its deadline, and
@@ -376,7 +263,7 @@ pub fn start(app: &AppHandle) {
     let output = Arc::new(LinuxNotifications {
         app: app.clone(),
         live: Mutex::default(),
-        pictures: Mutex::default(),
+        pictures: Arc::default(),
         said: Mutex::default(),
         showing: tokio::sync::Mutex::default(),
         bus: tokio::sync::Mutex::default(),
@@ -429,26 +316,23 @@ impl Output for LinuxNotifications {
             };
             let key = key.ok_or_else(|| "nothing to show".to_owned())?;
             let _turn = self.showing.lock().await;
-            let picture = event.and_then(|event| self.pictures.lock().unwrap().get(event).cloned());
+            let picture = event.and_then(|event| self.pictures.of(event));
             let id = self
                 .show_notification(key.clone(), &title, &body, picture)
                 .await?;
             let mut said = self.said.lock().unwrap();
             // Only of those still shown.
             let live = self.live.lock().unwrap();
-            said.retain(|_, said| live.key(said.id).is_some());
+            said.retain(|_, (id, _)| live.key(*id).is_some());
             match event {
                 Some(event) => {
                     let event_id = event.to_owned();
-                    said.insert(
-                        key,
-                        Said {
-                            id,
-                            event_id,
-                            title,
-                            body,
-                        },
-                    );
+                    let what = Said {
+                        event_id,
+                        title,
+                        body,
+                    };
+                    said.insert(key, (id, what));
                 }
                 None => {
                     said.remove(&key);
@@ -588,16 +472,8 @@ impl LinuxNotifications {
 
     /// Lays `picture` by for the notification of `event_id`, until what
     /// this returns is dropped.
-    pub fn lay_by(self: &Arc<Self>, event_id: &str, picture: Option<Picture>) -> Option<LaidBy> {
-        let event_id = event_id.to_owned();
-        self.pictures
-            .lock()
-            .unwrap()
-            .insert(event_id.clone(), picture?);
-        Some(LaidBy {
-            output: self.clone(),
-            event_id,
-        })
+    pub fn lay_by(&self, event_id: &str, picture: Option<Picture>) -> Option<LaidBy> {
+        self.pictures.lay_by(event_id, picture)
     }
 
     /// Puts `picture` into the notification of `key` while that still shows
@@ -610,16 +486,16 @@ impl LinuxNotifications {
     ) -> Result<(), String> {
         let _turn = self.showing.lock().await;
         let said = self.said.lock().unwrap().get(&key).cloned();
-        let Some(said) = said.filter(|said| said.event_id == event_id) else {
+        let Some((id, said)) = said.filter(|(_, said)| said.event_id == event_id) else {
             return Ok(());
         };
-        if self.live.lock().unwrap().key(said.id) != Some(&key) {
+        if self.live.lock().unwrap().key(id) != Some(&key) {
             return Ok(());
         }
         let id = self
             .show_notification(key.clone(), &said.title, &said.body, Some(picture))
             .await?;
-        self.said.lock().unwrap().insert(key, Said { id, ..said });
+        self.said.lock().unwrap().insert(key, (id, said));
         Ok(())
     }
 
@@ -639,7 +515,7 @@ impl LinuxNotifications {
         // The page plays Dirac's own sound when the user wants one.
         hints.insert("suppress-sound", zbus::Variant::Bool(true));
         if let Some(picture) = picture {
-            hints.insert("image-data", picture.hint());
+            hints.insert("image-data", hint(picture));
         }
         let actions = ["default", "Open"];
         let reply = self
@@ -832,20 +708,13 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_is_taken_whole_and_of_a_sensible_size_only() {
-        let sent = |width, height, bytes: usize| crate::desktop::NotificationPicture {
-            width,
-            height,
-            rgba: STANDARD.encode(vec![7; bytes]),
+    fn a_picture_goes_out_as_the_specification_has_it() {
+        let picture = Picture {
+            width: 2,
+            height: 1,
+            rgba: vec![0; 8],
         };
-        let picture = Picture::try_from(sent(2, 3, 24)).unwrap();
-        assert_eq!((picture.width, picture.height), (2, 3));
-        let hint = picture.hint();
-        assert_eq!(hint.value_signature().to_string(), "(iiibiiay)");
-        assert!(Picture::try_from(sent(2, 3, 23)).is_err());
-        assert!(Picture::try_from(sent(0, 3, 0)).is_err());
-        assert!(Picture::try_from(sent(4096, 4096, 4)).is_err());
-        assert!(Picture::try_from(sent(u32::MAX, u32::MAX, 4)).is_err());
+        assert_eq!(hint(picture).value_signature().to_string(), "(iiibiiay)");
     }
 
     #[test]

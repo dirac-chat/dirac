@@ -82,6 +82,13 @@ tauri = { version = "~2.12.7", features = ["macos-proxy"] }
 # the graph through Wry.
 objc2 = "0.6"
 block2 = "0.6"
+# The app's own notifications (src/mac_notifications.rs). The PNG encoder
+# writes their pictures, which macOS takes from files.
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSBundle", "NSError", "NSString", "NSURL"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAttachment", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+png = "0.18"
+base64 = "0.23"
+tokio = { version = "1", features = ["sync", "time"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Android "share to a chat" support: receive ACTION_SEND(_MULTIPLE) intents and

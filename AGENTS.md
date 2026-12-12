@@ -11,7 +11,7 @@ If an untracked file named `AGENTS.local.md` exists next to this one, read it to
 - `gateway/`: the Matrix push gateway for the Android app, a Cloudflare Worker at `push.dirac.chat` that forwards homeservers' pushes to Firebase Cloud Messaging; `gateway/README.md` is its guide.
 - `src-tauri/`: the Tauri shell for desktop and Android, with two local plugins in `src-tauri/plugins/`.
 - `scripts/`: build, Android and release tooling. Each `*.test.mjs` tests the script beside it.
-- `.github/workflows/`: `checks.yml` (pushes to `master` and pull requests), `web.yml` (web deployments), `release.yml` (releases), `test-builds.yml` (test builds of `master`, started by hand), `gateway.yml` (tests and deploys the push gateway), `cla.yml` (contributor agreement on pull requests). `.github/actions/backend-web` builds the backend for the web client in those that need it.
+- `.github/workflows/`: `checks.yml` (pushes to `master` and pull requests), `desktop.yml` (compiles the desktop app for Windows and macOS when its code changes on `master`), `web.yml` (web deployments), `release.yml` (releases), `test-builds.yml` (test builds of `master`, started by hand), `gateway.yml` (tests and deploys the push gateway), `cla.yml` (contributor agreement on pull requests). `.github/actions/backend-web` builds the backend for the web client in those that need it.
 
 ## Commands
 

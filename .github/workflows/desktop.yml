@@ -1,0 +1,71 @@
+name: Desktop
+
+# Compiles the desktop app for Windows and macOS when its code changes: Checks
+# runs on Linux, and these systems' own parts are compiled nowhere else before
+# a release. On macOS, the app's notifications are also tested against the
+# system itself.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - src-tauri/**
+      - backend/host-tauri/**
+      - scripts/test-mac-notifications.sh
+      - .github/workflows/desktop.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: Compile (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # The backend's build script checks the web client's Element Call page
+      # with the web client's own dependencies.
+      - name: Install the web client's dependencies
+        run: npm ci --prefix web
+      - name: Install the pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Compile the app and its tests
+        working-directory: src-tauri
+        run: |
+          # The app embeds the built web client, which compiling it does not need.
+          mkdir -p ../web/dist && touch ../web/dist/index.html
+          cargo test --locked --bin dirac --no-run
+      - name: Unit tests
+        working-directory: src-tauri
+        run: cargo test --locked --bin dirac
+      - name: Notifications against macOS
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        run: |
+          binary=$(cd src-tauri && cargo test --locked --bin dirac --no-run --message-format=json |
+            jq -r 'select(.executable and .profile.test) | .executable' | tail -1)
+          scripts/test-mac-notifications.sh "$binary"

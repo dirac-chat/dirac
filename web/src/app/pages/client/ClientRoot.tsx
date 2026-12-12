@@ -584,8 +584,8 @@ function reportNotificationError(error: unknown) {
 }
 
 /**
- * Notifications the Linux shell shows itself: a click opens its account at
- * the view the page's own notification of the kind opens.
+ * Notifications the Linux or the Mac app shows itself: a click opens its
+ * account at the view the page's own notification of the kind opens.
  */
 function useShellNotifications(active: string | undefined) {
   const [enabled] = useSetting(settingsAtom, 'showNotifications');

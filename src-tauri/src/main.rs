@@ -11,9 +11,13 @@ mod capture_probe;
 mod desktop;
 #[cfg(target_os = "linux")]
 mod linux_notifications;
+#[cfg(target_os = "macos")]
+mod mac_notifications;
 mod media_permission;
 #[cfg(target_os = "macos")]
 mod menu;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod shell_notifications;
 #[cfg(desktop)]
 mod update;
 #[cfg(windows)]
@@ -86,6 +90,7 @@ fn main() {
             desktop::set_close_to_tray_enabled,
             desktop::set_unread_badge,
             desktop::set_notifications_enabled,
+            desktop::notification_permission,
             desktop::show_notification,
             desktop::set_notification_picture,
             desktop::show_invite_notification,

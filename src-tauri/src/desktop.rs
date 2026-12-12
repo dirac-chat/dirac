@@ -22,6 +22,13 @@ use tauri_plugin_dialog::{
     DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
 
+// The app's own notifications, on the systems whose web view shows none of
+// the page's.
+#[cfg(target_os = "linux")]
+use crate::linux_notifications::LinuxNotifications as ShellNotifications;
+#[cfg(target_os = "macos")]
+use crate::mac_notifications::MacNotifications as ShellNotifications;
+
 const DESKTOP_SETTINGS_EVENT: &str = "desktop-settings-changed";
 /// Tells the windows that an update is being installed (`true`), or that its
 /// installation stopped (`false`).
@@ -289,8 +296,9 @@ pub fn release_submissions(app: &AppHandle) {
 }
 
 /// Whether Dirac shows notifications, as the user's setting says; only the
-/// main window may say. On Linux, the app shows its own notifications
-/// (`linux_notifications`): the page's are never shown there.
+/// main window may say. On Linux and macOS the app shows its own
+/// notifications (`linux_notifications`, `mac_notifications`): the page's are
+/// never shown there.
 #[tauri::command]
 pub async fn set_notifications_enabled(
     app: AppHandle,
@@ -298,14 +306,18 @@ pub async fn set_notifications_enabled(
     enabled: bool,
 ) -> Result<(), String> {
     from_main_window(&webview)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
+        #[cfg(target_os = "macos")]
+        if enabled {
+            crate::mac_notifications::ask();
+        }
         app.state::<std::sync::Arc<dirac_host_tauri::notifier::Notifier>>()
             .set_enabled(enabled)
             .await;
         Ok(())
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (app, enabled);
         Err(PAGE_NOTIFIES.to_owned())
@@ -313,9 +325,9 @@ pub async fn set_notifications_enabled(
 }
 
 /// Shows the notification for an event the backend announced to `account`
-/// in `room_id`, as the app's own on Linux. The app writes it from what the
-/// backend announced, and only while notifications are on, with the picture
-/// the page has for it.
+/// in `room_id`, as the app's own on Linux and macOS. The app writes it from
+/// what the backend announced, and only while notifications are on, with the
+/// picture the page has for it.
 #[tauri::command]
 pub async fn show_notification(
     app: AppHandle,
@@ -326,10 +338,10 @@ pub async fn show_notification(
     picture: Option<NotificationPicture>,
 ) -> Result<(), String> {
     from_main_window(&webview)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let output = app
-            .state::<std::sync::Arc<crate::linux_notifications::LinuxNotifications>>()
+            .state::<std::sync::Arc<ShellNotifications>>()
             .inner()
             .clone();
         let _picture = output.lay_by(&event_id, picture.map(TryInto::try_into).transpose()?);
@@ -337,7 +349,7 @@ pub async fn show_notification(
             .show_event(&account, &room_id, &event_id)
             .await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (app, account, room_id, event_id, picture);
         Err(PAGE_NOTIFIES.to_owned())
@@ -345,7 +357,7 @@ pub async fn show_notification(
 }
 
 /// Puts a picture that came late into the app's notification for an event
-/// on Linux, if that is still shown.
+/// on Linux and macOS, if that is still shown.
 #[tauri::command]
 pub async fn set_notification_picture(
     app: AppHandle,
@@ -356,14 +368,14 @@ pub async fn set_notification_picture(
     picture: NotificationPicture,
 ) -> Result<(), String> {
     from_main_window(&webview)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let key = dirac_host_tauri::notifier::Key::Room { account, room_id };
-        app.state::<std::sync::Arc<crate::linux_notifications::LinuxNotifications>>()
+        app.state::<std::sync::Arc<ShellNotifications>>()
             .set_picture(key, &event_id, picture.try_into()?)
             .await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (app, account, room_id, event_id, picture);
         Err(PAGE_NOTIFIES.to_owned())
@@ -373,7 +385,7 @@ pub async fn set_notification_picture(
 /// A notification's picture as the page sends it: its pixels row by row,
 /// four bytes each, in base64.
 #[derive(Debug, Deserialize)]
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code))]
 pub struct NotificationPicture {
     pub width: u32,
     pub height: u32,
@@ -381,7 +393,7 @@ pub struct NotificationPicture {
 }
 
 /// Shows how many invitations `account` has, as the app's own notification
-/// on Linux.
+/// on Linux and macOS.
 #[tauri::command]
 pub async fn show_invite_notification(
     app: AppHandle,
@@ -389,13 +401,13 @@ pub async fn show_invite_notification(
     account: String,
 ) -> Result<(), String> {
     from_main_window(&webview)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         app.state::<std::sync::Arc<dirac_host_tauri::notifier::Notifier>>()
             .show_invites(&account)
             .await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (app, account);
         Err(PAGE_NOTIFIES.to_owned())
@@ -403,7 +415,7 @@ pub async fn show_invite_notification(
 }
 
 /// Shows the verification request another device of `account` sent, as the
-/// app's own notification on Linux.
+/// app's own notification on Linux and macOS.
 #[tauri::command]
 pub async fn show_sign_in_notification(
     app: AppHandle,
@@ -411,21 +423,42 @@ pub async fn show_sign_in_notification(
     account: String,
 ) -> Result<(), String> {
     from_main_window(&webview)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         app.state::<std::sync::Arc<dirac_host_tauri::notifier::Notifier>>()
             .show_sign_in(&account)
             .await
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (app, account);
         Err(PAGE_NOTIFIES.to_owned())
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const PAGE_NOTIFIES: &str = "the page shows its own notifications on this system";
+
+/// Whether the system lets the app show its own notifications, named as the
+/// web's Permissions API does. macOS asks the user; Linux does not.
+#[tauri::command]
+pub async fn notification_permission(webview: tauri::Webview) -> Result<&'static str, String> {
+    from_main_window(&webview)?;
+    #[cfg(target_os = "macos")]
+    {
+        crate::mac_notifications::permission()
+            .await
+            .map(|permission| permission.name())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Ok("granted")
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        Err(PAGE_NOTIFIES.to_owned())
+    }
+}
 
 fn from_main_window(webview: &tauri::Webview) -> Result<(), String> {
     if webview.label() == MAIN_WINDOW_LABEL {
@@ -504,6 +537,8 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
 
     #[cfg(target_os = "linux")]
     crate::linux_notifications::start(&app_handle);
+    #[cfg(target_os = "macos")]
+    crate::mac_notifications::start(&app_handle);
 
     Ok(())
 }

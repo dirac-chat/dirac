@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Box, Text, Switch, Button, color, Spinner } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
@@ -10,7 +10,7 @@ import { useEmailNotifications } from '../../../hooks/useEmailNotifications';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
 import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
-import { shellNotifications } from '../../../utils/desktop';
+import { shellNotificationPermission, shellNotifications } from '../../../utils/desktop';
 import { androidNotifications } from '../../../utils/androidNotifications';
 import { AndroidSystemNotification } from './AndroidSystemNotification';
 
@@ -90,13 +90,44 @@ function EmailNotification() {
   );
 }
 
+/**
+ * What the system says to the notifications the desktop app shows itself,
+ * looked at again when the user comes back, from System Settings perhaps.
+ * The switch stays usable while the user has not answered.
+ */
+function useShellPermission(): 'granted' | 'denied' {
+  const [denied, setDenied] = useState(false);
+  useEffect(() => {
+    if (!shellNotifications()) return undefined;
+    const look = () =>
+      shellNotificationPermission().then(
+        (permission) => setDenied(permission === 'denied'),
+        () => undefined
+      );
+    look();
+    window.addEventListener('focus', look);
+    return () => window.removeEventListener('focus', look);
+  }, []);
+  return denied ? 'denied' : 'granted';
+}
+
+const blockedText = () => {
+  if (shellNotifications()) {
+    return 'Notifications are turned off for Dirac. Allow them in System Settings, under Notifications.';
+  }
+  return 'Notification' in window
+    ? 'Notification permission is blocked. Please allow notification permission from browser address bar.'
+    : 'Notifications are not supported by the system.';
+};
+
 export function SystemNotification() {
   const account = useAccount();
   const signIn = useSignIn();
   const browserPermission = usePermissionState('notifications', getNotificationState());
-  // The Linux desktop app shows notifications itself, without the page's
-  // permission.
-  const notifPermission = shellNotifications() ? 'granted' : browserPermission;
+  // The Linux and the Mac app show notifications themselves, without the
+  // page's permission.
+  const shellPermission = useShellPermission();
+  const notifPermission = shellNotifications() ? shellPermission : browserPermission;
   const [showNotifications, setShowNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [isNotificationSounds, setIsNotificationSounds] = useSetting(
     settingsAtom,
@@ -138,9 +169,7 @@ export function SystemNotification() {
           description={
             notifPermission === 'denied' ? (
               <Text as="span" style={{ color: color.Critical.Main }} size="T200">
-                {'Notification' in window
-                  ? 'Notification permission is blocked. Please allow notification permission from browser address bar.'
-                  : 'Notifications are not supported by the system.'}
+                {blockedText()}
               </Text>
             ) : (
               <span>Show desktop notifications when message arrive.</span>
