@@ -14,7 +14,11 @@
 use std::{sync::Arc, time::Duration};
 
 use dirac_protocol::{rooms::WarmParams, timeline::Focus};
-use matrix_sdk::{RoomState, sleep::sleep};
+use matrix_sdk::{
+    RoomState,
+    ruma::{OwnedRoomId, time::Instant},
+    sleep::sleep,
+};
 use matrix_sdk_ui::room_list_service::RoomListLoadingState;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -29,6 +33,9 @@ const RECENT_ROOMS: usize = 8;
 /// How long a timeline is given to take in a sync that skipped history
 /// before it is paged back.
 const AFTER_GAP: Duration = Duration::from_millis(500);
+/// The shortest and the longest wait before rooms that could not be readied
+/// are tried again.
+const RETRY_WAITS: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(60));
 /// How long readying waits at most for the whole room list after its first
 /// part.
 const LIST_PATIENCE: Duration = Duration::from_secs(15);
@@ -114,13 +121,20 @@ impl Active {
     }
 
     pub(super) async fn warm_quietly(&self, room_id: &str, show_hidden: bool) {
+        self.try_warm(room_id, show_hidden).await;
+    }
+
+    /// `warm_quietly`, with whether the room is ready.
+    async fn try_warm(&self, room_id: &str, show_hidden: bool) -> bool {
         let params = WarmParams {
             room_id: room_id.to_owned(),
             show_hidden,
         };
-        if let Err(error) = self.warm(params).await {
+        let warmed = self.warm(params).await;
+        if let Err(error) = &warmed {
             tracing::debug!(room = %room_id, %error.message, "could not ready the room");
         }
+        warmed.is_ok()
     }
 }
 
@@ -153,13 +167,58 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         .map(|room| (room.latest_event_timestamp(), room.room_id().to_owned()))
         .collect();
     rooms.sort_by_key(|room| std::cmp::Reverse(room.0));
+    // The rooms that could not be readied, tried again by themselves: one of
+    // them may miss messages that nothing else asks for.
+    let mut failed: Vec<(OwnedRoomId, bool)> = Vec::new();
+    let mut wait = RETRY_WAITS.0;
+    let mut retry_at = None;
     for (_, room_id) in rooms.into_iter().take(RECENT_ROOMS) {
         active.after_foreground().await;
-        active.warm_quietly(room_id.as_str(), false).await;
+        if !active.try_warm(room_id.as_str(), false).await {
+            failed.push((room_id, false));
+        }
     }
 
     loop {
-        let gapped: Vec<_> = match updates.recv().await {
+        if failed.is_empty() {
+            retry_at = None;
+            wait = RETRY_WAITS.0;
+        } else if retry_at.is_none() {
+            retry_at = Some(Instant::now() + wait);
+        }
+        // By the clock, not by the last sync: a busy account's syncs never
+        // pause.
+        let update = match retry_at {
+            None => updates.recv().await,
+            Some(at) => {
+                let left = at.saturating_duration_since(Instant::now());
+                match matrix_sdk::timeout::timeout(updates.recv(), left).await {
+                    Ok(update) if Instant::now() < at => update,
+                    came => {
+                        for (room_id, show_hidden) in std::mem::take(&mut failed) {
+                            let joined = active
+                                .client
+                                .get_room(&room_id)
+                                .is_some_and(|room| room.state() == RoomState::Joined);
+                            if !joined {
+                                continue;
+                            }
+                            active.after_foreground().await;
+                            if !active.try_warm(room_id.as_str(), show_hidden).await {
+                                failed.push((room_id, show_hidden));
+                            }
+                        }
+                        wait = (wait * 2).min(RETRY_WAITS.1);
+                        retry_at = (!failed.is_empty()).then(|| Instant::now() + wait);
+                        match came {
+                            Ok(update) => update,
+                            Err(_) => continue,
+                        }
+                    }
+                }
+            }
+        };
+        let gapped: Vec<_> = match update {
             Ok(updates) => updates
                 .joined
                 .into_iter()
@@ -177,7 +236,11 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         for room_id in gapped {
             for show_hidden in active.timelines.live_of(&room_id).await {
                 active.after_foreground().await;
-                active.warm_quietly(room_id.as_str(), show_hidden).await;
+                let key = (room_id.clone(), show_hidden);
+                failed.retain(|other| *other != key);
+                if !active.try_warm(room_id.as_str(), show_hidden).await {
+                    failed.push(key);
+                }
             }
         }
     }

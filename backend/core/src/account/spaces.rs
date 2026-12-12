@@ -31,7 +31,11 @@ use matrix_sdk::{
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{Active, ledger, unread};
+use super::{
+    Active,
+    ledger::{self, ReadHere, Scope},
+    unread,
+};
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -183,8 +187,13 @@ impl Active {
         };
         let target = read_target(&room, notifying.as_deref().map(Vec::as_slice)).await;
         let room_id = params.room_id.clone();
+        // Read here from now on: the rest waits for the homeserver.
+        let here = match &target {
+            Some(target) => Some(self.book.read_here(&room, Scope::All, target, None).await),
+            None => None,
+        };
         let writes = ReadWrites::for_one_room();
-        self.write_room_read(&room_id, target, params, &writes)
+        self.write_room_read(&room_id, target, here, params, &writes)
             .await
     }
 
@@ -219,11 +228,20 @@ impl Active {
         let chosen = |rooms: Vec<String>| async move {
             stream::iter(rooms)
                 .map(|room_id| async move {
-                    let (target, marked) = match self.room(&room_id) {
-                        Ok(room) => (read_target(&room, None).await, room.is_marked_unread()),
-                        Err(_) => (None, false),
+                    let (target, here, marked) = match self.room(&room_id) {
+                        Ok(room) => {
+                            let target = read_target(&room, None).await;
+                            let here = match &target {
+                                Some(target) => {
+                                    Some(self.book.read_here(&room, Scope::All, target, None).await)
+                                }
+                                None => None,
+                            };
+                            (target, here, room.is_marked_unread())
+                        }
+                        Err(_) => (None, None, false),
                     };
-                    (room_id, target, marked)
+                    (room_id, target, here, marked)
                 })
                 .buffered(8)
                 .collect::<Vec<_>>()
@@ -234,11 +252,12 @@ impl Active {
         let mut failed = Vec::new();
         for rooms in [unread, remaining] {
             let batch_failures: Vec<_> = stream::iter(rooms)
-                .map(|(room_id, target, marked)| async move {
+                .map(|(room_id, target, here, marked)| async move {
                     let result = self
                         .write_room_read(
                             &room_id,
                             target,
+                            here,
                             MarkRoomReadParams {
                                 room_id: room_id.clone(),
                                 private: params.private,
@@ -264,11 +283,13 @@ impl Active {
         failed
     }
 
-    /// Writes a room's read up to `target`, chosen when the user asked.
+    /// Writes a room's read up to `target`, chosen when the user asked and
+    /// read here since (`here`).
     async fn write_room_read(
         &self,
         room_id: &str,
         target: Option<OwnedEventId>,
+        here: Option<ReadHere>,
         params: MarkRoomReadParams,
         writes: &ReadWrites,
     ) -> Result<()> {
@@ -289,6 +310,9 @@ impl Active {
                 self.reading_here(room.room_id(), &target).await;
                 write_markers(&room, target.clone(), params.private, writes).await?;
                 *turn = Some(target);
+            }
+            if let Some(here) = here {
+                here.taken();
             }
         }
         if !params.keep_marked_unread {

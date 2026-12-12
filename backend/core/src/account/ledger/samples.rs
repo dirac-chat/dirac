@@ -98,6 +98,8 @@ pub(crate) struct Sample {
     /// The room's sliding sync counts when it was asked for: a change of
     /// those since says the homeserver counts something else now.
     pub sliding: (Option<u64>, Option<u64>),
+    /// The request it came with, by its number (`Samples::next_request`).
+    pub asked: u64,
 }
 
 impl Sample {
@@ -172,6 +174,12 @@ impl Samples {
     /// Sets the presence the sample request carries.
     pub fn set_presence(&self, presence: PresenceState) {
         *self.presence.lock().unwrap() = presence;
+    }
+
+    /// The number of the next request: one made from now on has this or a
+    /// higher one.
+    pub fn next_request(&self) -> u64 {
+        self.nonce.load(Ordering::SeqCst)
     }
 
     pub fn get(&self, room_id: &OwnedRoomId) -> Option<Sample> {
@@ -399,7 +407,8 @@ impl Samples {
             wishes
         };
         let presence = self.presence.lock().unwrap().clone();
-        let request = request(rooms, self.nonce.fetch_add(1, Ordering::Relaxed), presence);
+        let asked = self.nonce.fetch_add(1, Ordering::SeqCst);
+        let request = request(rooms, asked, presence);
         let response = client.send(request).await?;
         let user = client
             .user_id()
@@ -433,6 +442,7 @@ impl Samples {
                             .map(|room| sliding_of(&room))
                             .unwrap_or_default()
                     }),
+                    asked,
                 };
                 if !sample.threads.is_empty() {
                     state.split = Some(true);

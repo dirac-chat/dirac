@@ -11,6 +11,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    time::Duration,
 };
 
 use dirac_protocol::{
@@ -57,7 +58,10 @@ use matrix_sdk_ui::timeline::{
 use serde_json::{Value, json};
 use tokio::sync::watch;
 
-use super::Active;
+use super::{
+    Active,
+    ledger::{Scope, ThreadView},
+};
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -207,6 +211,29 @@ pub(super) async fn fill_newest_gap(
         let _ = gaps_changed.send(cache.room_id().to_owned());
     }
     Ok(())
+}
+
+/// The shortest and the longest wait before a failed fill of the newest gap
+/// is tried again.
+const REFILL_WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
+
+/// `fill_newest_gap`, tried again by itself until it is done: a gap after
+/// the newest event held has no row that says messages are missing, and the
+/// user would not know to ask for them.
+async fn keep_filling_newest_gap(
+    cache: &matrix_sdk::event_cache::RoomEventCache,
+    count: usize,
+    gaps_changed: &tokio::sync::broadcast::Sender<OwnedRoomId>,
+) {
+    let (mut wait, longest) = REFILL_WAITS;
+    while let Err(error) = fill_newest_gap(cache, count, gaps_changed).await {
+        tracing::debug!(
+            room = %cache.room_id(), %error.message, ?wait,
+            "could not fill the newest gap; trying again"
+        );
+        matrix_sdk::sleep::sleep(wait).await;
+        wait = (wait * 2).min(longest);
+    }
 }
 
 /// Whether the newest gap between the loaded events has fewer than
@@ -1620,9 +1647,8 @@ impl Active {
         };
         // A gap right above the newest events is filled at once, while the
         // view is short of a screenful: what was written while the device was
-        // off shows without a scroll, and the gap row is not in view. Once
-        // for each token: a fill that failed leaves the row, which the UI
-        // fills when it nears it.
+        // off shows without a scroll, and the gap row is not in view. One
+        // task for each token, which tries again until it is done.
         let mut _filling: Option<matrix_sdk::executor::AbortOnDrop<()>> = None;
         let mut filled_from: Option<String> = None;
         let mut fill_short_gap = |inner: &[InnerGap]| {
@@ -1640,12 +1666,12 @@ impl Active {
             let gaps_changed = self.timelines.gaps_changed.0.clone();
             _filling = Some(matrix_sdk::executor::AbortOnDrop::new(
                 matrix_sdk::executor::spawn(async move {
-                    if let Err(error) =
-                        fill_newest_gap(&cache, usize::from(super::warm::SCREENFUL), &gaps_changed)
-                            .await
-                    {
-                        tracing::debug!(room = %cache.room_id(), %error.message, "could not fill the newest gap");
-                    }
+                    keep_filling_newest_gap(
+                        &cache,
+                        usize::from(super::warm::SCREENFUL),
+                        &gaps_changed,
+                    )
+                    .await;
                 }),
             ));
         };
@@ -3071,6 +3097,11 @@ impl Active {
         let receipt = !stored_receipts.iter().any(|stored| ahead[stored]);
         let whole_room =
             receipt && super::ledger::room_receipt_reads_nothing_new(room, target).await;
+        // No unread reply is left before it: the whole room is read here.
+        let here = match whole_room {
+            true => Some(self.book.read_here(room, Scope::All, target, None).await),
+            false => None,
+        };
         let mut receipts = Receipts::new();
         if marker {
             receipts = receipts.fully_read_marker(target.to_owned());
@@ -3085,6 +3116,9 @@ impl Active {
         room.send_multiple_receipts(receipts)
             .await
             .context("marking as read")?;
+        if let Some(here) = here {
+            here.taken();
+        }
         if receipt && !whole_room {
             let kind = if private {
                 matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType::ReadPrivate
@@ -3129,6 +3163,11 @@ impl Active {
                 let target = read_target(&shown, latest, seen).ok_or_else(|| {
                     BackendError::not_found("the seen event is not in the timeline")
                 })?;
+                // Read here from now on: the rest waits for the homeserver.
+                let here = self
+                    .book
+                    .read_here(timeline.room(), Scope::Main, &target, None)
+                    .await;
                 // Placed before it is this read's turn: the homeserver may be
                 // asked, and Mark as Read does not wait for that.
                 let mut ahead = HashMap::new();
@@ -3137,11 +3176,13 @@ impl Active {
                 let mut turn = self.read_turn(timeline.room().room_id()).await;
                 if self.read_goes_back(timeline.room(), &turn, &target).await {
                     // A read that covered more was written meanwhile.
+                    here.taken();
                     return Ok(());
                 }
                 self.reading_here(timeline.room().room_id(), &target).await;
                 self.write_seen_read(timeline.room(), &target, &mut ahead, params.private)
                     .await?;
+                here.taken();
                 *turn = Some(target);
             }
             Focus::Thread { root_id } => {
@@ -3172,12 +3213,43 @@ impl Active {
                     .filter_map(|event| event.event_id().map(ToOwned::to_owned))
                     .find(|event_id| event_id.as_str() != root_id);
                 if let Some(event_id) = newest {
+                    let ids = |events: &[&matrix_sdk_ui::timeline::EventTimelineItem]| {
+                        events
+                            .iter()
+                            .filter_map(|event| event.event_id().map(ToOwned::to_owned))
+                            .collect::<HashSet<OwnedEventId>>()
+                    };
+                    let view = ThreadView {
+                        read: ids(&events[..end]),
+                        ts: events[..end]
+                            .iter()
+                            .map(|event| u64::from(event.timestamp().get()))
+                            .max()
+                            .unwrap_or_default(),
+                        after: ids(&events[end..]),
+                    };
+                    let here = match EventId::parse(root_id) {
+                        Ok(root) => Some(
+                            self.book
+                                .read_here(
+                                    timeline.room(),
+                                    Scope::Thread(root),
+                                    &event_id,
+                                    Some(&view),
+                                )
+                                .await,
+                        ),
+                        Err(_) => None,
+                    };
                     self.reading_here(timeline.room().room_id(), &event_id)
                         .await;
                     timeline
                         .send_single_receipt(receipt_type, event_id)
                         .await
                         .context("marking as read")?;
+                    if let Some(here) = here {
+                        here.taken();
+                    }
                 }
                 // Reading a thread leaves the room's unread mark alone: the
                 // mark is about the room.

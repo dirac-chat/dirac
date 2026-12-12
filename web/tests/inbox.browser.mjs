@@ -520,14 +520,14 @@ const checkLocalReceipts = async (me, friend) => {
   try {
     await markRead.click();
     await eventually(async () => (await readMarker(me, room))?.event_id === first, PATIENCE);
-    // Let the command's immediate list refresh finish before releasing the
-    // room update. The group disappears only when the receipt sync lands.
-    await delay(500);
-    assert.equal(await markRead.count(), 1);
+    // Read here as the user asks: the group goes with no sync to bring the
+    // receipt back, and the syncs that follow do not bring it back.
+    await group.waitFor({ state: 'detached', timeout: 5_000 });
   } finally {
     resumeSync();
   }
-  await group.waitFor({ state: 'detached', ...PATIENCE });
+  await delay(2000);
+  assert.equal(await group.count(), 0);
 
   // While the inbox stays open, a message arrives and another device reads
   // it. Both changes are visible through the room stream on this server.

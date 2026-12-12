@@ -754,3 +754,204 @@ async fn a_long_direct_chat_read_by_other_clients_is_read_here() {
         faults.join("\n")
     );
 }
+
+/// What the user reads goes from the screen as they read it, with the
+/// homeserver still to answer, also where another client read further than
+/// this device holds; and comes back where the homeserver refuses the read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_clears_the_count_before_the_homeserver_answers() {
+    /// How long the homeserver takes over a read.
+    const ANSWER: Duration = Duration::from_secs(4);
+    const AT_ONCE: Duration = Duration::from_millis(500);
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let refuse = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refusing = refuse.clone();
+    let proxy = Proxy::start(&homeserver, move |request| {
+        let left_out = |event: &Value| event["content"]["body"] == "left out";
+        if request.path.ends_with("/read_markers") || request.path.contains("/receipt/") {
+            if refusing.load(std::sync::atomic::Ordering::SeqCst) {
+                return Verdict::Wait(Box::pin(async {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    Verdict::Answer(403, json!({ "errcode": "M_FORBIDDEN", "error": "no" }))
+                }));
+            }
+            return Verdict::Hold(ANSWER);
+        }
+        if request.path.ends_with("/sync") {
+            return Verdict::Edit(Box::new(move |status, mut body| {
+                let rooms = body.get_mut("rooms").and_then(Value::as_object_mut);
+                for room in rooms.into_iter().flat_map(|rooms| rooms.values_mut()) {
+                    if let Some(timeline) = room.get_mut("timeline").and_then(Value::as_array_mut) {
+                        timeline.retain(|event| !left_out(event));
+                    }
+                }
+                (status, body)
+            }));
+        }
+        Verdict::Forward
+    })
+    .await;
+    let backend = start(&data_dir("reads-at-once")).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let friend = OtherClient::login(&homeserver, &accounts[3]).await;
+    let elsewhere = OtherClient::login(&homeserver, &accounts[2]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let post = async |client: &OtherClient, path: String, body: Value| {
+        json_of(
+            client
+                .http
+                .post(format!("{homeserver}/_matrix/client/v3/{path}"))
+                .bearer_auth(&client.token)
+                .header("Content-Type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .expect("the homeserver answers"),
+        )
+        .await
+    };
+    let run = std::process::id();
+    let say = async |room_id: &str, body: &str, txn: String| {
+        json_of(
+            friend
+                .http
+                .put(format!(
+                    "{homeserver}/_matrix/client/v3/rooms/{room_id}/send/m.room.message/at-once-{run}-{txn}"
+                ))
+                .bearer_auth(&friend.token)
+                .header("Content-Type", "application/json")
+                .body(json!({ "msgtype": "m.text", "body": body }).to_string())
+                .send()
+                .await
+                .expect("the homeserver answers"),
+        )
+        .await["event_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    for (index, read) in ["at its end", "Mark as Read"].into_iter().enumerate() {
+        for ahead in [false, true] {
+            let what = format!("{read}, read further elsewhere: {ahead}");
+            let room_id = post(
+                &friend,
+                "createRoom".to_owned(),
+                json!({ "invite": [me], "is_direct": true, "preset": "trusted_private_chat" }),
+            )
+            .await["room_id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            ui.wait(rooms, "the invitation", |r| {
+                r.keyed.get(&room_id).map(|_| ())
+            })
+            .await;
+            ui.request::<p::RoomJoin>(
+                Some(&me),
+                JoinParams {
+                    id_or_alias: room_id.clone(),
+                    via: Vec::new(),
+                },
+            )
+            .await;
+            let timeline = ui
+                .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+                .await;
+            let mut newest = String::new();
+            for message in 0..3 {
+                let txn = format!("{index}-{ahead}-{message}");
+                newest = say(&room_id, &format!("hello {message}"), txn).await;
+            }
+            ui.wait(timeline, "the last message", |r| {
+                r.list
+                    .iter()
+                    .any(|item| item["eventId"] == newest)
+                    .then_some(())
+            })
+            .await;
+            if ahead {
+                let beyond = say(&room_id, "left out", format!("{index}-out")).await;
+                post(
+                    &elsewhere,
+                    format!("rooms/{room_id}/read_markers"),
+                    json!({ "m.fully_read": beyond, "m.read": beyond }),
+                )
+                .await;
+                super::pump_for(&mut ui, Duration::from_secs(3)).await;
+            }
+            let shown = |ui: &Ui| ui.replica(rooms).keyed[&room_id]["unread"].clone();
+            ui.wait(rooms, "the chat to show as unread", |r| {
+                (r.keyed.get(&room_id)?["unread"]["messages"].as_u64()? >= 3).then_some(())
+            })
+            .await;
+
+            for refused in [true, false] {
+                if refused && ahead {
+                    // Nothing is written there that could be refused.
+                    continue;
+                }
+                refuse.store(refused, std::sync::atomic::Ordering::SeqCst);
+                let before = shown(&ui);
+                let asked = Instant::now();
+                match read {
+                    "at its end" => {
+                        ui.start::<p::TimelineMarkRead>(
+                            Some(&me),
+                            MarkReadParams {
+                                room_id: room_id.clone(),
+                                focus: Focus::Live,
+                                show_hidden: false,
+                                private: false,
+                                up_to: Some(newest.clone()),
+                            },
+                        );
+                    }
+                    _ => {
+                        ui.start::<p::RoomMarkRead>(
+                            Some(&me),
+                            MarkRoomReadParams {
+                                room_id: room_id.clone(),
+                                private: false,
+                                main_only: false,
+                                keep_marked_unread: false,
+                            },
+                        );
+                    }
+                }
+                while shown(&ui)["messages"] != 0 || shown(&ui)["dot"] != false {
+                    assert!(
+                        asked.elapsed() < AT_ONCE,
+                        "{what}: still unread: {}",
+                        shown(&ui)
+                    );
+                    super::pump_for(&mut ui, Duration::from_millis(10)).await;
+                }
+                eprintln!(
+                    "[{what}, refused: {refused}] clear {:?} after the read",
+                    asked.elapsed()
+                );
+                if refused {
+                    ui.wait(rooms, "the refused read taken back", |r| {
+                        (r.keyed.get(&room_id)?["unread"]["messages"] == before["messages"])
+                            .then_some(())
+                    })
+                    .await;
+                    continue;
+                }
+                // It stays so, through the homeserver's answer, its receipt
+                // and its next counts.
+                while asked.elapsed() < ANSWER + Duration::from_secs(8) {
+                    super::pump_for(&mut ui, Duration::from_millis(50)).await;
+                    assert_eq!(shown(&ui)["messages"], 0, "{what}: unread again");
+                }
+            }
+        }
+    }
+    drop(ui);
+    backend.shutdown().await;
+}

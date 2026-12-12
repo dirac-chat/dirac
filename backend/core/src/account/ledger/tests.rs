@@ -14,7 +14,7 @@ use matrix_sdk::{
 };
 use serde_json::{Value, json};
 
-use super::{Book, Counting, Driver, Hold, drive};
+use super::{Book, Counting, Driver, Hold, ReadHere, Scope, drive};
 use crate::account::unread::{self, Counts, Rules, Unknown};
 
 const FRIEND: &str = "@friend:example.org";
@@ -686,10 +686,39 @@ impl Lab {
         })
     }
 
+    /// The user reads the room here up to an event.
+    async fn read_here(&self, scope: Scope, id: &str) -> ReadHere {
+        self.book
+            .read_here(&self.room(), scope, &event(id), None)
+            .await
+    }
+
+    /// The syncs from here on, for `note_threads`.
+    fn drive_updates(&self) -> tokio::sync::broadcast::Receiver<matrix_sdk::sync::RoomUpdates> {
+        self.client.subscribe_to_all_room_updates()
+    }
+
+    /// What the driver does with each sync's receipts.
+    fn note_threads(
+        &self,
+        mut updates: tokio::sync::broadcast::Receiver<matrix_sdk::sync::RoomUpdates>,
+    ) {
+        while let Ok(update) = updates.try_recv() {
+            for (room_id, update) in &update.joined {
+                self.book
+                    .note_threads_read(room_id, update, self.client.user_id().unwrap());
+            }
+        }
+    }
+
     /// Whether a sample of the room is wished for.
     fn sample_wanted(&self) -> bool {
         self.book.samples.is_wanted(&self.room_id)
     }
+}
+
+fn event(id: &str) -> OwnedEventId {
+    OwnedEventId::try_from(id).unwrap()
 }
 
 fn member(user: &str, id: &str, ts: u64) -> Value {
@@ -1645,6 +1674,192 @@ async fn r4_an_estimate_from_before_a_read_holds_nothing_up() {
     let counting = lab.count().await;
     assert!(!counting.pending);
     assert_eq!(shown(&lab, &counting), 2);
+}
+
+/// What the user reads here goes at once: before the homeserver has the
+/// read, and also with another device's receipt on an event not held, which
+/// places nothing. An answer it gave from before the read brings none of it
+/// back.
+#[tokio::test]
+async fn r4_a_read_made_here_shows_nothing_at_once() {
+    for scope in [Scope::All, Scope::Main] {
+        let mut lab = floored_dm().await;
+        let receipt = lab.receipt("$never", Some("main"));
+        lab.sync_with(vec![], (3, 0), None, Some(receipt.clone()))
+            .await;
+        lab.sample("$three", Some((9, 0)), json!({}), vec![receipt.clone()])
+            .await;
+        assert_eq!(all_shown(&lab, &lab.count().await).0, 9);
+
+        let here = lab.read_here(scope.clone(), "$three").await;
+        assert_eq!(all_shown(&lab, &lab.count().await), (0, 0, 0), "{scope:?}");
+        // Counted by the homeserver before it had the read.
+        lab.sample("$three", Some((9, 0)), json!({}), vec![receipt.clone()])
+            .await;
+        assert_eq!(all_shown(&lab, &lab.count().await), (0, 0, 0), "{scope:?}");
+        here.taken();
+        assert_eq!(all_shown(&lab, &lab.count().await), (0, 0, 0), "{scope:?}");
+        // A sync that skips messages unloads the event read: the room still
+        // shows none of what was read, and what comes after it.
+        let four = lab.message("$four");
+        lab.sync_with(vec![four], (3, 0), Some("gap2"), None).await;
+        assert_eq!(all_shown(&lab, &lab.count().await).0, 1, "{scope:?}");
+        // The homeserver counts the room with the read in: two unread ones
+        // more.
+        for _ in 0..2 {
+            let mine = lab.receipt("$three", Some("main"));
+            lab.sample("$four", Some((3, 0)), json!({}), vec![mine])
+                .await;
+            lab.count().await;
+        }
+        assert_eq!(all_shown(&lab, &lab.count().await).0, 3, "{scope:?}");
+    }
+}
+
+/// A read the homeserver refuses, or that never reaches it, is taken back:
+/// the room shows what it showed, messages not held included, and what came
+/// meanwhile.
+#[tokio::test]
+async fn r4_a_read_the_homeserver_refuses_is_taken_back() {
+    for scope in [Scope::All, Scope::Main] {
+        let mut lab = Lab::with_join(false).await;
+        lab.split(true);
+        let one = lab.message("$one");
+        let two = lab.message("$two");
+        lab.sync_with(vec![one, two], (2, 0), Some("older"), None)
+            .await;
+        lab.sample("$two", Some((2, 0)), json!({}), vec![]).await;
+        lab.count().await;
+        // They are unloaded: counted, and not held.
+        let three = lab.message("$three");
+        lab.sync_with(vec![three], (6, 0), Some("gap"), None).await;
+        lab.sample("$three", Some((6, 0)), json!({}), vec![]).await;
+        let before = lab.count().await;
+        assert_eq!(ids(&before), ["$one", "$two", "$three"]);
+        assert_eq!(all_shown(&lab, &before).0, 6);
+
+        let here = lab.read_here(scope.clone(), "$three").await;
+        assert_eq!(all_shown(&lab, &lab.count().await).0, 0, "{scope:?}");
+        let four = lab.message("$four");
+        lab.sync(vec![four], (7, 0)).await;
+        assert_eq!(all_shown(&lab, &lab.count().await).0, 1, "{scope:?}");
+        drop(here);
+        let counting = lab.count().await;
+        assert_eq!(ids(&counting), ["$one", "$two", "$three", "$four"]);
+        assert!(all_shown(&lab, &counting).0 >= 6, "{scope:?}: {counting:?}");
+    }
+}
+
+/// A thread read here to its newest reply takes what the homeserver counted
+/// of it with it at once, and nothing of the room's own timeline.
+#[tokio::test]
+async fn r4_a_thread_read_here_shows_nothing_of_it_at_once() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let one = lab.message("$one");
+    let reply = lab.reply("$reply", "$root");
+    lab.sync_with(vec![one, reply], (2, 0), Some("older"), None)
+        .await;
+    lab.sample(
+        "$reply",
+        Some((3, 0)),
+        json!({ "$root": [5, 0], "$other": [2, 0] }),
+        vec![],
+    )
+    .await;
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 10);
+    let view = super::ThreadView {
+        read: [event("$reply")].into(),
+        ts: lab.ts,
+        after: Default::default(),
+    };
+    let here = lab
+        .book
+        .read_here(
+            &lab.room(),
+            Scope::Thread(event("$root")),
+            &event("$reply"),
+            Some(&view),
+        )
+        .await;
+    let counting = lab.count().await;
+    assert_eq!(all_shown(&lab, &counting).0, 5, "{counting:?}");
+    here.taken();
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 5);
+}
+
+/// On a homeserver that gives one count for the room with each sync, that
+/// count going down takes nothing back by itself; a read does, in any
+/// thread and of the same event again, and so does every message counted one
+/// by one.
+#[tokio::test]
+async fn r4_one_count_for_the_room_takes_nothing_back_without_a_read() {
+    for read in ["receipt", "thread", "again", "here", "whole"] {
+        let mut lab = Lab::with_join(false).await;
+        lab.split(false);
+        let zero = lab.message("$zero");
+        let old = lab.receipt("$old", None);
+        let one = lab.message("$one");
+        lab.sync_with(vec![one], (9, 0), Some("older"), Some(old))
+            .await;
+        assert_eq!(all_shown(&lab, &lab.count().await).0, 9);
+        for given in [4, 0, 6] {
+            lab.sync(vec![], (given, 0)).await;
+            let counting = lab.count().await;
+            assert_eq!(all_shown(&lab, &counting).0, 9, "{given}: {counting:?}");
+        }
+        lab.sync(vec![], (0, 0)).await;
+        let left = match read {
+            "here" => {
+                lab.read_here(Scope::Main, "$one").await.taken();
+                0
+            }
+            "whole" => {
+                lab.history("older", vec![zero], None).await;
+                lab.page_back().await;
+                2
+            }
+            _ => {
+                // Of a thread nothing here told of.
+                let mut receipt = match read {
+                    "receipt" => lab.receipt("$newer", None),
+                    "thread" => lab.receipt("$reply", Some("$unknown")),
+                    _ => lab.receipt("$old", None),
+                };
+                if read == "again" {
+                    let me = lab.me();
+                    receipt["content"]["$old"]["m.read"][&me]["ts"] = json!(lab.ts + 2_000_000);
+                }
+                let updates = lab.drive_updates();
+                lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+                lab.note_threads(updates);
+                // The one held cannot be placed against it.
+                1
+            }
+        };
+        let counting = lab.count().await;
+        assert_eq!(all_shown(&lab, &counting).0, left, "{read}: {counting:?}");
+        assert_eq!(counting.floor, None, "{read}");
+    }
+}
+
+/// On such a homeserver too, what the user reads here goes at once and does
+/// not come back with the count its syncs gave before they had the read.
+#[tokio::test]
+async fn r4_one_count_for_the_room_from_before_a_read_here_counts_no_more() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(false);
+    let one = lab.message("$one");
+    lab.sync_with(vec![one], (9, 0), Some("older"), None).await;
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 9);
+    let here = lab.read_here(Scope::Main, "$one").await;
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 0);
+    here.taken();
+    let two = lab.message("$two");
+    lab.sync_with(vec![two], (9, 0), Some("gap"), None).await;
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 1);
+    lab.sync(vec![], (4, 0)).await;
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 4);
 }
 
 /// A count that estimates nothing stands as it is: with the history held

@@ -61,6 +61,8 @@ const marker = (id) =>
     )
     .then(({ event_id: eventId }) => eventId);
 
+const latestOf = (id) => rooms.find(({ room }) => room === id).latest;
+
 const writes = [];
 const gates = new Map(
   rooms.slice(1).map(({ room }) => {
@@ -107,7 +109,8 @@ try {
   await item.click();
   await item.waitFor({ state: 'detached', ...patience });
   await eventually(() => writes.length === 4, patience);
-  assert.equal(await badge.getAttribute('data-count'), '5');
+  // Read here as the user asks: the homeserver has answered none of them.
+  await badge.waitFor({ state: 'detached', timeout: 2_000 });
   assert.ok(writes.every(({ room }) => room !== rooms[0].room));
 
   const [limited, rejected] = writes.map(({ room }) => room);
@@ -132,6 +135,7 @@ try {
   await notice.waitFor(patience);
   assert.equal(await notice.count(), 1);
   assert.equal(await page.getByRole('status').filter({ hasText: message }).count(), 1);
+  // The refused one alone is unread again.
   await eventually(async () => (await badge.getAttribute('data-count')) === '1', patience);
   assert.deepEqual(writes.at(-1)?.room, rooms[0].room, 'the read room still gets a marker');
   assert.deepEqual(new Set(writes.map(({ room }) => room)), new Set(rooms.map(({ room }) => room)));
@@ -142,6 +146,8 @@ try {
   refused = undefined;
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await badge.waitFor({ state: 'detached', ...patience });
+  await eventually(() => writes.length > firstRetry, patience);
+  await eventually(async () => (await marker(failedRoom)) === latestOf(failedRoom), patience);
   assert.deepEqual(
     writes.slice(firstRetry).map(({ room }) => room),
     [failedRoom]

@@ -1,7 +1,13 @@
 //! An open room keeps the rows it shows over a sync with a gap, and loads
 //! what is missing in place.
 
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+};
 
 use dirac_protocol::timeline::FillGapParams;
 
@@ -424,6 +430,8 @@ async fn an_open_room_fills_a_gap_after_its_newest_message_by_itself() {
         accounts.len() >= GAP_ACCOUNTS.end,
         "this test needs accounts {GAP_ACCOUNTS:?}"
     );
+    let failures = Arc::new(AtomicU32::new(0));
+    let failing = failures.clone();
     let proxy = Proxy::start(&homeserver, move |request| {
         let left_out = |event: &Value| event["content"]["body"] == "left out";
         if request.path.ends_with("/sync") {
@@ -441,6 +449,19 @@ async fn an_open_room_fills_a_gap_after_its_newest_message_by_itself() {
             }));
         }
         if request.path.ends_with("/messages") {
+            // The first fills fail: nothing asks for the messages again but
+            // the device itself.
+            if failing
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+            {
+                return Verdict::Answer(
+                    403,
+                    json!({ "errcode": "M_FORBIDDEN", "error": "not now" }),
+                );
+            }
             return Verdict::Edit(Box::new(move |status, mut body| {
                 if let Some(chunk) = body.get_mut("chunk").and_then(Value::as_array_mut) {
                     chunk.retain(|event| !left_out(event));
@@ -486,6 +507,7 @@ async fn an_open_room_fills_a_gap_after_its_newest_message_by_itself() {
         )
         .await;
     }
+    failures.store(3, Ordering::SeqCst);
     backend.set_background(false);
     let now = ui
         .wait(timeline, "the messages the sync skipped", |r| {
@@ -493,6 +515,7 @@ async fn an_open_room_fills_a_gap_after_its_newest_message_by_itself() {
             (rows.len() == BEFORE + 5).then_some(rows)
         })
         .await;
+    assert_eq!(failures.load(Ordering::SeqCst), 0, "no fill failed");
     assert_eq!(&now[..BEFORE], &before[..], "the rows shown before stay");
     let away: Vec<&str> = now[BEFORE..].iter().map(|(_, body)| &**body).collect();
     assert_eq!(away, ["away 0", "away 1", "away 2", "away 3", "away 4"]);

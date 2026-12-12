@@ -32102,9 +32102,13 @@ async fn rooms_marked_read_together_stop_at_what_was_there() {
                 },
             )
             .await;
+        // What was there when the user asked is read here already; the late
+        // message is not.
+        let late = late["event_id"].as_str().unwrap().to_owned();
         watching
-            .wait(watched, "the late message", |r| {
-                (unread_of(r, &last)?.0 == 2).then_some(())
+            .wait(watched, "the late message alone", |r| {
+                (unread_of(r, &last)?.0 == 1 && r.keyed.get(&last)?["latest"]["eventId"] == *late)
+                    .then_some(())
             })
             .await;
         // Another device marks the room unread meanwhile: that stands too.
@@ -32127,7 +32131,7 @@ async fn rooms_marked_read_together_stop_at_what_was_there() {
             })
             .await;
         gate.send_replace(true);
-        late["event_id"].as_str().unwrap().to_owned()
+        late
     };
     let (failed, late) = tokio::join!(marked, meanwhile);
     assert!(failed.is_empty(), "{failed:?}");
