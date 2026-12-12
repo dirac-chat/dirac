@@ -75,6 +75,7 @@ import {
   TUploadItem,
   TUploadMetadata,
   draftKey,
+  keepLiveMsgDraft,
   restoreRoomInputDraftAtom,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
@@ -117,8 +118,8 @@ import { getMentionContent, trimReplyFromBody } from '../../utils/room';
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './message/messageEdit';
 import { isCancelledEdit, useEditSave } from './message/useEditSave';
-import { mobileOrTablet } from '../../utils/user-agent';
-import { isInstallingUpdate } from '../../utils/desktop';
+import { isAndroid, mobileOrTablet } from '../../utils/user-agent';
+import { isInstallingUpdate, isTauriApp } from '../../utils/desktop';
 import { onUpdateReload, takeCarriedEditText, takeCarriedFiles } from '../../state/updateCarry';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout, ThreadIndicator } from '../../components/message';
@@ -149,6 +150,9 @@ const TextCommand = {
   TableFlip: 'tableflip',
   UnFlip: 'unflip',
 } as const;
+/** How long after the last key the text in the composer is written down. */
+const LIVE_DRAFT_MS = 100;
+
 const SHRUG = '¯\\_(ツ)_/¯';
 const TABLEFLIP = '(╯°□°)╯︵ ┻━┻';
 const UNFLIP = '┬─┬ノ( º_ºノ)';
@@ -710,8 +714,38 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const editStateRef = useRef<{ editKey?: string; stashed: Descendant[] | null }>({
       stashed: null,
     });
-    useLayoutEffect(
-      () => () => {
+    // In the Android app the text is also written down as it is typed:
+    // Android ends the app without the composer ever leaving.
+    const liveDraft = useRef<{ key?: string; timer?: number }>({});
+    const keepLiveDraft = useCallback(() => {
+      const live = liveDraft.current;
+      window.clearTimeout(live.timer);
+      live.timer = undefined;
+      const { key } = live;
+      if (key === undefined) return;
+      const { editKey: edited, stashed } = editStateRef.current;
+      // The editor holds a message being edited, and not the draft.
+      if (edited !== undefined) keepLiveMsgDraft(key, stashed ?? []);
+      // At once, so that a message just sent is not found here again.
+      else if (isEmptyEditor(editor)) keepLiveMsgDraft(key, []);
+      else {
+        live.timer = window.setTimeout(() => {
+          if (live.key === key) keepLiveMsgDraft(key, editor.children);
+        }, LIVE_DRAFT_MS);
+      }
+    }, [editor]);
+    const handleEditorChange = useCallback(() => {
+      if (editor.operations.some((operation) => operation.type !== 'set_selection')) {
+        keepLiveDraft();
+      }
+    }, [editor, keepLiveDraft]);
+
+    useLayoutEffect(() => {
+      const live = liveDraft.current;
+      live.key = draftId;
+      return () => {
+        live.key = undefined;
+        window.clearTimeout(live.timer);
         const state = editStateRef.current;
         const value = state.editKey === undefined ? editor.children : state.stashed;
         const draft =
@@ -729,9 +763,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         editStateRef.current = { stashed: null };
         resetEditor(editor);
         resetEditorHistory(editor);
-      },
-      [draftId, editor, jotaiStore, signIn, textDraftAtom]
-    );
+      };
+    }, [draftId, editor, jotaiStore, signIn, textDraftAtom]);
 
     // An update's reload takes the text still in the editor along, as
     // leaving the room would park it, and a phone edit under way with it
@@ -1560,6 +1593,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           editableName="RoomInput"
           editor={editor}
           placeholder={canSend ? 'Send a message...' : 'Write a draft...'}
+          onChange={isTauriApp() && isAndroid() ? handleEditorChange : undefined}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onPaste={handlePaste}

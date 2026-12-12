@@ -153,6 +153,17 @@ const createMsgDraftAtom = (key: string) =>
 export type TMsgDraftAtom = ReturnType<typeof createMsgDraftAtom>;
 export const roomIdToMsgDraftAtomFamily = atomFamily<string, TMsgDraftAtom>(createMsgDraftAtom);
 
+/**
+ * Writes down what a composer on screen holds for the draft `key`, for a
+ * process that ends without the composer putting it away. Only a start reads
+ * it: the atom stays the empty hand-off it is while the composer is there.
+ */
+export const keepLiveMsgDraft = (key: string, text: Descendant[]): void => {
+  const storage = draftStorage<Descendant[]>(key);
+  if (text.length === 0) storage.removeItem(`${textDraftPrefix}${key}`);
+  else storage.setItem(`${textDraftPrefix}${key}`, text);
+};
+
 export type IReplyDraft = {
   /** Older outbox records can supply the target before its sender is loaded. */
   userId?: string;

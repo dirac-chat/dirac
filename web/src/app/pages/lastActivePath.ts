@@ -1,5 +1,4 @@
 import { onSignInRecovered } from '../state/signIns';
-import { copyLastPath } from './lastPathStore';
 import { toCurrentAppPath } from './pathCompat';
 
 const lastActivePathKey = (account: string): string => `last_active_path:${account}`;
@@ -24,10 +23,10 @@ const readStored = (account: string): { path: string; signIn?: string } | undefi
 };
 
 export const setLastActivePath = (account: string, path: string, signIn?: string): void => {
-  const key = lastActivePathKey(account);
-  const stored = signIn === undefined ? path : JSON.stringify({ path, signIn });
-  localStorage.setItem(key, stored);
-  copyLastPath(key, stored);
+  localStorage.setItem(
+    lastActivePathKey(account),
+    signIn === undefined ? path : JSON.stringify({ path, signIn })
+  );
 };
 /**
  * The account's last address, an old Direct or Inbox one mapped onto Home:
@@ -48,7 +47,6 @@ export const deleteLastActivePath = (account: string, signIn?: string): void => 
   const stored = readStored(account);
   if (signIn !== undefined && stored?.signIn !== undefined && stored.signIn !== signIn) return;
   localStorage.removeItem(lastActivePathKey(account));
-  copyLastPath(lastActivePathKey(account), null);
 };
 
 // The address the app kept before it kept one per account.

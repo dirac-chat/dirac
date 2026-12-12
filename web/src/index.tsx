@@ -1,4 +1,6 @@
-/* eslint-disable import/first */
+/* eslint-disable import/first, import/order */
+// First: it copies what the app stores from the first change on.
+import { whenStorageIsWhole } from './app/state/storageCopy';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { enableMapSet } from 'immer';
@@ -77,4 +79,4 @@ const mountApp = () => {
   );
 };
 
-mountApp();
+whenStorageIsWhole(mountApp);
