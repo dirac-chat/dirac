@@ -23,9 +23,10 @@ const tiers = [
   '3 open call and publish MatrixRTC membership',
   // Through the page's own elements, which the Mac driver does not reach.
   ...(mac ? [] : ['4 read an open direct chat at once']),
+  ...(platform === 'linux' ? [] : ['5 notifications of a message and a call, and their clicks']),
 ];
 const selected = process.argv[2];
-assert.ok(selected === undefined || /^[1234]$/.test(selected), 'choose a tier number from 1 through 4');
+assert.ok(selected === undefined || /^[12345]$/.test(selected), 'choose a tier number from 1 through 5');
 const chosen = (name) => !selected || name.startsWith(selected);
 const results = {
   platform,
@@ -113,7 +114,7 @@ async function start() {
   checkpoint = 'start the installed app through the desktop driver';
   session = await webdriver(port).session(mac ? {
     platformName: 'Mac', 'appium:automationName': 'Mac2', 'appium:bundleId': 'chat.dirac',
-    'appium:appPath': app, 'appium:skipAppKill': false,
+    'appium:appPath': app, 'appium:skipAppKill': false, 'appium:newCommandTimeout': 0,
   } : windowsDebug ? {
     browserName: 'webview2', 'ms:edgeOptions': { debuggerAddress: `127.0.0.1:${windowsDebug}` },
   } : { browserName: 'wry', 'tauri:options': { application: app } });
@@ -325,6 +326,21 @@ function driverFinding(error) {
   return findings.find(([pattern]) => pattern.test(message))?.[1];
 }
 
+// The system's own screen, outside the app.
+const run = (program, args) => execFileSync(program, args, { encoding: 'utf8', timeout: 120_000 }).trim();
+const screen = (...args) => mac
+  ? run('osascript', ['scripts/desktop-smoke/notifications.applescript', ...args])
+  : run('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+    'scripts/desktop-smoke/notifications.ps1', ...args]);
+// macOS asks once whether Dirac may notify, after the first sign-in.
+let mayNotify = !mac;
+const allowNotifications = () => {
+  if (mayNotify) return 'answered before';
+  const answer = screen('allow');
+  mayNotify = answer.startsWith('allowed');
+  return answer;
+};
+
 async function runTier(name, run) {
   if (!chosen(name)) return;
   checkpoint = 'initialize';
@@ -377,6 +393,7 @@ await runTier(tiers[1], async () => {
   checkpoint = 'sign in with a password and open the room';
   await start();
   await login(details);
+  results.notificationsAllowed = allowNotifications();
   await openRoom(details);
   checkpoint = 'send the desktop message and see the Matrix peer reply';
   await click(locators.composer);
@@ -394,6 +411,135 @@ await runTier(tiers[1], async () => {
   await waitText(details.incoming);
   checkpoint = 'sign out and return to the logged-out screen';
   await logout();
+});
+
+// Through the system's own screen: its pop-ups and its notification center.
+// Before the call: macOS' question for the microphone stays on the screen.
+if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
+  checkpoint = 'read the run-local fixture';
+  fixture ??= readFixture();
+  const details = { ...await progress(), url: fixture.url };
+  await prepareMacDiscovery();
+  const shot = (name) => {
+    if (!diagnostics) return;
+    const file = join(diagnostics, `notification-${name}.png`);
+    if (mac) run('screencapture', ['-x', file]);
+    else screen('shot', file);
+  };
+  const sender = 'Frank Peer';
+  const seen = [];
+  results.notifications = { seen };
+  const inFront = async () => mac ? screen('front') === 'Dirac' : session.execute('return document.hasFocus()');
+  const away = async () => {
+    if (mac) screen('away');
+    else {
+      await session.execute("location.hash = '#/home/'");
+      screen('minimize', String(installedProcess.pid));
+    }
+    await eventually(async () => !(await inFront()), { what: 'the window to be away' });
+  };
+  // The chat was not opened before: its message on screen is the click's.
+  const opened = ({ event, text }) => eventually(async () => await inFront() && (mac
+    ? textPresent(text)
+    : session.execute(`const at = decodeURIComponent(location.hash);
+        return at.includes(arguments[0]) && at.includes(arguments[1])`, details.unopened, event)),
+  { timeout: 20_000, what: 'the room of the clicked notification' });
+  const notify = async (how, clickIt) => {
+    await away();
+    const message = await progress('/message', 'POST');
+    await delay(mac ? 1_500 : 6_000);
+    shot(`${how}-message`);
+    seen.push(`${how}: ${clickIt()}`);
+    shot(`${how}-click`);
+    await opened(message);
+    shot(`${how}-opened`);
+  };
+
+  // One that fails does not keep the others from showing what they do.
+  const failed = [];
+  const stage = async (what, go) => {
+    checkpoint = what;
+    try {
+      await go();
+      seen.push(`ok: ${what}`);
+    } catch (error) {
+      failed.push(what);
+      seen.push(`failed: ${what} (${driverFinding(error) ?? 'see the pictures'})`);
+      if (process.env.SMOKE_DEBUG === '1') console.error(error);
+      shot(`failed-${failed.length}`);
+      // Reading all that is shown takes longer than a banner stays.
+      if (mac) seen.push(screen('tree'));
+    }
+  };
+
+  checkpoint = 'sign in';
+  await start();
+  await resetFixtureSession(details.roomName, textPresent, logout);
+  await login(details);
+  if (mac) {
+    await first(['', nativeText(details.roomName)]);
+    await stage('answer whether Dirac may notify', async () => {
+      shot('question');
+      seen.push(allowNotifications());
+      assert.ok(mayNotify);
+      shot('answered');
+    });
+  } else {
+    await first([`[data-room-id=${JSON.stringify(details.unopened)}]`]);
+    for (let round = 0; round < 10; round += 1) {
+      await session.execute(`document.querySelector('[data-testid="verify-later"]')?.click();
+        [...document.querySelectorAll('button')].find((el) => el.innerText.trim() === 'Keep off')?.click();`);
+      await delay(500);
+    }
+    // The runner starts with Do not disturb on: the first is in the center only.
+    await stage('click a message in the notification center', () => notify('center', () => {
+      assert.match(screen('find', sender), /^found/);
+      screen('center');
+      shot('center-open');
+      return screen('click', 'center');
+    }));
+    await stage('turn Do not disturb off', async () => {
+      await away();
+      await progress('/message', 'POST');
+      await delay(6_000);
+      screen('center');
+      screen('click', 'undisturb');
+      shot('undisturbed');
+      screen('center');
+      screen('patient');
+    });
+  }
+  await stage('click the pop-up of a message', () =>
+    notify('popup', () => screen('click', mac ? sender : 'popup')));
+
+  const calls = `return !!document.querySelector('[data-testid="incoming-calls"]')`;
+  const ringing = () => mac ? textPresent('Decline') : session.execute(calls);
+  await stage('click the pop-up of a call', async () => {
+    await away();
+    await progress('/ring', 'POST');
+    await delay(mac ? 1_500 : 3_000);
+    shot('call');
+    if (!mac) assert.match(screen('find', 'Incoming call'), /^found/);
+    seen.push(`call: ${screen('click', mac ? 'Incoming call' : 'popup')}`);
+    await eventually(async () => await inFront() && ringing(),
+      { timeout: 20_000, what: 'the window with the call' });
+    shot('call-opened');
+  });
+  await progress('/hangup', 'POST');
+  await stage('the notification of a call that ended goes', async () => {
+    await eventually(async () => !(await ringing()), { what: 'the call to go' });
+    await away();
+    await progress('/ring', 'POST');
+    await delay(mac ? 1_500 : 3_000);
+    shot('second-call');
+    assert.match(screen('find', 'Incoming call'), /^found/);
+    await progress('/hangup', 'POST');
+    await delay(mac ? 1_500 : 5_000);
+    shot('second-call-ended');
+    assert.equal(screen('find', 'Incoming call'), 'nothing');
+  });
+  checkpoint = failed.join('; ');
+  assert.equal(failed.length, 0);
 });
 
 await runTier(tiers[2], async () => {
