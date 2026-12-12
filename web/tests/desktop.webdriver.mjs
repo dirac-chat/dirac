@@ -2019,6 +2019,80 @@ const run = async () => {
       what: 'the notification of the room just read to close',
     });
 
+    // A call rings with a notification while the window is hidden. It goes
+    // when the caller hangs up; a click on the next one brings the window
+    // back with the call on it.
+    const chat = await me.createRoom({
+      preset: 'trusted_private_chat',
+      is_direct: true,
+      invite: [friend.userId],
+    });
+    await friend.join(chat);
+    const directs = await me.getAccountData('m.direct').catch(() => ({}));
+    await me.setAccountData('m.direct', { ...directs, [friend.userId]: [chat] });
+    // Opened once: a homeserver that loads members lazily names the caller
+    // only then, and a call of someone not known to be in the room does not
+    // ring.
+    await js('location.hash = arguments[0]', `#/home/${encodeURIComponent(chat)}`);
+    await eventually(() => js('return document.body.innerText.includes("2 Members") || null'), {
+      ...PATIENCE,
+      what: 'the members of the chat',
+    });
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${chat}"]`);
+    const setMembership = (value) =>
+      friend.setState(chat, MEMBER, `_${friend.userId}_${friend.deviceId}_m.call`, value);
+    const callMe = async () => {
+      const { event_id: membership } = await setMembership({
+        application: 'm.call',
+        call_id: '',
+        scope: 'm.room',
+        device_id: friend.deviceId,
+        membershipID: `${friend.userId}:${friend.deviceId}`,
+        created_ts: Date.now(),
+        expires: 14_400_000,
+        focus_active: { type: 'livekit', focus_selection: 'multi_sfu' },
+        foci_preferred: [],
+      });
+      await friend.sendEvent(chat, 'org.matrix.msc4075.rtc.notification', {
+        'm.mentions': { user_ids: [], room: true },
+        notification_type: 'ring',
+        'm.relates_to': { rel_type: 'm.reference', event_id: membership },
+        sender_ts: Date.now(),
+        lifetime: 90_000,
+      });
+    };
+    await askWindowToClose(shownWindows()[0]);
+    await eventually(() => shownWindows().length === 0 || undefined, {
+      ...PATIENCE,
+      what: 'the window to hide in the tray again',
+    });
+    before = daemon.notifications.length;
+    await callMe();
+    const call = await newNotification(before, friendName);
+    assert.equal(call.body, 'Incoming call');
+    assert.equal(call.hints.category, 'call.incoming', JSON.stringify(call.hints));
+    await setMembership({});
+    await eventually(() => daemon.closed.includes(call.id) || undefined, {
+      ...PATIENCE,
+      what: 'the notification of the call that ended to close',
+    });
+    assert.equal(daemon.notifications.length - before, 1, JSON.stringify(daemon.notifications));
+    before = daemon.notifications.length;
+    await callMe();
+    daemon.click((await newNotification(before, friendName)).id);
+    await eventually(() => shownWindows().length > 0 || undefined, {
+      ...PATIENCE,
+      what: 'the window to come back for the call',
+    });
+    await waitFor('[data-testid="incoming-calls"]');
+    await shot('7-call-notification-clicked');
+    await setMembership({});
+    await eventually(
+      () => js(`return !document.querySelector('[data-testid="incoming-calls"]') || null`),
+      { ...PATIENCE, what: 'the call that ended to go' }
+    );
+
     // Turning notifications off closes what is shown and shows nothing
     // more until they are on again.
     await js("location.hash = '#/home/'");
@@ -2210,6 +2284,29 @@ const run = async () => {
       beforeClickIndex + 1,
       'the account switch must go straight to the clicked Inbox filter, as one step'
     );
+
+    // On Windows a click on a message's notification opens its room, in its
+    // account: the page is told here what the Windows app tells it.
+    const told = await invoke('plugin:event|emit', {
+      event: 'notification-clicked',
+      payload: { account: me.userId, opens: 'room', roomId: talk, eventId: mention },
+    });
+    assert.ok(told.ok, JSON.stringify(told));
+    await eventually(
+      () =>
+        js(
+          `const at = decodeURIComponent(location.hash);
+           return (at.includes(arguments[0]) && at.includes(arguments[1]) &&
+             document.body.innerText.includes('are you there?')) || null;`,
+          talk,
+          mention
+        ),
+      { ...PATIENCE, what: "the first account's room at the message clicked" }
+    );
+    // Not the room it opens at again: a message is read there at once.
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
+    await click(accountHome(friend));
 
     await js("location.hash = '#/home/'");
     await waitFor(`[data-room-id="${otherRoom}"]`);

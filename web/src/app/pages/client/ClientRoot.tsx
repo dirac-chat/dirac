@@ -584,13 +584,15 @@ function reportNotificationError(error: unknown) {
 }
 
 /**
- * Notifications the Linux or the Mac app shows itself: a click opens its
- * account at the view the page's own notification of the kind opens.
+ * Notifications the desktop app shows itself: a click opens its account at
+ * what it was for.
  */
 function useShellNotifications(active: string | undefined) {
   const [enabled] = useSetting(settingsAtom, 'showNotifications');
   const switchTo = useSwitchAccount();
   const openVerification = useOpenVerification(active);
+  const activeRef = useRef(active);
+  activeRef.current = active;
 
   useEffect(() => {
     if (!shellNotifications()) return;
@@ -600,13 +602,16 @@ function useShellNotifications(active: string | undefined) {
   useEffect(() => {
     if (!shellNotifications()) return undefined;
     return onShellNotificationClick((click) => {
-      const opened =
-        click.opens === 'verification'
-          ? openVerification(click.account)
-          : switchTo(click.account, {
-              kind: click.opens === 'invites' ? 'invites' : 'notifications',
-            });
-      opened.then((outcome) => {
+      const { account, opens, roomId, eventId } = click;
+      // A ring shows over whatever its account has open.
+      if (opens === 'call' && account === activeRef.current) return;
+      const open = () => {
+        if (opens === 'verification') return openVerification(account);
+        if (opens === 'call') return switchTo(account, { kind: 'home' });
+        if (opens === 'room' && roomId) return switchTo(account, { kind: 'room', roomId, eventId });
+        return switchTo(account, { kind: opens === 'invites' ? 'invites' : 'notifications' });
+      };
+      open().then((outcome) => {
         if (outcome?.status === 'failed') reportNotificationError(outcome.message);
       }, reportNotificationError);
     });

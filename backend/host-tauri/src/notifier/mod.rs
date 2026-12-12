@@ -9,7 +9,7 @@
 //! showed goes:
 //!
 //! - nothing while notifications are off;
-//! - in the Linux and the Mac app the page names each event to show ([`Trigger::Page`]),
+//! - in the desktop app the page names each event to show ([`Trigger::Page`]),
 //!   as it does in a browser, and dedupes them as it does there; on Android
 //!   the notifier shows what the backend announces by itself
 //!   ([`Trigger::Native`]), once per event, in this run or an earlier one
@@ -45,6 +45,7 @@ use std::{
 use dirac_protocol::{
     Down, KeyedOp, Up,
     accounts::{AccountPhase, AccountSummary},
+    calls::{IncomingCall, RingRef},
     notifications::Notification,
     push::ReadElsewhere,
     rooms::{Membership, RoomSummary},
@@ -81,7 +82,13 @@ const SEALED: &str = "m.room.encrypted";
 
 /// The streams the notifier follows for each account, and in Native mode
 /// the ones it follows besides.
-const PAGE_STREAMS: &[&str] = &["rooms", "notifications", "verification", "session"];
+const PAGE_STREAMS: &[&str] = &[
+    "rooms",
+    "notifications",
+    "verification",
+    "session",
+    "incomingCalls",
+];
 const NATIVE_STREAMS: &[&str] = &[
     "rooms",
     "notifications",
@@ -99,21 +106,35 @@ pub type Connect =
     Box<dyn Fn(Sink) -> BoxFuture<'static, Result<NativeConnection, String>> + Send + Sync>;
 
 /// What one notification stands for: one per room, one for each account's
-/// invitations, and one for the verification request another device of the
-/// account sent.
+/// invitations, one for the verification request another device of the
+/// account sent, and one per call that rings.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
-    Room { account: String, room_id: String },
-    Invites { account: String },
-    SignIn { account: String },
+    Room {
+        account: String,
+        room_id: String,
+    },
+    Invites {
+        account: String,
+    },
+    SignIn {
+        account: String,
+    },
+    /// `call` is the caller's call ([`call_of`]): its next ring replaces the
+    /// last.
+    Call {
+        account: String,
+        call: String,
+    },
 }
 
 impl Key {
     pub fn account(&self) -> &str {
         match self {
-            Key::Room { account, .. } | Key::Invites { account } | Key::SignIn { account } => {
-                account
-            }
+            Key::Room { account, .. }
+            | Key::Invites { account }
+            | Key::SignIn { account }
+            | Key::Call { account, .. } => account,
         }
     }
 }
@@ -131,8 +152,10 @@ pub enum Close {
     /// The account's verification request: it was answered, given up or ran
     /// out.
     SignIn { account: String },
+    /// The ring of a call: it ended, or was answered or declined.
+    Call { account: String, call: String },
     /// The account's that can be read: it was read elsewhere. Its
-    /// verification request stays.
+    /// verification request and the calls that ring stay.
     Read { account: String },
     /// The account's: it signed out or stopped.
     Account { account: String },
@@ -176,8 +199,15 @@ impl Close {
             (Close::Invites { account }, Key::Invites { account: a }) => a == account,
             (Close::SignIn { account }, Key::SignIn { account: a }) => a == account,
             (Close::Read { account }, key) => {
-                key.account() == account && !matches!(key, Key::SignIn { .. })
+                key.account() == account && !matches!(key, Key::SignIn { .. } | Key::Call { .. })
             }
+            (
+                Close::Call { account, call },
+                Key::Call {
+                    account: a,
+                    call: c,
+                },
+            ) => a == account && c == call,
             _ => false,
         }
     }
@@ -239,8 +269,30 @@ pub enum Shown {
         account_label: Option<String>,
         request: SignInRequest,
     },
+    /// A call rings the account.
+    Call {
+        account: String,
+        ring: RingRef,
+        /// Who calls, and where, as the page names them.
+        title: String,
+    },
     /// The notification Settings shows when asked to test.
     Test,
+}
+
+/// The caller's call `ring` is of: its notification is replaced by the one
+/// of the call's next ring.
+fn call_of(ring: &RingRef) -> String {
+    format!("{}|{}|{}", ring.room_id, ring.caller, ring.caller_device)
+}
+
+/// Whether `incoming` is the ring `ring` names.
+fn is_ring(incoming: &IncomingCall, ring: &RingRef) -> bool {
+    incoming.room_id == ring.room_id
+        && incoming.sender == ring.caller
+        && incoming.caller_device == ring.caller_device
+        && incoming.generation == ring.generation
+        && incoming.notification == ring.notification
 }
 
 /// The verification request another device of the account sent to this one.
@@ -313,6 +365,10 @@ impl Shown {
             Shown::SignIn { account, .. } => Some(Key::SignIn {
                 account: account.clone(),
             }),
+            Shown::Call { account, ring, .. } => Some(Key::Call {
+                account: account.clone(),
+                call: call_of(ring),
+            }),
             Shown::Test => None,
         }
     }
@@ -374,7 +430,7 @@ pub struct Focus {
 /// Who decides that an event is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
-    /// The page names each event (the Linux and the Mac app).
+    /// The page names each event (the desktop app).
     Page,
     /// The notifier shows what the backend announces (Android).
     Native,
@@ -497,6 +553,11 @@ struct AccountKnown {
     verification: Option<Verification>,
     /// The flow ID of the verification request shown last in this run.
     sign_in_shown: Option<String>,
+    /// The calls that ring the account, as the backend said last (the
+    /// desktop app).
+    rings: Vec<IncomingCall>,
+    /// The rings shown in this run that have not gone.
+    rings_shown: Vec<RingRef>,
     /// The first sync of this run was applied.
     loaded: bool,
     /// Per room, the newest event it held each time it was read, the
@@ -1232,6 +1293,7 @@ impl Notifier {
                     }
                     "verification" => self.verification(&account, data).await,
                     "session" => self.session(&account, data).await,
+                    "incomingCalls" => self.incoming_calls(&account, data).await,
                     "readElsewhere" => {
                         let Some(Ok(Some(read))) =
                             data.map(serde_json::from_value::<Option<ReadElsewhere>>)
@@ -1691,7 +1753,7 @@ impl Notifier {
     }
 
     /// Shows the verification request of `account` that waits for the user,
-    /// as the page asks (the Linux and the Mac app).
+    /// as the page asks (the desktop app).
     pub async fn show_sign_in(self: &Arc<Self>, account: &str) -> Result<(), String> {
         if !self.settings().enabled {
             return Err("notifications are off".to_owned());
@@ -1716,6 +1778,111 @@ impl Notifier {
             self.sign_in_expires(account, expires_at.saturating_sub(now_ms()));
         }
         Ok(())
+    }
+
+    /// The calls that ring the account changed: the notification of one that
+    /// rings no more goes.
+    async fn incoming_calls(&self, account: &str, data: Option<Value>) {
+        let Some(Ok(rings)) = data.map(serde_json::from_value::<Vec<IncomingCall>>) else {
+            return;
+        };
+        {
+            let mut state = self.state.lock().unwrap();
+            let Some(known) = state.accounts.get_mut(account) else {
+                return;
+            };
+            known.rings = rings;
+        }
+        self.announced.notify_waiters();
+        let _turn = self.turn.lock().await;
+        let over = {
+            let state = self.state.lock().unwrap();
+            let Some(known) = state.accounts.get(account) else {
+                return;
+            };
+            let rings = |shown: &&RingRef| !known.rings.iter().any(|ring| is_ring(ring, shown));
+            known.rings_shown.iter().filter(rings).cloned().collect()
+        };
+        self.rings_over(account, over).await;
+    }
+
+    /// Takes down the notifications of `over`. Called in the notifier's
+    /// turn.
+    async fn rings_over(&self, account: &str, over: Vec<RingRef>) {
+        for ring in over {
+            {
+                let mut state = self.state.lock().unwrap();
+                let Some(known) = state.accounts.get_mut(account) else {
+                    return;
+                };
+                let shown = known.rings_shown.len();
+                known.rings_shown.retain(|one| *one != ring);
+                if known.rings_shown.len() == shown {
+                    continue;
+                }
+            }
+            let close = Close::Call {
+                account: account.to_owned(),
+                call: call_of(&ring),
+            };
+            let _ = self.output.close(&close).await;
+        }
+    }
+
+    /// Shows that a call rings `account`, as the page asks (the desktop
+    /// app), until it rings no more.
+    pub async fn show_call(
+        self: &Arc<Self>,
+        account: &str,
+        ring: &RingRef,
+        title: &str,
+    ) -> Result<(), String> {
+        if !self.settings().enabled {
+            return Err("notifications are off".to_owned());
+        }
+        let ends = || {
+            let state = self.state.lock().unwrap();
+            let known = state.accounts.get(account)?;
+            let incoming = known.rings.iter().find(|one| is_ring(one, ring))?;
+            (incoming.expires_ts > now_ms()).then_some(incoming.expires_ts)
+        };
+        let none = || "the call does not ring".to_owned();
+        wait_for_announcement(&self.announced, ends)
+            .await
+            .ok_or_else(none)?;
+        let _turn = self.turn.lock().await;
+        let settings = self.settings();
+        // Looked up again in its turn: it may have ended meanwhile.
+        let ends = ends().ok_or_else(none)?;
+        let shown = Shown::Call {
+            account: account.to_owned(),
+            ring: ring.clone(),
+            title: title.to_owned(),
+        };
+        self.output.show(&shown, settings).await?;
+        if let Some(known) = self.state.lock().unwrap().accounts.get_mut(account) {
+            // A newer ring of the call has taken its place.
+            known
+                .rings_shown
+                .retain(|one| call_of(one) != call_of(ring));
+            known.rings_shown.push(ring.clone());
+        }
+        let this = Arc::downgrade(self);
+        let (account, ring) = (account.to_owned(), ring.clone());
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(ends.saturating_sub(now_ms()))).await;
+            if let Some(this) = this.upgrade() {
+                this.hide_call(&account, &ring).await;
+            }
+        });
+        Ok(())
+    }
+
+    /// The page stopped ringing for `ring`: it was answered, or ended by
+    /// the page's own clock.
+    pub async fn hide_call(&self, account: &str, ring: &RingRef) {
+        let _turn = self.turn.lock().await;
+        self.rings_over(account, vec![ring.clone()]).await;
     }
 
     async fn announced_event(&self, account: &str, notification: Notification) {
@@ -1992,7 +2159,7 @@ impl Notifier {
     }
 
     /// Shows the notification for an event the backend announced to
-    /// `account` in `room_id`, as the page asks (the Linux and the Mac app). A room read
+    /// `account` in `room_id`, as the page asks (the desktop app). A room read
     /// or left since takes the request back.
     pub async fn show_event(
         &self,
@@ -2034,7 +2201,7 @@ impl Notifier {
     }
 
     /// Shows how many invitations `account` has, when it has new ones, as
-    /// the page asks (the Linux and the Mac app).
+    /// the page asks (the desktop app).
     pub async fn show_invites(&self, account: &str) -> Result<(), String> {
         if !self.settings().enabled {
             return Err("notifications are off".to_owned());

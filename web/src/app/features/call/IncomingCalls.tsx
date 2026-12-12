@@ -16,12 +16,23 @@ import { UserAvatar } from '../../components/user-avatar';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { notificationPermission } from '../../utils/dom';
-import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
+import {
+  areCallsDisabled,
+  hideShellCallNotification,
+  shellNotifications,
+  showShellCallNotification,
+  webrtcMissing,
+} from '../../utils/desktop';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { ringToneSwitch, startRingtone } from './ringtone';
 import { claimRing, ringRef, ringRevision, ringTag, ringing, watchRingEnds } from './rings';
 import { answerBlocked } from './answer';
 import * as css from './IncomingCalls.css';
+
+const ringFailed = (error: unknown) => {
+  // eslint-disable-next-line no-console
+  console.error('the notification of a call failed:', error);
+};
 
 /**
  * Rings on this tab: the tone (while notification sounds are on) and a
@@ -29,11 +40,12 @@ import * as css from './IncomingCalls.css';
  * whole life (`claimRing`). Every tab shows the ring itself. All of it is of one revision of the ring (its card is
  * keyed by it) and ends at the ring's end at the latest.
  */
-function useRinging(ring: Ring, title: string) {
+function useRinging(account: string, ring: Ring, title: string) {
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [sounds] = useSetting(settingsAtom, 'isNotificationSounds');
-  const settings = useRef({ showNotifications, title });
-  settings.current = { showNotifications, title };
+  const latest = { showNotifications, title, ring };
+  const settings = useRef(latest);
+  settings.current = latest;
   const [claimed, setClaimed] = useState(false);
 
   // The tone follows the setting while it plays: off at once when sounds are
@@ -49,16 +61,25 @@ function useRinging(ring: Ring, title: string) {
   const ends = ring.expiresTs;
   useEffect(() => {
     let notification: Notification | undefined;
+    let hide: (() => void) | undefined;
     let over = false;
     claimRing(revision, ends).then((mine) => {
       // The ring may have ended while the claim was asked for.
       if (!mine || over || Date.now() >= ends) return;
       setClaimed(true);
-      if (
-        settings.current.showNotifications &&
-        notificationPermission('granted') &&
-        !document.hasFocus()
-      ) {
+      if (!settings.current.showNotifications || document.hasFocus()) return;
+      if (shellNotifications()) {
+        const named = ringRef(settings.current.ring);
+        const showing = showShellCallNotification(account, named, settings.current.title).catch(
+          ringFailed
+        );
+        // Never before it was shown.
+        hide = () => {
+          showing.then(() => hideShellCallNotification(account, named)).catch(ringFailed);
+        };
+        return;
+      }
+      if (notificationPermission('granted')) {
         notification = new window.Notification(settings.current.title, {
           body: 'Incoming call',
           tag,
@@ -73,8 +94,9 @@ function useRinging(ring: Ring, title: string) {
     return () => {
       over = true;
       notification?.close();
+      hide?.();
     };
-  }, [revision, tag, ends]);
+  }, [account, revision, tag, ends]);
 }
 
 function IncomingCallCard({ ring }: { ring: Ring }) {
@@ -98,7 +120,7 @@ function IncomingCallCard({ ring }: { ring: Ring }) {
   const name = memberName(member, sender);
   const inOtherCall = callEmbed !== undefined && callEmbed.roomId !== roomId;
   const title = direct || !room ? name : `${name} in ${room.name}`;
-  useRinging(ring, title);
+  useRinging(useAccount(), ring, title);
 
   // The answer names the ring: the backend refuses it once that call is
   // over, rather than joining whatever call the room has then.

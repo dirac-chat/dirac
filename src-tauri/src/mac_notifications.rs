@@ -42,9 +42,7 @@ use objc2_user_notifications::{
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::oneshot;
 
-use crate::shell_notifications::{
-    invites_body, message_body, Clicked, LaidBy, Picture, Pictures, Said, CLICKED_EVENT,
-};
+use crate::shell_notifications::{Clicked, LaidBy, Picture, Pictures, Said, CLICKED_EVENT};
 
 /// How long macOS may take to answer.
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -55,6 +53,7 @@ fn identifier(key: &Key) -> String {
         Key::Room { account, room_id } => serde_json::json!(["room", account, room_id]),
         Key::Invites { account } => serde_json::json!(["invites", account]),
         Key::SignIn { account } => serde_json::json!(["sign-in", account]),
+        Key::Call { account, call } => serde_json::json!(["call", account, call]),
     }
     .to_string()
 }
@@ -73,6 +72,10 @@ fn key_of(identifier: &str) -> Option<Key> {
         ["sign-in", account] => Some(Key::SignIn {
             account: account.to_owned(),
         }),
+        ["call", account, call] => Some(Key::Call {
+            account: account.to_owned(),
+            call: call.to_owned(),
+        }),
         _ => None,
     }
 }
@@ -84,18 +87,7 @@ fn write_picture(dir: &Path, picture: &Picture) -> Result<PathBuf, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     let path = dir.join(format!("{}.png", NEXT.fetch_add(1, Ordering::Relaxed)));
-    let file = std::fs::File::create(&path).map_err(|error| error.to_string())?;
-    let mut encoder = png::Encoder::new(
-        std::io::BufWriter::new(file),
-        picture.width as u32,
-        picture.height as u32,
-    );
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .write_header()
-        .and_then(|mut writer| writer.write_image_data(&picture.rgba))
-        .map_err(|error| error.to_string())?;
+    std::fs::write(&path, picture.png()?).map_err(|error| error.to_string())?;
     Ok(path)
 }
 
@@ -330,30 +322,11 @@ pub fn start(app: &AppHandle) {
 impl Output for MacNotifications {
     fn show<'a>(&'a self, shown: &'a Shown, _: Settings) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let key = shown.key().ok_or("the page tests notifications here")?;
-            let said = match shown {
-                Shown::Message {
-                    room_name,
-                    notification,
-                    ..
-                } => Said {
-                    event_id: notification.event_id.clone(),
-                    title: room_name.clone().unwrap_or_else(|| "Dirac".to_owned()),
-                    body: message_body(notification),
-                },
-                Shown::Invites { new, .. } => Said {
-                    event_id: String::new(),
-                    title: "Invitation".to_owned(),
-                    body: invites_body(new.len()),
-                },
-                Shown::SignIn { request, .. } => Said {
-                    event_id: String::new(),
-                    title: request.title().to_owned(),
-                    body: request.text(),
-                },
-                Shown::Test => return Err("the page tests notifications here".to_owned()),
-            };
-            let picture = self.pictures.of(&said.event_id);
+            let (key, said) = Said::of(shown)?;
+            let picture = said
+                .event_id
+                .as_ref()
+                .and_then(|event| self.pictures.of(event));
             let _turn = self.showing.lock().await;
             self.put(key, said, picture, false).await
         })
@@ -405,7 +378,7 @@ impl MacNotifications {
     ) -> Result<(), String> {
         let _turn = self.showing.lock().await;
         let said = self.said.lock().unwrap().get(&key).cloned();
-        let Some(said) = said.filter(|said| said.event_id == event_id) else {
+        let Some(said) = said.filter(|said| said.event_id.as_deref() == Some(event_id)) else {
             return Ok(());
         };
         if !listed().await?.contains(&key) {
@@ -487,13 +460,15 @@ define_class!(
             let id = response.notification().request().identifier().to_string();
             if let Some(key) = key_of(&id) {
                 let app = self.ivars();
-                if let Some(output) = app.try_state::<Arc<MacNotifications>>() {
-                    output.said.lock().unwrap().remove(&key);
-                }
+                let said = app
+                    .try_state::<Arc<MacNotifications>>()
+                    .and_then(|output| output.said.lock().unwrap().remove(&key));
                 if let Err(error) = crate::desktop::surface_main_window(app) {
                     eprintln!("failed to show the main window for a notification: {error}");
                 }
-                if let Err(error) = app.emit_to("main", CLICKED_EVENT, Clicked::from(&key)) {
+                if let Err(error) =
+                    app.emit_to("main", CLICKED_EVENT, Clicked::new(&key, said.as_ref()))
+                {
                     eprintln!("failed to tell the page about a notification click: {error}");
                 }
             }
@@ -527,29 +502,15 @@ mod tests {
             Key::SignIn {
                 account: "@ana:example.org".into(),
             },
+            Key::Call {
+                account: "@ana:example.org".into(),
+                call: "!a:example.org|@bo:example.org|PHONE".into(),
+            },
         ] {
             assert_eq!(key_of(&identifier(&key)), Some(key));
         }
         assert_eq!(key_of("another"), None);
         assert_eq!(key_of(r#"["room","@ana:example.org"]"#), None);
-    }
-
-    #[test]
-    fn a_picture_is_written_as_it_is() {
-        let dir = std::env::temp_dir().join(format!("dirac-pictures-{}", std::process::id()));
-        let picture = Picture {
-            width: 2,
-            height: 1,
-            rgba: vec![235, 190, 18, 255, 1, 2, 3, 255],
-        };
-        let path = write_picture(&dir, &picture).unwrap();
-        let file = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
-        let mut reader = png::Decoder::new(file).read_info().unwrap();
-        let mut pixels = vec![0; 8];
-        reader.next_frame(&mut pixels).unwrap();
-        assert_eq!(pixels, picture.rgba);
-        assert_ne!(write_picture(&dir, &picture).unwrap(), path);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The title of what macOS lists for `key`, and its picture: the name of
@@ -600,7 +561,7 @@ mod tests {
             room_id: room.into(),
         };
         let said = |title: &str| Said {
-            event_id: "$1".into(),
+            event_id: Some("$1".into()),
             title: title.into(),
             body: "New inbox notification from Bo".into(),
         };

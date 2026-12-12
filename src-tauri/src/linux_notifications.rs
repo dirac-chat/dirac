@@ -30,9 +30,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::shell_notifications::{
-    invites_body, message_body, Clicked, LaidBy, Picture, Pictures, Said, CLICKED_EVENT,
-};
+use crate::shell_notifications::{Clicked, LaidBy, Picture, Pictures, Said, CLICKED_EVENT};
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
@@ -290,54 +288,18 @@ pub fn start(app: &AppHandle) {
 impl Output for LinuxNotifications {
     fn show<'a>(&'a self, shown: &'a Shown, _: Settings) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let event = match shown {
-                Shown::Message { notification, .. } => Some(notification.event_id.as_str()),
-                _ => None,
-            };
-            let (key, title, body) = match shown {
-                Shown::Message {
-                    room_name,
-                    notification,
-                    ..
-                } => (
-                    shown.key(),
-                    room_name.clone().unwrap_or_else(|| "Dirac".to_owned()),
-                    message_body(notification),
-                ),
-                Shown::Invites { new, .. } => (
-                    shown.key(),
-                    "Invitation".to_owned(),
-                    invites_body(new.len()),
-                ),
-                Shown::SignIn { request, .. } => {
-                    (shown.key(), request.title().to_owned(), request.text())
-                }
-                Shown::Test => return Err("the page tests notifications here".to_owned()),
-            };
-            let key = key.ok_or_else(|| "nothing to show".to_owned())?;
+            let (key, what) = Said::of(shown)?;
             let _turn = self.showing.lock().await;
-            let picture = event.and_then(|event| self.pictures.of(event));
-            let id = self
-                .show_notification(key.clone(), &title, &body, picture)
-                .await?;
+            let picture = what
+                .event_id
+                .as_ref()
+                .and_then(|event| self.pictures.of(event));
+            let id = self.show_notification(key.clone(), &what, picture).await?;
             let mut said = self.said.lock().unwrap();
             // Only of those still shown.
             let live = self.live.lock().unwrap();
             said.retain(|_, (id, _)| live.key(*id).is_some());
-            match event {
-                Some(event) => {
-                    let event_id = event.to_owned();
-                    let what = Said {
-                        event_id,
-                        title,
-                        body,
-                    };
-                    said.insert(key, (id, what));
-                }
-                None => {
-                    said.remove(&key);
-                }
-            }
+            said.insert(key, (id, what));
             Ok(())
         })
     }
@@ -486,14 +448,15 @@ impl LinuxNotifications {
     ) -> Result<(), String> {
         let _turn = self.showing.lock().await;
         let said = self.said.lock().unwrap().get(&key).cloned();
-        let Some((id, said)) = said.filter(|(_, said)| said.event_id == event_id) else {
+        let Some((id, said)) = said.filter(|(_, said)| said.event_id.as_deref() == Some(event_id))
+        else {
             return Ok(());
         };
         if self.live.lock().unwrap().key(id) != Some(&key) {
             return Ok(());
         }
         let id = self
-            .show_notification(key.clone(), &said.title, &said.body, Some(picture))
+            .show_notification(key.clone(), &said, Some(picture))
             .await?;
         self.said.lock().unwrap().insert(key, (id, said));
         Ok(())
@@ -504,8 +467,7 @@ impl LinuxNotifications {
     async fn show_notification(
         &self,
         key: Key,
-        title: &str,
-        body: &str,
+        said: &Said,
         picture: Option<Picture>,
     ) -> Result<u32, String> {
         let app = &self.app;
@@ -517,6 +479,11 @@ impl LinuxNotifications {
         if let Some(picture) = picture {
             hints.insert("image-data", hint(picture));
         }
+        // A call's stays until it stops ringing.
+        let ringing = matches!(key, Key::Call { .. });
+        if ringing {
+            hints.insert("category", zbus::Variant::from("call.incoming"));
+        }
         let actions = ["default", "Open"];
         let reply = self
             .call(
@@ -526,11 +493,11 @@ impl LinuxNotifications {
                     app.package_info().name.as_str(),
                     replaces,
                     app.package_info().crate_name,
-                    title,
-                    body_text(body, bus.markup).as_str(),
+                    said.title.as_str(),
+                    body_text(&said.body, bus.markup).as_str(),
                     &actions[..],
                     hints,
-                    -1i32,
+                    if ringing { 0i32 } else { -1i32 },
                 ),
             )
             .await?;
@@ -659,7 +626,8 @@ async fn listen(app: AppHandle, mut signals: zbus::MessageStream) {
                 };
                 let token = this.tokens.lock().unwrap().remove(&id);
                 bring_forward(&app, token);
-                if let Err(error) = app.emit_to("main", CLICKED_EVENT, Clicked::from(&key)) {
+                let clicked = Clicked::new(&key, None);
+                if let Err(error) = app.emit_to("main", CLICKED_EVENT, clicked) {
                     eprintln!("failed to tell the page about a notification click: {error}");
                 }
             }

@@ -1,6 +1,7 @@
 //! What the desktop app's own system notifications have in common on Linux
-//! (`linux_notifications`) and macOS (`mac_notifications`): what they say,
-//! the pictures the page gives for them, and what a click tells the page.
+//! (`linux_notifications`), macOS (`mac_notifications`) and Windows
+//! (`windows_notifications`): what they say, the pictures the page gives for
+//! them, and what a click tells the page.
 
 use std::{
     collections::HashMap,
@@ -8,47 +9,54 @@ use std::{
 };
 
 use base64::{engine::general_purpose::STANDARD, Engine};
-use dirac_host_tauri::{notifier::Key, protocol::notifications::Notification};
+use dirac_host_tauri::{
+    notifier::{Key, Shown},
+    protocol::notifications::Notification,
+};
 use serde::Serialize;
 
 /// The event that tells the page of a click.
 pub const CLICKED_EVENT: &str = "notification-clicked";
 
 /// What the page is told about a click.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Clicked {
     account: String,
-    /// `notifications`, `invites` or `verification`.
+    /// `room`, `notifications`, `invites`, `verification` or `call`.
     opens: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     room_id: Option<String>,
+    /// The event the notification was for, while that is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event_id: Option<String>,
 }
 
-impl From<&Key> for Clicked {
-    fn from(key: &Key) -> Self {
-        match key {
-            Key::Room { account, room_id } => Clicked {
-                account: account.clone(),
-                opens: "notifications",
-                room_id: Some(room_id.clone()),
-            },
-            Key::Invites { account } => Clicked {
-                account: account.clone(),
-                opens: "invites",
-                room_id: None,
-            },
-            Key::SignIn { account } => Clicked {
-                account: account.clone(),
-                opens: "verification",
-                room_id: None,
-            },
+impl Clicked {
+    pub fn new(key: &Key, said: Option<&Said>) -> Self {
+        // On Linux and macOS a message opens the list of notifications.
+        let message = if cfg!(windows) {
+            "room"
+        } else {
+            "notifications"
+        };
+        let (account, opens, room_id) = match key {
+            Key::Room { account, room_id } => (account, message, Some(room_id.clone())),
+            Key::Invites { account } => (account, "invites", None),
+            Key::SignIn { account } => (account, "verification", None),
+            Key::Call { account, .. } => (account, "call", None),
+        };
+        Clicked {
+            account: account.clone(),
+            opens,
+            event_id: said.and_then(|said| said.event_id.clone()),
+            room_id,
         }
     }
 }
 
 /// The body of a message notification: who sent it, never what it says.
-pub fn message_body(notification: &Notification) -> String {
+fn message_body(notification: &Notification) -> String {
     let name = notification
         .sender_name
         .as_deref()
@@ -66,7 +74,7 @@ pub fn message_body(notification: &Notification) -> String {
     format!("New inbox notification from {name}")
 }
 
-pub fn invites_body(count: usize) -> String {
+fn invites_body(count: usize) -> String {
     format!("You have {count} new invitation request.")
 }
 
@@ -81,6 +89,20 @@ pub struct Picture {
 impl Picture {
     /// The longest side taken; a server shows it far smaller.
     const MAX_SIDE: u32 = 256;
+
+    /// The picture as a PNG file, for a system that takes it from one.
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn png(&self) -> Result<Vec<u8>, String> {
+        let mut file = Vec::new();
+        let mut encoder = png::Encoder::new(&mut file, self.width as u32, self.height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .and_then(|mut writer| writer.write_image_data(&self.rgba))
+            .map_err(|error| error.to_string())?;
+        Ok(file)
+    }
 }
 
 impl TryFrom<crate::desktop::NotificationPicture> for Picture {
@@ -105,13 +127,42 @@ impl TryFrom<crate::desktop::NotificationPicture> for Picture {
     }
 }
 
-/// What a room's notification says, for showing it again with a picture
-/// that came late.
-#[derive(Clone)]
+/// What a notification says, also for showing it again with a picture that
+/// came late.
+#[derive(Clone, Debug)]
 pub struct Said {
-    pub event_id: String,
+    /// The event a message's is for.
+    pub event_id: Option<String>,
     pub title: String,
     pub body: String,
+}
+
+impl Said {
+    /// The notification for `shown`: what it stands for, and what it says.
+    pub fn of(shown: &Shown) -> Result<(Key, Self), String> {
+        let key = shown.key();
+        let (event_id, title, body) = match shown {
+            Shown::Message {
+                room_name,
+                notification,
+                ..
+            } => (
+                Some(notification.event_id.clone()),
+                room_name.clone().unwrap_or_else(|| "Dirac".to_owned()),
+                message_body(notification),
+            ),
+            Shown::Invites { new, .. } => (None, "Invitation".to_owned(), invites_body(new.len())),
+            Shown::SignIn { request, .. } => (None, request.title().to_owned(), request.text()),
+            Shown::Call { title, .. } => (None, title.clone(), "Incoming call".to_owned()),
+            Shown::Test => return Err("the page tests notifications here".to_owned()),
+        };
+        let said = Said {
+            event_id,
+            title,
+            body,
+        };
+        Ok((key.ok_or("nothing to show")?, said))
+    }
 }
 
 /// The pictures the page gave for the events it has shown now.
@@ -165,5 +216,53 @@ mod tests {
         assert!(Picture::try_from(sent(0, 3, 0)).is_err());
         assert!(Picture::try_from(sent(4096, 4096, 4)).is_err());
         assert!(Picture::try_from(sent(u32::MAX, u32::MAX, 4)).is_err());
+    }
+
+    #[test]
+    fn a_click_names_the_account_and_what_to_open_there() {
+        let account = || "@ana:example.org".to_owned();
+        let said = Said {
+            event_id: Some("$1".to_owned()),
+            title: "Trail crew".to_owned(),
+            body: "New inbox notification from Bo".to_owned(),
+        };
+        let room = Key::Room {
+            account: account(),
+            room_id: "!a:example.org".to_owned(),
+        };
+        let clicked = serde_json::to_value(Clicked::new(&room, Some(&said))).unwrap();
+        assert_eq!(clicked["account"], "@ana:example.org");
+        let opens = if cfg!(windows) {
+            "room"
+        } else {
+            "notifications"
+        };
+        assert_eq!(clicked["opens"], opens);
+        assert_eq!(clicked["roomId"], "!a:example.org");
+        assert_eq!(clicked["eventId"], "$1");
+        let call = Key::Call {
+            account: account(),
+            call: "ring".to_owned(),
+        };
+        let clicked = serde_json::to_value(Clicked::new(&call, None)).unwrap();
+        assert_eq!(
+            clicked,
+            serde_json::json!({ "account": "@ana:example.org", "opens": "call" })
+        );
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn a_picture_is_written_as_it_is() {
+        let picture = Picture {
+            width: 2,
+            height: 1,
+            rgba: vec![235, 190, 18, 255, 1, 2, 3, 255],
+        };
+        let file = std::io::Cursor::new(picture.png().unwrap());
+        let mut reader = png::Decoder::new(file).read_info().unwrap();
+        let mut pixels = vec![0; 8];
+        reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(pixels, picture.rgba);
     }
 }

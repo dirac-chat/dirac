@@ -5,6 +5,7 @@ import { mobileOrTablet } from './user-agent';
 import { NativeDestination, nativeSaveBytes } from './nativeSave';
 import type { DownloadSaveMode } from '../state/downloads';
 import { followHold } from './updateHold';
+import type { RingRef } from '../../backend/protocol.gen';
 import { serverCalls } from '../../backend/serverHost';
 
 export type DesktopSettings = {
@@ -492,21 +493,21 @@ export type ShellNotificationClick = {
   /** The account the notification was for. */
   account: string;
   /** What the page's own notification of the kind opens. */
-  opens: 'notifications' | 'invites' | 'verification';
+  opens: 'room' | 'notifications' | 'invites' | 'verification' | 'call';
   roomId?: string;
+  /** The event the notification was for, while the app knows it. */
+  eventId?: string;
 };
 
 /**
- * Whether notifications go through the desktop app itself: in the Linux and
- * the Mac app, whose web views show none of the page's own. Elsewhere the
- * page shows them as in a browser.
+ * Whether notifications go through the desktop app itself, as the system's
+ * own with Dirac's name. Elsewhere the page shows them as in a browser.
  */
-export const shellNotifications = (): boolean =>
-  isDesktopApp() && /Linux|Macintosh/.test(navigator.userAgent);
+export const shellNotifications = (): boolean => isDesktopApp();
 
 /**
  * Whether the system lets the desktop app show its own notifications: macOS
- * asks the user once, and takes the answer back in System Settings.
+ * asks the user once, and it and Windows have a switch in their settings.
  */
 export const shellNotificationPermission = (): Promise<PermissionState> =>
   invoke('notification_permission');
@@ -562,6 +563,20 @@ export const showShellInviteNotification = (account: string): Promise<void> =>
 /** Asks the desktop app to show the verification request another device of `account` sent. */
 export const showShellSignInNotification = (account: string): Promise<void> =>
   invoke('show_sign_in_notification', { account });
+
+/**
+ * Asks the desktop app to show that a call rings `account`. It takes the
+ * notification away once the backend says that the ring ended.
+ */
+export const showShellCallNotification = (
+  account: string,
+  ring: RingRef,
+  title: string
+): Promise<void> => invoke('show_call_notification', { account, ring, title });
+
+/** Takes the notification of `ring` away: this page rings no more for it. */
+export const hideShellCallNotification = (account: string, ring: RingRef): Promise<void> =>
+  invoke('hide_call_notification', { account, ring });
 
 /** Calls `handler` when a notification the app showed is clicked. */
 export const onShellNotificationClick = (

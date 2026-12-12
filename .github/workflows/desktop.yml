@@ -2,8 +2,8 @@ name: Desktop
 
 # Compiles the desktop app for Windows and macOS when its code changes: Checks
 # runs on Linux, and these systems' own parts are compiled nowhere else before
-# a release. On macOS, the app's notifications are also tested against the
-# system itself.
+# a release. The app's notifications are also tested against the systems
+# themselves: on Windows among the unit tests, on macOS in a step of its own.
 
 on:
   push:

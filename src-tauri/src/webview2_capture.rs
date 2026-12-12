@@ -1,17 +1,17 @@
 //! WebView2's side of the capture requests (Windows; see `media_permission`).
 //!
-//! The answers the app gives are never stored in the WebView2 profile, but
-//! for notifications, so a later request is always put to the app again;
-//! the microphone and camera decisions an earlier build let the profile
-//! store for the app's own origin are cleared at start, and other origins'
-//! are kept. Until that is done every request for the microphone or the
-//! camera is refused and every screen capture canceled, and the window
-//! opens the app only once it is done (`guard`'s `done`). After it, a
-//! request for the microphone or the camera is refused unless the frame
-//! that asks is of the app's origin, and a screen capture is canceled
-//! unless the frame that starts it is and `screen` says it may start. The
-//! three are set up one by one, so that one that fails leaves the others
-//! in place; if any fails, nothing is ever captured (`done(false)`).
+//! The answers the app gives are never stored in the WebView2 profile, so a
+//! later request is always put to the app again; the microphone and camera
+//! decisions an earlier build let the profile store for the app's own
+//! origin are cleared at start, and other origins' are kept. Until that is
+//! done every request for the microphone or the camera is refused and every
+//! screen capture canceled, and the window opens the app only once it is
+//! done (`guard`'s `done`). After it, a request for the microphone or the
+//! camera is refused unless the frame that asks is of the app's origin, and
+//! a screen capture is canceled unless the frame that starts it is and
+//! `screen` says it may start. The three are set up one by one, so that one
+//! that fails leaves the others in place; if any fails, nothing is ever
+//! captured (`done(false)`).
 //!
 //! Written against `webview2-com` and checked by type only: no Windows host
 //! runs the suites.
@@ -27,8 +27,7 @@ use webview2_com::{
         ICoreWebView2, ICoreWebView2PermissionRequestedEventArgs3, ICoreWebView2Profile4,
         ICoreWebView2_13, ICoreWebView2_27, COREWEBVIEW2_PERMISSION_KIND,
         COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS, COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
-        COREWEBVIEW2_PERMISSION_STATE_DENY,
+        COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
     },
     PermissionRequestedEventHandler, ScreenCaptureStartingEventHandler,
     SetPermissionStateCompletedHandler,
@@ -124,19 +123,14 @@ fn answers(
                 let Some(args) = args else {
                     return Ok(());
                 };
-                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
-                let known = args.PermissionKind(&mut kind).is_ok();
-                // The profile keeps this one: notifications allowed once
-                // would otherwise be asked for anew after every start.
-                if known && kind == COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
-                    return Ok(());
-                }
                 // An answer the profile would store is one the app cannot
                 // take back: such a request is refused.
                 let unsaved = args
                     .cast::<ICoreWebView2PermissionRequestedEventArgs3>()
                     .and_then(|args| args.SetSavesInProfile(false))
                     .is_ok();
+                let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                let known = args.PermissionKind(&mut kind).is_ok();
                 if known && !is_media(kind) {
                     return Ok(());
                 }

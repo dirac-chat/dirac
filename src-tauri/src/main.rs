@@ -16,12 +16,14 @@ mod mac_notifications;
 mod media_permission;
 #[cfg(target_os = "macos")]
 mod menu;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(desktop)]
 mod shell_notifications;
 #[cfg(desktop)]
 mod update;
 #[cfg(windows)]
 mod webview2_capture;
+#[cfg(windows)]
+mod windows_notifications;
 #[cfg(target_os = "macos")]
 mod wkwebview_capture;
 
@@ -95,6 +97,8 @@ fn main() {
             desktop::set_notification_picture,
             desktop::show_invite_notification,
             desktop::show_sign_in_notification,
+            desktop::show_call_notification,
+            desktop::hide_call_notification,
             desktop::set_sends_in_hand,
             desktop::update_install_blocked,
             desktop::set_proxy_url,

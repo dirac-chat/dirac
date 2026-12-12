@@ -37,7 +37,7 @@ pub fn channel(shown: &Shown, settings: Settings) -> &'static str {
         Shown::Invites { .. } if settings.sound => CHANNEL_INVITATIONS,
         Shown::Invites { .. } => CHANNEL_SILENT,
         Shown::SignIn { .. } if settings.sound => CHANNEL_SIGN_INS,
-        Shown::SignIn { .. } => CHANNEL_SILENT,
+        Shown::SignIn { .. } | Shown::Call { .. } => CHANNEL_SILENT,
         Shown::Test if settings.sound => CHANNEL_DIRECT,
         Shown::Test => CHANNEL_SILENT,
     }
@@ -121,6 +121,8 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
             }
             json
         }
+        // Only the desktop app shows these.
+        Shown::Call { title, .. } => json!({ "kind": "call", "title": title, "channel": channel }),
         Shown::Test => json!({ "kind": "test", "channel": channel }),
     }
 }
@@ -131,6 +133,7 @@ pub fn cancel(close: &Close) -> Value {
         Close::Rooms { account, room_ids } => json!({ "account": account, "roomIds": room_ids }),
         Close::Invites { account } => json!({ "account": account, "invites": true }),
         Close::SignIn { account } => json!({ "account": account, "signIn": true }),
+        Close::Call { account, call } => json!({ "account": account, "call": call }),
         Close::Read { account } => json!({ "account": account, "read": true }),
         Close::Account { account } => json!({ "account": account }),
         Close::Event {

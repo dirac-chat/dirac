@@ -113,7 +113,9 @@ function useShellPermission(): 'granted' | 'denied' {
 
 const blockedText = () => {
   if (shellNotifications()) {
-    return 'Notifications are turned off for Dirac. Allow them in System Settings, under Notifications.';
+    return /Windows/.test(navigator.userAgent)
+      ? 'Notifications are turned off for Dirac. Turn them on in Windows Settings, under System, then Notifications.'
+      : 'Notifications are turned off for Dirac. Allow them in System Settings, under Notifications.';
   }
   return 'Notification' in window
     ? 'Notification permission is blocked. Please allow notification permission from browser address bar.'
@@ -124,8 +126,8 @@ export function SystemNotification() {
   const account = useAccount();
   const signIn = useSignIn();
   const browserPermission = usePermissionState('notifications', getNotificationState());
-  // The Linux and the Mac app show notifications themselves, without the
-  // page's permission.
+  // The desktop app shows notifications itself, without the page's
+  // permission.
   const shellPermission = useShellPermission();
   const notifPermission = shellNotifications() ? shellPermission : browserPermission;
   const [showNotifications, setShowNotifications] = useSetting(settingsAtom, 'showNotifications');

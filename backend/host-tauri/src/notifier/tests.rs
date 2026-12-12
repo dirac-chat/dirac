@@ -2233,3 +2233,95 @@ fn a_room_left_while_the_app_did_not_run_is_no_conversation_once_it_synced() {
         );
     });
 }
+
+#[test]
+fn a_call_that_rings_is_shown_when_the_page_asks_and_goes_with_its_ring() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Page, None);
+    let ring = |generation: u64, notification: &str| RingRef {
+        room_id: "!a".into(),
+        caller: BO.into(),
+        caller_device: "PHONE".into(),
+        generation,
+        notification: notification.into(),
+    };
+    let incoming = |ring: &RingRef, left: u64| {
+        json!({
+            "roomId": ring.room_id,
+            "sender": ring.caller,
+            "callerDevice": ring.caller_device,
+            "generation": ring.generation,
+            "notification": ring.notification,
+            "expiresTs": now_ms() + left,
+        })
+    };
+    let closes = || {
+        let closed = recorder.closed.lock().unwrap();
+        let of = |close: &&Close| matches!(close, Close::Call { .. });
+        closed.iter().filter(of).count()
+    };
+    let shown = || recorder.shown.lock().unwrap().len();
+    tauri::async_runtime::block_on(async {
+        let first = ring(1, "$1");
+        following(&notifier, vec![account(ANA, "ready")], json!([])).await;
+        notifier.set_enabled(true).await;
+        let calls = sub_of(&notifier, "incomingCalls", ANA);
+        notifier
+            .take_in(snap(calls, json!([incoming(&first, 60_000)])))
+            .await;
+        assert_eq!(shown(), 0);
+        notifier.show_call(ANA, &first, "Bo").await.unwrap();
+        assert_eq!(
+            recorder.shown.lock().unwrap().last().unwrap().key(),
+            Some(Key::Call {
+                account: ANA.into(),
+                call: call_of(&first),
+            })
+        );
+        // What is read elsewhere does not stop it.
+        let key = recorder.shown.lock().unwrap()[0].key().unwrap();
+        assert!(
+            !Close::Read {
+                account: ANA.into()
+            }
+            .matches(&key)
+        );
+
+        // The caller starts again: the new ring takes the place of the old.
+        let second = ring(2, "$2");
+        notifier
+            .take_in(snap(calls, json!([incoming(&second, 60_000)])))
+            .await;
+        assert_eq!(closes(), 1);
+        assert!(notifier.show_call(ANA, &first, "Bo").await.is_err());
+        notifier.show_call(ANA, &second, "Bo").await.unwrap();
+        // The end of the old one leaves the new one standing.
+        notifier.hide_call(ANA, &first).await;
+        assert_eq!(closes(), 1);
+        // Declined, or over.
+        notifier.take_in(snap(calls, json!([]))).await;
+        assert_eq!(closes(), 2);
+
+        // Answered here: the page says so before the homeserver does.
+        let third = ring(3, "$3");
+        notifier
+            .take_in(snap(calls, json!([incoming(&third, 60_000)])))
+            .await;
+        notifier.show_call(ANA, &third, "Bo").await.unwrap();
+        notifier.hide_call(ANA, &third).await;
+        assert_eq!(closes(), 3);
+
+        // Nobody answers: it goes at its end, whatever the page does.
+        let fourth = ring(4, "$4");
+        notifier
+            .take_in(snap(calls, json!([incoming(&fourth, 400)])))
+            .await;
+        notifier.show_call(ANA, &fourth, "Bo").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(closes(), 4);
+        notifier.set_enabled(false).await;
+        let shown_before = shown();
+        assert!(notifier.show_call(ANA, &fourth, "Bo").await.is_err());
+        assert_eq!(shown(), shown_before);
+    });
+}
