@@ -23,6 +23,8 @@
 // the browser kept for them. With `DIRAC_TEST_HTTPS_ASKS` set, for the app
 // too (a debug build), the app asks before it has the system trust the
 // certificate, as on Windows and macOS, and the suite answers.
+// With BACKEND_TEST_URL, a served web client, a new sign-in there asks to be
+// verified, and the request comes up in the window and in every tab.
 // `DESKTOP_TEST_SCREENSHOTS` gets the Settings rows in light and dark, before
 // and after the tabs were opened, and the confirmation.
 
@@ -45,7 +47,7 @@ import { chromium } from 'playwright-core';
 import { closeTabsWhileLoading } from './support/closedTab.mjs';
 import { openFirefox } from './support/firefox.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
-import { device, say } from './support/homeserver.mjs';
+import { device, say, signInPrompt } from './support/homeserver.mjs';
 
 const app = process.env.DIRAC_APP;
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -527,6 +529,46 @@ const run = async () => {
 
   await closeTabsWhileLoading({ context, address: `${base}/manifest.json`, me, other: two });
   console.log('PASS tabs closed while their pictures load stop no other tab');
+
+  // A new sign-in asks to be verified: the window and both tabs show it,
+  // and an answer in one takes it from the others.
+  if (process.env.BACKEND_TEST_URL) {
+    const elsewhere = await browser.newContext();
+    await elsewhere.route('**/config.json', (route) =>
+      route.fulfill({
+        json: {
+          defaultHomeserver: 0,
+          homeserverList: [homeserver],
+          allowCustomHomeservers: false,
+          hashRouter: { enabled: true, basename: '/' },
+        },
+      })
+    );
+    const fresh = await elsewhere.newPage();
+    await fresh.goto(`${process.env.BACKEND_TEST_URL}/#/login/${encodeURIComponent(homeserver)}/`);
+    await fresh.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
+    await fresh.locator('input[name="passwordInput"]').fill(accounts[0].password);
+    await fresh.getByRole('button', { name: 'Login', exact: true }).click();
+    const asking = signInPrompt(fresh).getByRole('button', { name: 'Use Another Device' });
+    await asking.click(PATIENCE);
+    const requested = '[data-testid="verification-dialog"][data-phase="requested"]';
+    for (const page of [one, two]) {
+      // eslint-disable-next-line no-await-in-loop
+      await page
+        .locator(requested)
+        .getByRole('button', { name: 'Accept', exact: true })
+        .click({ trial: true, ...PATIENCE });
+    }
+    await waitFor(requested);
+    await one.locator(requested).getByRole('button', { name: 'Decline' }).click(PATIENCE);
+    await two.locator(requested).waitFor({ state: 'detached', ...PATIENCE });
+    await eventually(async () => ((await exists(requested)) ? undefined : true), {
+      ...PATIENCE,
+      what: 'the request to leave the window',
+    });
+    await elsewhere.close();
+    console.log('PASS a request to verify comes up in the window and every tab');
+  }
 
   // A browser that takes the certificate.
   let secure;

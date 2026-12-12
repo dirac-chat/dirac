@@ -444,12 +444,14 @@ const run = async () => {
   });
   const third = await newDevice(browser, { seen: true });
   const wakes = [];
-  await third.context().route(gateway, (route) => {
+  // What the gateway learns of the page that asks: no cookie or referrer, and
+  // in Chromium alone, which always names it, the site.
+  const askers = [];
+  await third.context().route(gateway, async (route) => {
+    const { origin = 'null', referer, cookie } = await route.request().allHeaders();
+    askers.push({ origin, referer, cookie });
     wakes.push(JSON.parse(route.request().postData()));
-    return route.fulfill({
-      headers: { 'access-control-allow-origin': '*' },
-      json: { rejected: [] },
-    });
+    await route.fulfill({ json: { rejected: [] } });
   });
   const desktopViewport = second.viewportSize();
   await second.evaluate(() => {
@@ -492,7 +494,9 @@ const run = async () => {
       },
     },
   ]);
-  await outside.post('/pushers/set', { ...phone, kind: null });
+  const site =
+    browserName === 'firefox' || browserName === 'webkit' ? 'null' : new URL(base).origin;
+  assert.deepEqual(askers, [{ origin: site, referer: undefined, cookie: undefined }]);
   await second.goto(reopenAt);
   await inPhase(second, 'requested').getByText('asks to be verified').waitFor(PATIENCE);
   await assertFullPage(second);
@@ -517,6 +521,11 @@ const run = async () => {
   await inPhase(second, 'requested').waitFor(PATIENCE);
   await dialogOf(second).getByRole('button', { name: 'Decline' }).click();
   await dialogOf(second).waitFor({ state: 'detached', ...PATIENCE });
+  // Answered on another device: the phone is woken to take its notification
+  // down, in its own time.
+  await eventually(async () => wakes.length > 1, PATIENCE);
+  assert.deepEqual(wakes[1], { notification: { ...wakes[0].notification, prio: 'low' } });
+  await outside.post('/pushers/set', { ...phone, kind: null });
   await inPhase(third, 'cancelled').getByText('was canceled').waitFor(PATIENCE);
   await dialogOf(third).getByText('Close', { exact: true }).click();
   await dialogOf(third).waitFor({ state: 'detached', ...PATIENCE });

@@ -4,12 +4,15 @@
 //
 // Another Dirac, verified, asks from its settings. With V193_TEST_URL, the
 // address of a served v1.9.3 web build, v1.9.3 asks too: its requests come
-// from matrix-js-sdk.
+// from matrix-js-sdk. With DIRAC_TEST_RTC_FOCUS, the address of a JWT
+// service of a LiveKit SFU, the request also comes while the user is in a
+// call (in Chromium, which has a stand-in for the microphone).
 // It needs what the `app` suite needs; see the README.
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { continueForNow, device, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { allowCalls, continueForNow, device, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { startRtcProxy } from './support/rtcProxy.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const v193 = process.env.V193_TEST_URL;
@@ -21,9 +24,17 @@ if (!homeserver || accounts.length < 4) {
 }
 const engines = { chromium, firefox, webkit };
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const focus = process.env.DIRAC_TEST_RTC_FOCUS;
+const calls = Boolean(focus) && browserName !== 'firefox' && browserName !== 'webkit';
+const args = calls
+  ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
+  : undefined;
 const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+  ? await engines[browserName].launch({ headless: true, args })
+  : await chromium.launch({ channel: browserName, headless: true, args });
+// Offers the test's JWT service for calls, and passes the rest on.
+const rtc = calls ? await startRtcProxy({ homeserver, focus, port: 0 }) : undefined;
+const appHomeserver = rtc ? `http://127.0.0.1:${rtc.port}` : homeserver;
 const shots = process.env.ROOM_TEST_SCREENSHOT;
 const PATIENCE = { timeout: 60_000 };
 /** How long a request may take to come up. */
@@ -32,13 +43,16 @@ const WIDE = { width: 1280, height: 800 };
 const PHONE = { width: 390, height: 780 };
 
 const open = async (address, { user, password }, config) => {
-  const context = await browser.newContext({ viewport: WIDE });
+  const context = await browser.newContext({
+    viewport: WIDE,
+    permissions: calls ? ['microphone', 'camera'] : [],
+  });
   if (config) {
     await context.route('**/config.json', (route) =>
       route.fulfill({
         json: {
           defaultHomeserver: 0,
-          homeserverList: [homeserver],
+          homeserverList: [appHomeserver],
           allowCustomHomeservers: false,
           hashRouter: { enabled: true, basename: '/' },
         },
@@ -48,7 +62,8 @@ const open = async (address, { user, password }, config) => {
   const page = await context.newPage();
   page.on('pageerror', (error) => console.log(`page error: ${error.message}`));
   if (config) await keepLinkPreviewsOff(page);
-  await page.goto(`${address}/#/login/${encodeURIComponent(homeserver)}/`);
+  const server = config ? appHomeserver : homeserver;
+  await page.goto(`${address}/#/login/${encodeURIComponent(server)}/`);
   await page.locator('input[name="usernameInput"]').fill(user, PATIENCE);
   await page.locator('input[name="passwordInput"]').fill(password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -253,6 +268,35 @@ const run = async (makeSender, account, otherAccount) => {
     await check(place, go, ready, PHONE);
   }
 
+  // In a call, with its room in front, behind another page, and on a phone.
+  if (calls) {
+    await allowCalls(outside, room);
+    const inCall = async () => {
+      const call = page.locator('iframe[title="Call Embed"]');
+      if (!(await call.count())) {
+        await timeline();
+        await page.getByTestId('room-call').click(PATIENCE);
+        await call.waitFor({ state: 'attached', ...PATIENCE });
+      }
+      // Only someone who joined can hang up.
+      await page
+        .frameLocator('iframe[title="Call Embed"]')
+        .getByTestId('incall_leave')
+        .waitFor({ state: 'attached', ...PATIENCE });
+    };
+    for (const [place, go, size] of [
+      ['in a call', at(`#/${id(space)}/${id(room)}/`), WIDE],
+      ['in a call, at Home', at('#/home/'), WIDE],
+      ['in a call', at(`#/${id(space)}/${id(room)}/`), PHONE],
+    ]) {
+      // eslint-disable-next-line no-await-in-loop
+      await check(place, go, inCall, size);
+    }
+    await page.setViewportSize(WIDE);
+    await page.reload();
+    await page.getByTestId('account-tab').waitFor(PATIENCE);
+  }
+
   // Another account is open: the request is for the one behind it.
   const other = await device(homeserver, otherAccount);
   const its = await furnish(other);
@@ -288,4 +332,5 @@ try {
   console.log('verification-routes: ok');
 } finally {
   await browser.close();
+  rtc?.close();
 }

@@ -7,7 +7,11 @@
 //   push gateway to wake the phone, the push shows a notification that names
 //   the sign-in, and a tap on it starts the app in that account's request;
 // - the app in the background: the same, and the tap brings the app back.
-//   There the phone declines.
+//   There the phone declines;
+// - a push with no request behind it, with the account's tag or a guessed
+//   one: nothing shows;
+// - the request given up while the app is closed: the new device has the
+//   phone woken again, and the notification goes.
 //
 // The new devices are browsers, so this needs a browser server beside the
 // device: PW_WS (Playwright's `run-server`) and BACKEND_TEST_URL, the web
@@ -185,6 +189,13 @@ const signInRecords = () =>
     .split(/\n(?=\s*NotificationRecord\()/)
     .filter((record) => record.includes(`pkg=${pkg}`) && record.includes('channel=sign_ins'));
 
+/** All of Dirac's notifications Android lists now, by channel. */
+const allChannels = () =>
+  shell('dumpsys notification --noredact')
+    .split(/\n(?=\s*NotificationRecord\()/)
+    .filter((record) => record.includes(`pkg=${pkg}`))
+    .map((record) => /channel=(\w+)/.exec(record)?.[1]);
+
 /** Taps the notification that says `text` in the shade. */
 const tapInShade = (text, name) =>
   until('the notification in the shade', async () => {
@@ -226,15 +237,14 @@ const newSignIn = async ({ user, password }) => {
     })
   );
   if (!realGateway) {
-    await context.route(GATEWAY, (route) => {
+    await context.route(GATEWAY, async (route) => {
+      const headers = await route.request().allHeaders();
       wakes.push({
-        type: route.request().headers()['content-type'],
+        type: headers['content-type'],
+        referer: headers.referer,
         body: JSON.parse(route.request().postData()),
       });
-      return route.fulfill({
-        headers: { 'access-control-allow-origin': '*' },
-        json: { rejected: [] },
-      });
+      return route.fulfill({ json: { rejected: [] } });
     });
   }
   const page = await context.newPage();
@@ -301,24 +311,37 @@ const clearPrompts = async (page) => {
   await media.waitFor({ state: 'hidden', timeout: PATIENCE });
 };
 
-/** The push the browser asked for, checked, and given to the phone. */
-const deliver = async (asked, tag) => {
+/** A push as the gateway makes it, given to the phone. */
+const push = (tag) => {
+  const answer = shell(
+    `am broadcast --include-stopped-packages -n ${pkg}/chat.dirac.DiracDebugPushReceiver` +
+      ` -a chat.dirac.DEBUG_PUSH --es tag '${tag}' --es wake verification` +
+      ' --ez high_priority true'
+  );
+  assert.match(answer, /result=-1/, 'the app recorded the push');
+};
+
+/**
+ * The push the browser asked for, checked, and given to the phone; with
+ * `ended`, the one it asks for once the request ended, which can wait.
+ */
+const deliver = async (asked, tag, ended = false) => {
   if (realGateway) return;
   const wake = await until('the browser to ask the gateway', async () => wakes[asked]);
-  // A type a browser sends without asking the gateway first.
+  // A type a browser sends without asking the gateway first, and no referrer.
   assert.match(wake.type, /^text\/plain/);
+  assert.equal(wake.referer, undefined);
   const { devices, ...rest } = wake.body.notification;
-  assert.deepEqual(rest, { wake: 'verification' }, 'the push says nothing but to look');
+  assert.deepEqual(
+    rest,
+    { wake: 'verification', ...(ended ? { prio: 'low' } : {}) },
+    'the push says nothing but to look'
+  );
   assert.deepEqual(
     devices.map((one) => [one.app_id, one.data]),
     [[pkg, { tag }]]
   );
-  const answer = shell(
-    `am broadcast --include-stopped-packages -n ${pkg}/chat.dirac.DiracDebugPushReceiver` +
-      ` -a chat.dirac.DEBUG_PUSH --es tag '${devices[0].data.tag}' --es wake verification` +
-      ' --ez high_priority true'
-  );
-  assert.match(answer, /result=-1/, 'the app recorded the push');
+  push(devices[0].data.tag);
 };
 
 const [mine, second] = await Promise.all(
@@ -387,6 +410,25 @@ const run = async () => {
   await first.context().close();
   passed('app closed, then opened: the request is there, and both are verified');
 
+  // Pushes nobody's request is behind, as one who learned the phone's token
+  // could have them sent: the phone looks, finds nothing and shows nothing.
+  // While it looks, Android lists the app's silent background notice.
+  if (!realGateway) {
+    await close();
+    const shown = new Set();
+    for (const tag of [otherTag, 'a-guessed-tag', otherTag]) {
+      push(tag);
+      for (let i = 0; i < 12; i += 1) {
+        allChannels().forEach((channel) => shown.add(channel));
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(1_000);
+      }
+    }
+    shown.delete('background');
+    assert.deepEqual([...shown], [], 'a push with no request behind it showed something');
+    passed('a push with no request behind it: nothing shows');
+  }
+
   // The other account's new device asks. The push finds the app closed and
   // shows the notification; a tap starts the app in that account's request.
   await close();
@@ -426,6 +468,22 @@ const run = async () => {
   await inPhase(page, 'requested').waitFor({ state: 'detached', timeout: PATIENCE });
   await until('the notification to go', async () => signInRecords().length === 0);
   passed('declined: the notification is gone');
+
+  // The phone was told, its app ended since, and the request is given up:
+  // the phone is woken once more, and the notification goes by itself.
+  await close();
+  const askedThen = wakes.length;
+  const gone = await newSignIn(otherAccount);
+  await requestIn(gone);
+  await deliver(askedThen, otherTag);
+  await until('the notification', async () => signInRecords()[0]);
+  await close();
+  assert.equal(signInRecords().length, 1, 'the notification stays while the app is closed');
+  await press(gone, 'Cancel');
+  await deliver(askedThen + 1, otherTag, true);
+  await until('the notification to go', async () => signInRecords().length === 0, 60_000);
+  await gone.context().close();
+  passed('given up with the app closed: the notification goes by itself');
 };
 
 try {

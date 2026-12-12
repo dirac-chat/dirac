@@ -4,12 +4,33 @@ import { fileURLToPath } from 'node:url';
 
 const sources = fileURLToPath(new URL('./android-push/', import.meta.url));
 
-export function prepareAndroidDebugPush(genDir, firebaseEnabled) {
-  const debug = join(genDir, 'app/src/debug');
-  const java = join(debug, 'java/chat/dirac');
+// The receiver that hands the app a push from `adb shell`, in debug builds. A
+// build for the test rig, made with the flag that opens its webview to the
+// tests (`DIRAC_WEBVIEW_INSPECTION`, which no CI build may set), has it in its
+// release build too, where the app's push code is (Firebase configured).
+export function prepareAndroidDebugPush(
+  genDir,
+  firebaseEnabled,
+  forTests = process.env.DIRAC_WEBVIEW_INSPECTION === '1',
+) {
+  addReceiver(join(genDir, 'app/src/debug'));
+
+  // The main source set already contains the payload when Firebase is enabled.
+  const payload = join(genDir, 'app/src/debug/java/chat/dirac/DiracPushPayload.kt');
+  if (firebaseEnabled) rmSync(payload, { force: true });
+  else copyFileSync(join(sources, 'DiracPushPayload.kt'), payload);
+
+  // Nothing else writes a release source set.
+  const release = join(genDir, 'app/src/release');
+  rmSync(release, { recursive: true, force: true });
+  if (forTests && firebaseEnabled) addReceiver(release);
+}
+
+function addReceiver(sourceSet) {
+  const java = join(sourceSet, 'java/chat/dirac');
   mkdirSync(java, { recursive: true });
 
-  const manifest = join(debug, 'AndroidManifest.xml');
+  const manifest = join(sourceSet, 'AndroidManifest.xml');
   const overlay = join(sources, 'debug-manifest.xml');
   if (existsSync(manifest)) {
     const xml = readFileSync(manifest, 'utf8');
@@ -25,9 +46,4 @@ export function prepareAndroidDebugPush(genDir, firebaseEnabled) {
     copyFileSync(overlay, manifest);
   }
   copyFileSync(join(sources, 'DiracDebugPushReceiver.kt'), join(java, 'DiracDebugPushReceiver.kt'));
-
-  // The main source set already contains the payload when Firebase is enabled.
-  const payload = join(java, 'DiracPushPayload.kt');
-  if (firebaseEnabled) rmSync(payload, { force: true });
-  else copyFileSync(join(sources, 'DiracPushPayload.kt'), payload);
 }

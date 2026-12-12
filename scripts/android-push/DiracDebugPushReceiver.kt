@@ -1,5 +1,6 @@
 package chat.dirac
 
+import android.annotation.TargetApi
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationManager
@@ -31,6 +32,8 @@ class DiracDebugPushReceiver : BroadcastReceiver() {
         resultCode = if (recorded) Activity.RESULT_OK else Activity.RESULT_CANCELED
     }
 
+    // Run by the tests alone, on a current emulator.
+    @TargetApi(30)
     private fun inspectArtwork(context: Context, intent: Intent) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         val shown = manager.activeNotifications.firstOrNull {

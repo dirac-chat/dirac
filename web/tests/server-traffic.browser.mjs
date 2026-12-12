@@ -11,7 +11,10 @@
 // links to elsewhere, and fails on any, save the provider's page in the
 // single sign-on step, which the page says leaves the server. The server's
 // Content Security Policy is checked too: the browser itself refuses what a
-// page or a worker asks of another host.
+// page or a worker asks of another host. Last, the account has a phone, and
+// asking its other devices to verify wakes it through Dirac's push gateway:
+// the Dirac server asks the gateway, through the proxy it is set to use (a
+// second recorder), and the browser does not.
 //
 // It needs what the `server` suite needs, a third account (signed in by
 // single sign-on through a stand-in provider), and DIRAC_TEST_RTC_FOCUS (a
@@ -30,7 +33,15 @@ import { resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from 'playwright-core';
 import { diracServer, signInToServer } from './support/diracServer.mjs';
-import { allowCalls, device, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
+import {
+  allowCalls,
+  device,
+  eventually,
+  keepLinkPreviewsOff,
+  png,
+  say,
+  signInPrompt,
+} from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { ssoGate } from './support/ssoGate.mjs';
 import { trafficRecorder } from './support/trafficRecorder.mjs';
@@ -104,6 +115,17 @@ const own = new URL(server.base);
 const ownTarget = `${own.hostname}:${own.port}`;
 
 const recorder = await trafficRecorder();
+// What a server with a proxy of its own asks through it. Calls are off there:
+// a proxy cannot carry them.
+const GATEWAY = 'push.dirac.chat:443';
+const serverRecorder = await trafficRecorder();
+const proxied = await diracServer({
+  binary,
+  web,
+  port: port + 1,
+  env: { DIRAC_SERVER_PROXY: serverRecorder.proxy, DIRAC_SERVER_CALLS: 'off' },
+});
+const ownTargets = new Set([ownTarget, new URL(proxied.base).host]);
 const browser = await chromium.launch({
   headless: true,
   args: [
@@ -471,10 +493,47 @@ const run = async () => {
   });
 
   await context.close();
+
+  await step(undefined, 'waking a phone to verify this device', async () => {
+    const phone = { app_id: 'chat.dirac', pushkey: 'a-phone-of-the-traffic-suite' };
+    await me.post('/pushers/set', {
+      ...phone,
+      kind: 'http',
+      app_display_name: 'Dirac',
+      device_display_name: 'PHONE',
+      lang: 'en',
+      append: true,
+      data: {
+        url: 'https://push.dirac.chat/_matrix/push/v1/notify',
+        format: 'event_id_only',
+        tag: 'a-tag-of-the-traffic-suite',
+      },
+    });
+    try {
+      await proxied.start();
+      const asking = await (await browser.newContext()).newPage();
+      await signInToServer(asking, proxied.base);
+      await asking.goto(`${proxied.base}/#/login/${encodeURIComponent(homeserver)}/`);
+      await asking.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
+      await asking.locator('input[name="passwordInput"]').fill(accounts[0].password);
+      await asking.getByRole('button', { name: 'Login', exact: true }).click();
+      const toGateway = () => serverRecorder.seen.filter(({ target }) => target === GATEWAY);
+      assert.equal(toGateway().length, 0, 'the gateway was asked before anything was');
+      await signInPrompt(asking)
+        .getByRole('button', { name: 'Use Another Device' })
+        .click(PATIENCE);
+      await eventually(async () => toGateway().length > 0, PATIENCE);
+      // Long enough for the browser to have asked as well, if it did.
+      await sleep(5000);
+      await asking.context().close();
+    } finally {
+      await me.post('/pushers/set', { ...phone, kind: null });
+    }
+  });
 };
 
 const report = () => {
-  const foreign = recorder.seen.filter((entry) => entry.target !== ownTarget);
+  const foreign = recorder.seen.filter((entry) => !ownTargets.has(entry.target));
   const byTarget = new Map();
   foreign.forEach((entry) => {
     const kept = byTarget.get(entry.target) ?? {
@@ -516,7 +575,9 @@ try {
   findings = report();
   await browser.close();
   await server.remove();
+  await proxied.remove();
   await recorder.close();
+  serverRecorder.close();
   await gate.close?.();
   rtc.close();
   front.server.close();
@@ -558,7 +619,7 @@ const relayed = (local) =>
 const leaks = [
   ...new Set(
     recorder.seen
-      .filter((entry) => entry.target !== ownTarget)
+      .filter((entry) => !ownTargets.has(entry.target))
       .filter((entry) => !(entry.phase === SSO && entry.target === gateTarget))
       .map((entry) => `${entry.target} in ${entry.phase}`)
   ),
