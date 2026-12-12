@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Close, Settings, Shown, text};
+use super::{Close, Forget, Settings, Shown, text};
 
 // The helper's channels (`DiracNotifications.CHANNEL_*`).
 pub const CHANNEL_DIRECT: &str = "messages_direct";
@@ -153,6 +153,15 @@ pub fn cancel(close: &Close) -> Value {
             keep.sort();
             json!({ "account": account, "keep": keep, "before": before })
         }
+    }
+}
+
+/// The request for `DiracNotifications.forget`.
+pub fn forget(forget: &Forget) -> Value {
+    match forget {
+        Forget::Account { account } => json!({ "account": account }),
+        Forget::Rooms { account, room_ids } => json!({ "account": account, "roomIds": room_ids }),
+        Forget::Except { account, joined } => json!({ "account": account, "joined": joined }),
     }
 }
 

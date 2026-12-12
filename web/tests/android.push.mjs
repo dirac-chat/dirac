@@ -1248,10 +1248,30 @@ const cases = async (holder, sender) => {
   await isRead(page, other, directOther, later, 'tap, in the background');
 
   // Android knows the accounts' chats as conversations, which the launcher
-  // lists too. Those of an account that signs out go.
-  const conversations = (user) => shell('dumpsys shortcut').includes(`room|${user}|`);
+  // lists too. Those of a room that is left, or of an account that signs
+  // out, go.
+  const roomsListed = (user) =>
+    [
+      ...new Set(
+        shell('dumpsys shortcut')
+          .split(`room|${user}|`)
+          .slice(1)
+          .map((rest) => rest.match(/^[^\s,;}]+/)?.[0])
+      ),
+    ].sort();
+  const conversations = (user) => roomsListed(user).length > 0;
   if (Number(shell('getprop ro.build.version.sdk')) >= 30) {
     assert.ok(conversations(me) && conversations(other), "both accounts' chats are conversations");
+    // One left on another device goes at once, and the others stay.
+    const kept = roomsListed(other).filter((id) => id !== directOther);
+    assert.ok(roomsListed(other).includes(directOther), 'the chat is a conversation');
+    await second.post(`/rooms/${encodeURIComponent(directOther)}/leave`, {});
+    await until(
+      'the conversation of the room left to go',
+      async () => !roomsListed(other).includes(directOther)
+    );
+    assert.deepEqual(roomsListed(other), kept, 'the conversations of the other rooms stay');
+    passed('left a room: its conversation is gone from Android');
     await page.getByTestId('account-tab').click({ timeout: PATIENCE });
     await page.getByRole('button', { name: 'Logout', exact: true }).click({ timeout: PATIENCE });
     await page

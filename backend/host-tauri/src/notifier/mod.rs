@@ -9,7 +9,7 @@
 //! showed goes:
 //!
 //! - nothing while notifications are off;
-//! - in the Linux app the page names each event to show ([`Trigger::Page`]),
+//! - in the Linux and the Mac app the page names each event to show ([`Trigger::Page`]),
 //!   as it does in a browser, and dedupes them as it does there; on Android
 //!   the notifier shows what the backend announces by itself
 //!   ([`Trigger::Native`]), once per event, in this run or an earlier one
@@ -183,6 +183,26 @@ impl Close {
     }
 }
 
+/// Which conversations the system no longer lists (Android, whose launcher
+/// offers the chats last told of beside the app's icon): it lists only rooms
+/// joined, of accounts signed in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Forget {
+    /// The account's: it signed out or was removed.
+    Account { account: String },
+    /// These rooms': left.
+    Rooms {
+        account: String,
+        room_ids: Vec<String>,
+    },
+    /// The account's for rooms not among `joined`: left while the notifier
+    /// did not run.
+    Except {
+        account: String,
+        joined: Vec<String>,
+    },
+}
+
 /// One notification to show, or to put in place of the one shown for its
 /// key.
 #[derive(Clone, Debug, PartialEq)]
@@ -354,7 +374,7 @@ pub struct Focus {
 /// Who decides that an event is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
-    /// The page names each event (the Linux app).
+    /// The page names each event (the Linux and the Mac app).
     Page,
     /// The notifier shows what the backend announces (Android).
     Native,
@@ -371,6 +391,11 @@ pub trait Output: Send + Sync + 'static {
     /// Takes away what `close` picks: done once the system no longer shows
     /// it.
     fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, Result<(), String>>;
+    /// Takes away the conversations `forget` picks, where the system lists
+    /// conversations apart from notifications.
+    fn forget<'a>(&'a self, _forget: &'a Forget) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Takes what messages say out of every notification shown, as the user
     /// turned off showing message content.
     fn hide_text(&self) -> BoxFuture<'_, Result<(), String>> {
@@ -392,6 +417,7 @@ pub trait Output: Send + Sync + 'static {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomKnown {
     pub name: String,
+    pub joined: bool,
     pub invited: bool,
     pub direct: bool,
     pub space: bool,
@@ -414,6 +440,7 @@ impl From<&RoomSummary> for RoomKnown {
     fn from(room: &RoomSummary) -> Self {
         RoomKnown {
             name: room.name.clone(),
+            joined: room.membership == Membership::Joined,
             invited: room.membership == Membership::Invited,
             direct: room.is_direct,
             space: room.is_space,
@@ -440,7 +467,9 @@ impl From<&RoomSummary> for RoomKnown {
 pub fn room_settled(before: Option<&RoomKnown>, now: Option<&RoomKnown>) -> bool {
     match (before, now) {
         (_, None) => true,
-        (Some(before), Some(now)) => before.unread && !now.unread,
+        (Some(before), Some(now)) => {
+            (before.unread && !now.unread) || (before.joined && !now.joined)
+        }
         (None, Some(_)) => false,
     }
 }
@@ -552,6 +581,8 @@ impl AccountKnown {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct RoomsChange {
     settled: Vec<String>,
+    /// Those of them the account was in and is no longer.
+    left: Vec<String>,
     invites_gone: bool,
 }
 
@@ -582,8 +613,12 @@ fn apply_rooms(known: &mut AccountKnown, data: Option<Value>, ops: Vec<Value>) -
         }
     }
     let mut settled = Vec::new();
+    let mut left = Vec::new();
     for (room_id, now) in changes {
         let before = known.rooms.get(&room_id);
+        if before.is_some_and(|room| room.joined) && !now.as_ref().is_some_and(|room| room.joined) {
+            left.push(room_id.clone());
+        }
         if room_settled(before, now.as_ref()) {
             // Only a real read or a leave holds back what comes later for
             // what the room held: a count that dropped while a message is
@@ -622,6 +657,7 @@ fn apply_rooms(known: &mut AccountKnown, data: Option<Value>, ops: Vec<Value>) -
     }
     RoomsChange {
         settled,
+        left,
         invites_gone: invites_before > 0 && known.invites() == 0,
     }
 }
@@ -1350,6 +1386,13 @@ impl Notifier {
                     })
                     .await;
             }
+            if now.as_ref().is_none_or(|now| now.leaving) {
+                let _turn = self.turn.lock().await;
+                self.forget(Forget::Account {
+                    account: account.clone(),
+                })
+                .await;
+            }
             match now {
                 Some(now) if follow => self.follow(&account, now),
                 Some(now) => {
@@ -1359,6 +1402,14 @@ impl Notifier {
                 }
                 None => {}
             }
+        }
+    }
+
+    /// Has the system list no more the conversations `forget` picks. What it
+    /// did not take is asked again when the account is next followed.
+    async fn forget(&self, forget: Forget) {
+        if let Err(error) = self.output.forget(&forget).await {
+            tracing::warn!("conversations that are no more are still listed: {error}");
         }
     }
 
@@ -1438,6 +1489,13 @@ impl Notifier {
                     room_ids: change.settled,
                 })
                 .await;
+            if !change.left.is_empty() {
+                self.forget(Forget::Rooms {
+                    account: account.to_owned(),
+                    room_ids: change.left,
+                })
+                .await;
+            }
         }
         if change.invites_gone {
             let _turn = self.turn.lock().await;
@@ -1496,7 +1554,7 @@ impl Notifier {
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(LEFT_OVER_DELAY).await;
             let _turn = this.turn.lock().await;
-            let close = {
+            let (close, forget) = {
                 let state = this.state.lock().unwrap();
                 let Some(known) = state
                     .accounts
@@ -1505,18 +1563,28 @@ impl Notifier {
                 else {
                     return;
                 };
-                Close::LeftOver {
-                    account: account.clone(),
-                    unread: known
+                let rooms = |picked: fn(&RoomKnown) -> bool| {
+                    known
                         .rooms
                         .iter()
-                        .filter(|(_, room)| room.unread)
+                        .filter(|(_, room)| picked(room))
                         .map(|(id, _)| id.clone())
-                        .collect(),
-                    before: this.began,
-                }
+                        .collect::<Vec<String>>()
+                };
+                (
+                    Close::LeftOver {
+                        account: account.clone(),
+                        unread: rooms(|room| room.unread),
+                        before: this.began,
+                    },
+                    Forget::Except {
+                        account: account.clone(),
+                        joined: rooms(|room| room.joined),
+                    },
+                )
             };
             let _ = this.output.close(&close).await;
+            this.forget(forget).await;
         });
     }
 
@@ -1623,7 +1691,7 @@ impl Notifier {
     }
 
     /// Shows the verification request of `account` that waits for the user,
-    /// as the page asks (the Linux app).
+    /// as the page asks (the Linux and the Mac app).
     pub async fn show_sign_in(self: &Arc<Self>, account: &str) -> Result<(), String> {
         if !self.settings().enabled {
             return Err("notifications are off".to_owned());
@@ -1924,7 +1992,7 @@ impl Notifier {
     }
 
     /// Shows the notification for an event the backend announced to
-    /// `account` in `room_id`, as the page asks (the Linux app). A room read
+    /// `account` in `room_id`, as the page asks (the Linux and the Mac app). A room read
     /// or left since takes the request back.
     pub async fn show_event(
         &self,
@@ -1966,7 +2034,7 @@ impl Notifier {
     }
 
     /// Shows how many invitations `account` has, when it has new ones, as
-    /// the page asks (the Linux app).
+    /// the page asks (the Linux and the Mac app).
     pub async fn show_invites(&self, account: &str) -> Result<(), String> {
         if !self.settings().enabled {
             return Err("notifications are off".to_owned());

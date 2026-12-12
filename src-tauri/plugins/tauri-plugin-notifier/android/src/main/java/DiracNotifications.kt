@@ -42,7 +42,8 @@ import org.json.JSONObject
  *
  * Android draws a conversation's pictures only for a notification that names
  * a shortcut of the app: without one it shows the app's icon alone. Each
- * room told of has one ([conversation]), until its account signs out.
+ * room told of has one ([conversation]), until it is left or its account
+ * signs out ([forget]).
  */
 // Every post first checks that the user lets the app notify (`allowed`).
 @SuppressLint("MissingPermission")
@@ -236,11 +237,8 @@ object DiracNotifications {
       val keep = request.optJSONArray("keep")?.let { strings(it) }
       val except = request.optJSONArray("except")?.let { strings(it) }
       val before = request.optLong("before", 0)
-      if (except != null) {
-        forgetConversations(context) { id -> except.none { id.startsWith(roomTag(it, "")) } }
-      } else if (account != null && rooms == null && keep == null && !request.optBoolean("invites")) {
-        forgetConversations(context) { id -> id.startsWith(roomTag(account, "")) }
-      }
+      // Accounts no longer signed in: the launcher lists no chat of theirs.
+      except?.let { forgetConversations(context) { id -> it.none { of -> id.startsWith(roomTag(of, "")) } } }
       val gone = mutableListOf<Pair<String, Int>>()
       val now = standing(context) ?: return@synchronized false
       for (shown in now) {
@@ -439,17 +437,39 @@ object DiracNotifications {
     }
   }
 
-  /** Takes away the conversations whose shortcut `goes`: those of an account that signed out. */
-  private fun forgetConversations(context: Context, goes: (String) -> Boolean) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-    try {
+  /**
+   * Takes away conversations of `account`, which the launcher lists beside
+   * the app's icon: those of the rooms `roomIds`, those of every room not
+   * among `joined`, or all. Whether Android took it.
+   */
+  @JvmStatic
+  fun forget(context: Context, json: String): Boolean {
+    val request = JSONObject(json)
+    val account = request.getString("account")
+    val of = roomTag(account, "")
+    val rooms = request.optJSONArray("roomIds")?.let { strings(it) }
+    val joined = request.optJSONArray("joined")?.let { strings(it) }
+    return synchronized(lock) {
+      forgetConversations(context) { id ->
+        val room = id.removePrefix(of)
+        id.startsWith(of) && (rooms == null || room in rooms) && (joined == null || room !in joined)
+      }
+    }
+  }
+
+  /** Takes away the conversations whose shortcut `goes`. Whether Android took it. */
+  private fun forgetConversations(context: Context, goes: (String) -> Boolean): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
+    return try {
       val gone = ShortcutManagerCompat
         .getShortcuts(context, ShortcutManagerCompat.FLAG_MATCH_DYNAMIC or ShortcutManagerCompat.FLAG_MATCH_CACHED)
         .map { it.id }
         .filter { it.startsWith("room|") && goes(it) }
       if (gone.isNotEmpty()) ShortcutManagerCompat.removeLongLivedShortcuts(context, gone)
+      true
     } catch (error: RuntimeException) {
-      // Not answered before the first unlock: asked again with the next list.
+      // Not answered before the first unlock, for one.
+      false
     }
   }
 

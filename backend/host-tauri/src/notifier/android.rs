@@ -13,7 +13,9 @@ use jni::{
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, mpsc};
 
-use super::{BoxFuture, Close, Connect, Notifier, Output, Settings, Shown, Trigger, artwork, wire};
+use super::{
+    BoxFuture, Close, Connect, Forget, Notifier, Output, Settings, Shown, Trigger, artwork, wire,
+};
 
 /// Starts the notifier with the backend `connect` reaches, keeping its
 /// ledger and settings in `dir`. Once per process: a later call does
@@ -113,6 +115,30 @@ impl Output for Android {
                 Ok(())
             } else {
                 Err("Android still shows what was to be closed".to_owned())
+            }
+        })
+    }
+
+    fn forget<'a>(&'a self, forget: &'a Forget) -> BoxFuture<'a, Result<(), String>> {
+        let request = wire::forget(forget).to_string();
+        Box::pin(async move {
+            let done = blocking(move || {
+                call(|env, class, context| {
+                    let json = env.new_string(&request)?;
+                    env.call_static_method(
+                        class,
+                        jni_str!("forget"),
+                        jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Z"),
+                        &[JValue::Object(context), JValue::Object(&json)],
+                    )?
+                    .z()
+                })
+            })
+            .await?;
+            if done {
+                Ok(())
+            } else {
+                Err("Android did not answer".to_owned())
             }
         })
     }

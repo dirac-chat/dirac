@@ -513,6 +513,7 @@ fn a_numbered_announcement_heard_before_the_read_shows_and_the_read_closes_it() 
 struct Recorder {
     shown: Mutex<Vec<Shown>>,
     closed: Mutex<Vec<Close>>,
+    forgotten: Mutex<Vec<Forget>>,
     in_front: std::sync::atomic::AtomicBool,
     /// When set, a show waits for a permit.
     gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -546,6 +547,11 @@ impl Output for Recorder {
                 Ok(())
             }
         })
+    }
+
+    fn forget<'a>(&'a self, forget: &'a Forget) -> BoxFuture<'a, Result<(), String>> {
+        self.forgotten.lock().unwrap().push(forget.clone());
+        Box::pin(async { Ok(()) })
     }
 
     fn hide_text(&self) -> BoxFuture<'_, Result<(), String>> {
@@ -2101,4 +2107,129 @@ fn what_is_read_elsewhere_leaves_a_request_to_answer() {
     assert!(Close::Read { account: account() }.matches(&Key::Invites { account: account() }));
     assert!(Close::SignIn { account: account() }.matches(&request));
     assert!(Close::Account { account: account() }.matches(&request));
+}
+
+#[test]
+fn a_room_left_or_an_account_signed_out_is_no_conversation_any_more() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    let forgotten = || std::mem::take(&mut *recorder.forgotten.lock().unwrap());
+    tauri::async_runtime::block_on(async {
+        let accounts = following(
+            &notifier,
+            vec![account(ANA, "ready"), account(BO, "ready")],
+            json!([
+                room("!a", "Alpha", 1),
+                room("!b", "Beta", 0),
+                room("!c", "Gamma", 0),
+                invite("!i", "Delta")
+            ]),
+        )
+        .await;
+        assert_eq!(forgotten(), vec![]);
+        let rooms = sub_of(&notifier, "rooms", ANA);
+        let ops = |ops: Value| Down::Diff {
+            sub: rooms,
+            seq: 1,
+            ops: serde_json::from_value(ops).unwrap(),
+        };
+
+        // Read, or an invitation turned down: no room was left.
+        notifier
+            .take_in(ops(json!([
+                {"op": "upsert", "value": room("!a", "Alpha", 0)},
+                {"op": "remove", "key": "!i"},
+            ])))
+            .await;
+        assert_eq!(forgotten(), vec![]);
+
+        // Left, whether the room goes from the list or stays as left; what
+        // shows for it goes too.
+        let mut left = room("!b", "Beta", 0);
+        left["membership"] = json!("left");
+        notifier
+            .take_in(ops(json!([
+                {"op": "remove", "key": "!a"},
+                {"op": "upsert", "value": left},
+            ])))
+            .await;
+        let gone = vec!["!a".to_owned(), "!b".to_owned()];
+        assert_eq!(
+            forgotten(),
+            vec![Forget::Rooms {
+                account: ANA.into(),
+                room_ids: gone.clone()
+            }]
+        );
+        assert!(recorder.closed.lock().unwrap().contains(&Close::Rooms {
+            account: ANA.into(),
+            room_ids: gone
+        }));
+
+        // Everything read elsewhere: the chats stay.
+        let read = sub_of(&notifier, "readElsewhere", ANA);
+        notifier.take_in(snap(read, json!({"seq": 1}))).await;
+        assert_eq!(forgotten(), vec![]);
+
+        // Signing out, and removed.
+        let mut leaving = account(ANA, "ready");
+        leaving["cleaning"] = json!({"removing": false, "running": true});
+        for (op, who) in [
+            (json!({"op": "upsert", "value": leaving}), ANA),
+            (json!({"op": "remove", "key": BO}), BO),
+        ] {
+            notifier
+                .take_in(Down::Diff {
+                    sub: accounts,
+                    seq: 1,
+                    ops: vec![serde_json::from_value(op).unwrap()],
+                })
+                .await;
+            assert_eq!(
+                forgotten(),
+                vec![Forget::Account {
+                    account: who.into()
+                }]
+            );
+        }
+    });
+}
+
+#[test]
+fn a_room_left_while_the_app_did_not_run_is_no_conversation_once_it_synced() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room("!a", "Alpha", 0), invite("!i", "Delta")]),
+        )
+        .await;
+        notifier
+            .state
+            .lock()
+            .unwrap()
+            .accounts
+            .get_mut(ANA)
+            .unwrap()
+            .loaded = false;
+        notifier
+            .take_in(snap(sub_of(&notifier, "session", ANA), session_value(true)))
+            .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while recorder.forgotten.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            *recorder.forgotten.lock().unwrap(),
+            vec![Forget::Except {
+                account: ANA.into(),
+                joined: vec!["!a".into()]
+            }]
+        );
+    });
 }
