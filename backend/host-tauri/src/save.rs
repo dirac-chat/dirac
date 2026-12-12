@@ -70,7 +70,9 @@ pub(crate) struct Owner {
 pub(crate) struct Part {
     path: PathBuf,
     /// A handle to the file, through which its access is set before it is
-    /// published: the path is never opened again for that.
+    /// published: the path is never opened again for that. Nothing
+    /// reads it on Windows, where no access is set.
+    #[cfg_attr(not(unix), allow(dead_code))]
     file: std::fs::File,
     /// The extension the saved file takes whatever name the page gives:
     /// that of the picture a linked download turned out to be.
@@ -867,6 +869,7 @@ impl Content {
         journal: Option<&crate::unfinished::Journal>,
     ) -> std::io::Result<()> {
         let interrupted = || std::io::Error::new(std::io::ErrorKind::Interrupted, CANCELLED);
+        #[cfg(unix)]
         let secret = self.is_secret();
         // The new file keeps the access of the one it replaces; a secret is
         // the user's alone whatever it replaces.
@@ -1545,6 +1548,7 @@ mod tests {
 
     /// Run under the umask in `DIRAC_TEST_UMASK` by
     /// [`saved_files_follow_the_user_s_umask`].
+    #[cfg(unix)]
     #[test]
     #[ignore = "run by saved_files_follow_the_user_s_umask"]
     fn saved_files_under_a_umask() {
@@ -1591,6 +1595,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn saved_files_follow_the_user_s_umask() {
         let test = std::env::current_exe().unwrap();

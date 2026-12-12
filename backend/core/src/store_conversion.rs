@@ -790,7 +790,7 @@ fn seal_copy(
 }
 
 /// Replaces the file at `path` with `bytes`, atomically and durably.
-fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut copy_name = path.file_name().expect("a file").to_os_string();
     copy_name.push(".tmp");
     let copy = path.with_file_name(copy_name);

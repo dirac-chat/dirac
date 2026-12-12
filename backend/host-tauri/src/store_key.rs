@@ -487,10 +487,7 @@ fn write_record(record: &Path, aside: &Path) -> Result<(), String> {
     let text = aside
         .to_str()
         .ok_or_else(|| format!("{} is not a path Dirac can record", aside.display()))?;
-    let temp = record.with_extension("tmp");
-    std::fs::write(&temp, text)
-        .and_then(|()| std::fs::File::open(&temp)?.sync_all())
-        .and_then(|()| store_conversion::rename_patiently(&temp, record))
+    store_conversion::replace_file(record, text.as_bytes())
         .map_err(|e| format!("could not write {}: {e}", record.display()))
 }
 

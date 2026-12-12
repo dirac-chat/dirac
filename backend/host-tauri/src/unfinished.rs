@@ -80,6 +80,7 @@ impl Journal {
     }
 
     /// This run's own folder, private to the user.
+    #[cfg(any(unix, test))]
     pub(crate) fn folder(&self) -> std::io::Result<PathBuf> {
         self.own()
     }
