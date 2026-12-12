@@ -633,6 +633,25 @@ impl Lab {
             .unwrap();
     }
 
+    /// A message this device has no key for.
+    fn sealed(&mut self, id: &str) -> Value {
+        self.ts += 1_000;
+        json!({
+            "type": "m.room.encrypted",
+            "event_id": id,
+            "sender": FRIEND,
+            "origin_server_ts": self.ts,
+            "room_id": self.room_id,
+            "content": {
+                "algorithm": "m.megolm.v1.aes-sha2",
+                "ciphertext": "AwgAEhAA",
+                "sender_key": "c2VuZGVy",
+                "device_id": "FRIENDDEVICE",
+                "session_id": "c2Vzc2lvbg",
+            },
+        })
+    }
+
     /// Whether a sample of the room is wished for.
     fn sample_wanted(&self) -> bool {
         self.book.samples.is_wanted(&self.room_id)
@@ -1213,6 +1232,30 @@ async fn r4_a_receipt_that_never_comes_does_not_hold_the_count_for_good() {
     lab.sync(vec![two], (3, 0)).await;
     assert!(lab.count().await.pending);
     assert!(lab.sample_wanted());
+}
+
+/// A message that cannot be decrypted comes in a room whose last sample said
+/// that nothing is unread: only the homeserver can count it, and it is asked.
+#[tokio::test]
+async fn r4_a_message_not_decrypted_is_counted_after_a_sample_of_nothing() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let read = lab.message("$read");
+    let receipt = lab.receipt("$read", None);
+    lab.sync_with(vec![read], (0, 0), None, Some(receipt.clone()))
+        .await;
+    lab.sample("$read", Some((0, 0)), json!({}), vec![receipt.clone()])
+        .await;
+    assert_eq!(lab.count().await.unknown, Unknown::default());
+    assert!(!lab.sample_wanted());
+    let sealed = lab.sealed("$sealed");
+    lab.sync(vec![sealed], (0, 0)).await;
+    lab.count().await;
+    assert!(lab.sample_wanted(), "the homeserver was not asked");
+    lab.sample("$sealed", Some((1, 0)), json!({}), vec![receipt])
+        .await;
+    assert_eq!(lab.count().await.unknown.total, 1);
+    assert!(!lab.sample_wanted(), "it is asked for ever");
 }
 
 /// A thread held back to its root is counted from what is held: its unread
@@ -2350,21 +2393,7 @@ async fn a_message_not_decrypted_yet_counts_once() {
         }] },
     }))
     .await;
-    lab.ts += 1_000;
-    let sealed = json!({
-        "type": "m.room.encrypted",
-        "event_id": "$sealed",
-        "sender": FRIEND,
-        "origin_server_ts": lab.ts,
-        "room_id": lab.room_id,
-        "content": {
-            "algorithm": "m.megolm.v1.aes-sha2",
-            "ciphertext": "AwgAEhAA",
-            "sender_key": "c2VuZGVy",
-            "device_id": "FRIENDDEVICE",
-            "session_id": "c2Vzc2lvbg",
-        },
-    });
+    let sealed = lab.sealed("$sealed");
     lab.sync(vec![sealed], (1, 0)).await;
     lab.count().await;
     let raw = lab.book.published(&lab.room_id).unwrap();

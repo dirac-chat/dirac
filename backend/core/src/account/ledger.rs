@@ -2381,7 +2381,8 @@ impl Book {
             sealed_threads.contains(root)
                 || !(complete || walk.thread_read.contains(root) || walk.at.contains_key(root))
         };
-        let needs = !complete || sealed_main || !sealed_threads.is_empty();
+        let sealed = sealed_main || !sealed_threads.is_empty();
+        let needs = !complete || sealed;
         let main_given = !walk.marker_newest;
         let main_applies = main_given && (!main_covered || sealed_main);
 
@@ -2422,7 +2423,9 @@ impl Book {
         // (something newer than its newest event is held, Synapse's sliding
         // sync counts being placeholders that never move, or the running
         // sync's counts moved), within a while, and only where it counted
-        // more than what is held: otherwise what comes in is held and counted.
+        // more than what is held, or where a message held is not decrypted yet,
+        // which only the homeserver counts: otherwise what comes in is held
+        // and counted.
         let stale = sample
             .as_ref()
             .is_some_and(|s| s.head != walk.newest || s.sliding != sliding);
@@ -2529,7 +2532,7 @@ impl Book {
         if sampling
             && agrees
             && stale
-            && (parts.main != Unknown::default() || parts.threads != Unknown::default())
+            && (sealed || parts.main != Unknown::default() || parts.threads != Unknown::default())
         {
             self.samples.want(&room_id.to_owned(), wish, false);
         }
