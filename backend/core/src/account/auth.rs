@@ -5200,7 +5200,7 @@ pub(super) mod tests {
             let inner = account.inner.clone();
             async move { inner.login_password(password(&homeserver)).await }
         });
-        tokio::time::timeout(std::time::Duration::from_secs(10), media_waits)
+        tokio::time::timeout(WAIT, media_waits)
             .await
             .expect("publishing the media session")
             .unwrap();
@@ -5219,7 +5219,7 @@ pub(super) mod tests {
             dirac_protocol::Subscribe::Notifications(Default::default()),
             None,
         );
-        let first = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv())
+        let first = tokio::time::timeout(WAIT, incoming.recv())
             .await
             .expect("the notifications stream responds");
         assert!(
@@ -5754,6 +5754,7 @@ pub(super) mod tests {
             })
         })
         .await;
+        give_patience(&homeserver, WAIT);
         let (host, dir) = native_host();
         let mut stored = stored_session(&homeserver, "DEVICE");
         let StoredAuth::Matrix(session) = &mut stored.auth;
@@ -5827,6 +5828,7 @@ pub(super) mod tests {
             })
         })
         .await;
+        give_patience(&homeserver, WAIT);
         let host: Arc<dyn Host> = Arc::new(DirHost::new(&dir, "Dirac test"));
         let mut stored = stored_session(&homeserver, "DEVICE");
         let StoredAuth::Matrix(session) = &mut stored.auth;
@@ -5878,6 +5880,7 @@ pub(super) mod tests {
             })
         })
         .await;
+        give_patience(&homeserver, WAIT);
         let dir = std::env::temp_dir().join(format!("dirac-revoke-{}", random_id()));
         let host = crate::host::flaky::FlakyHost::new(&dir);
         let mut stored = stored_session(&homeserver, "DEVICE");
@@ -8390,28 +8393,29 @@ pub(super) mod tests {
             ..Default::default()
         };
 
+        // One after the other: at once, the second could get the writer first.
         let writer = session_writer(host.as_ref(), "slot");
         let held = writer.lock().await;
         let saving = tokio::spawn({
             let (host, kept, journal) = (host.clone(), kept.clone(), journal.clone());
             async move { save_carry(host.as_ref(), "slot", Some(&kept), journal).await }
         });
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!saving.is_finished(), "the carry wrote past the writer");
+        drop(held);
+        saving.await.unwrap().unwrap();
+
+        let held = writer.lock().await;
         let forgetting = tokio::spawn({
             let (host, kept) = (host.clone(), kept.clone());
             async move { forget_retired_keys(host.as_ref(), "slot", Some(&kept)).await }
         });
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        assert!(!saving.is_finished(), "the carry wrote past the writer");
         assert!(
-            kept_files.join("matrix-sdk-crypto.sqlite3").exists(),
+            !forgetting.is_finished() && kept_files.join("matrix-sdk-crypto.sqlite3").exists(),
             "the carry deleted keys past the writer"
         );
-        assert!(
-            !forgetting.is_finished(),
-            "the carry deleted past the writer"
-        );
         drop(held);
-        saving.await.unwrap().unwrap();
         forgetting.await.unwrap().unwrap();
         assert!(!kept_files.join("matrix-sdk-crypto.sqlite3").exists());
 

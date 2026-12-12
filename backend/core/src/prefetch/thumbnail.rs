@@ -842,8 +842,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_decompression_bomb_is_refused_from_its_header() {
-        // 100 000 × 100 000: 30 GB once decoded, a few dozen bytes sent.
-        let started = std::time::Instant::now();
+        // 100 000 × 100 000: 30 GB once decoded, a few dozen bytes sent. The
+        // picture's data is cut short: decoded, it would be `Undecodable`.
         assert!(matches!(
             make(&bomb(100_000, 100_000), 600, 800),
             Err(Refusal::TooLarge {
@@ -856,7 +856,6 @@ pub(crate) mod tests {
             make(&bomb(10_000, 10_000), 600, 800),
             Err(Refusal::TooLarge { .. })
         ));
-        assert!(started.elapsed() < std::time::Duration::from_millis(100));
     }
 
     #[test]

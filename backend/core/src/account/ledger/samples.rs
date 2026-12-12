@@ -156,6 +156,10 @@ pub(crate) struct Samples {
     /// offline, which Synapse and Continuwuity take as saying nothing, or on
     /// Tuwunel, which applies it to this device, what the sliding sync says.
     presence: Mutex<PresenceState>,
+    /// For tests: the next answer, once it came, tells the first and waits
+    /// for the second before it is taken in.
+    #[cfg(test)]
+    pub(super) answer_held: Mutex<Option<(std::sync::Arc<Notify>, std::sync::Arc<Notify>)>>,
 }
 
 impl Default for Samples {
@@ -166,6 +170,8 @@ impl Default for Samples {
             arrived: broadcast::channel(1024).0,
             nonce: AtomicU64::new(0),
             presence: Mutex::new(PresenceState::Offline),
+            #[cfg(test)]
+            answer_held: Mutex::default(),
         }
     }
 }
@@ -410,6 +416,14 @@ impl Samples {
         let asked = self.nonce.fetch_add(1, Ordering::SeqCst);
         let request = request(rooms, asked, presence);
         let response = client.send(request).await?;
+        #[cfg(test)]
+        {
+            let held = self.answer_held.lock().unwrap().take();
+            if let Some((came, go_on)) = held {
+                came.notify_one();
+                go_on.notified().await;
+            }
+        }
         let user = client
             .user_id()
             .map(ToString::to_string)

@@ -6928,6 +6928,9 @@ mod tests {
         };
         use serde_json::json;
 
+        /// Over ten thousand targets are applied: seconds alone, minutes on
+        /// a machine with much else to do. Only a failure runs it out.
+        const LONG: Duration = Duration::from_secs(300);
         const HALL: &str = "!hall:example.org";
         let answer_fresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let fresh = answer_fresh.clone();
@@ -7028,7 +7031,7 @@ mod tests {
         let applied = |id: &'static str| {
             let active = active.clone();
             async move {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                let deadline = tokio::time::Instant::now() + LONG;
                 while !active
                     .search_known_redacted(HALL, vec![id.to_owned()])
                     .await
@@ -7106,7 +7109,7 @@ mod tests {
         // Nothing known of $m5 once the room's target was applied: still
         // not this device's copy, as the invalidation's deletions are not
         // known one by one.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let deadline = tokio::time::Instant::now() + LONG;
         while active.search_repaired(HALL).await != Some(true) {
             assert!(tokio::time::Instant::now() < deadline, "not invalidated");
             sleep(Duration::from_millis(25)).await;

@@ -13,6 +13,7 @@ use matrix_sdk::{
     test_utils::mocks::MatrixMockServer,
 };
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use super::{Book, Counting, Driver, Hold, ReadHere, Scope, drive};
 use crate::account::unread::{self, Counts, Rules, Unknown};
@@ -589,8 +590,7 @@ impl Lab {
         threads: Value,
         receipts: Vec<Value>,
     ) {
-        self.answer_sample(Duration::ZERO, head, main, threads, receipts)
-            .await;
+        self.answer_sample(head, main, threads, receipts).await;
         self.book
             .samples
             .fetch(&self.client, std::slice::from_ref(&self.room_id))
@@ -599,29 +599,28 @@ impl Lab {
     }
 
     /// The same in a task of its own, given back with the request sent and
-    /// its answer on its way.
-    async fn sample_aside(&self, head: &str, main: (u64, u64)) -> tokio::task::JoinHandle<()> {
-        self.answer_sample(
-            Duration::from_secs(1),
-            head,
-            Some(main),
-            json!({}),
-            Vec::new(),
-        )
-        .await;
+    /// its answer not taken in: that waits for the `Notify`.
+    async fn sample_aside(
+        &self,
+        head: &str,
+        main: (u64, u64),
+    ) -> (tokio::task::JoinHandle<()>, Arc<Notify>) {
+        self.answer_sample(head, Some(main), json!({}), Vec::new())
+            .await;
+        let (came, go_on) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        *self.book.samples.answer_held.lock().unwrap() = Some((came.clone(), go_on.clone()));
         let (book, client, room_id) =
             (self.book.clone(), self.client.clone(), self.room_id.clone());
         let sample = tokio::spawn(async move {
             book.samples.fetch(&client, &[room_id]).await.unwrap();
         });
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        sample
+        came.notified().await;
+        (sample, go_on)
     }
 
-    /// Has the homeserver answer the next sample so, after `delay`.
+    /// Has the homeserver answer the next sample so.
     async fn answer_sample(
         &self,
-        delay: Duration,
         head: &str,
         main: Option<(u64, u64)>,
         threads: Value,
@@ -656,7 +655,6 @@ impl Lab {
         self.server
             .mock_sync()
             .set_presence("offline")
-            .with_delay(delay)
             .ok_json(json!({
                 "next_batch": "sample",
                 "rooms": { "join": { self.room_id.as_str(): room } },
@@ -1575,12 +1573,12 @@ async fn r4_a_floor_ends_once_the_homeserver_counts_the_room_again() {
 #[tokio::test]
 async fn r4_a_sample_on_its_way_answers_no_later_wish() {
     let mut lab = floored_dm().await;
-    let sample = lab.sample_aside("$three", (5, 0)).await;
+    let (sample, go_on) = lab.sample_aside("$three", (5, 0)).await;
     // A message comes while the homeserver answers.
     let four = lab.message("$four");
     lab.sync(vec![four], (4, 0)).await;
     assert_eq!(all_shown(&lab, &lab.count().await).0, 5);
-    assert!(!sample.is_finished());
+    go_on.notify_one();
     sample.await.unwrap();
     assert!(lab.sample_wanted(), "the wish was taken as answered");
     assert_eq!(all_shown(&lab, &lab.count().await).0, 5);

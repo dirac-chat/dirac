@@ -4038,20 +4038,28 @@ mod tests {
             assert_eq!(feed.try_recv().unwrap().event_id, format!("$msg-{n}"));
         }
         let first = event_id!("$msg-0").to_owned();
-        let outcome = active
-            .told_already(
-                &first,
-                &room_id!("!push:example.org").to_owned(),
-                &active.pushes.order.admit(None),
-                Instant::now() + Duration::from_secs(2),
-            )
-            .await;
-        let again = feed.try_recv().expect("told again");
+        let (room, place) = (
+            room_id!("!push:example.org").to_owned(),
+            active.pushes.order.admit(None),
+        );
+        // It waits to be acknowledged until the deadline: past being told
+        // again there is nothing more to see.
+        let again = {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            let replaying = active.told_already(&first, &room, &place, deadline);
+            tokio::select! {
+                biased;
+                again = feed.recv() => again.expect("told again"),
+                outcome = replaying => panic!("not told again: {outcome:?}"),
+            }
+        };
         assert_eq!(again.event_id, "$msg-0");
         assert_eq!(again.content["body"], "message 0");
         // Nobody acknowledges here: not done with.
+        let deadline = Instant::now();
+        let outcome = active.acknowledged(&first, deadline).await;
         assert!(
-            matches!(&outcome, Some(PushOutcome::Failed(e)) if e.code == ErrorCode::Cancelled),
+            matches!(&outcome, PushOutcome::Failed(e) if e.code == ErrorCode::Cancelled),
             "{outcome:?}"
         );
         account.shutdown().await;

@@ -1760,7 +1760,7 @@ mod tests {
     };
     use serde_json::json;
 
-    use super::{Newest, RoomId, Told, is_mute, take_sent};
+    use super::{Newest, RoomId, Told, held_notification_was_read, is_mute, take_sent};
 
     /// A banner waiting to be shown whose event left the cache is shown only
     /// for what the homeserver gives now: not for someone the account ignored
@@ -1980,7 +1980,21 @@ mod tests {
         })
         .await
         .expect("both notifications were judged after the key arrived");
-        let notice = feed.try_recv().expect("the surviving message notifies");
+        let told = feed.try_recv();
+        if told.is_err() {
+            // What decides whether it notifies, as it is now.
+            let current = cache_handles.0.find_event(event_id!("$survivor")).await;
+            let current = current.unwrap().unwrap();
+            panic!(
+                "the surviving message notifies: {told:?}; the room is {:?} and {:?}, \
+                 it would notify now: {}, it was read: {}",
+                room.state(),
+                room.encryption_state(),
+                super::notice(&active, &room, &current).await.is_some(),
+                held_notification_was_read(&room, &current).await,
+            );
+        }
+        let notice = told.unwrap();
         assert_eq!(notice.event_id, event_id!("$survivor").as_str());
         assert_eq!(notice.shield, None);
         assert_eq!(notice.content["body"], "keep this");
