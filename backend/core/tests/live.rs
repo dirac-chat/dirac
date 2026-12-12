@@ -21234,6 +21234,7 @@ async fn unread_counts_follow_the_rules() {
     // at once.
     let full = Some((AWAY, AWAY, AWAY, false));
     let mut seen: [Vec<(u64, u64, u64)>; 2] = [Vec::new(), Vec::new()];
+    let mut last_seen = None;
     ui.until("every message written while away to count", |ui| {
         let r = ui.replica(rooms);
         let now = [unread_of(r, &plain), unread_of(r, &secret)];
@@ -21249,6 +21250,12 @@ async fn unread_counts_follow_the_rules() {
         // that it is unread.
         let yard_unread =
             unread_of(r, &yard).is_some_and(|(messages, _, _, muted)| messages > 0 && muted);
+        // What it waits for, should it never come.
+        let state = (now, unread_of(r, &yard));
+        if last_seen.as_ref() != Some(&state) {
+            eprintln!("{:?} on: {state:?}", back.elapsed());
+            last_seen = Some(state);
+        }
         (now == [full, full] && yard_unread).then_some(())
     })
     .await;
