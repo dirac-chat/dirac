@@ -1262,7 +1262,8 @@ const cases = async (holder, sender) => {
   await isRead(page, other, directOther, tapped, 'tap');
 
   // Opened from the launcher, not into this room: nothing of it is read.
-  // The account's other chat is the last room shown.
+  // The account's other chat is the last room shown, also when Android ends
+  // the app right after it opened.
   await openRoom(page, elsewhereOther);
   await closeIfRunning();
   const unseen = await writer.send(directOther, 'Sent while you look elsewhere');

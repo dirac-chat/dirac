@@ -15,6 +15,7 @@ import {
   onStartWait,
   startBackend,
 } from '../state/backend';
+import { restoreLastPaths } from '../pages/lastPathStore';
 import { SessionLeftNotice } from './SessionLeftNotice';
 import { AlreadySignedInNotice } from './AlreadySignedInNotice';
 import { BackendFrozenNotice } from './BackendFrozenNotice';
@@ -58,8 +59,8 @@ export function BackendLoader({ fallback, error, children }: BackendLoaderProps)
 
   const load = useCallback(() => {
     setState({ status: 'loading' });
-    startBackend().then(
-      (backend) => setState({ status: 'ready', backend }),
+    Promise.all([startBackend(), restoreLastPaths()]).then(
+      ([backend]) => setState({ status: 'ready', backend }),
       (err) =>
         setState({ status: 'error', error: err instanceof Error ? err : new Error(String(err)) })
     );
