@@ -329,6 +329,8 @@ pub(crate) struct Active {
     pub membership_actions: std::sync::Mutex<std::collections::HashMap<OwnedRoomId, u64>>,
     /// What the checks of the account's membership keep between them.
     pub membership_checks: std::sync::Mutex<reconcile::Checks>,
+    /// See `reconcile::Witnessed`.
+    pub(crate) witnessed: std::sync::Mutex<reconcile::Witnessed>,
     /// Held while a check records the homeserver's answer, through the last
     /// write that follows it, and through a join, leave or forget: the
     /// account stopping waits for those under way, and none starts after.

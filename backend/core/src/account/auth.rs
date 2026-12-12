@@ -3455,6 +3455,7 @@ impl Inner {
             resets_done: Default::default(),
             membership_actions: Default::default(),
             membership_checks: Default::default(),
+            witnessed: Default::default(),
             membership_writes: Default::default(),
             ended: eyeball::SharedObservable::new(false),
             unreachable: eyeball::SharedObservable::new(None),

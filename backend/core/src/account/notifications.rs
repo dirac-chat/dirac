@@ -322,27 +322,7 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
             };
             if event_type != ENCRYPTED {
                 super::rings::observe(active, room_id, event.raw());
-                let Some(notification) = notice(active, &room, event).await else {
-                    judged_unless_unheard(active, event, None);
-                    continue;
-                };
-                // The user may be reading the room on another device: told
-                // only once its read had a moment to come, apart, so that
-                // no other room waits.
-                if let Some(waiting) = active.waits_elsewhere(room_id) {
-                    let (active, room, event) = (active.clone(), room.clone(), event.clone());
-                    spawn(async move {
-                        let telling = if active.wait_elsewhere(&room, &event, &waiting).await {
-                            None
-                        } else {
-                            tell_unread(&active, &room, &event, notification).await
-                        };
-                        judged_unless_unheard(&active, &event, telling);
-                    });
-                    continue;
-                }
-                let telling = tell_unread(active, &room, event, notification).await;
-                judged_unless_unheard(active, event, telling);
+                announce_readable(active, &room, event).await;
                 continue;
             }
             let Some(event_id) = event.event_id().map(ToOwned::to_owned) else {
@@ -441,6 +421,75 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                 }
             });
         }
+    }
+}
+
+/// Announces an event that can be read, if it notifies by the rules.
+async fn announce_readable(active: &Arc<Active>, room: &Room, event: &TimelineEvent) {
+    let Some(notification) = notice(active, room, event).await else {
+        judged_unless_unheard(active, event, None);
+        return;
+    };
+    // The user may be reading the room on another device: told only once its
+    // read had a moment to come, apart, so that no other room waits.
+    if let Some(waiting) = active.waits_elsewhere(room.room_id()) {
+        let (active, room, event) = (active.clone(), room.clone(), event.clone());
+        spawn(async move {
+            let telling = if active.wait_elsewhere(&room, &event, &waiting).await {
+                None
+            } else {
+                tell_unread(&active, &room, &event, notification).await
+            };
+            judged_unless_unheard(&active, &event, telling);
+        });
+        return;
+    }
+    let telling = tell_unread(active, room, event, notification).await;
+    judged_unless_unheard(active, event, telling);
+}
+
+/// Announces, of events read from the homeserver after a join
+/// (`Active::read_after_join`), oldest first, those no sync brought, as
+/// [`announce`] does; a sync that brings one later finds it told. Rings are
+/// the read's own.
+pub(super) async fn announce_read(active: &Arc<Active>, room: &Room, events: &[TimelineEvent]) {
+    for event in events {
+        let Some(id) = event.event_id().map(ToOwned::to_owned) else {
+            continue;
+        };
+        {
+            let told = active.told.lock().unwrap();
+            if told.judged.contains(&id) || told.settled.contains(&id) || told.was_told(&id) {
+                continue;
+            }
+        }
+        let encrypted = |event: &TimelineEvent| {
+            event
+                .raw()
+                .get_field::<String>("type")
+                .ok()
+                .flatten()
+                .as_deref()
+                == Some(ENCRYPTED)
+        };
+        if !encrypted(event) {
+            announce_readable(active, room, event).await;
+            continue;
+        }
+        // Its key can come a moment later, as in `announce`; the device may
+        // hold no copy of the event in its cache.
+        let (active, room, raw) = (active.clone(), room.clone(), event.raw().clone());
+        spawn(async move {
+            for _ in 0..KEY_WAIT_TRIES {
+                if let Ok(event) = room.decrypt_event(raw.cast_ref_unchecked(), None).await
+                    && !encrypted(&event)
+                {
+                    announce_readable(&active, &room, &event).await;
+                    return;
+                }
+                sleep(KEY_WAIT_STEP).await;
+            }
+        });
     }
 }
 

@@ -96,6 +96,11 @@ pub(super) fn announces(state: &RoomListState) -> bool {
 }
 
 impl Active {
+    /// Whether what the sync brings now is news (`announces`).
+    pub(super) fn announcing(&self) -> bool {
+        announces(&self.sync.room_list_service().state().get())
+    }
+
     /// Waits until the first sync response of this run has been applied,
     /// and with it everything the homeserver has that the store had not.
     /// Never returns while the homeserver cannot be reached.

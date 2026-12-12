@@ -23,11 +23,17 @@
 //! Continuwuity sends neither as news. So the events since the join are handed
 //! on the same way; one a sync brought as well is taken in once.
 //!
-//! Messages and everything else stay unannounced: what a sync delivers is
-//! announced as before, and a join the sync never brought is put on the
-//! sync's record (`notifications::Newest`), as the sync would have, so that
-//! a sync bringing the room's latest events again announces nothing from
-//! before the join. Nothing here writes a read position or counts anything.
+//! So is a message since the join, when the join was made while this run was
+//! in contact with the homeserver (`reconcile::Witnessed`): it is announced as one a
+//! sync brings is, by the same rules and once (`notifications::announce_read`).
+//! One since a join of before that came while Dirac was closed or cut off,
+//! which is not announced from any room.
+//!
+//! Everything from before the join stays unannounced, and a join the sync
+//! never brought is put on the sync's record (`notifications::Newest`), as
+//! the sync would have, so that a sync bringing the room's latest events
+//! again announces nothing from before the join. Nothing here writes a read
+//! position or counts anything.
 //!
 //! Nothing is handed on once the room is no longer joined by this device's
 //! own rules (in doubt, left, kicked, banned, or left and joined again by
@@ -54,7 +60,11 @@ use matrix_sdk::{
 };
 use serde_json::Value;
 
-use super::{Active, notifications::Newest, rings::RING_TYPES};
+use super::{
+    Active,
+    notifications::{Newest, announce_read},
+    rings::RING_TYPES,
+};
 
 /// How many events from before the join are read at most.
 const LOOK_BACK: usize = 20;
@@ -80,8 +90,8 @@ pub(crate) enum Join {
     /// it was asked for.
     Local { since: u64 },
     /// A join made elsewhere that no sync told of: the homeserver said so
-    /// when it was asked.
-    Found,
+    /// when it was asked. `witnessed`: it was made in this run.
+    Found { witnessed: bool },
 }
 
 /// The reads under way and the joins read.
@@ -144,10 +154,18 @@ impl Active {
             reading.insert(room_id.to_owned(), actions.clone());
             actions
         };
+        let news = match &join {
+            // A room's join also comes with the first response that has the
+            // room, which for most rooms is a while after the run's start.
+            Join::Seen(_) => self.join_witnessed(room_id) && self.announcing(),
+            Join::Local { .. } => self.announcing(),
+            Join::Found { witnessed } => *witnessed && self.announcing(),
+        };
         let active = self.clone();
         let room_id = room_id.to_owned();
         self.keep(spawn(async move {
-            if let Err(error) = active.read_room_after_join(&room_id, &join, &actions).await {
+            let read = active.read_room_after_join(&room_id, &join, news, &actions);
+            if let Err(error) = read.await {
                 tracing::debug!(
                     room = %room_id,
                     %error.message,
@@ -171,6 +189,7 @@ impl Active {
         self: &Arc<Self>,
         room_id: &RoomId,
         join: &Join,
+        news: bool,
         actions: &Arc<AtomicU64>,
     ) -> crate::error::Result<()> {
         use crate::error::Context;
@@ -299,6 +318,10 @@ impl Active {
             .await;
         for event in &events {
             self.take_ring(&room, event, actions).await;
+        }
+        if news {
+            let since: Vec<TimelineEvent> = since.iter().rev().cloned().collect();
+            announce_read(self, &room, &since).await;
         }
         Ok(())
     }
@@ -477,7 +500,7 @@ fn is_this_join(event: &TimelineEvent, me: &str, join: &Join) -> bool {
             .flatten()
             .is_some_and(|ts| ts.saturating_add(CLOCKS_DIFFER_MS) >= *since),
         // The newest join there is the one that holds.
-        Join::Found => true,
+        Join::Found { .. } => true,
     }
 }
 

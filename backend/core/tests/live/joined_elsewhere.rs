@@ -14,6 +14,10 @@ const JOINED_ACCOUNTS: std::ops::Range<usize> = 61..67;
 /// which Matrix gives clients no way to prevent.
 pub(super) const INVITED_CALL_ACCOUNTS: std::ops::Range<usize> = 67..69;
 
+/// The test accounts of the test of messages right after a join, for the
+/// same reason.
+const FIRST_MESSAGES_ACCOUNTS: std::ops::Range<usize> = 69..71;
+
 impl OtherClient {
     /// A request as another client makes it, which must succeed.
     async fn ask(&self, method: Method, path: &str, body: Value) -> Value {
@@ -33,6 +37,18 @@ impl OtherClient {
         let body = json_of(answer).await;
         assert!(status.is_success(), "{path}: {status} {body}");
         body
+    }
+
+    /// Sends a message, which the homeserver took when this returns.
+    async fn say(&self, room_id: &str, text: &str) -> String {
+        let path = format!(
+            "/rooms/{}/send/m.room.message/{}",
+            urlencode(room_id),
+            dirac_core::util::random_id()
+        );
+        let content = json!({ "msgtype": "m.text", "body": text });
+        let sent = self.ask(Method::PUT, &path, content).await;
+        sent["event_id"].as_str().expect("an event").to_owned()
     }
 
     /// Makes a direct chat and invites `user` to it.
@@ -298,6 +314,152 @@ async fn direct_chats_accepted_at_once_all_stay_direct() {
                 "round {round}: {chat} lost its mark: {marked:?}"
             );
         }
+    }
+
+    backend.shutdown().await;
+    drop(ui);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What someone writes right after the account accepted their invitation on
+/// another device is announced here once, as any message is: also what came
+/// before this device knew of the join. What they wrote before it is not,
+/// and neither is what came while Dirac was closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_right_after_an_invitation_accepted_elsewhere_is_announced() {
+    use std::time::Duration;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= FIRST_MESSAGES_ACCOUNTS.end,
+        "this test needs accounts of its own"
+    );
+    let dir = data_dir("first-messages");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(
+        &mut ui,
+        &homeserver,
+        &accounts[FIRST_MESSAGES_ACCOUNTS.start],
+    )
+    .await;
+    let mut rules = p::notifications::UnreadRules::default();
+    rules.defaults.room = p::notifications::MessageLevel::NotifyLoud;
+    ui.request::<p::NotificationsSetRules>(Some(&me), rules.clone())
+        .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let told = ui
+        .subscribe::<p::Notifications>(
+            Some(&me),
+            p::notifications::NotificationsParams { acknowledges: None },
+        )
+        .await;
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the first sync", |r| {
+        (r.value["roomListLoaded"] == true && r.value["sync"] == "running").then_some(())
+    })
+    .await;
+    let phone = OtherClient::login(&homeserver, &accounts[FIRST_MESSAGES_ACCOUNTS.start]).await;
+    let friend =
+        OtherClient::login(&homeserver, &accounts[FIRST_MESSAGES_ACCOUNTS.start + 1]).await;
+    let count = |r: &Replica, id: &str| r.values.iter().filter(|v| v["eventId"] == id).count();
+
+    let mut quiet = Vec::new();
+    let mut heard = Vec::new();
+    let mut joined_before = String::new();
+    for round in 0..8u64 {
+        let room_id = friend.chat_with(&me).await;
+        joined_before.clone_from(&room_id);
+        quiet.push(friend.say(&room_id, "before you came").await);
+        if round % 2 == 0 {
+            ui.wait(rooms, "the invitation", |r| {
+                (r.keyed.get(&room_id)?["membership"] == "invited").then_some(())
+            })
+            .await;
+        }
+        tokio::time::sleep(Duration::from_millis(round * 40)).await;
+        phone.join(&room_id).await;
+        let mut sent = Vec::new();
+        for wait in [0, 150 + round * 20, 400, 900] {
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            let text = format!("round {round}, {wait} ms later");
+            sent.push((friend.say(&room_id, &text).await, text));
+        }
+        let last = std::time::Instant::now();
+        for (id, text) in &sent {
+            ui.until_within(Duration::from_secs(20), text, |ui| {
+                (count(ui.replica(told), id) > 0).then_some(())
+            })
+            .await;
+        }
+        eprintln!("round {round}: all four told after {:?}", last.elapsed());
+        heard.extend(sent);
+    }
+    // Long enough for a second telling, or one of what is no news.
+    let until = std::time::Instant::now() + Duration::from_secs(4);
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        ui.pump(left).await;
+    }
+    for (id, text) in &heard {
+        assert_eq!(count(ui.replica(told), id), 1, "{text}");
+    }
+    for id in &quiet {
+        assert_eq!(count(ui.replica(told), id), 0, "told from before the join");
+    }
+
+    // While Dirac is closed: no news once it starts.
+    let known = friend.chat_with(&me).await;
+    ui.wait(rooms, "the invitation", |r| {
+        (r.keyed.get(&known)?["membership"] == "invited").then_some(())
+    })
+    .await;
+    backend.shutdown().await;
+    drop(ui);
+    drop(backend);
+    let unknown = friend.chat_with(&me).await;
+    let mut closed = Vec::new();
+    for room_id in [&known, &unknown] {
+        phone.join(room_id).await;
+    }
+    for room_id in [&joined_before, &known, &unknown] {
+        closed.push(friend.say(room_id, "while you were away").await);
+    }
+    // More rooms than the first response after a start brings, all newer:
+    // those three come a while later, each with its join.
+    for n in 0..30 {
+        let made = json!({ "name": format!("Shelf {n}"), "preset": "private_chat" });
+        phone.ask(Method::POST, "/createRoom", made).await;
+    }
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    ui.request::<p::NotificationsSetRules>(Some(&me), rules)
+        .await;
+    let told = ui
+        .subscribe::<p::Notifications>(
+            Some(&me),
+            p::notifications::NotificationsParams { acknowledges: None },
+        )
+        .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    for room_id in [&known, &unknown] {
+        ui.until_within(Duration::from_secs(20), "the room joined meanwhile", |ui| {
+            (ui.replica(rooms).keyed.get(room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(8);
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        ui.pump(left).await;
+    }
+    for id in &closed {
+        assert_eq!(
+            count(ui.replica(told), id),
+            0,
+            "told from while it was closed"
+        );
     }
 
     backend.shutdown().await;

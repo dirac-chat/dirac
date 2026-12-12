@@ -265,6 +265,27 @@ impl Checks {
     }
 }
 
+/// What tells that a join the homeserver names was made while this run was in
+/// contact with it, and not before: what was written in the room since is
+/// news then. Forgotten whenever the sync loses the homeserver.
+#[derive(Default)]
+pub(crate) struct Witnessed {
+    /// The rooms the account was in when the homeserver was first asked:
+    /// any other join came after that.
+    joined_then: Option<BTreeSet<OwnedRoomId>>,
+    /// That question is under way ([`Active::witness_now`]).
+    asking: bool,
+}
+
+impl Witnessed {
+    /// Whether a join of the room found now was made since.
+    fn join(&self, room_id: &RoomId) -> bool {
+        self.joined_then
+            .as_ref()
+            .is_some_and(|then| !then.contains(room_id))
+    }
+}
+
 /// What one pass did.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Pass {
@@ -412,6 +433,51 @@ impl Active {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn witnessed(&self) -> std::sync::MutexGuard<'_, Witnessed> {
+        self.witnessed
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whether a join of the room found or brought now was made in this run
+    /// (`Witnessed`).
+    pub(super) fn join_witnessed(&self, room_id: &RoomId) -> bool {
+        self.witnessed().join(room_id)
+    }
+
+    /// Takes the homeserver's list of joined rooms as how the account stood
+    /// when this run came into contact with it, unless there is one.
+    fn witness(&self, joined: &BTreeSet<OwnedRoomId>) {
+        if !self.offline() {
+            self.witnessed()
+                .joined_then
+                .get_or_insert_with(|| joined.clone());
+        }
+    }
+
+    /// Asks for that list ([`Self::witness`]); the next pass brings it if
+    /// this fails.
+    async fn witness_now(&self) {
+        if self.offline() || self.checks().is_limited() {
+            return;
+        }
+        {
+            let mut witnessed = self.witnessed();
+            if witnessed.joined_then.is_some() || witnessed.asking {
+                return;
+            }
+            witnessed.asking = true;
+        }
+        let answer = self.joined_on_server().await;
+        match answer {
+            Ok(joined) => self.witness(&joined),
+            Err(error) => {
+                tracing::debug!(%error.message, "could not ask which rooms the account is in");
+            }
+        }
+        self.witnessed().asking = false;
+    }
+
     /// Whether the sync has lost the homeserver.
     fn offline(&self) -> bool {
         matches!(self.sync.state().get(), SyncState::Offline)
@@ -500,7 +566,8 @@ impl Active {
                     self.ensure_own_membership(room).await;
                     self.resend_after_restore(room).await;
                     // Made where no sync told of it, nor of what came then.
-                    self.read_after_join(room_id, super::joined::Join::Found);
+                    let witnessed = self.join_witnessed(room_id);
+                    self.read_after_join(room_id, super::joined::Join::Found { witnessed });
                 }
             }
             return Ok(Settled::Recorded(before, after));
@@ -572,6 +639,7 @@ impl Active {
             .collect();
 
         let server = self.joined_on_server().await?;
+        self.witness(&server);
         let mut pass = Pass::default();
         for (room, state) in &rooms {
             let listed = server.contains(room.room_id());
@@ -648,7 +716,8 @@ impl Active {
                 for _ in 0..ARRIVAL_STEPS {
                     let here = active.client.get_room(&room_id);
                     if here.is_some_and(|room| room.state() == RoomState::Joined) {
-                        active.read_after_join(&room_id, super::joined::Join::Found);
+                        let witnessed = active.join_witnessed(&room_id);
+                        active.read_after_join(&room_id, super::joined::Join::Found { witnessed });
                         return;
                     }
                     active
@@ -901,6 +970,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
             return;
         }
     };
+    active.witness_now().await;
     let mut urgent = rooms_missing(&active, count, None);
     let mut next = Instant::now() + if urgent { NUDGE } else { SETTLE };
     loop {
@@ -991,8 +1061,18 @@ pub(super) async fn doubt_task(active: Arc<Active>) {
                 Err(RecvError::Closed) => return,
             },
             state = states.next() => match state {
-                Some(state) if back_online(&mut offline, &state) => active.sweep_memberships(),
-                Some(_) => {}
+                Some(state) => {
+                    if matches!(state, SyncState::Offline) {
+                        active.witnessed().joined_then = None;
+                    }
+                    if back_online(&mut offline, &state) {
+                        active.sweep_memberships();
+                        let joined = active.clone();
+                        active.keep(matrix_sdk::executor::spawn(async move {
+                            joined.witness_now().await
+                        }));
+                    }
+                }
                 None => return,
             },
         }
@@ -1349,6 +1429,14 @@ mod tests {
                 .collect()
         }
 
+        /// [`Self::asked`] without the list of joined rooms, which an account
+        /// started again asks for by itself (`witness_now`).
+        fn asked_of_rooms(&self) -> Vec<String> {
+            let mut asked = self.asked();
+            asked.retain(|line| line != "joined_rooms");
+            asked
+        }
+
         /// Whether nothing but reads went out since the setup, the client's
         /// own upkeep aside.
         fn only_reads(&self) -> bool {
@@ -1501,6 +1589,9 @@ mod tests {
                 {
                     (200, json!({}))
                 } else if path == "/_matrix/client/v3/joined_rooms" {
+                    if set_up.load(SeqCst) {
+                        return Some(listing(&[]));
+                    }
                     joined(lists.fetch_add(1, SeqCst))
                 } else if path.contains("/typing/") {
                     (
@@ -1523,6 +1614,17 @@ mod tests {
         // The sync has nothing to sync here; failing, it would take the
         // account offline and back every moment.
         assert!(crate::account::stop_sync(&active.sync).await);
+        // What the account asks by itself as it starts (`witness_now`) is
+        // answered here, and not asked again in the test.
+        let then: BTreeSet<_> = rooms.iter().map(|id| RoomId::parse(*id).unwrap()).collect();
+        until("the question at the start to be answered", || {
+            let mut witnessed = active.witnessed();
+            if !witnessed.asking {
+                witnessed.joined_then = Some(then.clone());
+            }
+            !witnessed.asking
+        })
+        .await;
         *log_here.lock().unwrap() = Some(log.clone());
         log.lock().unwrap().clear();
         setting_up.store(false, SeqCst);
@@ -2632,7 +2734,7 @@ mod tests {
             f.room(HALL).membership_doubt().is_none() && f.room(YARD).state() == RoomState::Joined
         })
         .await;
-        let mut asked = f.asked();
+        let mut asked = f.asked_of_rooms();
         asked.sort();
         assert_eq!(asked, ["ask hall", "ask yard"]);
         f.end().await;
@@ -2666,7 +2768,7 @@ mod tests {
         })
         .await;
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
-        assert_eq!(f.asked(), ["ask hall"]);
+        assert_eq!(f.asked_of_rooms(), ["ask hall"]);
         f.end().await;
     }
 
