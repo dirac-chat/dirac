@@ -926,8 +926,9 @@ static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLo
 /// Where the app was started by itself as the worker that makes thumbnails
 /// (`dirac_core::prefetch::thumbnail`), runs that and ends the process.
 /// Called before anything else, so that nothing of the app has started: the
-/// worker shuts itself in, and what it may not do kills it.
-#[cfg(target_os = "linux")]
+/// worker shuts itself in, and may do next to nothing from then on. On
+/// Windows the worker is another program (`process::thumbnail_worker`).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn run_as_thumbnail_worker() {
     if let Some(ended) = dirac_core::prefetch::thumbnail::run_as_worker(std::env::args_os()) {
         // Not `exit`: what the app's libraries do at the end of a process

@@ -202,10 +202,9 @@ impl Server {
             store_key::upgrade(&config.data_dir, &root, key)?;
             host.open_prefetch()?;
         }
-        // The worker shuts itself in on Linux only
-        // (`dirac_core::prefetch::thumbnail`): elsewhere none is started.
         // Started as this very program, which an upgrade of the file on
-        // disk does not change.
+        // disk does not change. A server runs on Linux; elsewhere, for
+        // development, it starts none.
         #[cfg(target_os = "linux")]
         if let Some(prefetch) = dirac_core::host::Host::prefetch(host.as_ref()) {
             prefetch

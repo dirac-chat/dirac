@@ -1,0 +1,52 @@
+[package]
+name = "dirac-thumbnails"
+description = "Thumbnails of pictures others sent, made in a process that can do nothing else"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Starting workers and talking to them (`start`), which the backend does. The
+# worker itself needs none of it.
+start = ["dep:tokio"]
+
+[[bin]]
+name = "dirac-thumbnails"
+path = "src/main.rs"
+
+[[test]]
+name = "worker"
+required-features = ["start"]
+
+[dependencies]
+# The four formats it decodes only: the version the desktop app's clipboard
+# already brings.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+tokio = { version = "1", default-features = false, features = ["fs", "io-util", "macros", "process", "rt", "time"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Security_Isolation",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_JobObjects",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Pipes",
+  "Win32_System_Registry",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+dirac-thumbnails = { path = ".", features = ["start"] }
+tokio = { version = "1", default-features = false, features = ["macros", "rt-multi-thread"] }

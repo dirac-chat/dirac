@@ -15,6 +15,15 @@ rust-version = "1.96"
 name = "dirac_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# What makes thumbnails on Windows, where it is confined before it starts and
+# could load none of what the app links (backend/thumbnails). On Linux and
+# macOS the app is its own worker. The features of `tauri.windows.conf.json`
+# build and bundle it.
+[[bin]]
+name = "dirac-thumbnails"
+path = "src/bin/dirac-thumbnails.rs"
+required-features = ["thumbnail-program"]
+
 [build-dependencies]
 # The minor versions of tauri, tauri-build and @tauri-apps/api move in
 # lockstep: `tauri build` refuses to run when tauri and the api package differ.
@@ -33,6 +42,7 @@ tauri-plugin-http = { version = "2.9.0", features = ["socks"] }
 tauri-plugin-opener = "2.7.3"
 # The backend, run in this process: the Matrix side of the app.
 dirac-host-tauri = { path = "../backend/host-tauri" }
+dirac-thumbnails = { path = "../backend/thumbnails" }
 # What the backend and the Matrix SDK log goes to stderr, filtered by
 # RUST_LOG (warnings and errors by default).
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -127,6 +137,8 @@ default = ["custom-protocol"]
 # this feature is used for production builds where `frontendDist` points to the filesystem
 # DO NOT remove this
 custom-protocol = ["tauri/custom-protocol"]
+# The thumbnail worker as a program of its own: Windows only.
+thumbnail-program = []
 # The macOS test build's screen capture probe (src/capture_probe.rs). Never in
 # a release: only `tauri.macos-test.conf.json` builds turn it on.
 capture-probe = []

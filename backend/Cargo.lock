@@ -1505,6 +1505,7 @@ dependencies = [
  "dirac-core",
  "dirac-index",
  "dirac-protocol",
+ "dirac-thumbnails",
  "emojis",
  "eyeball",
  "eyeball-im",
@@ -1512,7 +1513,6 @@ dependencies = [
  "getrandom 0.4.3",
  "h2",
  "hmac 0.13.0",
- "image",
  "js-sys",
  "libc",
  "matrix-sdk",
@@ -1676,6 +1676,17 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
+]
+
+[[package]]
+name = "dirac-thumbnails"
+version = "0.0.0"
+dependencies = [
+ "dirac-thumbnails",
+ "image",
+ "libc",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

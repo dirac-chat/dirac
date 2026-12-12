@@ -480,10 +480,8 @@ impl Process {
 /// Offers the media pre-fetch, held back while the computer is on a metered
 /// connection or its battery. It runs while the app does, in the tray too.
 /// Nothing else depends on it: where its store does not open, the app goes
-/// without it. Thumbnails of encrypted pictures are made on Linux, by a worker
-/// process of this very program ([`crate::run_as_thumbnail_worker`]), while
-/// the stores have a key (`Service::thumbnail_worker`); elsewhere nothing
-/// confines such a worker.
+/// without it. It makes thumbnails of encrypted pictures where there is a
+/// program to make them ([`thumbnail_worker`]).
 #[cfg(desktop)]
 fn open_prefetch(host: &DirHost) {
     if host.prefetch().is_some() {
@@ -493,15 +491,33 @@ fn open_prefetch(host: &DirHost) {
         Ok(()) => {
             if let Some(prefetch) = host.prefetch() {
                 crate::conditions::follow(&prefetch);
-                // This program also after an update replaced its file.
-                #[cfg(target_os = "linux")]
-                prefetch.set_thumbnail_worker(
-                    "/proc/self/exe",
-                    [dirac_core::prefetch::thumbnail::WORKER],
-                );
+                match thumbnail_worker() {
+                    Ok(program) => prefetch
+                        .set_thumbnail_worker(program, [dirac_core::prefetch::thumbnail::WORKER]),
+                    Err(error) => tracing::warn!(%error, "no thumbnails are made here"),
+                }
             }
         }
         Err(error) => tracing::error!(%error, "the media pre-fetch is not available"),
+    }
+}
+
+/// The program that runs as the thumbnail worker (`dirac_thumbnails`): this
+/// very one ([`crate::run_as_thumbnail_worker`]), but on Windows, where it is
+/// confined before it starts and could load none of what this program links,
+/// a small one of its own in the same folder.
+#[cfg(desktop)]
+fn thumbnail_worker() -> std::io::Result<std::path::PathBuf> {
+    // This program also after an update replaced its file.
+    #[cfg(target_os = "linux")]
+    return Ok("/proc/self/exe".into());
+    #[cfg(not(any(target_os = "linux", windows)))]
+    return std::env::current_exe();
+    #[cfg(windows)]
+    {
+        let program = std::env::current_exe()?.with_file_name("dirac-thumbnails.exe");
+        std::fs::metadata(&program)?;
+        Ok(program)
     }
 }
 

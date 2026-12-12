@@ -25,7 +25,7 @@ use matrix_sdk::{
         events::{
             AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
             room::{
-                EncryptedFileHash, EncryptedFileHashAlgorithm, MediaSource,
+                EncryptedFileHash, EncryptedFileHashAlgorithm, EncryptedFileInfo, MediaSource,
                 encrypted::OriginalSyncRoomEncryptedEvent,
                 member::{MembershipState, SyncRoomMemberEvent},
                 message::{MessageType, OriginalSyncRoomMessageEvent},
@@ -42,10 +42,13 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, broadcast, mpsc};
 
 use super::Active;
-use crate::prefetch::{
-    Format, Meta, Pool, Put,
-    gate::Outcome,
-    service::{Flight, Homeserver, RoomChoice, Service, Settings, flight_key, now_ms},
+use crate::{
+    prefetch::{
+        Format, Meta, Pool, Put,
+        gate::Outcome,
+        service::{Flight, Homeserver, RoomChoice, Service, Settings, flight_key, now_ms},
+    },
+    store_key::StoreKey,
 };
 
 /// The size the timeline asks homeserver thumbnails at (300 × 400 at a
@@ -1021,20 +1024,35 @@ fn generated_address(file: &matrix_sdk::ruma::events::room::EncryptedFile) -> St
 /// before it is answered with the file instead.
 const WORKER_PATIENCE: Duration = Duration::from_secs(2);
 
-/// What is kept under a thumbnail's address: the thumbnail, or an empty
-/// entry where none can be made of the picture (`Refusal::of_the_picture`).
-/// None where nothing is kept yet.
+/// What seals a thumbnail made of `file` on a host without a store key: None
+/// for an attachment of a kind unknown here.
+fn picture_key(file: &matrix_sdk::ruma::events::room::EncryptedFile) -> Option<StoreKey> {
+    match &file.info {
+        EncryptedFileInfo::V2(keys) => Some(StoreKey::of_a_picture(keys.k.as_inner())),
+        _ => None,
+    }
+}
+
+/// What is kept of a thumbnail made of `file`, under `address`: the
+/// thumbnail, or an empty entry where none can be made of the picture
+/// (`Refusal::of_the_picture`). None where nothing is kept yet.
 async fn kept_thumbnail(
     service: &Service,
     account: &str,
     address: &str,
+    file: &matrix_sdk::ruma::events::room::EncryptedFile,
 ) -> Option<Option<Vec<u8>>> {
     let store = service.store().clone();
-    let (account, address) = (account.to_owned(), address.to_owned());
-    let kept = blocking(move || store.get(&account, &address, &GENERATED_FORMAT, now_ms()))
+    let (account, name) = (account.to_owned(), address.to_owned());
+    let kept = blocking(move || store.get(&account, &name, &GENERATED_FORMAT, now_ms()))
         .await
         .flatten()?;
-    Some((!kept.encrypted && !kept.body.is_empty()).then(|| kept.body.to_vec()))
+    let body = if kept.encrypted {
+        picture_key(file)?.open(address, &kept.body).ok()?
+    } else {
+        kept.body
+    };
+    Some((!body.is_empty()).then(|| body.to_vec()))
 }
 
 /// A thumbnail of the encrypted picture `file`, which its homeserver
@@ -1049,9 +1067,9 @@ async fn make_thumbnail(
     file: &matrix_sdk::ruma::events::room::EncryptedFile,
     patience: Option<Duration>,
 ) -> Option<Vec<u8>> {
-    use crate::prefetch::thumbnail::{GENERATE_FROM, MAX_INPUT, in_worker};
+    use crate::prefetch::thumbnail::{GENERATE_FROM, MAX_INPUT, start::in_worker};
     let address = generated_address(file);
-    if let Some(kept) = kept_thumbnail(service, account, &address).await {
+    if let Some(kept) = kept_thumbnail(service, account, &address, file).await {
         return kept;
     }
     let worker = service.thumbnail_worker()?;
@@ -1071,10 +1089,23 @@ async fn make_thumbnail(
         encrypted: false,
         ..meta
     };
+    // An empty body says that none can be made, which is nobody's secret.
     let keep = |body: Vec<u8>| {
-        let (store, made, url) = (service.store().clone(), made.clone(), url.clone());
+        let (store, mut made, url) = (service.store().clone(), made.clone(), url.clone());
+        let seal = (!store.is_sealed() && !body.is_empty()).then(|| picture_key(file));
         async move {
-            blocking(move || store.put_derived(&made, &body, now_ms(), &url, &Format::File)).await
+            blocking(move || {
+                let body = match seal {
+                    None => body,
+                    Some(key) => {
+                        made.encrypted = true;
+                        key.ok_or("an attachment of an unknown kind")?
+                            .seal(&made.mxc, &body)?
+                    }
+                };
+                store.put_derived(&made, &body, now_ms(), &url, &Format::File)
+            })
+            .await
         }
     };
     if size > MAX_INPUT as u64 {
@@ -1087,7 +1118,9 @@ async fn make_thumbnail(
     let Some(_making) = service.try_fly(key.clone()) else {
         let patience = patience.unwrap_or(crate::prefetch::thumbnail::WALL_TIME * 2);
         service.landed(&key, patience).await;
-        return kept_thumbnail(service, account, &address).await.flatten();
+        return kept_thumbnail(service, account, &address, file)
+            .await
+            .flatten();
     };
     // Nothing is read or decrypted before a worker is free: what waits
     // holds no copy of the picture.
@@ -1099,7 +1132,7 @@ async fn make_thumbnail(
         None => service.making.acquire().await.ok()?,
     };
     // Made meanwhile, by the pre-fetch or another request.
-    if let Some(kept) = kept_thumbnail(service, account, &address).await {
+    if let Some(kept) = kept_thumbnail(service, account, &address, file).await {
         return kept;
     }
     let store = service.store().clone();
@@ -1118,7 +1151,7 @@ async fn make_thumbnail(
     })
     .await
     .ok()??;
-    let worker_made = in_worker(worker, &plain, TIMELINE_THUMBNAIL.0, TIMELINE_THUMBNAIL.1).await;
+    let worker_made = in_worker(&worker, &plain, TIMELINE_THUMBNAIL.0, TIMELINE_THUMBNAIL.1).await;
     drop(plain);
     match worker_made {
         Ok((thumbnail, _)) => match keep(thumbnail.clone()).await {

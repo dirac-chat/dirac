@@ -2,8 +2,8 @@ name: Backend on Windows
 
 # The desktop host on Windows: the Credential Manager for the store key,
 # SQLCipher with a vendored OpenSSL, renames a scanner holds up and the data
-# folder's lock, which nothing else here compiles or runs for Windows. Only
-# for changes to the backend.
+# folder's lock, and the container that thumbnails are made in, which nothing
+# else here compiles or runs for Windows. Only for changes to the backend.
 on:
   push:
     branches: [master]
@@ -45,8 +45,11 @@ jobs:
         with:
           workspaces: backend
       - name: Lints
-        run: cargo clippy -p dirac-host-tauri --all-targets -- -D warnings
+        run: cargo clippy -p dirac-host-tauri -p dirac-thumbnails --all-targets -- -D warnings
       - name: Tests of what the app keeps on disk
         run: |
           cargo test -p dirac-host-tauri --lib -- --include-ignored store_key webview_storage process::tests::a_system_this_build
           cargo test -p dirac-core --lib -- store_ page_ prefetch::
+      - name: The thumbnail worker, and that it is shut in
+        # As it is shipped: unoptimized, a large picture takes all the time it has.
+        run: cargo test --release -p dirac-thumbnails

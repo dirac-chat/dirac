@@ -8,16 +8,17 @@
 //   node scripts/os-signing.mjs windows-done <collect|apply> <files dir>
 //   node scripts/os-signing.mjs windows-same <unsigned file> <signed file>
 //
-// SignPath cannot look inside an NSIS installer, so the app and its uninstaller are signed
-// before they are packed. The installer is therefore made twice: the first time Tauri's
-// sign command only copies both files out ("collect"), SignPath signs them, and the second
+// SignPath cannot look inside an NSIS installer, so the programs in it are signed before
+// they are packed. The installer is therefore made twice: the first time Tauri's
+// sign command only copies them out ("collect"), SignPath signs them, and the second
 // time the same command puts the signed files in their places ("apply").
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const WINDOWS_FILES = ['Dirac.exe', 'uninstall.exe'];
+// What the installer puts on the computer: the app, its thumbnail worker, the uninstaller.
+export const WINDOWS_FILES = ['Dirac.exe', 'dirac-thumbnails.exe', 'uninstall.exe'];
 
 // What each system's signature needs: all of it, or none of it.
 export const CREDENTIALS = {
@@ -86,7 +87,7 @@ export function assertSameProgram(unsigned, signed, name) {
 // Only the project's own programs are signed, never the plugins NSIS brings along.
 export function windowsFile(path) {
   const name = basename(path.replaceAll('\\', '/'));
-  if (name === 'Dirac.exe') return name;
+  if (name !== 'uninstall.exe' && WINDOWS_FILES.includes(name)) return name;
   if (/\.dll$/i.test(name) || /-setup\.exe$/i.test(name)) return undefined;
   // makensis hands over the uninstaller under a temporary name.
   return 'uninstall.exe';
@@ -111,7 +112,7 @@ export function windowsHook(mode, dir, path) {
 // makensis carries on when the command fails for the uninstaller, so this is asked after.
 export function windowsDone(mode, dir) {
   const left = WINDOWS_FILES.filter((name) => !existsSync(join(dir, mode === 'apply' ? `${name}.applied` : name)));
-  if (left.length) throw new Error(`${left.join(' and ')} ${mode === 'apply' ? 'went into the installer unsigned' : 'was not handed over for signing'}`);
+  if (left.length) throw new Error(`${left.join(' and ')} ${mode === 'apply' ? 'went into the installer unsigned' : 'not handed over for signing'}`);
 }
 
 // Merged over tauri.conf.json. Forward slashes: the command also goes through makensis.

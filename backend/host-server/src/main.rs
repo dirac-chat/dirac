@@ -8,7 +8,7 @@ fn main() -> std::process::ExitCode {
     // `dirac-server thumbnail-worker`: the server's own worker for
     // thumbnails of pictures, which it starts for each one
     // (`dirac_core::prefetch::thumbnail`). It reads its standard input;
-    // `thumbnail-worker --probe <test>` tests its confinement instead.
+    // `thumbnail-worker --probe <test> <value>` tests its confinement instead.
     if let Some(ended) = dirac_core::prefetch::thumbnail::run_as_worker(std::env::args_os()) {
         return std::process::ExitCode::from(ended as u8);
     }

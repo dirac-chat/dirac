@@ -646,7 +646,7 @@ const run = async () => {
   // With the data encrypted, the pre-fetch makes a thumbnail of an encrypted
   // picture sent without one: the app itself, started as the worker that
   // shuts itself in. The room shows that, and it is on disk encrypted.
-  // Only Linux has that worker.
+  // Windows has a worker of its own: `desktop-thumbnails.webdriver.mjs`.
   if (onLinux) {
     stage('make a thumbnail');
     const settings = prefetchSettings({ js, clickText });

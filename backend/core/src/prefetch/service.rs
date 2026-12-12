@@ -16,6 +16,7 @@ use super::{
     gate::{FULL_AT_ONCE, Gate, Outcome, THUMBS_AT_ONCE},
     meter::{self, Period},
     store::{Budgets, Meta, Pool, Put, Store},
+    thumbnail::start::Worker,
 };
 use crate::store_key::StoreKey;
 use dirac_protocol::prefetch::{PrefetchPause, PrefetchPool, PrefetchState, RoomPrefetch};
@@ -79,10 +80,10 @@ pub struct Service {
     /// The fetches under way, by `flight_key`: a request of the page for
     /// one waits for it instead of asking the homeserver again.
     flying: Mutex<HashMap<String, watch::Receiver<bool>>>,
-    /// The program and arguments that start a thumbnail worker
-    /// (`thumbnail::worker_main`), where the host has one.
-    worker: std::sync::OnceLock<(std::path::PathBuf, Vec<std::ffi::OsString>)>,
-    /// A worker could not run here (`Refusal::Unavailable`): none is
+    /// What starts a thumbnail worker (`thumbnail::run_as_worker`), where the
+    /// host has one.
+    worker: std::sync::OnceLock<Worker>,
+    /// A worker could not run here (`Refusal::Unconfined`): none is
     /// started again until the host restarts.
     worker_unavailable: std::sync::atomic::AtomicBool,
     /// Thumbnails being made at once: each is a process of its own.
@@ -201,32 +202,19 @@ impl Service {
         program: impl Into<std::path::PathBuf>,
         args: impl IntoIterator<Item = impl Into<std::ffi::OsString>>,
     ) {
-        let _ = self
-            .worker
-            .set((program.into(), args.into_iter().map(Into::into).collect()));
+        let _ = self.worker.set(Worker::new(program, args));
     }
 
-    /// A command that starts a thumbnail worker, with nothing of this
-    /// process's environment but where its libraries are, should it need to be
-    /// told (it is the same program): None where the host has none, or where what
-    /// it makes could not be kept encrypted (`Store::is_sealed`).
-    pub fn thumbnail_worker(&self) -> Option<tokio::process::Command> {
-        if !self.store.is_sealed() {
-            return None;
-        }
+    /// What starts a thumbnail worker: None where the host has none, or none
+    /// can run.
+    pub fn thumbnail_worker(&self) -> Option<Worker> {
         if self
             .worker_unavailable
             .load(std::sync::atomic::Ordering::Relaxed)
         {
             return None;
         }
-        let (program, args) = self.worker.get()?;
-        let mut command = tokio::process::Command::new(program);
-        command.args(args).env_clear();
-        if let Some(libraries) = std::env::var_os("LD_LIBRARY_PATH") {
-            command.env("LD_LIBRARY_PATH", libraries);
-        }
-        Some(command)
+        self.worker.get().cloned()
     }
 
     /// No thumbnail worker can run here: none is started again.
@@ -628,27 +616,23 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_worker_is_given_nothing_of_the_environment() {
+    /// With a store key or without: a thumbnail is never kept in the clear
+    /// (`Put::NotSealed`).
+    #[test]
+    fn thumbnails_are_made_where_the_host_has_a_worker_that_runs() {
         let dir = dir();
-        let key = StoreKey::generate().unwrap();
-        let service = Service::open_for_tests(&dir, &key).unwrap();
-        assert!(service.thumbnail_worker().is_none(), "none unless set");
-        service.set_thumbnail_worker("/usr/bin/env", Vec::<String>::new());
-        // This process has an environment (cargo's, at least).
-        assert!(std::env::vars_os().next().is_some());
-        let printed = service.thumbnail_worker().unwrap().output().await.unwrap();
-        assert!(printed.status.success());
-        let printed = String::from_utf8_lossy(&printed.stdout);
-        assert!(
-            printed
-                .lines()
-                .all(|line| line.starts_with("LD_LIBRARY_PATH=")),
-            "{printed}"
+        let service = Service::open(&dir, None).unwrap();
+        assert_eq!(service.thumbnail_worker(), None, "none unless set");
+        assert!(!service.state().makes_thumbnails);
+        service.set_thumbnail_worker("/a/program", ["its argument"]);
+        assert_eq!(
+            service.thumbnail_worker(),
+            Some(Worker::new("/a/program", ["its argument"]))
         );
+        assert!(service.state().makes_thumbnails);
         service.thumbnail_worker_unavailable("no seccomp here");
-        assert!(service.thumbnail_worker().is_none());
+        assert_eq!(service.thumbnail_worker(), None);
+        assert!(!service.state().makes_thumbnails);
         drop(service);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -678,19 +662,6 @@ mod tests {
         assert_eq!(service.state().paused, Some(PrefetchPause::Battery));
         service.set_hold(None);
         assert_eq!(service.state().paused, None);
-        drop(service);
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// A worker's thumbnail of an encrypted picture is in the clear: without
-    /// a store key to keep it with, none is started.
-    #[test]
-    fn no_thumbnail_is_made_without_a_store_key() {
-        let dir = dir();
-        let service = Service::open(&dir, None).unwrap();
-        service.set_thumbnail_worker("/usr/bin/env", Vec::<String>::new());
-        assert!(service.thumbnail_worker().is_none());
-        assert!(!service.state().makes_thumbnails);
         drop(service);
         std::fs::remove_dir_all(&dir).unwrap();
     }

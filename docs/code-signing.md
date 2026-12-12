@@ -6,7 +6,7 @@ This page says who signs Dirac's programs, what the signatures mean and how a re
 
 Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
-This is being set up, and SignPath Foundation has not accepted the project yet: **Windows releases made so far are not signed**, and Windows warns before it runs them. Once it is in place, the installer, the app and the uninstaller each carry a signature whose publisher is SignPath Foundation, and the notes of every signed release link to this page. The libraries that the installer brings along from [NSIS](https://nsis.sourceforge.io/) are not Dirac's and are not signed in its name.
+This is being set up, and SignPath Foundation has not accepted the project yet: **Windows releases made so far are not signed**, and Windows warns before it runs them. Once it is in place, the installer, the app, the small program beside it that makes thumbnails and the uninstaller each carry a signature whose publisher is SignPath Foundation, and the notes of every signed release link to this page. The libraries that the installer brings along from [NSIS](https://nsis.sourceforge.io/) are not Dirac's and are not signed in its name.
 
 To check a download, open the file's Properties and look at Digital Signatures, or run `Get-AuthenticodeSignature` on it in PowerShell. Do not trust a file that says it is signed by anyone else.
 
@@ -26,7 +26,7 @@ Dirac is developed and published by Marduk Institute, LLC, which owns the [dirac
 ## How a release is built
 
 - Releases are built only by the public [Release workflow](../.github/workflows/release.yml), on GitHub's own runners, from a tagged commit on `master`. No program built on anybody's computer is signed or published.
-- The workflow sends what it built to SignPath, which verifies that the files come from that workflow run of this repository before an approver can have them signed. First the app and the uninstaller are signed, then the installer that holds both.
+- The workflow sends what it built to SignPath, which verifies that the files come from that workflow run of this repository before an approver can have them signed. First the programs the installer holds are signed, then the installer.
 - SignPath signs only files that name Dirac as their product and carry the version of the release: its rules for them are in [.signpath](../.signpath).
 - The workflow compares each signed file with the one it built and stops if anything but the signature differs.
 - The private key of the certificate stays with SignPath. Nobody in the project has it.

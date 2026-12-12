@@ -1527,6 +1527,7 @@ dependencies = [
  "base64 0.23.1",
  "block2",
  "dirac-host-tauri",
+ "dirac-thumbnails",
  "dirs",
  "futures-util",
  "gtk",
@@ -1571,13 +1572,13 @@ dependencies = [
  "ctr",
  "dirac-index",
  "dirac-protocol",
+ "dirac-thumbnails",
  "emojis",
  "eyeball",
  "eyeball-im",
  "futures-util",
  "getrandom 0.4.3",
  "hmac 0.13.0",
- "image",
  "js-sys",
  "libc",
  "matrix-sdk",
@@ -1697,6 +1698,16 @@ dependencies = [
  "serde",
  "serde_json",
  "ts-rs",
+]
+
+[[package]]
+name = "dirac-thumbnails"
+version = "0.0.0"
+dependencies = [
+ "image",
+ "libc",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

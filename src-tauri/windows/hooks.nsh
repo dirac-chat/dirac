@@ -15,4 +15,11 @@
       ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --remove-browser-certificate'
     ${EndIf}
   ${EndIf}
+
+  ; Windows also forgets the container the thumbnail worker is confined to
+  ; (backend/thumbnails), which is the user's. Another Dirac installed for
+  ; them tells Windows of it again when it needs it.
+  ${If} $UpdateMode <> 1
+    System::Call 'userenv::DeleteAppContainerProfile(w "chat.dirac.thumbnails") i .r0'
+  ${EndIf}
 !macroend

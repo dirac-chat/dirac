@@ -63,9 +63,8 @@ rusqlite = { version = "0.41", default-features = false }
 # The pre-fetch's network limit counts by the machine's local calendar
 # (`prefetch::meter`): the version the SDK's dependencies already bring.
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
-# Thumbnails made here (`prefetch::thumbnail`), of the four formats it
-# decodes only: the version the desktop app's clipboard already brings.
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+# Thumbnails made here, in a worker process (`prefetch`).
+dirac-thumbnails = { workspace = true, features = ["start"] }
 
 # Where a thread's stack is (`runtime.rs`, Linux and Android), and how much
 # room a disk has (`store_conversion`).

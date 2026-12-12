@@ -8,8 +8,9 @@
 //! bookkeeping is in the clear, like the event cache beside it, which holds
 //! the same rooms, events and media addresses; the files are the bytes the
 //! homeserver sent, so that an encrypted room's are still encrypted, with a
-//! key that is kept nowhere here. Nothing decrypted is ever written then:
-//! a thumbnail made here is refused (`Put::NotSealed`).
+//! key that is kept nowhere here. Nothing decrypted is ever written then: a
+//! thumbnail made here of an encrypted picture is sealed with a key made from
+//! the picture's own, and one in the clear is refused (`Put::NotSealed`).
 //!
 //! Every call is synchronous and short; callers run them off the async
 //! threads (`tokio::task::spawn_blocking`).
@@ -105,7 +106,8 @@ pub struct Meta {
     pub mxc: String,
     pub format: Format,
     /// The bytes are the homeserver's, still encrypted with the file's own
-    /// Matrix key (decrypted when served).
+    /// Matrix key (decrypted when served); or a thumbnail made here, sealed
+    /// with a key made from that one (`StoreKey::of_a_picture`).
     pub encrypted: bool,
     /// When the event was sent, in milliseconds.
     pub event_ts: u64,
@@ -131,7 +133,7 @@ pub enum Put {
     /// Made of an entry that is no longer kept for its event
     /// (`put_derived`): not stored.
     Orphaned,
-    /// Made here, so in the clear, on a host without a store key: not
+    /// Made here and in the clear, on a host without a store key: not
     /// stored.
     NotSealed,
     /// Its room was set to Never while it was fetched: not kept.
@@ -193,8 +195,9 @@ impl Store {
         Self::open_with(dir, key, budgets, db_key)
     }
 
-    /// Whether what is kept here is encrypted with a store key, so that a
-    /// thumbnail made of an encrypted picture may be kept too.
+    /// Whether what is kept here is encrypted with a store key. Where it is
+    /// not, a thumbnail made of an encrypted picture is sealed with a key
+    /// made from the picture's.
     pub fn is_sealed(&self) -> bool {
         self.key.is_some()
     }
@@ -305,7 +308,8 @@ impl Store {
         parent: Option<(&str, &Format)>,
     ) -> Result<Put, String> {
         let (method, width, height) = meta.format.columns();
-        if meta.pool == Pool::Generated && self.key.is_none() {
+        if meta.pool == Pool::Generated && self.key.is_none() && !meta.encrypted && !body.is_empty()
+        {
             return Ok(Put::NotSealed);
         }
         {
@@ -1112,9 +1116,9 @@ mod tests {
     }
 
     /// Without a store key what the homeserver sent is kept as it came, an
-    /// encrypted file still encrypted, and nothing made of one.
+    /// encrypted file still encrypted, and what is made of one only sealed.
     #[test]
-    fn without_a_key_files_are_kept_as_they_came_and_nothing_is_made_of_them() {
+    fn without_a_key_files_are_kept_as_they_came_and_nothing_made_of_them_in_the_clear() {
         let dir = dir();
         let budgets = Budgets::new(1000 * MB, 0);
         let store = Store::open(&dir, None, budgets).unwrap();
@@ -1137,6 +1141,22 @@ mod tests {
             Put::NotSealed
         );
         assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().count(), 1);
+        // Sealed by the caller; and the note that none can be made.
+        let mut sealed = thumbnail.clone();
+        sealed.encrypted = true;
+        for (of, body) in [(&sealed, &b"sealed"[..]), (&thumbnail, &[])] {
+            let mut of = of.clone();
+            of.mxc.push(if body.is_empty() { '2' } else { '1' });
+            assert_eq!(
+                store.put_derived(&of, body, 3, mxc, &Format::File).unwrap(),
+                Put::Stored
+            );
+            let got = store
+                .get("@me:example.org", &of.mxc, &of.format, 4)
+                .unwrap()
+                .unwrap();
+            assert_eq!((&got.body[..], got.encrypted), (body, of.encrypted));
+        }
         drop(store);
         // As it was after a restart.
         let store = Store::open(&dir, None, budgets).unwrap();

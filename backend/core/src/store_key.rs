@@ -44,6 +44,17 @@ impl StoreKey {
         Ok(Self::new(*secret))
     }
 
+    /// The key that seals what is made of an encrypted picture where the host
+    /// has no store key: made from `secret`, the picture's own key, so that
+    /// whoever reads the data folder learns from the thumbnail what they learn
+    /// from the encrypted picture kept beside it, and no more.
+    pub fn of_a_picture(secret: &[u8]) -> Self {
+        let mut mac =
+            hmac::Hmac::<Sha256>::new_from_slice(secret).expect("HMAC takes a key of any length");
+        mac.update(b"dirac: what is made of this picture");
+        Self::new(mac.finalize().into_bytes().into())
+    }
+
     /// The key as text, the way a key file holds it: hexadecimal.
     pub fn to_hex(&self) -> Zeroizing<String> {
         Zeroizing::new(hex(&self.0[..]))
@@ -185,6 +196,18 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_made_of_a_picture_opens_only_with_the_pictures_key() {
+        let sealed = StoreKey::of_a_picture(b"its key")
+            .seal("its address", b"thumbnail")
+            .unwrap();
+        assert!(!sealed.windows(9).any(|w| w == b"thumbnail"));
+        let open = |secret: &[u8], name| StoreKey::of_a_picture(secret).open(name, &sealed);
+        assert_eq!(&open(b"its key", "its address").unwrap()[..], b"thumbnail");
+        assert!(open(b"its key", "another address").is_err());
+        assert!(open(b"another key", "its address").is_err());
+    }
 
     #[test]
     fn a_sealed_value_opens_only_with_its_key_and_name() {

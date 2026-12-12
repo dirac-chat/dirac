@@ -16,7 +16,7 @@ use super::*;
 const PREFETCH_ACCOUNTS: std::ops::Range<usize> = 34..39;
 use dirac_core::{
     host::Host as _,
-    prefetch::{Format, Pool, Service, Settings, meter::Period},
+    prefetch::{Format, Pool, Service, Settings, meter::Period, thumbnail as worker},
     protocol::timeline::AttachmentThumbnail,
     store_key::StoreKey,
 };
@@ -424,8 +424,9 @@ async fn media_others_post_is_prefetched_as_it_arrives() {
 }
 
 /// As the desktop app without a store key has it: the same fetches, an
-/// encrypted picture kept as the homeserver sent it, no thumbnail made of
-/// one, and nothing fetched while the computer says to hold.
+/// encrypted picture kept as the homeserver sent it, the thumbnail made of it
+/// kept encrypted too, and nothing fetched while the computer says to hold.
+/// With `DIRAC_THUMBNAIL_WORKER` set, the thumbnail is made by that program.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_store_key_only_ciphertext_of_encrypted_rooms_is_kept() {
     let Some((homeserver, accounts)) = live() else {
@@ -449,8 +450,14 @@ async fn without_a_store_key_only_ciphertext_of_encrypted_rooms_is_kept() {
     let host = Arc::new(DirHost::new(&dir, "Dirac test"));
     host.open_prefetch().expect("the pre-fetch opens");
     let service = host.prefetch().expect("the host pre-fetches");
-    // A worker that would be started if one were: none is.
-    service.set_thumbnail_worker("/bin/false", Vec::<String>::new());
+    let worker_dir = data_dir("prefetch-unkeyed-worker");
+    let mut thumbnail = png(40, 30, 9);
+    std::fs::write(worker_dir.join("thumb.png"), &thumbnail).unwrap();
+    let real_worker = std::env::var_os("DIRAC_THUMBNAIL_WORKER");
+    match &real_worker {
+        Some(program) => service.set_thumbnail_worker(program, [worker::WORKER]),
+        None => stand_in_worker(&service, &worker_dir),
+    }
     service
         .set_settings(Settings {
             enabled: true,
@@ -495,15 +502,28 @@ async fn without_a_store_key_only_ciphertext_of_encrypted_rooms_is_kept() {
         stored(&service, &me, &url, &Format::File)
     })
     .await;
-    // Asked for as a thumbnail too, the picture itself is answered.
-    for format in [MediaFormat::File, timeline_thumbnail()] {
-        let opened = backend
-            .media_content(&me, &asked(&file, format))
+    let opened = backend
+        .media_content(&me, &asked(&file, MediaFormat::File))
+        .await
+        .unwrap();
+    assert!(opened == picture, "the picture, decrypted for the page");
+    // A thumbnail is made of it, once, and read back as it was made.
+    if real_worker.is_some() {
+        thumbnail = backend
+            .media_content(&me, &asked(&file, timeline_thumbnail()))
             .await
             .unwrap();
-        assert!(opened == picture, "the picture, decrypted for the page");
+        assert_eq!(worker::dimensions(&thumbnail), Ok((600, 480)));
     }
-    assert_eq!(made_here(&service), 0);
+    for _ in 0..2 {
+        let opened = backend
+            .media_content(&me, &asked(&file, timeline_thumbnail()))
+            .await
+            .unwrap();
+        assert!(opened == thumbnail, "the thumbnail made of it");
+    }
+    assert_eq!(made_here(&service), 1);
+    assert_eq!(runs(&worker_dir), usize::from(real_worker.is_none()));
     let files = dir.join("media-prefetch").join("files");
     let on_disk = || {
         std::fs::read_dir(&files)
@@ -523,6 +543,14 @@ async fn without_a_store_key_only_ciphertext_of_encrypted_rooms_is_kept() {
     assert!(
         !kept[0].windows(64).any(|w| w == &row[..64]),
         "the picture is on disk in the clear"
+    );
+    // Beyond the 16 bytes that every PNG starts with, as those of the other
+    // tests' rooms do too.
+    assert!(
+        on_disk()
+            .iter()
+            .all(|file| !file.windows(64).any(|w| w == &thumbnail[..64])),
+        "a thumbnail made of it is on disk in the clear"
     );
     // Nor is the key to it, in the bookkeeping.
     let key = file["key"]["k"].as_str().unwrap().as_bytes();

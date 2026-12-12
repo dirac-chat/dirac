@@ -34,7 +34,7 @@ use tauri_plugin_updater::UpdaterExt;
 
 fn main() {
     // Started by the app itself to make a thumbnail: it ends here.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     dirac_host_tauri::run_as_thumbnail_worker();
 
     // Before anything of Tauri's: its tasks and the backend's run on the

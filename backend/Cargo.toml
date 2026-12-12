@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["protocol", "index", "index-web", "core", "host-web", "host-tauri", "host-server"]
+members = ["protocol", "index", "index-web", "thumbnails", "core", "host-web", "host-tauri", "host-server"]
 # matrix-rust-sdk, our fork as a submodule; see README.md. `vendor` holds
 # crates kept here with a change of ours, each under its own license.
 exclude = ["sdk", "vendor"]
@@ -30,6 +30,7 @@ tracing = "0.1"
 ts-rs = { version = "12", features = ["serde-json-impl"] }
 dirac-protocol = { path = "protocol" }
 dirac-index = { path = "index", default-features = false }
+dirac-thumbnails = { path = "thumbnails" }
 
 [profile.release]
 debug = "line-tables-only"
