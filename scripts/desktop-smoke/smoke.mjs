@@ -469,12 +469,20 @@ if (!mac) await runTier(tiers[3], async () => {
     `#/direct/${encodeURIComponent(details.direct)}/`);
   await open();
   await first(['[data-testid="timeline"] [data-item-id]']);
-  // Questions a sign-in or an encrypted room brings up.
-  for (let look = 0; look < 10; look += 1) {
-    await session.execute(`document.querySelector('[data-testid="verify-later"]')?.click();
-      [...document.querySelectorAll('button')].find((el) => el.innerText.trim() === 'Keep off')?.click();`);
-    await delay(500);
-  }
+  // What a sign-in and an encrypted room ask. The app asks about an unverified
+  // device only once that has held for a while, and a chat under a dialog is
+  // not read.
+  checkpoint = 'answer what the app asks after a sign-in';
+  const asked = await eventually(() => session.execute(`
+    [...document.querySelectorAll('button')].find((el) => el.innerText.trim() === 'Keep off')?.click();
+    const later = document.querySelector('[data-testid="verify-later"]');
+    later?.click();
+    return !!later;`), { timeout: 40_000, every: 500, what: 'the question about the new device' })
+    .catch(() => false);
+  await eventually(() => session.execute(`
+    [...document.querySelectorAll('button')].find((el) => el.innerText.trim() === 'Keep off')?.click();
+    return !document.querySelector('#portalContainer')?.innerText.trim();`),
+  { timeout: 10_000, every: 500, what: 'the questions to close' });
   if (installedProcess) {
     checkpoint = 'bring the window to the front';
     execFileSync('powershell', ['-NoProfile', '-Command',
@@ -483,7 +491,7 @@ if (!mac) await runTier(tiers[3], async () => {
   await click(locators.composer);
   const window = await session.execute(
     'return { focus: document.hasFocus(), shown: document.visibilityState }');
-  results.directChat = { window, reads: [] };
+  results.directChat = { window, askedToVerify: asked, reads: [] };
   for (let round = 0; round < Number(process.env.SMOKE_READS || 6); round += 1) {
     checkpoint = 'the peer sees its message read';
     const reply = await fetch(`${fixture.url}/lease/${platform}/direct`, {
@@ -505,7 +513,7 @@ if (!mac) await runTier(tiers[3], async () => {
             below: scroll && Math.round(scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight),
             height: scroll?.clientHeight, window: window.innerHeight,
             jump: document.body.innerText.includes('Jump to Latest'),
-            offline: !navigator.onLine, dialog: !!document.querySelector('#portalContainer > *'),
+            offline: !navigator.onLine, dialog: document.querySelector('#portalContainer')?.innerText.slice(0, 300),
             badge: !!document.querySelector(arguments[0]) };`,
           `${row} [data-testid="unread-badge"]`),
       };
