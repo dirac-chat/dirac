@@ -69,6 +69,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A Dirac server whose data an earlier version encrypted with a store key brings it to this version's encryption on its first start, in place and with the same key: accounts stay signed in, as the same devices, with their history.
 - A room's unread count no longer drops back for a moment while new messages arrive faster than the app syncs, as it sometimes did on Synapse: what it shows only goes down when you or another of your devices read the room, or a message is deleted, also across a restart of the app.
 - An open room no longer misses messages until someone writes again when the app catches up after a break and the newest message came from someone you ignore.
+- Starting Dirac again right after closing it no longer fails to open an account when the disk is busy: it waits for the account's files to be closed. Before, it gave up after five seconds, and the account stayed closed until the next start.
 
 ## [v2.0.0-alpha.5] - 2026-12-10
 
