@@ -9754,6 +9754,146 @@ async fn a_cleared_cache_drops_the_media_and_keeps_the_files_that_wait_to_go_out
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A clear does not fail over a message the homeserver turns away for now,
+/// or does not answer: it waits a little at most, and the message goes out
+/// after it, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clear_does_not_fail_over_a_send_that_gets_no_answer() {
+    use std::{sync::Mutex, time::Duration};
+
+    /// What becomes of a message sent.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Sends {
+        Taken,
+        /// Turned away for longer than a clear waits.
+        TurnedAway,
+        /// Never answered, and never seen by the homeserver.
+        Unanswered,
+        /// Taken by the homeserver, whose answer does not arrive.
+        AnswerLost,
+    }
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let sends = Arc::new(Mutex::new(Sends::Taken));
+    let proxy = {
+        let sends = sends.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method != "PUT" || !seen.path.contains("/send/") {
+                return Verdict::Forward;
+            }
+            match *sends.lock().unwrap() {
+                Sends::Taken => Verdict::Forward,
+                Sends::TurnedAway => Verdict::Answer(
+                    429,
+                    json!({
+                        "errcode": "M_LIMIT_EXCEEDED",
+                        "error": "turned away for the test",
+                        "retry_after_ms": 60_000,
+                    }),
+                ),
+                Sends::Unanswered => Verdict::Hang,
+                Sends::AnswerLost => {
+                    Verdict::Later(Box::new(|_, _| Box::pin(std::future::pending())))
+                }
+            }
+        })
+        .await
+    };
+    let dir = data_dir("clear-sends");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "Post office" }),
+            },
+        )
+        .await
+        .room_id;
+
+    for (turn, body) in [
+        (Sends::TurnedAway, "turned away"),
+        (Sends::Unanswered, "unanswered"),
+        (Sends::AnswerLost, "answer lost"),
+    ] {
+        let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+        ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+            .await;
+        let before = proxy.count("/send/");
+        *sends.lock().unwrap() = turn;
+        ui.request::<p::TimelineSend>(
+            Some(&alice),
+            SendParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                content: json!({ "msgtype": "m.text", "body": body }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while proxy.count("/send/") == before {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the message on its way");
+        // Into the wait that follows the refusal.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let started = std::time::Instant::now();
+        ui.request::<p::AccountClearCache>(Some(&alice), Empty {})
+            .await;
+        eprintln!("{body}: cleared in {:?}", started.elapsed());
+
+        *sends.lock().unwrap() = Sends::Taken;
+        let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+        ui.wait(rooms, "the room after the clear", |r| {
+            r.keyed.get(&room_id).map(|_| ())
+        })
+        .await;
+        let timeline = ui
+            .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+            .await;
+        let copies = |r: &support::Replica| -> Vec<bool> {
+            messages(&r.list)
+                .into_iter()
+                .filter(|(_, text)| *text == body)
+                .map(|(item, _)| item["eventId"].is_string())
+                .collect()
+        };
+        ui.wait(timeline, "the message sent after the clear", |r| {
+            (copies(r) == [true]).then_some(())
+        })
+        .await;
+        // Told once by the homeserver too.
+        ui.request::<p::TimelinePaginate>(
+            Some(&alice),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+        assert_eq!(copies(ui.replica(timeline)), [true], "{body}");
+    }
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Clear Cache & Reload stops at the right places: refused while the
 /// homeserver cannot be reached, with nothing cleared and the account
 /// running; a message on its way when the clear starts goes out once, and

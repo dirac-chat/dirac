@@ -40,7 +40,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The questions Dirac asks once, such as whether to load media on mobile data, wait while a verification is shown. On a phone, one that opened under it could not be seen and kept its buttons from working.
 - The media pre-fetch no longer misses pictures of messages the homeserver left out of a sync (many at once, or while Dirac was closed): they are fetched once Dirac reads those messages, in an encrypted room also without opening it.
 - Clear Cache on a Dirac server and in the desktop and Android apps also drops the copies of pictures and files kept in memory.
-- Clear Cache no longer fails with "the account was busy" while the pre-fetch waits for the key to a message.
+- Clear Cache no longer fails with "the account was busy" while the pre-fetch waits for the key to a message, or while the homeserver leaves a request unanswered. A message that was being sent stays queued and goes out once after the clear.
 - The media pre-fetch no longer gives up on a picture whose message arrives before the key to read it: it is fetched once the key comes, as was meant in the last version.
 - A room whose media pre-fetch is set to Never keeps nothing that was still waiting or being fetched when you chose it.
 - In a browser, the copies of sent pictures and files that earlier versions left behind are deleted, once, the next time Dirac starts.

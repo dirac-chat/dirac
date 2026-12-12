@@ -4297,6 +4297,7 @@ impl Inner {
             Ok(kept) => kept,
             Err((client, why)) => {
                 tracing::warn!(why, "not clearing the cache");
+                client.http_client().resume_requests();
                 let mut still_marked = false;
                 if marked
                     && let Err(error) = self

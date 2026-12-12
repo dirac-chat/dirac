@@ -212,6 +212,11 @@ pub(super) const COMMANDS_PATIENCE: std::time::Duration = std::time::Duration::f
 /// but itself.
 pub(super) const ALONE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 
+/// How long of that a request the homeserver has waits for its answer. What
+/// the send queue was sending stays queued without it, and goes out again
+/// under the same transaction ID, which the homeserver takes once.
+const ANSWER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Set in the state store once `sweep_sent_files` went through.
 #[cfg(any(test, target_family = "wasm"))]
 const SENT_FILES_SWEPT: &[u8] = b"dirac.sent-files-swept";
@@ -249,19 +254,28 @@ pub(super) async fn sweep_sent_files(client: &Client) -> Result<()> {
 /// Waits until nothing but `client` itself holds the client, for
 /// [`ALONE_PATIENCE`] at most, and says whether it came to that. Something
 /// the SDK had under way when the account stopped (a request in flight, a
-/// write to the stores) holds it until it is done. Once alone, nothing makes
+/// write to the stores) holds it until it is done. A request refused for now
+/// is not sent again, and one that gets no answer is given up after
+/// [`ANSWER_PATIENCE`]; should the client be used on, its requests are to be
+/// resumed (`HttpClient::resume_requests`). Once alone, nothing makes
 /// a request with it, so none refreshes the session's tokens, and nothing
 /// writes to its stores.
 pub(super) async fn alone(client: &Client) -> bool {
+    client.http_client().end_requests(ANSWER_PATIENCE);
     let weak = client.downgrade();
     let let_go = async {
         while weak.strong_count() > 1 {
             matrix_sdk::sleep::sleep(std::time::Duration::from_millis(50)).await;
         }
     };
-    matrix_sdk::timeout::timeout(let_go, ALONE_PATIENCE)
+    let alone = matrix_sdk::timeout::timeout(let_go, ALONE_PATIENCE)
         .await
-        .is_ok()
+        .is_ok();
+    if !alone {
+        let holders = weak.strong_count().saturating_sub(1);
+        tracing::warn!(holders, "the client is still in use");
+    }
+    alone
 }
 
 /// What a test sets to make a step of a clear fail.
