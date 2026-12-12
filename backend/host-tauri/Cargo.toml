@@ -51,10 +51,16 @@ apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 core-foundation = "0.10"
 security-framework = "3.7"
 security-framework-sys = "2.17"
+# Whether the computer is on a metered connection or its battery
+# (`conditions.rs`), which each system answers in its own way.
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1.1", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Security_Cryptography"] }
+# Metered and battery, as on macOS above.
+windows = { version = "0.62.2", features = ["Networking_Connectivity", "Win32_System_Power"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Secret Service, used directly: which keyring each entry is in, and
@@ -63,6 +69,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 dbus-secret-service = { path = "../vendor/dbus-secret-service", features = ["crypto-rust"] }
 # NSS, the certificate store of Chromium browsers, is the system's own.
 libloading = "0.8"
+# Also metered and battery, as on macOS above.
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 
 [target.'cfg(unix)'.dependencies]

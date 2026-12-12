@@ -186,8 +186,7 @@ impl Server {
             .with_kind(HostKind::Bouncer)
             .with_proxy(config.proxy.clone())
             .with_store_key(store_key.clone())
-            .with_scheme_0_inside(scheme_0_inside)
-            .with_prefetch()?;
+            .with_scheme_0_inside(scheme_0_inside);
         // The live tests' accounts turn idle sooner than in use.
         if let Some(seconds) = std::env::var("DIRAC_TEST_IDLE_AFTER_SECS")
             .ok()
@@ -197,9 +196,11 @@ impl Server {
         }
         let host = Arc::new(host);
         host.take_root_lock(ROOT_LOCK_PATIENCE)?;
-        // Before anything opens the stores, and with the folder locked.
+        // Before anything opens the stores, and with the folder locked. A
+        // server that encrypts nothing offers no pre-fetch.
         if let Some(key) = &store_key {
             store_key::upgrade(&config.data_dir, &root, key)?;
+            host.open_prefetch()?;
         }
         // The worker shuts itself in on Linux only
         // (`dirac_core::prefetch::thumbnail`): elsewhere none is started.

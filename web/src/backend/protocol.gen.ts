@@ -1615,7 +1615,7 @@ voters: Array<string>, };
 /**
  * Why nothing is fetched now, when the feature is on.
  */
-export type PrefetchPause = { "t": "limitReached", until: number, } | { "t": "metered" };
+export type PrefetchPause = { "t": "limitReached", until: number, } | { "t": "metered" } | { "t": "battery" };
 
 /**
  * The period the network limit counts in, by the calendar of the machine
@@ -1685,7 +1685,12 @@ generated: PrefetchPool,
 /**
  * Pictures and stickers.
  */
-pictures: PrefetchPool, videos: PrefetchPool, paused?: PrefetchPause, };
+pictures: PrefetchPool, videos: PrefetchPool,
+/**
+ * Whether thumbnails of encrypted pictures sent without one are made
+ * here.
+ */
+makesThumbnails: boolean, paused?: PrefetchPause, };
 
 /**
  * What to keep up to date. A subscription with a room stands for its

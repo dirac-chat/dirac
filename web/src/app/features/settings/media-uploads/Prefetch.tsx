@@ -207,6 +207,8 @@ export function PrefetchSettingsSection() {
     paused = `Paused: the network limit is reached until ${dateTime(state.paused.until)}.`;
   } else if (state.paused?.t === 'metered') {
     paused = 'Paused while the connection is metered.';
+  } else if (state.paused?.t === 'battery') {
+    paused = 'Paused while the computer runs on battery.';
   }
 
   return (
@@ -215,7 +217,7 @@ export function PrefetchSettingsSection() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Pre-fetch media"
-          description="Fetch the pictures and stickers other people post as they arrive, so they open at once. Only new posts are fetched; they are kept encrypted and deleted when the message is deleted or you leave the room."
+          description="Fetch the pictures and stickers other people post as they arrive, so they open at once. Only new posts are fetched. Encrypted pictures stay encrypted on disk, and everything is deleted when its message is deleted or you leave the room."
           after={
             <Switch
               variant="Primary"

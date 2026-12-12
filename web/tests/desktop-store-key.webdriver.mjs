@@ -481,7 +481,9 @@ const run = async () => {
   });
   const aside = readdirSync(appData).filter((name) => name.startsWith('backend-unreadable-'));
   assert.equal(aside.length, 1, `set aside: ${aside}`);
-  assert.ok(walk(join(appData, aside[0])).length >= before.length - 1, 'set aside, not deleted');
+  // All but the lock and the pre-fetched media, a cache that begins anew.
+  const kept = before.filter((line) => !/stores\.lock|^\/media-prefetch\//.test(line));
+  assert.ok(walk(join(appData, aside[0])).length >= kept.length, 'set aside, not deleted');
   await signIn();
   const again = await encryptionShown();
   assert.equal(again.state, 'encrypted');

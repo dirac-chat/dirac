@@ -695,6 +695,115 @@ const run = async () => {
   assert.ok(!existsSync(join(downloads, 'probe')), 'a probe file was written');
   assert.ok(!existsSync(join(appConfig, 'probe')), 'a probe file was written');
 
+  // The media pre-fetch, off until it is switched on in Media & Uploads: a
+  // picture posted then is on this computer before its room is opened, and
+  // the room shows it. Clear deletes it again.
+  {
+    const kept = () => {
+      const folder = join(appData, 'backend/media-prefetch/files');
+      return existsSync(folder) ? readdirSync(folder).length : 0;
+    };
+    const openMediaSettings = async () => {
+      await click('[data-testid="account-tab"]');
+      await clickText('button', 'Media & Uploads');
+      await eventually(
+        () =>
+          js("return document.body.innerText.includes('Fetch the pictures and stickers') || null"),
+        { ...PATIENCE, what: "the pre-fetch's settings" }
+      );
+    };
+    const closeMediaSettings = async () => {
+      await js(
+        `const title = Array.from(document.querySelectorAll('header *')).find(
+           (el) => el.childElementCount === 0 && el.textContent === 'Media & Uploads');
+         const header = title && title.closest('header');
+         const buttons = header ? header.querySelectorAll('button') : [];
+         buttons[buttons.length - 1]?.click();`
+      );
+      await eventually(
+        () =>
+          js("return !document.body.innerText.includes('Fetch the pictures and stickers') || null"),
+        { ...PATIENCE, what: 'the settings to close' }
+      );
+    };
+    const setPrefetch = async (on) => {
+      let clicked = 0;
+      await eventually(
+        async () => {
+          const state = await js(
+            `const title = Array.from(document.querySelectorAll('*')).find(
+               (el) => el.childElementCount === 0 && el.textContent === 'Pre-fetch media');
+             let box = title;
+             while (box && !box.querySelector('[aria-checked]')) box = box.parentElement;
+             const toggle = box && box.querySelector('[aria-checked]');
+             if (!toggle) return null;
+             const now = toggle.getAttribute('aria-checked') === 'true';
+             if (now !== arguments[0] && arguments[1]) toggle.click();
+             return now === arguments[0] ? 'set' : 'not yet';`,
+            on,
+            Date.now() - clicked > 3000
+          );
+          if (state === 'not yet' && Date.now() - clicked > 3000) clicked = Date.now();
+          return state === 'set' || undefined;
+        },
+        { ...PATIENCE, what: `the pre-fetch switched ${on ? 'on' : 'off'}` }
+      );
+    };
+    const gallery = await me.createRoom({ name: 'Gallery', preset: 'public_chat' });
+    await friend.join(gallery);
+    await waitFor(`[data-room-id="${gallery}"]`);
+    const post = async (body, color) => {
+      const picture = png(640, color);
+      const url = await friend.upload(picture);
+      return friend.sendEvent(gallery, 'm.room.message', {
+        msgtype: 'm.image',
+        body,
+        url,
+        info: { mimetype: 'image/png', w: 640, h: 640, size: picture.length },
+      });
+    };
+    await post('before.png', [200, 40, 40]);
+    await openMediaSettings();
+    assert.equal(kept(), 0, 'something was pre-fetched before it was switched on');
+    await setPrefetch(true);
+    const posted = await post('ahead.png', [40, 160, 80]);
+    // The picture, and a thumbnail of it from the homeserver.
+    await eventually(() => kept() >= 2 || undefined, {
+      ...PATIENCE,
+      what: 'the picture pre-fetched',
+    });
+    await eventually(
+      () =>
+        js(
+          `const name = Array.from(document.querySelectorAll('*')).find(
+             (el) => el.childElementCount === 0 && el.textContent === 'Pictures and stickers');
+           return name && name.parentElement.innerText.includes('1 item') ? true : null;`
+        ),
+      { ...PATIENCE, what: 'the settings to count the picture' }
+    );
+    await shot('2-prefetch-settings');
+    await closeMediaSettings();
+    await click(`[data-room-id="${gallery}"]`);
+    await eventually(
+      () =>
+        js(
+          `const img = document.querySelector('[data-message-id="' + arguments[0] + '"] img');
+           return img && img.complete && img.naturalWidth > 0 ? true : null;`,
+          posted
+        ),
+      { ...PATIENCE, what: 'the pre-fetched picture in its room' }
+    );
+    await openMediaSettings();
+    await clickText('button', 'Clear');
+    await eventually(() => kept() === 0 || undefined, {
+      ...PATIENCE,
+      what: 'the pre-fetched files deleted by Clear',
+    });
+    await setPrefetch(false);
+    await closeMediaSettings();
+    console.log('ok: the desktop app pre-fetches a picture before its room is opened');
+  }
+
   // The window stays on the app. A page that sets its address to another
   // site is kept where it is, and the address is offered to the browser with
   // the usual confirmation; so is a link clicked with a modifier key or the

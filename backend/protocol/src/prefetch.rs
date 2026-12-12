@@ -82,6 +82,8 @@ pub enum PrefetchPause {
     LimitReached { until: u64 },
     /// The connection is metered.
     Metered,
+    /// The device runs on its battery.
+    Battery,
 }
 
 /// `prefetch.state`.
@@ -98,6 +100,10 @@ pub struct PrefetchState {
     /// Pictures and stickers.
     pub pictures: PrefetchPool,
     pub videos: PrefetchPool,
+    /// Whether thumbnails of encrypted pictures sent without one are made
+    /// here.
+    #[serde(default)]
+    pub makes_thumbnails: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub paused: Option<PrefetchPause>,

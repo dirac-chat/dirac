@@ -5,7 +5,8 @@ import { useKeptRead } from './useKeptRead';
 
 /**
  * Whether thumbnails of encrypted pictures sent without one are made here:
- * where the host has the media pre-fetch and it is switched on. Undefined
+ * where the host has the media pre-fetch, can make them and has it switched
+ * on. Undefined
  * until that is known. Read once for all the pictures shown (the settings
  * page reads the same view, so a change there is seen by pictures shown
  * after it).
@@ -24,7 +25,7 @@ export const usePrefetchMakesThumbnails = (): boolean | undefined => {
     fresh: Infinity,
   });
   if (!capable || !backend) return false;
-  if (read.data) return read.data.settings.enabled;
+  if (read.data) return read.data.settings.enabled && read.data.makesThumbnails;
   return read.error ? false : undefined;
 };
 

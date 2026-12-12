@@ -349,8 +349,7 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     }
 
     /// The media pre-fetch of this host, on one that offers it: the desktop
-    /// app and the server, and only with a store key, since everything it
-    /// keeps is encrypted with it.
+    /// app and the server.
     #[cfg(not(target_family = "wasm"))]
     fn prefetch(&self) -> Option<std::sync::Arc<crate::prefetch::Service>> {
         None
@@ -435,8 +434,8 @@ pub mod native {
         /// What the values saved here are sealed with, and the stores
         /// encrypted with (`with_store_key`, `set_store_key`).
         store_key: OnceLock<StoreKey>,
-        /// The media pre-fetch (`with_prefetch`).
-        prefetch: Option<Arc<crate::prefetch::Service>>,
+        /// The media pre-fetch (`open_prefetch`).
+        prefetch: OnceLock<Arc<crate::prefetch::Service>>,
         /// Data kept under the first scheme (`with_scheme_0_inside`).
         scheme_0_inside: bool,
         media_copies: Mutex<Vec<DropMedia>>,
@@ -456,7 +455,7 @@ pub mod native {
                 root_lock: OnceLock::new(),
                 locking: Mutex::new(()),
                 store_key: OnceLock::new(),
-                prefetch: None,
+                prefetch: OnceLock::new(),
                 scheme_0_inside: false,
                 media_copies: Mutex::new(Vec::new()),
             }
@@ -468,23 +467,28 @@ pub mod native {
             self.media_copies.lock().unwrap().push(Box::new(drop_media));
         }
 
-        /// Offers the media pre-fetch, its store in `media-prefetch` under
-        /// the data directory, encrypted with the store key. Without a store
-        /// key there is none: nothing is ever cached in the clear.
-        pub fn with_prefetch(mut self) -> Result<Self, String> {
-            if let Some(key) = self.store_key.get() {
+        /// Offers the media pre-fetch from now on, its store in
+        /// `media-prefetch` under the data directory, encrypted with the
+        /// store key where this host has one (`prefetch::store` says what is
+        /// kept how without). For a host that has its folder's lock and its
+        /// key, before the backend starts on it; again does nothing.
+        pub fn open_prefetch(&self) -> Result<(), String> {
+            if self.prefetch.get().is_none() {
                 let dir = self.root.join("media-prefetch");
-                self.prefetch = Some(crate::prefetch::Service::open(&dir, key)?);
+                let service = crate::prefetch::Service::open(&dir, self.store_key.get())?;
+                let _ = self.prefetch.set(service);
             }
-            Ok(self)
+            Ok(())
         }
 
-        /// `with_prefetch` with the bookkeeping in the clear (its files still
+        /// `open_prefetch` with the bookkeeping in the clear (its files still
         /// sealed with `key`), for tests where SQLite cannot encrypt.
         #[cfg(feature = "test-hooks")]
-        pub fn with_prefetch_for_tests(mut self, key: &StoreKey) -> Result<Self, String> {
+        pub fn with_prefetch_for_tests(self, key: &StoreKey) -> Result<Self, String> {
             let dir = self.root.join("media-prefetch");
-            self.prefetch = Some(crate::prefetch::Service::open_for_tests(&dir, key)?);
+            let _ = self
+                .prefetch
+                .set(crate::prefetch::Service::open_for_tests(&dir, key)?);
             Ok(self)
         }
 
@@ -662,7 +666,7 @@ pub mod native {
             if self.opener.is_some() {
                 capabilities.push(Capability::SsoLoopback);
             }
-            if self.prefetch.is_some() {
+            if self.prefetch.get().is_some() {
                 capabilities.push(Capability::MediaPrefetch);
             }
             capabilities
@@ -689,7 +693,7 @@ pub mod native {
             let kept = keep.map(|keep| PathBuf::from(self.store_location(slot, keep)));
             // The account is gone from this host: so is its pre-fetched media.
             if kept.is_none()
-                && let Some(prefetch) = self.prefetch.clone()
+                && let Some(prefetch) = self.prefetch.get().cloned()
             {
                 let slot = slot.to_owned();
                 tokio::task::spawn_blocking(move || prefetch.forget_slot(&slot))
@@ -852,7 +856,7 @@ pub mod native {
         }
 
         fn prefetch(&self) -> Option<Arc<crate::prefetch::Service>> {
-            self.prefetch.clone()
+            self.prefetch.get().cloned()
         }
 
         fn media_cleared(&self, account: &str) {

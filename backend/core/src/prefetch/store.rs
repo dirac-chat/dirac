@@ -1,8 +1,15 @@
 //! Where pre-fetched media is kept: one SQLite database for the
-//! bookkeeping, encrypted with SQLCipher under the store key, and one folder
-//! of files named by random IDs, each sealed under the store key's media
-//! key. No media ID, room or event ever names a file. One store per host:
-//! the user's limits cover every account, and each row names its account.
+//! bookkeeping and one folder of files named by random IDs. No media ID,
+//! room or event ever names a file. One store per host: the user's limits
+//! cover every account, and each row names its account.
+//!
+//! On a host with a store key the database is encrypted with SQLCipher under
+//! it and each file is sealed under its media key. On a host without one the
+//! bookkeeping is in the clear, like the event cache beside it, which holds
+//! the same rooms, events and media addresses; the files are the bytes the
+//! homeserver sent, so that an encrypted room's are still encrypted, with a
+//! key that is kept nowhere here. Nothing decrypted is ever written then:
+//! a thumbnail made here is refused (`Put::NotSealed`).
 //!
 //! Every call is synchronous and short; callers run them off the async
 //! threads (`tokio::task::spawn_blocking`).
@@ -124,6 +131,9 @@ pub enum Put {
     /// Made of an entry that is no longer kept for its event
     /// (`put_derived`): not stored.
     Orphaned,
+    /// Made here, so in the clear, on a host without a store key: not
+    /// stored.
+    NotSealed,
 }
 
 /// How much one pool holds.
@@ -135,7 +145,7 @@ pub struct PoolUsage {
 
 pub struct Store {
     files: PathBuf,
-    key: StoreKey,
+    key: Option<StoreKey>,
     inner: Mutex<Inner>,
 }
 
@@ -148,30 +158,61 @@ struct Inner {
 
 const SCHEMA: i64 = 2;
 
+const DATABASE: &str = "prefetch.sqlite3";
+/// The database that takes `DATABASE`'s place once it holds what is carried
+/// over from it (`carry_over`).
+const NEXT_DATABASE: &str = "prefetch-next.sqlite3";
+/// What every SQLite file that is not encrypted starts with.
+const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
 impl Store {
-    /// Opens the store in `dir`, creating it. The database is encrypted
-    /// with the store key; a build whose SQLite cannot encrypt refuses,
-    /// rather than keep the bookkeeping in the clear.
-    pub fn open(dir: &Path, key: &StoreKey, budgets: Budgets) -> Result<Self, String> {
-        Self::open_with(dir, key, budgets, Some(&key.prefetch_db()))
+    /// Opens the store in `dir`, creating it. With a store key the database
+    /// is encrypted with it; a build whose SQLite cannot encrypt refuses
+    /// then, rather than keep the bookkeeping in the clear.
+    ///
+    /// A store kept before without a key is begun anew with one: its media
+    /// go, being only copies, and the settings, the rooms' choices and the
+    /// network use are carried over. A store kept with another key, or with
+    /// one where none is given, cannot be read by anyone here, and is begun
+    /// anew with nothing.
+    pub fn open(dir: &Path, key: Option<&StoreKey>, budgets: Budgets) -> Result<Self, String> {
+        let db_key = key.map(StoreKey::prefetch_db);
+        let db_key = db_key.as_deref();
+        std::fs::create_dir_all(dir).map_err(|e| format!("making the media cache: {e}"))?;
+        finish_carrying_over(dir)?;
+        match (kept_in(&dir.join(DATABASE))?, db_key) {
+            (Kept::Clear, Some(db_key)) => carry_over(dir, db_key)?,
+            (Kept::Encrypted, db_key) if !opens(&dir.join(DATABASE), db_key)? => {
+                tracing::warn!("the media cache was kept with another key: begun anew");
+                remove_database(&dir.join(DATABASE))?;
+            }
+            _ => {}
+        }
+        Self::open_with(dir, key, budgets, db_key)
+    }
+
+    /// Whether what is kept here is encrypted with a store key, so that a
+    /// thumbnail made of an encrypted picture may be kept too.
+    pub fn is_sealed(&self) -> bool {
+        self.key.is_some()
     }
 
     /// The store with its database in the clear and its files still
     /// sealed: for tests, where SQLite is not built as SQLCipher.
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn open_for_tests(dir: &Path, key: &StoreKey, budgets: Budgets) -> Result<Self, String> {
-        Self::open_with(dir, key, budgets, None)
+        Self::open_with(dir, Some(key), budgets, None)
     }
 
     fn open_with(
         dir: &Path,
-        key: &StoreKey,
+        key: Option<&StoreKey>,
         budgets: Budgets,
         db_key: Option<&[u8; 32]>,
     ) -> Result<Self, String> {
         let files = dir.join("files");
         std::fs::create_dir_all(&files).map_err(|e| format!("making the media cache: {e}"))?;
-        let db = Connection::open(dir.join("prefetch.sqlite3"))
+        let db = Connection::open(dir.join(DATABASE))
             .map_err(|e| format!("opening the media cache: {e}"))?;
         if let Some(db_key) = db_key {
             apply_key(&db, db_key)?;
@@ -179,7 +220,7 @@ impl Store {
         set_up(&db).map_err(|e| format!("opening the media cache: {e}"))?;
         let store = Self {
             files,
-            key: key.clone(),
+            key: key.cloned(),
             inner: Mutex::new(Inner {
                 db,
                 budgets,
@@ -262,6 +303,9 @@ impl Store {
         parent: Option<(&str, &Format)>,
     ) -> Result<Put, String> {
         let (method, width, height) = meta.format.columns();
+        if meta.pool == Pool::Generated && self.key.is_none() {
+            return Ok(Put::NotSealed);
+        }
         {
             let inner = self.inner.lock().unwrap();
             if !evict::admits(body.len() as u64, inner.budgets.of(meta.pool)) {
@@ -274,7 +318,10 @@ impl Store {
         // Sealed and written before the bookkeeping is locked: a large file
         // does not hold up every read meanwhile.
         let name = random_name()?;
-        let sealed = self.key.seal_media(&name, body)?;
+        let sealed = match &self.key {
+            Some(key) => std::borrow::Cow::Owned(key.seal_media(&name, body)?),
+            None => std::borrow::Cow::Borrowed(body),
+        };
         let path = self.files.join(&name);
         let part = self.files.join(format!("{name}.part"));
         std::fs::write(&part, &sealed).map_err(|e| format!("writing to the media cache: {e}"))?;
@@ -372,7 +419,10 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(format!("reading the media cache: {error}")),
         };
-        let body = self.key.open_media(&file, &sealed)?;
+        let body = match &self.key {
+            Some(key) => key.open_media(&file, &sealed)?,
+            None => zeroize::Zeroizing::new(sealed),
+        };
         Ok(Some(Cached { body, encrypted }))
     }
 
@@ -787,6 +837,130 @@ fn count(db: &Connection) -> Result<[PoolUsage; 4], String> {
     Ok(usage)
 }
 
+/// How the database at a path is kept.
+#[derive(Debug, PartialEq, Eq)]
+enum Kept {
+    Nothing,
+    Clear,
+    Encrypted,
+}
+
+fn kept_in(database: &Path) -> Result<Kept, String> {
+    use std::io::Read;
+    let mut start = Vec::new();
+    match std::fs::File::open(database) {
+        Ok(file) => file
+            .take(SQLITE_HEADER.len() as u64)
+            .read_to_end(&mut start)
+            .map_err(|e| format!("opening the media cache: {e}"))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Kept::Nothing),
+        Err(error) => return Err(format!("opening the media cache: {error}")),
+    };
+    Ok(if start.is_empty() {
+        Kept::Nothing
+    } else if start == SQLITE_HEADER {
+        Kept::Clear
+    } else {
+        Kept::Encrypted
+    })
+}
+
+/// Whether the encrypted database at `path` opens with `key`. Only an answer
+/// that says it does not counts as that: any other failure is one.
+fn opens(path: &Path, key: Option<&[u8; 32]>) -> Result<bool, String> {
+    let Some(key) = key else {
+        return Ok(false);
+    };
+    let db = Connection::open(path).map_err(|e| format!("opening the media cache: {e}"))?;
+    apply_key(&db, key)?;
+    match db.query_row("SELECT COUNT(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    }) {
+        Ok(_) => Ok(true),
+        Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {
+            Ok(false)
+        }
+        Err(error) => Err(format!("opening the media cache: {error}")),
+    }
+}
+
+/// Deletes a database with the files SQLite keeps beside it. Its media go
+/// when the store is opened, having no rows (`Store::tidy`).
+fn remove_database(path: &Path) -> Result<(), String> {
+    for beside in ["-wal", "-shm", "-journal", ""] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(beside);
+        match std::fs::remove_file(&name) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("deleting from the media cache: {error}")),
+        }
+    }
+    Ok(())
+}
+
+/// Puts a database encrypted with `key` in the place of the one in the clear
+/// in `dir`, with all of it but the media and their rows.
+fn carry_over(dir: &Path, key: &[u8; 32]) -> Result<(), String> {
+    let (from, next) = (dir.join(DATABASE), dir.join(NEXT_DATABASE));
+    {
+        let old = Connection::open(&from).map_err(sql)?;
+        set_up(&old).map_err(sql)?;
+        let mut new = Connection::open(&next).map_err(sql)?;
+        apply_key(&new, key)?;
+        set_up(&new).map_err(sql)?;
+        let adding = new.transaction().map_err(sql)?;
+        for (table, columns) in [
+            ("usage", "hour, bytes"),
+            ("setting", "name, value"),
+            ("room_choice", "account, room_id, choice"),
+            ("slot_account", "slot, account"),
+        ] {
+            let count = columns.split(',').count();
+            let places = vec!["?"; count].join(", ");
+            let mut rows = old
+                .prepare(&format!("SELECT {columns} FROM {table}"))
+                .map_err(sql)?;
+            let mut rows = rows.query([]).map_err(sql)?;
+            while let Some(row) = rows.next().map_err(sql)? {
+                let values = (0..count)
+                    .map(|column| row.get::<_, rusqlite::types::Value>(column))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(sql)?;
+                adding
+                    .execute(
+                        &format!("INSERT INTO {table} ({columns}) VALUES ({places})"),
+                        rusqlite::params_from_iter(values),
+                    )
+                    .map_err(sql)?;
+            }
+        }
+        adding.commit().map_err(sql)?;
+        // One file, whole, before it takes the other's place.
+        new.execute_batch("PRAGMA journal_mode = DELETE;")
+            .map_err(sql)?;
+    }
+    remove_database(&from)?;
+    std::fs::rename(&next, &from).map_err(|e| format!("opening the media cache: {e}"))?;
+    tracing::info!("the media cache is kept encrypted from now on");
+    Ok(())
+}
+
+/// Finishes a `carry_over` cut short: the new database is whole once the one
+/// before it is gone, and is made again while that one is there.
+fn finish_carrying_over(dir: &Path) -> Result<(), String> {
+    let (from, next) = (dir.join(DATABASE), dir.join(NEXT_DATABASE));
+    if !next.exists() {
+        return Ok(());
+    }
+    if from.exists() {
+        return remove_database(&next);
+    }
+    // What is left of the other's log is not this one's.
+    remove_database(&from)?;
+    std::fs::rename(&next, &from).map_err(|e| format!("opening the media cache: {e}"))
+}
+
 fn set_up(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -931,6 +1105,104 @@ mod tests {
                 .get("@me:example.org", "mxc://example.org/a", &Format::File, 8)
                 .is_err()
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Without a store key what the homeserver sent is kept as it came, an
+    /// encrypted file still encrypted, and nothing made of one.
+    #[test]
+    fn without_a_key_files_are_kept_as_they_came_and_nothing_is_made_of_them() {
+        let dir = dir();
+        let budgets = Budgets::new(1000 * MB, 0);
+        let store = Store::open(&dir, None, budgets).unwrap();
+        assert!(!store.is_sealed());
+        let mxc = "mxc://example.org/a";
+        let mut file = meta(Pool::Full, "!a:x", "$1", mxc, 1);
+        file.encrypted = true;
+        store.put(&file, b"ciphertext", 1).unwrap();
+        let got = store
+            .get("@me:example.org", mxc, &Format::File, 2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(&got.body[..], b"ciphertext");
+        assert!(got.encrypted);
+        let thumbnail = made("!a:x", "$1", "@them:example.org", "mxc://example.org/a#k");
+        assert_eq!(
+            store
+                .put_derived(&thumbnail, b"plaintext", 3, mxc, &Format::File)
+                .unwrap(),
+            Put::NotSealed
+        );
+        assert_eq!(std::fs::read_dir(dir.join("files")).unwrap().count(), 1);
+        drop(store);
+        // As it was after a restart.
+        let store = Store::open(&dir, None, budgets).unwrap();
+        assert!(store.has("@me:example.org", mxc, &Format::File).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A start with the first store key keeps what the user chose, and no
+    /// file kept before it; a store of another key is begun anew.
+    #[cfg(feature = "sqlcipher")]
+    #[test]
+    fn a_first_key_keeps_the_choices_and_begins_the_media_anew() {
+        let dir = dir();
+        let budgets = Budgets::new(1000 * MB, 0);
+        let files = || std::fs::read_dir(dir.join("files")).unwrap().count();
+        let fill = |store: &Store| {
+            store
+                .put(&meta(Pool::Full, "!a:x", "$1", "mxc://x/1", 1), b"one", 1)
+                .unwrap();
+            store.set_setting("settings", "kept").unwrap();
+            store
+                .set_room_choice("@me:x", "!a:x", Some("never"))
+                .unwrap();
+            store.note_slot("slot", "@me:x").unwrap();
+            store.add_usage("2026010100", 7, "").unwrap();
+        };
+        let chosen = |store: &Store| {
+            assert_eq!(store.setting("settings").unwrap().as_deref(), Some("kept"));
+            assert_eq!(store.room_choices().unwrap().len(), 1);
+            assert_eq!(
+                store.usage_by_hour().unwrap(),
+                [("2026010100".to_owned(), 7)]
+            );
+        };
+        fill(&Store::open(&dir, None, budgets).unwrap());
+        assert_eq!(files(), 1);
+        let key = StoreKey::generate().unwrap();
+        {
+            let store = Store::open(&dir, Some(&key), budgets).unwrap();
+            assert!(store.is_sealed());
+            chosen(&store);
+            assert_eq!(store.usage()[Pool::Full as usize].entries, 0);
+            assert_eq!(files(), 0, "nothing kept before the key is left");
+            assert_eq!(kept_in(&dir.join(DATABASE)).unwrap(), Kept::Encrypted);
+            store
+                .put(&meta(Pool::Full, "!a:x", "$2", "mxc://x/2", 2), b"two", 2)
+                .unwrap();
+        }
+        {
+            let store = Store::open(&dir, Some(&key), budgets).unwrap();
+            chosen(&store);
+            assert_eq!(files(), 1, "kept with the same key");
+        }
+        // Stopped after the old database went and before the new one took
+        // its place.
+        std::fs::rename(dir.join(DATABASE), dir.join(NEXT_DATABASE)).unwrap();
+        chosen(&Store::open(&dir, Some(&key), budgets).unwrap());
+        // Stopped before the old one went.
+        std::fs::write(dir.join(NEXT_DATABASE), b"half").unwrap();
+        chosen(&Store::open(&dir, Some(&key), budgets).unwrap());
+        assert!(!dir.join(NEXT_DATABASE).exists());
+        // Another key, then none: nobody here can read what was kept.
+        let other = StoreKey::generate().unwrap();
+        for key in [Some(&other), None] {
+            let store = Store::open(&dir, key, budgets).unwrap();
+            assert_eq!(store.setting("settings").unwrap(), None);
+            assert_eq!(files(), 0);
+            fill(&store);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1283,7 +1555,7 @@ mod tests {
     fn a_build_that_cannot_encrypt_refuses_to_open() {
         let dir = dir();
         let key = StoreKey::generate().unwrap();
-        let opened = Store::open(&dir, &key, Budgets::new(1000 * MB, 0));
+        let opened = Store::open(&dir, Some(&key), Budgets::new(1000 * MB, 0));
         if cfg!(feature = "sqlcipher") {
             assert!(opened.is_ok());
         } else {

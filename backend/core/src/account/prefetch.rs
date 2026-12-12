@@ -170,6 +170,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
     };
     let mut live = is_live(&active);
     let mut waiting = active.media_waiting.subscribe();
+    let mut held = service.watch_hold();
     let mut ignored = client.subscribe_to_ignore_user_list_changes();
     let mut thumbs: Vec<Job> = Vec::new();
     let mut full: Vec<Job> = Vec::new();
@@ -185,7 +186,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
             full.clear();
         }
         let pause = (|| {
-            if !enabled || !live || *waiting.borrow() > 0 {
+            if !enabled || !live || held.borrow().is_some() || *waiting.borrow() > 0 {
                 return Some(None);
             }
             if let Some(wait) = service.over_limit() {
@@ -293,6 +294,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
             Some(_) = sync.next() => live = is_live(&active),
             Some(_) = refused.next() => live = is_live(&active),
             changed = waiting.changed() => if changed.is_err() { break },
+            changed = held.changed() => if changed.is_err() { break },
             _ = homeserver.changed.notified() => {}
             _ = tokio::time::sleep(timer) => {}
         }
@@ -750,7 +752,9 @@ impl Ears {
             let mut keys = std::pin::pin!(keys);
             let _ = tokio::time::timeout(KEY_PATIENCE, async {
                 loop {
+                    // Without its key the answer is the event as it came.
                     if let Ok(decrypted) = room.decrypt_event(&event, None).await
+                        && !decrypted.kind.is_utd()
                         && let Ok(read) = decrypted.raw().deserialize()
                     {
                         ears.tell(ears.jobs_of(&read, &room).await, late);

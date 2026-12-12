@@ -4,7 +4,8 @@
 //! fetched; a homeserver that answers 429 or does not answer is given room.
 //!
 //! The store's bookkeeping is in the clear here (these tests build SQLite
-//! without SQLCipher); its files are sealed as always.
+//! without SQLCipher); its files are sealed, but in the test of a host
+//! without a store key.
 
 use super::tokio;
 use super::*;
@@ -420,6 +421,169 @@ async fn media_others_post_is_prefetched_as_it_arrives() {
         service.store().usage().iter().all(|pool| pool.entries == 0)
     })
     .await;
+}
+
+/// As the desktop app without a store key has it: the same fetches, an
+/// encrypted picture kept as the homeserver sent it, no thumbnail made of
+/// one, and nothing fetched while the computer says to hold.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_store_key_only_ciphertext_of_encrypted_rooms_is_kept() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= PREFETCH_ACCOUNTS.end,
+        "this test needs accounts {PREFETCH_ACCOUNTS:?}"
+    );
+    let sender_dir = data_dir("prefetch-unkeyed-sender");
+    let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender = login(
+        &mut sender_ui,
+        &homeserver,
+        &accounts[PREFETCH_ACCOUNTS.start + 2],
+    )
+    .await;
+    let dir = data_dir("prefetch-unkeyed");
+    let host = Arc::new(DirHost::new(&dir, "Dirac test"));
+    host.open_prefetch().expect("the pre-fetch opens");
+    let service = host.prefetch().expect("the host pre-fetches");
+    // A worker that would be started if one were: none is.
+    service.set_thumbnail_worker("/bin/false", Vec::<String>::new());
+    service
+        .set_settings(Settings {
+            enabled: true,
+            ..Settings::default()
+        })
+        .unwrap();
+    let backend = Backend::start(host.clone()).await.expect("backend starts");
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[PREFETCH_ACCOUNTS.start + 4]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({
+            "name": "Vault",
+            "initial_state": [{
+                "type": "m.room.encryption", "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    let timeline = sender_ui
+        .subscribe::<p::Timeline>(Some(&sender), live_timeline(&room_id))
+        .await;
+    let to = (sender.as_str(), room_id.as_str());
+    // As large as a picture a thumbnail is made of.
+    let picture = png(1000, 800, 9);
+    let (file, item_id) = send_secret(
+        &mut sender_ui,
+        &sender_host,
+        to,
+        timeline,
+        "unkeyed",
+        picture.clone(),
+    )
+    .await;
+    let url = file["url"].as_str().unwrap().to_owned();
+    until_stored("the encrypted picture", || {
+        stored(&service, &me, &url, &Format::File)
+    })
+    .await;
+    // Asked for as a thumbnail too, the picture itself is answered.
+    for format in [MediaFormat::File, timeline_thumbnail()] {
+        let opened = backend
+            .media_content(&me, &asked(&file, format))
+            .await
+            .unwrap();
+        assert!(opened == picture, "the picture, decrypted for the page");
+    }
+    assert_eq!(made_here(&service), 0);
+    let files = dir.join("media-prefetch").join("files");
+    let on_disk = || {
+        std::fs::read_dir(&files)
+            .unwrap()
+            .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+            .collect::<Vec<_>>()
+    };
+    // Told by its size: the account may be in other tests' rooms too.
+    let kept: Vec<_> = on_disk()
+        .into_iter()
+        .filter(|file| file.len() == picture.len())
+        .collect();
+    assert_eq!(kept.len(), 1);
+    // The picture's pixels repeat every 256 columns: any stretch of it in
+    // the clear would hold this row's start.
+    let row = &picture[100..400];
+    assert!(
+        !kept[0].windows(64).any(|w| w == &row[..64]),
+        "the picture is on disk in the clear"
+    );
+    // Nor is the key to it, in the bookkeeping.
+    let key = file["key"]["k"].as_str().unwrap().as_bytes();
+    for entry in std::fs::read_dir(dir.join("media-prefetch")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(
+                !bytes.windows(key.len()).any(|w| w == key),
+                "{} holds the picture's key",
+                path.display()
+            );
+        }
+    }
+
+    // Held back, what arrives waits, and comes once it is let go.
+    service.set_hold(Some(dirac_core::prefetch::service::Hold::Metered));
+    let (held, _) = send_secret(
+        &mut sender_ui,
+        &sender_host,
+        to,
+        timeline,
+        "held",
+        png(80, 60, 3),
+    )
+    .await;
+    let held = held["url"].as_str().unwrap().to_owned();
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(
+        !stored(&service, &me, &held, &Format::File),
+        "nothing is fetched while the connection is metered"
+    );
+    service.set_hold(None);
+    until_stored("the picture that waited", || {
+        stored(&service, &me, &held, &Format::File)
+    })
+    .await;
+
+    // Deleted with its message.
+    sender_ui
+        .request::<p::TimelineRedact>(
+            Some(&sender),
+            RedactParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id,
+                reason: None,
+            },
+        )
+        .await;
+    until_stored("the redacted picture to be gone", || {
+        !stored(&service, &me, &url, &Format::File)
+    })
+    .await;
+    assert!(
+        on_disk().iter().all(|file| file.len() != picture.len()),
+        "its file went too"
+    );
+    ui.request::<p::AuthLogout>(Some(&me), Empty {}).await;
+    until_stored("the account's media to be gone", || on_disk().is_empty()).await;
 }
 
 /// A homeserver that answers the pre-fetch's media requests with 429 and a
@@ -983,7 +1147,7 @@ async fn thumbnails_are_made_here_of_encrypted_pictures_once() {
     });
     ui.request::<p::AccountClearCache>(Some(&me), Empty {})
         .await;
-    assert_eq!(*told.lock().unwrap(), [me.clone()]);
+    assert_eq!(*told.lock().unwrap(), std::slice::from_ref(&me));
     let usage = service.store().usage();
     assert!(
         usage
@@ -1099,19 +1263,10 @@ async fn pictures_a_sync_left_out_are_prefetched() {
         stored(&service, &me, &before_plain, &Format::File)
     })
     .await;
-    // DIAG
-    let diag = Instant::now();
-    while !stored(&service, &me, &url(&before), &Format::File) {
-        if diag.elapsed() > Duration::from_secs(15) {
-            eprintln!("DIAG room {}", ui.replica(rooms).keyed[&secret]);
-            let t = ui.subscribe::<p::Timeline>(Some(&me), live_timeline(&secret)).await;
-            ui.pump(Duration::from_secs(3)).await;
-            eprintln!("DIAG opened {secret}, {} rows", ui.replica(t).list.len());
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            panic!("DIAG stored after opening: {}", stored(&service, &me, &url(&before), &Format::File));
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    until_stored("the encrypted picture before", || {
+        stored(&service, &me, &url(&before), &Format::File)
+    })
+    .await;
     // The index knows the encrypted room up to here.
     indexed_bodies(&mut ui, &me, &secret, "before.png").await;
 

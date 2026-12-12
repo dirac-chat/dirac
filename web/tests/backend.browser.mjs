@@ -367,9 +367,7 @@ const plantSentFile = (page, pinned) =>
     await Promise.all(
       names
         .filter((name) => name.startsWith(media[0].slice(0, -'::media'.length)))
-        .map((name) =>
-          change(name, 'custom', (store) => store.delete('dirac.sent-files-swept'))
-        )
+        .map((name) => change(name, 'custom', (store) => store.delete('dirac.sent-files-swept')))
     );
   }, pinned);
 

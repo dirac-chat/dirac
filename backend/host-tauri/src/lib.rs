@@ -32,6 +32,8 @@
 pub mod android;
 #[cfg(desktop)]
 pub mod browser;
+#[cfg(desktop)]
+mod conditions;
 #[cfg(target_os = "android")]
 mod documents;
 #[cfg(desktop)]

@@ -87,6 +87,17 @@ pub struct Service {
     worker_unavailable: std::sync::atomic::AtomicBool,
     /// Thumbnails being made at once: each is a process of its own.
     pub(crate) making: Semaphore,
+    /// Why the device wants nothing fetched ahead now (`set_hold`).
+    hold: watch::Sender<Option<Hold>>,
+}
+
+/// What the device the host runs on says against fetching ahead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// The connection is metered.
+    Metered,
+    /// The device runs on its battery.
+    Battery,
 }
 
 /// Thumbnail workers running at once, for the whole host.
@@ -123,8 +134,8 @@ const KEEP_USAGE_DAYS: i64 = 40;
 
 impl Service {
     /// Opens the pre-fetch of a host in `dir`, its store encrypted with
-    /// `key`.
-    pub fn open(dir: &Path, key: &StoreKey) -> Result<Arc<Self>, String> {
+    /// `key` where the host has one (`Store::open`).
+    pub fn open(dir: &Path, key: Option<&StoreKey>) -> Result<Arc<Self>, String> {
         Self::with_store(|budgets| Store::open(dir, key, budgets))
     }
 
@@ -175,6 +186,7 @@ impl Service {
             worker: std::sync::OnceLock::new(),
             worker_unavailable: std::sync::atomic::AtomicBool::new(false),
             making: Semaphore::new(WORKERS_AT_ONCE),
+            hold: watch::channel(None).0,
         }))
     }
 
@@ -195,8 +207,12 @@ impl Service {
     }
 
     /// A command that starts a thumbnail worker, with nothing of this
-    /// process's environment: None where the host has none.
+    /// process's environment: None where the host has none, or where what
+    /// it makes could not be kept encrypted (`Store::is_sealed`).
     pub fn thumbnail_worker(&self) -> Option<tokio::process::Command> {
+        if !self.store.is_sealed() {
+            return None;
+        }
         if self
             .worker_unavailable
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -393,6 +409,22 @@ impl Service {
             .sum()
     }
 
+    /// Stops fetching ahead for as long as the device says so, for the
+    /// reason given; None lets it go on. What the page asks for is fetched
+    /// either way.
+    pub fn set_hold(&self, hold: Option<Hold>) {
+        self.hold.send_if_modified(|now| {
+            let changed = *now != hold;
+            *now = hold;
+            changed
+        });
+    }
+
+    /// Follows `set_hold`.
+    pub fn watch_hold(&self) -> watch::Receiver<Option<Hold>> {
+        self.hold.subscribe()
+    }
+
     /// How long fetching waits for the network limit: None while within it.
     pub fn over_limit(&self) -> Option<Duration> {
         let settings = self.settings();
@@ -426,8 +458,16 @@ impl Service {
             .flatten()
             .map(|wait| PrefetchPause::LimitReached {
                 until: now_ms() + wait.as_millis() as u64,
+            })
+            .or_else(|| {
+                let hold = (*self.hold.borrow()).filter(|_| settings.enabled)?;
+                Some(match hold {
+                    Hold::Metered => PrefetchPause::Metered,
+                    Hold::Battery => PrefetchPause::Battery,
+                })
             });
         PrefetchState {
+            makes_thumbnails: self.thumbnail_worker().is_some(),
             used: self.used(settings.network_period),
             thumbnails: pool(Pool::Thumb),
             generated: pool(Pool::Generated),
@@ -579,6 +619,46 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&printed.stdout), "");
         service.thumbnail_worker_unavailable("no seccomp here");
         assert!(service.thumbnail_worker().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_hold_of_the_device_is_told_while_it_is_switched_on() {
+        let dir = dir();
+        let service = Service::open(&dir, None).unwrap();
+        let mut held = service.watch_hold();
+        service.set_hold(Some(Hold::Metered));
+        assert!(held.has_changed().unwrap());
+        assert_eq!(*held.borrow_and_update(), Some(Hold::Metered));
+        service.set_hold(Some(Hold::Metered));
+        assert!(
+            !held.has_changed().unwrap(),
+            "only a change wakes the fetches"
+        );
+        assert_eq!(service.state().paused, None, "nothing to pause while off");
+        service
+            .set_settings(Settings {
+                enabled: true,
+                ..Settings::default()
+            })
+            .unwrap();
+        assert_eq!(service.state().paused, Some(PrefetchPause::Metered));
+        service.set_hold(Some(Hold::Battery));
+        assert_eq!(service.state().paused, Some(PrefetchPause::Battery));
+        service.set_hold(None);
+        assert_eq!(service.state().paused, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A worker's thumbnail of an encrypted picture is in the clear: without
+    /// a store key to keep it with, none is started.
+    #[test]
+    fn no_thumbnail_is_made_without_a_store_key() {
+        let dir = dir();
+        let service = Service::open(&dir, None).unwrap();
+        service.set_thumbnail_worker("/usr/bin/env", Vec::<String>::new());
+        assert!(service.thumbnail_worker().is_none());
+        assert!(!service.state().makes_thumbnails);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

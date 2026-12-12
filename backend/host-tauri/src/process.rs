@@ -419,6 +419,16 @@ impl Process {
                 .await
                 .map_err(|error| format!("Dirac could not lock its data: {error}"))??;
             self.prepare_store_key().await?;
+            // With the key its store is encrypted with, where there is one,
+            // and once, whoever else starts the backend now.
+            #[cfg(desktop)]
+            {
+                let _preparing = self.preparing.lock().await;
+                let host = self.host.clone();
+                tokio::task::spawn_blocking(move || open_prefetch(&host))
+                    .await
+                    .map_err(|error| format!("Dirac could not open its data: {error}"))?;
+            }
         }
         let backend = self
             .backend
@@ -440,6 +450,26 @@ impl Process {
         return self.background.lock().unwrap().paused;
         #[cfg(not(any(target_os = "android", test)))]
         false
+    }
+}
+
+/// Offers the media pre-fetch, held back while the computer is on a metered
+/// connection or its battery. It runs while the app does, in the tray too.
+/// Nothing else depends on it: where its store does not open, the app goes
+/// without it. No thumbnail worker is set: what one makes of an encrypted
+/// picture may be kept only encrypted, and off Linux nothing confines it.
+#[cfg(desktop)]
+fn open_prefetch(host: &DirHost) {
+    if host.prefetch().is_some() {
+        return;
+    }
+    match host.open_prefetch() {
+        Ok(()) => {
+            if let Some(prefetch) = host.prefetch() {
+                crate::conditions::follow(&prefetch);
+            }
+        }
+        Err(error) => tracing::error!(%error, "the media pre-fetch is not available"),
     }
 }
 
@@ -526,8 +556,6 @@ impl Process {
 
 #[cfg(test)]
 mod tests {
-    use dirac_core::host::Host;
-
     use super::*;
 
     fn test_dir() -> PathBuf {
@@ -614,6 +642,27 @@ mod tests {
         );
         let android = Process::new(test_dir(), "test".into(), None, None).unwrap();
         assert!(android.page_storage().await.unwrap().is_none());
+    }
+
+    /// The pre-fetch opens once the start has the data's key, and is kept
+    /// with it; where the app keeps no key, it is offered without one.
+    #[cfg(desktop)]
+    #[tokio::test]
+    async fn the_prefetch_is_kept_with_the_key_the_start_found() {
+        for encrypted in [true, false] {
+            let secrets = encrypted.then(|| {
+                Arc::new(crate::store_key::tests::FakeStore::default()) as Arc<dyn SecretStore>
+            });
+            let process = Process::new(test_dir(), "test".into(), None, secrets)
+                .unwrap()
+                .with_lock_patience(std::time::Duration::ZERO);
+            assert!(process.host.prefetch().is_none());
+            let (one, other) = tokio::join!(process.backend(), process.backend());
+            one.unwrap();
+            other.unwrap();
+            let prefetch = process.host.prefetch().expect("offered");
+            assert_eq!(prefetch.store().is_sealed(), encrypted);
+        }
     }
 
     /// Where this build does not encrypt yet (Windows, macOS), the start
