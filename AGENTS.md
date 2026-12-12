@@ -53,7 +53,7 @@ A pre-release is `X.Y.Z-alpha.N`, `X.Y.Z-beta.N` or `X.Y.Z-rc.N` (`scripts/versi
 6. Commit as `release: prepare vX.Y.Z` and push `master`. Wait for Checks and the staging deployment to pass.
 7. **Stop and ask the maintainer for explicit confirmation.**
 8. `git tag vX.Y.Z` on that commit, then `git push origin vX.Y.Z`.
-9. Watch the Release run to the end.
+9. Watch the Release run to the end. When Windows is signed, the run waits twice for the maintainer's approval on SignPath: say so as soon as each request is there.
 10. Verify: the release has eight files, `releases/latest/download/latest.json` reports the new version, and the About page on the production web client shows it.
 
 To rehearse between steps 6 and 7, manually run the Release workflow on the prepared `master` with `X.Y.Z` as the version input. Dispatch requires repository write access. Release verifies that the selected commit is on `master` before signing. The `release-files`, `notes` and `production-web-*` artifacts are available for seven days after rehearsal. Only a pushed release tag can publish to GitHub or deploy to production.
@@ -61,5 +61,12 @@ To rehearse between steps 6 and 7, manually run the Release workflow on the prep
 If the run fails before the release becomes public, re-run the failed job if it was a flake, or fix `master`, move the unpublished tag to the fixed commit and push it again. Once the release is public, re-run only the failed job of the original run. A new run verifies a published release and stops. A production deployment retry uses the original web artifact by ID, which is retained for 30 days.
 
 The Release run needs these repository secrets, and its version check job fails if a required one is missing: `TAURI_SIGNING_PRIVATE_KEY` (plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has a password), `ANDROID_KEYSTORE`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
+
+The operating systems' signatures are optional, each on once all of its credentials are set; with only some of them the version check job fails (`scripts/os-signing.mjs plan`). Without them the builds are unsigned on Windows and ad-hoc signed on macOS.
+
+- **Windows**, through [SignPath Foundation](https://signpath.org/): the secret `SIGNPATH_API_TOKEN` and the repository variable `SIGNPATH_ORGANIZATION_ID`. The project there is `dirac`, with the artifact configurations `app` and `setup` from `.signpath/` and the signing policies `release-signing` and `test-signing`; the variables `SIGNPATH_PROJECT`, `SIGNPATH_RELEASE_POLICY` and `SIGNPATH_TEST_POLICY` name others. **A release waits for an approver twice** in the Windows job: for the app and its uninstaller, then for the installer. The maintainer approves each request on SignPath within two hours, after checking that it names this run; otherwise the job fails and is re-run by itself. A rehearsal uses `test-signing`, whose certificate no system trusts. The rules we keep to there are in `docs/code-signing.md`.
+- **macOS**: the secrets `APPLE_CERTIFICATE` (the Developer ID Application certificate with its key, a base64 .p12), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID`, and for notarization `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` and `APPLE_API_PRIVATE_KEY` (the text of the .p8 file). Nobody has to approve anything. The app needs no `keychain-access-groups` entitlement, and macOS would refuse to start it with one: the Keychain already knows an updated app by its team and identifier.
+
+With the first signed release on a system, change what `README.md` and `docs/code-signing.md` say about unsigned builds there.
 
 Test builds need no prepared release: the Test builds workflow, started by hand on `master`, builds the test app (`chat.dirac.dev`, "Dirac Dev", with its own data beside production) at version `X.Y.Z-test.<commit>` for the platforms chosen and leaves it in the run's artifacts for seven days. The Android APK has a version code that rises with every run and the release key, so each installs over the last; the desktop builds have their updater off (`src-tauri/tauri.desktop-test.conf.json`) and no operating system's signature. It publishes, deploys and tags nothing.

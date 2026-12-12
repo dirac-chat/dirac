@@ -66,6 +66,9 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      windows-signing: ${{ steps.signing.outputs.windows-signing }}
+      macos-signing: ${{ steps.signing.outputs.macos-signing }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -84,7 +87,7 @@ jobs:
             tag="v$VERSION_INPUT"
           fi
           node scripts/release.mjs check "$tag" --notes notes.md
-          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\nversion=%s\n' "$tag" "${tag#v}" >> "$GITHUB_OUTPUT"
       - name: Every secret the release needs is present
         # Fail here, before anything is built or published, not halfway through.
         env:
@@ -102,6 +105,24 @@ jobs:
             if [ -z "${!name}" ]; then echo "::error::the $name secret is not set"; missing=1; fi
           done
           exit "$missing"
+      - name: The operating systems' signatures this release gets
+        # Windows through SignPath, macOS with a Developer ID (docs/code-signing.md). Each is
+        # left out while none of its credentials are set, and half a set fails here.
+        id: signing
+        env:
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: node scripts/os-signing.mjs plan
+      - name: Name the code signing policy in the notes of a signed Windows release
+        if: steps.signing.outputs.windows-signing == 'true'
+        run: |
+          printf '\n[Code signing policy](https://github.com/%s/blob/master/docs/code-signing.md)\n' "$GITHUB_REPOSITORY" >> notes.md
       - uses: actions/upload-artifact@v7
         with:
           name: notes
@@ -159,8 +180,15 @@ jobs:
     name: Desktop (${{ matrix.name }})
     needs: [check, backend]
     runs-on: ${{ matrix.os }}
+    permissions:
+      actions: read # SignPath reads where the files it signs were built
+      contents: read
     env:
       CARGO_PROFILE_RELEASE_STRIP: ${{ matrix.name != 'windows' && 'symbols' || 'none' }}
+      SIGN_WINDOWS: ${{ matrix.name == 'windows' && needs.check.outputs.windows-signing || 'false' }}
+      SIGN_MACOS: ${{ matrix.name == 'macos' && needs.check.outputs.macos-signing || 'false' }}
+      # A rehearsal signs with SignPath's test certificate, which no system trusts.
+      SIGNPATH_POLICY: ${{ github.event_name == 'push' && (vars.SIGNPATH_RELEASE_POLICY || 'release-signing') || (vars.SIGNPATH_TEST_POLICY || 'test-signing') }}
     strategy:
       fail-fast: false
       matrix:
@@ -173,8 +201,9 @@ jobs:
           - name: windows
             os: windows-2025
             args: --bundles nsis
-          # Universal binary. tauri.conf.json asks for ad-hoc signing: there is no Developer ID
-          # certificate yet, so users have to allow the app in Gatekeeper on first launch.
+          # Universal binary. tauri.conf.json asks for ad-hoc signing, with which users have to
+          # allow the app in Gatekeeper on first launch. With the Apple credentials set, the
+          # build below uses the Developer ID certificate instead.
           - name: macos
             os: macos-15
             args: --target universal-apple-darwin --bundles app,dmg
@@ -212,6 +241,8 @@ jobs:
           fi
           rustc --version
       - uses: Swatinem/rust-cache@v2
+        # What SignPath signs is built from the source alone.
+        if: env.SIGN_WINDOWS != 'true'
         with:
           workspaces: src-tauri
       - name: Install dependencies
@@ -231,7 +262,28 @@ jobs:
           PLATFORM: ${{ matrix.name }}
           BUNDLE_ARGS: ${{ matrix.args }}
           RELEASE_TAG: ${{ needs.check.outputs.tag }}
+          DEVELOPER_ID: ${{ matrix.name == 'macos' && secrets.APPLE_CERTIFICATE || '' }}
+          DEVELOPER_ID_PASSWORD: ${{ matrix.name == 'macos' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          NOTARY_KEY: ${{ matrix.name == 'macos' && secrets.APPLE_API_PRIVATE_KEY || '' }}
+          NOTARY_KEY_ID: ${{ matrix.name == 'macos' && secrets.APPLE_API_KEY_ID || '' }}
+          NOTARY_ISSUER: ${{ matrix.name == 'macos' && secrets.APPLE_API_ISSUER || '' }}
         run: |
+          if [ "$SIGN_WINDOWS" = true ]; then
+            # Hands the app and the uninstaller over for signing; the steps below go on from there.
+            node scripts/os-signing.mjs windows-config collect "$RUNNER_TEMP/unsigned-app" "$RUNNER_TEMP/signing.conf.json"
+            BUNDLE_ARGS="$BUNDLE_ARGS --config $(cygpath -m "$RUNNER_TEMP")/signing.conf.json"
+          elif [ "$SIGN_MACOS" = true ]; then
+            # Tauri signs the app and the disk image, and notarizes the app before it packs both
+            # the disk image and the updater's archive. It takes an empty variable for a
+            # certificate, so these are set here only.
+            APPLE_API_KEY_PATH="$(mktemp "$RUNNER_TEMP/notary.XXXXXX")"
+            trap 'rm -f -- "$APPLE_API_KEY_PATH"' EXIT
+            printf '%s\n' "$NOTARY_KEY" > "$APPLE_API_KEY_PATH"
+            export APPLE_API_KEY_PATH APPLE_API_KEY="$NOTARY_KEY_ID" APPLE_API_ISSUER="$NOTARY_ISSUER"
+            export APPLE_CERTIFICATE="$DEVELOPER_ID" APPLE_CERTIFICATE_PASSWORD="$DEVELOPER_ID_PASSWORD"
+            printf '{"bundle":{"macOS":{"signingIdentity":"Developer ID Application"}}}\n' > "$RUNNER_TEMP/signing.conf.json"
+            BUNDLE_ARGS="$BUNDLE_ARGS --config $RUNNER_TEMP/signing.conf.json"
+          fi
           # shellcheck disable=SC2086 # BUNDLE_ARGS is a list of arguments
           npm run tauri build -- $BUNDLE_ARGS
           if [ "$PLATFORM" = linux ]; then
@@ -244,6 +296,103 @@ jobs:
               npm run tauri -- signer sign --app-version "$version" "${debs[0]}"
             fi
           fi
+      # Windows, through SignPath: the app and its uninstaller, then the installer made with
+      # both. Each request waits for an approver there; a request nobody approves in two hours
+      # fails this job, which can be run again by itself.
+      - name: The app and its uninstaller are there to be signed
+        if: env.SIGN_WINDOWS == 'true'
+        shell: bash
+        run: node scripts/os-signing.mjs windows-done collect "$RUNNER_TEMP/unsigned-app"
+      - uses: actions/upload-artifact@v7
+        id: unsigned-app
+        if: env.SIGN_WINDOWS == 'true'
+        with:
+          name: unsigned-windows-app
+          path: ${{ runner.temp }}/unsigned-app
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - name: Have SignPath sign the app and its uninstaller
+        if: env.SIGN_WINDOWS == 'true'
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT || 'dirac' }}
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: ${{ runner.temp }}/signed-app
+          parameters: |
+            version: ${{ toJSON(needs.check.outputs.version) }}
+      - name: Make the installer again, with the signed files
+        if: env.SIGN_WINDOWS == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          node scripts/os-signing.mjs windows-config apply "$RUNNER_TEMP/signed-app" "$RUNNER_TEMP/signing.conf.json"
+          npm run tauri -- bundle --bundles nsis --config "$(cygpath -m "$RUNNER_TEMP")/signing.conf.json"
+          node scripts/os-signing.mjs windows-done apply "$RUNNER_TEMP/signed-app"
+          mkdir -p "$RUNNER_TEMP/unsigned-setup"
+          # The updater's signature of this one is worthless: the next signature changes the file.
+          rm src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+          mv src-tauri/target/release/bundle/nsis/*-setup.exe "$RUNNER_TEMP/unsigned-setup/Dirac_x64-setup.exe"
+      - uses: actions/upload-artifact@v7
+        id: unsigned-setup
+        if: env.SIGN_WINDOWS == 'true'
+        with:
+          name: unsigned-windows-setup
+          path: ${{ runner.temp }}/unsigned-setup
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+      - name: Have SignPath sign the installer
+        if: env.SIGN_WINDOWS == 'true'
+        uses: SignPath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT || 'dirac' }}
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.unsigned-setup.outputs.artifact-id }}
+          wait-for-completion-timeout-in-seconds: 7200
+          output-artifact-directory: ${{ runner.temp }}/signed-setup
+          parameters: |
+            version: ${{ toJSON(needs.check.outputs.version) }}
+      - name: Windows accepts the signatures
+        if: env.SIGN_WINDOWS == 'true'
+        shell: pwsh
+        run: >-
+          ./scripts/check-windows-signature.ps1
+          -Trusted:($env:GITHUB_EVENT_NAME -eq 'push')
+          "$env:RUNNER_TEMP/signed-app/Dirac.exe"
+          "$env:RUNNER_TEMP/signed-app/uninstall.exe"
+          "$env:RUNNER_TEMP/signed-setup/Dirac_x64-setup.exe"
+      - name: Sign the signed installer for the updater
+        if: env.SIGN_WINDOWS == 'true'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          node scripts/os-signing.mjs windows-same "$RUNNER_TEMP/unsigned-setup/Dirac_x64-setup.exe" "$RUNNER_TEMP/signed-setup/Dirac_x64-setup.exe"
+          setup=src-tauri/target/release/bundle/nsis/Dirac_x64-setup.exe
+          cp "$RUNNER_TEMP/signed-setup/Dirac_x64-setup.exe" "$setup"
+          npm run tauri -- signer sign --app-version "$RELEASE_VERSION" "$setup"
+      - name: Notarize the disk image and check both Mac downloads
+        if: env.SIGN_MACOS == 'true'
+        shell: bash
+        env:
+          NOTARY_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: bash scripts/notarize-macos.sh src-tauri/target/universal-apple-darwin/release/bundle
       - name: Check packaged desktop binary
         if: matrix.name == 'linux' || matrix.name == 'macos'
         shell: bash

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { CREDENTIALS } from './os-signing.mjs';
 import { ASSETS } from './release-assets.mjs';
 import { hostedDigest, releaseMarker } from './release-publication.mjs';
 
@@ -92,9 +93,11 @@ test('release and staging use the existing repository secrets without environmen
   const cloudflare = ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN'];
   const android = ['ANDROID_KEYSTORE', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'];
   const tauri = 'TAURI_SIGNING_PRIVATE_KEY';
+  const signing = Object.values(CREDENTIALS).flat().filter((name) => name !== 'SIGNPATH_ORGANIZATION_ID');
+  const distinct = (job) => [...new Set(references(job))];
   assert.doesNotMatch(release + web, /^    environment:/m);
-  assert.deepEqual(references(releaseJobs.get('check')), [...cloudflare, ...android, tauri].sort());
-  assert.deepEqual(references(releaseJobs.get('desktop')), [tauri, `${tauri}_PASSWORD`]);
+  assert.deepEqual(references(releaseJobs.get('check')), [...cloudflare, ...android, tauri, ...signing].sort());
+  assert.deepEqual(distinct(releaseJobs.get('desktop')), [tauri, `${tauri}_PASSWORD`, ...signing].sort());
   assert.deepEqual(references(releaseJobs.get('android')), ['ANDROID_GOOGLE_SERVICES_JSON', ...android]);
   assert.deepEqual(references(releaseJobs.get('web')), cloudflare);
   assert.deepEqual(references(webJobs.get('staging')), cloudflare);
@@ -486,4 +489,110 @@ test('the push gateway deploys only from master and keeps its secrets out of pul
   assert.ok(note > edge && note < deploy.indexOf('uses: cloudflare/wrangler-action@'));
   assert.equal(deploy.match(/continue-on-error/g).length, 1);
   assert.match(deploy, /name: Remove temporary Worker secret\n        if: always\(\)\n        run: rm -f "\$RUNNER_TEMP\/dirac-push-secrets\.json"\n/);
+});
+
+// A step of the desktop job with its name or its action.
+const desktopSteps = () => jobs(workflow('release')).get('desktop').split(/^      - /m).slice(1);
+
+// Runs the desktop build step with stand-ins for npm and Tauri, and returns what they got.
+function desktopBuild(t, env) {
+  const cwd = scratch(t);
+  const bin = join(cwd, 'bin');
+  mkdirSync(bin);
+  cpSync(new URL('./os-signing.mjs', import.meta.url), join(cwd, 'scripts/os-signing.mjs'));
+  writeFileSync(join(bin, 'npm'), `#!/usr/bin/env node
+const { readFileSync, writeFileSync } = require('node:fs');
+const args = process.argv.slice(2);
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.startsWith('APPLE_')));
+if (env.APPLE_API_KEY_PATH) env.key = readFileSync(env.APPLE_API_KEY_PATH, 'utf8');
+const config = args.includes('--config') && JSON.parse(readFileSync(args[args.indexOf('--config') + 1], 'utf8'));
+writeFileSync('called.json', JSON.stringify({ args, env, config }));
+`, { mode: 0o755 });
+  writeFileSync(join(bin, 'cygpath'), '#!/bin/sh\necho "$2"\n', { mode: 0o755 });
+  const step = shellStep(jobs(workflow('release')).get('desktop'), 'Build and sign');
+  const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step], {
+    cwd, encoding: 'utf8', env: {
+      PATH: [bin, dirname(process.execPath), process.env.PATH].join(delimiter),
+      RUNNER_TEMP: cwd, RELEASE_TAG: 'v2.0.0', SIGN_WINDOWS: 'false', SIGN_MACOS: 'false',
+      // Unset secrets, as the workflow passes them.
+      DEVELOPER_ID: '', DEVELOPER_ID_PASSWORD: '', NOTARY_KEY: '', NOTARY_KEY_ID: '', NOTARY_ISSUER: '', ...env,
+    },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const called = JSON.parse(readFileSync(join(cwd, 'called.json'), 'utf8'));
+  if (called.env.APPLE_API_KEY_PATH) assert.ok(!existsSync(called.env.APPLE_API_KEY_PATH));
+  return called;
+}
+
+test('without signing credentials the desktop builds are exactly the unsigned ones', { skip: process.platform === 'win32' }, (t) => {
+  for (const [PLATFORM, BUNDLE_ARGS] of [['windows', '--bundles nsis'], ['macos', '--target universal-apple-darwin --bundles app,dmg']]) {
+    assert.deepEqual(desktopBuild(t, { PLATFORM, BUNDLE_ARGS }), {
+      args: ['run', 'tauri', 'build', '--', ...BUNDLE_ARGS.split(' ')], env: {}, config: false,
+    });
+  }
+  // Everything signing adds to the job waits for the credentials.
+  const steps = desktopSteps();
+  const added = steps.filter((step) => /SignPath|signpath|unsigned-(?:app|setup)|os-signing|windows-signature|notarize-macos/.test(step)
+    && !step.startsWith('name: Build and sign\n') && !step.startsWith('uses: Swatinem/'));
+  assert.equal(added.length, 9);
+  for (const step of added) {
+    assert.match(step, /^        if: env\.SIGN_(?:WINDOWS|MACOS) == 'true'$/m, step.split('\n')[0]);
+  }
+  const job = jobs(workflow('release')).get('desktop');
+  assert.match(job, /^      SIGN_WINDOWS: \$\{\{ matrix\.name == 'windows' && needs\.check\.outputs\.windows-signing \|\| 'false' \}\}$/m);
+  assert.match(job, /^      SIGN_MACOS: \$\{\{ matrix\.name == 'macos' && needs\.check\.outputs\.macos-signing \|\| 'false' \}\}$/m);
+});
+
+test('with its credentials each system signs, and only its own build sees them', { skip: process.platform === 'win32' }, (t) => {
+  const mac = desktopBuild(t, {
+    PLATFORM: 'macos', SIGN_MACOS: 'true', BUNDLE_ARGS: '--target universal-apple-darwin --bundles app,dmg',
+    DEVELOPER_ID: 'certificate', DEVELOPER_ID_PASSWORD: 'password', NOTARY_KEY: 'key', NOTARY_KEY_ID: 'id', NOTARY_ISSUER: 'issuer',
+  });
+  // Tauri refuses a certificate that does not match the configured identity, here "-".
+  assert.deepEqual(mac.config, { bundle: { macOS: { signingIdentity: 'Developer ID Application' } } });
+  const { APPLE_API_KEY_PATH: path, ...names } = mac.env;
+  assert.ok(path);
+  assert.deepEqual(names, {
+    APPLE_CERTIFICATE: 'certificate', APPLE_CERTIFICATE_PASSWORD: 'password',
+    APPLE_API_KEY: 'id', APPLE_API_ISSUER: 'issuer', key: 'key\n',
+  });
+  const windows = desktopBuild(t, { PLATFORM: 'windows', SIGN_WINDOWS: 'true', BUNDLE_ARGS: '--bundles nsis' });
+  assert.deepEqual(windows.env, {});
+  assert.deepEqual(windows.config.bundle.windows.signCommand.args.slice(1, 3), ['windows-hook', 'collect']);
+  const build = desktopSteps().find((step) => step.startsWith('name: Build and sign\n'));
+  for (const secret of CREDENTIALS.macos.filter((name) => name !== 'APPLE_TEAM_ID')) {
+    assert.ok(build.includes(`{{ matrix.name == 'macos' && secrets.${secret} || '' }}`), secret);
+  }
+});
+
+test("Windows is signed inside out, and the updater's signature comes last", () => {
+  const steps = desktopSteps();
+  const at = (start) => {
+    const index = steps.findIndex((step) => step.startsWith(start));
+    assert.ok(index >= 0, start);
+    return index;
+  };
+  const order = [
+    'name: Build and sign\n', 'name: The app and its uninstaller are there to be signed\n',
+    'uses: actions/upload-artifact@v7\n        id: unsigned-app\n', 'name: Have SignPath sign the app and its uninstaller\n',
+    'name: Make the installer again, with the signed files\n', 'uses: actions/upload-artifact@v7\n        id: unsigned-setup\n',
+    'name: Have SignPath sign the installer\n', 'name: Windows accepts the signatures\n',
+    'name: Sign the signed installer for the updater\n', 'name: Collect installers and updater payloads\n',
+  ].map(at);
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  const requests = steps.filter((step) => step.includes('uses: SignPath/'));
+  assert.equal(requests.length, 2);
+  for (const [request, name] of [[requests[0], 'app'], [requests[1], 'setup']]) {
+    // The action gets SignPath's token, so it is pinned to one commit.
+    assert.match(request, /uses: SignPath\/github-action-submit-signing-request@[a-f0-9]{40} # v/);
+    assert.ok(request.includes(`          artifact-configuration-slug: ${name}\n`));
+    assert.ok(request.includes(`steps.unsigned-${name}.outputs.artifact-id }}`));
+    assert.ok(request.includes('          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}\n'));
+  }
+  // Only a tag's run signs with the release certificate.
+  assert.ok(jobs(workflow('release')).get('desktop').includes("github.event_name == 'push' && (vars.SIGNPATH_RELEASE_POLICY || 'release-signing') || (vars.SIGNPATH_TEST_POLICY || 'test-signing')"));
+  const last = steps[at('name: Sign the signed installer for the updater\n')];
+  assert.ok(last.indexOf('os-signing.mjs windows-same') < last.indexOf('signer sign --app-version "$RELEASE_VERSION"'));
+  // The unsigned files are not among what is assembled into the release.
+  assert.ok(jobs(workflow('release')).get('assemble').includes("pattern: '{desktop-*,android,notes}'"));
 });

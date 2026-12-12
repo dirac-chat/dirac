@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SignPath artifact configuration "setup": the installer, which holds the signed programs. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="Dirac_x64-setup.exe" product-name="Dirac" product-version="${version}">
+      <authenticode-sign hash-algorithm="sha256" description="Dirac" description-url="https://dirac.chat" />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

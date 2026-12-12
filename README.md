@@ -17,6 +17,10 @@ Use the web app at [app.dirac.chat](https://app.dirac.chat), or install the late
 
 The desktop apps update themselves through the built-in updater. macOS builds are not yet signed with an Apple Developer ID, so macOS blocks the first launch until you allow the app under System Settings > Privacy & Security.
 
+### Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). This is being set up and SignPath Foundation has not accepted the project yet: Windows builds are not signed, so Windows warns before it runs the installer. [docs/code-signing.md](docs/code-signing.md) has the policy: who approves a signature, how a release is built and what the signature means.
+
 ## Features
 
 ### Calls
@@ -155,6 +159,7 @@ Tests: `npm test` for the tooling in `scripts/` and the push gateway in `gateway
 - [docs/media.md](docs/media.md): media loading, hiding, compression and caching
 - [docs/search.md](docs/search.md): the encrypted search index and Recent Mentions
 - [docs/android.md](docs/android.md): building and testing the Android app
+- [docs/code-signing.md](docs/code-signing.md): the code signing policy
 - [CHANGELOG.md](CHANGELOG.md): user-visible changes in every release
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute
 
