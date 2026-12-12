@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the Linux and Mac apps, a click on a message's notification opens its room at the message, in the right account, instead of the list of notifications.
 - An incoming call shows a notification in the Linux and Mac apps too while you are not looking at Dirac. It goes when the call is answered, declined or over.
 - A call in a direct chat that you never opened on this device rings, and so does one that comes in the moment a chat becomes a direct chat or you accept its invitation on another device. On some homeservers it did not.
+- Calls ring and unread counts stay right also when you hide Dirac, or switch away from its tab, at the very moment something arrives. Before, the hidden app could stand still until you looked at it again, and no call rang.
 - An invitation that you accept on another device just as it comes becomes the room here at once. On some homeservers it stayed under Invites for minutes.
 - A chat or room that you make or join on another device always shows up here. On some homeservers it could be missing until someone wrote there or you restarted Dirac.
 - Direct chats whose invitations you accept in quick succession, or just after another device accepted one, all stay direct chats. Before, some could lose that and end up among the rooms, and calls in them did not ring.

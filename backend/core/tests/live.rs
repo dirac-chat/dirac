@@ -31406,12 +31406,16 @@ async fn a_call_ringing_when_its_invitation_is_accepted_rings() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 2, "this test needs two accounts");
+    let ours = joined_elsewhere::INVITED_CALL_ACCOUNTS;
+    assert!(
+        accounts.len() >= ours.end,
+        "this test needs accounts of its own"
+    );
     let dir = data_dir("join-rings");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let alice = login(&mut ui, &homeserver, &accounts[0]).await;
-    let bob = login(&mut ui, &homeserver, &accounts[1]).await;
+    let alice = login(&mut ui, &homeserver, &accounts[ours.start]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[ours.start + 1]).await;
     let whoami = raw_get(
         &mut ui,
         &alice,

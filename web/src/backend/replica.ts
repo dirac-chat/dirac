@@ -26,14 +26,32 @@ export type ItemOf<S extends StreamName> = Streams[S]['item'];
 /** Runs a function soon: once per frame while the page is visible. */
 export type Schedule = (run: () => void) => void;
 
-const defaultSchedule: Schedule = (run) => {
-  if (typeof requestAnimationFrame === 'function' && document.visibilityState === 'visible') {
-    requestAnimationFrame(run);
-  } else {
-    // Hidden pages get no animation frames; their replica still has to
-    // follow, for badges and notifications.
+/**
+ * How long a frame asked for while the page was visible may take, in
+ * milliseconds, before the function runs without it.
+ */
+const FRAME_PATIENCE = 100;
+
+/**
+ * Runs `run` with the next frame, or a little later without one. Hidden pages
+ * get no animation frames, and neither does one that is hidden before the
+ * frame it asked for came, until it is shown again; their replica still has
+ * to follow, for calls, badges and notifications.
+ */
+export const withNextFrame: Schedule = (run) => {
+  if (typeof requestAnimationFrame !== 'function' || document.visibilityState !== 'visible') {
     setTimeout(run, 0);
+    return;
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const frame = requestAnimationFrame(() => {
+    clearTimeout(timer);
+    run();
+  });
+  timer = setTimeout(() => {
+    cancelAnimationFrame(frame);
+    run();
+  }, FRAME_PATIENCE);
 };
 
 /** A stable text form of stream parameters: equal parameters, equal text. */
@@ -441,7 +459,7 @@ export class Replica {
 
   constructor(client: BackendClient, options: ReplicaOptions = {}) {
     this.client = client;
-    this.schedule = options.schedule ?? defaultSchedule;
+    this.schedule = options.schedule ?? withNextFrame;
     this.linger = options.linger ?? 3000;
   }
 

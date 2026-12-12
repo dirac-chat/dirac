@@ -6,7 +6,13 @@ use matrix_sdk::reqwest::Method;
 
 /// The test accounts of this file's tests, which no other test uses: they
 /// write the account's direct chats, as any two clients of it would.
-const JOINED_ACCOUNTS: std::ops::Range<usize> = 51..57;
+const JOINED_ACCOUNTS: std::ops::Range<usize> = 61..67;
+
+/// The test accounts of the test of a call ringing as its invitation is
+/// accepted, for the same reason: a device accepting another direct chat of
+/// the same account in the same instant can overwrite the mark of this one,
+/// which Matrix gives clients no way to prevent.
+pub(super) const INVITED_CALL_ACCOUNTS: std::ops::Range<usize> = 67..69;
 
 impl OtherClient {
     /// A request as another client makes it, which must succeed.

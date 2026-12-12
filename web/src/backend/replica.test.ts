@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BackendClient, BackendError, Transport } from './client';
 import type { Down, RoomSummary, TimelineItem, Up } from './protocol.gen';
-import { Replica, applyListOp, stableKey } from './replica';
+import { Replica, applyListOp, stableKey, withNextFrame } from './replica';
 
 /** A transport that records what the UI sends and lets a test answer. */
 class FakeTransport implements Transport {
@@ -584,4 +584,65 @@ test('trust shown stays through a move to a new backend that reads it again', as
     (devices.get() as typeof list).devices.map((device) => [device.deviceId, device.verified]),
     [['HERE', false]]
   );
+});
+
+test('changes are applied also when the page is hidden before the frame they wait for', async () => {
+  const page = globalThis as unknown as Record<string, unknown>;
+  const before = ['document', 'requestAnimationFrame', 'cancelAnimationFrame'].map(
+    (name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  const frames = new Map<number, () => void>();
+  const draw = () => {
+    const due = Array.from(frames.values());
+    frames.clear();
+    due.forEach((frame) => frame());
+  };
+  page.document = { visibilityState: 'visible' };
+  page.requestAnimationFrame = (frame: () => void) => {
+    frames.set(frames.size + 1, frame);
+    return frames.size;
+  };
+  page.cancelAnimationFrame = (id: number) => frames.delete(id);
+  const wait = (ms: number) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+  try {
+    const transport = new FakeTransport();
+    const replica = new Replica(new BackendClient(transport), { linger: 0 });
+    const store = replica.store('room', { roomId: '!1:b' }, '@a:b', undefined);
+    replica.retain(store);
+    const { id } = transport.last('sub');
+    const name = () => (store.get() as unknown as RoomSummary | undefined)?.name;
+
+    // Visible: with the frame, once.
+    transport.onMessage({ t: 'snap', sub: id, seq: 0, data: room('!1:b', 'Den') });
+    assert.equal(store.get(), undefined);
+    draw();
+    assert.equal(name(), 'Den');
+
+    // Hidden with a frame asked for that never comes: what came before and
+    // after it is applied all the same.
+    transport.onMessage({ t: 'snap', sub: id, seq: 1, data: room('!1:b', 'Hall') });
+    page.document = { visibilityState: 'hidden' };
+    transport.onMessage({ t: 'snap', sub: id, seq: 2, data: room('!1:b', 'Attic') });
+    await wait(200);
+    assert.equal(name(), 'Attic');
+    assert.equal(frames.size, 0);
+
+    let runs = 0;
+    page.document = { visibilityState: 'visible' };
+    withNextFrame(() => {
+      runs += 1;
+    });
+    draw();
+    await wait(200);
+    assert.equal(runs, 1, 'run once, with the frame');
+    replica.release(store);
+  } finally {
+    before.forEach(([name, descriptor]) => {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete page[name];
+    });
+  }
 });
