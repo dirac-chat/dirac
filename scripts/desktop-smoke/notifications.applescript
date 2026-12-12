@@ -91,24 +91,18 @@ on run argv
 		set tries to 16
 		if what is "find" then set tries to 1
 		repeat tries times
-			set all_ to shown()
-			repeat with e in all_
-				if my textOf(e) contains wanted then
+			-- A notification comes before what it says.
+			set notification to missing value
+			repeat with e in shown()
+				tell application "System Events"
+					try
+						if (subrole of e as text) starts with "AXNotificationCenter" then set notification to e
+					end try
+				end tell
+				if notification is not missing value and my textOf(e) contains wanted then
 					if what is "find" then return "found"
-					tell application "System Events"
-						repeat with g in all_
-							try
-								if (subrole of g as text) starts with "AXNotificationCenter" and (my textOf(g) contains wanted or (count of all_) < 12) then
-									perform action "AXPress" of g
-									return "pressed " & (subrole of g as text)
-								end if
-							end try
-						end repeat
-						set {x, y} to position of e
-						set {w, h} to size of e
-						click at {x + w / 2, y + h / 2}
-						return "clicked"
-					end tell
+					tell application "System Events" to perform action "AXPress" of notification
+					return "pressed"
 				end if
 			end repeat
 			delay 0.5
