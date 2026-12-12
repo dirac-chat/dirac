@@ -14,12 +14,11 @@
 use std::time::Duration;
 
 use dirac_protocol::session::{SyncStall, SyncStallDoing, SyncStallFailure, SyncStallSync};
-use eyeball::SharedObservable;
 use matrix_sdk::{
     SyncFailure, SyncHealth, SyncPhase, ruma::MilliSecondsSinceUnixEpoch, ruma::time::Instant,
     sleep::sleep,
 };
-use matrix_sdk_ui::sync_service::{State, SyncService, SyncServiceHealth};
+use matrix_sdk_ui::sync_service::{State, SyncServiceHealth};
 use std::sync::Arc;
 
 use crate::host::{Host, Update};
@@ -350,14 +349,10 @@ fn changed_network(last: &mut Option<std::net::IpAddr>, now: Option<std::net::Ip
     last.replace(now).is_some_and(|last| last != now)
 }
 
-/// Watches `sync` for as long as the account runs, and sets `silence`.
-pub(crate) async fn watch(
-    client: matrix_sdk::Client,
-    sync: Arc<SyncService>,
-    silence: SharedObservable<Silence>,
-    host: Arc<dyn Host>,
-    slot: String,
-) {
+/// Watches the syncs for as long as the account runs, and sets its `silence`.
+pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot: String) {
+    let (client, sync) = (active.client.clone(), active.sync.clone());
+    let silence = active.silence.clone();
     let mut states = sync.state();
     let mut watch = Watch::default();
     let mut address = own_address();
@@ -365,6 +360,10 @@ pub(crate) async fn watch(
     let (mut looked, mut looked_ms) = (Instant::now(), now_ms());
     loop {
         let state = states.get();
+        // An answer that got lost is found sooner while someone waits for
+        // messages.
+        let in_background = *active.background_now.borrow();
+        client.set_sync_attended(!in_background && active.presence.is_in_use());
         let runs = matches!(state, State::Running | State::Offline | State::Error(_));
         let look = watch.look(&state, &sync.health(), Instant::now());
         silence.set_if_not_eq(look.silence);

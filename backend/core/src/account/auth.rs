@@ -3787,9 +3787,7 @@ impl Inner {
             active.ended.clone(),
         )));
         active.keep(spawn(super::stall::watch(
-            client.clone(),
-            active.sync.clone(),
-            active.silence.clone(),
+            active.clone(),
             self.host.clone(),
             self.slot.clone(),
         )));
