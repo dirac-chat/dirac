@@ -18,6 +18,10 @@
 //!   was kicked or banned from, but takes it out of that count in the same
 //!   moment, so the room closes as soon as a sync that says the leave would
 //!   have closed it;
+//!   A room on that list this device has never heard of is asked for in the
+//!   sync (`bring_in`), also a moment after the count rises above the rooms
+//!   here: Continuwuity sends nothing about a room that was made and joined
+//!   on another device between two of its answers, but counts it;
 //! - about one room, when the homeserver refused something the account did
 //!   there as if it were not in it (`check_in_background`), and when the UI
 //!   asks (`room.checkMembership`, for the room on screen): `check_room`.
@@ -56,7 +60,7 @@ use dirac_protocol::BackendError;
 use matrix_sdk::{
     Room, RoomState,
     reqwest::Method,
-    ruma::{OwnedRoomId, RoomId, time::Instant},
+    ruma::{OwnedRoomId, RoomId, UserId, time::Instant},
     send_queue::LocalEchoContent,
     sleep::sleep,
 };
@@ -83,6 +87,18 @@ const INTERVAL: Duration = Duration::from_secs(5 * 60);
 const NUDGE: Duration = Duration::from_millis(100);
 #[cfg(test)]
 const NUDGE: Duration = Duration::from_millis(50);
+/// How long after the count rises above the rooms here a pass starts: the
+/// rooms it counts mostly come by themselves.
+#[cfg(not(test))]
+const UNHEARD: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const UNHEARD: Duration = Duration::from_millis(50);
+/// How often, and how many times, it is looked whether a room asked for in
+/// the sync came; opening a room here meanwhile undoes the asking.
+const ARRIVAL_STEP: Duration = Duration::from_millis(500);
+const ARRIVAL_STEPS: usize = 40;
+/// How many rooms one pass asks for in the sync.
+const BROUGHT_IN: usize = 20;
 /// How long after a pass that left rooms unsettled (`Pass::deferred`), or
 /// one asked for by the count that could not compare, the next pass starts.
 #[cfg(not(test))]
@@ -110,6 +126,15 @@ const DOUBT_RETRIES: [Duration; 3] = [
     Duration::from_millis(50),
     Duration::from_millis(100),
 ];
+
+/// How long after the sync brought an invitation the homeserver is asked
+/// whether it still stands. One accepted on another device as it came can stay
+/// an invitation here: Continuwuity sends nothing about the join when it fell
+/// between the answer that brought the invitation and the next one.
+#[cfg(not(test))]
+const INVITED: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const INVITED: Duration = Duration::from_millis(50);
 
 /// What the questions about the account's membership keep between them,
 /// whatever started them: the UI, a refused command, a doubt, or a pass.
@@ -414,7 +439,7 @@ impl Active {
     /// leave, a forget) changed the membership while the question was on its
     /// way, up to [`ASKS`] times. Asks nothing when a question may not start
     /// (`Checks::begin`).
-    pub(crate) async fn settle_membership(&self, room: &Room) -> Result<Settled> {
+    pub(crate) async fn settle_membership(self: &Arc<Self>, room: &Room) -> Result<Settled> {
         self.settle(room, false, false).await
     }
 
@@ -422,7 +447,7 @@ impl Active {
     /// account comes back online, or one a pass asks about `urgent`ly because
     /// the room list's count says that rooms are missing: a question asked a
     /// moment ago does not hold it back.
-    async fn settle(&self, room: &Room, swept: bool, urgent: bool) -> Result<Settled> {
+    async fn settle(self: &Arc<Self>, room: &Room, swept: bool, urgent: bool) -> Result<Settled> {
         let room_id = room.room_id();
         let Some(_slot) = self.begin_check(room, swept || urgent) else {
             tracing::debug!(room = %room_id, "not asking about the room's membership now");
@@ -474,6 +499,8 @@ impl Active {
                 if after == RoomState::Joined {
                     self.ensure_own_membership(room).await;
                     self.resend_after_restore(room).await;
+                    // Made where no sync told of it, nor of what came then.
+                    self.read_after_join(room_id, super::joined::Join::Found);
                 }
             }
             return Ok(Settled::Recorded(before, after));
@@ -518,13 +545,13 @@ impl Active {
     /// recorded until then stays. Does nothing while the account is offline
     /// or the homeserver limits these questions, and leaves out a room that
     /// is being asked about or was a moment ago (`Checks::begin`).
-    pub(crate) async fn reconcile_joined_rooms(&self) -> Result<Pass> {
+    pub(crate) async fn reconcile_joined_rooms(self: &Arc<Self>) -> Result<Pass> {
         self.compare_joined_rooms(false).await
     }
 
     /// [`Self::reconcile_joined_rooms`], asking about each room that differs
     /// even if it was asked about a moment ago when `urgent`.
-    async fn compare_joined_rooms(&self, urgent: bool) -> Result<Pass> {
+    async fn compare_joined_rooms(self: &Arc<Self>, urgent: bool) -> Result<Pass> {
         if self.offline() || self.checks().is_limited() {
             return Ok(Pass {
                 held_back: true,
@@ -579,14 +606,67 @@ impl Active {
                 }
             }
         }
+        self.bring_in(&server).await;
         Ok(pass)
+    }
+
+    /// Asks in the sync for the rooms of `server`, the homeserver's list of
+    /// joined rooms, that this device has never heard of; once the room list
+    /// is there as a whole, as the rest of it may still come. Reads where
+    /// each ends once it came, for a call rung there meanwhile.
+    async fn bring_in(self: &Arc<Self>, server: &BTreeSet<OwnedRoomId>) {
+        let unknown = |room_id: &OwnedRoomId| self.client.get_room(room_id).is_none();
+        if !server.iter().any(unknown) {
+            return;
+        }
+        let service = self.sync.room_list_service();
+        let whole = service.wait_until_all_rooms_fully_loaded();
+        if matrix_sdk::timeout::timeout(whole, ARRIVAL_STEP)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let offline = self.offline();
+        let rooms: Vec<OwnedRoomId> = server
+            .iter()
+            .filter(|room_id| unknown(room_id))
+            // Not one this client is leaving or forgetting.
+            .filter(|room_id| self.membership_actions(room_id).is_multiple_of(2))
+            .filter(|room_id| self.checks().begin(room_id, offline, false))
+            .take(BROUGHT_IN)
+            .cloned()
+            .collect();
+        for room_id in rooms {
+            tracing::info!(room = %room_id, "asking the sync for a room it never sent");
+            let active = self.clone();
+            self.keep(matrix_sdk::executor::spawn(async move {
+                let _slot = Slot {
+                    checks: &active.membership_checks,
+                    room_id: room_id.clone(),
+                };
+                for _ in 0..ARRIVAL_STEPS {
+                    let here = active.client.get_room(&room_id);
+                    if here.is_some_and(|room| room.state() == RoomState::Joined) {
+                        active.read_after_join(&room_id, super::joined::Join::Found);
+                        return;
+                    }
+                    active
+                        .sync
+                        .room_list_service()
+                        .add_room_subscriptions(&[&room_id]);
+                    sleep(ARRIVAL_STEP).await;
+                }
+                tracing::debug!(room = %room_id, "the sync did not send the room");
+            }));
+        }
     }
 
     /// Asks about one room, when the UI asks for the room on screen or the
     /// homeserver refused something the account did there, and records the
     /// answer. Asks nothing when a question may not start (`Checks::begin`).
     /// Returns whether the room's membership changed.
-    pub(crate) async fn check_room(&self, room_id: &RoomId) -> Result<bool> {
+    pub(crate) async fn check_room(self: &Arc<Self>, room_id: &RoomId) -> Result<bool> {
         let Some(room) = self.client.get_room(room_id) else {
             return Ok(false);
         };
@@ -616,7 +696,7 @@ impl Active {
     /// Settles a room in doubt, asking again a few times when the question
     /// got no answer; after the last, the room waits for the account to come
     /// back online, or for the next comparison.
-    async fn settle_doubt(&self, room: &Room) {
+    async fn settle_doubt(self: &Arc<Self>, room: &Room) {
         self.settle_retrying(room, false, |room| room.membership_doubt().is_some())
             .await;
     }
@@ -625,7 +705,12 @@ impl Active {
     /// question that got no answer (an error, a limit, the account offline),
     /// at most `DOUBT_RETRIES` more times. One such run per room: another
     /// that would start meanwhile does nothing, as this one asks again.
-    async fn settle_retrying(&self, room: &Room, swept: bool, open: impl Fn(&Room) -> bool) {
+    async fn settle_retrying(
+        self: &Arc<Self>,
+        room: &Room,
+        swept: bool,
+        open: impl Fn(&Room) -> bool,
+    ) {
         if !self.checks().retrying.insert(room.room_id().to_owned()) {
             return;
         }
@@ -671,17 +756,50 @@ impl Active {
                     active.settle_doubt(&room).await
                 }));
             } else if room.state() == RoomState::Invited {
-                // Asked again when the question gets no answer: nothing else
-                // asks about an invitation the homeserver does not list as
-                // joined. A doubt that comes meanwhile is this run's too.
                 self.keep(matrix_sdk::executor::spawn(async move {
-                    active
-                        .settle_retrying(&room, true, |room| {
-                            room.state() == RoomState::Invited || room.membership_doubt().is_some()
-                        })
-                        .await
+                    active.settle_invitation(&room).await
                 }));
             }
+        }
+    }
+
+    /// Asks whether the invitation to `room` still stands, again when the
+    /// question gets no answer: nothing else asks about an invitation the
+    /// homeserver does not list as joined. A doubt that comes meanwhile is
+    /// this run's too.
+    async fn settle_invitation(self: &Arc<Self>, room: &Room) {
+        self.settle_retrying(room, true, |room| {
+            room.state() == RoomState::Invited || room.membership_doubt().is_some()
+        })
+        .await;
+    }
+
+    /// Asks about each of `rooms` that the sync brought as an invitation, a
+    /// moment later ([`INVITED`]). `asked` holds the rooms asked about while
+    /// they are invitations: the sync may bring one again and again.
+    fn ask_about_invitations<'a>(
+        self: &Arc<Self>,
+        rooms: impl Iterator<Item = &'a OwnedRoomId>,
+        asked: &mut HashSet<OwnedRoomId>,
+    ) {
+        let invitation = |room_id: &RoomId| {
+            self.client
+                .get_room(room_id)
+                .filter(|room| room.state() == RoomState::Invited)
+        };
+        asked.retain(|room_id| invitation(room_id).is_some());
+        for room_id in rooms {
+            let Some(room) = invitation(room_id) else {
+                continue;
+            };
+            if !asked.insert(room_id.clone()) {
+                continue;
+            }
+            let active = self.clone();
+            self.keep(matrix_sdk::executor::spawn(async move {
+                sleep(INVITED).await;
+                active.settle_invitation(&room).await
+            }));
         }
     }
 }
@@ -710,7 +828,21 @@ fn rooms_missing(active: &Active, count: Option<u32>, before: Option<u32>) -> bo
     if before.is_some_and(|before| count < before) {
         return true;
     }
-    let here = active
+    usize::try_from(count).is_ok_and(|count| count < counted_here(active))
+}
+
+/// Whether the room list's count rose above the rooms this device has: the
+/// homeserver may have a room it sent nothing about.
+fn rooms_unheard_of(active: &Active, count: Option<u32>, before: Option<u32>) -> bool {
+    count.is_some_and(|count| {
+        before.is_some_and(|before| before < count)
+            && usize::try_from(count).is_ok_and(|count| count > counted_here(active))
+    })
+}
+
+/// How many rooms this device has that the homeserver counts.
+fn counted_here(active: &Active) -> usize {
+    active
         .client
         .rooms()
         .iter()
@@ -720,8 +852,7 @@ fn rooms_missing(active: &Active, count: Option<u32>, before: Option<u32>) -> bo
                 RoomState::Joined | RoomState::Invited | RoomState::Knocked
             )
         })
-        .count();
-    usize::try_from(count).is_ok_and(|count| count < here)
+        .count()
 }
 
 /// When the next pass starts after one that ended with `pass`, and whether it
@@ -811,6 +942,10 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                     // left alone until then: the pass waits that long.
                     let limited_for = active.checks().limited_for();
                     next = next.min(Instant::now() + NUDGE.max(limited_for));
+                } else if rooms_unheard_of(&active, count, before) {
+                    tracing::debug!(?before, ?count, "the room list counts a room that did not come");
+                    let limited_for = active.checks().limited_for();
+                    next = next.min(Instant::now() + UNHEARD.max(limited_for));
                 }
             }
         }
@@ -819,9 +954,12 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
 
 /// Settles every room whose membership comes to be in doubt, as soon as it
 /// does; at startup, and when the account comes back online, every room in
-/// doubt and every invitation (`Active::sweep_memberships`).
+/// doubt and every invitation (`Active::sweep_memberships`); and every
+/// invitation the sync brings, a moment after it did.
 pub(super) async fn doubt_task(active: Arc<Active>) {
     let mut updates = active.client.room_info_notable_update_receiver();
+    let mut synced = active.client.subscribe_to_all_room_updates();
+    let mut asked = HashSet::new();
     let mut states = active.sync.state();
     let mut offline = matches!(states.get(), SyncState::Offline);
     active.sweep_memberships();
@@ -847,6 +985,11 @@ pub(super) async fn doubt_task(active: Arc<Active>) {
                 Err(RecvError::Lagged(_)) => active.sweep_memberships(),
                 Err(RecvError::Closed) => return,
             },
+            update = synced.recv() => match update {
+                Ok(update) => active.ask_about_invitations(update.invited.keys(), &mut asked),
+                Err(RecvError::Lagged(_)) => active.sweep_memberships(),
+                Err(RecvError::Closed) => return,
+            },
             state = states.next() => match state {
                 Some(state) if back_online(&mut offline, &state) => active.sweep_memberships(),
                 Some(_) => {}
@@ -861,16 +1004,19 @@ impl Active {
     /// says another membership is stale: an invitation the homeserver's
     /// answer did not replace, say.
     async fn own_membership_known(&self, room: &Room) -> bool {
-        matches!(
-            room.get_member_no_sync(&self.user_id).await,
-            Ok(Some(member)) if *member.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join
-        )
+        joined_known(room, &self.user_id).await
     }
 
     /// Fetches the member list of a room that does not know the account's
     /// own membership.
     async fn ensure_own_membership(&self, room: &Room) {
-        if self.own_membership_known(room).await {
+        self.ensure_joined_known(room, &self.user_id).await;
+    }
+
+    /// Fetches the member list of a room that does not know `user`, who is
+    /// in it, as joined.
+    pub(super) async fn ensure_joined_known(&self, room: &Room, user: &UserId) {
+        if joined_known(room, user).await {
             return;
         }
         room.mark_members_missing();
@@ -878,6 +1024,14 @@ impl Active {
             tracing::debug!(room = %room.room_id(), %error, "could not fetch the member list");
         }
     }
+}
+
+/// Whether the room's stored members have `user` as joined.
+async fn joined_known(room: &Room, user: &UserId) -> bool {
+    matches!(
+        room.get_member_no_sync(user).await,
+        Ok(Some(member)) if *member.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join
+    )
 }
 
 /// Makes sure every joined room knows the account's own membership.
@@ -1512,6 +1666,19 @@ mod tests {
             assert_eq!(
                 rooms_missing(&f.active, count, before),
                 missing,
+                "{count:?} after {before:?}"
+            );
+        }
+        for (count, before, unheard_of) in [
+            (None, Some(2), false),
+            (Some(3), None, false),
+            (Some(2), Some(1), false),
+            (Some(3), Some(3), false),
+            (Some(3), Some(2), true),
+        ] {
+            assert_eq!(
+                rooms_unheard_of(&f.active, count, before),
+                unheard_of,
                 "{count:?} after {before:?}"
             );
         }
@@ -2742,6 +2909,43 @@ mod tests {
         })
         .await;
         assert_eq!(f.asked(), ["ask hall", "ask hall"]);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_invitation_accepted_elsewhere_as_it_came_becomes_the_joined_room() {
+        // The sync brings the invitation, and never the join.
+        let f = account_in(
+            &[HALL],
+            |name| {
+                if name == "hall" {
+                    joined(HALL, "$j")
+                } else {
+                    joined(YARD, "$joined-elsewhere")
+                }
+            },
+            |_| listing(&[HALL, YARD]),
+        )
+        .await;
+        f.sync(YARD, invitation()).await;
+        assert_eq!(f.room(YARD).state(), RoomState::Invited);
+        until("the room to be joined", || {
+            f.room(YARD).state() == RoomState::Joined
+        })
+        .await;
+        assert_eq!(f.asked(), ["ask yard"]);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_invitation_that_stands_is_asked_about_once() {
+        let f = account_in(&[HALL], |_| invited(YARD), |_| listing(&[HALL])).await;
+        for _ in 0..3 {
+            f.sync(YARD, invitation()).await;
+            sleep(INVITED * 4).await;
+        }
+        assert_eq!(f.room(YARD).state(), RoomState::Invited);
+        assert_eq!(f.asked(), ["ask yard"]);
         f.end().await;
     }
 

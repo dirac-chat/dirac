@@ -31,6 +31,9 @@ mod prefetch;
 // The search index takes in every message of an encrypted room.
 #[path = "live/index_bursts.rs"]
 mod index_bursts;
+// What another of the user's devices did, and calls in rooms not opened here.
+#[path = "live/joined_elsewhere.rs"]
+mod joined_elsewhere;
 // Someone who uses Dirac is never offline for it.
 #[path = "live/whereabouts.rs"]
 mod whereabouts;

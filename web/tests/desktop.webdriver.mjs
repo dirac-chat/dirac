@@ -2150,14 +2150,7 @@ const run = async () => {
     await friend.join(chat);
     const directs = await me.getAccountData('m.direct').catch(() => ({}));
     await me.setAccountData('m.direct', { ...directs, [friend.userId]: [chat] });
-    // Opened once: a homeserver that loads members lazily names the caller
-    // only then, and a call of someone not known to be in the room does not
-    // ring.
-    await js('location.hash = arguments[0]', `#/home/${encodeURIComponent(chat)}`);
-    await eventually(() => js('return document.body.innerText.includes("2 Members") || null'), {
-      ...PATIENCE,
-      what: 'the members of the chat',
-    });
+    // Never opened in this app.
     await js("location.hash = '#/home/'");
     await waitFor(`[data-room-id="${chat}"]`);
     const setMembership = (value) =>

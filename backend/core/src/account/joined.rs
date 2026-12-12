@@ -18,6 +18,11 @@
 //!   (`rings::observe`, with its own rules); an encrypted one once its key
 //!   arrives, while it could still ring.
 //!
+//! A join no sync told of, found by asking the homeserver (`reconcile`), or
+//! one that came late, may have hidden what came right after it too:
+//! Continuwuity sends neither as news. So the events since the join are handed
+//! on the same way; one a sync brought as well is taken in once.
+//!
 //! Messages and everything else stay unannounced: what a sync delivers is
 //! announced as before, and a join the sync never brought is put on the
 //! sync's record (`notifications::Newest`), as the sync would have, so that
@@ -74,6 +79,9 @@ pub(crate) enum Join {
     /// The join this device just made, in milliseconds since the epoch when
     /// it was asked for.
     Local { since: u64 },
+    /// A join made elsewhere that no sync told of: the homeserver said so
+    /// when it was asked.
+    Found,
 }
 
 /// The reads under way and the joins read.
@@ -276,8 +284,15 @@ impl Active {
             return Ok(());
         }
         tracing::debug!(me = %self.user_id, room = %room_id, %join_id, before = before.len(), "read before the join");
-        // Oldest first.
-        let events: Vec<TimelineEvent> = before.into_iter().rev().collect();
+        // What came before the join and since, oldest first. What a sync
+        // brings too is taken in once.
+        let since = &page.chunk[..at];
+        let events: Vec<TimelineEvent> = before
+            .iter()
+            .rev()
+            .chain(since.iter().rev())
+            .cloned()
+            .collect();
         let still = || self.still_joined(&room, actions);
         self.verifications
             .take_in_history(&self.client, &room, &events, &still)
@@ -288,7 +303,7 @@ impl Active {
         Ok(())
     }
 
-    /// Hands a ring from before the join on, see the module; an encrypted
+    /// Hands a ring read after the join on, see the module; an encrypted
     /// event once its key arrives, while a ring could still ring.
     async fn take_ring(
         self: &Arc<Self>,
@@ -368,7 +383,7 @@ impl Active {
             joined,
             targets = ?room.direct_targets(),
             members = room.joined_members_count(),
-            "a ring from before the join"
+            "a ring from around the join"
         );
         if going && joined {
             super::rings::observe(self, room.room_id(), event.raw());
@@ -446,8 +461,9 @@ fn urlencode(text: &str) -> String {
 
 /// Whether the event is the account's join the read is for: its own
 /// membership turning to join (not a new name or avatar while joined), the
-/// event a sync brought, or for a join this device made, one dated no
-/// earlier than the command (give or take the clocks).
+/// event a sync brought, for a join this device made, one dated no earlier
+/// than the command (give or take the clocks), or for one found by asking,
+/// any.
 fn is_this_join(event: &TimelineEvent, me: &str, join: &Join) -> bool {
     if !is_own_join(event, me) {
         return false;
@@ -460,6 +476,8 @@ fn is_this_join(event: &TimelineEvent, me: &str, join: &Join) -> bool {
             .ok()
             .flatten()
             .is_some_and(|ts| ts.saturating_add(CLOCKS_DIFFER_MS) >= *since),
+        // The newest join there is the one that holds.
+        Join::Found => true,
     }
 }
 

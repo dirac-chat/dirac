@@ -79,6 +79,12 @@ const RECHECK: Duration = Duration::from_secs(1);
 /// Also how long a decline is kept: its ring may be read after it.
 const MAX_RING_MS: u64 = 120_000;
 
+/// How long a ring waits for its room to be known as a direct chat.
+const DIRECT_PATIENCE: Duration = Duration::from_secs(10);
+
+/// How long the member list of a ringing room is waited for.
+const MEMBERS_PATIENCE: Duration = Duration::from_secs(30);
+
 /// How long a ring waits for its room to show the call, in milliseconds.
 /// After that, a room without a call means the call ended: the ring stops,
 /// and a call started again there rings anew.
@@ -935,16 +941,48 @@ impl Active {
 ///
 /// Only a direct chat with the sender, its only other member, that is not
 /// muted can ring. Readying is done once per room at a time.
+///
+/// A chat just joined may ring before the sync has brought the account data
+/// that makes it a direct chat: its ring waits for that, a while.
 pub(crate) fn observe(active: &Arc<Active>, room_id: &RoomId, raw: &Raw<AnySyncTimelineEvent>) {
     let Some(room) = active.client.get_room(room_id) else {
         return;
     };
+    if !may_become_direct(&room)
+        || candidate(room_id, raw, now()).is_none_or(|ring| ring.sender == active.user_id)
+    {
+        take_in(active, &room, raw);
+        return;
+    }
+    let waiting = active.clone();
+    let raw = raw.clone();
+    active.keep(spawn(async move {
+        let mut info = room.subscribe_info();
+        let direct = async { while may_become_direct(&room) && info.next().await.is_some() {} };
+        if matrix_sdk::timeout::timeout(direct, DIRECT_PATIENCE)
+            .await
+            .is_ok()
+        {
+            take_in(&waiting, &room, &raw);
+        }
+    }));
+}
+
+/// Whether the room has no more members than a direct chat and is not known
+/// as one.
+fn may_become_direct(room: &matrix_sdk::Room) -> bool {
+    room.direct_targets_length() == 0 && room.joined_members_count() <= 2
+}
+
+/// [`observe`], for a room known as a direct chat or not one.
+fn take_in(active: &Arc<Active>, room: &matrix_sdk::Room, raw: &Raw<AnySyncTimelineEvent>) {
+    let room_id = room.room_id();
     let muted = active
         .rules()
         .room(room_id.as_str())
         .is_some_and(|rule| rule.muted);
     let eligible =
-        |sender: &UserId| !muted && room.state() == RoomState::Joined && one_to_one(&room, sender);
+        |sender: &UserId| !muted && room.state() == RoomState::Joined && one_to_one(room, sender);
     let Some(sender) = active
         .rings
         .observe(&active.user_id, room_id, raw, eligible, now())
@@ -960,7 +998,17 @@ pub(crate) fn observe(active: &Arc<Active>, room_id: &RoomId, raw: &Raw<AnySyncT
         if active.client.is_user_ignored(&sender).await {
             active.rings.forget(&room_id, &sender);
         } else {
-            active.warm_quietly(room_id.as_str(), false).await;
+            // A call counts only its members known to be in the room, and a
+            // homeserver that loads members lazily names the caller of a
+            // chat never opened here nowhere else.
+            let caller = async {
+                if let Some(room) = active.client.get_room(&room_id) {
+                    active.ensure_joined_known(&room, &sender).await;
+                }
+            };
+            let members = matrix_sdk::timeout::timeout(caller, MEMBERS_PATIENCE);
+            let ((), _) =
+                futures_util::join!(active.warm_quietly(room_id.as_str(), false), members);
         }
         active.rings.warmed(&room_id, now());
     });
