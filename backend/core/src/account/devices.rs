@@ -21,6 +21,7 @@ use matrix_sdk::{
             discovery::get_authorization_server_metadata::{self, v1::AuthorizationServerMetadata},
             keys::get_keys,
         },
+        time::Instant,
     },
     sleep::sleep,
 };
@@ -1011,6 +1012,37 @@ fn row_trust(
     }
 }
 
+/// How long until the SDK is told again of a signature the homeserver lost;
+/// it uploads one no more often either.
+const LOSS_AGAIN: Duration = Duration::from_secs(60 * 60);
+
+impl Active {
+    /// Whether the latest answer about the account's keys serves this device
+    /// without the signature of its identity, which the store has: the
+    /// homeserver had it and lost it.
+    async fn own_signature_lost(&self) -> bool {
+        let served = self.served_own_keys.lock().unwrap().answer.clone();
+        let (Some(served), Some(device_id)) = (served, self.client.device_id()) else {
+            return false;
+        };
+        let encryption = self.client.encryption();
+        let (Ok(Some(stored)), Ok(Some(identity))) = (
+            encryption.get_own_device().await,
+            encryption.get_user_identity(&self.user_id).await,
+        ) else {
+            return false;
+        };
+        stored.is_verified_with_cross_signing()
+            && served
+                .devices
+                .get(device_id.as_str())
+                .is_some_and(|device| {
+                    device.keys.is_some()
+                        && device.signed_under(&Anchor::of(&identity)) == Signed::Missing
+                })
+    }
+}
+
 /// Whether the latest answer about the account's keys contradicts what this
 /// device holds of itself: it serves other keys of this device, another
 /// identity than the stored one, or a wrong signature on either. A
@@ -1114,6 +1146,7 @@ pub(super) async fn own_keys_task(active: Arc<Active>) {
     let mut kept = active.served_own_keys_answers.subscribe();
     let mut backoff = RETRY;
     let mut ingest = false;
+    let mut told_of_loss: Option<Instant> = None;
     loop {
         // The SDK takes the keys in anew first: a right signature after a
         // wrong one settles only that way.
@@ -1121,6 +1154,14 @@ pub(super) async fn own_keys_task(active: Arc<Active>) {
             let _ = encryption.request_user_identity(&active.user_id).await;
         }
         active.ask_own_keys().await;
+        // The SDK uploads a signature of this device that the homeserver
+        // lost again, but only an answer to a query of its own tells it.
+        if told_of_loss.is_none_or(|at| at.elapsed() >= LOSS_AGAIN)
+            && active.own_signature_lost().await
+        {
+            told_of_loss = Some(Instant::now());
+            let _ = encryption.request_user_identity(&active.user_id).await;
+        }
         // Not settled while there is no answer, the latest one contradicts
         // this device's keys, or the store cannot be read: asked again, less
         // and less often, through failed asks too, until it is.

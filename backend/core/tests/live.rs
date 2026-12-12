@@ -4958,6 +4958,87 @@ async fn own_key_answers_count_in_order_and_are_asked_again() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The homeserver loses the signature this device carries from its identity:
+/// started again, the device, which holds the identity's keys, sends it once
+/// more by itself and stays verified meanwhile. A homeserver that goes on
+/// without it is not sent it over and over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signature_the_homeserver_lost_is_sent_again() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = &accounts[15];
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    let rule = OwnKeysRule::new();
+    let sent = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let gate = Proxy::start(&homeserver, {
+        let (rule, sent) = (rule.clone(), sent.clone());
+        move |request| {
+            if request.path.ends_with("/keys/signatures/upload") {
+                sent.lock().unwrap().push(request.body.clone());
+            }
+            rule.verdict(request)
+        }
+    })
+    .await;
+
+    let dir = data_dir("lost-signature");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &gate.url, account).await;
+    hold_recovery(&mut ui, &me, &account.password).await;
+    let verified = |r: &support::Replica| {
+        (r.value["verified"] == true && r.value["verificationChecking"] != true)
+            .then(|| r.value["deviceId"].as_str().map(str::to_owned))
+            .flatten()
+    };
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    let device_id = ui
+        .wait(session, "this device to be verified", verified)
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    sent.lock().unwrap().clear();
+
+    *rule.change.lock().unwrap() =
+        Some((me.clone(), device_id.clone(), OwnKeysChange::NoSignature));
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "this device, verified after a restart", verified)
+        .await;
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while sent.lock().unwrap().is_empty() {
+        assert!(
+            tokio::time::Instant::now() < end,
+            "the signature was not sent"
+        );
+        ui.pump(std::time::Duration::from_millis(200)).await;
+    }
+    // Still not served, with a new device that has the keys asked for again.
+    let other = sdk_client(&homeserver, account).await;
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    while let Some(left) = end.checked_duration_since(tokio::time::Instant::now()) {
+        ui.pump(left).await;
+        assert_ne!(ui.replica(session).value["verified"], false);
+    }
+    let _ = other.matrix_auth().logout().await;
+    let sent = sent.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let signatures = &sent[0][&me][&device_id]["signatures"][&me];
+    assert!(
+        signatures
+            .as_object()
+            .is_some_and(|signatures| !signatures.is_empty()),
+        "{sent:?}"
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An answer of the homeserver that contradicts this device's own keys (a
 /// wrong signature of the identity) withdraws its verification; an answer
 /// that agrees again gives it back, with no further change of keys. One that
