@@ -6,7 +6,7 @@ import http from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { directChat, friendsView } from '../../web/tests/support/dmReads.mjs';
-import { device, eventually } from '../../web/tests/support/homeserver.mjs';
+import { device, eventually, png } from '../../web/tests/support/homeserver.mjs';
 
 const image = 'matrixdotorg/synapse@sha256:b425a347880b59350e76cee66da0a0aa68476b564c356952a9597f2e3fc2cfcc'; // 1.166.0
 const serverName = 'desktop-smoke.test';
@@ -115,7 +115,7 @@ async function serve(request, response) {
       rtc_transports: [{ type: 'livekit', livekit_service_url: `${publicUrl}/sfu` }],
     });
   }
-  const match = /^\/lease\/([a-z]+)(\/done|\/direct)?$/.exec(path);
+  const match = /^\/lease\/([a-z]+)(\/done|\/direct|\/message|\/ring|\/hangup)?$/.exec(path);
   if (match) {
     const lane = rooms.get(match[1]);
     if (request.headers.authorization !== `Bearer ${lease}` || !lane) return respond(response, 404);
@@ -136,6 +136,27 @@ async function serve(request, response) {
         .map(({ kind, at, answered, dropped, status }) =>
           ({ kind, at: since(at), answered: since(answered), dropped: since(dropped), status }));
       return respond(response, 200, { read, took, late, requests });
+    }
+    // A chat the app never opened: the peer writes or calls there.
+    if (match[2] === '/message' && request.method === 'POST') {
+      const text = `Meet at the trailhead ${random().slice(0, 6)}`;
+      return respond(response, 200, { text, event: await lane.peer.send(lane.unopened, text) });
+    }
+    if ((match[2] === '/ring' || match[2] === '/hangup') && request.method === 'POST') {
+      const key = `_${lane.peer.userId}_${lane.peer.deviceId}_m.call`;
+      const { event_id: membership } = await lane.peer.setState(lane.unopened, 'org.matrix.msc3401.call.member', key,
+        match[2] === '/hangup' ? {} : {
+          application: 'm.call', call_id: '', scope: 'm.room', device_id: lane.peer.deviceId,
+          membershipID: `${lane.peer.userId}:${lane.peer.deviceId}`, created_ts: Date.now(), expires: 14_400_000,
+          focus_active: { type: 'livekit', focus_selection: 'multi_sfu' }, foci_preferred: [],
+        });
+      if (match[2] === '/ring') {
+        await lane.peer.sendEvent(lane.unopened, 'org.matrix.msc4075.rtc.notification', {
+          'm.mentions': { user_ids: [], room: true }, notification_type: 'ring',
+          'm.relates_to': { rel_type: 'm.reference', event_id: membership }, sender_ts: Date.now(), lifetime: 90_000,
+        });
+      }
+      return respond(response, 200);
     }
     if (match[2] && request.method === 'POST') {
       lane.done = true;
@@ -245,9 +266,17 @@ rc_invites:
     const roomName = `Desktop Smoke ${platform}`;
     const room = await owner.createRoom({ name: roomName, preset: 'private_chat', invite: [peer.userId] });
     await peer.join(room);
+    await peer.put(`/profile/${encodeURIComponent(peer.userId)}/displayname`, { displayname: 'Frank Peer' });
+    const avatar = await peer.upload(png(96, [192, 48, 224]));
+    await peer.put(`/profile/${encodeURIComponent(peer.userId)}/avatar_url`, { avatar_url: avatar });
+    const unopened = await owner.createRoom({
+      preset: 'trusted_private_chat', is_direct: true, invite: [peer.userId],
+    });
+    await peer.join(unopened);
     const chat = await directChat(upstream, account, peerAccount);
+    await owner.setAccountData('m.direct', { [peer.userId]: [chat.roomId, unopened] });
     rooms.set(platform, {
-      chat, view: await friendsView(chat), direct: chat.roomId,
+      unopened, chat, view: await friendsView(chat), direct: chat.roomId,
       account, peer, room, roomName, userId: owner.userId,
       outgoing: `desktop says ${random().slice(0, 12)}`, incoming: `peer says ${random().slice(0, 12)}`,
       replied: false, inCall: false, rtcTokenIssued: false, done: false,

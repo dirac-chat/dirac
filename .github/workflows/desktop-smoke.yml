@@ -16,6 +16,9 @@ on:
       reads:
         description: How many messages of the open direct chat are read, one after another
         default: '6'
+      tier:
+        description: One tier of the smoke by its number, or all of them
+        default: ''
 
 permissions:
   contents: read
@@ -127,6 +130,7 @@ jobs:
       SMOKE_PLATFORM: ${{ matrix.platform }}
       SMOKE_SHARE: ${{ inputs.mac_share }}
       SMOKE_READS: ${{ inputs.reads }}
+      SMOKE_TIER: ${{ inputs.tier }}
     steps:
       - name: Set smoke paths
         shell: bash
@@ -201,6 +205,14 @@ jobs:
           lipo "$app/Contents/MacOS/Dirac" -verify_arch x86_64 arm64
           codesign --verify --deep --strict "$app"
           echo "SMOKE_APP=$app" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows'
+        with: { name: probe-installer, path: 'src-tauri/target/release/bundle/nsis/*-setup.exe', retention-days: 1 }
+      - run: ditto -c -k --keepParent "$RUNNER_TEMP/Dirac.app" "$RUNNER_TEMP/Dirac.zip"
+        if: runner.os == 'macOS'
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'macOS'
+        with: { name: probe-mac, path: '${{ runner.temp }}/Dirac.zip', retention-days: 1 }
       - name: Install the matching Windows WebView2 driver
         if: runner.os == 'Windows'
         run: |
@@ -288,7 +300,7 @@ jobs:
           path: ${{ runner.temp }}/desktop-smoke-lease
       - name: Run the Windows desktop smoke
         if: runner.os == 'Windows'
-        timeout-minutes: 10
+        timeout-minutes: 15
         env:
           MSEDGEDRIVER_TELEMETRY_OPTOUT: '1'
           SMOKE_WEBVIEW2_PORT: '9222'
@@ -309,7 +321,10 @@ jobs:
             New-ItemProperty -Path $policy -Name $exe -PropertyType String -Value "--remote-debugging-port=$env:SMOKE_WEBVIEW2_PORT --remote-debugging-address=127.0.0.1" | Out-Null
             $policyAdded = $true
             $driver = Start-Process tauri-driver -ArgumentList "--port 4444 --native-driver `"$env:SMOKE_EDGE_DRIVER`"" -PassThru
-            node scripts/desktop-smoke/smoke.mjs
+            $env:SMOKE_DIAGNOSTICS = Join-Path $env:RUNNER_TEMP 'desktop-smoke-diagnostics'
+            New-Item -ItemType Directory -Force -Path $env:SMOKE_DIAGNOSTICS | Out-Null
+            $tier = @($env:SMOKE_TIER | Where-Object { $_ })
+            node scripts/desktop-smoke/smoke.mjs @tier
             exit $LASTEXITCODE
           } finally {
             if ($driver) { Stop-Process -Id $driver.Id -ErrorAction SilentlyContinue }
@@ -326,7 +341,7 @@ jobs:
             > "$RUNNER_TEMP/desktop-smoke-appium.log" 2>&1 &
           driver=$!
           trap 'kill "$driver" 2>/dev/null || true; pkill -x -u "$(id -u)" Dirac 2>/dev/null || true' EXIT
-          node scripts/desktop-smoke/smoke.mjs
+          node scripts/desktop-smoke/smoke.mjs ${SMOKE_TIER:+"$SMOKE_TIER"}
       - name: Record early failures and remove the fixture credentials
         if: always()
         shell: bash
