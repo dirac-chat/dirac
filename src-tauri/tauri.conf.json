@@ -48,7 +48,11 @@
     "longDescription": "",
     "linux": {
       "deb": {
-        "depends": []
+        "depends": [],
+        "preRemoveScript": "linux/before-remove.sh"
+      },
+      "rpm": {
+        "preRemoveScript": "linux/before-remove.sh"
       }
     },
     "macOS": {
@@ -66,6 +70,9 @@
       "wix": {
         "bannerPath": "wix/banner.bmp",
         "dialogImagePath": "wix/dialogImage.bmp"
+      },
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
       }
     },
     "android": {

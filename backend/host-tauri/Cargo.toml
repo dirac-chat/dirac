@@ -35,6 +35,21 @@ tauri-plugin-clipboard-manager = "2.5"
 dirac-host-server = { path = "../host-server", default-features = false }
 tokio = { version = "1", default-features = false, features = ["net"] }
 
+# The browser tabs' certificate, trusted by the system (`trust.rs`), and its
+# key in the system's store (`keeper.rs`).
+[target.'cfg(target_os = "linux")'.dependencies]
+# NSS, the certificate store of Chromium browsers, is the system's own.
+libloading = "0.8"
+zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Security_Cryptography"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+security-framework = "3.7"
+security-framework-sys = "2.17"
+
 [target.'cfg(unix)'.dependencies]
 # Opens the backend's folder without following a link, to make it private
 # (`lib.rs`), and lets startup remove a part file an unfinished save left only

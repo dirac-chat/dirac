@@ -16,6 +16,13 @@
 // the app built for the test homeservers, fresh app data), with what the
 // app opens written to `DIRAC_TEST_OPENED_URLS` (a debug build's stand-in
 // for the browser) and a Playwright browser server at `PW_WS` for the tabs.
+// That browser does not know the certificate the app makes, so its tabs
+// show that HTTP goes on. Another browser server, at `PW_WS_TRUSTING`, has
+// the app's home folder and with it the certificate store the app writes
+// (NSS): its tabs go on over HTTPS and HTTP/2, with their session and what
+// the browser kept for them. With `DIRAC_TEST_HTTPS_ASKS` set, for the app
+// too (a debug build), the app asks before it has the system trust the
+// certificate, as on Windows and macOS, and the suite answers.
 // `DESKTOP_TEST_SCREENSHOTS` gets the Settings rows in light and dark, before
 // and after the tabs were opened, and the confirmation.
 
@@ -30,8 +37,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright-core';
 import { closeTabsWhileLoading } from './support/closedTab.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
@@ -42,6 +51,8 @@ const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
 const opened = process.env.DIRAC_TEST_OPENED_URLS;
 const pw = process.env.PW_WS;
+const pwTrusting = process.env.PW_WS_TRUSTING;
+const asksHttps = !!process.env.DIRAC_TEST_HTTPS_ASKS;
 const shots = process.env.DESKTOP_TEST_SCREENSHOTS;
 const data = process.env.XDG_DATA_HOME;
 if (!app || !homeserver || accounts.length < 1 || !opened || !pw || !data) {
@@ -53,6 +64,7 @@ if (!app || !homeserver || accounts.length < 1 || !opened || !pw || !data) {
 const PATIENCE = { timeout: 60_000 };
 const wd = webdriver(process.env.WEBDRIVER_URL ?? 'http://127.0.0.1:4444');
 const browserDir = join(data, 'chat.dirac.dev', 'browser');
+const certificateDir = join(data, 'chat.dirac.dev', 'browser-certificate');
 
 const me = await device(homeserver, accounts[0]);
 const roomName = `Tabs ${Date.now().toString(36)}`;
@@ -130,6 +142,13 @@ const LOOPBACK_V6 = '00000000000000000000000001000000';
 /** The addresses the app has "opened in the browser" so far. */
 const openedUrls = () =>
   existsSync(opened) ? readFileSync(opened, 'utf8').trim().split('\n').filter(Boolean) : [];
+
+/**
+ * Keeps `page` from learning that its browser takes the app's certificate,
+ * or lets it again.
+ */
+const holdHttps = (page) => page.route('**/_dirac/secure', (route) => route.abort());
+const releaseHttps = (page) => page.unroute('**/_dirac/secure');
 
 /** Resolves every name to loopback, as browsers do `.localhost` names. */
 const loopback = (_name, options, callback) =>
@@ -265,6 +284,53 @@ const pressOpenInBrowser = async () => {
   return eventually(() => openedUrls()[before], { ...PATIENCE, what: 'the opening address' });
 };
 
+const question = '[data-testid="browser-https-question"]';
+
+/**
+ * Open in Browser where the system asks about the certificate: the app
+ * asks first, closing the question opens nothing, and a no opens the
+ * browser over HTTP and is kept. Resolves with the opened address.
+ */
+const openDecliningHttps = async () => {
+  await clickText('button', 'Open in Browser');
+  await waitFor(question);
+  if (shots) writeFileSync(join(shots, 'https-question.png'), await session.screenshot());
+  await click(`${question} button[aria-label="Cancel"]`);
+  await eventually(async () => ((await exists(question)) ? undefined : true), {
+    ...PATIENCE,
+    what: 'the question about HTTPS to close',
+  });
+  assert.deepEqual(openedUrls(), [], 'closing the question opened the browser');
+  assert.deepEqual(appListening(appPid()), [], 'closing the question started a listener');
+  await clickText('button', 'Open in Browser');
+  await waitFor(question);
+  await clickText(`${question} button`, 'Not Now');
+  return eventually(() => openedUrls()[0], { ...PATIENCE, what: 'the opening address' });
+};
+
+/**
+ * How many of the app's certificates are in the list Chromium reads on
+ * Linux (`trust.rs`).
+ */
+const trustedCertificates = () => {
+  const old = join(process.env.HOME ?? '', '.pki/nssdb');
+  const list = join(existsSync(old) ? old : join(data, 'pki/nssdb'), 'cert9.db');
+  if (!existsSync(list)) return 0;
+  const db = new DatabaseSync(list, { readOnly: true });
+  try {
+    // a0: what it is (1: a certificate), a3: its label.
+    const found = db
+      .prepare(
+        `SELECT count(*) AS count FROM nssPublic
+         WHERE a0 = x'00000001' AND CAST(a3 AS TEXT) LIKE 'Dirac browser tabs%'`
+      )
+      .get();
+    return Number(found?.count);
+  } finally {
+    db.close();
+  }
+};
+
 const notRunning = (page) =>
   page.getByText('Dirac is not running. This tab connects again when Dirac starts.');
 
@@ -306,7 +372,7 @@ const run = async () => {
   assert.equal(before.switches, 0, 'the Browser section has a switch');
   assert.equal(before.on, false, 'browser tabs are on before they were opened');
   await captureSettings('settings-browser-light-off');
-  const first = await pressOpenInBrowser();
+  let first = asksHttps ? await openDecliningHttps() : await pressOpenInBrowser();
   const { port } = new URL(first);
   const listeners = appListening(pid);
   assert.ok(listeners.length >= 1, 'no listener after Open in Browser');
@@ -332,6 +398,23 @@ const run = async () => {
   assert.ok(after.text.includes('Sign Out Browser Tabs'), `no sign-out in: ${after.text}`);
   await captureSettings('settings-browser-light-on');
   console.log(`PASS Open in Browser listens on loopback port ${port}: ${listeners.join(', ')}`);
+
+  if (asksHttps) {
+    // The no is kept: nothing is asked again, until Settings is.
+    await pressOpenInBrowser();
+    assert.equal(await exists(question), false, 'the app asked again after a no');
+    assert.ok((await browserSection()).text.includes('Tabs use HTTP,'));
+    await clickText('button', 'Use HTTPS');
+    console.log('PASS the app asks about HTTPS once, and Settings turns it on later');
+  }
+  await eventually(
+    async () => (await browserSection()).text.includes('Tabs use HTTPS,') || undefined,
+    { ...PATIENCE, what: 'HTTPS to be on in Settings' }
+  );
+  assert.equal(trustedCertificates(), 1, "not one certificate of the app's is trusted");
+  await captureSettings('settings-browser-light-https');
+  // Opened again, the address before it is of no use.
+  if (asksHttps) first = await pressOpenInBrowser();
 
   // The tabs' own name, kept with their sessions: never loopback by address
   // or as `localhost`, whose cookies every port of this machine gets.
@@ -429,6 +512,7 @@ const run = async () => {
   await two.getByTestId('room-title').getByText(roomName).waitFor(PATIENCE);
   await say(one, 'sent from the first tab');
   await two.getByText('sent from the first tab').waitFor(PATIENCE);
+  assert.equal(new URL(one.url()).protocol, 'http:', 'a browser without the certificate moved');
   await js(`location.hash = '#/home/' + encodeURIComponent(arguments[0]) + '/'`, roomId);
   await eventually(
     () => js(`return document.body.innerText.includes('sent from the first tab') || null`),
@@ -442,10 +526,73 @@ const run = async () => {
   await closeTabsWhileLoading({ context, address: `${base}/manifest.json`, me, other: two });
   console.log('PASS tabs closed while their pictures load stop no other tab');
 
+  // A browser that takes the certificate.
+  let secure;
+  let secureName = '';
+  if (pwTrusting) {
+    const trusting = await chromium.connect(pwTrusting);
+    const tabs = await trusting.newContext();
+    secure = await tabs.newPage();
+    const warnings = [];
+    secure.on('requestfailed', (failed) => {
+      const why = failed.failure()?.errorText ?? '';
+      if (why.includes('CERT')) warnings.push(`${failed.url()}: ${why}`);
+    });
+    // Held on HTTP first, as before the system took the certificate: what
+    // the browser keeps there goes along once it moves.
+    await holdHttps(secure);
+    await secure.goto(await pressOpenInBrowser());
+    await secure.waitForURL(`${base}/#/**`, PATIENCE);
+    await secure.locator(`[data-room-id="${roomId}"]`).waitFor(PATIENCE);
+    await secure.evaluate(() => localStorage.setItem('suite-kept', '</script>"kept"'));
+    await releaseHttps(secure);
+    await secure.goto(`${base}/#/home/${encodeURIComponent(roomId)}/`);
+    await secure.reload();
+    await secure.waitForURL((url) => url.protocol === 'https:' && url.hash !== '', PATIENCE);
+    await secure.getByTestId('room-title').getByText(roomName).waitFor(PATIENCE);
+    const there = new URL(secure.url());
+    assert.equal(there.port, port, 'HTTPS is on another port');
+    assert.match(there.hostname, /^[a-z2-7]{26}\.dirac-[a-z2-7]{10}\.localhost$/);
+    assert.notEqual(there.hostname, name);
+    secureName = there.hostname;
+    const page = await secure.evaluate(() => ({
+      protocol: performance.getEntriesByType('navigation')[0]?.toJSON().nextHopProtocol,
+      kept: localStorage.getItem('suite-kept'),
+      secure: window.isSecureContext,
+    }));
+    assert.deepEqual(page, { protocol: 'h2', kept: '</script>"kept"', secure: true });
+    const given = (await tabs.cookies()).find((each) => each.name === '__Host-dirac-desktop');
+    assert.equal(given?.domain, there.hostname);
+    assert.ok(given?.secure && given.httpOnly, 'the HTTPS cookie is not Secure and HttpOnly');
+    await say(secure, 'sent over HTTPS');
+    await one.getByText('sent over HTTPS').waitFor(PATIENCE);
+
+    // Opened again, the tab is there without a stop in between.
+    const next = await tabs.newPage();
+    await next.goto(await pressOpenInBrowser());
+    await next.waitForURL((url) => url.protocol === 'https:' && url.hash !== '', PATIENCE);
+    await closeTabsWhileLoading({
+      context: tabs,
+      address: `${there.origin}/manifest.json`,
+      me,
+      other: next,
+    });
+    await next.close();
+    assert.deepEqual(warnings, [], 'the browser refused the certificate');
+    console.log('PASS a browser that takes the certificate goes on over HTTPS and HTTP/2');
+    await js(`location.hash = '#/home/' + encodeURIComponent(arguments[0]) + '/'`, roomId);
+  } else {
+    console.log('skipped: HTTPS in a browser that takes the certificate (PW_WS_TRUSTING)');
+  }
+
+  const certificateFile = join(certificateDir, 'https.json');
+  const certificate = readFileSync(certificateFile, 'utf8');
+
   // The app quits: the tabs say so, and nothing listens.
   await quit();
   await notRunning(one).waitFor(PATIENCE);
   await notRunning(two).waitFor(PATIENCE);
+  if (secure) await notRunning(secure).waitFor(PATIENCE);
   assert.ok((await get(`${base}/_dirac/session`).catch(() => 'refused')) === 'refused');
   console.log('PASS the tabs say Dirac is not running after it quits');
 
@@ -461,6 +608,11 @@ const run = async () => {
   await notRunning(two).waitFor({ state: 'detached', ...PATIENCE });
   await say(two, 'sent after the restart');
   await one.getByText('sent after the restart').waitFor(PATIENCE);
+  if (secure) {
+    await notRunning(secure).waitFor({ state: 'detached', ...PATIENCE });
+    await secure.getByText('sent after the restart').waitFor(PATIENCE);
+    assert.equal(new URL(secure.url()).protocol, 'https:');
+  }
   await eventually(
     async () =>
       (
@@ -500,6 +652,10 @@ const run = async () => {
   });
   assert.equal(existsSync(browserDir), false, 'the browser tabs folder is kept after turning off');
   await notRunning(one).waitFor(PATIENCE);
+  if (secure) {
+    await notRunning(secure).waitFor(PATIENCE);
+    await secure.context().browser()?.close();
+  }
   await eventually(async () => ((await browserSection()).on ? undefined : true), {
     ...PATIENCE,
     what: 'the "Browser tabs are on" row to go',
@@ -515,8 +671,41 @@ const run = async () => {
   assert.deepEqual(appListening(third), [], 'the app listens after the tabs were signed out');
   console.log('PASS a start after signing out listens on nothing');
 
+  // The certificate belongs to the installation: the tabs opened next use it
+  // too, under another name, and nothing is asked again.
+  assert.equal(trustedCertificates(), 1, 'a sign-out changed what the system trusts');
+  await openDesktopSettings();
+  const anew = await pressOpenInBrowser();
+  assert.equal(await exists(question), false, 'the app asked about HTTPS again after a sign-out');
+  assert.notEqual(new URL(anew).hostname, name, 'the tabs kept their name through a sign-out');
+  await eventually(
+    async () => (await browserSection()).text.includes('Tabs use HTTPS,') || undefined,
+    { ...PATIENCE, what: 'HTTPS to be on again' }
+  );
+  assert.equal(readFileSync(certificateFile, 'utf8'), certificate, 'another certificate was made');
+  assert.equal(trustedCertificates(), 1);
+  if (pwTrusting) {
+    const trusting = await chromium.connect(pwTrusting);
+    const page = await trusting.newPage();
+    await page.goto(anew);
+    await page.waitForURL((url) => url.protocol === 'https:' && url.hash !== '', PATIENCE);
+    const { hostname } = new URL(page.url());
+    const site = (host) => host.slice(host.indexOf('.'));
+    assert.equal(site(hostname), site(secureName), 'the tabs are under another site');
+    assert.notEqual(hostname, secureName, 'the HTTPS name was kept through a sign-out');
+    await page.locator(`[data-room-id="${roomId}"]`).waitFor(PATIENCE);
+    await trusting.close();
+  }
+  console.log('PASS tabs opened after a sign-out use the same certificate, and nothing is asked');
+
   await browser.close();
   await quit();
+
+  // What the uninstaller runs.
+  execFileSync(app, ['--remove-browser-certificate'], { timeout: 30_000 });
+  assert.equal(trustedCertificates(), 0, "the app's certificate is still in the system's list");
+  assert.equal(existsSync(certificateDir), false, 'the certificate is kept by an uninstall');
+  console.log('PASS uninstalling takes the certificate along');
 };
 
 try {

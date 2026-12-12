@@ -50,6 +50,13 @@ fn main() {
     #[cfg_attr(not(desktop), allow(unused_mut))]
     let mut context = tauri::generate_context!();
 
+    // The uninstaller's, which opens nothing.
+    #[cfg(desktop)]
+    if std::env::args_os().any(|arg| arg == desktop::REMOVE_CERTIFICATE) {
+        desktop::remove_browser_certificate(context.config());
+        return;
+    }
+
     // The webview must be created with the proxy already configured — windows
     // defined in tauri.conf.json are built before the setup hook runs — so the
     // saved proxy setting is resolved here, without an AppHandle.
@@ -108,6 +115,7 @@ fn main() {
             desktop::page_in_app,
             desktop::browser_tabs_status,
             desktop::browser_tabs_open,
+            desktop::browser_tabs_use_https,
             desktop::browser_tabs_set_enabled,
             media_permission::capture_begin,
             media_permission::capture_loaded,

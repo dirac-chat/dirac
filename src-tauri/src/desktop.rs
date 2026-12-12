@@ -465,10 +465,33 @@ pub fn browser_tabs_status(app: AppHandle) -> dirac_host_tauri::browser::Browser
     dirac_host_tauri::browser::status(&app)
 }
 
-/// Open in Browser, from Settings.
+/// Open in Browser, from Settings, and from the question about HTTPS with
+/// its answer.
 #[tauri::command]
-pub async fn browser_tabs_open(app: AppHandle) -> Result<(), String> {
-    dirac_host_tauri::browser::open(&app).await
+pub async fn browser_tabs_open(
+    app: AppHandle,
+    https: Option<bool>,
+) -> Result<dirac_host_tauri::browser::Opened, String> {
+    dirac_host_tauri::browser::open(&app, https).await
+}
+
+/// Has the system trust the browser tabs' certificate, from Settings.
+#[tauri::command]
+pub async fn browser_tabs_use_https(app: AppHandle) -> Result<(), String> {
+    dirac_host_tauri::browser::use_https(&app).await
+}
+
+/// What an uninstaller runs the app with (`windows/hooks.nsh`,
+/// `linux/before-remove.sh`) to have the system forget the certificate of
+/// the browser tabs, which only the app knows how to do.
+pub const REMOVE_CERTIFICATE: &str = "--remove-browser-certificate";
+
+/// What [`REMOVE_CERTIFICATE`] does, before there is an `AppHandle`: the
+/// folder is Tauri's `app_data_dir` (`data_dir()/{identifier}`).
+pub fn remove_browser_certificate(config: &tauri::Config) {
+    if let Some(data) = dirs::data_dir() {
+        dirac_host_tauri::browser::remove_certificate(&data.join(&config.identifier));
+    }
 }
 
 /// Turns the browser tabs on or off (off signs every browser out).
@@ -866,8 +889,13 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     if event.id() == TRAY_OPEN_IN_BROWSER_ID {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            if let Err(err) = dirac_host_tauri::browser::open(&app).await {
-                eprintln!("failed to open Dirac in the browser from the tray: {err}");
+            match dirac_host_tauri::browser::open(&app, None).await {
+                Ok(dirac_host_tauri::browser::Opened::Browser) => {}
+                // The window asks about HTTPS first.
+                Ok(dirac_host_tauri::browser::Opened::Question) => {
+                    let _ = show_main_window(&app);
+                }
+                Err(err) => eprintln!("failed to open Dirac in the browser from the tray: {err}"),
             }
         });
         return;

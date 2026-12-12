@@ -34,12 +34,16 @@ pub mod android;
 pub mod browser;
 #[cfg(target_os = "android")]
 mod documents;
+#[cfg(desktop)]
+mod keeper;
 mod media;
 pub mod notifier;
 mod process;
 mod save;
 #[cfg(target_os = "android")]
 mod tls;
+#[cfg(desktop)]
+pub mod trust;
 mod unfinished;
 
 use std::{
@@ -924,7 +928,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             #[cfg(desktop)]
             {
                 app.manage(browser::Browser::new(
-                    app.path().app_data_dir()?.join("browser"),
+                    &app.path().app_data_dir()?,
                 ));
                 browser::resume(app);
             }

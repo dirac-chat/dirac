@@ -14,6 +14,7 @@ import { FeatureCheck } from './FeatureCheck';
 import { createRouter } from './Router';
 import { ScreenSize, ScreenSizeProvider, useScreenSize } from '../hooks/useScreenSize';
 import { useCompositionEndTracking } from '../hooks/useComposingCheck';
+import { BrowserHttpsQuestion } from '../components/BrowserHttpsQuestion';
 import { DesktopExternalLinkManager } from '../components/DesktopExternalLinkManager';
 import { DesktopUpdateInstall } from '../components/DesktopUpdateInstall';
 import { MeteredConnectionBinder } from '../state/hooks/meteredConnection';
@@ -87,6 +88,7 @@ function App() {
                           give components a different, private store. */}
                       <JotaiProvider store={getDefaultStore()}>
                         <DesktopExternalLinkManager />
+                        <BrowserHttpsQuestion />
                         <DesktopUpdateInstall />
                         {/* Device-level, not session-level: the network is
                             metered or not regardless of who is logged in, so

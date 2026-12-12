@@ -290,6 +290,12 @@ export type BrowserTabsStatus = {
   listening: boolean;
   /** Why it does not listen while it should. */
   problem: string | null;
+  /**
+   * Whether tabs go on over HTTPS: `on`, once the system trusts the
+   * certificate Dirac made; `unasked` and `declined` where the system asks
+   * the user for that; `off` where it cannot be had for now.
+   */
+  https: 'on' | 'unasked' | 'declined' | 'off';
 };
 
 export const browserTabsChangedEvent = 'browser-tabs-changed';
@@ -297,8 +303,29 @@ export const browserTabsChangedEvent = 'browser-tabs-changed';
 export const getBrowserTabsStatus = (): Promise<BrowserTabsStatus> =>
   invoke<BrowserTabsStatus>('browser_tabs_status');
 
-/** Opens Dirac in the default browser, listening first if it does not yet. */
-export const openInBrowser = (): Promise<void> => invoke<void>('browser_tabs_open');
+const browserHttpsQuestionEvent = 'browser-tabs-https-question';
+
+/**
+ * Opens Dirac in the default browser, listening first if it does not yet.
+ * Where the system will ask about the tabs' certificate, the first time
+ * opens nothing but `BrowserHttpsQuestion`, which calls this again with
+ * the answer: whether to have the system trust it.
+ */
+export const openInBrowser = async (https?: boolean): Promise<void> => {
+  await invoke<'browser' | 'question'>('browser_tabs_open', { https });
+};
+
+/** Hears when that question is to be asked; the returned function stops. */
+export const onBrowserHttpsQuestion = (ask: () => void): (() => void) => {
+  if (!isDesktopApp()) return () => undefined;
+  const unlisten = listen(browserHttpsQuestionEvent, ask);
+  return () => {
+    unlisten.then((stop) => stop()).catch(() => undefined);
+  };
+};
+
+/** Has the system trust the tabs' certificate, whatever was answered before. */
+export const turnOnBrowserHttps = (): Promise<void> => invoke<void>('browser_tabs_use_https');
 
 /** Turns the browser tabs on, or off, which signs every browser out. */
 export const setBrowserTabsEnabled = (enabled: boolean): Promise<void> =>

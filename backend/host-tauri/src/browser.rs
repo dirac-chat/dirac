@@ -10,20 +10,48 @@
 //! keeps is in `browser/` in the app's data: the port, and the browsers'
 //! sessions as hashes. A start of the app without that folder costs one
 //! look for it.
+//!
+//! Tabs open over HTTP and go on over HTTPS where the system trusts the
+//! certificate the app makes for them (`dirac_host_server::https`), which
+//! lets a browser load more than six things at once. On Windows and macOS
+//! the system asks the user first; so the first Open in Browser asks in the
+//! app what that question will be for ([`Opened::Question`]), and a no, in
+//! either place, is kept until the user asks for HTTPS in Settings.
+//!
+//! The certificate, its key (`keeper.rs`), the system's trust in it and the
+//! user's answer belong to this installation of the app, not to a sign-in:
+//! they are in `browser-certificate/` and stay through Sign Out Browser
+//! Tabs, so that nobody is asked twice. What a sign-out does end is the
+//! tabs' HTTPS name, which is in `browser/`: the next one is another name
+//! that the same certificate covers. Uninstalling the app takes the
+//! certificate along ([`remove_certificate`]).
 
 use std::{
     collections::HashSet,
     io::ErrorKind,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
-use dirac_host_server::{Server, serve_tabs, web::Assets};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use dirac_host_server::{
+    Server,
+    https::{self, Certificate, Offer},
+    serve_tabs,
+    web::Assets,
+};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 
-use crate::HostState;
+use crate::{
+    HostState,
+    keeper::{self, Found},
+    trust::{self, Refusal},
+};
 
 /// The event the app's pages hear when the tabs' state changes.
 pub const CHANGED_EVENT: &str = "browser-tabs-changed";
@@ -33,6 +61,46 @@ pub const CHANGED_EVENT: &str = "browser-tabs-changed";
 const RETRY_SOON: Duration = Duration::from_secs(5);
 const RETRIES_SOON: u32 = 12;
 const RETRY_LATER: Duration = Duration::from_secs(30);
+
+/// The event the app's window hears when the browser is to be opened and
+/// the user is to be asked about HTTPS first.
+pub const QUESTION_EVENT: &str = "browser-tabs-https-question";
+
+/// How long a certificate is good for. macOS takes none for longer than 825
+/// days, the day before it was made included.
+const CERTIFICATE_LIFE: u64 = if cfg!(target_os = "macos") {
+    800 * DAY
+} else {
+    3650 * DAY
+};
+/// How long before its end a certificate is made anew.
+const RENEW_WITHIN: u64 = 30 * DAY;
+const DAY: u64 = 24 * 60 * 60;
+
+/// Whether tabs go on over HTTPS.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Https {
+    /// The system trusts the app's certificate.
+    On,
+    /// The user was not asked yet.
+    Unasked,
+    /// The user said no, to the app or to the system.
+    Declined,
+    /// It cannot be had, for now or on this system.
+    #[default]
+    Off,
+}
+
+/// What Open in Browser did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Opened {
+    Browser,
+    /// Nothing yet: the user is asked about HTTPS first, and the answer
+    /// goes to the next [`open`].
+    Question,
+}
 
 /// The browser tabs' state, for Settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -46,11 +114,44 @@ pub struct BrowserTabsStatus {
     pub listening: bool,
     /// Why it does not listen while it should.
     pub problem: Option<String>,
+    pub https: Https,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Saved {
     port: u16,
+}
+
+/// What this installation has for HTTPS beside its key, in `https.json`.
+#[derive(Clone, Serialize, Deserialize)]
+struct Secured {
+    /// What the certificate is for: the names under this one.
+    site: String,
+    /// The certificate (DER, as Base64); none before the system took one.
+    certificate: Option<String>,
+    /// When it ends (seconds since 1970).
+    until: u64,
+    declined: bool,
+}
+
+impl Secured {
+    fn new() -> Self {
+        Self {
+            site: https::new_site(),
+            certificate: None,
+            until: 0,
+            declined: false,
+        }
+    }
+
+    fn certificate(&self) -> Option<Vec<u8>> {
+        STANDARD.decode(self.certificate.as_ref()?).ok()
+    }
+
+    /// What the system's lists of certificates call it.
+    fn label(&self) -> String {
+        https::label(&self.site)
+    }
 }
 
 struct Running {
@@ -60,16 +161,20 @@ struct Running {
 }
 
 pub(crate) struct Browser {
+    /// What a sign-out deletes.
     dir: PathBuf,
+    certificate: CertificateDir,
     running: tokio::sync::Mutex<Option<Running>>,
     status: Mutex<BrowserTabsStatus>,
     retry: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 impl Browser {
-    pub(crate) fn new(dir: PathBuf) -> Self {
+    /// `data` is the app's own folder.
+    pub(crate) fn new(data: &Path) -> Self {
         Self {
-            dir,
+            dir: data.join("browser"),
+            certificate: CertificateDir::new(data),
             running: tokio::sync::Mutex::new(None),
             status: Mutex::new(BrowserTabsStatus::default()),
             retry: Mutex::new(None),
@@ -89,6 +194,232 @@ impl Browser {
         let text = serde_json::to_string(&Saved { port }).unwrap_or_default();
         dirac_host_server::auth::write_private(&self.saved_file(), &text, false)
             .map_err(|e| format!("could not keep the browser tabs' port: {e}"))
+    }
+
+    /// The tabs' name for HTTPS, under what the certificate is for. Like
+    /// the one for HTTP it lasts until the browsers are signed out, and
+    /// only they know it: the certificate does not tell.
+    fn https_name(&self, site: &str) -> Result<String, String> {
+        let file = self.dir.join("https-name");
+        if let Ok(name) = std::fs::read_to_string(&file)
+            && let name = name.trim()
+            && name
+                .strip_suffix(site)
+                .is_some_and(|label| label.ends_with('.'))
+        {
+            return Ok(name.to_owned());
+        }
+        let name = https::new_name(site);
+        dirac_host_server::auth::write_private(&file, &name, false)
+            .map_err(|e| format!("could not keep the tabs' name: {e}"))?;
+        Ok(name)
+    }
+}
+
+/// The folder of the certificate, which lasts as long as the installation.
+struct CertificateDir(PathBuf);
+
+impl CertificateDir {
+    fn new(data: &Path) -> Self {
+        Self(data.join("browser-certificate"))
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("https.json")
+    }
+
+    fn read(&self) -> Option<Secured> {
+        let text = std::fs::read_to_string(self.file()).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    fn save(&self, secured: &Secured) -> Result<(), String> {
+        let text = serde_json::to_string(secured).unwrap_or_default();
+        dirac_host_server::auth::write_private(&self.file(), &text, false)
+            .map_err(|e| format!("could not keep the tabs' certificate: {e}"))
+    }
+
+    /// Where the certificate's key is when the system has no place for it.
+    fn key(&self) -> PathBuf {
+        self.0.join("https.key")
+    }
+}
+
+/// Has the system forget the certificate of the browser tabs, and deletes it
+/// and its key: for the uninstaller, `data` being the app's own folder.
+/// Windows asks the user first; a no leaves a certificate nobody has the key
+/// of any more.
+pub fn remove_certificate(data: &Path) {
+    let dir = CertificateDir::new(data);
+    let Some(secured) = dir.read() else {
+        return;
+    };
+    tauri::async_runtime::block_on(keeper::forget(&secured.site, &dir.key()));
+    if let Some(certificate) = secured.certificate()
+        && let Err(error) = trust::untrust(&certificate, &secured.label())
+    {
+        tracing::warn!(%error, "the browser tabs' certificate stays in the system's list");
+    }
+    if let Err(error) = std::fs::remove_dir_all(&dir.0) {
+        tracing::warn!(%error, "the browser tabs' certificate is not deleted");
+    }
+}
+
+/// Whether the system asks the user before it trusts a certificate. A debug
+/// build can be told so, for the tests of what the app asks first.
+fn system_asks() -> bool {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DIRAC_TEST_HTTPS_ASKS").is_some() {
+        return true;
+    }
+    trust::ASKS
+}
+
+/// How long a system that asks nothing may take with its certificates.
+const SYSTEM_PATIENCE: Duration = Duration::from_secs(10);
+
+/// Runs what may wait for the user's answer to the system. A system that
+/// asks nothing is waited for a while only, and never asked again by a run
+/// of the app it did not answer: tabs then stay on HTTP, and open.
+async fn blocking<T: Send + 'static>(what: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    static STUCK: AtomicBool = AtomicBool::new(false);
+    if STUCK.load(Ordering::Relaxed) {
+        return None;
+    }
+    let done = tauri::async_runtime::spawn_blocking(what);
+    if trust::ASKS {
+        return done.await.ok();
+    }
+    match tokio::time::timeout(SYSTEM_PATIENCE, done).await {
+        Ok(done) => done.ok(),
+        Err(_) => {
+            tracing::error!("the system's certificate store does not answer");
+            STUCK.store(true, Ordering::Relaxed);
+            None
+        }
+    }
+}
+
+/// Answers HTTPS if the system trusts the certificate there is, and says
+/// how HTTPS stands. Changes nothing of the system's and asks nothing.
+async fn offer(browser: &Browser, server: &Server) -> (Https, Found) {
+    let unasked = (Https::Unasked, Found::Nothing);
+    let (Some(tabs), Some(secured)) = (server.tabs(), browser.certificate.read()) else {
+        return unasked;
+    };
+    let refused = if secured.declined {
+        (Https::Declined, Found::Nothing)
+    } else {
+        unasked
+    };
+    let now = https::now();
+    let Some(certificate) = secured.certificate().filter(|_| secured.until > now) else {
+        tabs.offer(None);
+        return refused;
+    };
+    let checked = certificate.clone();
+    if blocking(move || trust::trusted(&checked)).await != Some(true) {
+        tabs.offer(None);
+        return refused;
+    }
+    let key = match keeper::read(&secured.site, &browser.certificate.key()).await {
+        Found::Key(key) => key,
+        // Without its key a certificate is of no use: another is made.
+        Found::Nothing => return refused,
+        Found::Locked => return (Https::Off, Found::Locked),
+    };
+    let certificate = Certificate {
+        certificate,
+        key: key.into(),
+    };
+    let offered = browser
+        .https_name(&secured.site)
+        .and_then(|name| Offer::new(name, &certificate));
+    match offered {
+        Ok(offered) => {
+            tabs.offer(Some(offered));
+            // Near its end, the user is asked for the next one, once.
+            let asks = secured.until < now + RENEW_WITHIN && !secured.declined;
+            let https = if asks { Https::Unasked } else { Https::On };
+            (https, Found::Nothing)
+        }
+        Err(error) => {
+            tracing::error!(%error, "the tabs' certificate cannot be used");
+            refused
+        }
+    }
+}
+
+/// Has the system trust a certificate for the tabs, the one there is or a
+/// new one, and answers HTTPS with it. On Windows and macOS this waits for
+/// the user's answer to the system.
+async fn secure(browser: &Browser, server: &Server) -> Https {
+    let now = https::now();
+    let mut secured = browser.certificate.read().unwrap_or_else(Secured::new);
+    let key_file = browser.certificate.key();
+    let key = match keeper::read(&secured.site, &key_file).await {
+        Found::Key(key) => Some(key),
+        Found::Nothing => None,
+        Found::Locked if secured.certificate.is_some() => return Https::Off,
+        Found::Locked => None,
+    };
+    let made = match (&key, secured.certificate()) {
+        (Some(key), Some(certificate)) if secured.until > now + RENEW_WITHIN => Ok(Certificate {
+            certificate,
+            key: key.clone().into(),
+        }),
+        // Its names stay, and with them every browser's session.
+        _ => Certificate::new(&secured.site, now + CERTIFICATE_LIFE, key.as_deref()),
+    };
+    let certificate = match made {
+        Ok(certificate) => certificate,
+        Err(error) => {
+            tracing::error!(%error, "no certificate could be made for the browser tabs");
+            return Https::Off;
+        }
+    };
+    if key.is_none()
+        && let Err(error) = keeper::keep(&secured.site, &certificate.key, &key_file).await
+    {
+        tracing::error!(%error, "the browser tabs stay on HTTP");
+        return Https::Off;
+    }
+    let (der, label) = (certificate.certificate.clone(), secured.label());
+    let answer = blocking(move || {
+        if trust::trusted(&der) {
+            return Ok(());
+        }
+        trust::trust(&der, &label)
+    })
+    .await
+    .unwrap_or_else(|| Err(Refusal::Failed("the question was cut short".to_owned())));
+    secured.declined = answer == Err(Refusal::Declined);
+    if answer.is_ok() {
+        if secured.certificate().as_ref() != Some(&certificate.certificate) {
+            secured.until = now + CERTIFICATE_LIFE;
+        }
+        secured.certificate = Some(STANDARD.encode(&certificate.certificate));
+    }
+    if let Err(error) = browser.certificate.save(&secured) {
+        tracing::error!(%error, "the browser tabs stay on HTTP");
+        return Https::Off;
+    }
+    if let Err(error) = answer {
+        tracing::info!(%error, "the system does not trust the browser tabs' certificate");
+    }
+    let (https, _) = offer(browser, server).await;
+    match https {
+        Https::Unasked => Https::Off,
+        known => known,
+    }
+}
+
+/// Notes that the user does not want to be asked by the system.
+fn decline(browser: &Browser) {
+    let mut secured = browser.certificate.read().unwrap_or_else(Secured::new);
+    secured.declined = true;
+    if let Err(error) = browser.certificate.save(&secured) {
+        tracing::error!(%error, "the answer about HTTPS is not kept");
     }
 }
 
@@ -213,15 +544,39 @@ async fn start<R: Runtime>(app: &AppHandle<R>, move_if_taken: bool) -> Result<Ar
     let server = started.server.clone();
     *running = Some(started);
     drop(running);
+    let (https, key) = offer(&browser, &server).await;
     set_status(app, |status| {
         *status = BrowserTabsStatus {
             enabled: true,
             port: Some(port),
             listening: true,
             problem: None,
+            https,
         };
     });
+    if key == Found::Locked {
+        offer_once_unlocked(app, &server);
+    }
     Ok(server)
+}
+
+/// Tabs over HTTPS find the app again only once its key can be read: the
+/// system's store may open after the app, as the user's keyring does.
+fn offer_once_unlocked<R: Runtime>(app: &AppHandle<R>, server: &Arc<Server>) {
+    let (app, server) = (app.clone(), Arc::downgrade(server));
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(RETRY_SOON).await;
+            let Some(server) = server.upgrade() else {
+                return;
+            };
+            let (https, key) = offer(&app.state::<Browser>(), &server).await;
+            if key != Found::Locked {
+                set_status(&app, |status| status.https = https);
+                return;
+            }
+        }
+    });
 }
 
 /// At the app's start: listens again if the tabs were used and not turned
@@ -250,12 +605,60 @@ pub(crate) fn resume<R: Runtime>(app: &AppHandle<R>) {
     *browser.retry.lock().unwrap() = Some(task);
 }
 
+/// How HTTPS stands before the browser opens. Where the system asks
+/// nothing, the certificate is made and trusted here.
+async fn settle_https<R: Runtime>(app: &AppHandle<R>, server: &Server) -> Https {
+    let browser = app.state::<Browser>();
+    let https = match offer(&browser, server).await.0 {
+        Https::Unasked if !system_asks() => secure(&browser, server).await,
+        known => known,
+    };
+    set_status(app, |status| status.https = https);
+    https
+}
+
+/// Use HTTPS, in Settings: has the system trust the tabs' certificate,
+/// whatever was answered before.
+pub async fn use_https<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    let server = start(app, true).await?;
+    let https = secure(&app.state::<Browser>(), &server).await;
+    set_status(app, |status| status.https = https);
+    match https {
+        Https::On => Ok(()),
+        Https::Declined => Err("The certificate was not accepted.".to_owned()),
+        _ => Err("This system did not take Dirac's certificate.".to_owned()),
+    }
+}
+
 /// Open in Browser: listens if it does not yet, and opens the default
 /// browser on an address with a one-time token, which lets that browser in.
-pub async fn open<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+/// Where the system would ask the user about the tabs' certificate and
+/// nobody was asked yet, it asks the window to ask first and opens nothing;
+/// the `answer` then comes with the next call.
+pub async fn open<R: Runtime>(app: &AppHandle<R>, answer: Option<bool>) -> Result<Opened, String> {
+    // The first time of all, nothing listens before the answer.
+    if answer.is_none() && system_asks() && app.state::<Browser>().certificate.read().is_none() {
+        let _ = app.emit(QUESTION_EVENT, ());
+        return Ok(Opened::Question);
+    }
     let server = start(app, true).await?;
     if let Some(task) = app.state::<Browser>().retry.lock().unwrap().take() {
         task.abort();
+    }
+    if settle_https(app, &server).await == Https::Unasked {
+        let browser = app.state::<Browser>();
+        let https = match answer {
+            None => {
+                let _ = app.emit(QUESTION_EVENT, ());
+                return Ok(Opened::Question);
+            }
+            Some(true) => secure(&browser, &server).await,
+            Some(false) => {
+                decline(&browser);
+                offer(&browser, &server).await.0
+            }
+        };
+        set_status(app, |status| status.https = https);
     }
     let tabs = server
         .tabs()
@@ -271,17 +674,20 @@ pub async fn open<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
             .append(true)
             .open(file)
             .and_then(|mut file| writeln!(file, "{address}"))
+            .map(|()| Opened::Browser)
             .map_err(|e| format!("could not note the address: {e}"));
     }
     use tauri_plugin_opener::OpenerExt;
     app.opener()
         .open_url(address, None::<&str>)
+        .map(|()| Opened::Browser)
         .map_err(|e| format!("could not open the browser: {e}"))
 }
 
 /// Turns the browser tabs on (listening, without opening a browser) or off:
-/// off stops listening and forgets every browser's session, so that each
-/// must be let in again by Open in Browser.
+/// off stops listening and forgets every browser's session and the tabs'
+/// names, so that each must be let in again by Open in Browser. The
+/// certificate stays, for the tabs opened next.
 pub async fn set_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Result<(), String> {
     if enabled {
         return start(app, true).await.map(|_| ());
@@ -304,4 +710,36 @@ pub async fn set_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Resul
     set_status(app, |status| *status = BrowserTabsStatus::default());
     tracing::info!("the browser tabs were turned off");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_out_ends_the_tabs_name_and_not_the_certificate() {
+        let data = std::env::temp_dir().join(format!("dirac-browser-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let browser = Browser::new(&data);
+        let mut secured = Secured::new();
+        secured.declined = true;
+        browser.certificate.save(&secured).unwrap();
+        let name = browser.https_name(&secured.site).unwrap();
+        assert!(name.ends_with(&format!(".{}", secured.site)));
+        assert_eq!(browser.https_name(&secured.site).unwrap(), name);
+
+        std::fs::remove_dir_all(&browser.dir).unwrap();
+        let kept = browser.certificate.read().unwrap();
+        assert!(kept.site == secured.site && kept.declined);
+        let next = browser.https_name(&kept.site).unwrap();
+        assert!(next != name && next.ends_with(&format!(".{}", secured.site)));
+        // One for another certificate is of no use.
+        assert!(
+            browser
+                .https_name("dirac-other.localhost")
+                .unwrap()
+                .ends_with(".dirac-other.localhost")
+        );
+        std::fs::remove_dir_all(&data).unwrap();
+    }
 }

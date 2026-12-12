@@ -36,6 +36,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message whose key could not be fetched, because the homeserver did not answer or because another of your devices uploads the key only later, is asked for again by itself and turns readable where it stands.
 - On a Dirac server and in browser tabs of the desktop app, a file whose sending is broken off, as by closing the tab, no longer stays on the disk until the next start. One that was uploaded whole and then never sent is deleted after a day.
 - In the desktop and Android apps, a picture or file that fails to load through a fault in Dirac fails at once, instead of loading forever.
+- Browser tabs of the desktop app use HTTPS where the computer trusts a certificate that Dirac makes for their address, so that a browser loads many pictures at once instead of six at a time. Windows and macOS ask you before they trust it; Dirac says so before the first Open in Browser, remembers a no, and Settings, Desktop has Use HTTPS for later. Tabs already open move over by themselves and stay signed in. In a browser that does not take the certificate, tabs stay on HTTP as before, without a warning.
+- That certificate is made once and kept until Dirac is uninstalled: signing out of the browser tabs, a restart or an update does not ask again. Uninstalling Dirac on Windows, or its deb or rpm package, removes it.
 
 ## [v2.0.0-alpha.5] - 2026-12-10
 

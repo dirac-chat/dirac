@@ -33,9 +33,11 @@ import {
   openInBrowser,
   setBrowserTabsEnabled,
   setCloseToTrayEnabled,
+  turnOnBrowserHttps,
 } from '../../../utils/desktop';
 import { ProxyUrlForm, PROXY_UNSUPPORTED_MESSAGE } from '../../../components/ProxyUrlForm';
 import { DisableCallsSetting } from '../../../components/DisableCallsSetting';
+import { systemName } from '../../../utils/user-agent';
 import { useDesktopSettings } from '../../../hooks/useDesktopSettings';
 
 type ProxySettingProps = {
@@ -164,7 +166,7 @@ function BrowserTabsSetting() {
               outlined
               radii="300"
               disabled={busy}
-              onClick={() => act(openInBrowser)}
+              onClick={() => act(() => openInBrowser())}
             >
               <Text size="B300">Open in Browser</Text>
             </Button>
@@ -200,6 +202,33 @@ function BrowserTabsSetting() {
               >
                 <Text size="B300">Sign Out Browser Tabs</Text>
               </Button>
+            }
+          />
+          <SettingTile
+            title="HTTPS"
+            description={
+              status.https === 'on'
+                ? 'Tabs use HTTPS, with a certificate Dirac made for this computer alone. A browser that does not accept it stays on HTTP, and one that was already running may have to be restarted first.'
+                : `Tabs use HTTP, over which a browser loads only six things at once. HTTPS has no such limit. ${
+                    status.https === 'off'
+                      ? 'It needs this system to trust a certificate that Dirac makes for this computer alone.'
+                      : `${systemName()} asks you to trust a certificate that Dirac makes for this computer alone.`
+                  }`
+            }
+            after={
+              status.https !== 'on' && (
+                <Button
+                  size="300"
+                  variant="Secondary"
+                  fill="Soft"
+                  outlined
+                  radii="300"
+                  disabled={busy}
+                  onClick={() => act(turnOnBrowserHttps)}
+                >
+                  <Text size="B300">Use HTTPS</Text>
+                </Button>
+              )
             }
           />
         </SequenceCard>

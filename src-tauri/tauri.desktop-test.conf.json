@@ -2,7 +2,15 @@
   "$schema": "https://schema.tauri.app/config/2",
   "mainBinaryName": "dirac-dev",
   "bundle": {
-    "createUpdaterArtifacts": false
+    "createUpdaterArtifacts": false,
+    "linux": {
+      "deb": {
+        "preRemoveScript": null
+      },
+      "rpm": {
+        "preRemoveScript": null
+      }
+    }
   },
   "plugins": {
     "updater": {
