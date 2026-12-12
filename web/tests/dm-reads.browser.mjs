@@ -3,7 +3,8 @@
 // chat stays unread. Other clients read the chat before and left receipts of
 // every kind, and what comes cannot be decrypted, so that the homeserver is
 // asked for its counts. A homeserver that limits, fails or delays the read gets
-// it all the same. Mark as Read that the homeserver refuses says so and is
+// it all the same, and a view whose height changes (a phone's keyboard) stays
+// at the newest message and reads on. Mark as Read that the homeserver refuses says so and is
 // tried again from there. It needs what the `app` suite needs; see the
 // README.
 
@@ -29,6 +30,7 @@ const browser = engines[name]
 const patience = { timeout: 60_000 };
 /** From a message on screen to its receipt on the way, at most. */
 const AT_ONCE = 500;
+const ROUNDS = Number(process.env.DM_READS_ROUNDS ?? 6);
 const pause = (ms) =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -80,7 +82,7 @@ try {
   const lastRow = () => rows.last().getAttribute('data-item-id');
   await pause(5000);
 
-  for (let round = 0; round < 6; round += 1) {
+  for (let round = 0; round < ROUNDS; round += 1) {
     /* eslint-disable no-await-in-loop */
     const before = await lastRow();
     reads.length = 0;
@@ -96,6 +98,57 @@ try {
       .waitFor({ state: 'detached', timeout: 5_000 })
       .catch(() => faults.push(`round ${round}: the open chat stays unread`));
     await pause(round % 2 ? 1500 : 100);
+    /* eslint-enable no-await-in-loop */
+  }
+
+  // A phone's keyboard opens as the view has just been scrolled to its end, or
+  // closes and opens while the app is in the background: the view stays at the
+  // newest message, and what comes next is read.
+  const keyboard = (inBackground) =>
+    page.getByTestId('timeline').evaluate(async (timeline, hidden) => {
+      const scroll = [timeline, ...timeline.querySelectorAll('*')].find(
+        (element) => element.scrollHeight > element.clientHeight + 400
+      );
+      const height = scroll.clientHeight;
+      const frames = async () => {
+        for (let frame = 0; frame < 3; frame += 1) {
+          // eslint-disable-next-line no-await-in-loop
+          await new Promise(requestAnimationFrame);
+        }
+      };
+      scroll.style.maxHeight = `${height - 300}px`;
+      await frames();
+      scroll.style.maxHeight = '';
+      // Laid out taller, the view is put at its end, as for a message that
+      // comes then; the scroll is told with the next frame.
+      scroll.getBoundingClientRect();
+      if (!hidden) {
+        scroll.scrollTop -= 10;
+        scroll.scrollTop = scroll.scrollHeight;
+      }
+      scroll.style.maxHeight = `${height - (hidden ? 300 : 200)}px`;
+      if (hidden) document.dispatchEvent(new Event('visibilitychange'));
+      await frames();
+      const below = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+      scroll.style.maxHeight = '';
+      await frames();
+      return Math.round(below);
+    }, inBackground);
+  for (let index = 0; index < 2; index += 1) {
+    /* eslint-disable no-await-in-loop */
+    const inBackground = index === 1;
+    const what = inBackground ? 'keyboard in the background' : 'keyboard';
+    const below = await keyboard(inBackground);
+    if (below > 2) faults.push(`${what}: the view is ${below} px off the newest message`);
+    reads.length = 0;
+    await write();
+    await eventually(() => reads[0], { timeout: 10_000 }).catch(() =>
+      faults.push(`${what}: the open chat was not read`)
+    );
+    console.log(`${what}: ${below} px off the newest message, ${reads.length} reads`);
+    if (await page.getByText('Jump to Latest').count()) {
+      await page.getByText('Jump to Latest').click();
+    }
     /* eslint-enable no-await-in-loop */
   }
 

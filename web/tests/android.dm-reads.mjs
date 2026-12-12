@@ -75,25 +75,40 @@ const run = async () => {
 
   // On a phone the open chat covers the list: what is left unread is what the
   // homeserver still tells another device of the account to notify of.
+  // Synapse keeps its answer to a first sync: each look asks another one.
+  let look = 0;
   const unread = async () => {
+    look += 1;
     const filter = encodeURIComponent(
-      JSON.stringify({ room: { rooms: [chat.roomId], timeline: { limit: 1 } } })
+      JSON.stringify({ room: { rooms: [chat.roomId], timeline: { limit: look } } })
     );
     const { rooms } = await chat.me.get(`/sync?filter=${filter}&timeout=0`);
     return (rooms?.join?.[chat.roomId]?.unread_notifications?.notification_count ?? 0) > 0;
   };
   const faults = await readsWhileOpen(chat, { within: WITHIN, unread });
 
-  // In the background the chat is read by nobody, and read once it is back.
-  await phone.shell('input keyevent KEYCODE_HOME');
-  await sleep(2_000);
-  const view = await friendsView(chat);
-  const away = await chat.write();
-  if (await view.readOf(away, { timeout: 8_000 })) faults.push('read in the background');
-  await phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
-  if (!(await view.readOf(away))) faults.push('not read once the app was back');
-  await view.close();
-  faults.push(...(await readsWhileOpen(chat, { within: WITHIN, unread, rounds: 2 })));
+  // In the background the chat is read by nobody, and read once it is back,
+  // where it stays at the newest message while the keyboard opens again.
+  for (let round = 0; round < 8; round += 1) {
+    /* eslint-disable no-await-in-loop */
+    await phone.shell('input keyevent KEYCODE_HOME');
+    await sleep(2_000);
+    const view = await friendsView(chat);
+    const away = round % 2 ? undefined : await chat.write();
+    if (away && (await view.readOf(away, { timeout: 4_000 }))) {
+      faults.push(`away ${round}: read in the background`);
+    }
+    await phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+    if (away && !(await view.readOf(away))) faults.push(`away ${round}: not read once back`);
+    await view.close();
+    await sleep(round < 4 ? 2_000 : 300);
+    faults.push(
+      ...(await readsWhileOpen(chat, { within: WITHIN, unread, rounds: 1 })).map(
+        (fault) => `back ${round}: ${fault}`
+      )
+    );
+    /* eslint-enable no-await-in-loop */
+  }
   assert.deepEqual(faults, []);
   console.log('PASS the Android app reads an open direct chat at once');
 };

@@ -561,7 +561,8 @@ const run = async () => {
   await eventually(async () => receipts().length > 0, PATIENCE).catch(async (error) => {
     // Seen once on Continuwuity and not again: what the device asked for
     // and what its page said, for the next time.
-    console.log(`SEEN:\n${cut.seen.slice(-40).join('\n')}`);
+    const asked = cut.seen.filter((line) => !line.includes('/presence/'));
+    console.log(`SEEN:\n${asked.slice(-40).join('\n')}`);
     console.log(`KEPT CONSOLE:\n${keptConsole.slice(-40).join('\n')}`);
     console.log(`KEPT VIEW: ${(await kept.locator('body').innerText()).slice(0, 2000)}`);
     throw error;

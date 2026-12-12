@@ -1419,12 +1419,22 @@ export function RoomTimeline({
     [setRange]
   );
 
-  // Where the view was last put at, or found at, the bottom.
-  const pinnedRef = useRef<{ top: number; height: number }>(undefined);
-  const pinToBottom = useCallback((scroll: HTMLElement) => {
-    scrollToBottom(scroll, 'instant');
-    pinnedRef.current = { top: scroll.scrollTop, height: scroll.scrollHeight };
+  // Where the view was last put at, or found at, the bottom, and its height then.
+  const pinnedRef = useRef<{ top: number; height: number; view: number }>(undefined);
+  const notePinned = useCallback((scroll: HTMLElement) => {
+    pinnedRef.current = {
+      top: scroll.scrollTop,
+      height: scroll.scrollHeight,
+      view: scroll.clientHeight,
+    };
   }, []);
+  const pinToBottom = useCallback(
+    (scroll: HTMLElement) => {
+      scrollToBottom(scroll, 'instant');
+      notePinned(scroll);
+    },
+    [notePinned]
+  );
 
   // The address that named an event names the room alone again (the room's
   // own link, Jump to Latest): the live timeline is at its newest message,
@@ -1704,22 +1714,23 @@ export function RoomTimeline({
         atMountedEnd(scroll, 2) ||
         (followingRef.current && !movedUp && atMountedEnd(scroll, BOTTOM_SLACK));
       // Off the bottom only because rows below grew (a preview, a decrypted
-      // message) since the view was last at the bottom, before this scroll's
-      // event came: not moved up from there, and no scrolling by the user in
-      // the meantime. The view stays at the bottom; it leaves it only when
-      // the user scrolls or a jump moves it up.
-      const grew =
+      // message) or the view changed its height (a phone's keyboard) since
+      // the view was last at the bottom, before this scroll's event came. The
+      // view stays at the bottom; it leaves it only when the user scrolls or
+      // a jump moves it up.
+      const scrolled = performance.now() - scrollInputAtRef.current <= SCROLL_INPUT_MS;
+      const keptPlace = !!pinned && scroll.scrollTop >= pinned.top;
+      const resized = !!pinned && scroll.clientHeight !== pinned.view;
+      const grew = !!pinned && scroll.scrollHeight > pinned.height;
+      const pushedOff =
         !atBottom &&
         followingRef.current &&
-        !!pinned &&
-        scroll.scrollTop >= pinned.top &&
-        scroll.scrollHeight > pinned.height &&
         rangeRef.current.end === allRowsRef.current.length &&
-        performance.now() - scrollInputAtRef.current > SCROLL_INPUT_MS;
-      if (grew) {
+        (scrolled ? keptPlace && resized : resized || (keptPlace && grew));
+      if (pushedOff) {
         pinToBottom(scroll);
       } else if (atBottom !== followingRef.current) setFollowingState(atBottom);
-      if (atBottom) pinnedRef.current = { top: scroll.scrollTop, height: scroll.scrollHeight };
+      if (atBottom) notePinned(scroll);
     }
     recordAnchor();
     checkLoadOlder();
@@ -1733,6 +1744,7 @@ export function RoomTimeline({
     setFollowingState,
     scheduleMarkRead,
     pinToBottom,
+    notePinned,
   ]);
 
   // Keep the address pending until its row has a viewport to scroll in.
@@ -2008,7 +2020,17 @@ export function RoomTimeline({
     observer.observe(scroll);
     const input = roomInputRef.current;
     if (input) observer.observe(input);
-    return () => observer.disconnect();
+    // Nothing is observed while the app is in the background, where a phone
+    // opens and closes the keyboard: the view is back at the bottom before
+    // the scroll that this caused is told.
+    const onVisibility = () => {
+      if (followingRef.current) restoreAfterResize();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [restoreAfterResize, roomInputRef]);
 
   // A room that does not fill the view, or was opened near its top, loads
