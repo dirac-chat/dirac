@@ -254,6 +254,12 @@ jobs:
         run: |
           export SMOKE_DIAGNOSTICS="$RUNNER_TEMP/desktop-smoke-diagnostics"
           mkdir -p "$SMOKE_DIAGNOSTICS"
+          # The runner's image has the notification center off.
+          agent=/System/Library/LaunchAgents/com.apple.notificationcenterui.plist
+          launchctl enable "gui/$(id -u)/com.apple.notificationcenterui.agent" || true
+          launchctl bootstrap "gui/$(id -u)" "$agent" || launchctl load -w "$agent" || true
+          for i in $(seq 20); do pgrep -x NotificationCenter && break; sleep 1; done
+          pgrep -x NotificationCenter || { open /System/Library/CoreServices/NotificationCenter.app; sleep 5; pgrep -lf NotificationCenter || true; }
           open --stdout "$RUNNER_TEMP/dirac.log" --stderr "$RUNNER_TEMP/dirac.log" "$SMOKE_APP"
           "$SMOKE_APPIUM" --address 127.0.0.1 --port 4444 --log-level error \
             > "$RUNNER_TEMP/desktop-smoke-appium.log" 2>&1 &
@@ -262,7 +268,7 @@ jobs:
           code=0; node scripts/desktop-smoke/smoke.mjs ${SMOKE_TIER:+"$SMOKE_TIER"} || code=$?
           grep -i notif "$RUNNER_TEMP/dirac.log" | head -20 || true
           osascript -e 'tell application "System Events" to get {name, bundle identifier} of processes whose name contains "otif"' || true
-          log show --last 6m --style compact --predicate 'process == "usernoted" AND eventMessage CONTAINS "chat.dirac"' | tail -40 | cut -c1-300 || true
+          log show --last 6m --style compact --predicate 'process IN {"usernoted", "NotificationCenter"} AND eventMessage CONTAINS "chat.dirac"' | tail -40 | cut -c1-300 || true
           exit "$code"
       - name: Record early failures and remove the fixture credentials
         if: always()
