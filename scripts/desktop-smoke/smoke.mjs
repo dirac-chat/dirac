@@ -539,10 +539,6 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
   const sender = 'Frank Peer';
   const seen = [];
   results.notifications = { seen };
-  const look = (name) => {
-    shot(name);
-    if (mac) seen.push(`${name}: ${screen('tree')}`);
-  };
   const inFront = async () => mac ? screen('front') === 'Dirac' : session.execute('return document.hasFocus()');
   const away = async () => {
     if (mac) screen('away');
@@ -561,8 +557,8 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
   const notify = async (how, clickIt) => {
     await away();
     const message = await progress('/message', 'POST');
-    await delay(mac ? 2_500 : 6_000);
-    look(`${how}-message`);
+    await delay(mac ? 1_500 : 6_000);
+    shot(`${how}-message`);
     seen.push(`${how}: ${clickIt()}`);
     shot(`${how}-click`);
     await opened(message);
@@ -580,7 +576,9 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
       failed.push(what);
       seen.push(`failed: ${what} (${driverFinding(error) ?? 'see the pictures'})`);
       if (process.env.SMOKE_DEBUG === '1') console.error(error);
-      look(`failed-${failed.length}`);
+      shot(`failed-${failed.length}`);
+      // Reading all that is shown takes longer than a banner stays.
+      if (mac) seen.push(screen('tree'));
     }
   };
 
@@ -591,9 +589,9 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
   if (mac) {
     await first(['', nativeText(details.roomName)]);
     await stage('answer whether Dirac may notify', async () => {
-      look('question');
+      shot('question');
       seen.push(screen('allow'));
-      look('answered');
+      shot('answered');
     });
   } else {
     await first([`[data-room-id=${JSON.stringify(details.unopened)}]`]);
@@ -620,23 +618,6 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
       screen('patient');
     });
   }
-  await stage('PROBE', async () => {
-    for (const wait of [0, 480]) {
-      if (wait === 0) {
-        if (mac) {
-          run('open', [process.env.SMOKE_APP]);
-          await eventually(inFront, { what: 'front' });
-        }
-        await away();
-      } else await delay(wait * 1000);
-      if (!mac) screen('clear');
-      const at = new Date();
-      const message = await progress('/message', 'POST');
-      const posted = new Date();
-      await delay(6000);
-      seen.push(`PROBE wait ${wait}: asked ${at.toISOString()} sent ${posted.toISOString()} ${message.event} ${mac ? '' : screen('find', sender).slice(0, 8)}`);
-    }
-  });
   await stage('click the pop-up of a message', () =>
     notify('popup', () => screen('click', mac ? sender : 'popup')));
 
@@ -645,8 +626,8 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
   await stage('click the pop-up of a call', async () => {
     await away();
     await progress('/ring', 'POST');
-    await delay(3_000);
-    look('call');
+    await delay(mac ? 1_500 : 3_000);
+    shot('call');
     if (!mac) assert.match(screen('find', 'Incoming call'), /^found/);
     seen.push(`call: ${screen('click', mac ? 'Incoming call' : 'popup')}`);
     await eventually(async () => await inFront() && ringing(),
@@ -658,12 +639,12 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
     await eventually(async () => !(await ringing()), { what: 'the call to go' });
     await away();
     await progress('/ring', 'POST');
-    await delay(3_000);
-    look('second-call');
+    await delay(mac ? 1_500 : 3_000);
+    shot('second-call');
     assert.match(screen('find', 'Incoming call'), /^found/);
     await progress('/hangup', 'POST');
     await delay(mac ? 1_500 : 5_000);
-    look('second-call-ended');
+    shot('second-call-ended');
     assert.equal(screen('find', 'Incoming call'), 'nothing');
   });
   checkpoint = failed.join('; ');
