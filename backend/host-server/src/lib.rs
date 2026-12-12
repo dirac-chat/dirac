@@ -625,9 +625,11 @@ pub async fn serve(
         // Sockets stay open until told: the server would wait for them.
         closing.send_replace(true);
     };
-    let served = axum::serve(listener, app)
-        .with_graceful_shutdown(stop)
-        .await;
+    let serving = axum::serve(listener, app).with_graceful_shutdown(stop);
+    let served = tokio::select! {
+        served = serving => served,
+        never = server.forget_left_files() => never,
+    };
     server.shutdown().await;
     served
 }
@@ -647,9 +649,11 @@ pub async fn serve_tabs(
         stop.await;
         closing.send_replace(true);
     };
-    axum::serve(listener, app)
-        .with_graceful_shutdown(stop)
-        .await
+    let serving = axum::serve(listener, app).with_graceful_shutdown(stop);
+    tokio::select! {
+        served = serving => served,
+        never = server.forget_left_files() => never,
+    }
 }
 
 /// What the server can tell at start of browsers not reaching its call

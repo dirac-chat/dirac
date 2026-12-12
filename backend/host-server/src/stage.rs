@@ -5,8 +5,9 @@
 //! `Dirac-Stage-Id` header, and every request but the last carries
 //! `Dirac-Stage-More: 1`. The parts go to a file on disk, readable by the
 //! server alone, which the backend reads and deletes when a command takes
-//! it. A file whose request a browser gives up is deleted at once, and one
-//! that no further part came for within a day with the next file.
+//! it. A file whose request a browser gives up is deleted at once. One that
+//! no further part came for within a day, or no command took, as of a tab
+//! closed in between, is deleted then ([`Server::forget_left_files`]).
 
 use std::{
     collections::HashMap,
@@ -31,8 +32,10 @@ const MAX_PART: usize = 9 * 1024 * 1024;
 /// The most one file may hold.
 const MAX_FILE: u64 = 8 * 1024 * 1024 * 1024;
 
-/// How long a file waits for its next part.
-const PART_WITHIN: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a file waits for its next part, and a whole one for its command.
+const LEFT_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+/// How often files left longer than that are looked for.
+const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 
 struct Partial {
     /// The session that started it, which alone may add to it.
@@ -85,6 +88,24 @@ impl Staging {
     }
 }
 
+impl Server {
+    /// Deletes the files that browsers left for `age`: begun and not
+    /// finished, or whole and named by no command.
+    fn forget_files_left_for(&self, age: Duration) {
+        self.stage.forget_older_than(age);
+        self.host.forget_copies(age);
+    }
+
+    /// Deletes the files that browsers left for a day, now and then, for as
+    /// long as it is polled.
+    pub(crate) async fn forget_left_files(&self) -> ! {
+        loop {
+            tokio::time::sleep(LOOK_EVERY).await;
+            self.forget_files_left_for(LEFT_AFTER);
+        }
+    }
+}
+
 fn answer(status: StatusCode, body: String, json: bool) -> Response<Body> {
     Response::builder()
         .status(status)
@@ -127,7 +148,6 @@ pub(crate) async fn route(
     let staging = &server.stage;
     let (id, staged, mut size, append) = match id {
         None => {
-            staging.forget_older_than(PART_WITHIN);
             let id = format!("server-{}", crate::auth::random_token());
             let staged = Unfinished(staging.dir.join(&id));
             (id, staged, 0, false)
@@ -219,7 +239,30 @@ pub(crate) async fn route(
 
 #[cfg(test)]
 mod tests {
+    use dirac_core::{Backend, host::native::DirHost};
+
     use super::*;
+
+    #[tokio::test]
+    async fn files_left_by_a_browser_leave_the_disk() {
+        let dir = std::env::temp_dir().join(format!("dirac-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = Arc::new(DirHost::new(dir.join("backend"), "Dirac test"));
+        let backend = Backend::start(host.clone()).await.unwrap();
+        let app =
+            |path: &str| (path == "index.html").then(|| b"<!doctype html><head></head>".to_vec());
+        let server = Server::for_tabs(backend, host, &dir.join("tabs"), 1, Arc::new(app)).unwrap();
+        // Whole, and its tab closed before it sent the command.
+        let whole = server.stage.dir.join("whole");
+        std::fs::write(&whole, b"file").unwrap();
+        server.host.put_copy("whole", &whole);
+        server.forget_files_left_for(LEFT_AFTER);
+        assert!(whole.exists());
+        server.forget_files_left_for(Duration::ZERO);
+        assert!(!whole.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_file_nobody_finishes_leaves_the_disk() {
@@ -245,7 +288,7 @@ mod tests {
             .lock()
             .unwrap()
             .insert("waiting".to_owned(), waiting);
-        staging.forget_older_than(PART_WITHIN);
+        staging.forget_older_than(LEFT_AFTER);
         assert!(dir.join("waiting").exists());
         staging.forget_older_than(Duration::ZERO);
         assert!(!dir.join("waiting").exists());

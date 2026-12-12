@@ -1437,6 +1437,7 @@ dependencies = [
  "dirac-core",
  "dirac-host-server",
  "dirac-protocol",
+ "futures-util",
  "infer",
  "jni 0.22.4",
  "libc",

@@ -392,7 +392,8 @@ pub mod native {
     enum Staged {
         Bytes(Vec<u8>),
         Path(PathBuf),
-        Copy(PathBuf),
+        /// With when it was handed over.
+        Copy(PathBuf, Instant),
     }
 
     /// Opens an address in the system's browser.
@@ -542,7 +543,26 @@ pub mod native {
             self.files
                 .lock()
                 .unwrap()
-                .insert(id.into(), Staged::Copy(path.into()));
+                .insert(id.into(), Staged::Copy(path.into(), Instant::now()));
+        }
+
+        /// Deletes the copies handed over at least `age` ago that no command
+        /// took, as those of a page closed before it sent the command.
+        pub fn forget_copies(&self, age: Duration) {
+            let left: Vec<_> = self
+                .files
+                .lock()
+                .unwrap()
+                .extract_if(|_, file| matches!(file, Staged::Copy(_, at) if at.elapsed() >= age))
+                .collect();
+            for (id, file) in left {
+                if let Staged::Copy(path, _) = file {
+                    tracing::info!(%id, "no command took a staged file: deleted");
+                    if let Err(error) = std::fs::remove_file(&path) {
+                        tracing::warn!(path = %path.display(), %error, "could not delete a staged copy");
+                    }
+                }
+            }
         }
 
         fn value_path(&self, key: &str) -> PathBuf {
@@ -746,7 +766,7 @@ pub mod native {
             match staged {
                 Staged::Bytes(data) => Some(data),
                 Staged::Path(path) => read_staged(&path).await,
-                Staged::Copy(path) => {
+                Staged::Copy(path, _) => {
                     let data = read_staged(&path).await;
                     if let Err(error) = tokio::fs::remove_file(&path).await {
                         tracing::warn!(path = %path.display(), %error, "could not delete a staged copy");
@@ -1135,6 +1155,29 @@ pub mod native {
                 .with_store_key(Some(StoreKey::generate().unwrap()));
             assert!(other.load("session/slot").await.is_err());
             fs::remove_dir_all(&root).unwrap();
+        }
+
+        /// A copy no command took is deleted once it is old; one just handed
+        /// over, and a file that is not the host's own, stay.
+        #[tokio::test]
+        async fn a_copy_no_command_takes_is_deleted() {
+            let root = std::env::temp_dir().join("dirac-host-copies-test");
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let host = DirHost::new(&root, "Dirac test");
+            let (copy, own) = (root.join("copy"), root.join("own"));
+            std::fs::write(&copy, b"copy").unwrap();
+            std::fs::write(&own, b"own").unwrap();
+            host.put_copy("copy", &copy);
+            host.put_path("own", &own);
+            host.forget_copies(std::time::Duration::from_secs(3600));
+            assert!(copy.exists(), "deleted before a command could take it");
+            host.forget_copies(std::time::Duration::ZERO);
+            assert!(!copy.exists(), "a copy nobody takes stays on the disk");
+            assert_eq!(host.take_file("copy").await, None);
+            assert_eq!(host.take_file("own").await, Some(b"own".to_vec()));
+            assert!(own.exists());
+            std::fs::remove_dir_all(&root).unwrap();
         }
 
         /// The backend fills only a file the host reserved, once, and the

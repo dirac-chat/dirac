@@ -18,6 +18,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     future::Future,
+    panic::AssertUnwindSafe,
     sync::{Arc, LazyLock, Mutex},
     time::Duration,
 };
@@ -27,6 +28,7 @@ use dirac_core::{
     Backend, Budget, MediaOwner, Within,
     protocol::{BackendError, ErrorCode},
 };
+use futures_util::FutureExt;
 use matrix_sdk::{
     media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
     ruma::{
@@ -347,8 +349,13 @@ impl Cache {
             };
             // Whichever ends first drops the others: a fetch stopped here
             // gives back its share of the budget.
+            // One that panics is a failure too: nobody waits for its answer
+            // forever, and the next request starts anew.
+            let fetch = AssertUnwindSafe(fetch).catch_unwind();
             let fetched = tokio::select! {
-                fetched = fetch => fetched,
+                fetched = fetch => fetched.unwrap_or_else(|_| {
+                    Err(Failed::Status(502, "the file could not be read".to_owned()))
+                }),
                 () = pending.abandoned(cache.abandoned_after) => Err(Failed::Abandoned),
                 () = deadline => Err(Failed::Status(504, "the file took too long to come".to_owned())),
             };
@@ -2097,6 +2104,24 @@ mod tests {
         .expect("the read went on past its deadline");
         assert!(matches!(answer, Err(Failed::Status(504, _))));
         assert_eq!(budget.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_read_that_panics_answers_who_waits_and_is_started_again() {
+        let cache = Cache::default();
+        let patience = Duration::from_secs(5);
+        let broken = || async { panic!("broken") };
+        let (one, two) = tokio::join!(
+            tokio::time::timeout(patience, cache.get_or_fetch("/broken", broken)),
+            tokio::time::timeout(patience, cache.get_or_fetch("/broken", broken)),
+        );
+        for answer in [one, two] {
+            let answer = answer.expect("a request is never answered");
+            assert!(matches!(answer, Err(Failed::Status(502, _))));
+        }
+        let again = cache.get_or_fetch("/broken", || async { Ok(Arc::new(b"body".to_vec())) });
+        let again = tokio::time::timeout(patience, again).await;
+        assert_eq!(*again.unwrap().unwrap(), b"body".to_vec());
     }
 
     #[test]
