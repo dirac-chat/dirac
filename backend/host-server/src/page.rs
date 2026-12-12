@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use axum::{
-    Form,
+    Extension, Form,
     body::Body,
     extract::{FromRequest, Query, Request, State},
     http::{HeaderMap, Response, StatusCode, header},
@@ -236,5 +236,109 @@ pub(crate) async fn open(
     see_other("/")
         .header(header::SET_COOKIE, server.set_cookie(Some(&token), https))
         .body(Body::empty())
+        .unwrap()
+}
+
+/// What the app's page in a tab over HTTP begins with while the app has
+/// HTTPS to offer at `to`: the script that moves the tab there.
+pub(crate) const TABS_SCRIPT_PATH: &str = "/_dirac/tabs.js";
+
+pub(crate) fn tabs_head(to: &str) -> String {
+    format!("<script src=\"{TABS_SCRIPT_PATH}\" data-to=\"{to}\"></script>")
+}
+
+pub(crate) async fn tabs_script() -> Response<Body> {
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from(include_str!("tabs.js")))
+        .unwrap()
+}
+
+/// What a tab over HTTP asks HTTPS for, to learn whether this browser takes
+/// the app's certificate: the answer itself says nothing.
+pub(crate) async fn secure() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::NO_CONTENT)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("cross-origin-resource-policy", "cross-origin")
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// The most a browser may hand over of what it keeps for a page: browsers
+/// keep some 5 million characters.
+const MAX_KEPT: usize = 32 * 1024 * 1024;
+
+/// Takes what the browser kept for a tab over HTTP and answers with the
+/// address, good once, at which the tab goes on over HTTPS.
+pub(crate) async fn depart(
+    State(server): State<Arc<Server>>,
+    Extension(Session(session)): Extension<Session>,
+    request: Request,
+) -> Response<Body> {
+    let not_found = || crate::web::status(StatusCode::NOT_FOUND, "not found");
+    let Some(tabs) = server.tabs() else {
+        return not_found();
+    };
+    let Ok(kept) = axum::body::to_bytes(request.into_body(), MAX_KEPT).await else {
+        return crate::web::status(StatusCode::PAYLOAD_TOO_LARGE, "too much is kept");
+    };
+    let Ok(kept) = serde_json::from_slice::<std::collections::BTreeMap<String, String>>(&kept)
+    else {
+        return crate::web::status(StatusCode::BAD_REQUEST, "not what a browser keeps");
+    };
+    let kept = serde_json::to_string(&kept).expect("strings are JSON");
+    match tabs.depart(session, kept) {
+        Some(address) => Response::builder()
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(address))
+            .unwrap(),
+        None => not_found(),
+    }
+}
+
+/// Where a tab arrives over HTTPS: its browser gets the cookie of the
+/// session it had, and the page puts what it kept in its place and goes on
+/// to the app.
+pub(crate) async fn arrive(
+    State(server): State<Arc<Server>>,
+    Query(opening): Query<Opening>,
+    request: Request,
+) -> Response<Body> {
+    let https = request
+        .extensions()
+        .get::<Reached>()
+        .is_some_and(|r| r.https);
+    let Some(tabs) = server.tabs().filter(|_| https) else {
+        return crate::web::status(StatusCode::NOT_FOUND, "not found");
+    };
+    let Some(arrival) = tabs.arrive(&opening.token) else {
+        // Used already (a reload, the browser's Back): the app's page, or
+        // how to open it.
+        return see_other("/").body(Body::empty()).unwrap();
+    };
+    let nonce = auth::random_token();
+    let kept = arrival.kept.replace('<', "\\u003c");
+    let html = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\" /><meta name=\"color-scheme\" content=\"light dark\" /><title>Dirac</title></head><body><script type=\"application/json\" id=\"kept\">{kept}</script><script nonce=\"{nonce}\">{}</script></body></html>",
+        include_str!("arrive.js")
+    );
+    Response::builder()
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            format!(
+                "default-src 'none'; script-src 'nonce-{nonce}'; frame-ancestors 'none'; base-uri 'none'"
+            ),
+        )
+        .header(header::X_FRAME_OPTIONS, "DENY")
+        .header(
+            header::SET_COOKIE,
+            server.set_cookie(Some(&arrival.session), true),
+        )
+        .body(Body::from(html))
         .unwrap()
 }

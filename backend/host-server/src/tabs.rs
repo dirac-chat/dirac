@@ -22,25 +22,42 @@
 //! server cookies of this name: they are tried and never trusted, as every
 //! cookie is (`Server::live_session`).
 //!
+//! Once the system trusts the certificate the app made itself ([`crate::https`]),
+//! the same port answers HTTPS too, under a name of its own
+//! ([`Tabs::offer`]). Tabs still open over HTTP, and the app's page there
+//! asks first whether this browser takes the certificate: only then does it
+//! move, with its session and what the browser kept for it
+//! ([`Tabs::depart`]). The cookie there is `__Host-` and never sent over
+//! HTTP.
+//!
 //! Every request must name this listener by that name and its port in
 //! `Host`, so that a page of another site that rebinds its name to
 //! 127.0.0.1 is refused, and every socket and every request that changes
 //! something must come with this listener's `Origin`.
 
 use std::{
+    collections::VecDeque,
     path::Path,
     sync::{
-        Mutex,
+        Mutex, RwLock,
         atomic::{AtomicU16, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use crate::auth::{hash, random_token, same, write_private};
+use crate::{
+    auth::{hash, random_token, same, write_private},
+    https::Offer,
+};
 
 /// How long the token in an opening address may wait to be used. Only the
 /// address expires, never a session.
 pub const TOKEN_LIFE: Duration = Duration::from_secs(120);
+
+/// How long a tab may take to arrive over HTTPS, and how many may be on
+/// their way at once (a browser opening many again).
+const DEPART_LIFE: Duration = Duration::from_secs(60);
+const DEPARTED: usize = 64;
 
 /// The tabs' name: `dirac-` and 26 random letters and digits (130 bits)
 /// under `.localhost`, which no other program can guess.
@@ -91,6 +108,25 @@ pub struct Tabs {
     port: AtomicU16,
     /// The hash of the token the app last handed out, and when.
     token: Mutex<Option<([u8; 32], Instant)>>,
+    /// What HTTPS is answered with, while the system trusts it.
+    offer: RwLock<Option<Offer>>,
+    departed: Mutex<VecDeque<Departed>>,
+}
+
+/// A tab on its way from HTTP to HTTPS.
+struct Departed {
+    /// The hash of its one-time token.
+    token: [u8; 32],
+    at: Instant,
+    arrival: Arrival,
+}
+
+/// What a tab that moved to HTTPS brings.
+pub struct Arrival {
+    /// The session of its browser.
+    pub session: String,
+    /// What the browser kept for the page: an object of strings, as JSON.
+    pub kept: String,
 }
 
 impl Tabs {
@@ -99,7 +135,48 @@ impl Tabs {
             name,
             port: AtomicU16::new(port),
             token: Mutex::new(None),
+            offer: RwLock::new(None),
+            departed: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// Answers HTTPS with `offer` from now on, or with `None` not at all.
+    pub fn offer(&self, offer: Option<Offer>) {
+        *self.offer.write().unwrap() = offer;
+    }
+
+    pub fn offered(&self) -> Option<Offer> {
+        self.offer.read().unwrap().clone()
+    }
+
+    /// The address a tab of `session` moves to HTTPS by, once, bringing what
+    /// the browser `kept` for it; `None` without HTTPS.
+    pub fn depart(&self, session: String, kept: String) -> Option<String> {
+        let origin = self.secure_origin()?;
+        let token = random_token();
+        let mut departed = self.departed.lock().unwrap();
+        departed.retain(|each| each.at.elapsed() < DEPART_LIFE);
+        if departed.len() == DEPARTED {
+            departed.pop_front();
+        }
+        departed.push_back(Departed {
+            token: hash(&token),
+            at: Instant::now(),
+            arrival: Arrival { session, kept },
+        });
+        Some(format!("{origin}/_dirac/arrive?token={token}"))
+    }
+
+    /// Takes the token of such an address, once and within its life.
+    pub fn arrive(&self, token: &str) -> Option<Arrival> {
+        if token.is_empty() || token.len() > 128 {
+            return None;
+        }
+        let token = hash(token);
+        let mut departed = self.departed.lock().unwrap();
+        let at = departed.iter().position(|each| same(&each.token, &token))?;
+        let found = departed.remove(at)?;
+        (found.at.elapsed() < DEPART_LIFE).then_some(found.arrival)
     }
 
     pub fn name(&self) -> &str {
@@ -137,23 +214,38 @@ impl Tabs {
         at.elapsed() < TOKEN_LIFE
     }
 
-    /// The origin of the tabs' pages: their name and port.
+    /// The origin of the tabs' pages over HTTP: their name and port.
     pub fn origin(&self) -> String {
         format!("http://{}:{}", self.name, self.port())
     }
 
+    /// The origin of their pages over HTTPS, while it is answered.
+    pub fn secure_origin(&self) -> Option<String> {
+        let offer = self.offered()?;
+        Some(format!("https://{}:{}", offer.name(), self.port()))
+    }
+
     /// The origin of a page of this listener, if `host` (a `Host` header)
-    /// names it by the tabs' name and port; never by 127.0.0.1 or
+    /// names it by the tabs' name there and port; never by 127.0.0.1 or
     /// `localhost`, whose cookies every port of this machine gets.
-    pub fn origin_of(&self, host: &str) -> Option<String> {
-        let origin = self.origin();
-        (host.to_ascii_lowercase() == origin["http://".len()..]).then_some(origin)
+    pub fn origin_of(&self, host: &str, https: bool) -> Option<String> {
+        let origin = if https {
+            self.secure_origin()?
+        } else {
+            self.origin()
+        };
+        let (_, own) = origin.split_once("://")?;
+        (host.to_ascii_lowercase() == own).then_some(origin)
     }
 
     /// The session cookie's name. Kept for the tabs' name alone, which
     /// every Dirac on this machine has its own of.
-    pub fn cookie_name(&self) -> &'static str {
-        "dirac-desktop"
+    pub fn cookie_name(&self, https: bool) -> &'static str {
+        if https {
+            "__Host-dirac-desktop"
+        } else {
+            "dirac-desktop"
+        }
     }
 
     /// The address the app opens in the browser for `token`.
@@ -165,6 +257,7 @@ impl Tabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::https;
 
     const NAME: &str = "dirac-abcdefghijklmnopqrstuvwxyz.localhost";
 
@@ -199,11 +292,11 @@ mod tests {
         let tabs = Tabs::new(NAME.to_owned(), 43001);
         let origin = format!("http://{NAME}:43001");
         assert_eq!(
-            tabs.origin_of(&format!("{NAME}:43001")).as_deref(),
+            tabs.origin_of(&format!("{NAME}:43001"), false).as_deref(),
             Some(origin.as_str())
         );
         assert_eq!(
-            tabs.origin_of(&format!("{}:43001", NAME.to_ascii_uppercase()))
+            tabs.origin_of(&format!("{}:43001", NAME.to_ascii_uppercase()), false)
                 .as_deref(),
             Some(origin.as_str())
         );
@@ -222,12 +315,50 @@ mod tests {
             &format!("{NAME}.evil.example:43001"),
             &format!("x.{NAME}:43001"),
         ] {
-            assert_eq!(tabs.origin_of(host), None, "{host}");
+            assert_eq!(tabs.origin_of(host, false), None, "{host}");
+            assert_eq!(tabs.origin_of(host, true), None, "{host}");
         }
         assert!(
             tabs.opening_address("t")
                 .starts_with(&format!("http://{NAME}:43001/_dirac/open?token="))
         );
+    }
+
+    #[test]
+    fn a_tab_moves_to_https_once_and_only_while_it_is_answered() {
+        let tabs = Tabs::new(NAME.to_owned(), 43001);
+        assert!(tabs.depart("session".to_owned(), "{}".to_owned()).is_none());
+        assert!(tabs.origin_of(&format!("{NAME}:43001"), true).is_none());
+
+        let site = https::new_site();
+        let certificate = https::Certificate::new(&site, https::now() + 1000, None).unwrap();
+        let name = https::new_name(&site);
+        tabs.offer(Some(Offer::new(name.clone(), &certificate).unwrap()));
+        // Each name is for its own scheme.
+        let own = format!("https://{name}:43001");
+        assert_eq!(
+            tabs.origin_of(&format!("{name}:43001"), true).as_deref(),
+            Some(own.as_str())
+        );
+        assert!(tabs.origin_of(&format!("{name}:43001"), false).is_none());
+        assert!(tabs.origin_of(&format!("{NAME}:43001"), true).is_none());
+
+        let mut tokens = Vec::new();
+        for n in 0..=DEPARTED {
+            let address = tabs
+                .depart(format!("session {n}"), "{}".to_owned())
+                .unwrap();
+            let token = address
+                .strip_prefix(&format!("{own}/_dirac/arrive?token="))
+                .unwrap();
+            tokens.push(token.to_owned());
+        }
+        assert!(tabs.arrive("").is_none() && tabs.arrive("forged").is_none());
+        assert!(tabs.arrive(&tokens[0]).is_none(), "the oldest gave way");
+        assert_eq!(tabs.arrive(&tokens[1]).unwrap().session, "session 1");
+        assert!(tabs.arrive(&tokens[1]).is_none(), "a token is taken once");
+        tabs.offer(None);
+        assert!(tabs.secure_origin().is_none());
     }
 
     #[test]

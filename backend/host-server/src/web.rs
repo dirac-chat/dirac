@@ -117,7 +117,12 @@ impl CallFrame {
 /// Element Call's frame may use WebRTC, unless calls are off, and only
 /// [`CallFrame::Open`] lets it connect elsewhere. `origin` is the
 /// server's, for its WebSocket.
-pub fn own_origin_policy(origin: Option<&str>, path: &str, frame: CallFrame) -> String {
+pub fn own_origin_policy(
+    origin: Option<&str>,
+    secure: Option<&str>,
+    path: &str,
+    frame: CallFrame,
+) -> String {
     let socket = origin.and_then(|origin| {
         origin
             .strip_prefix("https://")
@@ -132,8 +137,11 @@ pub fn own_origin_policy(origin: Option<&str>, path: &str, frame: CallFrame) -> 
     let mut policy = String::new();
     if !(call_frame && frame == CallFrame::Open) {
         policy.push_str(&format!(
-            "connect-src 'self' blob: data:{}; ",
-            socket.unwrap_or_default()
+            "connect-src 'self' blob: data:{}{}; ",
+            socket.unwrap_or_default(),
+            secure
+                .map(|origin| format!(" {origin}"))
+                .unwrap_or_default()
         ));
     }
     if !(call_frame && frame != CallFrame::Off) {
@@ -290,8 +298,15 @@ impl Web {
         }
     }
 
-    fn page(&self) -> Response<Body> {
-        let mut response = Response::new(Body::from(self.index.clone()));
+    /// The app's page, with `head` first in its `<head>`.
+    fn page(&self, head: Option<&str>) -> Response<Body> {
+        let mut page = self.index.clone();
+        if let Some(head) = head
+            && let Some(at) = page.windows(6).position(|w| w == b"<head>")
+        {
+            page.splice(at + 6..at + 6, head.bytes());
+        }
+        let mut response = Response::new(Body::from(page));
         *response.headers_mut() = self.headers_for("/index.html");
         let headers = response.headers_mut();
         headers.insert(
@@ -328,11 +343,17 @@ impl Web {
         response
     }
 
-    /// The answer to a `GET` of `path`. `call_head`, when calls go through
+    /// The answer to a `GET` of `path`. `page_head`, if any, goes first in
+    /// the app's page. `call_head`, when calls go through
     /// the server, goes first in Element Call's page.
-    pub async fn serve(&self, path: &str, call_head: Option<&str>) -> Response<Body> {
+    pub async fn serve(
+        &self,
+        path: &str,
+        page_head: Option<&str>,
+        call_head: Option<&str>,
+    ) -> Response<Body> {
         if path == "/" || path == "/index.html" {
-            return self.page();
+            return self.page(page_head);
         }
         match self.read(path).await {
             Some(Ok((bytes, file))) => match call_head {
@@ -352,7 +373,7 @@ impl Web {
             Some(Err(())) => status(StatusCode::INTERNAL_SERVER_ERROR, "could not read the file"),
             // An address of the app's router, which has no extension. A
             // missing file is a 404, as on the deployed client.
-            None if !last_segment(path).contains('.') => self.page(),
+            None if !last_segment(path).contains('.') => self.page(page_head),
             None => status(StatusCode::NOT_FOUND, "not found"),
         }
     }
@@ -435,16 +456,18 @@ mod tests {
     #[tokio::test]
     async fn rules_apply_in_order() {
         let (web, dir) = web();
-        let page = web.serve("/", None).await;
+        let page = web.serve("/", None, None).await;
         assert_eq!(page.headers()["x-frame-options"], "DENY");
         assert_eq!(page.headers()["cache-control"], "no-store");
-        let call = web.serve("/public/element-call/index.html", None).await;
+        let call = web
+            .serve("/public/element-call/index.html", None, None)
+            .await;
         assert_eq!(
             call.headers()["content-security-policy"],
             "frame-ancestors 'self'"
         );
         assert!(call.headers().get("x-frame-options").is_none());
-        let build = web.serve("/web-build.json", None).await;
+        let build = web.serve("/web-build.json", None, None).await;
         assert_eq!(build.headers()["cache-control"], "no-store");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -452,7 +475,7 @@ mod tests {
     #[tokio::test]
     async fn the_page_says_who_serves_it_and_takes_the_routers_addresses() {
         let (web, dir) = web();
-        let page = web.serve("/@someone:example.org/home/", None).await;
+        let page = web.serve("/@someone:example.org/home/", None, None).await;
         let body = axum::body::to_bytes(page.into_body(), 1 << 20)
             .await
             .unwrap();
@@ -461,7 +484,7 @@ mod tests {
         assert!(body.find(HOST_META).unwrap() < body.find("</head>").unwrap());
         assert!(body.contains(r#"<meta name="dirac-calls" content="off" />"#));
         assert_eq!(
-            web.serve("/missing.js", None).await.status(),
+            web.serve("/missing.js", None, None).await.status(),
             StatusCode::NOT_FOUND
         );
         std::fs::remove_dir_all(dir).unwrap();
@@ -469,7 +492,12 @@ mod tests {
 
     #[test]
     fn the_browser_contacts_this_server_only() {
-        let page = own_origin_policy(Some("https://dirac.example.org"), "/", CallFrame::Relayed);
+        let page = own_origin_policy(
+            Some("https://dirac.example.org"),
+            None,
+            "/",
+            CallFrame::Relayed,
+        );
         assert!(page.starts_with(
             "connect-src 'self' blob: data: wss://dirac.example.org; webrtc 'block'; "
         ));
@@ -483,25 +511,25 @@ mod tests {
         ] {
             assert!(page.contains(directive), "{directive}");
         }
-        let plain = own_origin_policy(Some("http://127.0.0.1:8787"), "/", CallFrame::Off);
+        let plain = own_origin_policy(Some("http://127.0.0.1:8787"), None, "/", CallFrame::Off);
         assert!(plain.starts_with("connect-src 'self' blob: data: ws://127.0.0.1:8787; "));
         let call = "/public/element-call/index.html";
         // Calls off: the frame neither connects elsewhere nor uses WebRTC.
         assert!(
-            own_origin_policy(None, call, CallFrame::Off)
+            own_origin_policy(None, None, call, CallFrame::Off)
                 .starts_with("connect-src 'self' blob: data:; webrtc 'block'; ")
         );
         // Relayed (direct or relay): the frame connects to the server only,
         // and may use WebRTC for the call's media.
-        let relayed = own_origin_policy(None, call, CallFrame::Relayed);
+        let relayed = own_origin_policy(None, None, call, CallFrame::Relayed);
         assert!(
             relayed.starts_with("connect-src 'self' blob: data:; ") && !relayed.contains("webrtc")
         );
         assert!(relayed.contains("img-src 'self' data: blob:"));
         // Open: the frame reaches the call service and the SFU itself.
-        let open = own_origin_policy(None, call, CallFrame::Open);
+        let open = own_origin_policy(None, None, call, CallFrame::Open);
         assert!(!open.contains("connect-src") && !open.contains("webrtc"));
-        assert!(own_origin_policy(None, "/", CallFrame::Open).contains("webrtc 'block'"));
+        assert!(own_origin_policy(None, None, "/", CallFrame::Open).contains("webrtc 'block'"));
     }
 
     #[tokio::test]
@@ -513,7 +541,7 @@ mod tests {
             "/public/element-call/%69ndex.html",
             "/public/element-call/./index.html",
         ] {
-            let page = web.serve(path, Some(head)).await;
+            let page = web.serve(path, None, Some(head)).await;
             if page.status() == StatusCode::NOT_FOUND {
                 continue;
             }
@@ -541,7 +569,7 @@ mod tests {
             "/public/../../outside-dirac-web.txt",
         ] {
             assert_eq!(
-                web.serve(path, None).await.status(),
+                web.serve(path, None, None).await.status(),
                 StatusCode::NOT_FOUND,
                 "{path}"
             );

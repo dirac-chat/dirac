@@ -4,7 +4,12 @@
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 
 use dirac_core::{Backend, host::native::DirHost};
-use dirac_host_server::{Server, serve_tabs, web::Assets};
+use dirac_host_server::{
+    Server,
+    https::{self, Certificate, Offer},
+    serve_tabs,
+    web::Assets,
+};
 use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
 
 fn temp(name: &str) -> PathBuf {
@@ -427,6 +432,173 @@ async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
     assert_eq!(gone.status(), 401);
     tabs.stop().await;
 
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(root);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tab_moves_to_https_with_its_session_and_what_it_kept() {
+    let root = temp("backend-https");
+    let dir = temp("browser-https");
+    let host = Arc::new(DirHost::new(&root, String::from("Dirac test")));
+    let backend = Backend::start(host.clone()).await.unwrap();
+    let tabs = Tabs::start(&backend, &host, &dir, 0).await;
+    let port = tabs.addr.port();
+    let state = tabs.server.tabs().unwrap();
+    let site = https::new_site();
+    let name = https::new_name(&site);
+    let secure = format!("https://{name}:{port}");
+    // A browser that takes the certificate.
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .tls_danger_accept_invalid_certs(true)
+        .resolve(state.name(), tabs.addr)
+        .resolve(&name, tabs.addr)
+        .resolve("dirac-other.localhost", tabs.addr)
+        .build()
+        .unwrap();
+
+    let opened = client
+        .get(state.opening_address(&state.mint()))
+        .send()
+        .await
+        .unwrap();
+    let cookie = cookie_of(&opened).unwrap();
+    let page = async || {
+        client
+            .get(tabs.url("/"))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+    };
+    let depart = async |body: &'static str, origin: &str| {
+        client
+            .post(tabs.url("/_dirac/move"))
+            .header("cookie", &cookie)
+            .header("origin", origin)
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+    };
+
+    // Without a certificate the system trusts, TLS is not answered, and the
+    // page does not ask for it.
+    assert!(
+        client
+            .get(format!("{secure}/_dirac/secure"))
+            .send()
+            .await
+            .is_err()
+    );
+    assert!(!page().await.text().await.unwrap().contains("tabs.js"));
+    assert_eq!(depart("{}", &tabs.origin()).await.status(), 404);
+
+    let certificate = Certificate::new(&site, https::now() + 86_400, None).unwrap();
+    state.offer(Some(Offer::new(name.clone(), &certificate).unwrap()));
+
+    // Over HTTP everything goes on as before; the page now asks, and may.
+    let asking = page().await;
+    assert_eq!(asking.status(), 200);
+    let policies = format!("{:?}", asking.headers().get_all("content-security-policy"));
+    assert!(policies.contains(&secure), "{policies}");
+    let html = asking.text().await.unwrap();
+    assert!(
+        html.contains(&format!(
+            r#"<head><script src="/_dirac/tabs.js" data-to="{secure}"></script>"#
+        )),
+        "{html}"
+    );
+    let probe = client
+        .get(format!("{secure}/_dirac/secure"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(probe.status(), 204);
+    assert_eq!(probe.version(), reqwest::Version::HTTP_2);
+
+    // Only the tabs' own name over HTTPS gets a certificate at all.
+    for other in [state.name(), "dirac-other.localhost"] {
+        assert!(
+            client
+                .get(format!("https://{other}:{port}/_dirac/secure"))
+                .send()
+                .await
+                .is_err(),
+            "{other}"
+        );
+    }
+    // Nor is that name one of HTTP's.
+    let plain = client
+        .get(format!("http://{name}:{port}/_dirac/session"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), 421);
+
+    // Another site's page moves nothing, and neither does nonsense.
+    assert_eq!(depart("{}", "http://evil.example").await.status(), 403);
+    assert_eq!(depart("[]", &tabs.origin()).await.status(), 400);
+    let moved = depart(r#"{"settings":"</script><b>"}"#, &tabs.origin()).await;
+    assert_eq!(moved.status(), 200);
+    let address = moved.text().await.unwrap();
+    assert!(address.starts_with(&format!("{secure}/_dirac/arrive?token=")));
+
+    // The token is for HTTPS, and taken once.
+    let path = address.strip_prefix(&secure).unwrap();
+    let wrong = client.get(tabs.url(path)).send().await.unwrap();
+    assert_eq!(wrong.status(), 404);
+    let arrived = client.get(&address).send().await.unwrap();
+    assert_eq!(arrived.status(), 200);
+    let set = arrived.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(
+        set.starts_with("__Host-dirac-desktop=") && set.contains("; Secure"),
+        "{set}"
+    );
+    let secure_cookie = cookie_of(&arrived).unwrap();
+    let html = arrived.text().await.unwrap();
+    assert!(
+        html.contains(r#"{"settings":"\u003c/script>\u003cb>"}"#),
+        "{html}"
+    );
+    let again = client.get(&address).send().await.unwrap();
+    assert_eq!(again.status(), 303);
+    assert!(cookie_of(&again).is_none());
+
+    // It is the session it had, with the app's page, which asks no more.
+    let app = client
+        .get(format!("{secure}/"))
+        .header("cookie", &secure_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(app.status(), 200);
+    let policies = format!("{:?}", app.headers().get_all("content-security-policy"));
+    assert!(
+        policies.contains(&format!("wss://{name}:{port}")),
+        "{policies}"
+    );
+    assert!(!app.text().await.unwrap().contains("tabs.js"));
+    for (origin, status) in [("http://evil.example", 403), (secure.as_str(), 303)] {
+        let out = client
+            .post(format!("{secure}/_dirac/signout"))
+            .header("cookie", &secure_cookie)
+            .header("origin", origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(out.status(), status, "{origin}");
+    }
+    assert_eq!(
+        page().await.status(),
+        401,
+        "the session is one, over either"
+    );
+
+    tabs.stop().await;
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(dir);

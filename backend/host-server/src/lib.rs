@@ -24,6 +24,7 @@
 
 pub mod auth;
 pub mod config;
+pub mod https;
 pub mod media;
 mod page;
 pub mod relay;
@@ -96,7 +97,8 @@ pub struct Server {
 pub struct Reached {
     /// The browser's address, as the proxy in front tells it when trusted.
     pub client: IpAddr,
-    /// Whether the browser's connection is TLS (through the proxy).
+    /// Whether the browser's connection is TLS (through the proxy, or the
+    /// desktop app's own).
     pub https: bool,
     /// Whether the peer is this machine, without a proxy that says otherwise.
     pub loopback: bool,
@@ -305,7 +307,7 @@ impl Server {
     /// (`tabs::Tabs::origin`), which no other port of this machine has.
     pub fn set_cookie(&self, token: Option<&str>, https: bool) -> String {
         match self.tabs() {
-            Some(tabs) => auth::set_named_cookie(tabs.cookie_name(), token, false),
+            Some(tabs) => auth::set_named_cookie(tabs.cookie_name(https), token, https),
             None => auth::set_cookie(token, https),
         }
     }
@@ -316,7 +318,11 @@ impl Server {
     /// to trust.
     fn cookie_values<'a>(&self, header: &'a str) -> Vec<&'a str> {
         match self.tabs() {
-            Some(tabs) => auth::named_cookie_values(header, &[tabs.cookie_name()]).collect(),
+            Some(tabs) => auth::named_cookie_values(
+                header,
+                &[tabs.cookie_name(true), tabs.cookie_name(false)],
+            )
+            .collect(),
             None => auth::named_cookie_values(header, &[auth::SECURE_COOKIE, auth::PLAIN_COOKIE])
                 .collect(),
         }
@@ -333,12 +339,15 @@ impl Server {
     /// The routes.
     pub fn router(self: &Arc<Self>) -> Router {
         let guarded = Router::new()
-            .route("/_dirac/ws", get(socket::upgrade))
+            // Over HTTP/2 a socket opens with `CONNECT`, not `GET`.
+            .route("/_dirac/ws", any(socket::upgrade))
             .route("/_dirac/media/{*path}", any(media_route))
             .route("/_dirac/stage", post(stage::route))
             .route("/_dirac/signout", post(page::sign_out))
             .route("/_dirac/relay", any(relay::route))
-            .route("/_dirac/relay/socket", get(relay::socket))
+            .route("/_dirac/relay/socket", any(relay::socket))
+            .route("/_dirac/move", post(page::depart))
+            .route(page::TABS_SCRIPT_PATH, get(page::tabs_script))
             .route(relay::FRAME_SCRIPT_PATH, get(relay::frame_script))
             // What a tab asks once its socket is lost: whether the server
             // still knows this browser (401 if not).
@@ -352,14 +361,16 @@ impl Server {
                 get(page::sign_in_page).post(page::sign_in),
             )
             .route("/_dirac/open", get(page::open))
+            .route("/_dirac/secure", get(page::secure))
+            .route("/_dirac/arrive", get(page::arrive))
             .merge(guarded)
             .layer(middleware::from_fn_with_state(self.clone(), transport))
             .with_state(self.clone())
     }
 
     /// How a request reached the server, given its peer and headers.
-    pub fn reached(&self, peer: SocketAddr, headers: &http::HeaderMap) -> Reached {
-        let peer_ip = config::canonical(peer.ip());
+    pub fn reached(&self, peer: https::Peer, headers: &http::HeaderMap) -> Reached {
+        let peer_ip = config::canonical(peer.address.ip());
         let proxied = self
             .config
             .trusted_proxies
@@ -385,7 +396,7 @@ impl Server {
         }
         Reached {
             client: peer_ip,
-            https: false,
+            https: peer.tls,
             loopback: peer_ip.is_loopback(),
         }
     }
@@ -394,7 +405,7 @@ impl Server {
     /// one the request names, over the scheme it came by.
     pub fn origin(&self, reached: &Reached, headers: &http::HeaderMap) -> Option<String> {
         if let Some(tabs) = self.tabs() {
-            return tabs.origin_of(headers.get(header::HOST)?.to_str().ok()?);
+            return tabs.origin_of(headers.get(header::HOST)?.to_str().ok()?, reached.https);
         }
         if let Some(origin) = &self.config.origin {
             return Some(origin.clone());
@@ -459,10 +470,17 @@ fn prepare_private(dir: &std::path::Path) -> std::io::Result<()> {
 /// trusted proxy, or `DIRAC_SERVER_ALLOW_HTTP` pass.
 async fn transport(
     State(server): State<Arc<Server>>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    ConnectInfo(peer): ConnectInfo<https::Peer>,
     mut request: Request,
     next: Next,
 ) -> Response<Body> {
+    // HTTP/2 names the host in the address instead.
+    if !request.headers().contains_key(header::HOST)
+        && let Some(host) = request.uri().authority()
+        && let Ok(host) = HeaderValue::from_str(host.as_str())
+    {
+        request.headers_mut().insert(header::HOST, host);
+    }
     let reached = server.reached(peer, request.headers());
     // The desktop app's tabs: this machine alone, naming this listener by a
     // loopback name (a name of another site rebound to 127.0.0.1 is not).
@@ -479,8 +497,14 @@ async fn transport(
         );
     }
     request.extensions_mut().insert(reached);
+    // Over HTTP, the desktop app's tabs also ask for their HTTPS.
+    let secure = server
+        .tabs()
+        .filter(|_| !reached.https)
+        .and_then(tabs::Tabs::secure_origin);
     let policy = web::own_origin_policy(
         server.origin(&reached, request.headers()).as_deref(),
+        secure.as_deref(),
         request.uri().path(),
         server.call_frame,
     );
@@ -578,9 +602,19 @@ async fn app_route(State(server): State<Arc<Server>>, request: Request) -> Respo
                 let host = server.config.turn_host.clone().or(page_host);
                 relay::frame_head(server.turn.as_ref(), host.as_deref())
             });
+            let reached = request.extensions().get::<Reached>();
+            let page_head = server
+                .tabs()
+                .filter(|_| reached.is_some_and(|reached| !reached.https))
+                .and_then(tabs::Tabs::secure_origin)
+                .map(|to| page::tabs_head(&to));
             server
                 .web
-                .serve(request.uri().path(), call_head.as_deref())
+                .serve(
+                    request.uri().path(),
+                    page_head.as_deref(),
+                    call_head.as_deref(),
+                )
                 .await
         }
         _ => web::status(StatusCode::METHOD_NOT_ALLOWED, "only GET"),
@@ -618,7 +652,7 @@ pub async fn serve(
 ) -> std::io::Result<()> {
     let app = server
         .router()
-        .into_make_service_with_connect_info::<SocketAddr>();
+        .into_make_service_with_connect_info::<https::Peer>();
     let closing = server.closing.clone();
     let stop = async move {
         stop.await;
@@ -635,7 +669,8 @@ pub async fn serve(
 }
 
 /// Serves the desktop app's browser tabs on `listener` until `stop`, when
-/// every tab's socket closes. The backend is the app's and goes on.
+/// every tab's socket closes: over HTTP, and over HTTPS while there is an
+/// offer ([`tabs::Tabs::offer`]). The backend is the app's and goes on.
 pub async fn serve_tabs(
     server: Arc<Server>,
     listener: tokio::net::TcpListener,
@@ -643,8 +678,11 @@ pub async fn serve_tabs(
 ) -> std::io::Result<()> {
     let app = server
         .router()
-        .into_make_service_with_connect_info::<SocketAddr>();
+        .into_make_service_with_connect_info::<https::Peer>();
     let closing = server.closing.clone();
+    let tabs = server.clone();
+    let listener =
+        https::BothListener::new(listener, move || tabs.tabs().and_then(|t| t.offered()))?;
     let stop = async move {
         stop.await;
         closing.send_replace(true);

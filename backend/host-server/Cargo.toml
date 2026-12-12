@@ -30,7 +30,7 @@ futures-util.workspace = true
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "time", "signal", "sync"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "tokio", "ws", "query", "form"] }
 http = "1"
 sha2 = "0.10"
 getrandom = "0.3"
@@ -46,10 +46,16 @@ util = { package = "webrtc-util", version = "0.17.3", default-features = false, 
 async-trait = "0.1"
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 url = "2"
+# HTTPS for the desktop app's browser tabs (`https.rs`): the certificate it
+# makes itself, and TLS beside plain HTTP on one port.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"] }
+time = "0.3"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-util = "0.7"
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["form", "json"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "http2", "json", "rustls"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2.191"
