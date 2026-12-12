@@ -379,6 +379,18 @@
           "markdownDescription": "Denies the page_journal_load command without any pre-configured scope."
         },
         {
+          "description": "Enables the page_journal_moved command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-page-journal-moved",
+          "markdownDescription": "Enables the page_journal_moved command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the page_journal_moved command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-page-journal-moved",
+          "markdownDescription": "Denies the page_journal_moved command without any pre-configured scope."
+        },
+        {
           "description": "Enables the page_journal_part command without any pre-configured scope.",
           "type": "string",
           "const": "allow-page-journal-part",
@@ -523,10 +535,10 @@
           "markdownDescription": "Denies the store_encryption command without any pre-configured scope."
         },
         {
-          "description": "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-reserve-file`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-stage-share`\n- `allow-store-encryption`\n- `allow-set-aside-unreadable-data`\n- `allow-page-storage-load`\n- `allow-page-storage-write`\n- `allow-page-journal-load`\n- `allow-page-journal-put-part`\n- `allow-page-journal-part`\n- `allow-page-journal-apply`",
+          "description": "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-reserve-file`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-stage-share`\n- `allow-store-encryption`\n- `allow-set-aside-unreadable-data`\n- `allow-page-storage-load`\n- `allow-page-storage-write`\n- `allow-page-journal-load`\n- `allow-page-journal-put-part`\n- `allow-page-journal-part`\n- `allow-page-journal-apply`\n- `allow-page-journal-moved`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-reserve-file`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-stage-share`\n- `allow-store-encryption`\n- `allow-set-aside-unreadable-data`\n- `allow-page-storage-load`\n- `allow-page-storage-write`\n- `allow-page-journal-load`\n- `allow-page-journal-put-part`\n- `allow-page-journal-part`\n- `allow-page-journal-apply`"
+          "markdownDescription": "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-reserve-file`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-stage-share`\n- `allow-store-encryption`\n- `allow-set-aside-unreadable-data`\n- `allow-page-storage-load`\n- `allow-page-storage-write`\n- `allow-page-journal-load`\n- `allow-page-journal-put-part`\n- `allow-page-journal-part`\n- `allow-page-journal-apply`\n- `allow-page-journal-moved`"
         },
         {
           "description": "Lets the window copy the access token of the account whose Developer Tools page it shows with the switch on, to the system clipboard, without the token reaching the page. Apart from the default set, so that a window is given it on purpose.\n#### This permission set includes:\n\n- `allow-show-developer-tools`\n- `allow-copy-access-token`",

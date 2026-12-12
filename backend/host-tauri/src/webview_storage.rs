@@ -10,8 +10,14 @@
 //! with what it keeps there: the theme of the first paint. The call's
 //! settings (its chosen camera and microphone) go with the old folder, once.
 //!
+//! WebView2 keeps the page's databases (IndexedDB) in LevelDB too: their
+//! folder goes in the same way, once what the page was sending has moved
+//! (`journalStore.ts`). What is left in it then is nothing the page reads
+//! again.
+//!
 //! WebKit (macOS, Linux) keeps `localStorage` in SQLite, which reuses the
-//! pages a removed item held: nothing of this is needed there.
+//! pages a removed item held, and deletes a database with its file: nothing
+//! of this is needed there.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -63,16 +69,37 @@ impl InFlight {
     }
 }
 
-/// Written in the page's storage folder once the page has written to it:
-/// what the webview held has moved.
-const MOVED: &str = "webview-moved";
-/// Written once the webview's old storage is gone.
-const CLEARED: &str = "webview-cleared";
+/// Something the webview kept for the page in a folder of its own.
+pub(crate) struct Kept {
+    /// Written in the page's storage folder once what the webview held has
+    /// moved.
+    moved: &'static str,
+    /// Written there once the webview's old folder is gone.
+    cleared: &'static str,
+    /// WebView2's folder for it.
+    folder: &'static str,
+}
 
-/// Notes, after the page wrote to its storage in `root`, that what the
-/// webview held has moved: the takeover is the page's first write.
-pub(crate) fn note_moved(root: &Path) {
-    let flag = root.join(dirac_core::page_storage::DIR).join(MOVED);
+/// `localStorage`. It has moved once the page has written to its storage:
+/// the takeover is the page's first write.
+pub(crate) const LOCAL_STORAGE: Kept = Kept {
+    moved: "webview-moved",
+    cleared: "webview-cleared",
+    folder: "Local Storage",
+};
+
+/// The page's databases. They have moved when the page says so
+/// (`page_journal_moved`).
+pub(crate) const DATABASES: Kept = Kept {
+    moved: "webview-databases-moved",
+    cleared: "webview-databases-cleared",
+    folder: "IndexedDB",
+};
+
+/// Notes, in the page's storage in `root`, that what the webview held of
+/// `kept` has moved.
+pub(crate) fn note_moved(root: &Path, kept: &Kept) {
+    let flag = root.join(dirac_core::page_storage::DIR).join(kept.moved);
     if !flag.exists()
         && let Err(error) = std::fs::write(&flag, b"")
     {
@@ -80,28 +107,29 @@ pub(crate) fn note_moved(root: &Path) {
     }
 }
 
-/// Where WebView2 keeps `localStorage`, under the app's webview data folder.
-pub(crate) fn webview2_local_storage(webview_data: &Path) -> PathBuf {
+/// Where WebView2 keeps `kept`, under the app's webview data folder.
+pub(crate) fn webview2_folder(webview_data: &Path, kept: &Kept) -> PathBuf {
     webview_data
         .join("EBWebView")
         .join("Default")
-        .join("Local Storage")
+        .join(kept.folder)
 }
 
-/// Removes the webview's old `localStorage` folder `old`, once the page's
-/// storage in `root` has moved, and before a webview has it open: it is
-/// first renamed aside, which fails, changing nothing, while any file in
-/// it is open. Answers whether it is gone.
-pub(crate) fn clear_old(root: &Path, old: &Path) -> bool {
+/// Removes the folder under `webview_data` in which the webview had `kept`,
+/// once that has moved to the page's storage in `root`, and before a webview
+/// has it open: it is first renamed aside, which fails, changing nothing,
+/// while any file in it is open. Answers whether it is gone.
+pub(crate) fn clear_old(root: &Path, webview_data: &Path, kept: &Kept) -> bool {
     let page = root.join(dirac_core::page_storage::DIR);
-    if !page.join(MOVED).exists() || page.join(CLEARED).exists() {
+    if !page.join(kept.moved).exists() || page.join(kept.cleared).exists() {
         return false;
     }
+    let old = webview2_folder(webview_data, kept);
     if old.exists() {
         let mut aside = old.as_os_str().to_owned();
         aside.push(" (removed)");
         let aside = PathBuf::from(aside);
-        if let Err(error) = std::fs::rename(old, &aside) {
+        if let Err(error) = std::fs::rename(&old, &aside) {
             tracing::warn!(%error, "the webview's old storage is in use: it goes at a later start");
             return false;
         }
@@ -110,10 +138,10 @@ pub(crate) fn clear_old(root: &Path, old: &Path) -> bool {
             return false;
         }
     }
-    if let Err(error) = std::fs::write(page.join(CLEARED), b"") {
+    if let Err(error) = std::fs::write(page.join(kept.cleared), b"") {
         tracing::warn!(%error, "could not note that the webview's old storage is gone");
     }
-    tracing::info!("the webview's old storage is gone");
+    tracing::info!(kept = kept.folder, "the webview's old storage is gone");
     true
 }
 
@@ -145,27 +173,40 @@ mod tests {
 
     #[test]
     fn the_webview_s_old_storage_goes_once_the_page_s_has_moved() {
+        for (kept, other) in [(LOCAL_STORAGE, DATABASES), (DATABASES, LOCAL_STORAGE)] {
+            goes_once_moved(&kept, &other);
+        }
+    }
+
+    fn goes_once_moved(kept: &Kept, other: &Kept) {
         let dir = std::env::temp_dir().join(format!(
             "dirac-webview-storage-{}",
             dirac_core::util::random_id()
         ));
         let root = dir.join("backend");
-        let old = webview2_local_storage(&dir.join("webview"));
+        let webview = dir.join("webview");
+        let old = webview2_folder(&webview, kept);
         std::fs::create_dir_all(old.join("leveldb")).unwrap();
         std::fs::write(old.join("leveldb").join("000003.log"), b"a draft").unwrap();
         std::fs::create_dir_all(root.join(dirac_core::page_storage::DIR)).unwrap();
         assert!(
-            !clear_old(&root, &old),
+            !clear_old(&root, &webview, kept),
             "not before the page's storage moved"
         );
         assert!(old.exists());
-        note_moved(&root);
-        assert!(clear_old(&root, &old));
+        note_moved(&root, other);
+        assert!(!clear_old(&root, &webview, kept), "another thing moved");
+        assert!(old.exists());
+        note_moved(&root, kept);
+        assert!(clear_old(&root, &webview, kept));
         assert!(!old.exists());
-        assert!(!old.with_file_name("Local Storage (removed)").exists());
+        assert!(
+            !old.with_file_name(format!("{} (removed)", kept.folder))
+                .exists()
+        );
         // Once: the new storage the webview makes is its own.
         std::fs::create_dir_all(&old).unwrap();
-        assert!(!clear_old(&root, &old));
+        assert!(!clear_old(&root, &webview, kept));
         assert!(old.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
