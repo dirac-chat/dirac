@@ -113,6 +113,7 @@ jobs:
               [[ -s "$fixture/exit-code" ]] && break
               sleep 1
             done
+            cat "$fixture/log"
           fi
           rm -f "$fixture/lease.json"
 

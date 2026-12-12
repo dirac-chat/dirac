@@ -115,7 +115,7 @@ async function serve(request, response) {
       rtc_transports: [{ type: 'livekit', livekit_service_url: `${publicUrl}/sfu` }],
     });
   }
-  const match = /^\/lease\/([a-z]+)(\/done|\/direct)?$/.exec(path);
+  const match = /^\/lease\/([a-z]+)(\/done|\/direct|\/note)?$/.exec(path);
   if (match) {
     const lane = rooms.get(match[1]);
     if (request.headers.authorization !== `Bearer ${lease}` || !lane) return respond(response, 404);
@@ -136,6 +136,13 @@ async function serve(request, response) {
         .map(({ kind, at, answered, dropped, status }) =>
           ({ kind, at: since(at), answered: since(answered), dropped: since(dropped), status }));
       return respond(response, 200, { read, took, late, requests });
+    }
+    if (match[2] === '/note' && request.method === 'POST') {
+      // Where a job is, in this job's log: the log of a runner that hangs is lost.
+      let note = '';
+      for await (const chunk of request) note = (note + chunk).slice(0, 2_000);
+      console.log(`${new Date().toISOString()} ${match[1]}: ${JSON.stringify(note)}`);
+      return respond(response, 200);
     }
     if (match[2] && request.method === 'POST') {
       lane.done = true;

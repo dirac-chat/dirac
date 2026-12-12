@@ -1,6 +1,7 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { eventually } from './webdriver.mjs';
 
 // What the desktop store key suite does differently on each system: where
@@ -23,7 +24,7 @@ const linux = (identifier) => {
     kills: [150, 300, 450, 600, 750, 900, 1050, 1200, 1500, 2000],
     store: /Secret Service/,
     lostStore: /GNOME Keyring/,
-    running: (binary) => {
+    running: async (binary) => {
       try {
         execFileSync('pgrep', ['-f', binary]);
         return true;
@@ -58,11 +59,27 @@ const linux = (identifier) => {
  */
 const windows = (identifier) => {
   const { APPDATA: roaming, LOCALAPPDATA: local, WEBVIEW2_PORT: port } = process.env;
-  const powershell = (script) =>
-    execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], {
-      encoding: 'utf8',
-      timeout: 60_000,
+  // Not through WMI: this is asked several times a second, and the runner
+  // itself needs WMI to end a step.
+  const processes = async () => {
+    const { stdout } = await promisify(execFile)(
+      'powershell',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-Process | ForEach-Object { "$($_.Id) $($_.Path)" }',
+      ],
+      { encoding: 'utf8', timeout: 30_000 }
+    );
+    return stdout.split(/\r?\n/).map((line) => {
+      const [, id, path] = /^(\d+) ?(.*)$/.exec(line.trim()) ?? [];
+      return { id, path: path?.toLowerCase() ?? '' };
     });
+  };
+  const webviews = (all) => all.filter(({ path }) => path.endsWith('\\msedgewebview2.exe'));
+  /** The webviews of other programs: those there before the app's first start. */
+  let others;
   const credential = () =>
     execFileSync('cmdkey', ['/list'], { encoding: 'utf8', timeout: 60_000 })
       .split(/\r?\n/)
@@ -83,13 +100,15 @@ const windows = (identifier) => {
     store: /Windows Credential Manager/,
     lostStore: /Windows Credential Manager/,
     // WebView2's processes outlive the app by a moment and hold its files.
-    running: (binary) =>
-      powershell(
-        `@(Get-CimInstance Win32_Process | Where-Object {
-           $_.ExecutablePath -eq '${binary}' -or
-           ($_.Name -eq 'msedgewebview2.exe' -and $_.CommandLine -like '*${identifier}*') }).Count`
-      ).trim() !== '0',
+    running: async (binary) => {
+      const all = await processes();
+      return (
+        all.some(({ path }) => path === binary.toLowerCase()) ||
+        webviews(all).some(({ id }) => !others?.has(id))
+      );
+    },
     start: async (wd, binary) => {
+      others ??= new Set(webviews(await processes()).map(({ id }) => id));
       child = spawn(binary, [], { cwd: dirname(binary), stdio: 'ignore' });
       await eventually(
         async () => {
@@ -133,8 +152,10 @@ export const desktopPlatform = (identifier) =>
   process.platform === 'win32' ? windows(identifier) : linux(identifier);
 
 /** Installs the NSIS package `setup` over the app `binary`, as its updater does. */
-export const installOver = (setup, binary) => {
+export const installOver = async (setup, binary) => {
   if (!existsSync(setup)) throw new Error('the update to install is missing');
   // NSIS takes the folder last and unquoted, so it must hold no space.
-  execFileSync(setup, ['/S', '/UPDATE', `/D=${dirname(binary)}`], { timeout: 180_000 });
+  await promisify(execFile)(setup, ['/S', '/UPDATE', `/D=${dirname(binary)}`], {
+    timeout: 180_000,
+  });
 };

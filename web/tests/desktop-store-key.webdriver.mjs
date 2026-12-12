@@ -16,21 +16,28 @@
 // On Windows the suite runs in `desktop-smoke.yml`, on an installed app:
 // `DIRAC_UPDATE`, an installer, is installed over `DIRAC_APP` once the first
 // folder is made.
+// `DESKTOP_LARGE_MB` runs another test instead: the first folder is filled up
+// to about that size, as an account with much kept has it, then encrypted
+// with one kill in the middle, timed, with what the window shows meanwhile.
 // `DESKTOP_TIMINGS` writes the cold starts and room openings it measured
 // there as JSON.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import {
+  closeSync,
   cpSync,
   existsSync,
+  openSync,
   readFileSync,
+  readSync,
   readdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { device, png } from './support/homeserver.mjs';
 import { desktopPlatform, installOver } from './support/desktopPlatform.mjs';
 import { prefetchSettings } from './support/prefetchSettings.mjs';
@@ -43,12 +50,13 @@ const oldApp = process.env.DIRAC_OLD_APP;
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
 const update = process.env.DIRAC_UPDATE;
+const largeMb = Number(process.env.DESKTOP_LARGE_MB ?? 0);
 const identifier = process.env.DIRAC_APP_IDENTIFIER ?? 'chat.dirac.dev';
 const platform = desktopPlatform(identifier);
 const onLinux = process.platform === 'linux';
 if (!app || !homeserver || accounts.length < 2 || !platform.ready) {
   console.log(
-    `skipped: DIRAC_APP, DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS and ${platform.needs} are needed`,
+    `skipped: DIRAC_APP, DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS and ${platform.needs} are needed`
   );
   process.exit(0);
 }
@@ -110,9 +118,9 @@ const clickText = async (css, text) => {
         `return Array.from(document.querySelectorAll(arguments[0]))
            .find((el) => (el.innerText ?? '').trim() === arguments[1]) ?? null`,
         css,
-        text,
+        text
       ),
-    { ...PATIENCE, what: `${css} showing ${text}` },
+    { ...PATIENCE, what: `${css} showing ${text}` }
   );
   await session.click(elementId(element));
 };
@@ -124,7 +132,7 @@ const stage = (what) =>
 const quit = async (binary = app) => {
   await session?.end().catch(() => undefined);
   session = undefined;
-  await eventually(() => !running(binary) || undefined, { ...PATIENCE, what: 'the app to quit' });
+  await eventually(async () => !(await running(binary)), { ...PATIENCE, what: 'the app to quit' });
 };
 const start = async (binary = app) => {
   session = await platform.start(wd, binary);
@@ -141,9 +149,9 @@ const loginPage = (what) =>
     () =>
       js(
         `return Array.from(document.querySelectorAll('label, p, span')).some(
-           (el) => el.textContent.trim() === 'Homeserver')`,
+           (el) => el.textContent.trim() === 'Homeserver')`
       ),
-    { ...PATIENCE, what },
+    { ...PATIENCE, what }
   );
 
 const signIn = async () => {
@@ -156,9 +164,9 @@ const signIn = async () => {
          const server = Array.from(document.querySelectorAll('input'))
            .some((input) => input.value === arguments[0]);
          return !!user && server && !document.body.innerText.includes('Looking for homeserver');`,
-        homeserver,
+        homeserver
       ),
-    { what: "the homeserver's login form" },
+    { what: "the homeserver's login form" }
   );
   await typeInto('input[name="usernameInput"]', accounts[0].user);
   await typeInto('input[name="passwordInput"]', accounts[0].password);
@@ -186,7 +194,7 @@ const openRoom = async (room, text) => {
      };
      look();`,
     room,
-    text,
+    text
   );
   assert.ok(ms >= 0, `${text} did not show in the room`);
   return ms;
@@ -203,7 +211,7 @@ const sendFile = async (name, content) => {
        new ClipboardEvent('paste', { clipboardData: files, bubbles: true, cancelable: true })
      );`,
     name,
-    content,
+    content
   );
   await waitFor('[data-testid="upload-board"]');
   await waitFor('button[aria-label="Send"][aria-disabled="false"]');
@@ -215,9 +223,9 @@ const sendFile = async (name, content) => {
            Array.from(document.querySelectorAll('[data-testid="timeline"] [data-item-id]')).some(
              (row) => row.innerText.includes(arguments[0])
            )`,
-        name,
+        name
       ),
-    { what: 'the file sent shows in the room' },
+    { what: 'the file sent shows in the room' }
   );
 };
 
@@ -229,9 +237,9 @@ const encryptionShown = async () => {
     () =>
       js(
         `const el = document.querySelector('[data-testid="store-encryption"]');
-         return el ? { state: el.dataset.state, text: el.innerText } : null`,
+         return el ? { state: el.dataset.state, text: el.innerText } : null`
       ),
-    { ...PATIENCE, what: 'the line about the data on this device' },
+    { ...PATIENCE, what: 'the line about the data on this device' }
   );
   // The close button of the settings page's header.
   await js(
@@ -239,14 +247,14 @@ const encryptionShown = async () => {
        (el) => el.childElementCount === 0 && el.textContent === 'About');
      const header = title && title.closest('header');
      const buttons = header ? header.querySelectorAll('button') : [];
-     buttons[buttons.length - 1]?.click();`,
+     buttons[buttons.length - 1]?.click();`
   );
   await eventually(
     () => js(`return !document.querySelector('[data-testid="store-encryption"]') || null`),
     {
       ...PATIENCE,
       what: 'the settings to close',
-    },
+    }
   );
   return shown;
 };
@@ -260,11 +268,20 @@ const walk = (dir, files = []) => {
   }
   return files;
 };
+/** The files of `dir` with their sizes, but the lock: `/name size`. */
+const listing = (dir) =>
+  walk(dir)
+    .map((file) => `${file.slice(dir.length).replaceAll('\\', '/')} ${statSync(file).size}`)
+    .filter((line) => !line.includes('stores.lock'))
+    .sort();
 const SQLITE = Buffer.from('SQLite format 3\0');
 const plainDatabases = () =>
   walk(root).filter((file) => {
-    const bytes = readFileSync(file);
-    return bytes.length >= 16 && bytes.subarray(0, 16).equals(SQLITE);
+    const bytes = Buffer.alloc(16);
+    const opened = openSync(file, 'r');
+    readSync(opened, bytes, 0, 16, 0);
+    closeSync(opened);
+    return bytes.equals(SQLITE);
   });
 const marker = () =>
   existsSync(join(root, 'store-key.json'))
@@ -319,7 +336,7 @@ const startKeyring = () => {
   keyring = spawn(
     'gnome-keyring-daemon',
     ['--foreground', '--unlock', '--components=secrets', '--replace'],
-    { stdio: ['pipe', 'ignore', 'ignore'] },
+    { stdio: ['pipe', 'ignore', 'ignore'] }
   );
   keyring.stdin.end('throwaway-test-password');
 };
@@ -357,7 +374,7 @@ const withoutSecretStore = async () => {
     .map((file) => file.slice(appData.length))
     // WebKit's own salt for media keys (EME) is not ours.
     .filter(
-      (file) => /key/i.test(file) && !file.endsWith('.json') && !file.startsWith('/mediakeys/'),
+      (file) => /key/i.test(file) && !file.endsWith('.json') && !file.startsWith('/mediakeys/')
     );
   assert.deepEqual(keyFiles, [], 'no key file was written');
 
@@ -372,7 +389,7 @@ const withoutSecretStore = async () => {
         return undefined;
       }
     },
-    { ...PATIENCE, what: 'the keyring to answer' },
+    { ...PATIENCE, what: 'the keyring to answer' }
   );
 
   // 2b. A Secret Service whose default keyring is the session one, which
@@ -390,6 +407,76 @@ const withoutSecretStore = async () => {
   assert.equal(marker()?.keyed ?? false, false);
   assert.ok(plainDatabases().length >= 4, 'the data stays as it was');
   setDefaultKeyring(LOGIN_COLLECTION);
+};
+
+/** Fills the stores of the earlier build to `largeMb`: media mostly, then events. */
+const fill = async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const add = (name, mb, size) => {
+    const file = plainDatabases().find((path) => basename(path).includes(name));
+    assert.ok(file, `no ${name} store among ${listing(root).join(', ')}`);
+    const db = new DatabaseSync(file);
+    db.exec('CREATE TABLE filling (id INTEGER PRIMARY KEY, name TEXT, bytes BLOB)');
+    db.exec('CREATE INDEX filling_name ON filling (name)');
+    const insert = db.prepare('INSERT INTO filling (name, bytes) VALUES (?, ?)');
+    const rows = Math.round((mb * 1024 * 1024) / size);
+    db.exec('BEGIN');
+    for (let i = 0; i < rows; i += 1) {
+      const bytes = randomBytes(size);
+      insert.run(bytes.subarray(0, 16).toString('hex'), bytes);
+    }
+    db.exec('COMMIT');
+    db.close();
+  };
+  add('media', largeMb * 0.8, 200_000);
+  add('event-cache', largeMb * 0.2, 1_500);
+};
+const bytesKept = () => walk(root).reduce((sum, file) => sum + statSync(file).size, 0);
+/** The conversion of a large folder. */
+const large = async () => {
+  if (onLinux) startKeyring();
+  stage('fill the data folder');
+  await fill();
+  const bytes = bytesKept();
+  console.log(`store key: the data folder holds ${Math.round(bytes / 1024 / 1024)} MiB`);
+  stage('kill the app half way');
+  const child = spawn(app, [], { stdio: 'ignore' });
+  await eventually(() => bytesKept() > bytes * 1.4, {
+    timeout: 600_000,
+    what: 'half of the data to be copied',
+  });
+  child.kill('SIGKILL');
+  await eventually(async () => !(await running(app)), { ...PATIENCE, what: 'the app to die' });
+  assert.equal(marker()?.converting, true, 'the kill fell after the conversion');
+
+  stage('encrypt the large folder');
+  const signedIn = await devices();
+  const starting = Date.now();
+  await start();
+  const opened = Date.now() - starting;
+  const said = [];
+  for (let i = 0; !(await exists(`[data-room-id="${vault}"]`)); i += 1) {
+    assert.ok(Date.now() - starting < 900_000, 'the large folder was not encrypted in time');
+    const text = scrub(await js('return document.body.innerText')).replaceAll(/\s+/g, ' ');
+    if (said.at(-1)?.text !== text) {
+      said.push({ text, ms: Date.now() - starting });
+      await shot(`large-${said.length}`);
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, 250);
+    });
+  }
+  console.log(
+    `store key: the window opened after ${opened} ms, the rooms after ${Date.now() - starting} ms`
+  );
+  console.log(`store key: the window said meanwhile ${JSON.stringify(said)}`);
+  assert.deepEqual(await devices(), signedIn, 'the session went on: no new sign-in');
+  assert.equal(marker()?.converting, undefined);
+  await openRoom(vault, SECRET_TEXTS[0]);
+  await quit();
+  assert.deepEqual(plainDatabases(), [], 'a database is still in the clear');
+  await measure(app, timings.new, 3);
+  console.log(`store key: starts with the large folder ${JSON.stringify(timings)}`);
 };
 
 const run = async () => {
@@ -410,11 +497,11 @@ const run = async () => {
     () => js(`return JSON.stringify({ ...localStorage }).includes(arguments[0])`, DRAFT),
     {
       what: 'the draft to be written down',
-    },
+    }
   );
   await js(
     `localStorage.setItem('settings',
-       JSON.stringify({ ...JSON.parse(localStorage.getItem('settings') ?? '{}'), messageSpacing: '500' }))`,
+       JSON.stringify({ ...JSON.parse(localStorage.getItem('settings') ?? '{}'), messageSpacing: '500' }))`
   );
   // A webview writes its storage to disk some seconds later.
   await new Promise((resolve) => {
@@ -427,13 +514,18 @@ const run = async () => {
     assert.ok(plainDatabases().length >= 4, 'the earlier build kept its stores in the clear');
     assert.equal(marker(), undefined);
   }
+  if (largeMb) {
+    if (update) await installOver(update, app);
+    await large();
+    return;
+  }
   const signedIn = await devices();
   const copied = [appData, ...platform.snapshots];
   const copyOf = (dir) => `${dir}-plain-copy`;
   copied.forEach((dir) => cpSync(dir, copyOf(dir), { recursive: true }));
   if (update) {
     stage('install the update');
-    installOver(update, app);
+    await installOver(update, app);
   }
 
   if (onLinux) await withoutSecretStore();
@@ -459,7 +551,7 @@ const run = async () => {
     });
     child.kill('SIGKILL');
     // eslint-disable-next-line no-await-in-loop
-    await eventually(() => !running(app) || undefined, PATIENCE);
+    await eventually(async () => !(await running(app)), { ...PATIENCE, what: 'the app to die' });
     if (marker()?.converting) cutShort += 1;
     // Every database is whole: in the clear as before, or encrypted.
     for (const file of walk(root)) {
@@ -476,6 +568,7 @@ const run = async () => {
     assert.equal(marker()?.keyed, true);
     assert.equal(marker()?.converting, undefined);
   };
+  stage('finish what was left');
   await signedInAgain('finished after the kills');
   await openRoom(vault, SECRET_TEXTS[0]);
   await quit();
@@ -488,7 +581,7 @@ const run = async () => {
   });
   const plainBytes = walk(root).reduce((sum, file) => sum + statSync(file).size, 0);
   console.log(
-    `store key: ${cutShort} of ${platform.kills.length} kills fell while the data was being encrypted`,
+    `store key: ${cutShort} of ${platform.kills.length} kills fell while the data was being encrypted`
   );
   assert.ok(platform.keyKept(), 'the key is in the secret store');
 
@@ -506,13 +599,13 @@ const run = async () => {
     () =>
       js(
         `return document.querySelector('[data-editable-name="RoomInput"]')?.innerText.includes(arguments[0])`,
-        DRAFT,
+        DRAFT
       ),
-    { what: 'the draft from before the update' },
+    { what: 'the draft from before the update' }
   );
   assert.equal(
     await js(`return JSON.parse(localStorage.getItem('settings')).messageSpacing`),
-    '500',
+    '500'
   );
 
   // 4. A full session on the encrypted data, then nothing in the clear.
@@ -524,13 +617,13 @@ const run = async () => {
   // databases, files in the clear.
   const databases = await session.executeAsync(
     `const done = arguments[0];
-     indexedDB.databases().then((all) => done(all.map(({ name }) => name)));`,
+     indexedDB.databases().then((all) => done(all.map(({ name }) => name)));`
   );
   assert.deepEqual(
     databases.filter((name) =>
-      ['dirac-submissions', 'dirac-avatar-media', 'dirac-pack-media'].includes(name),
+      ['dirac-submissions', 'dirac-avatar-media', 'dirac-pack-media'].includes(name)
     ),
-    [],
+    []
   );
   assert.ok(existsSync(join(root, 'page', 'submissions.sqlite3')), 'the backend keeps it');
 
@@ -548,7 +641,7 @@ const run = async () => {
     const posted = await friend.sendEvent(
       open,
       'm.room.message',
-      await sealedPicture(friend, picture, 900, 'chart.png'),
+      await sealedPicture(friend, picture, 900, 'chart.png')
     );
     const keptFiles = () => walk(join(root, 'media-prefetch/files'));
     // The picture, and the thumbnail made of it.
@@ -559,16 +652,16 @@ const run = async () => {
     await js(
       `const link = document.querySelector('[data-room-id="' + arguments[0] + '"]');
        (link.querySelector('a, button') ?? link).click();`,
-      open,
+      open
     );
     const width = await eventually(
       () =>
         js(
           `const img = document.querySelector('[data-message-id="' + arguments[0] + '"] img');
            return img && img.complete && img.naturalWidth > 0 ? img.naturalWidth : null;`,
-          posted,
+          posted
         ),
-      { ...PATIENCE, what: 'the encrypted picture in its room' },
+      { ...PATIENCE, what: 'the encrypted picture in its room' }
     );
     assert.equal(width, 600, 'the room shows the thumbnail made of the picture');
     await shot('4-made-thumbnail');
@@ -577,7 +670,7 @@ const run = async () => {
       assert.ok(!bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])), file);
       assert.ok(!bytes.includes(picture.subarray(0, 24)), file);
     }
-    await eventually(() => !running('thumbnail-worker') || undefined, {
+    await eventually(async () => !(await running('thumbnail-worker')), {
       ...PATIENCE,
       what: 'no worker to be left',
     });
@@ -589,6 +682,7 @@ const run = async () => {
   await quit();
   // Windows lets nobody read them while the app has them open.
   assert.deepEqual(plainDatabases(), [], 'a database is still in the clear');
+  stage('measure the starts');
   await measure(app, timings.new);
   // Synapse's access tokens start with this, whatever device holds them.
   const localpart = me.userId.slice(1).split(':')[0];
@@ -608,7 +702,7 @@ const run = async () => {
   assert.deepEqual(backendFound, [], 'the backend keeps something in the clear');
   const elsewhere = inTheClear(
     [appData, ...platform.webviewData].filter((dir) => existsSync(dir)),
-    secrets,
+    secrets
   ).filter((line) => !line.startsWith(root));
   // The page's own storage is kept by the backend too (`pageStorage.ts`):
   // what the webview keeps holds nothing of the account.
@@ -616,26 +710,24 @@ const run = async () => {
   if (!onLinux) {
     // WebView2 keeps what the page deletes in its files: they were deleted.
     ['webview-cleared', 'webview-databases-cleared'].forEach((flag) =>
-      assert.ok(existsSync(join(root, 'page', flag)), `${flag}: the webview's old files went`),
+      assert.ok(existsSync(join(root, 'page', flag)), `${flag}: the webview's old files went`)
     );
   }
   assert.ok(
     !walk(root).some((file) => file.endsWith('.encrypting') || file.endsWith('-plain')),
-    'a copy is left over',
+    'a copy is left over'
   );
 
   // 5. The key is gone from the secret store: the app says so, keeps the data,
   // and sets it aside only when asked; a sign-in follows.
-  const before = walk(root)
-    .map((file) => `${file.slice(root.length)} ${statSync(file).size}`)
-    .sort();
+  const before = listing(root);
   stage('delete the key');
   platform.deleteKey();
   await start();
   await waitFor('[data-testid="backend-load-error"]');
   assert.ok(
     await js(`return document.body.innerText.includes('Saved Data Cannot Be Opened')`),
-    'the page says the data cannot be opened',
+    'the page says the data cannot be opened'
   );
   // It names what answered for the key, and the folder.
   const said = await js(`return document.body.innerText`);
@@ -644,14 +736,7 @@ const run = async () => {
   await shot('5-key-lost');
   await clickText('button', 'Try Again');
   await waitFor('[data-testid="backend-load-error"]');
-  assert.deepEqual(
-    walk(root)
-      .map((file) => `${file.slice(root.length)} ${statSync(file).size}`)
-      .filter((line) => !line.includes('stores.lock'))
-      .sort(),
-    before.filter((line) => !line.includes('stores.lock')),
-    'the data was changed while it could not be opened',
-  );
+  assert.deepEqual(listing(root), before, 'the data was changed while it could not be opened');
   assert.equal(platform.keyKept(), false, 'no key was made over the data');
   // Moving the data asks first, and Cancel moves nothing.
   await clickText('button', 'Sign In Again');
@@ -661,7 +746,7 @@ const run = async () => {
   assert.equal(
     readdirSync(appData).filter((name) => name.startsWith('backend-unreadable-')).length,
     0,
-    'nothing moved before the user confirmed',
+    'nothing moved before the user confirmed'
   );
   await clickText('button', 'Sign In Again');
   await waitFor('[data-testid="store-key-confirm"]');
@@ -670,13 +755,19 @@ const run = async () => {
   await loginPage('the login page after setting the data aside');
   const aside = readdirSync(appData).filter((name) => name.startsWith('backend-unreadable-'));
   assert.equal(aside.length, 1, `set aside: ${aside}`);
-  // All but the lock and the pre-fetched media, a cache that begins anew.
-  const kept = before.filter((line) => !/stores\.lock|^\/media-prefetch\//.test(line));
-  assert.ok(walk(join(appData, aside[0])).length >= kept.length, 'set aside, not deleted');
+  // All but the pre-fetched media, a cache that begins anew.
+  const moved = new Set(listing(join(appData, aside[0])));
+  assert.deepEqual(
+    before.filter((line) => !line.startsWith('/media-prefetch/') && !moved.has(line)),
+    [],
+    'set aside, not deleted'
+  );
+  stage('sign in again');
   await signIn();
   const again = await encryptionShown();
   assert.equal(again.state, 'encrypted');
   await shot('5-signed-in-again');
+  stage('quit');
   await quit();
 
   if (process.env.DESKTOP_TIMINGS) {
@@ -688,7 +779,7 @@ const run = async () => {
       old: { start: median(timings.old.start), open: median(timings.old.open) },
       new: { start: median(timings.new.start), open: median(timings.new.open) },
       all: timings,
-    })}`,
+    })}`
   );
 };
 
