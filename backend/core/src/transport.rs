@@ -261,12 +261,30 @@ const PING_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20)
 /// share theirs; otherwise it costs a handshake.
 const SILENT_BEFORE_PUSH: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long nothing may come from the homeserver while a push is handled
+/// before its requests are sent again over new connections.
+const SILENT_IN_PUSH: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Before a push is fetched: its requests do not go over connections that may
 /// have died while nothing was heard ([`SILENT_BEFORE_PUSH`]).
 pub(crate) fn fresh_for_push(client: &matrix_sdk::Client) {
     if client.http_client().renew_if_silent(SILENT_BEFORE_PUSH) {
         tracing::debug!("a push is fetched over new connections");
     }
+}
+
+/// While a push is handled: the connections may have died a moment before it
+/// came (the device changed networks in the middle of a conversation), where
+/// [`fresh_for_push`] still took them for good. Once nothing came for
+/// [`SILENT_IN_PUSH`], what waits is sent again over new ones; once for a
+/// push, as a slow homeserver is no faster for being asked again. Never ends:
+/// dropped with the push.
+pub(crate) async fn watch_push(client: &matrix_sdk::Client) -> std::convert::Infallible {
+    while !client.http_client().renew_if_silent(SILENT_IN_PUSH) {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+    tracing::debug!("a push goes on over new connections");
+    std::future::pending().await
 }
 
 fn build_client(
@@ -1052,6 +1070,50 @@ mod tests {
         assert!(http.renew_if_silent(std::time::Duration::ZERO));
         let after = (http.raw(), http.raw_for_bodies());
         assert_eq!(format!("{before:?}"), format!("{after:?}"));
+    }
+
+    /// A push whose connection died a moment before it came is fetched over
+    /// a new one within seconds, not once a ping went unanswered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_on_a_connection_that_just_died_goes_on_over_a_new_one() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut dead = None;
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 2048];
+                let _ = socket.read(&mut request).await;
+                if dead.is_none() {
+                    dead = Some(socket);
+                    continue;
+                }
+                let body = r#"{"versions":["v1.11"]}"#;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(answer.as_bytes()).await;
+            }
+        });
+        let client = configure_where(false, matrix_sdk::Client::builder(), None)
+            .unwrap()
+            .homeserver_url(format!("http://{address}"))
+            .build()
+            .await
+            .unwrap();
+        fresh_for_push(&client);
+        let fetch = client
+            .send(matrix_sdk::ruma::api::client::discovery::get_supported_versions::Request::new());
+        let started = std::time::Instant::now();
+        tokio::select! {
+            answer = fetch => { answer.unwrap(); }
+            never = watch_push(&client) => match never {},
+            () = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
+                panic!("still waiting on the dead connection")
+            }
+        }
+        assert!(started.elapsed() >= std::time::Duration::from_secs(2));
     }
 
     #[tokio::test(flavor = "multi_thread")]

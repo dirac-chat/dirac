@@ -8,6 +8,8 @@
 // - `alive-encrypted`: the app in the background, its process there;
 // - `alive-dead-connections`: the same, its connections to the homeserver
 //   dead since (the phone slept or changed networks);
+// - `alive-just-cut`: the same, the connections dead a moment after they
+//   were last used;
 // - `closed-backlog`: `closed-encrypted`, with PUSH_SPEED_BACKLOG (4) older
 //   messages on the phone whose keys never came;
 // - `open`: the app on screen in another room;
@@ -326,11 +328,30 @@ try {
     {
       name: 'alive-dead-connections',
       room: sealed,
+      // As after a sleep: nothing was said for a while when the push comes.
       before: async () => {
         await background();
+        await sleep(6_000);
         proxy.cutConnections();
       },
       send: secretly,
+    },
+    {
+      // As when the phone changes networks in the middle of a conversation:
+      // the connections were in use a moment before.
+      name: 'alive-just-cut',
+      room: sealed,
+      before: async () => {
+        await background();
+        adb('logcat', '-c');
+        await secretly('Just before');
+        await until('the message before it told', () =>
+          adb('logcat', '-d').includes('a push was handled outcome=Notified')
+        );
+        proxy.cutConnections();
+      },
+      send: secretly,
+      budget: 5_500,
     },
     {
       // Before the app is closed, so that it keeps them as unreadable.
@@ -380,7 +401,7 @@ try {
     },
   ].filter(({ name }) => !only || only.includes(name));
 
-  for (const { name, room, prepare, before, send, slow } of cases) {
+  for (const { name, room, prepare, before, send, slow, budget } of cases) {
     // eslint-disable-next-line no-await-in-loop
     await prepare?.();
     const times = [];
@@ -457,7 +478,8 @@ try {
     );
     // eslint-disable-next-line no-continue
     if (slow) continue;
-    if (median > MEDIAN || slowest > P95) failures.push(`${name}: ${median}/${slowest} ms`);
+    if (median > (budget ?? MEDIAN) || slowest > (budget ?? P95))
+      failures.push(`${name}: ${median}/${slowest} ms`);
     if (placeholders) failures.push(`${name}: placeholder shown ${placeholders} times`);
   }
 } finally {

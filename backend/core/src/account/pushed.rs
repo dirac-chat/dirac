@@ -1057,7 +1057,19 @@ impl Active {
     ) -> PushOutcome {
         self.pusher.pushed();
         self.pushes.load_unread().await;
-        let outcome = self.handle_pushed(push, deadline).await;
+        let handling = self.handle_pushed(push, deadline);
+        // A browser keeps connections of its own.
+        #[cfg(target_family = "wasm")]
+        let outcome = handling.await;
+        #[cfg(not(target_family = "wasm"))]
+        let outcome = {
+            let watching = crate::transport::watch_push(&self.client);
+            pin_mut!(handling, watching);
+            match futures_util::future::select(handling, watching).await {
+                futures_util::future::Either::Left((outcome, _)) => outcome,
+                futures_util::future::Either::Right((never, _)) => match never {},
+            }
+        };
         // One that failed is handed over again.
         if push.event_id.is_some() && !matches!(outcome, PushOutcome::Failed(_)) {
             self.read_kept(push, deadline).await;
