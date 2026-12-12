@@ -39,13 +39,11 @@ use serde::Serialize;
 /// say the data is not encrypted on this system yet
 /// (`Encryption::NotYet`).
 ///
-/// - Windows: off until the `backend-windows.yml` job is green on the
-///   hosted runner; then add `windows`.
 /// - macOS: off until the app is signed with a Developer ID. An unsigned
 ///   build's signature changes with every update, so the Keychain asks
 ///   again for each one, and cannot ask while the screen sleeps; then add
 ///   `target_os = "macos"`.
-pub(crate) const ENCRYPTS_HERE: bool = cfg!(target_os = "linux");
+pub(crate) const ENCRYPTS_HERE: bool = cfg!(any(target_os = "linux", windows));
 
 /// The system's secret store for the app `identifier`, where this build
 /// encrypts the data (`ENCRYPTS_HERE`), or None.
@@ -236,6 +234,10 @@ pub(crate) fn prepare(
                     "{store} holds no key for Dirac where it can look, and has {locked}, which \
                      may hold it: unlock it, then try again"
                 ))),
+                // Windows has only the one.
+                None if cfg!(windows) => {
+                    Err(lost(format!("{store} answered and holds no key for Dirac")))
+                }
                 None => Err(lost(format!(
                     "{store} answered and holds no key for Dirac. If the key is kept in another \
                      keyring that is not running now, start that one, then try again"

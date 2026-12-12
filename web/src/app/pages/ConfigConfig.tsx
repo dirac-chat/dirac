@@ -118,7 +118,7 @@ export function BackendLoadError({ error, retry }: BackendLoadErrorProps) {
               <Text>{problem.text}</Text>
               {problem.more && <Text>{problem.more}</Text>}
               {problem.detail && (
-                <Text size="T300" style={{ color: color.Critical.Main }}>
+                <Text size="T300" style={{ color: color.Critical.Main, overflowWrap: 'anywhere' }}>
                   {problem.detail}
                 </Text>
               )}
