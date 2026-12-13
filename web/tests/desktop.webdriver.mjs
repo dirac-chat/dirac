@@ -1546,6 +1546,19 @@ const run = async () => {
     ...PATIENCE,
     what: 'the account online',
   });
+  if (idleAfter) {
+    // Nobody at the window in view for the idle time, and back within the
+    // minute in which a window in use says nothing anew.
+    await eventually(async () => (await myPresence()) === 'unavailable', {
+      timeout: idleAfter + 30_000,
+      what: 'the account idle with its window in view',
+    });
+    await clickText('button', 'Devices');
+    await eventually(async () => (await myPresence()) === 'online', {
+      ...PATIENCE,
+      what: 'the account online again with the first click',
+    });
+  }
   const visibleWindows = () => {
     try {
       return execFileSync(xdotool, ['search', '--onlyvisible', '--name', '^Dirac'], {

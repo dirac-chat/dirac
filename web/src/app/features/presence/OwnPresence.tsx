@@ -1,9 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useCommand } from '../../../backend/hooks';
 import { USER_INPUT } from '../../utils/userAtWindow';
-import { usePresenceStream } from '../../hooks/useUserPresence';
-
-const SHOWS_THE_ACCOUNT = {};
+import { useOwnPresence } from '../../hooks/useUserPresence';
 
 /**
  * How often a window tells the backend that the user is at it, at most: the
@@ -12,17 +10,26 @@ const SHOWS_THE_ACCOUNT = {};
 const IN_USE_EVERY = 60_000;
 
 /**
+ * The same once the account is idle: input takes it online at once, however
+ * lately it was told. The two clocks need not agree, after a computer slept
+ * for one.
+ */
+const IN_USE_EVERY_IDLE = 2_000;
+
+/**
  * Tells the backend when the user gives input in this window, and when the
  * window is opened or switched to the account in front of the user.
  */
-const useInUse = () => {
+const useInUse = (idle: boolean) => {
   const command = useCommand();
+  const every = useRef(IN_USE_EVERY);
+  every.current = idle ? IN_USE_EVERY_IDLE : IN_USE_EVERY;
   useEffect(() => {
     let last = -Infinity;
     const tell = () => {
       if (document.visibilityState === 'hidden') return;
       const now = performance.now();
-      if (now - last < IN_USE_EVERY) return;
+      if (now - last < every.current) return;
       last = now;
       // Not told after all: the next input tells again.
       command('presence.inUse', {}).catch(() => {
@@ -53,7 +60,8 @@ const useInUse = () => {
  * offline after its own timeout.
  */
 export function OwnPresence() {
-  usePresenceStream('ownPresence', SHOWS_THE_ACCOUNT);
-  useInUse();
+  // The stream also tells the backend that this window shows the account.
+  const own = useOwnPresence();
+  useInUse(own?.presence === 'unavailable');
   return null;
 }

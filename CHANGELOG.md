@@ -80,6 +80,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Starting Dirac again right after closing it no longer fails to open an account when the disk is busy: it waits for the account's files to be closed. Before, it gave up after five seconds, and the account stayed closed until the next start.
 - When the homeserver loses the signature that makes a device verified, that device uploads it again by itself, without asking anything. Before, your other devices could go on showing it as not verified for good.
 - When clearing an account's cache is refused because its sync was slow to stop, the account goes on as before. Before, it could stay without new messages until Dirac was started again.
+- Dirac starts in your theme also when it ended right after you chose it. Before, an Android app that Android ended within seconds of the change first showed the theme before it, and so could the desktop app after a crash.
+- You show as online again with the first click or key after you were shown as idle, also when the computer has just woken from sleep.
 
 ## [v2.0.0-alpha.5] - 2026-12-10
 
