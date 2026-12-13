@@ -391,16 +391,21 @@ mod confinement {
             return;
         }
         assert_eq!(ended.code, Some(0), "{name} {value}: {ended:?}");
-        // Refused as not permitted, not for some other failure. Windows has
-        // an error of its own for a process that may start none
-        // (ERROR_CHILD_PROCESS_BLOCKED).
-        let refused = match name {
-            "run" if cfg!(windows) => "code: 367",
-            "read" | "list" | "write" | "connect" | "run" => "PermissionDenied",
+        // Refused as not permitted, not for some other failure. For a process
+        // Windows has an error of its own (ERROR_CHILD_PROCESS_BLOCKED), and
+        // macOS 15 tells the worker that the program, which was just run from
+        // here, is not there.
+        let refused: &[&str] = match name {
+            "run" if cfg!(windows) => &["code: 367"],
+            "run" => &["PermissionDenied", "NotFound"],
+            "read" | "list" | "write" | "connect" => &["PermissionDenied"],
             _ => return,
         };
         let said = String::from_utf8_lossy(&ended.out);
-        assert!(said.contains(refused), "{name} {value}: {said}");
+        assert!(
+            refused.iter().any(|refusal| said.contains(refusal)),
+            "{name} {value}: {said}"
+        );
     }
 
     /// Each is first done here, outside, so that what refuses the worker is
