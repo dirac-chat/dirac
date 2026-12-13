@@ -12,6 +12,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describeRecording, frameStrip, wrongFrames } from './x11Frames.mjs';
+import { androidDevices } from './androidDevice.mjs';
 
 /** Every start, in order. The last leaves the app as a fresh one would be. */
 export const START_CASES = [
@@ -241,7 +242,7 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
     adb('shell', 'settings', 'get', 'system', name).trim()
   );
   const work = mkdtempSync(join(tmpdir(), 'dirac-start-'));
-  const phones = await android.devices();
+  const phones = await androidDevices(android);
   const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
   assert.ok(phone, 'no Android device');
   // Playwright emulates a light system on the pages it attaches to: the

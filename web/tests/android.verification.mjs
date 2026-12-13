@@ -29,6 +29,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { _android as android, chromium } from 'playwright-core';
 import { device, signInPrompt } from './support/homeserver.mjs';
+import { androidDevices } from './support/androidDevice.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -86,7 +87,7 @@ const capture = (name) => {
 };
 const passed = (label) => console.log(label);
 
-const phones = await android.devices();
+const phones = await androidDevices(android);
 const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
 assert.ok(phone, 'no Android device');
 const browser = await chromium.connect(process.env.PW_WS);

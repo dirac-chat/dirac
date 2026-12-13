@@ -37,6 +37,7 @@ import { createInterface } from 'node:readline';
 import { _android as android } from 'playwright-core';
 import { device } from './support/homeserver.mjs';
 import { startSlowProxy } from './support/slowProxy.mjs';
+import { androidDevices } from './support/androidDevice.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -87,7 +88,7 @@ const until = async (what, check, timeout = PATIENCE) => {
   }
 };
 
-const phone = (await android.devices()).find((one) => !serial || one.serial() === serial);
+const phone = (await androidDevices(android)).find((one) => !serial || one.serial() === serial);
 assert.ok(phone, 'no Android device');
 
 const attach = async () => {

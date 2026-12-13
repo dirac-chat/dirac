@@ -30,6 +30,7 @@ import {
   signInPrompt,
 } from './support/homeserver.mjs';
 import { closeDevices, keysState, openDevices, watchShield } from './support/messageKeys.mjs';
+import { androidDevices } from './support/androidDevice.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -189,7 +190,7 @@ const newDevice = async (server) => {
 
 /** The Android app, signed in through the gate at `server`. */
 const androidApp = async (server) => {
-  const devices = await android.devices();
+  const devices = await androidDevices(android);
   const phone = devices.find((one) => one.serial() === androidSerial);
   assert.ok(phone, 'the Android device is there');
   gates.push(() => devices.forEach((one) => one.close()));

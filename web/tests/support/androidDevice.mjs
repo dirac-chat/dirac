@@ -104,3 +104,23 @@ export const leftByRun = (before, after, names = savedNames) => {
     return !had.has(path) && names.some((start) => name.startsWith(start));
   });
 };
+
+/**
+ * The devices `android` (Playwright's) finds. Listing them asks every device
+ * adb knows, so one beside this run's that starts or stops at that moment
+ * fails the whole list: it is asked again, up to `tries` times.
+ */
+export const androidDevices = async (android, { tries = 10, pause = 1_000 } = {}) => {
+  for (let tried = 1; ; tried += 1) {
+    /* eslint-disable no-await-in-loop */
+    try {
+      return await android.devices();
+    } catch (error) {
+      if (tried >= tries) throw error;
+      await new Promise((resolve) => {
+        setTimeout(resolve, pause);
+      });
+    }
+    /* eslint-enable no-await-in-loop */
+  }
+};

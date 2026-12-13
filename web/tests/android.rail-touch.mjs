@@ -17,6 +17,7 @@ import { writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { _android as android } from 'playwright-core';
 import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
+import { androidDevices } from './support/androidDevice.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -38,7 +39,7 @@ for (const name of SPACES) {
 await me.setAccountData('in.cinny.spaces', { sidebar: SPACES.map((name) => spaces[name]) });
 const nameOf = new Map(Object.entries(spaces).map(([name, id]) => [id, name]));
 
-const phones = await android.devices();
+const phones = await androidDevices(android);
 const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
 if (!phone) throw new Error(serial ? `no Android device ${serial}` : 'no Android device');
 // Asked once after sign-in otherwise, in a dialog over the page.

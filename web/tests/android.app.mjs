@@ -36,7 +36,12 @@ import { scrubber } from './support/scrub.mjs';
 import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './support/secrets.mjs';
 import { within } from './support/bounded.mjs';
 import { checkAndroidStarts } from './support/androidStart.mjs';
-import { authorityOutcome, authorityScript, leftByRun } from './support/androidDevice.mjs';
+import {
+  androidDevices,
+  authorityOutcome,
+  authorityScript,
+  leftByRun,
+} from './support/androidDevice.mjs';
 import {
   checkAndroidPushWake,
   checkAndroidPushWithoutNotifier,
@@ -298,7 +303,7 @@ const { phone, page } = await (async () => {
       adb('shell', 'am', 'force-stop', pkg);
       adb('shell', 'am', 'start', '-n', `${pkg}/.MainActivity`);
     }
-    const phones = await android.devices();
+    const phones = await androidDevices(android);
     const found = serial ? phones.find((one) => one.serial() === serial) : phones[0];
     if (!found) throw new Error(serial ? `no Android device ${serial}` : 'no Android device');
     const webview = await found.webView({ pkg });

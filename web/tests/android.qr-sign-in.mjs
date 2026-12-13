@@ -33,6 +33,7 @@ import {
 } from './support/homeserver.mjs';
 import { openDevices } from './support/messageKeys.mjs';
 import { approveOn } from './support/qrSignIn.mjs';
+import { androidDevices } from './support/androidDevice.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -103,7 +104,7 @@ const shoot = ({ side, dark }) => {
 };
 shoot({ side: 1, dark: [] });
 
-const phones = await android.devices();
+const phones = await androidDevices(android);
 const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
 assert.ok(phone, 'no Android device');
 const browser = await chromium.connect(process.env.PW_WS);

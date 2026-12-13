@@ -46,6 +46,7 @@ import { _android as android } from 'playwright-core';
 import { pictureDrawn } from './support/drawnNotification.mjs';
 import { continueForNow, device, png, signInPrompt } from './support/homeserver.mjs';
 import { scrubber } from './support/scrub.mjs';
+import { androidDevices } from './support/androidDevice.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -108,7 +109,7 @@ const until = async (what, check, timeout = PATIENCE) => {
 };
 
 const findPhone = async () => {
-  const phones = await android.devices();
+  const phones = await androidDevices(android);
   return serial ? phones.find((one) => one.serial() === serial) : phones[0];
 };
 let phone = await findPhone();

@@ -4,7 +4,13 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { authorityOutcome, authorityScript, leftByRun, removeByHand } from './androidDevice.mjs';
+import {
+  androidDevices,
+  authorityOutcome,
+  authorityScript,
+  leftByRun,
+  removeByHand,
+} from './androidDevice.mjs';
 
 const own = '-----BEGIN CERTIFICATE-----\nthe suite authority\n-----END CERTIFICATE-----\n';
 const other = '-----BEGIN CERTIFICATE-----\nsomeone else\n-----END CERTIFICATE-----\n';
@@ -98,4 +104,22 @@ test('only what the run saved is taken away', () => {
     '/sdcard/Download/sealed-large-r7fu.webm',
     '/sdcard/Movies/dirac-video-17.mp4',
   ]);
+});
+
+test('the list of devices is asked for again while another device starts or stops', async () => {
+  const failing = (times) => {
+    let asked = 0;
+    return {
+      devices: async () => {
+        asked += 1;
+        if (asked <= times) throw new Error('android.devices: FAIL');
+        return ['phone'];
+      },
+    };
+  };
+  assert.deepEqual(await androidDevices(failing(2), { tries: 3, pause: 0 }), ['phone']);
+  await assert.rejects(
+    androidDevices(failing(3), { tries: 3, pause: 0 }),
+    /android\.devices: FAIL/
+  );
 });

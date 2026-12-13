@@ -27,6 +27,7 @@ import { execFileSync } from 'node:child_process';
 import { _android as android } from 'playwright-core';
 import { checkRecreatedActivity } from './support/androidStart.mjs';
 import { continueForNow, device, signInPrompt } from './support/homeserver.mjs';
+import { androidDevices } from './support/androidDevice.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -72,7 +73,7 @@ const until = async (what, check, timeout = PATIENCE) => {
   }
 };
 
-const phones = await android.devices();
+const phones = await androidDevices(android);
 const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
 assert.ok(phone, 'no Android device');
 

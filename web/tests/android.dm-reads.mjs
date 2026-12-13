@@ -14,6 +14,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { _android as android } from 'playwright-core';
 import { directChat, friendsView, readsWhileOpen } from './support/dmReads.mjs';
 import { goOnUnverified, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { androidDevices } from './support/androidDevice.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const [account, peer] = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -29,7 +30,7 @@ const PATIENCE = { timeout: 90_000 };
 const WITHIN = 3_000;
 
 const chat = await directChat(homeserver, account, peer);
-const phones = await android.devices();
+const phones = await androidDevices(android);
 const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
 if (!phone) throw new Error(serial ? `no Android device ${serial}` : 'no Android device');
 await phone.shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`).catch(() => undefined);

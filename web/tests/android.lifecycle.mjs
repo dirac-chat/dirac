@@ -41,6 +41,7 @@ import { _android as android } from 'playwright-core';
 import { checkRecreatedActivity } from './support/androidStart.mjs';
 import { device, png } from './support/homeserver.mjs';
 import { scrubber } from './support/scrub.mjs';
+import { androidDevices } from './support/androidDevice.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -129,7 +130,7 @@ const activities = () =>
     .filter((line) => line.includes(`${pkg}/.MainActivity`) && line.includes('Hist'));
 
 const devices = async () => {
-  const phones = await android.devices();
+  const phones = await androidDevices(android);
   return serial ? phones.find((one) => one.serial() === serial) : phones[0];
 };
 let phone = await devices();
