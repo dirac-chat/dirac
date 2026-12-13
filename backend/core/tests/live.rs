@@ -19,6 +19,8 @@ mod support;
 mod gaps;
 #[path = "live/push.rs"]
 mod push;
+#[path = "live/thread_gaps.rs"]
+mod thread_gaps;
 // Verification requests that came while the app was closed.
 #[path = "live/pending_verification.rs"]
 mod pending_verification;
@@ -31721,6 +31723,7 @@ async fn a_read_of_what_was_seen_stops_there() {
                     focus: Focus::Live,
                     show_hidden: false,
                     event_id,
+                    after: false,
                     count: 20,
                 },
             )

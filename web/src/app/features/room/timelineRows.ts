@@ -28,6 +28,12 @@ export type TimelineRow = {
    * row goes above it, and nothing continues or groups across it.
    */
   gapBefore?: true;
+  /**
+   * Replies may be missing between this row and whatever follows
+   * (`gapAfter` of this event, or of one the timeline leaves out just below
+   * it): a gap row goes below it, and nothing continues or groups across it.
+   */
+  gapAfter?: true;
 };
 
 /**
@@ -201,6 +207,8 @@ export const buildRows = (
   let dividerClosed = false;
   let removedPassed = false;
   let gapPassed = false;
+  // Past a gap whose row goes below the row before it.
+  let gapAbove = false;
   const { divider } = options;
 
   // The end of a poll shows the poll's final results, once: only the end
@@ -260,6 +268,7 @@ export const buildRows = (
     const collapse =
       previous !== undefined &&
       !gapPassed &&
+      !gapAbove &&
       !dayDivider &&
       !newDivider &&
       isMessageRow(item) &&
@@ -275,6 +284,7 @@ export const buildRows = (
     removedPassed = false;
     if (gapPassed) row.gapBefore = true;
     gapPassed = false;
+    gapAbove = false;
     rows.push(row);
     previous = item;
   };
@@ -291,6 +301,10 @@ export const buildRows = (
     }
     if (divider && isKeyOf(entry, divider.beforeId) && previous) markerPassed = true;
     addRow(entry);
+    if (entry.gapAfter && rows.length > 0) {
+      rows[rows.length - 1].gapAfter = true;
+      gapAbove = true;
+    }
     if (divider && isKeyOf(entry, divider.untilId)) {
       dividerClosed = true;
       markerPassed = false;
@@ -490,7 +504,9 @@ export const groupImages = (
       const [head, ...members] = group;
       roles.set(head.item.id, 'head');
       members.forEach((row) => roles.set(row.item.id, 'member'));
-      grouped.push({ ...head, images: group.map((row) => row.item) });
+      const images = group.map((row) => row.item);
+      const gapAfter = members[members.length - 1].gapAfter;
+      grouped.push(gapAfter ? { ...head, images, gapAfter } : { ...head, images });
     }
     group = [];
   };
@@ -516,6 +532,7 @@ export const groupImages = (
       (previousRole === undefined || previousRole === 'member');
     if (!joins) flush();
     group.push(row);
+    if (row.gapAfter) flush();
   });
   flush();
 

@@ -66,7 +66,7 @@ use matrix_sdk::{
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 
-use crate::util::raw_value;
+use crate::util::{in_own_task, raw_value};
 
 /// An event replied to, by its room.
 pub(super) type Target = (OwnedRoomId, OwnedEventId);
@@ -667,14 +667,14 @@ fn start(
         let me = me.to_owned();
         let event_id = target.1.clone();
         let search = inner.search.lock().unwrap().upgrade();
-        running.push(Box::pin(async move {
+        running.push(Box::pin(in_own_task(async move {
             let outcome = Abortable::new(
                 async move { resolve(&room, &me, &event_id, sealed, search).await },
                 registration,
             )
             .await;
             (target, outcome)
-        }));
+        })));
     }
     for target in later.into_iter().rev() {
         if let Some(entry) = state.entries.get_mut(&target) {

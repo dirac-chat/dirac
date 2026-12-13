@@ -42,6 +42,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, broadcast, mpsc};
 
 use super::Active;
+use crate::util::in_own_task;
 use crate::{
     prefetch::{
         Format, Meta, Pool, Put,
@@ -456,11 +457,11 @@ fn fetch(
         job.thumbnail.is_some(),
     );
     let flight = service.fly(key);
-    Box::pin(async move {
+    Box::pin(in_own_task(async move {
         let fetched = fetch_one(&active, &service, &job).await;
         drop(permit);
         (job, fetched, flight)
-    })
+    }))
 }
 
 async fn fetch_one(active: &Active, service: &Service, job: &Job) -> Fetched {

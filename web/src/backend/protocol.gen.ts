@@ -659,7 +659,13 @@ reactions: Array<ReactionGroup>, receipts: Array<Receipt>, inReplyTo?: InReplyTo
  * longer than a sync reaches while it was shown, and kept what it showed.
  * `timeline.fillGap` with this event loads them.
  */
-gapBefore?: boolean, };
+gapBefore?: boolean,
+/**
+ * Replies of the thread may be missing just after this one, the newest
+ * loaded: a sync skipped part of the room and brought none of them.
+ * `timeline.fillGap` with this event and `after` loads them.
+ */
+gapAfter?: boolean, };
 
 export type EventParams = { roomId: string, eventId: string,
 /**
@@ -720,9 +726,13 @@ export type FillGapParams = { roomId: string, focus: Focus,
  */
 showHidden: boolean,
 /**
- * The event of the item marked `gapBefore`.
+ * The event of the item marked `gapBefore`, or `gapAfter`.
  */
-eventId: string, count: number, };
+eventId: string,
+/**
+ * The gap is the one after the event (`gapAfter`).
+ */
+after: boolean, count: number, };
 
 /**
  * Which timeline of a room. Every timeline command names the timeline it

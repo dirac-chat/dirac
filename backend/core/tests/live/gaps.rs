@@ -305,6 +305,7 @@ async fn an_open_room_keeps_its_rows_over_a_gap_and_fills_it_in_place() {
                     focus: Focus::Live,
                     show_hidden: false,
                     event_id,
+                    after: false,
                     count: 50,
                 },
             )

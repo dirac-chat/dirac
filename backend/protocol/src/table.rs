@@ -279,7 +279,8 @@ commands! {
     "auth.logout" => AuthLogout(Empty) -> Removed, Account;
 
     "timeline.paginate" => TimelinePaginate(PaginateParams) -> Paginated, Account;
-    /// Loads part of the messages missing before an item marked `gapBefore`,
+    /// Loads part of the messages missing before an item marked `gapBefore`
+    /// or after one marked `gapAfter`,
     /// in place: they join the timeline between the rows around the gap,
     /// and the mark moves to the first of them while some are still missing.
     "timeline.fillGap" => TimelineFillGap(FillGapParams) -> GapFilled, Account;

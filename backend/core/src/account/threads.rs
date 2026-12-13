@@ -54,7 +54,7 @@ use super::{
 use crate::{
     conn::Emitter,
     error::Result,
-    util::{KeyedDiffer, raw_value, room_event_cache},
+    util::{KeyedDiffer, in_own_task, raw_value, room_event_cache},
 };
 
 /// How many threads the stream asks the homeserver for: one page of its
@@ -698,8 +698,9 @@ fn shown(
 }
 
 /// What is unread in each thread of a room: the unread messages of the
-/// room's own count that are replies in it, grouped by thread, each group
-/// after the room's rules. So a thread never shows a message the room does
+/// room's own count that are replies in it, and what the homeserver counted
+/// in it beyond them (a sync skipped replies that are not loaded yet), grouped
+/// by thread, each group after the room's rules. So a thread never shows a message the room does
 /// not count, and the threads together never show more than the room.
 async fn thread_unread(active: &Active, room: &Room) -> BTreeMap<OwnedEventId, ThreadUnread> {
     let rules = active.rules();
@@ -714,6 +715,12 @@ async fn thread_unread(active: &Active, room: &Room) -> BTreeMap<OwnedEventId, T
                 .saturating_add(entry.counts.notifications);
             counts.mentions = counts.mentions.saturating_add(entry.counts.mentions);
         }
+    }
+    for (root, beyond) in counting.unknown_by_thread.iter() {
+        let counts = by_thread.entry(root.clone()).or_default();
+        counts.messages = counts.messages.saturating_add(beyond.total);
+        counts.notifications = counts.notifications.saturating_add(beyond.total);
+        counts.mentions = counts.mentions.saturating_add(beyond.highlight);
     }
     by_thread
         .into_iter()
@@ -806,7 +813,8 @@ impl Active {
             hidden.extend(queued.values().cloned());
             hidden
         };
-        // What is asked of the homeserver, beside the stream.
+        // What is asked of the homeserver, beside the stream: each in a task
+        // of its own, since the stream waits for the event cache meanwhile.
         let mut asked = FuturesUnordered::new();
         let mut jobs = vec![Job::List];
         // Whether the homeserver's list answered, and whether asking for it
@@ -833,7 +841,11 @@ impl Active {
 
         loop {
             for job in jobs.drain(..) {
-                asked.push(fetch(room.clone(), hidden(&gone, &queued), job));
+                asked.push(in_own_task(fetch(
+                    room.clone(),
+                    hidden(&gone, &queued),
+                    job,
+                )));
             }
             let mut changes = Changes::default();
             // What the events change; a touch of the room (a sync, keys)

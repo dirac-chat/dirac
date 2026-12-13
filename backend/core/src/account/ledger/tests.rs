@@ -2073,6 +2073,133 @@ async fn r4_a_held_threads_reply_takes_nothing_off_another_thread() {
         },
         "thread A's mention was taken by thread B's reply"
     );
+    assert_eq!(
+        *counting.unknown_by_thread,
+        [(event("$a"), counting.unknown)].into(),
+    );
+}
+
+/// A room that is shown keeps its events over a sync that skipped a part of
+/// it, with a hole between: what is missing there counts as the homeserver
+/// counted it, though the events held before the hole reach the room's start.
+/// A read after the hole reads it.
+#[tokio::test]
+async fn r4_what_a_shown_room_misses_counts_as_the_homeserver_counted_it() {
+    let mut lab = Lab::new().await;
+    lab.split(true);
+    let root = lab.message("$root");
+    let old = lab.reply("$old", "$root");
+    lab.sync(vec![root, old], (0, 0)).await;
+    let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    let _hold = cache.hold().await.unwrap();
+    // Sampled before the hole: that says nothing of what is missing there.
+    lab.sample("$old", Some((1, 0)), json!({ "$root": [1, 0] }), vec![])
+        .await;
+    assert_eq!(all_shown(&lab, &lab.count().await).0, 2);
+
+    let new = lab.reply("$new", "$root");
+    let main = lab.message("$main");
+    lab.sync_with(vec![new, main], (0, 0), Some("hole"), None)
+        .await;
+    assert!(lab.count().await.pending);
+    assert!(lab.sample_wanted());
+    lab.sample("$main", Some((12, 0)), json!({ "$root": [30, 0] }), vec![])
+        .await;
+    let counting = lab.count().await;
+    assert_eq!(ids(&counting), ["$root", "$old", "$new", "$main"]);
+    assert!(!counting.main_whole);
+    // 12 in the room's own timeline, and 30 in the thread, with those held.
+    assert_eq!(counting.unknown.total, 10 + 28);
+    assert_eq!(
+        counting.unknown_by_thread.get(&event("$root")),
+        Some(&Unknown {
+            total: 28,
+            highlight: 0
+        }),
+        "{counting:?}"
+    );
+
+    // The room's own timeline read to its end: the thread keeps its count.
+    let receipt = lab.receipt("$main", Some("main"));
+    lab.sample(
+        "$main",
+        Some((0, 0)),
+        json!({ "$root": [30, 0] }),
+        vec![receipt.clone()],
+    )
+    .await;
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    let counting = lab.count().await;
+    assert_eq!(ids(&counting), ["$old", "$new"]);
+    assert_eq!(counting.unknown.total, 28, "{counting:?}");
+
+    // The whole room read: nothing is left of it, held or not.
+    let receipt = lab.receipt("$main", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    let counting = lab.count().await;
+    assert_eq!(all_shown(&lab, &counting).0, 0, "{counting:?}");
+    assert!(counting.unknown_by_thread.is_empty());
+}
+
+/// Replies a sync skipped, which nothing here holds, count for their thread
+/// as the homeserver counted them: beside the ones held, also while the room
+/// is sampled again and after a restart, until the thread is read.
+#[tokio::test]
+async fn r4_the_replies_a_sync_skipped_count_for_their_thread() {
+    let of = |counting: &Counting| -> Vec<(String, u32)> {
+        counting
+            .unknown_by_thread
+            .iter()
+            .map(|(root, beyond)| (root.to_string(), beyond.total))
+            .collect()
+    };
+    let room_id = owned_room_id!("!skipped:example.org");
+    let mut lab = Lab::on_disk_held("skipped-replies", room_id, false).await;
+    lab.split(true);
+    let reply = lab.reply("$reply", "$a");
+    let main = lab.message("$main");
+    lab.sync_with(vec![reply, main], (0, 0), Some("older"), None)
+        .await;
+    lab.sample(
+        "$main",
+        Some((1, 0)),
+        json!({ "$a": [40, 0], "$b": [2, 0] }),
+        vec![],
+    )
+    .await;
+    let counting = lab.count().await;
+    assert_eq!(of(&counting), [("$a".to_owned(), 39), ("$b".to_owned(), 2)]);
+    assert_eq!(counting.unknown.total, 41);
+    assert!(lab.keep().await);
+    lab.restart().await;
+    lab.split(true);
+    let restored = lab.book.published(&lab.room_id).expect("restored");
+    assert_eq!(of(&restored), of(&counting));
+
+    // One more reply, held: the homeserver was not asked since.
+    let more = lab.reply("$more", "$a");
+    lab.sync(vec![more], (0, 0)).await;
+    let counting = lab.count().await;
+    assert!(of(&counting)[0].1 >= 38, "{counting:?}");
+
+    // Read here: nothing of it is left, and the other thread keeps its own.
+    let view = super::ThreadView {
+        read: [event("$reply"), event("$more")].into(),
+        ts: lab.ts,
+        after: Default::default(),
+    };
+    let here = lab
+        .book
+        .read_here(
+            &lab.room(),
+            Scope::Thread(event("$a")),
+            &event("$more"),
+            Some(&view),
+        )
+        .await;
+    assert_eq!(of(&lab.count().await), [("$b".to_owned(), 2)]);
+    here.taken();
+    assert_eq!(of(&lab.count().await), [("$b".to_owned(), 2)]);
 }
 
 /// A room held back to where it was read as a whole needs no sample.

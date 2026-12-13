@@ -11,7 +11,6 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::Duration,
 };
 
 use dirac_protocol::{
@@ -33,7 +32,7 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     TransmissionProgress,
     deserialized_responses::TimelineEvent,
-    event_cache::{GapFill, InnerGap, RoomEventCacheUpdate},
+    event_cache::{EventsOrigin, RoomEventCacheUpdate, ThreadEventCacheUpdate},
     room::Receipts,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UserId,
@@ -61,6 +60,7 @@ use tokio::sync::watch;
 
 use super::{
     Active,
+    gaps::{Filler, Gapped, Gaps, GapsChanged, SummaryRefresh, fill_newest_gap},
     ledger::{Scope, ThreadView},
 };
 use crate::{
@@ -131,119 +131,6 @@ pub(crate) struct Timelines {
     /// The rooms whose gaps `fill_gap` changed, for their streams to mark them
     /// again.
     pub(super) gaps_changed: GapsChanged,
-}
-
-/// See [`Timelines::gaps_changed`].
-pub(super) struct GapsChanged(tokio::sync::broadcast::Sender<OwnedRoomId>);
-
-impl Default for GapsChanged {
-    fn default() -> Self {
-        Self(tokio::sync::broadcast::channel(16).0)
-    }
-}
-
-impl std::ops::Deref for GapsChanged {
-    type Target = tokio::sync::broadcast::Sender<OwnedRoomId>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
-/// The items marked `gapBefore`, by item ID.
-type Gaps = HashSet<String>;
-
-/// The items to mark `gapBefore`: for each gap between the room's loaded
-/// events, the first item after it, as the timeline shows them in the order
-/// of the loaded events.
-fn marked_gaps(items: &eyeball_im::Vector<Arc<SdkItem>>, inner: &[InnerGap]) -> Gaps {
-    inner
-        .iter()
-        .filter_map(|gap| {
-            let after: HashSet<&matrix_sdk::ruma::EventId> =
-                gap.events_after.iter().map(|id| &**id).collect();
-            items.iter().find(|item| {
-                item.as_event()
-                    .and_then(|event| event.event_id())
-                    .is_some_and(|id| after.contains(id))
-            })
-        })
-        .map(|item| item.unique_id().0.clone())
-        .collect()
-}
-
-/// How many fills `fill_newest_gap` makes at most in one go.
-const NEWEST_GAP_FILLS: usize = 8;
-
-/// Fills the newest gap between the room's loaded events until `count`
-/// events after it are loaded, or it is gone. A room shown, or readied, while
-/// a sync skips part of its history keeps the events it had loaded, with a
-/// gap between them and the sync's (see `RoomEventCache::hold`): a
-/// back-pagination goes on from the oldest loaded event, and does not reach
-/// what the gap left out. What was written while the device was off is right
-/// above the newest events, where the room opens. The gap can also be after
-/// every loaded event, when the sync brought none of what it skipped (the
-/// homeserver leaves out what an ignored user wrote last): then nothing on
-/// screen can mark it, and only this fills it.
-pub(super) async fn fill_newest_gap(
-    cache: &matrix_sdk::event_cache::RoomEventCache,
-    count: usize,
-    gaps_changed: &tokio::sync::broadcast::Sender<OwnedRoomId>,
-) -> Result<()> {
-    let batch = u16::try_from(count).unwrap_or(u16::MAX).max(1);
-    for _ in 0..NEWEST_GAP_FILLS {
-        let gaps = cache
-            .inner_gaps()
-            .await
-            .context("reading the room's gaps")?;
-        let Some(newest) = gaps.last() else {
-            return Ok(());
-        };
-        if newest.events_after.len() >= count {
-            return Ok(());
-        }
-        // `NoGap` when another fill (the UI's, another reader's) changed it
-        // meanwhile: the gaps are read again.
-        cache
-            .pagination()
-            .fill_gap(&newest.token, batch)
-            .await
-            .context("loading the missing messages")?;
-        let _ = gaps_changed.send(cache.room_id().to_owned());
-    }
-    Ok(())
-}
-
-/// The shortest and the longest wait before a failed fill of the newest gap
-/// is tried again.
-const REFILL_WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
-
-/// `fill_newest_gap`, tried again by itself until it is done: a gap after
-/// the newest event held has no row that says messages are missing, and the
-/// user would not know to ask for them.
-async fn keep_filling_newest_gap(
-    cache: &matrix_sdk::event_cache::RoomEventCache,
-    count: usize,
-    gaps_changed: &tokio::sync::broadcast::Sender<OwnedRoomId>,
-) {
-    let (mut wait, longest) = REFILL_WAITS;
-    while let Err(error) = fill_newest_gap(cache, count, gaps_changed).await {
-        tracing::debug!(
-            room = %cache.room_id(), %error.message, ?wait,
-            "could not fill the newest gap; trying again"
-        );
-        matrix_sdk::sleep::sleep(wait).await;
-        wait = (wait * 2).min(longest);
-    }
-}
-
-/// Whether the newest gap between the loaded events has fewer than
-/// `SCREENFUL` events after it: its token, to fill it once.
-fn short_newest_gap(inner: &[InnerGap]) -> Option<String> {
-    inner
-        .last()
-        .filter(|gap| gap.events_after.len() < usize::from(super::warm::SCREENFUL))
-        .map(|gap| gap.token.clone())
 }
 
 /// A room's turn to write its read marker, holding the marker this run
@@ -1369,8 +1256,9 @@ impl Active {
                     ),
                 }),
             shield: shield(item),
-            // Set by the stream, which knows the gaps: see `flag_gaps`.
+            // Set by the stream, which knows the gaps: see `item`.
             gap_before: false,
+            gap_after: false,
         }
     }
 
@@ -1390,7 +1278,7 @@ impl Active {
         match item.kind() {
             TimelineItemKind::Event(event) => {
                 let mut shown = self.event_item(&id, event, marks, earlier);
-                shown.gap_before = gaps.contains(&id);
+                (shown.gap_before, shown.gap_after) = gaps.around(&id);
                 TimelineItem::Event(Box::new(shown))
             }
             TimelineItemKind::Virtual(v) => TimelineItem::Virtual {
@@ -1624,61 +1512,45 @@ impl Active {
             Some((cache, _)) => cache.hold().await.ok(),
             None => None,
         };
-        // Only the live timeline marks its gaps.
-        let marks_gaps = matches!(params.focus, Focus::Live);
-        // A thread shown keeps its loaded replies the same way; its
-        // back-pagination loads what a gap left out, newest gap first.
-        let _thread_hold = match (&params.focus, self.client.event_cache()) {
+        // A thread shown keeps its loaded replies the same way, with the gaps
+        // between them: a sync that skipped part of the room may have skipped
+        // replies, and says nothing of them.
+        let thread = match (&params.focus, self.client.event_cache()) {
             (Focus::Thread { root_id }, Some(event_cache)) => match EventId::parse(root_id) {
-                Ok(root) => match event_cache.thread(room.room_id(), &root).await {
-                    Ok((thread, _)) => thread.hold().await.ok(),
-                    Err(_) => None,
-                },
+                Ok(root) => event_cache.thread(room.room_id(), &root).await.ok(),
                 Err(_) => None,
             },
             _ => None,
         };
+        let (_thread_hold, mut thread_updates) = match &thread {
+            Some((thread, _)) => (
+                thread.hold().await.ok(),
+                thread.subscribe().await.ok().map(|(_, updates)| updates),
+            ),
+            None => (None, None),
+        };
+        // The live timeline and a thread mark their gaps, and fill the newest.
+        let gapped = match (&params.focus, &cache, &thread) {
+            (Focus::Live, Some((cache, _)), _) => Some(Gapped::Room(cache.clone())),
+            (Focus::Thread { .. }, _, Some((thread, _))) => Some(Gapped::Thread(thread.clone())),
+            _ => None,
+        };
+        // After a sync that skipped part of the room, the counts and latest
+        // replies that the thread roots show are asked for again.
+        let summaries = matches!(params.focus, Focus::Live)
+            .then(|| SummaryRefresh::start(&self.client, room.room_id()));
         let mut gaps_changed = self.timelines.gaps_changed.subscribe();
         let (mut items, mut diffs) = timeline.subscribe().await;
         let inner_gaps = || async {
-            match &cache {
-                Some((cache, _)) if marks_gaps => cache.inner_gaps().await.unwrap_or_default(),
-                _ => Vec::new(),
+            match &gapped {
+                Some(gapped) => gapped.inner_gaps().await.unwrap_or_default(),
+                None => Vec::new(),
             }
         };
-        // A gap right above the newest events is filled at once, while the
-        // view is short of a screenful: what was written while the device was
-        // off shows without a scroll, and the gap row is not in view. One
-        // task for each token, which tries again until it is done.
-        let mut _filling: Option<matrix_sdk::executor::AbortOnDrop<()>> = None;
-        let mut filled_from: Option<String> = None;
-        let mut fill_short_gap = |inner: &[InnerGap]| {
-            let Some(token) = short_newest_gap(inner) else {
-                return;
-            };
-            let Some((cache, _)) = cache.as_ref().filter(|_| marks_gaps) else {
-                return;
-            };
-            if filled_from.as_ref() == Some(&token) {
-                return;
-            }
-            filled_from = Some(token);
-            let cache = cache.clone();
-            let gaps_changed = self.timelines.gaps_changed.0.clone();
-            _filling = Some(matrix_sdk::executor::AbortOnDrop::new(
-                matrix_sdk::executor::spawn(async move {
-                    keep_filling_newest_gap(
-                        &cache,
-                        usize::from(super::warm::SCREENFUL),
-                        &gaps_changed,
-                    )
-                    .await;
-                }),
-            ));
-        };
+        let mut filler = Filler::new(gapped.clone(), self.timelines.gaps_changed.clone());
         let inner = inner_gaps().await;
-        fill_short_gap(&inner);
-        let mut gaps = marked_gaps(&items, &inner);
+        filler.follow(&inner);
+        let mut gaps = filler.marks(&items, &inner);
         // A poll's votes and ends that the timeline has not loaded are read
         // from the homeserver, as v1.9.3 read a poll's responses: see
         // `references_to_load`.
@@ -1768,10 +1640,18 @@ impl Active {
                         Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update))
                             if update.diffs.is_empty() =>
                         {
-                            fill_short_gap(&inner_gaps().await);
+                            filler.follow(&inner_gaps().await);
+                            if let Some(summaries) = &summaries {
+                                summaries.wake();
+                            }
                             continue;
                         }
                         Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update)) => {
+                            if let Some(summaries) = &summaries
+                                && matches!(update.origin, EventsOrigin::Sync)
+                            {
+                                summaries.wake();
+                            }
                             let redacted: HashSet<String> = update
                                 .diffs
                                 .iter()
@@ -1845,8 +1725,8 @@ impl Active {
                     // the batch leaves them; the items it does not carry whose
                     // mark changed are sent again.
                     let inner = inner_gaps().await;
-                    fill_short_gap(&inner);
-                    let now = marked_gaps(&items, &inner);
+                    filler.follow(&inner);
+                    let now = filler.marks(&items, &inner);
                     let sent: HashSet<String> = batch
                         .iter()
                         .flat_map(diff_values)
@@ -1872,7 +1752,7 @@ impl Active {
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => false,
                     };
                     if ours {
-                        let now = marked_gaps(&items, &inner_gaps().await);
+                        let now = filler.marks(&items, &inner_gaps().await);
                         let ops =
                             self.gap_marks(&items, &gaps, &now, &HashSet::new(), &marks, &earlier);
                         gaps = now;
@@ -1880,6 +1760,36 @@ impl Active {
                             emitter.diff(&ops);
                         }
                     }
+                    false
+                }
+                update = async {
+                    match thread_updates.as_mut() {
+                        Some(updates) => updates.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    // A gap that came without a reply changes no row; those
+                    // with one are marked with it, above.
+                    let marks_only = match update {
+                        Ok(ThreadEventCacheUpdate::UpdateTimelineEvents(update)) => {
+                            update.diffs.is_empty()
+                        }
+                        Ok(_) => false,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            thread_updates = None;
+                            false
+                        }
+                    };
+                    if marks_only {
+                        filler.follow(&inner_gaps().await);
+                        let _ = self.timelines.gaps_changed.send(room.room_id().to_owned());
+                    }
+                    false
+                }
+                () = filler.taking_long() => {
+                    // The gap that was left unmarked is not filled yet.
+                    let _ = self.timelines.gaps_changed.send(room.room_id().to_owned());
                     false
                 }
                 Some(received) = keys.next() => {
@@ -2004,7 +1914,7 @@ impl Active {
             .enumerate()
             .filter(|(_, item)| {
                 let id = &item.unique_id().0;
-                was.contains(id) != now.contains(id) && !sent.contains(id)
+                was.around(id) != now.around(id) && !sent.contains(id)
             })
             .map(|(index, item)| ListOp::Set {
                 index: index as u32,
@@ -2013,47 +1923,34 @@ impl Active {
             .collect()
     }
 
-    /// Loads part of the messages missing before an item marked `gapBefore`:
-    /// see `timeline.fillGap`.
+    /// Loads part of the messages missing before an item marked `gapBefore`,
+    /// or after one marked `gapAfter`: see `timeline.fillGap`.
     pub(super) async fn fill_gap(&self, params: FillGapParams) -> Result<GapFilled> {
         let room = self.room(&params.room_id)?;
-        // Only the live timeline marks gaps.
-        if !matches!(params.focus, Focus::Live) {
-            return Ok(GapFilled { closed: true });
-        }
-        let target = event_id(&params.event_id)?;
-        let Some((cache, _)) = crate::util::room_event_cache(&room).await else {
+        // Only the live timeline and a thread mark gaps.
+        let gapped = match &params.focus {
+            Focus::Live => crate::util::room_event_cache(&room)
+                .await
+                .map(|(cache, handles)| (Gapped::Room(cache), handles)),
+            Focus::Thread { root_id } => match self.client.event_cache() {
+                Some(event_cache) => event_cache
+                    .thread(room.room_id(), &event_id(root_id)?)
+                    .await
+                    .ok()
+                    .map(|(thread, handles)| (Gapped::Thread(thread), handles)),
+                None => None,
+            },
+            _ => return Ok(GapFilled { closed: true }),
+        };
+        let Some((gapped, _handles)) = gapped else {
             return Err(BackendError::not_found("the room has no event cache"));
         };
-        // Another fill of the same gap (the one that fills the gap above the
-        // newest events by itself, see `fill_newest_gap`) may have replaced
-        // it while this one waited for its page: this one then finds no gap,
-        // though a narrower one may still be before the event. Asked again
-        // from that one.
-        let mut filled = GapFill::NoGap;
-        for _ in 0..NEWEST_GAP_FILLS {
-            filled = cache
-                .pagination()
-                .fill_gap_before(&target, params.count)
-                .await
-                .context("loading the missing messages")?;
-            if filled != GapFill::NoGap {
-                break;
-            }
-            let still = cache
-                .inner_gaps()
-                .await
-                .context("reading the room's gaps")?
-                .iter()
-                .any(|gap| gap.events_after.contains(&target));
-            if !still {
-                break;
-            }
-        }
+        let target = event_id(&params.event_id)?;
+        let closed = gapped
+            .fill_at((!params.after).then_some(&*target), params.count)
+            .await?;
         let _ = self.timelines.gaps_changed.send(room.room_id().to_owned());
-        Ok(GapFilled {
-            closed: filled != GapFill::Narrowed,
-        })
+        Ok(GapFilled { closed })
     }
 
     /// Sends again the items whose earlier versions were just looked up.
@@ -2098,7 +1995,7 @@ impl Active {
             let room = self.room(&params.room_id)?;
             if let Some((cache, _)) = crate::util::room_event_cache(&room).await {
                 fill_newest_gap(
-                    &cache,
+                    &Gapped::Room(cache),
                     usize::from(params.count),
                     &self.timelines.gaps_changed,
                 )
@@ -3681,6 +3578,7 @@ impl Active {
             }),
             shield: None,
             gap_before: false,
+            gap_after: false,
         })
     }
 

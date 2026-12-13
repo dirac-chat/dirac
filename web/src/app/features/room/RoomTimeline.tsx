@@ -225,21 +225,30 @@ type ThreadSummaryChipProps = {
   nameOf: (userId: string) => string;
   onOpen: (eventId: string) => void;
 };
+/**
+ * Names the gap row before an event, or the one after it. There is one of the
+ * latter at most: below a thread's newest reply.
+ */
+const GAP_AFTER = 'after:';
+const gapIdOf = (eventId: string, after: boolean): string =>
+  after ? `${GAP_AFTER}${eventId}` : eventId;
+
 type TimelineGapProps = {
-  eventId: string;
+  gapId: string;
   failed: boolean;
   loading: boolean;
   space: MessageSpacing;
   observer: React.RefObject<IntersectionObserver | undefined>;
-  onLoad: (eventId: string) => void;
+  onLoad: (gapId: string) => void;
 };
 /**
- * Messages missing between two rows: the room was away for longer than a
- * sync reaches while it was open, and kept the rows it showed. The gap loads
- * as it nears the view (`observer`); a load that failed waits for a click.
- * It keeps one height in every state, so that nothing around it moves.
+ * Messages missing between two rows, or below a thread's last one: the room
+ * was away for longer than a sync reaches while it was open, and kept the rows
+ * it showed. The gap loads as it nears the view (`observer`); a load that
+ * failed says so and waits for a click. It keeps one height in every state, so
+ * that nothing around it moves.
  */
-function TimelineGap({ eventId, failed, loading, space, observer, onLoad }: TimelineGapProps) {
+function TimelineGap({ gapId, failed, loading, space, observer, onLoad }: TimelineGapProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const element = ref.current;
@@ -247,9 +256,9 @@ function TimelineGap({ eventId, failed, loading, space, observer, onLoad }: Time
     if (!element || !watcher) return undefined;
     watcher.observe(element);
     return () => watcher.unobserve(element);
-  }, [observer, eventId]);
+  }, [observer, gapId]);
   return (
-    <div ref={ref} data-timeline-gap={eventId}>
+    <div ref={ref} data-timeline-gap={gapId}>
       <MessageBase space={space}>
         <TimelineDivider variant="Surface">
           <Chip
@@ -257,10 +266,12 @@ function TimelineGap({ eventId, failed, loading, space, observer, onLoad }: Time
             radii="Pill"
             outlined
             disabled={!failed || loading}
-            onClick={() => onLoad(eventId)}
+            onClick={() => onLoad(gapId)}
           >
             <Text size="L400">
-              {failed && !loading ? 'Load the missing messages' : 'Loading missing messages…'}
+              {failed && !loading
+                ? 'Could not load the missing messages. Try again'
+                : 'Loading missing messages…'}
             </Text>
           </Chip>
         </TimelineDivider>
@@ -1538,8 +1549,9 @@ export function RoomTimeline({
     [command, params]
   );
 
-  // Messages missing between two rows (`gapBefore`), after a sync that left
-  // a gap the open room kept its rows around. A gap loads as it nears the
+  // Messages missing between two rows (`gapBefore`), or below the last one of
+  // a thread (`gapAfter`), after a sync that left a gap the open room kept its
+  // rows around. A gap loads as it nears the
   // view, as older messages do at the top, so no click is needed: what comes
   // in joins between the rows around it, above the row after the gap, and the
   // view keeps its place by the anchor row (`restorePosition`). While some are
@@ -1557,7 +1569,13 @@ export function RoomTimeline({
       gapLoadingRef.current.add(gapId);
       setGapLoading(new Set(gapLoadingRef.current));
       if (gapFailedRef.current.delete(gapId)) setGapFailed(new Set(gapFailedRef.current));
-      command('timeline.fillGap', { ...params, eventId: gapId, count: PAGE_ROWS })
+      const after = gapId.startsWith(GAP_AFTER);
+      command('timeline.fillGap', {
+        ...params,
+        eventId: after ? gapId.slice(GAP_AFTER.length) : gapId,
+        after,
+        count: PAGE_ROWS,
+      })
         .catch((error) => {
           console.error('[RoomTimeline] Failed to load missing messages:', error);
           gapFailedRef.current.add(gapId);
@@ -3060,6 +3078,18 @@ export function RoomTimeline({
 
   const eventErrorInset = messageLayout === MessageLayout.Compact ? config.space.S400 : toRem(64);
 
+  const renderGap = (gapId: string) => (
+    <TimelineGap
+      key={`gap:${gapId}`}
+      gapId={gapId}
+      failed={gapFailed.has(gapId)}
+      loading={gapLoading.has(gapId)}
+      space={messageSpacing}
+      observer={gapObserverRef}
+      onLoad={retryGap}
+    />
+  );
+
   const renderRow = (row: TimelineRow) => {
     const { item } = row;
     const type = 'eventType' in item.body ? item.body.eventType : item.body.t;
@@ -3091,16 +3121,7 @@ export function RoomTimeline({
 
     return (
       <React.Fragment key={`${showHidden}:${item.id}`}>
-        {row.gapBefore && item.eventId && (
-          <TimelineGap
-            eventId={item.eventId}
-            failed={gapFailed.has(item.eventId)}
-            loading={gapLoading.has(item.eventId)}
-            space={messageSpacing}
-            observer={gapObserverRef}
-            onLoad={retryGap}
-          />
-        )}
+        {row.gapBefore && item.eventId && renderGap(gapIdOf(item.eventId, false))}
         {newDividerJSX}
         {dayDividerJSX}
         <TimelineEventErrorBoundary eventType={type} inset={eventErrorInset}>
@@ -3120,6 +3141,7 @@ export function RoomTimeline({
             ctx={ctx}
           />
         </TimelineEventErrorBoundary>
+        {row.gapAfter && item.eventId && renderGap(gapIdOf(item.eventId, true))}
       </React.Fragment>
     );
   };

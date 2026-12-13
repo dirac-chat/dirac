@@ -19,7 +19,9 @@
 //!   up to it, and its root (replying reads the message replied to).
 //!
 //! The SDK holds the newest part of each room in memory, without holes: a
-//! sync that skips events unloads what came before them. So an event held
+//! sync that skips events unloads what came before them. Only a room that is
+//! shown keeps them, with a hole between (`Hole`): what is missing there is
+//! not held, like what is older than everything held. So an event held
 //! is placed against every receipt held, and a candidate no longer held is
 //! older than everything held: read by any receipt held in its scope, or
 //! when a receipt names it. A receipt's own time places nothing.
@@ -169,6 +171,10 @@ impl Parts {
     }
 }
 
+/// What the homeserver counted in each thread that the events held do not
+/// account for, by the thread's root. A thread with nothing of it has no entry.
+pub(crate) type ByThread = BTreeMap<OwnedEventId, Unknown>;
+
 /// What is kept of a room between its counts.
 #[derive(Default)]
 pub(crate) struct Memory {
@@ -184,6 +190,8 @@ pub(crate) struct Memory {
     memo_redacted: u64,
     /// The unknown counts the last sample that counted for the room gave.
     last: Option<Parts>,
+    /// The threads' part of `last`, thread by thread.
+    last_by_thread: ByThread,
     /// The account's membership the room is counted in
     /// (`Membership::follow`).
     membership: Option<Seen>,
@@ -246,6 +254,7 @@ struct BeforeOwn {
     placeholders: HashMap<OwnedEventId, Counted>,
     saved: HashSet<OwnedEventId>,
     last: Option<Parts>,
+    last_by_thread: ByThread,
     last_saved: bool,
     last_reads: u64,
     sliding_read: Option<(Option<u64>, Option<u64>)>,
@@ -271,6 +280,7 @@ impl Memory {
                 }
                 self.saved.extend(before.saved);
                 self.last = before.last;
+                self.last_by_thread = before.last_by_thread;
                 self.last_saved = before.last_saved;
                 self.last_reads = before.last_reads;
                 self.sliding_read = before.sliding_read;
@@ -287,6 +297,7 @@ impl Memory {
                 placeholders: self.placeholders.clone(),
                 saved: self.saved.clone(),
                 last: self.last,
+                last_by_thread: self.last_by_thread.clone(),
                 last_saved: self.last_saved,
                 last_reads: self.last_reads,
                 sliding_read: self.sliding_read,
@@ -356,6 +367,9 @@ pub(crate) struct Counting {
     /// The part of `unknown` that is the threads': the rest is the room's
     /// own timeline's.
     pub unknown_threads: Unknown,
+    /// The same, thread by thread, for the threads' own counts: together
+    /// never more than `unknown_threads`.
+    pub unknown_by_thread: Arc<ByThread>,
     /// The room is counted whole: nothing in it is estimated (the history is
     /// held back to where the room was read as a whole, or to its start, and
     /// nothing unread is sealed), or the homeserver counted it since what is
@@ -1052,6 +1066,59 @@ struct Walk {
     /// The newest event of the account's own held: it reads what is before
     /// it in its timeline.
     own_newest: Option<OwnedEventId>,
+    /// Where the newest hole in the events held is, if there is one, and what
+    /// was read down to it.
+    hole: Option<Hole>,
+}
+
+/// A room that is shown keeps its events over a sync that skipped part of the
+/// room, with the hole between them (`RoomEventCache::inner_gaps`): what is in
+/// it is not held, though events before it are.
+struct Hole {
+    /// The place of the first event before it.
+    at: usize,
+    all_read: bool,
+    main_read: bool,
+    thread_read: HashSet<OwnedEventId>,
+}
+
+impl Walk {
+    /// Notes the hole right before the event at `at`.
+    fn note_hole(&mut self, at: usize) {
+        self.hole = Some(Hole {
+            at,
+            all_read: self.all_read,
+            main_read: self.main_read,
+            thread_read: self.thread_read.clone(),
+        });
+    }
+
+    /// What the receipts held read of what is not held: of what is in the
+    /// newest hole, or else older than everything held.
+    fn through(&self) -> Through {
+        let (all, main, threads) = match &self.hole {
+            Some(hole) => (hole.all_read, hole.main_read, &hole.thread_read),
+            None => (self.all_read, self.main_read, &self.thread_read),
+        };
+        Through {
+            all,
+            main: all || main,
+            threads: Arc::new(threads.clone()),
+        }
+    }
+
+    /// Nothing is missing before the newest event held, back to the room's
+    /// start.
+    fn reaches_start(&self) -> bool {
+        self.start && self.hole.is_none()
+    }
+
+    /// The event is held, with everything after it.
+    fn holds_from(&self, id: &EventId) -> bool {
+        self.at
+            .get(id)
+            .is_some_and(|at| self.hole.as_ref().is_none_or(|hole| *at < hole.at))
+    }
 }
 
 /// Goes over the events held, newest first, placing each against the
@@ -1066,6 +1133,12 @@ async fn walk(
 ) -> Walk {
     let mut walk = Walk::default();
     let pagination = cache.pagination();
+    // How many events with an ID come after the newest hole.
+    let mut to_hole = cache
+        .inner_gaps()
+        .await
+        .ok()
+        .and_then(|gaps| gaps.last().map(|gap| gap.events_after.len()));
     let mut index = 0usize;
     let mut met_notice = false;
     let _ = cache
@@ -1084,6 +1157,16 @@ async fn walk(
                 );
             }
             let id = event.event_id();
+            if id.is_some() {
+                match to_hole {
+                    Some(0) => {
+                        walk.note_hole(at);
+                        to_hole = None;
+                    }
+                    Some(left) => to_hole = Some(left - 1),
+                    None => {}
+                }
+            }
             let peeked = peek(event);
             let root = peeked.as_ref().and_then(thread_root);
             if let Some(id) = id {
@@ -1405,6 +1488,7 @@ impl Book {
             reads: 0,
             estimated_at: 0,
             unknown_threads: Unknown::default(),
+            unknown_by_thread: Arc::default(),
             whole: false,
             main_whole: false,
             floor: None,
@@ -1980,6 +2064,7 @@ impl Book {
                 kind: restored.counting.kind,
             }),
             last: restored.parts,
+            last_by_thread: (*restored.counting.unknown_by_thread).clone(),
             membership: Some(restored.membership),
             name_unconfirmed: restored.name_unconfirmed,
             saved: restored
@@ -2376,7 +2461,7 @@ impl Book {
         let reads = reads;
         #[cfg(test)]
         self.hold_here().await;
-        let walk = walk(&cache, user, &reads, &scan, &tally).await;
+        let mut walk = walk(&cache, user, &reads, &scan, &tally).await;
         let mut receipts = reads.slots.clone();
         if let Some(marker) = &reads.fully_read {
             receipts.insert(("m.fully_read".to_owned(), "main".to_owned(), marker.clone()));
@@ -2424,7 +2509,10 @@ impl Book {
             }
             // What was estimated of what it read goes with it.
             match &read.scope {
-                Scope::All => memory.last = None,
+                Scope::All => {
+                    memory.last = None;
+                    memory.last_by_thread.clear();
+                }
                 Scope::Main => {
                     memory.last = memory
                         .last
@@ -2435,6 +2523,7 @@ impl Book {
                         });
                 }
                 Scope::Thread(root) => {
+                    memory.last_by_thread.remove(root);
                     let given = sample.as_ref().and_then(|s| s.threads.get(root));
                     if let (Some(last), Some((total, highlight))) = (&mut memory.last, given) {
                         let known = memory
@@ -2661,7 +2750,7 @@ impl Book {
                 },
             ));
         }
-        for found in walk.found {
+        for found in std::mem::take(&mut walk.found) {
             if server_read.contains(&found.id) {
                 continue;
             }
@@ -2697,7 +2786,7 @@ impl Book {
         // Edits of read messages: their own event decides whether they are
         // read. Those no longer held are judged again with the message and
         // its edits as they are now (the message may have come in since).
-        let mut edits = walk.edits;
+        let mut edits = std::mem::take(&mut walk.edits);
         let mut edit_ids: HashSet<OwnedEventId> =
             edits.iter().map(|edit| edit.id().to_owned()).collect();
         // The senders of messages not held, as earlier counts knew them.
@@ -2777,8 +2866,9 @@ impl Book {
         memory.saved = still_saved;
 
         // Where the history of each scope is held back to where it was read.
-        let main_covered = walk.all_read || walk.main_read || walk.start;
-        let complete = walk.all_read || walk.start;
+        let through = walk.through();
+        let main_covered = through.main || walk.reaches_start();
+        let complete = through.all || walk.reaches_start();
         let sealed_main = held.iter().any(|(_, h)| h.encrypted && h.root.is_none());
         let sealed_threads: HashSet<&OwnedEventId> = held
             .iter()
@@ -2787,7 +2877,7 @@ impl Book {
             .collect();
         let uncovered = |root: &OwnedEventId| {
             sealed_threads.contains(root)
-                || !(complete || walk.thread_read.contains(root) || walk.at.contains_key(root))
+                || !(complete || through.threads.contains(root) || walk.holds_from(root))
         };
         let sealed = sealed_main || !sealed_threads.is_empty();
         let needs = !complete || sealed;
@@ -2812,13 +2902,14 @@ impl Book {
             hasher.finish()
         };
         // One asked for before the homeserver took a read made here counts
-        // what that read.
+        // what that read. One from before a hole counts nothing of what is
+        // missing there.
         let agrees = own_sync
             || sample.as_ref().is_some_and(|sample| {
                 let head = sample.head.as_ref();
                 !own.sending()
                     && sample.asked >= own.sampled_from()
-                    && (head.is_some_and(|head| walk.at.contains_key(head))
+                    && (head.is_some_and(|head| walk.holds_from(head))
                         && sample.agrees(&reads.slots)
                         || self.samples.settled(&room_id.to_owned(), wish))
             });
@@ -2860,6 +2951,7 @@ impl Book {
                 // not taken up again when the events are unloaded.
                 if memory.last_reads != memory.reads {
                     memory.last = None;
+                    memory.last_by_thread.clear();
                     memory.last_saved = false;
                 }
                 Parts::default()
@@ -2898,11 +2990,14 @@ impl Book {
                 let split = self.samples.splits();
                 let mut known_main = Counts::default();
                 let mut known_threads = Counts::default();
+                let mut known_by_thread: HashMap<&OwnedEventId, Counts> = HashMap::new();
                 for (_, h) in held.iter().filter(|(_, h)| counted(h)) {
                     match &h.root {
                         Some(root) if split => {
                             if uncovered(root) {
                                 known_threads = known_threads.plus(h.pushed);
+                                let known = known_by_thread.entry(root).or_default();
+                                *known = known.plus(h.pushed);
                             }
                         }
                         // Counted with the room's own timeline by a
@@ -2953,6 +3048,26 @@ impl Book {
                 };
                 let parts = Parts { main, threads };
                 memory.last = Some(parts);
+                // A thread with more held than the homeserver counted takes
+                // from what all of them have beyond it: the others show no
+                // more than that.
+                let mut left = threads;
+                memory.last_by_thread = sample
+                    .threads
+                    .iter()
+                    .filter(|(root, _)| split && uncovered(root))
+                    .filter_map(|(root, given)| {
+                        let known = known_by_thread.get(root).copied().unwrap_or_default();
+                        let own = beyond(*given, known);
+                        let own = Unknown {
+                            total: own.total.min(left.total),
+                            highlight: own.highlight.min(left.highlight),
+                        };
+                        left.total -= own.total;
+                        left.highlight -= own.highlight;
+                        (own != Unknown::default()).then(|| (root.clone(), own))
+                    })
+                    .collect();
                 memory.last_saved = used_saved_last;
                 memory.last_reads = estimated_at;
                 parts
@@ -2994,6 +3109,17 @@ impl Book {
             }
         };
 
+        let by_thread: ByThread = if parts.threads == Unknown::default() {
+            ByThread::new()
+        } else {
+            memory
+                .last_by_thread
+                .iter()
+                .filter(|(root, _)| uncovered(root))
+                .map(|(root, unknown)| (root.clone(), *unknown))
+                .collect()
+        };
+
         if sampling
             && agrees
             && stale
@@ -3013,7 +3139,7 @@ impl Book {
         }
         if let Some(sample) = &sample {
             for root in sample.threads.keys() {
-                if !walk.all_read && !walk.thread_read.contains(root) && !notifying.contains(root) {
+                if !through.all && !through.threads.contains(root) && !notifying.contains(root) {
                     notifying.push(root.clone());
                 }
             }
@@ -3062,14 +3188,11 @@ impl Book {
             pending,
             unknown: parts.total(),
             unknown_threads: parts.threads,
+            unknown_by_thread: Arc::new(by_thread),
             server,
             latest_unread: walk.latest_unread.unwrap_or(false),
             notifying: Arc::new(notifying),
-            through: Through {
-                all: walk.all_read,
-                main: walk.all_read || walk.main_read,
-                threads: Arc::new(walk.thread_read),
-            },
+            through,
             rules: rules.clone(),
             provisional,
             marked_unread: None,
@@ -3147,6 +3270,7 @@ impl Counting {
             reads: 0,
             estimated_at: 0,
             unknown_threads: Unknown::default(),
+            unknown_by_thread: Arc::default(),
             whole: false,
             main_whole: false,
             floor: None,
@@ -3171,6 +3295,7 @@ impl Counting {
             && self.reads == other.reads
             && self.estimated_at == other.estimated_at
             && self.unknown_threads == other.unknown_threads
+            && self.unknown_by_thread == other.unknown_by_thread
             && self.whole == other.whole
             && self.main_whole == other.main_whole
             && self.floor == other.floor

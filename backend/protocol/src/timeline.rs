@@ -120,6 +120,12 @@ pub struct EventItem {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
     pub gap_before: bool,
+    /// Replies of the thread may be missing just after this one, the newest
+    /// loaded: a sync skipped part of the room and brought none of them.
+    /// `timeline.fillGap` with this event and `after` loads them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub gap_after: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -529,8 +535,11 @@ pub struct FillGapParams {
     pub focus: Focus,
     /// The Show Hidden Events variant of the timeline.
     pub show_hidden: bool,
-    /// The event of the item marked `gapBefore`.
+    /// The event of the item marked `gapBefore`, or `gapAfter`.
     pub event_id: String,
+    /// The gap is the one after the event (`gapAfter`).
+    #[serde(default)]
+    pub after: bool,
     pub count: u16,
 }
 

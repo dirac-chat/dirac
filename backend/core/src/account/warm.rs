@@ -98,8 +98,8 @@ impl Active {
         // back-pagination below goes on from the oldest loaded event.
         let room = self.room(&params.room_id)?;
         if let Some((cache, _)) = crate::util::room_event_cache(&room).await {
-            super::timeline::fill_newest_gap(
-                &cache,
+            super::gaps::fill_newest_gap(
+                &super::gaps::Gapped::Room(cache),
                 usize::from(SCREENFUL),
                 &self.timelines.gaps_changed,
             )

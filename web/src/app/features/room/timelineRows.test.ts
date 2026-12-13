@@ -834,3 +834,37 @@ test('a gap goes above the next row shown, which neither continues nor groups ac
   ]);
   assert.equal(rows[1].gapBefore, true);
 });
+
+test('a gap after the newest reply goes below the last row shown, above what is being sent', () => {
+  const joined: EventBody = { t: 'membership', userId: '@a:test', change: 'joined', content: {} };
+  const items = [
+    event('@a:test', NOON, picture()),
+    event('@a:test', NOON + 1, picture()),
+    event('@a:test', NOON + 2, joined),
+    event('@a:test', NOON + 3, picture()),
+    event('@a:test', NOON + 4, picture()),
+  ];
+  // Replies may be missing after the membership change, which these settings
+  // leave out; the pictures after it are still being sent.
+  (items[2] as EventItem).gapAfter = true;
+  const hidden = { ...SHOW_ALL, hideMembershipEvents: true };
+  const built = buildRows(items, hidden);
+  assert.deepEqual(
+    built.map((row) => [row.item.id, !!row.gapBefore, !!row.gapAfter, row.collapse]),
+    [
+      [items[0].id, false, false, false],
+      [items[1].id, false, true, true],
+      [items[3].id, false, false, false],
+      [items[4].id, false, false, true],
+    ]
+  );
+  const { rows } = groupImages(built, { inThread: true, previousRoles: NO_ROLES });
+  assert.deepEqual(groupsOf(rows), [
+    [items[0].id, items[1].id],
+    [items[3].id, items[4].id],
+  ]);
+  assert.deepEqual(
+    rows.map((row) => !!row.gapAfter),
+    [true, false]
+  );
+});

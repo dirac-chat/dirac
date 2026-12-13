@@ -26,6 +26,7 @@ pub(crate) mod notification_avatars;
 pub use download::{Budget, MediaDownload, Session, Within};
 #[cfg(test)]
 mod fake;
+mod gaps;
 mod joined;
 mod ledger;
 #[cfg(not(target_family = "wasm"))]

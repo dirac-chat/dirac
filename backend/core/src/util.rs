@@ -4,7 +4,10 @@ use std::{collections::HashMap, pin::Pin};
 
 use dirac_protocol::KeyedOp;
 use futures_util::Stream;
-use matrix_sdk::SendOutsideWasm;
+use matrix_sdk::{
+    SendOutsideWasm,
+    executor::{AbortOnDrop, spawn},
+};
 
 #[cfg(not(target_family = "wasm"))]
 pub type BoxStream<T> = Pin<Box<dyn Stream<Item = T> + Send>>;
@@ -16,6 +19,30 @@ where
     S: Stream + SendOutsideWasm + 'static,
 {
     Box::pin(stream)
+}
+
+/// Runs `work` in a task of its own, which ends with the returned future.
+///
+/// For work a loop keeps beside what it does itself (a set of fetches, say):
+/// a future is only polled while the loop waits for it, and one that was
+/// handed a lock (the state store's connection, say) while the loop waits for
+/// something else keeps it. A sync that holds what the loop waits for and
+/// waits for that lock then never ends, and the whole account stands still.
+pub fn in_own_task<T>(
+    work: impl Future<Output = T> + SendOutsideWasm + 'static,
+) -> impl Future<Output = T> + SendOutsideWasm + 'static
+where
+    T: SendOutsideWasm + 'static,
+{
+    let task = AbortOnDrop::new(spawn(work));
+    async move {
+        match task.await {
+            Ok(done) => done,
+            // The runtime is shutting down.
+            Err(error) if error.is_cancelled() => std::future::pending().await,
+            Err(error) => panic!("work in a task of its own panicked: {error}"),
+        }
+    }
 }
 
 /// The JSON of a raw event or content.
@@ -137,5 +164,61 @@ mod tests {
         assert!(!is_random_id("../x"));
         assert!(!is_random_id("ABC"));
         assert!(!is_random_id("abcdefghijklmnopq"));
+    }
+
+    /// A loop that keeps a fetch beside it waits for what a sync holds, while
+    /// the sync waits for the lock the fetch is next in line for.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn work_in_its_own_task_goes_on_while_its_loop_waits() {
+        use std::{sync::Arc, time::Duration};
+
+        use futures_util::{StreamExt, stream::FuturesUnordered};
+        use tokio::sync::Mutex;
+
+        let connection = Arc::new(Mutex::new(()));
+        let cache = Arc::new(Mutex::new(()));
+        let first = connection.clone().lock_owned().await;
+
+        let mut fetches = FuturesUnordered::new();
+        let wanted = connection.clone();
+        fetches.push(in_own_task(async move {
+            let _connection = wanted.lock().await;
+        }));
+        // The loop looked at its fetch once, which now waits in line.
+        tokio::time::timeout(Duration::from_millis(50), fetches.next())
+            .await
+            .expect_err("the connection is taken");
+
+        let (held, (both, connection)) = (cache.clone(), (cache.clone(), connection.clone()));
+        let holding = held.lock_owned().await;
+        let sync = tokio::spawn(async move {
+            let _cache = holding;
+            let _connection = connection.lock().await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(first);
+
+        let cache = tokio::time::timeout(Duration::from_secs(5), both.lock())
+            .await
+            .expect("the sync let go of the cache");
+        drop(cache);
+        sync.await.unwrap();
+        fetches.next().await.unwrap();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn work_in_its_own_task_ends_with_what_waits_for_it() {
+        let (alive, mut ended) = tokio::sync::mpsc::channel::<()>(1);
+        let work = in_own_task(async move {
+            let _alive = alive;
+            std::future::pending::<()>().await
+        });
+        tokio::task::yield_now().await;
+        drop(work);
+        tokio::time::timeout(std::time::Duration::from_secs(5), ended.recv())
+            .await
+            .expect("the task ended");
     }
 }

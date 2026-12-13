@@ -29,7 +29,7 @@
 //! two writing at once could each put back an older one.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
         Arc, Mutex,
@@ -87,6 +87,9 @@ pub(crate) struct Record {
     /// The threads' part of `unknown`.
     #[serde(default)]
     unknown_threads: (u32, u32),
+    /// The same, thread by thread (`Counting::unknown_by_thread`).
+    #[serde(default)]
+    unknown_by_thread: BTreeMap<OwnedEventId, (u32, u32)>,
     /// The unknown counts of the last sample that counted, by scope.
     parts: Option<((u32, u32), (u32, u32))>,
     server: ServerUnread,
@@ -272,6 +275,11 @@ impl Record {
             pending: counting.pending,
             unknown: pair(counting.unknown),
             unknown_threads: pair(counting.unknown_threads),
+            unknown_by_thread: counting
+                .unknown_by_thread
+                .iter()
+                .map(|(root, beyond)| (root.clone(), pair(*beyond)))
+                .collect(),
             parts: stamp
                 .parts
                 .map(|parts| (pair(parts.main), pair(parts.threads))),
@@ -354,6 +362,12 @@ impl Record {
                 pending: self.pending,
                 unknown: unknown(self.unknown),
                 unknown_threads: unknown(self.unknown_threads),
+                unknown_by_thread: Arc::new(
+                    self.unknown_by_thread
+                        .into_iter()
+                        .map(|(root, beyond)| (root, unknown(beyond)))
+                        .collect(),
+                ),
                 server: self.server,
                 latest_unread: self.latest_unread,
                 notifying: Arc::new(self.notifying),
