@@ -11,6 +11,7 @@ import {
   sizeProblem,
   stackLayout,
   stackProblem,
+  WASM_OPT,
   WASM_STACK,
 } from "./build-backend-web.mjs";
 
@@ -65,6 +66,20 @@ test("the shipped module stays under what the web deployment accepts", () => {
     /Cloudflare Workers, which refuses any file over 25 MiB/
   );
   assert.match(sizeProblem(SHIPPED_LIMIT + 1), /over the 24\.00 MiB/);
+});
+
+test("the shipped backend module goes through a pinned wasm-opt", () => {
+  const { devDependencies } = JSON.parse(
+    readFileSync(join(repoRoot, "web/package.json"), "utf8")
+  );
+  // Another version may write another module, or refuses a flag.
+  assert.match(devDependencies.binaryen, /^\d+\.\d+\.\d+$/);
+  assert.deepEqual(
+    MODULES.filter((m) => m.wasmOpt).map((m) => m.crate),
+    ["dirac-host-web"]
+  );
+  // These make the compressed module, which is what is downloaded, larger.
+  assert.ok(!WASM_OPT.some((flag) => /^-O([s-z2-4]|$)/.test(flag)));
 });
 
 test("each module is named in a refusal, and both are built", () => {

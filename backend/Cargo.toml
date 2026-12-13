@@ -35,11 +35,33 @@ dirac-thumbnails = { path = "thumbnails" }
 [profile.release]
 debug = "line-tables-only"
 
-# The shipped web build: optimized for size, no debug info.
+# The shipped web build: the smallest code, no debug info. One file of the web
+# deployment may not be over 25 MiB, and a browser has to load all of it.
 [profile.wasm-release]
 inherits = "release"
 debug = false
 strip = "debuginfo"
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
+
+# What the time goes into, built for speed: encryption, reading JSON, and
+# lookups.
+[profile.wasm-release.package]
+aes = { opt-level = 3 }
+blake3 = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+curve25519-dalek = { opt-level = 3 }
+ed25519-dalek = { opt-level = 3 }
+hashbrown = { opt-level = 3 }
+hmac = { opt-level = 3 }
+memchr = { opt-level = 3 }
+pbkdf2 = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
+serde_json = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+vodozemac = { opt-level = 3 }
+# The search index as before. SQLite's C is compiled at its crate's level.
+dirac-index = { opt-level = "s" }
+dirac-index-web = { opt-level = "s" }
+libsqlite3-sys = { opt-level = "s" }

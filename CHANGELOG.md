@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- A reply that was deleted while Dirac was away for long goes from the open thread too. Before, it could stay readable there.
+- The Threads list goes on past the 30 newest threads: scroll down and the next ones come. A thread that someone just wrote in is always near the top, however old the message it began with; on some homeservers it could be missing.
+- The web client is a smaller download and takes less room in the browser.
+
 ## [v2.0.0-alpha.6] - 2026-12-13
 
 - On a touch screen, swipe a message to the left to reply to it, in a room or in a thread: the message follows your finger and a reply icon lights up when letting go will reply. Double tap still replies too.
@@ -35,8 +39,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac no longer stands still, with no chat opening and nothing new coming in, when messages arrived at the moment the Threads list, a quoted message or a picture was being loaded.
 - The Threads list comes by itself also when the homeserver could not be reached or refused at first, and each thread shows its message and latest reply as last edited. Before, the list could stay incomplete until something new came in the room.
 - Unread numbers of a chat and its threads are right when many messages were still coming in as Dirac came back. On Synapse, the number could stay too low until the next message.
-- A reply that was deleted while Dirac was away for long goes from the open thread too. Before, it could stay readable there.
-- The Threads list goes on past the 30 newest threads: scroll down and the next ones come. A thread that someone just wrote in is always near the top, however old the message it began with; on some homeservers it could be missing.
 - A message that cannot be decrypted yet shows its chat as unread with a number also when everything before it was read. Before, only a dot could show, until something else happened in the chat.
 - Mark as Read on a single room says so when the homeserver refuses it, with Retry, instead of doing nothing, and no longer waits for a read of the room that is still on its way. When the homeserver limits requests or fails for a moment, it is tried again by itself for up to fifteen seconds, so the room still ends up read.
 - A window left open in front with nobody using it for ten minutes no longer marks what comes as read; it does so as soon as you are back.

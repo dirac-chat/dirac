@@ -7,13 +7,17 @@
 // The search index's module holds SQLite, compiled from C: the build needs
 // clang, with its WebAssembly target (any clang from a distribution has it).
 //
-//   node scripts/build-backend-web.mjs [--fast] [--stack-meter]
+//   node scripts/build-backend-web.mjs [--fast] [--names] [--stack-meter]
 //   node scripts/build-backend-web.mjs --wasm-bindgen-version
 //
-// --fast  skips link-time optimization. The module is several times larger
-//         and somewhat slower, and builds in a fraction of the time. It keeps
-//         the function names a browser shows in stack traces and profiles,
-//         which the shipped build leaves out. For development only.
+// --fast  skips link-time optimization and wasm-opt. The module is several
+//         times larger and somewhat slower, and builds in a fraction of the
+//         time. It keeps the function names a browser shows in stack traces
+//         and profiles, which the shipped build leaves out. For development
+//         only.
+// --names keeps those names in an otherwise shipped build, to read a stack
+//         trace of the shipped module with: its functions have the same
+//         numbers. Never shipped.
 // --stack-meter
 //         builds the backend module to measure its stack: each account
 //         worker writes the most it used to its console, and fails past half
@@ -24,6 +28,7 @@
 // Needs the Rust toolchain named in backend/rust-toolchain.toml (rustup
 // installs it on first use) and the wasm-bindgen command in the version the
 // backend is locked to; the script says how to install it when it is missing.
+// A shipped build also needs the web client's npm packages, for wasm-opt.
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -40,9 +45,36 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  */
 export const SHIPPED_LIMIT = FILE_LIMIT;
 
+/**
+ * What wasm-opt does to the shipped backend module: it folds functions that
+ * are the same, or the same but for a constant, into one, and drops what that
+ * leaves unused. Rust writes thousands of such functions, for each type a
+ * generic one is used with. Its own "optimize for size" is not used: it makes
+ * a module that is larger once compressed, as it is downloaded.
+ */
+export const WASM_OPT = [
+  // What browsers are given already: Rust's own defaults for WebAssembly and
+  // what wasm-bindgen adds.
+  "--enable-bulk-memory",
+  "--enable-multivalue",
+  "--enable-mutable-globals",
+  "--enable-nontrapping-float-to-int",
+  "--enable-reference-types",
+  "--enable-sign-ext",
+  "-O1",
+  "--duplicate-function-elimination",
+  "--remove-unused-module-elements",
+  "--merge-similar-functions",
+];
+
 /** The crates built, each with the module wasm-bindgen writes for it. */
 export const MODULES = [
-  { crate: "dirac-host-web", file: "dirac_host_web", name: "backend module" },
+  {
+    crate: "dirac-host-web",
+    file: "dirac_host_web",
+    name: "backend module",
+    wasmOpt: true,
+  },
   {
     crate: "dirac-index-web",
     file: "dirac_index_web",
@@ -179,7 +211,26 @@ export function wantedWasmBindgen() {
   );
 }
 
-export function buildBackendWeb({ fast = false, stackMeter = false } = {}) {
+/** Rewrites a module with what WASM_OPT names, and leaves out its names. */
+function optimize(module, keepNames) {
+  const wasmOpt = join(repoRoot, "web/node_modules/binaryen/bin/wasm-opt");
+  if (!existsSync(wasmOpt))
+    throw new Error(
+      "wasm-opt is needed and not installed.\nInstall it with: npm ci --prefix web"
+    );
+  console.log("Folding the module's duplicate code; this takes a few minutes.");
+  run(
+    process.execPath,
+    [wasmOpt, module, ...WASM_OPT, ...(keepNames ? ["-g"] : []), "-o", module],
+    repoRoot
+  );
+}
+
+export function buildBackendWeb({
+  fast = false,
+  stackMeter = false,
+  keepNames = fast,
+} = {}) {
   const backend = join(repoRoot, "backend");
   const outDir = join(repoRoot, "web/backend-pkg");
 
@@ -219,7 +270,7 @@ export function buildBackendWeb({ fast = false, stackMeter = false } = {}) {
   );
 
   rmSync(outDir, { recursive: true, force: true });
-  MODULES.forEach(({ file, name }) => {
+  MODULES.forEach(({ file, name, wasmOpt }) => {
     const wasm = join(
       backend,
       "target/wasm32-unknown-unknown",
@@ -230,15 +281,19 @@ export function buildBackendWeb({ fast = false, stackMeter = false } = {}) {
     // The shipped module leaves out the names of its functions: they would
     // be nearly half of it. A panic still logs its message and where in the
     // code it happened; only the stack trace shows function numbers for
-    // names.
-    const names = fast ? [] : ["--remove-name-section"];
+    // names. wasm-opt puts functions in an order that depends on their names,
+    // so it always gets them and leaves them out itself: the numbers are then
+    // the same as in a build that keeps the names.
+    const optimized = wasmOpt && !fast;
+    const names = keepNames || optimized ? [] : ["--remove-name-section"];
     run(
       "wasm-bindgen",
       ["--target", "web", ...names, "--out-dir", outDir, wasm],
       repoRoot
     );
 
-    if (!fast) {
+    if (optimized) optimize(join(outDir, `${file}_bg.wasm`), keepNames);
+    if (!fast && !keepNames) {
       const problem = sizeProblem(
         statSync(join(outDir, `${file}_bg.wasm`)).size,
         SHIPPED_LIMIT,
@@ -265,6 +320,8 @@ if (
       buildBackendWeb({
         fast: process.argv.includes("--fast"),
         stackMeter: process.argv.includes("--stack-meter"),
+        keepNames:
+          process.argv.includes("--fast") || process.argv.includes("--names"),
       });
   } catch (error) {
     console.error(error.message);
