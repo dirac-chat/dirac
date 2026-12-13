@@ -89,7 +89,10 @@ export function windowsFile(path) {
   const name = basename(path.replaceAll('\\', '/'));
   if (name !== 'uninstall.exe' && WINDOWS_FILES.includes(name)) return name;
   if (/\.dll$/i.test(name) || /-setup\.exe$/i.test(name)) return undefined;
-  // makensis hands over the uninstaller under a temporary name.
+  // makensis hands over the uninstaller under a temporary name, never as an .exe.
+  if (/\.exe$/i.test(name)) {
+    throw new Error(`${name} would go into the installer unsigned: list it in scripts/os-signing.mjs and .signpath/app.xml`);
+  }
   return 'uninstall.exe';
 }
 

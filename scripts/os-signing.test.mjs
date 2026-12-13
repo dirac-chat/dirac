@@ -6,7 +6,8 @@ import { delimiter, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
-  assertSameProgram, contentHash, CREDENTIALS, isSigned, plan, windowsConfig, windowsDone, windowsFile, windowsHook,
+  assertSameProgram, contentHash, CREDENTIALS, isSigned, plan, windowsConfig, windowsDone, windowsFile,
+  windowsHook, WINDOWS_FILES,
 } from './os-signing.mjs';
 
 const script = fileURLToPath(new URL('./os-signing.mjs', import.meta.url));
@@ -96,6 +97,19 @@ test("only Dirac's own programs are signed", () => {
     ['D:\\out\\Plugins\\x86-unicode\\additional\\nsis_tauri_utils.dll', undefined],
     ['D:\\bundle\\nsis\\Dirac_2.0.0-rc.1_x64-setup.exe', undefined],
   ]) assert.equal(windowsFile(path), name, path);
+  // A program nobody listed is not taken for the uninstaller.
+  assert.throws(() => windowsFile('D:\\a\\dirac\\src-tauri\\target\\release\\dirac-new.exe'),
+    /dirac-new\.exe would go into the installer unsigned/);
+});
+
+test('every program of the Windows app is listed for signing', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const programs = [...read('src-tauri/Cargo.toml').matchAll(/^\[\[bin\]\]\nname = "([^"]+)"/gm)].map(([, name]) => `${name}.exe`);
+  assert.deepEqual([`${JSON.parse(read('src-tauri/tauri.conf.json')).mainBinaryName}.exe`, ...programs, 'uninstall.exe'], WINDOWS_FILES);
+  const installed = read('scripts/check-windows-install.ps1').match(/^foreach \(\$name in (.+)\) \{$/m)[1];
+  assert.deepEqual([...installed.matchAll(/'([^']+)'/g)].map(([, name]) => name), WINDOWS_FILES);
+  const checked = read('.github/workflows/release.yml').matchAll(/"\$env:RUNNER_TEMP\/signed-app\/([^"]+)"/g);
+  assert.deepEqual([...checked].map(([, name]) => name), WINDOWS_FILES);
 });
 
 test('both passes over the installer: copy the files out, then put the signed ones in', (t) => {
@@ -158,7 +172,7 @@ test("Tauri's sign command is the hook, with absolute paths makensis can use", (
 
 test("SignPath's rules cover the files the workflow sends and hold them to Dirac's name and version", () => {
   const rules = (name) => readFileSync(new URL(`../.signpath/${name}.xml`, import.meta.url), 'utf8');
-  for (const [name, files] of [['app', ['Dirac.exe', 'dirac-thumbnails.exe', 'uninstall.exe']], ['setup', ['Dirac_x64-setup.exe']]]) {
+  for (const [name, files] of [['app', WINDOWS_FILES], ['setup', ['Dirac_x64-setup.exe']]]) {
     const text = rules(name);
     assert.deepEqual([...text.matchAll(/ path="([^"]+)"/g)].map(([, path]) => path), files);
     assert.equal(text.match(/product-name="Dirac" product-version="\$\{version\}"/g).length, 1);

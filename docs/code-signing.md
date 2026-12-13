@@ -28,7 +28,7 @@ Dirac is developed and published by Marduk Institute, LLC, which owns the [dirac
 - Releases are built only by the public [Release workflow](../.github/workflows/release.yml), on GitHub's own runners, from a tagged commit on `master`. No program built on anybody's computer is signed or published.
 - The workflow sends what it built to SignPath, which verifies that the files come from that workflow run of this repository before an approver can have them signed. First the programs the installer holds are signed, then the installer.
 - SignPath signs only files that name Dirac as their product and carry the version of the release: its rules for them are in [.signpath](../.signpath).
-- The workflow compares each signed file with the one it built and stops if anything but the signature differs.
+- The workflow compares each signed file with the one it built and stops if anything but the signature differs. It then installs the signed release and stops if any program or library among the installed files is not signed.
 - The private key of the certificate stays with SignPath. Nobody in the project has it.
 
 ## Other systems

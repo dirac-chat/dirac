@@ -532,9 +532,9 @@ test('without signing credentials the desktop builds are exactly the unsigned on
   }
   // Everything signing adds to the job waits for the credentials.
   const steps = desktopSteps();
-  const added = steps.filter((step) => /SignPath|signpath|unsigned-(?:app|setup)|os-signing|windows-signature|notarize-macos/.test(step)
+  const added = steps.filter((step) => /SignPath|signpath|unsigned-(?:app|setup)|os-signing|windows-signature|windows-install|notarize-macos/.test(step)
     && !step.startsWith('name: Build and sign\n') && !step.startsWith('uses: Swatinem/'));
-  assert.equal(added.length, 9);
+  assert.equal(added.length, 10);
   for (const step of added) {
     assert.match(step, /^        if: env\.SIGN_(?:WINDOWS|MACOS) == 'true'$/m, step.split('\n')[0]);
   }
@@ -573,10 +573,11 @@ test("Windows is signed inside out, and the updater's signature comes last", () 
     return index;
   };
   const order = [
-    'name: Build and sign\n', 'name: The app and its uninstaller are there to be signed\n',
-    'uses: actions/upload-artifact@v7\n        id: unsigned-app\n', 'name: Have SignPath sign the app and its uninstaller\n',
+    'name: Build and sign\n', 'name: The installer\'s programs are there to be signed\n',
+    'uses: actions/upload-artifact@v7\n        id: unsigned-app\n', 'name: Have SignPath sign the installer\'s programs\n',
     'name: Make the installer again, with the signed files\n', 'uses: actions/upload-artifact@v7\n        id: unsigned-setup\n',
     'name: Have SignPath sign the installer\n', 'name: Windows accepts the signatures\n',
+    'name: Everything the installer installs is signed\n',
     'name: Sign the signed installer for the updater\n', 'name: Collect installers and updater payloads\n',
   ].map(at);
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
@@ -591,6 +592,9 @@ test("Windows is signed inside out, and the updater's signature comes last", () 
   }
   // Only a tag's run signs with the release certificate.
   assert.ok(jobs(workflow('release')).get('desktop').includes("github.event_name == 'push' && (vars.SIGNPATH_RELEASE_POLICY || 'release-signing') || (vars.SIGNPATH_TEST_POLICY || 'test-signing')"));
+  // Both passes hold the same programs: "tauri bundle" takes no features from the configuration.
+  const { features } = JSON.parse(readFileSync(new URL('../src-tauri/tauri.windows.conf.json', import.meta.url), 'utf8')).build;
+  assert.ok(steps[at('name: Make the installer again')].includes(` bundle --bundles nsis --features ${features.join(',')} --config `));
   const last = steps[at('name: Sign the signed installer for the updater\n')];
   assert.ok(last.indexOf('os-signing.mjs windows-same') < last.indexOf('signer sign --app-version "$RELEASE_VERSION"'));
   // The unsigned files are not among what is assembled into the release.
