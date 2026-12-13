@@ -40,6 +40,9 @@ mod whereabouts;
 // Messages keep coming while requests hang, are cut or are refused.
 #[path = "live/stall.rs"]
 mod stall;
+// A device that starts again and again.
+#[path = "live/restarts.rs"]
+mod restarts;
 // The runtime of every `#[tokio::test]` here: the apps' (see the module).
 use support::tokio;
 
@@ -21235,7 +21238,7 @@ async fn unread_counts_follow_the_rules() {
     let full = Some((AWAY, AWAY, AWAY, false));
     let mut seen: [Vec<(u64, u64, u64)>; 2] = [Vec::new(), Vec::new()];
     let mut last_seen = None;
-    ui.until("every message written while away to count", |ui| {
+    let caught_up = ui.until("every message written while away to count", |ui| {
         let r = ui.replica(rooms);
         let now = [unread_of(r, &plain), unread_of(r, &secret)];
         for (seen, now) in seen.iter_mut().zip(now) {
@@ -21257,8 +21260,26 @@ async fn unread_counts_follow_the_rules() {
             last_seen = Some(state);
         }
         (now == [full, full] && yard_unread).then_some(())
-    })
-    .await;
+    });
+    let before_giving_up = PATIENCE - std::time::Duration::from_secs(10);
+    if tokio::time::timeout(before_giving_up, caught_up)
+        .await
+        .is_err()
+    {
+        // What tells a count that got stuck from one the homeserver got
+        // wrong itself, and from a list that was not told.
+        let again = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+        pump_for(&mut ui, std::time::Duration::from_secs(2)).await;
+        for room_id in [&plain, &secret] {
+            eprintln!(
+                "shown {:?}, to a new list {:?}, the homeserver itself counts {:?}",
+                unread_of(ui.replica(rooms), room_id),
+                unread_of(ui.replica(again), room_id),
+                restarts::server_count(&homeserver, reader, room_id).await,
+            );
+        }
+        panic!("not every message written while away counts, see above");
+    }
     let caught_up = back.elapsed();
     eprintln!(
         "caught up after {caught_up:?}: plain {:?}, encrypted {:?}",

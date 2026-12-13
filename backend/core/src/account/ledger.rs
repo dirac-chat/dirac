@@ -2852,6 +2852,8 @@ impl Book {
         let mut estimated_at = memory.reads;
         // The homeserver counted fewer than what is held unread.
         let mut short = false;
+        // It counted fewer than what is held unread up to its newest event.
+        let mut wrong = false;
         let parts = match &sample {
             _ if !needs => {
                 // Nothing is estimated: what was estimated before a read is
@@ -2916,6 +2918,19 @@ impl Book {
                     _ if !main_applies => Unknown::default(),
                     Some(given) => {
                         short = given.0 < known_main.notifications;
+                        let head = sample.head.as_ref().and_then(|head| walk.at.get(head));
+                        let up_to_head = held
+                            .iter()
+                            .filter(|(_, h)| counted(h) && (h.root.is_none() || !split))
+                            .filter(|(entry, _)| {
+                                // Not among the events held: older than them.
+                                match (walk.at.get(&entry.id), head) {
+                                    (Some(at), Some(head)) => at >= head,
+                                    _ => true,
+                                }
+                            })
+                            .fold(Counts::default(), |sum, (_, h)| sum.plus(h.pushed));
+                        wrong = given.0 < up_to_head.notifications;
                         beyond(given, known_main)
                     }
                     // Given no counts for it: the last ones stand.
@@ -3080,10 +3095,31 @@ impl Book {
             &counting,
             room_id.as_str(),
         );
-        if counting.floor.is_some() && sampling {
-            // Only until the homeserver has counted the room again.
+        // Until the homeserver has counted the room again. Also when it
+        // counted fewer than the unread messages held up to its newest
+        // event, with history missing before them: that count is wrong or
+        // old, and nothing else would ask for another.
+        if sampling && (counting.floor.is_some() || wrong) {
             self.samples.want_twice(&room_id.to_owned(), wish, short);
         }
+        tracing::debug!(
+            target: "dirac::unread",
+            %room_id,
+            held = counting.entries.len(),
+            needs,
+            agrees,
+            short,
+            wrong,
+            pending,
+            unknown = ?(counting.unknown.total, counting.unknown.highlight),
+            sample = ?sample.as_ref().map(|s| (s.main, s.threads.len(), s.asked)),
+            at_newest = sample.as_ref().map(|s| s.head == walk.newest),
+            start = walk.start,
+            main_read = walk.main_read,
+            all_read = walk.all_read,
+            floor = counting.floor.is_some(),
+            "counted"
+        );
         Some(counting)
     }
 }

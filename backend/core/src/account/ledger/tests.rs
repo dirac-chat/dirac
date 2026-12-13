@@ -1209,6 +1209,74 @@ async fn r4_samples_come_at_most_once_in_a_while() {
     assert_eq!(samples, 1);
 }
 
+/// The requests for samples that the homeserver got so far.
+async fn sample_requests(lab: &Lab) -> Vec<String> {
+    let requests = lab.server.server().received_requests().await.unwrap();
+    requests
+        .iter()
+        .filter(|request| request.url.path() == "/_matrix/client/v3/sync")
+        .filter_map(|request| Some(request.url.query()?.to_owned()))
+        .filter(|query| query.contains("chat.dirac.sample"))
+        .collect()
+}
+
+/// No request for a sample is like one made before the app was started
+/// again: Synapse answers a since-less sync it answered before with its
+/// earlier response for minutes, so a room that got messages while the
+/// device was off was counted as before them, twice, and stayed so.
+#[tokio::test(flavor = "multi_thread")]
+async fn r4_no_sample_is_asked_for_as_before_a_restart() {
+    let mut lab = Lab::on_disk(
+        "ledger-sample-requests",
+        owned_room_id!("!asked:example.org"),
+    )
+    .await;
+    lab.split(true);
+    let one = lab.message("$one");
+    lab.sync_with(vec![one], (0, 0), Some("gap"), None).await;
+    lab.sample("$one", Some((0, 0)), json!({}), vec![]).await;
+    lab.sample("$one", Some((0, 0)), json!({}), vec![]).await;
+    lab.restart().await;
+    lab.split(true);
+    lab.sample("$one", Some((25, 0)), json!({}), vec![]).await;
+    lab.sample("$one", Some((25, 0)), json!({}), vec![]).await;
+    let asked = sample_requests(&lab).await;
+    assert_eq!(asked.len(), 4);
+    let different: std::collections::HashSet<&String> = asked.iter().collect();
+    assert_eq!(different.len(), 4, "asked the same again: {asked:#?}");
+}
+
+/// A sample of fewer than the unread messages held, with history missing
+/// before them, is wrong or old: the room is sampled again until the same
+/// came twice, and counts as that says.
+#[tokio::test]
+async fn r4_a_sample_of_fewer_than_held_is_asked_for_again() {
+    let total = |counting: &Counting| counting.counts.notifications + counting.unknown.total;
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let one = lab.message("$one");
+    lab.sync_with(vec![one], (0, 0), Some("gap"), None).await;
+    lab.sample("$one", Some((0, 0)), json!({}), vec![]).await;
+    assert_eq!(total(&lab.count().await), 1);
+    assert!(lab.sample_wanted(), "no new sample was asked for");
+    lab.sample("$one", Some((25, 0)), json!({}), vec![]).await;
+    assert_eq!(total(&lab.count().await), 25);
+    assert!(!lab.sample_wanted());
+
+    // One that insists is believed: nothing asks for ever.
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let one = lab.message("$one");
+    lab.sync_with(vec![one], (0, 0), Some("gap"), None).await;
+    for _ in 0..2 {
+        lab.sample("$one", Some((0, 0)), json!({}), vec![]).await;
+        assert_eq!(total(&lab.count().await), 1);
+    }
+    lab.sample("$one", Some((0, 0)), json!({}), vec![]).await;
+    lab.count().await;
+    assert!(!lab.sample_wanted(), "asked for again without end");
+}
+
 /// A sample's counts take off every unread message held, also one newer
 /// than its newest event, which the homeserver may have counted already
 /// (Synapse counts at the moment it answers): the room never shows a

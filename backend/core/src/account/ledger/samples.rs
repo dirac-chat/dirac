@@ -28,7 +28,8 @@
 //! counted again with nothing moved, the sample stands as it is
 //! (`Samples::settled`), so that a room never waits for good. What a room
 //! showed with nothing read is only taken back by the same counts given
-//! twice (`Samples::same_twice`): one answer alone can be wrong.
+//! twice (`Samples::same_twice`), and fewer than the unread messages held
+//! here are only believed then: one answer alone can be wrong.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -42,7 +43,7 @@ use std::{
 use matrix_sdk::{
     Client,
     ruma::{
-        OwnedEventId, OwnedRoomId, UInt,
+        OwnedEventId, OwnedRoomId, TransactionId, UInt,
         api::client::{
             filter::{Filter, FilterDefinition, RoomEventFilter, RoomFilter},
             sync::sync_events::{UnreadNotificationsCount, v3},
@@ -152,6 +153,10 @@ pub(crate) struct Samples {
     wake: Notify,
     arrived: broadcast::Sender<OwnedRoomId>,
     nonce: AtomicU64,
+    /// This run's own, in every request beside its number: the numbers
+    /// start over with the app, and Synapse would answer with what it
+    /// counted for the run before (`request`).
+    run: String,
     /// The presence the sample request carries (`presence::own_task`):
     /// offline, which Synapse and Continuwuity take as saying nothing, or on
     /// Tuwunel, which applies it to this device, what the sliding sync says.
@@ -169,6 +174,7 @@ impl Default for Samples {
             wake: Notify::new(),
             arrived: broadcast::channel(1024).0,
             nonce: AtomicU64::new(0),
+            run: TransactionId::new().to_string(),
             presence: Mutex::new(PresenceState::Offline),
             #[cfg(test)]
             answer_held: Mutex::default(),
@@ -414,7 +420,7 @@ impl Samples {
         };
         let presence = self.presence.lock().unwrap().clone();
         let asked = self.nonce.fetch_add(1, Ordering::SeqCst);
-        let request = request(rooms, asked, presence);
+        let request = request(rooms, &self.run, asked, presence);
         let response = client.send(request).await?;
         #[cfg(test)]
         {
@@ -535,14 +541,15 @@ pub(crate) fn own_slots(json: &str, user: &str) -> Vec<Slot> {
 
 /// The sample request for these rooms: a since-less classic sync with no
 /// timeout and presence left as it is (`presence`, see [`Samples`]), for each room its newest event, its
-/// counts by thread and the account's receipts, and nothing else. `nonce`
-/// makes each request differ: Synapse answers a since-less request it
+/// counts by thread and the account's receipts, and nothing else. `run` and
+/// `nonce` make each request differ from every other the device made, also
+/// before the app was started again: Synapse answers a since-less request it
 /// answered before with its earlier response for minutes.
-fn request(rooms: &[OwnedRoomId], nonce: u64, presence: PresenceState) -> v3::Request {
+fn request(rooms: &[OwnedRoomId], run: &str, nonce: u64, presence: PresenceState) -> v3::Request {
     let mut timeline = RoomEventFilter::default();
     timeline.limit = Some(UInt::from(1u32));
     timeline.unread_thread_notifications = true;
-    timeline.not_types = vec![format!("chat.dirac.sample.{nonce}")];
+    timeline.not_types = vec![format!("chat.dirac.sample.{run}.{nonce}")];
     let mut ephemeral = RoomEventFilter::default();
     ephemeral.types = Some(vec!["m.receipt".to_owned()]);
     let mut room = RoomFilter::default();
@@ -580,11 +587,11 @@ mod tests {
         samples.set_presence(PresenceState::Online);
         let presence = samples.presence.lock().unwrap().clone();
         assert_eq!(
-            request(&rooms, 0, presence).set_presence,
+            request(&rooms, "run", 0, presence).set_presence,
             PresenceState::Online
         );
         assert_eq!(
-            request(&rooms, 1, PresenceState::Offline).set_presence,
+            request(&rooms, "run", 1, PresenceState::Offline).set_presence,
             PresenceState::Offline
         );
     }
