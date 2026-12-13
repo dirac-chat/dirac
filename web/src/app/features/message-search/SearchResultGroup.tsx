@@ -200,7 +200,8 @@ function ResultReply({
   const command = useCommand();
   // Read again when the users the account ignores change: nothing of theirs
   // is quoted, all of it again once they are no longer ignored.
-  const ignoredKey = useIgnoredUsers().join('\n');
+  const ignoredUsers = useIgnoredUsers();
+  const ignoredKey = ignoredUsers.join('\n');
   // Read anew each time the result is shown, as the homeserver has it now,
   // as v1.9.3 fetched the quoted message; the last answer stays shown while
   // it is read again, so a group shown again, or a row scrolled back into
@@ -212,12 +213,16 @@ function ResultReply({
     read: () => command('event.item', { roomId, eventId, fresh: true }),
   });
   // A failed read again keeps what is shown, unless the message is gone for
-  // the account (its sender ignored since).
-  const gone = error instanceof BackendError && error.code === 'not_found';
+  // the account, as the backend or the homeserver says, or its sender is
+  // ignored since: that needs no answer.
+  const gone =
+    (error instanceof BackendError &&
+      (error.code === 'not_found' || error.matrix?.status === 404)) ||
+    (!!parent && ignoredUsers.includes(parent.sender));
 
   let quoted: Embedded;
   if (parent && !gone) quoted = { t: 'ready', event: { ...parent, local: false, failed: false } };
-  else if (error) quoted = { t: 'unavailable' };
+  else if (gone || error) quoted = { t: 'unavailable' };
   else quoted = { t: 'loading' };
   return (
     <EmbeddedReply

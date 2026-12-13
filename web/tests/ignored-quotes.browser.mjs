@@ -320,8 +320,8 @@ const run = async () => {
     .getByText('Blocked words from long ago')
     .waitFor(PATIENCE);
 
-  // A search shown again never quotes, from what it read before, a message
-  // deleted meanwhile.
+  // A search shown again keeps what it read before only until the quote is
+  // read again, at once: a message deleted meanwhile does not stay quoted.
   await page.goto(`${base}/#/home/${encodeURIComponent(room)}/`);
   await timeline.getByText('Carl closes the harbor', { exact: true }).waitFor(PATIENCE);
   await ignored.put(
@@ -335,6 +335,9 @@ const run = async () => {
     .locator(`[data-testid="search-result"][data-event-id="${oldAnswer}"]`)
     .locator(`button[data-event-id="${old}"]`);
   await revisited.waitFor(PATIENCE);
+  await eventually(async () => !(await text(revisited)).includes('Blocked words from long ago'), {
+    timeout: 2_000,
+  });
   await stays(
     'a search shown again quotes a deleted message',
     async () => !(await text(revisited)).includes('Blocked words from long ago')
