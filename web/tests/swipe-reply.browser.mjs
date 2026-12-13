@@ -210,13 +210,16 @@ const run = async (page) => {
     assert.equal(far.length, 1, 'one message moves');
     assert.ok(far[0] < -56 && far[0] > -80, `it resists past the threshold: ${far[0]}`);
     assert.equal(await icon.getAttribute('data-armed'), 'true');
+    // It fades in, within a tenth of a second.
+    await eventually(
+      () => icon.locator('span').evaluate((element) => getComputedStyle(element).opacity === '1'),
+      { timeout: 2_000, every: 20 }
+    );
     const look = await icon.locator('span').evaluate((element) => ({
-      opacity: getComputedStyle(element).opacity,
       right: element.getBoundingClientRect().right,
       left: element.getBoundingClientRect().left,
     }));
     const rowBox = await row.boundingBox();
-    assert.equal(look.opacity, '1', 'the icon shows');
     assert.ok(look.left >= rowBox.x + rowBox.width - 2, 'the icon is beside the message');
     assert.ok(look.right <= page.viewportSize().width, 'the icon is on the screen');
     assert.deepEqual(await heights(), before, 'rows moved up or down');

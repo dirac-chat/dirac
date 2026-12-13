@@ -242,7 +242,10 @@ try {
     .getByRole('paragraph')
     .filter({ hasText: 'Could not mark the room as read.' });
   await notice.waitFor(patience);
-  assert.equal(await badge.count(), 1, 'a refused read leaves the room unread');
+  // The count went with the click and comes back with the refusal.
+  await badge.waitFor({ timeout: 2_000 }).catch(() => {
+    throw new Error('a refused read leaves the room unread');
+  });
   refuse = false;
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await notice.waitFor({ state: 'detached', ...patience });

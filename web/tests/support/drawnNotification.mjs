@@ -51,6 +51,23 @@ export const rowsSaying = (dump, text) => {
 };
 
 /**
+ * Opens the shade anew. Android drops a shade that is opened while it still
+ * closes, or draws it without giving it the focus, and then `uiautomator`
+ * reads what is behind. `adb` runs one adb command for the device.
+ */
+export const openShade = async (adb) => {
+  adb('shell', 'cmd statusbar collapse');
+  for (let looked = 0; looked < 30; looked += 1) {
+    /* eslint-disable no-await-in-loop */
+    const shade = adb('shell', 'dumpsys window NotificationShade').toString();
+    if (!shade.includes('isVisible=true')) break;
+    await sleep(100);
+    /* eslint-enable no-await-in-loop */
+  }
+  adb('shell', 'cmd statusbar expand-notifications');
+};
+
+/**
  * Waits until the open shade draws `color`, a whole picture of it, in the
  * notification that says `text`: the picture of its conversation, or with
  * `expand` any in it once it is opened out (each sender's beside what they
@@ -68,19 +85,6 @@ export const pictureDrawn = async (
       maxBuffer: 64 * 1024 * 1024,
       timeout: 30_000,
     });
-  // Android drops a shade that is opened while it still closes, or draws it
-  // without giving it the focus, and then `uiautomator` reads what is behind.
-  const openShade = async () => {
-    adb('shell', 'cmd statusbar collapse');
-    for (let looked = 0; looked < 30; looked += 1) {
-      /* eslint-disable no-await-in-loop */
-      const shade = adb('shell', 'dumpsys window NotificationShade').toString();
-      if (!shade.includes('isVisible=true')) break;
-      await sleep(100);
-      /* eslint-enable no-await-in-loop */
-    }
-    adb('shell', 'cmd statusbar expand-notifications');
-  };
   const deadline = Date.now() + timeout;
   let seen = 'the notification was not in the shade';
   adb('shell', 'input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard');
@@ -90,7 +94,7 @@ export const pictureDrawn = async (
       // Left open between looks, so that a slow device gets to the end of
       // its animations; opened anew now and then, should it have closed.
       if (tried % 4 === 0) {
-        await openShade();
+        await openShade(adb);
       }
       await sleep(1_500);
       const look = () => {

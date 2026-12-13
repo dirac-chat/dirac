@@ -43,7 +43,7 @@ import { writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { createInterface } from 'node:readline';
 import { _android as android } from 'playwright-core';
-import { pictureDrawn } from './support/drawnNotification.mjs';
+import { openShade, pictureDrawn } from './support/drawnNotification.mjs';
 import { continueForNow, device, png, signInPrompt } from './support/homeserver.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { androidDevices } from './support/androidDevice.mjs';
@@ -491,9 +491,8 @@ const tapInShade = async (text) => {
     'the notification in the shade',
     async () => {
       awake();
-      shell('cmd statusbar collapse');
-      shell('cmd statusbar expand-notifications');
-      await sleep(1_000);
+      await openShade(adb);
+      await sleep(1_500);
       shell('uiautomator dump /sdcard/dirac-ui.xml');
       const node = shell('cat /sdcard/dirac-ui.xml')
         .split('<node ')
