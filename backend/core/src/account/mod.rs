@@ -93,12 +93,12 @@ use dirac_protocol::{
     RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt,
     RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
     RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages,
-    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel,
-    TimelineCancelEdit, TimelineEdit, TimelineFillGap, TimelineMarkRead, TimelinePaginate,
-    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment,
-    TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
-    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
-    VerificationRequestUser, VerificationScan, VerificationStartSas,
+    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, ThreadsMore,
+    TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineFillGap, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore,
+    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, Attention, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -369,6 +369,8 @@ pub(crate) struct Active {
     pub calls: call::Calls,
     /// What the last `threads` streams of a few rooms knew, for the next.
     pub kept_threads: threads::KeptThreads,
+    /// The `threads` streams that run.
+    pub thread_listings: threads::Listings,
     /// Who is typing in each room, as the sync last said.
     pub typing_now: room::TypingNow,
     /// Who owns this device's call membership in each room.
@@ -2055,6 +2057,9 @@ impl Inner {
             )),
             Request::TimelineFillGap(p) => op!(reply::<TimelineFillGap>(
                 self.bound(bound).await?.fill_gap(p).await?
+            )),
+            Request::ThreadsMore(p) => op!(reply::<ThreadsMore>(
+                self.bound(bound).await?.more_threads(p).await?
             )),
             Request::TimelineSend(p) => {
                 op!(reply::<TimelineSend>(

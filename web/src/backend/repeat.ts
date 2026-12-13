@@ -61,6 +61,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'auth.logout': 'once',
   'timeline.paginate': 'read',
   'timeline.fillGap': 'read',
+  'threads.more': 'read',
   'timeline.send': byTransaction,
   // Sent with a transaction ID of the backend's own making, a new one each time.
   'timeline.sendConfirmed': 'once',

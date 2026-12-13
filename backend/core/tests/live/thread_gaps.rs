@@ -1229,3 +1229,129 @@ async fn gone(ui: &mut Ui, panel: u32, expected: &[String], deleted: &str) -> St
         );
     }
 }
+
+/// The list of a room's threads goes beyond the homeserver's first page: more
+/// come as the UI asks, until all are there. A thread that was active last is
+/// among the first whatever page the homeserver has it on (some list threads by
+/// the message they start at), and so is what a sync skipped.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_of_threads_goes_on_and_misses_no_active_one() {
+    const THREADS: usize = 75;
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let accounts = accounts_of(&accounts);
+    let mut writer = Writer {
+        client: OtherClient::login(&homeserver, &accounts[0]).await,
+        sent: 0,
+    };
+    let first_dir = data_dir("thread-list-long-first");
+    let first = start(&first_dir).await;
+    let mut ui = Ui::connect(&first);
+    let reader = login(&mut ui, &homeserver, &accounts[1]).await;
+    let rooms = ui
+        .subscribe::<p::Rooms>(Some(&reader), super::Empty {})
+        .await;
+    let room_id = room_with(&mut ui, &reader, &writer, rooms).await;
+    drop(ui);
+    first.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+
+    let mut roots = Vec::new();
+    for index in 0..THREADS {
+        roots.push(writer.say(&room_id, &format!("question {index}")).await);
+    }
+    for (index, root) in roots.iter().enumerate() {
+        writer
+            .reply(&room_id, root, &format!("answer {index}"))
+            .await;
+    }
+    // The oldest is answered once more, then nobody speaks in a thread for
+    // longer than a new device loads by itself.
+    writer.reply(&room_id, &roots[0], "a late answer").await;
+    for index in 0..AWAY {
+        writer.say(&room_id, &format!("later {index}")).await;
+    }
+
+    let dir = data_dir("thread-list-long");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let reader = login(&mut ui, &homeserver, &accounts[1]).await;
+    let rooms = ui
+        .subscribe::<p::Rooms>(Some(&reader), super::Empty {})
+        .await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let room = RoomParams {
+        room_id: room_id.clone(),
+    };
+    ui.subscribe::<p::Timeline>(Some(&reader), live_timeline(&room_id))
+        .await;
+    let threads = ui
+        .subscribe::<p::Threads>(Some(&reader), room.clone())
+        .await;
+    let latest = |r: &super::Replica, root: &str| {
+        summary_text(&r.keyed.get(root)?["latest"]).map(str::to_owned)
+    };
+    let newest: Vec<&String> = roots.iter().rev().take(29).chain([&roots[0]]).collect();
+    let started = Instant::now();
+    ui.wait(threads, "the threads active last", |r| {
+        (newest.iter().all(|root| r.keyed.contains_key(*root))
+            && latest(r, &roots[0]).as_deref() == Some("a late answer"))
+        .then_some(())
+    })
+    .await;
+    let mut counts = vec![ui.replica(threads).keyed.len()];
+    eprintln!("the first {} after {:?}", counts[0], started.elapsed());
+    assert!(counts[0] < THREADS, "not all at once");
+    assert!(!ui.replica(threads).complete, "more are to come");
+    loop {
+        let shown: Vec<String> = ui.replica(threads).keyed.keys().cloned().collect();
+        let more = ui
+            .request::<p::ThreadsMore>(Some(&reader), room.clone())
+            .await;
+        ui.pump_for(Duration::from_millis(200)).await;
+        let now = ui.replica(threads);
+        assert!(
+            shown.iter().all(|root| now.keyed.contains_key(root)),
+            "a thread went"
+        );
+        counts.push(now.keyed.len());
+        if more.reached_end {
+            break;
+        }
+        assert!(counts.len() < 8, "the end never comes: {counts:?}");
+    }
+    eprintln!("listed, ask after ask: {counts:?}");
+    assert_eq!(ui.replica(threads).keyed.len(), THREADS);
+    ui.wait(threads, "the list to be all there is", |r| {
+        (r.complete && r.keyed.len() == THREADS).then_some(())
+    })
+    .await;
+
+    // While away an old thread is answered and a new one starts.
+    leave(&mut ui, &backend).await;
+    writer
+        .reply(&room_id, &roots[1], "answered while away")
+        .await;
+    let new = writer.say(&room_id, "asked while away").await;
+    writer.reply(&room_id, &new, "and answered").await;
+    for index in 0..2 * AWAY {
+        writer.say(&room_id, &format!("much later {index}")).await;
+    }
+    backend.set_background(false);
+    let started = Instant::now();
+    ui.wait(threads, "what a sync skipped", |r| {
+        (latest(r, &roots[1]).as_deref() == Some("answered while away")
+            && latest(r, &new).as_deref() == Some("and answered"))
+        .then_some(())
+    })
+    .await;
+    eprintln!("what a sync skipped after {:?}", started.elapsed());
+    assert_eq!(ui.replica(threads).keyed.len(), THREADS + 1);
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

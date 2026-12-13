@@ -2385,9 +2385,9 @@ call?: RoomCall, favorite: boolean, lowPriority: boolean, };
 
 /**
  * One thread of a room. The `threads` stream is keyed by `rootId` and
- * carries the threads the homeserver lists for the room (its latest page)
- * and every thread the room's events show, each with a reply that is not
- * removed. The UI sorts them.
+ * carries the threads of the homeserver's list that were active last, more of
+ * them with every `threads.more`, and every thread the room's events show,
+ * each with a reply that is not removed. The UI sorts them.
  */
 export type RoomThread = { rootId: string,
 /**
@@ -3110,6 +3110,12 @@ notifications: number,
  */
 mentions: number, };
 
+export type ThreadsListed = {
+/**
+ * The stream has every thread of the room.
+ */
+reachedEnd: boolean, };
+
 export type TimelineItem = { "kind": "virtual", id: string, v: VirtualItem, } | { "kind": "event" } & EventItem;
 
 export type TimelineParams = { roomId: string, focus: Focus,
@@ -3566,6 +3572,7 @@ export interface Commands {
   'auth.logout': { params: Empty; result: Removed };
   'timeline.paginate': { params: PaginateParams; result: Paginated };
   'timeline.fillGap': { params: FillGapParams; result: GapFilled };
+  'threads.more': { params: RoomParams; result: ThreadsListed };
   'timeline.send': { params: SendParams; result: Sent };
   'timeline.sendConfirmed': { params: SendConfirmedParams; result: EventIdResult };
   'timeline.sendAttachment': { params: SendAttachmentParams; result: Sent };
@@ -3748,6 +3755,7 @@ export const COMMANDS = {
   'auth.logout': { scope: 'account' },
   'timeline.paginate': { scope: 'account' },
   'timeline.fillGap': { scope: 'account' },
+  'threads.more': { scope: 'account' },
   'timeline.send': { scope: 'account' },
   'timeline.sendConfirmed': { scope: 'account' },
   'timeline.sendAttachment': { scope: 'account' },

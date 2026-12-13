@@ -429,10 +429,17 @@ pub struct ThreadSummary {
     pub latest: Embedded,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadsListed {
+    /// The stream has every thread of the room.
+    pub reached_end: bool,
+}
+
 /// One thread of a room. The `threads` stream is keyed by `rootId` and
-/// carries the threads the homeserver lists for the room (its latest page)
-/// and every thread the room's events show, each with a reply that is not
-/// removed. The UI sorts them.
+/// carries the threads of the homeserver's list that were active last, more of
+/// them with every `threads.more`, and every thread the room's events show,
+/// each with a reply that is not removed. The UI sorts them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomThread {

@@ -3,9 +3,10 @@
 //!
 //! The threads the room's events show come first: what the event cache
 //! holds when the stream starts, and what arrives after. The homeserver's
-//! list of the room's threads, newest activity first, each root with its
-//! latest reply bundled (`/threads`), joins when it answers; the stream
-//! takes the latest page of it. For a thread the event cache knows, its
+//! list of the room's threads, each root with its latest reply bundled
+//! (`/threads`), joins when it answers: the threads active last, and more as
+//! the UI asks for them (`threads.more`, see [`listing`]). It is read again
+//! after a sync that skipped part of the room. For a thread the event cache knows, its
 //! root and its latest reply are read from there, with their edits and
 //! removals; the homeserver's list stands in for what the cache does not
 //! hold. Whatever the stream asks the homeserver for (the list, a root, a
@@ -15,9 +16,9 @@
 //! The first snapshot is partial: what this device holds, in the event
 //! cache's memory and its store, and what an earlier stream of the room
 //! learned in this run (`KeptThreads`). The UI adds it to what it shows and
-//! removes nothing. Once the homeserver's list answered and nothing more is
-//! asked, a complete snapshot follows, which the UI takes as the list; from
-//! then on the stream sends changes. What could not be asked for is asked
+//! removes nothing. Changes follow. Once the stream has every thread of the
+//! homeserver's list and nothing more is asked, a complete snapshot comes,
+//! which the UI takes as the list. What could not be asked for is asked
 //! again by itself, the list too (`Again`).
 
 use std::{
@@ -29,7 +30,7 @@ use std::{
 use dirac_protocol::{
     BackendError,
     rooms::RoomParams,
-    timeline::{EventSummary, RoomThread, ThreadUnread},
+    timeline::{EventSummary, RoomThread, ThreadUnread, ThreadsListed},
 };
 use eyeball_im::VectorDiff;
 use futures_util::{StreamExt, stream::FuturesUnordered};
@@ -39,14 +40,17 @@ use matrix_sdk::{
     event_cache::{RoomEventCache, RoomEventCacheUpdate},
     room::{IncludeRelations, ListThreadsOptions, RelationsOptions},
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, UInt, api::Direction,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId, UInt, api::Direction,
         events::relation::RelationType, time::Instant,
     },
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
     sleep::sleep,
 };
 use serde_json::{Value, json};
-use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    mpsc, oneshot,
+};
 
 use super::{
     Active,
@@ -56,13 +60,13 @@ use super::{
 };
 use crate::{
     conn::Emitter,
-    error::Result,
+    error::{Context, Result},
     util::{KeyedDiffer, in_own_task, raw_value, room_event_cache},
 };
+use listing::{Listing, More, PageOf};
 
-/// How many threads the stream asks the homeserver for: one page of its
-/// list, the newest.
-const LISTED: u32 = 30;
+mod listing;
+
 /// How many of a thread's newest replies are asked for at a time when every
 /// reply the stream knows of was removed.
 const REFETCHED: u32 = 20;
@@ -112,6 +116,36 @@ impl KeptThreads {
         while kept.len() > KEPT_ROOMS {
             kept.pop_front();
         }
+    }
+}
+
+/// The `threads` streams that run, by room, for `threads.more` to reach them.
+#[derive(Default)]
+pub(crate) struct Listings(Mutex<Vec<(OwnedRoomId, mpsc::UnboundedSender<More>)>>);
+
+impl Listings {
+    /// What is asked of a stream of the room that starts now, until it drops
+    /// the receiver.
+    fn listen(&self, room_id: OwnedRoomId) -> mpsc::UnboundedReceiver<More> {
+        let (asks, asked) = mpsc::unbounded_channel();
+        let mut streams = self.0.lock().unwrap();
+        streams.retain(|(_, stream)| !stream.is_closed());
+        streams.push((room_id, asks));
+        asked
+    }
+
+    /// Asks the room's streams for more. Gives their answers.
+    fn more(&self, room_id: &RoomId) -> Vec<oneshot::Receiver<Result<bool>>> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| id == room_id)
+            .filter_map(|(_, stream)| {
+                let (more, answer) = oneshot::channel();
+                stream.send(more).ok().map(|()| answer)
+            })
+            .collect()
     }
 }
 
@@ -382,8 +416,8 @@ async fn newest_reply(
 /// What the stream asks the homeserver for, beside the stream.
 #[derive(Clone, Debug)]
 enum Job {
-    /// The room's list of threads.
-    List,
+    /// A page of the room's list of threads.
+    List(PageOf),
     /// A root the event cache does not hold.
     Root(OwnedEventId),
     /// The newest replies of a thread that are not removed.
@@ -396,7 +430,8 @@ enum Job {
 
 /// What the homeserver answered to a [`Job`].
 enum Fetched {
-    List(Vec<TimelineEvent>),
+    /// The threads, and the token of the next page.
+    List(Vec<TimelineEvent>, Option<String>),
     Root(OwnedEventId, TimelineEvent),
     Replies(OwnedEventId, Vec<TimelineEvent>),
     /// The thread's root, and the edits found.
@@ -435,7 +470,7 @@ impl Again {
     fn take(&mut self, failed: &Failed) -> bool {
         let after = match replies::failure(&failed.error) {
             Outcome::Retry { after, .. } => after,
-            _ if matches!(failed.job, Job::List | Job::Replies(_)) => None,
+            _ if matches!(failed.job, Job::List(_) | Job::Replies(_)) => None,
             _ => return false,
         };
         let (shortest, longest) = AGAIN_WAITS;
@@ -455,6 +490,15 @@ impl Again {
         let now = Instant::now();
         for waiting in self.0.iter_mut().filter(|waiting| waiting.unreached) {
             waiting.at = waiting.at.min(now);
+        }
+    }
+
+    /// The UI asked for more threads: the list is asked for at once.
+    fn hurry_list(&mut self) {
+        for waiting in &mut self.0 {
+            if matches!(waiting.job, Job::List(_)) {
+                waiting.at = Instant::now();
+            }
         }
     }
 
@@ -489,12 +533,14 @@ async fn fetch(
 
 async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk::Result<Fetched> {
     match job {
-        Job::List => {
+        Job::List(page) => {
             let options = ListThreadsOptions {
-                limit: Some(LISTED.into()),
+                from: page.from.clone(),
+                limit: Some(page.limit.into()),
                 ..Default::default()
             };
-            Ok(Fetched::List(room.list_threads(options).await?.chunk))
+            let page = room.list_threads(options).await?;
+            Ok(Fetched::List(page.chunk, page.prev_batch_token))
         }
         Job::Root(id) => {
             let root = room.load_or_fetch_event(id, None).await?;
@@ -895,11 +941,17 @@ impl Active {
         // What is asked of the homeserver, beside the stream: each in a task
         // of its own, since the stream waits for the event cache meanwhile.
         let mut asked = FuturesUnordered::new();
-        let mut jobs = vec![Job::List];
+        let mut listing = Listing::new(!threads.is_empty());
+        let mut jobs = vec![Job::List(listing.start())];
+        let mut more = self.thread_listings.listen(room.room_id().to_owned());
+        // The last gap a sync left in the room when the list was asked for.
+        let last_gap = async || match self.client.event_cache() {
+            Some(event_cache) => event_cache.last_gap(room.room_id()).await.ok().flatten(),
+            None => None,
+        };
+        let mut gap = last_gap().await;
         // What failed, to be asked again.
         let mut again = Again::default();
-        // Whether the homeserver's list answered.
-        let mut listed = false;
         // Whether the complete snapshot went out.
         let mut complete = false;
         for (root, reply) in held_threads(&cache, STORED_CHUNKS).await {
@@ -946,6 +998,11 @@ impl Active {
                     changes.dirty.extend(unreadable(threads));
                     again.touched();
                     changes.counts = true;
+                    changes.synced = true;
+                }
+                Some(wanted) = more.recv() => {
+                    again.hurry_list();
+                    jobs.extend(listing.more(wanted).map(Job::List));
                 }
                 due = again.due() => {
                     for (job, times) in due {
@@ -965,12 +1022,19 @@ impl Active {
                 }
                 Some(fetched) = asked.next(), if !asked.is_empty() => {
                     match fetched {
-                        Ok(fetched) => {
-                            listed |= matches!(fetched, Fetched::List(_));
-                            take_fetched(fetched, threads, &mut changes);
+                        Ok(Fetched::List(page, next)) => {
+                            let active = threads
+                                .iter()
+                                .map(|(id, known)| (id.clone(), active_at(known)))
+                                .collect();
+                            let (roots, next) = listing.take(page, next, &active);
+                            take_roots(roots, threads, &mut changes);
+                            jobs.extend(next.map(Job::List));
                         }
+                        Ok(fetched) => take_fetched(fetched, threads, &mut changes),
                         Err(failed) => {
                             let retried = again.take(&failed);
+                            let list = matches!(failed.job, Job::List(_));
                             tracing::warn!(
                                 room = %room.room_id(), job = ?failed.job,
                                 error = %failed.error, retried,
@@ -983,6 +1047,16 @@ impl Active {
                                 known.failed = true;
                                 changes.dirty.insert(id);
                             }
+                            // For the moment only: who asked for more waits.
+                            let refused =
+                                !matches!(replies::failure(&failed.error), Outcome::Retry { .. });
+                            if list && refused {
+                                let refused: Result<()> =
+                                    Err(failed.error).context("listing the room's threads");
+                                if let Err(error) = refused {
+                                    listing.refused(&error);
+                                }
+                            }
                         }
                     }
                 }
@@ -993,7 +1067,7 @@ impl Active {
                         known.emptied = false;
                     }
                     changes.dirty.extend(threads.keys().cloned());
-                    jobs.push(Job::List);
+                    jobs.extend(listing.start_again().map(Job::List));
                 }
                 update = queue_update(&mut queue_updates) => match update {
                     Ok(RoomSendQueueUpdate::NewLocalEvent(LocalEcho {
@@ -1034,6 +1108,19 @@ impl Active {
                     return Ok(());
                 }
             }
+            // A sync that skipped part of the room tells nothing of the
+            // threads answered there.
+            if changes.synced {
+                let now = last_gap().await;
+                if now != gap {
+                    gap = now;
+                    jobs.extend(listing.start_again().map(Job::List));
+                }
+            }
+            // Who asked for more hears of it once the threads are out.
+            let (roots, waiting, end) = listing.answer();
+            take_roots(roots, threads, &mut changes);
+            let answers = Answers(waiting, end);
             let Changes {
                 mut dirty,
                 all,
@@ -1041,6 +1128,7 @@ impl Active {
                 counts,
                 replies,
                 pointed,
+                synced: _,
             } = changes;
             gone.extend(removed);
             if all {
@@ -1056,16 +1144,21 @@ impl Active {
             for (root, latest) in pointed {
                 threads.entry(root).or_default().pointed = latest;
             }
-            // Everything is known once the list answered and nothing more
-            // is asked: the UI is told the list is complete.
-            let settles = !complete && listed && jobs.is_empty() && asked.is_empty();
+            // Everything is known once the stream has the whole list and
+            // nothing more is asked: the UI is told the list is complete.
+            let settles = !complete && listing.has_all() && jobs.is_empty() && asked.is_empty();
             if dirty.is_empty() && !counts && !settles {
                 continue;
             }
             let dirty_was_empty = dirty.is_empty();
             let removed_now = hidden(&gone, &queued);
+            dirty.extend(unread.keys().filter(|id| listing.holds(id)).cloned());
             for root_id in dirty {
                 let known = threads.entry(root_id.clone()).or_default();
+                // Read ahead in the homeserver's list, and to be listed now.
+                if let Some(root) = listing.remove(&root_id) {
+                    take_root(known, root);
+                }
                 refresh(&room, &cache, &root_id, known, &removed_now, &mut jobs).await;
             }
             // A reply that came, went or became readable can change what is
@@ -1075,7 +1168,7 @@ impl Active {
             }
             let now = shown(threads, &unread);
             // What refreshing asked for has to come first.
-            if !complete && listed && jobs.is_empty() && asked.is_empty() {
+            if !complete && listing.has_all() && jobs.is_empty() && asked.is_empty() {
                 complete = true;
                 differ.reset(now.clone());
                 emitter.snap(&now.into_iter().map(|(_, t)| t).collect::<Vec<_>>());
@@ -1085,6 +1178,99 @@ impl Active {
             if !ops.is_empty() {
                 emitter.diff(&ops);
             }
+            drop(answers);
+        }
+    }
+
+    /// Has the room's `threads` stream list more threads, and gives whether
+    /// there are no more: see `threads.more`.
+    pub(super) async fn more_threads(&self, params: RoomParams) -> Result<ThreadsListed> {
+        let room = self.room(&params.room_id)?;
+        // The stream may be about to run (it opens again after a reconnect).
+        let mut answers = self.thread_listings.more(room.room_id());
+        let started = Instant::now();
+        while answers.is_empty() && started.elapsed() < STREAM_WAIT {
+            sleep(Duration::from_millis(100)).await;
+            answers = self.thread_listings.more(room.room_id());
+        }
+        let mut reached_end = None;
+        for mut answer in answers {
+            // The homeserver may be out of reach for a while: the wait goes on,
+            // and stirs now and then, as `Beat` wants of a command at work.
+            let end = loop {
+                tokio::select! {
+                    end = &mut answer => break end,
+                    () = sleep(STIR_EVERY) => {}
+                }
+            };
+            // A stream that ended has nothing to say.
+            if let Ok(end) = end {
+                reached_end = Some(end? && reached_end.unwrap_or(true));
+            }
+        }
+        let reached_end = reached_end
+            .ok_or_else(|| BackendError::not_found("the room's threads are not listed"))?;
+        Ok(ThreadsListed { reached_end })
+    }
+}
+
+/// How long `threads.more` waits for the room's stream to run.
+const STREAM_WAIT: Duration = Duration::from_secs(10);
+
+/// How long at most `threads.more` waits without stirring.
+const STIR_EVERY: Duration = Duration::from_secs(20);
+
+/// Tells who asked for more threads, once dropped: at the end of the stream's
+/// turn, whichever way it ends, after the threads went out.
+struct Answers(Vec<More>, bool);
+
+impl Drop for Answers {
+    fn drop(&mut self) {
+        for waiting in self.0.drain(..) {
+            let _ = waiting.send(Ok(self.1));
+        }
+    }
+}
+
+/// When a thread last had a reply, as far as the stream knows.
+fn active_at(known: &Known) -> Option<u64> {
+    [&known.latest, &known.seen]
+        .into_iter()
+        .flatten()
+        .filter_map(|event| raw_value(event.raw()).map(|json| sent_at(&json)))
+        .chain(known.shown.as_ref().map(|shown| shown.ts))
+        .max()
+}
+
+/// Takes in a root as the homeserver's list gave it, with its latest reply.
+fn take_root(known: &mut Known, root: TimelineEvent) {
+    let at = |event: &TimelineEvent| raw_value(event.raw()).map(|json| sent_at(&json));
+    // What an earlier stream of the room kept may be older than the
+    // homeserver's list.
+    if let Some(latest) = root.bundled_latest_thread_event()
+        && replaces(known.latest.as_ref(), &latest)
+        && known
+            .latest
+            .as_ref()
+            .is_none_or(|kept| at(&latest) >= at(kept))
+    {
+        known.latest = Some(latest);
+    }
+    if replaces(known.root.as_ref(), &root) {
+        known.root = Some(root);
+    }
+}
+
+/// Takes in the roots the stream is to list now.
+fn take_roots(
+    roots: Vec<TimelineEvent>,
+    threads: &mut BTreeMap<OwnedEventId, Known>,
+    changes: &mut Changes,
+) {
+    for root in roots {
+        if let Some(id) = root.event_id().map(ToOwned::to_owned) {
+            take_root(threads.entry(id.clone()).or_default(), root);
+            changes.dirty.insert(id);
         }
     }
 }
@@ -1105,29 +1291,7 @@ fn take_fetched(
 ) {
     let at = |event: &TimelineEvent| raw_value(event.raw()).map(|json| sent_at(&json));
     match fetched {
-        Fetched::List(list) => {
-            for root in list {
-                let Some(id) = root.event_id().map(ToOwned::to_owned) else {
-                    continue;
-                };
-                let known = threads.entry(id.clone()).or_default();
-                // What an earlier stream of the room kept may be older than
-                // the homeserver's list.
-                if let Some(latest) = root.bundled_latest_thread_event()
-                    && replaces(known.latest.as_ref(), &latest)
-                    && known
-                        .latest
-                        .as_ref()
-                        .is_none_or(|kept| at(&latest) >= at(kept))
-                {
-                    known.latest = Some(latest);
-                }
-                if replaces(known.root.as_ref(), &root) {
-                    known.root = Some(root);
-                }
-                changes.dirty.insert(id);
-            }
-        }
+        Fetched::List(roots, _) => take_roots(roots, threads, changes),
         Fetched::Root(id, root) => {
             if let Some(known) = threads.get_mut(&id) {
                 if known.root.is_none() {
@@ -1170,6 +1334,8 @@ struct Changes {
     replies: Vec<(OwnedEventId, TimelineEvent)>,
     /// The event cache's summaries of threads: their latest reply.
     pointed: Vec<(OwnedEventId, Option<OwnedEventId>)>,
+    /// A sync may have come.
+    synced: bool,
 }
 
 impl Changes {
@@ -1179,6 +1345,7 @@ impl Changes {
         update: std::result::Result<RoomEventCacheUpdate, RecvError>,
         threads: &BTreeMap<OwnedEventId, Known>,
     ) -> bool {
+        self.synced = true;
         match update {
             Ok(RoomEventCacheUpdate::UpdateTimelineEvents(diffs)) => {
                 for event in diffs.diffs.into_iter().flat_map(events_of) {
@@ -1635,8 +1802,10 @@ mod tests {
     async fn what_failed_is_asked_again() {
         use matrix_sdk::ruma::time::{Duration, Instant};
 
-        use super::{Again, Failed, Job};
+        use super::{Again, Failed, Job, Listing};
         use crate::account::replies::tests::http_error;
+
+        let first = || Listing::default().start();
 
         let failed = |job: Job, times: u32, status: u16, body: Value| Failed {
             job,
@@ -1655,7 +1824,7 @@ mod tests {
         assert!(again.0.is_empty());
         assert!(again.take(&failed(Job::Replies(root.clone()), 1, 403, refused.clone())));
         again.0.clear();
-        assert!(again.take(&failed(Job::List, 1, 404, refused)));
+        assert!(again.take(&failed(Job::List(first()), 1, 404, refused)));
         // The homeserver was reached: a touch does not end the wait.
         again.touched();
         assert!(
@@ -1664,7 +1833,7 @@ mod tests {
             wait(&again)
         );
         let due = again.due().await;
-        assert!(matches!(due[..], [(Job::List, 1)]), "{due:?}");
+        assert!(matches!(due[..], [(Job::List(_), 1)]), "{due:?}");
         assert!(again.0.is_empty());
 
         // The waits grow up to a minute, and the homeserver's own counts.
@@ -1693,7 +1862,7 @@ mod tests {
             .await
             .expect_err("nobody answers");
         let lost = Failed {
-            job: Job::List,
+            job: Job::List(first()),
             times: 10,
             error: matrix_sdk::Error::Http(Box::new(matrix_sdk::HttpError::Reqwest(unreached))),
         };
@@ -1701,7 +1870,10 @@ mod tests {
         assert!(wait(&again) > Duration::from_secs(30), "{:?}", wait(&again));
         again.touched();
         let due = tokio::time::timeout(Duration::from_secs(5), again.due()).await;
-        assert!(matches!(due.as_deref(), Ok([(Job::List, 10)])), "{due:?}");
+        assert!(
+            matches!(due.as_deref(), Ok([(Job::List(_), 10)])),
+            "{due:?}"
+        );
     }
 
     /// The homeserver's list is newer than what an earlier stream of the room
@@ -1736,7 +1908,7 @@ mod tests {
             ("$older", 3, "$new"),
         ] {
             take_fetched(
-                Fetched::List(vec![root_with(listed, ts)]),
+                Fetched::List(vec![root_with(listed, ts)], None),
                 &mut threads,
                 &mut Changes::default(),
             );

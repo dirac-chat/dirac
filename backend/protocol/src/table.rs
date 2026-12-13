@@ -284,6 +284,10 @@ commands! {
     /// in place: they join the timeline between the rows around the gap,
     /// and the mark moves to the first of them while some are still missing.
     "timeline.fillGap" => TimelineFillGap(FillGapParams) -> GapFilled, Account;
+    /// Lists more of a room's threads in its `threads` stream, which has to
+    /// run: those active last before the ones it got from the homeserver so
+    /// far. Answered once they are in the stream.
+    "threads.more" => ThreadsMore(RoomParams) -> ThreadsListed, Account;
     "timeline.send" => TimelineSend(SendParams) -> Sent, Account;
     /// Queues a raw event and waits for the send queue's outcome for it.
     "timeline.sendConfirmed" => TimelineSendConfirmed(SendConfirmedParams) -> EventIdResult, Account;
@@ -729,8 +733,9 @@ streams! {
     "room" => RoomStream(RoomParams) -> Shape::Value, RoomDetails, Account;
     "timeline" => Timeline(TimelineParams) -> Shape::List, TimelineItem, Account;
     /// The threads of a room. The first snapshot is partial: the threads
-    /// the device holds. A complete one follows once the homeserver's list
-    /// answered.
+    /// the device holds. The homeserver's list then adds those active last,
+    /// and `threads.more` more of them; a complete snapshot follows once
+    /// every thread of the list is in.
     "threads" => Threads(RoomParams) -> Shape::Keyed { key: "rootId" }, RoomThread, Account;
     "members" => Members(RoomParams) -> Shape::Keyed { key: "userId" }, Member, Account;
     /// Who spoke in a room lately and whom the account mentioned there in
