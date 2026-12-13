@@ -11,7 +11,9 @@
 // - a switch in the settings;
 // - a collapsed account in the rail;
 // - the account and the room opened last;
-// - any value at all the app stores, and one it removes.
+// - any value at all the app stores, and one it removes;
+// - the theme switched from the system's to the other, from the start's
+//   first frame on (needs ffmpeg, as android.app.mjs's start step does).
 //
 // Same needs as android.app.mjs: the test build installed on the device adb
 // sees (ANDROID_SERIAL), its webview open to the suite, the homeserver
@@ -23,6 +25,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { _android as android } from 'playwright-core';
+import { checkRecreatedActivity } from './support/androidStart.mjs';
 import { continueForNow, device, signInPrompt } from './support/homeserver.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -336,6 +339,76 @@ for (let round = 1; round <= rounds; round += 1) {
   await until('the first account', () => usable(rooms.draft));
 }
 /* eslint-enable no-await-in-loop */
+
+// The theme switched from the system's to the other, in the settings: every
+// frame of the next start is in it, also while the WebView's storage still
+// follows the system.
+const night = /: (yes|no|auto|custom)/.exec(shell('cmd uimode night'))?.[1];
+const adb = (...args) =>
+  execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).toString();
+const shows = (theme) =>
+  until(`the page in the ${theme} theme`, () =>
+    page.evaluate((name) => document.documentElement.classList.contains(name), `${theme}-theme`)
+  );
+try {
+  for (let round = 1; round <= rounds; round += 1) {
+    /* eslint-disable no-await-in-loop */
+    for (const [system, chosen] of [
+      ['light', 'dark'],
+      ['dark', 'light'],
+    ]) {
+      shell(`cmd uimode night ${system === 'dark' ? 'yes' : 'no'}`);
+      await page.evaluate((theme) => {
+        const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+        settings.useSystemTheme = true;
+        settings.themeId = `${theme}-theme`;
+        localStorage.setItem('settings', JSON.stringify(settings));
+        window.location.reload();
+      }, chosen);
+      await sleep(1_000);
+      page = await attach();
+      // Playwright gives the page a light system, unless told not to.
+      await page.emulateMedia({ colorScheme: null });
+      await shows(system);
+      await page.getByTestId('account-tab').waitFor({ state: 'attached', timeout: PATIENCE });
+      if (!(await usable(rooms.draft))) await back();
+      await openGeneral();
+      await switchIn('System Theme').waitFor({ timeout: PATIENCE });
+      // The WebView has written what follows the system for certain.
+      await sleep(8_000);
+      await click(switchIn('System Theme'));
+      await shows(chosen);
+      // At once: after a quiet while the WebView writes a lone change soon.
+      shell(`am force-stop ${pkg}`);
+      await until('the process to end', () => !pid());
+      shell('input keyevent KEYCODE_HOME');
+      await sleep(1_500);
+      checks += 1;
+      await checkRecreatedActivity({
+        adb,
+        serial,
+        pkg,
+        expected: chosen,
+        name: `killed-after-choosing-${chosen}`,
+        shots: process.env.ANDROID_TEST_SCREENSHOTS,
+        launch: () => shell(`am start -n ${pkg}/.MainActivity`),
+      }).catch((error) => {
+        lost.push(error.message);
+        if (!counting) throw error;
+        console.log(`LOST: ${error.message}`);
+      });
+      page = await attach();
+      // The app puts back what the WebView lost with a reload.
+      const lostIt = await page.evaluate(() => window.performance.navigation.type === 1);
+      console.log(`the WebView had ${lostIt ? 'lost' : 'kept'} the choice`);
+    }
+    /* eslint-enable no-await-in-loop */
+  }
+} finally {
+  if (night) shell(`cmd uimode night ${night}`);
+}
 
 await phone.close();
 console.log(

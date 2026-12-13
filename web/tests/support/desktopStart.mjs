@@ -20,6 +20,9 @@ export const START_CASES = [
   // With nothing kept by the app (`forget`), only the page knows the choice:
   // the window may not show before the page has said it.
   { name: 'chosen-dark-nothing-kept', system: 'light', chosen: 'dark', forget: true },
+  // The webview writes its storage late and lost it (`lose`), as when the app
+  // was killed right after the choice: the app's own says the theme.
+  { name: 'chosen-dark-webview-lost', system: 'light', chosen: 'dark', lose: true },
   { name: 'system-light', system: 'light', chosen: undefined },
 ];
 
@@ -73,6 +76,11 @@ export const checkStarts = async ({
     const expected = start.chosen ?? start.system;
     setSystemTheme(start.system);
     if (start.forget) rmSync(kept, { force: true });
+    if (start.lose) {
+      const webview = join(process.env.XDG_DATA_HOME ?? '', identifier, 'localstorage');
+      assert.ok(existsSync(webview), `no storage of the webview at ${webview}`);
+      rmSync(webview, { recursive: true });
+    }
     // eslint-disable-next-line no-await-in-loop
     const recorder = await recordStart();
     try {
@@ -128,7 +136,15 @@ export const checkStarts = async ({
 
     const next = START_CASES[index + 1];
     if (!next) break;
-    // The next start's choice, made as the settings page makes it.
+    // The next start's choice, made as the settings page makes it: by an app
+    // that is up (before that the page still has the webview's own storage,
+    // and what the app kept then replaces it), with the reload once the app
+    // has written it.
+    // eslint-disable-next-line no-await-in-loop
+    await eventually(
+      () => js("return document.querySelector('#root')?.childElementCount > 0 || null"),
+      { what: `${start.name}: the app in its window` }
+    );
     // eslint-disable-next-line no-await-in-loop
     await js(
       `const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
@@ -140,7 +156,10 @@ export const checkStarts = async ({
          delete settings.themeId;
        }
        localStorage.setItem('settings', JSON.stringify(settings));
-       location.reload();`,
+       return Promise.resolve(localStorage.flush?.()).then(() => {
+         setTimeout(() => location.reload());
+         return true;
+       });`,
       next.chosen ?? null
     );
     if (!record) {

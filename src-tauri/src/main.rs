@@ -172,6 +172,16 @@ fn main() {
             })
             .build(),
     );
+    // The theme the app kept, for the page's first paint.
+    #[cfg(desktop)]
+    let builder = match appearance::kept_for_the_page() {
+        Some(script) => builder.plugin(
+            tauri::plugin::Builder::<tauri::Wry>::new("dirac-appearance")
+                .js_init_script(script)
+                .build(),
+        ),
+        None => builder,
+    };
     let builder = builder.plugin(dirac_host_tauri::init(dirac_host_tauri::Options {
         proxy,
         ..Default::default()

@@ -144,6 +144,20 @@ pub fn prepare(config: &mut tauri::Config) {
     }
 }
 
+/// What tells the app's page, before it paints, the theme kept from the last
+/// start (`web/index.html`): the webview writes the page's own storage to
+/// disk late, and may have lost the theme chosen just before the app ended.
+/// None with nothing kept.
+pub fn kept_for_the_page() -> Option<String> {
+    let kept = AT_START.get().copied().flatten()?;
+    Some(page_script(kept.preference))
+}
+
+fn page_script(preference: Preference) -> String {
+    let kept = serde_json::to_string(&preference).expect("two words");
+    format!("window.__diracKeptTheme = {kept};")
+}
+
 /// First in the setup hook: the main window takes the colors of the theme the
 /// page is about to show, then shows. With nothing kept from an earlier
 /// start only the page knows that theme (its own storage holds the user's
@@ -349,6 +363,19 @@ mod tests {
         }
         assert_eq!(read(&dir.join("missing.json")), None);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_page_is_told_the_theme_kept() {
+        assert_eq!(
+            page_script(Preference {
+                when_light: Kind::Dark,
+                when_dark: Kind::Dark,
+            }),
+            r#"window.__diracKeptTheme = {"whenLight":"dark","whenDark":"dark"};"#
+        );
+        let page = include_str!("../../web/index.html");
+        assert!(page.contains("window.__diracKeptTheme"));
     }
 
     fn hex(Color(r, g, b, _): Color) -> String {

@@ -106,6 +106,8 @@ test('the page is listened to on its own origins, in its top frame only', () => 
   assert.match(APPEARANCE, /if \(isMainFrame && data != null\)/);
   assert.match(APPEARANCE, /Color\.parseColor\("#F7F7F7"\)/);
   assert.match(APPEARANCE, /Color\.parseColor\("#1C1C1C"\)/);
+  // Its first paint is told the theme kept, before the page's own scripts.
+  assert.match(APPEARANCE, /addDocumentStartJavaScript\(webView, "window\.__diracKeptTheme = \$kept;", origins\)/);
   // The bars' icons follow the page's theme, not the system's.
   assert.match(APPEARANCE, /SystemBarStyle\.auto\(Color\.TRANSPARENT, Color\.TRANSPARENT, isDark\)/);
   assert.match(APPEARANCE, /setSplashScreenTheme\(theme\)/);

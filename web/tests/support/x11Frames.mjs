@@ -203,11 +203,16 @@ const takeFrame = (pixels, width, height, step) => {
   return { width: columns, height: rows, rgb, light, dark, undrawn };
 };
 
+const pause = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
 /**
- * Starts recording: waits for a window at least `minWidth` by `minHeight` to
- * be mapped (the app is started after this returns), then reads it for
- * `durationMs`. `done` resolves to the frames, each with its time after the
- * window was first seen.
+ * Starts recording, once no such window is left from before: waits for a
+ * window at least `minWidth` by `minHeight` to be mapped (the app is started
+ * after this returns), then reads it for `durationMs`. `done` resolves to the
+ * frames, each with its time after the window was first seen.
  */
 export const recordStart = async ({
   display = process.env.DISPLAY,
@@ -217,8 +222,33 @@ export const recordStart = async ({
   minHeight = 300,
   step = 4,
 } = {}) => {
-  const x = await connect(display);
-  await x.paintRoot((UNDRAWN.r << 16) | (UNDRAWN.g << 8) | UNDRAWN.b);
+  const appWindows = async (server) =>
+    (await server.topLevels()).filter((w) => w.width >= minWidth && w.height >= minHeight);
+  const ready = async () => {
+    const server = await connect(display);
+    try {
+      await server.paintRoot((UNDRAWN.r << 16) | (UNDRAWN.g << 8) | UNDRAWN.b);
+      // The window of the app's last run can outlast its process's name in
+      // the process list on a busy machine: it is not the start to record.
+      const clearBy = Date.now() + waitMs;
+      // eslint-disable-next-line no-await-in-loop
+      while ((await appWindows(server)).length > 0) {
+        if (Date.now() > clearBy) throw new Error(`a window was still mapped after ${waitMs} ms`);
+        // eslint-disable-next-line no-await-in-loop
+        await pause(20);
+      }
+      return server;
+    } catch (error) {
+      server.close();
+      throw error;
+    }
+  };
+  // Xvfb starts over when its last client leaves, as the app just may have,
+  // and drops a connection made in that moment.
+  const x = await ready().catch(async () => {
+    await pause(1_000);
+    return ready();
+  });
   let stopped = false;
   const done = (async () => {
     try {
@@ -228,12 +258,9 @@ export const recordStart = async ({
         if (stopped) return undefined;
         if (Date.now() - started > waitMs) throw new Error(`no window was mapped in ${waitMs} ms`);
         // eslint-disable-next-line no-await-in-loop
-        const windows = (await x.topLevels()).filter(
-          (w) => w.width >= minWidth && w.height >= minHeight
-        );
-        window = windows.at(-1);
+        window = (await appWindows(x)).at(-1);
         // eslint-disable-next-line no-await-in-loop
-        if (!window) await new Promise((resolve) => setTimeout(resolve, 2));
+        if (!window) await pause(2);
       }
       const mappedAt = Date.now();
       const frames = [];

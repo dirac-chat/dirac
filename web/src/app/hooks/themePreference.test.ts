@@ -9,7 +9,7 @@ const html = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8
 const bootstrap = html.match(/<script id="theme-bootstrap">([\s\S]*?)<\/script>/)?.[1];
 assert.ok(bootstrap);
 
-const firstPaintTheme = (settings: string | null, systemTheme: ThemeKind) => {
+const firstPaintTheme = (settings: string | null, systemTheme: ThemeKind, around: object = {}) => {
   const classes = new Set<string>();
   runInNewContext(bootstrap, {
     document: { documentElement: { classList: classes } },
@@ -19,7 +19,7 @@ const firstPaintTheme = (settings: string | null, systemTheme: ThemeKind) => {
         return settings;
       },
     },
-    window: { matchMedia: () => ({ matches: systemTheme === ThemeKind.Dark }) },
+    window: { matchMedia: () => ({ matches: systemTheme === ThemeKind.Dark }), ...around },
   });
   assert.equal(classes.size, 1);
   return [...classes][0];
@@ -88,6 +88,20 @@ cases.forEach(({ name, settings, system, expected }) => {
 test('first paint follows the OS when persisted settings are absent or malformed', () => {
   assert.equal(firstPaintTheme(null, Dark), 'dark-theme');
   assert.equal(firstPaintTheme('{', Light), 'light-theme');
+});
+
+test('at its start the app shows the theme it kept, whatever the webview still holds', () => {
+  const start = (whenLight: ThemeKind, whenDark: ThemeKind) => ({
+    __diracKeptTheme: { whenLight, whenDark },
+    performance: { navigation: { type: 0 } },
+  });
+  const stale = JSON.stringify({ useSystemTheme: false, themeId: 'light-theme' });
+  assert.equal(firstPaintTheme(stale, Light, start(Dark, Dark)), 'dark-theme');
+  assert.equal(firstPaintTheme(null, Dark, start(Light, Light)), 'light-theme');
+  assert.equal(firstPaintTheme(stale, Dark, start(Light, Dark)), 'dark-theme');
+  // A reload shows what was chosen since.
+  const reload = { ...start(Dark, Dark), performance: { navigation: { type: 1 } } };
+  assert.equal(firstPaintTheme(stale, Light, reload), 'light-theme');
 });
 
 test('the deployed policies allow the first-paint script', () => {

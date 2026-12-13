@@ -24,7 +24,13 @@
         // Without storage the OS decides.
       }
       const followsSystem = settings?.useSystemTheme !== false;
+      // The desktop and the Android app kept the theme the page showed last
+      // and say it at their start: the webview writes its storage seconds
+      // late, and one that ended before that still holds the theme before.
+      // A reload finds the storage as the page left it.
+      const kept = window.performance?.navigation.type === 1 ? undefined : window.__diracKeptTheme;
       const darkUnder = (system) => {
+        if (kept) return kept[system ? 'whenDark' : 'whenLight'] === 'dark';
         const id = followsSystem
           ? settings?.[system ? 'darkThemeId' : 'lightThemeId']
           : settings.themeId;

@@ -140,6 +140,7 @@ object Appearance {
   // The webview is created: its background, and the page's word on its theme.
   fun attach(activity: ComponentActivity, webView: WebView, origins: Set<String>) {
     webView.setBackgroundColor(background())
+    tellKept(activity, webView, origins)
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
     WebViewCompat.addWebMessageListener(webView, "diracAppearance", origins) { _, message, _, isMainFrame, _ ->
       val data = message.data
@@ -154,6 +155,18 @@ object Appearance {
         }
       }
     }
+  }
+
+  // The theme kept, for the page's first paint (web/index.html): the WebView
+  // writes the page's storage to disk seconds late, and one whose process
+  // ended before that still holds the theme before the last change.
+  private fun tellKept(activity: ComponentActivity, webView: WebView, origins: Set<String>) {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+    val preferences = activity.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    val kept = JSONObject()
+      .put(WHEN_LIGHT, preferences.getString(WHEN_LIGHT, null) ?: return)
+      .put(WHEN_DARK, preferences.getString(WHEN_DARK, null) ?: return)
+    WebViewCompat.addDocumentStartJavaScript(webView, "window.__diracKeptTheme = $kept;", origins)
   }
 
   fun background(): Int = if (dark) DARK_BACKGROUND else LIGHT_BACKGROUND
