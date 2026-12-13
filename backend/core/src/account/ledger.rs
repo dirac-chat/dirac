@@ -2917,9 +2917,9 @@ impl Book {
         // (something newer than its newest event is held, Synapse's sliding
         // sync counts being placeholders that never move, or the running
         // sync's counts moved), within a while, and only where it counted
-        // more than what is held, or where a message held is not decrypted yet,
-        // which only the homeserver counts: otherwise what comes in is held
-        // and counted.
+        // more than what is held, now or up to its newest event, or where a
+        // message held is not decrypted yet, which only the homeserver counts:
+        // otherwise what comes in is held and counted.
         let stale = sample
             .as_ref()
             .is_some_and(|s| s.head != walk.newest || s.sliding != sliding);
@@ -2945,6 +2945,8 @@ impl Book {
         let mut short = false;
         // It counted fewer than what is held unread up to its newest event.
         let mut wrong = false;
+        // It counted messages missing here that the count does not show.
+        let mut hidden = false;
         let parts = match &sample {
             _ if !needs => {
                 // Nothing is estimated: what was estimated before a read is
@@ -2991,18 +2993,37 @@ impl Book {
                 let mut known_main = Counts::default();
                 let mut known_threads = Counts::default();
                 let mut known_by_thread: HashMap<&OwnedEventId, Counts> = HashMap::new();
-                for (_, h) in held.iter().filter(|(_, h)| counted(h)) {
+                // The same up to the sample's newest event: what it counted
+                // for certain.
+                let head = sample.head.as_ref().and_then(|head| walk.at.get(head));
+                let mut up_to_head = Counts::default();
+                let mut up_to_head_by_thread: HashMap<&OwnedEventId, Counts> = HashMap::new();
+                for (entry, h) in held.iter().filter(|(_, h)| counted(h)) {
+                    let before_head = match (walk.at.get(&entry.id), head) {
+                        (Some(at), Some(head)) => at >= head,
+                        // Not among the events held: older than them.
+                        _ => true,
+                    };
                     match &h.root {
                         Some(root) if split => {
                             if uncovered(root) {
                                 known_threads = known_threads.plus(h.pushed);
                                 let known = known_by_thread.entry(root).or_default();
                                 *known = known.plus(h.pushed);
+                                if before_head {
+                                    let known = up_to_head_by_thread.entry(root).or_default();
+                                    *known = known.plus(h.pushed);
+                                }
                             }
                         }
                         // Counted with the room's own timeline by a
                         // homeserver that does not count threads apart.
-                        _ => known_main = known_main.plus(h.pushed),
+                        _ => {
+                            known_main = known_main.plus(h.pushed);
+                            if before_head {
+                                up_to_head = up_to_head.plus(h.pushed);
+                            }
+                        }
                     }
                 }
                 let beyond = |given: (u32, u32), known: Counts| Unknown {
@@ -3013,20 +3034,12 @@ impl Book {
                     _ if !main_applies => Unknown::default(),
                     Some(given) => {
                         short = given.0 < known_main.notifications;
-                        let head = sample.head.as_ref().and_then(|head| walk.at.get(head));
-                        let up_to_head = held
-                            .iter()
-                            .filter(|(_, h)| counted(h) && (h.root.is_none() || !split))
-                            .filter(|(entry, _)| {
-                                // Not among the events held: older than them.
-                                match (walk.at.get(&entry.id), head) {
-                                    (Some(at), Some(head)) => at >= head,
-                                    _ => true,
-                                }
-                            })
-                            .fold(Counts::default(), |sum, (_, h)| sum.plus(h.pushed));
                         wrong = given.0 < up_to_head.notifications;
-                        beyond(given, known_main)
+                        let main = beyond(given, known_main);
+                        // Messages that came after the sample take the place
+                        // of missing ones it counted.
+                        hidden = beyond(given, up_to_head).above(main);
+                        main
                     }
                     // Given no counts for it: the last ones stand.
                     None => {
@@ -3063,6 +3076,8 @@ impl Book {
                             total: own.total.min(left.total),
                             highlight: own.highlight.min(left.highlight),
                         };
+                        let known = up_to_head_by_thread.get(root).copied().unwrap_or_default();
+                        hidden |= beyond(*given, known).above(own);
                         left.total -= own.total;
                         left.highlight -= own.highlight;
                         (own != Unknown::default()).then(|| (root.clone(), own))
@@ -3123,7 +3138,10 @@ impl Book {
         if sampling
             && agrees
             && stale
-            && (sealed || parts.main != Unknown::default() || parts.threads != Unknown::default())
+            && (sealed
+                || hidden
+                || parts.main != Unknown::default()
+                || parts.threads != Unknown::default())
         {
             self.samples.want(&room_id.to_owned(), wish, false);
         }

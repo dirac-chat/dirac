@@ -788,10 +788,16 @@ impl Ui {
             .await;
         match done {
             Some(value) => value,
-            None => panic!(
-                "timed out waiting for: {what}; the stream's value is {}",
-                self.replica(id).value
-            ),
+            None => {
+                let replica = self.replica(id);
+                panic!(
+                    "timed out waiting for: {what}; the stream's value is {}, its list {}, \
+                     its entries {}",
+                    replica.value,
+                    serde_json::json!(replica.list),
+                    serde_json::json!(replica.keyed),
+                )
+            }
         }
     }
 }

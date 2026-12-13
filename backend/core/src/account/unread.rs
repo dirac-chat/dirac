@@ -1251,6 +1251,13 @@ pub(crate) struct Unknown {
     pub highlight: u32,
 }
 
+impl Unknown {
+    /// Whether it counts anything the other does not.
+    pub(super) fn above(self, other: Unknown) -> bool {
+        self.total > other.total || self.highlight > other.highlight
+    }
+}
+
 /// Adds what is unknown to a room's counts after its rules, as v1.9.3 did:
 /// the room's regular level decides whether the unknown messages show in
 /// its count and whether they ping (a sound, or a counted message in a

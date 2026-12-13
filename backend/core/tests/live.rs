@@ -12505,6 +12505,19 @@ async fn a_thread_keeps_its_replies_together() {
             },
         )
         .await;
+    // As the client does where a thread shows nothing yet: a root that a sync
+    // brought before the thread was opened comes with its history.
+    ui.request::<p::TimelinePaginate>(
+        Some(&heidi),
+        PaginateParams {
+            room_id: room_id.clone(),
+            focus: thread.clone(),
+            show_hidden: false,
+            dir: Direction::Back,
+            count: 50,
+        },
+    )
+    .await;
     ui.request::<p::TimelineSend>(Some(&heidi), send(thread.clone(), "a boat"))
         .await;
     ui.wait(thread_timeline, "the thread with its reply", |r| {

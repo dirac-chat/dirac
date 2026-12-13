@@ -2141,6 +2141,67 @@ async fn r4_what_a_shown_room_misses_counts_as_the_homeserver_counted_it() {
     assert!(counting.unknown_by_thread.is_empty());
 }
 
+/// The homeserver counted the room while messages were still coming in, and
+/// the next sync skipped a part of it: what came after that sample is more
+/// than what is missing, so that nothing seems to be, and the room is sampled
+/// again, its own timeline and its threads alike.
+#[tokio::test]
+async fn r4_a_sample_from_the_middle_of_what_a_sync_skipped_is_not_the_last() {
+    for threaded in [true, false] {
+        let message = |lab: &mut Lab, id: &str| {
+            if threaded {
+                lab.reply(id, "$root")
+            } else {
+                lab.message(id)
+            }
+        };
+        let given = |total: u64| {
+            if threaded {
+                (Some((0, 0)), json!({ "$root": [total, 0] }))
+            } else {
+                (Some((total, 0)), json!({}))
+            }
+        };
+        let room = async || {
+            let mut lab = Lab::with_join(false).await;
+            lab.split(true);
+            let events = ["$three", "$four", "$five", "$six"]
+                .map(|id| message(&mut lab, id))
+                .to_vec();
+            lab.sync_with(events, (0, 0), Some("older"), None).await;
+            lab
+        };
+        let lab = room().await;
+        // Two are missing, and this counted them, but not the last three.
+        let (main, threads) = given(3);
+        lab.sample("$three", main, threads, vec![]).await;
+        let counting = lab.count().await;
+        assert!(!counting.pending);
+        assert_eq!(ids(&counting).len(), 4);
+        assert_eq!(counting.unknown, Unknown::default());
+        assert!(
+            lab.sample_wanted(),
+            "threaded {threaded}: what is missing stays uncounted"
+        );
+        let (main, threads) = given(6);
+        lab.sample("$six", main, threads, vec![]).await;
+        let counting = lab.count().await;
+        assert_eq!(counting.unknown.total, 2, "threaded {threaded}");
+        assert!(!lab.sample_wanted(), "it is asked for ever");
+
+        // Nothing is missing that a sample counted: a message that comes
+        // after it is held and counted, and nothing is asked.
+        let mut lab = room().await;
+        let (main, threads) = given(4);
+        lab.sample("$six", main, threads, vec![]).await;
+        assert_eq!(lab.count().await.unknown, Unknown::default());
+        let seven = message(&mut lab, "$seven");
+        lab.sync(vec![seven], (0, 0)).await;
+        assert_eq!(lab.count().await.unknown, Unknown::default());
+        assert!(!lab.sample_wanted(), "asked though nothing is missing");
+    }
+}
+
 /// Replies a sync skipped, which nothing here holds, count for their thread
 /// as the homeserver counted them: beside the ones held, also while the room
 /// is sampled again and after a restart, until the thread is read.
