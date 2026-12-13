@@ -440,16 +440,17 @@ impl Filler {
     }
 }
 
-/// Keeps the summaries of a room's threads (their counts and latest replies)
-/// right after a sync that skipped part of the room, while the room is shown:
-/// the homeserver is asked for them again. See
-/// `EventCache::refresh_thread_summaries`.
-pub(super) struct SummaryRefresh {
+/// Keeps what a room shows of before a sync that skipped part of it right, while
+/// the room is shown: the homeserver is asked what was deleted there, which
+/// nothing that came tells of, and for the summaries of the room's threads
+/// (their counts and latest replies). See `EventCache::read_skipped_deletions`
+/// and `EventCache::refresh_thread_summaries`.
+pub(super) struct CatchUp {
     wake: Arc<Notify>,
     _task: AbortOnDrop<()>,
 }
 
-impl SummaryRefresh {
+impl CatchUp {
     pub(super) fn start(client: &Client, room_id: &RoomId, mut retry: Retry) -> Self {
         let wake = Arc::new(Notify::new());
         let woken = wake.clone();
@@ -459,15 +460,23 @@ impl SummaryRefresh {
             let Some(event_cache) = client.event_cache() else {
                 return;
             };
-            loop {
-                while let Err(error) = event_cache
+            // What was deleted first: the homeserver's counts are without it.
+            let catch_up = async || {
+                let read = event_cache
+                    .read_skipped_deletions(&room_id)
+                    .await
+                    .context("reading what was deleted");
+                let counted = event_cache
                     .refresh_thread_summaries(&room_id)
                     .await
-                    .context("counting the threads' replies")
-                {
+                    .context("counting the threads' replies");
+                read.and(counted)
+            };
+            loop {
+                while let Err(error) = catch_up().await {
                     tracing::debug!(
                         room = %room_id, %error.message,
-                        "could not count the threads' replies again; trying again"
+                        "could not catch up with what a sync skipped; trying again"
                     );
                     retry.wait(&error).await;
                 }

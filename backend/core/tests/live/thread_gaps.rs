@@ -79,6 +79,28 @@ impl Writer {
     }
 }
 
+impl Writer {
+    async fn redact(&mut self, room_id: &str, event_id: &str) {
+        self.sent += 1;
+        let txn = format!("thread-gap-{}-{}", std::process::id(), self.sent);
+        json_of(
+            self.client
+                .http
+                .put(format!(
+                    "{}/_matrix/client/v3/rooms/{room_id}/redact/{event_id}/{txn}",
+                    self.client.homeserver
+                ))
+                .bearer_auth(&self.client.token)
+                .header("Content-Type", "application/json")
+                .body("{}")
+                .send()
+                .await
+                .expect("the writer can delete"),
+        )
+        .await;
+    }
+}
+
 fn accounts_of(accounts: &[super::TestAccount]) -> &[super::TestAccount] {
     assert!(
         accounts.len() >= THREAD_GAP_ACCOUNTS.end,
@@ -1100,4 +1122,110 @@ async fn a_list_of_threads_that_could_not_be_asked_for_comes_by_itself() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reply that was deleted while the device was away reads as deleted once
+/// it is back, though no sync tells of the deletion: one the open thread
+/// showed, one that came and went while away, and one in a thread opened
+/// later, also after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_deleted_in_what_a_sync_skipped_does_not_stay() {
+    let Some((homeserver, _)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("thread-gap-deletion");
+    let mut scene = Scene::new(&dir, &homeserver, &homeserver).await;
+    let panel = scene.open.panel.unwrap();
+    let id_of = |ui: &Ui, text: &str| {
+        messages(&ui.replica(panel).list)
+            .into_iter()
+            .find(|(_, body)| *body == text)
+            .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+            .expect("the reply shows")
+    };
+    let open_one = id_of(&scene.ui, "before 1");
+    let later_one = id_of(&scene.ui, "before 3");
+    let rows = scene.ui.replica(panel).list.len();
+
+    // Deleted among what the sync skips, the thread open.
+    leave(&mut scene.ui, &scene.backend).await;
+    scene.writer.redact(&scene.room_id, &open_one).await;
+    let room_id = scene.room_id.clone();
+    let root = scene.open.root.clone();
+    let short_lived = scene.writer.reply(&room_id, &root, "short-lived").await;
+    scene.writer.redact(&room_id, &short_lived).await;
+    scene.write_away(25).await;
+    scene.backend.set_background(false);
+    scene.said.retain(|text| text != "before 1");
+    let log = gone(&mut scene.ui, panel, &scene.said, "before 1").await;
+    eprintln!("deleted with the thread open:\n{log}");
+    assert!(
+        scene.ui.replica(panel).list.len() >= rows,
+        "no row goes: a deleted reply keeps its place"
+    );
+
+    // Deleted with the thread closed and the app not running.
+    scene.ui.unsubscribe(panel);
+    let Scene {
+        backend,
+        ui,
+        reader,
+        mut writer,
+        open,
+        mut said,
+        ..
+    } = scene;
+    drop(ui);
+    backend.shutdown().await;
+    writer.redact(&room_id, &later_one).await;
+    for index in 0..AWAY {
+        let text = format!("stopped {index}");
+        writer.reply(&room_id, &open.root, &text).await;
+        said.push(text);
+    }
+    said.retain(|text| text != "before 3");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let rooms = ui
+        .subscribe::<p::Rooms>(Some(&reader), super::Empty {})
+        .await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    ui.subscribe::<p::Timeline>(Some(&reader), live_timeline(&room_id))
+        .await;
+    let panel = ui
+        .subscribe::<p::Timeline>(Some(&reader), thread_of(&room_id, &open.root))
+        .await;
+    page_to_start(&mut ui, &reader, &room_id, &open.root).await;
+    let log = gone(&mut ui, panel, &said, "before 3").await;
+    eprintln!("deleted while the app was not running:\n{log}");
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Follows an open thread until it shows `expected` and nothing else, and
+/// gives how long the deleted reply still showed after the rest was there.
+async fn gone(ui: &mut Ui, panel: u32, expected: &[String], deleted: &str) -> String {
+    let started = Instant::now();
+    let mut whole = None;
+    loop {
+        ui.pump(Duration::from_millis(50)).await;
+        let shown = texts(&ui.replica(panel).list);
+        if whole.is_none() && expected.iter().all(|text| shown.contains(text)) {
+            whole = Some(started.elapsed());
+        }
+        if shown == expected {
+            return format!(
+                "every reply after {whole:?}, the deleted one gone after {:?}",
+                started.elapsed()
+            );
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(40),
+            "every reply after {whole:?}; the deleted one still shows: {}; shown {shown:?}",
+            shown.iter().any(|text| text == deleted),
+        );
+    }
 }

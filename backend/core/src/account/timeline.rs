@@ -61,7 +61,7 @@ use tokio::sync::watch;
 use super::{
     Active,
     gaps::{
-        Filler, Gapped, Gaps, GapsChanged, Retry, Shown, SummaryRefresh, fill_newest_gap,
+        CatchUp, Filler, Gapped, Gaps, GapsChanged, Retry, Shown, fill_newest_gap,
         fill_until_answered,
     },
     ledger::{Scope, ThreadView},
@@ -1540,11 +1540,10 @@ impl Active {
             (Focus::Thread { .. }, _, Some((thread, _))) => Some(Gapped::Thread(thread.clone())),
             _ => None,
         };
-        // After a sync that skipped part of the room, the counts and latest
-        // replies that the thread roots show are asked for again.
-        let summaries = matches!(params.focus, Focus::Live).then(|| {
-            SummaryRefresh::start(&self.client, room.room_id(), Retry::new(self.reached()))
-        });
+        // After a sync that skipped part of the room: what was deleted there,
+        // and the counts and latest replies that the thread roots show.
+        let catch_up = matches!(params.focus, Focus::Live)
+            .then(|| CatchUp::start(&self.client, room.room_id(), Retry::new(self.reached())));
         let _showing = self.timelines.shown.show(room.room_id(), &params.focus);
         let mut gaps_changed = self.timelines.gaps_changed.subscribe();
         let (mut items, mut diffs) = timeline.subscribe().await;
@@ -1648,16 +1647,16 @@ impl Active {
                             if update.diffs.is_empty() =>
                         {
                             filler.follow(&inner_gaps().await, || self.reached());
-                            if let Some(summaries) = &summaries {
-                                summaries.wake();
+                            if let Some(catch_up) = &catch_up {
+                                catch_up.wake();
                             }
                             continue;
                         }
                         Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update)) => {
-                            if let Some(summaries) = &summaries
+                            if let Some(catch_up) = &catch_up
                                 && matches!(update.origin, EventsOrigin::Sync)
                             {
-                                summaries.wake();
+                                catch_up.wake();
                             }
                             let redacted: HashSet<String> = update
                                 .diffs
