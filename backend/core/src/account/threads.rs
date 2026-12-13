@@ -891,6 +891,7 @@ impl Active {
             hidden.extend(queued.values().cloned());
             hidden
         };
+        let mut ignore_changes = self.client.subscribe_to_ignore_user_list_changes();
         // What is asked of the homeserver, beside the stream: each in a task
         // of its own, since the stream waits for the event cache meanwhile.
         let mut asked = FuturesUnordered::new();
@@ -984,6 +985,15 @@ impl Active {
                             }
                         }
                     }
+                }
+                // A homeserver can leave out what ignored users wrote: a
+                // thread with nothing else had no reply to show until now.
+                Some(_) = ignore_changes.next() => {
+                    for known in threads.values_mut() {
+                        known.emptied = false;
+                    }
+                    changes.dirty.extend(threads.keys().cloned());
+                    jobs.push(Job::List);
                 }
                 update = queue_update(&mut queue_updates) => match update {
                     Ok(RoomSendQueueUpdate::NewLocalEvent(LocalEcho {
