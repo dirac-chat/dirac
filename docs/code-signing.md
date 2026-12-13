@@ -4,11 +4,9 @@ This page says who signs Dirac's programs, what the signatures mean and how a re
 
 ## Windows
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+**Windows releases are not signed.** Windows warns before it runs the installer, and starts over with every version, because the file is all it can know an unsigned program by. [README.md](../README.md#windows-the-installer-is-not-signed) says what you see and how to check the file you downloaded. Do not trust a Dirac installer that says it is signed by anyone: there is none.
 
-This is being set up, and SignPath Foundation has not accepted the project yet: **Windows releases made so far are not signed**, and Windows warns before it runs them. Once it is in place, the installer, the app, the small program beside it that makes thumbnails and the uninstaller each carry a signature whose publisher is SignPath Foundation, and the notes of every signed release link to this page. The libraries that the installer brings along from [NSIS](https://nsis.sourceforge.io/) are not Dirac's and are not signed in its name.
-
-To check a download, open the file's Properties and look at Digital Signatures, or run `Get-AuthenticodeSignature` on it in PowerShell. Do not trust a file that says it is signed by anyone else.
+A signature needs a certificate from an authority that has checked the publisher. SignPath Foundation, which signs open source projects for free, takes only projects that are already established, and Dirac is too new for that. Until there is a certificate this page is about the releases as they are; when there is one, it will name the publisher to look for before the first signed release comes out.
 
 ## Team roles
 
@@ -19,17 +17,14 @@ Dirac is developed and published by Marduk Institute, LLC, which owns the [dirac
 | Committers and reviewers | [Members of dirac-chat](https://github.com/orgs/dirac-chat/people) |
 | Approvers | [Owners of dirac-chat](https://github.com/orgs/dirac-chat/people?query=role%3Aowner) |
 
-- Committers may change the source code. Everyone in the team has to use multi-factor authentication for both GitHub and SignPath.
+- Committers may change the source code. Everyone in the team has to use multi-factor authentication for GitHub, and for whatever signs the releases once something does.
 - A change from anyone else comes as a pull request, and a member reviews all of it, build scripts and workflows included, before it is merged. [CONTRIBUTING.md](../CONTRIBUTING.md) describes how.
-- An approver approves each signing request by hand, for one release at a time, after checking that it comes from that release's run.
+- An approver gives the word for every release, and would approve every signature: one release at a time, after checking that it comes from that release's run.
 
 ## How a release is built
 
 - Releases are built only by the public [Release workflow](../.github/workflows/release.yml), on GitHub's own runners, from a tagged commit on `master`. No program built on anybody's computer is signed or published.
-- The workflow sends what it built to SignPath, which verifies that the files come from that workflow run of this repository before an approver can have them signed. First the programs the installer holds are signed, then the installer.
-- SignPath signs only files that name Dirac as their product and carry the version of the release: its rules for them are in [.signpath](../.signpath).
-- The workflow compares each signed file with the one it built and stops if anything but the signature differs. It then installs the signed release and stops if any program or library among the installed files is not signed.
-- The private key of the certificate stays with SignPath. Nobody in the project has it.
+- The workflow can have its Windows programs signed by SignPath, and that part of it is switched off. Switched on, it sends what it built there, first the programs the installer holds and then the installer, compares each signed file with the one it built, and stops if anything but the signature differs or if any program among the installed files is not signed. The rules for what may be signed are in [.signpath](../.signpath).
 
 ## Other systems
 
@@ -47,4 +42,4 @@ If you choose to open Dirac in browser tabs as well, it makes a certificate for 
 
 ## Reporting a problem
 
-If a file signed for Dirac does something it should not, report it as [SECURITY.md](../SECURITY.md) describes. You can also write to SignPath at support@signpath.io.
+If a Dirac download, or a file that says it is one, does something it should not, report it as [SECURITY.md](../SECURITY.md) describes.

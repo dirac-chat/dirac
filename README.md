@@ -17,9 +17,11 @@ Use the web app at [app.dirac.chat](https://app.dirac.chat), or install the late
 
 The desktop apps update themselves through the built-in updater. macOS builds are not yet signed with an Apple Developer ID, so macOS blocks the first launch until you allow the app under System Settings > Privacy & Security.
 
-### Code signing policy
+### Windows: the installer is not signed
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). This is being set up and SignPath Foundation has not accepted the project yet: Windows builds are not signed, so Windows warns before it runs the installer. [docs/code-signing.md](docs/code-signing.md) has the policy: who approves a signature, how a release is built and what the signature means.
+Dirac is a new project and its Windows installer carries no publisher's signature yet. Windows therefore shows "Windows protected your PC" the first time you run it. If you downloaded it from this page, choose More info, then Run anyway. Windows 11 computers with Smart App Control switched on block it without that choice; use the [web app](https://app.dirac.chat) there.
+
+To check the file first, compare its SHA-256 with the one GitHub shows beside it on the [release page](https://github.com/dirac-chat/dirac/releases/latest): `Get-FileHash Dirac_x64-setup.exe` in PowerShell prints it. [docs/code-signing.md](docs/code-signing.md) says how a release is built and who may sign it.
 
 ## Features
 
