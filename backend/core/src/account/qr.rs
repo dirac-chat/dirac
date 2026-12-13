@@ -1028,6 +1028,8 @@ impl Inner {
     ) -> std::result::Result<Arc<Discovered>, Failed> {
         self.discover(DiscoverParams {
             server: server.to_owned(),
+            // Found out on its own for each kind of code.
+            without_qr: Some(true),
         })
         .await?;
         Ok(self.discovered(server)?)

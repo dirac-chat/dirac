@@ -2761,7 +2761,7 @@ impl Inner {
             }
         }
         let oauth = probe.oauth().server_metadata().await.is_ok();
-        let qr_login = if oauth && sliding_sync {
+        let qr_login = if oauth && sliding_sync && params.without_qr != Some(true) {
             // One that cannot say right now offers what it did before.
             super::qr::support(&probe).await.unwrap_or_else(|_| {
                 let before = self.discovered(&params.server).ok()?;
@@ -5050,9 +5050,10 @@ pub(super) mod tests {
         );
         let looked_up = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            account
-                .inner
-                .discover(DiscoverParams { server: homeserver }),
+            account.inner.discover(DiscoverParams {
+                server: homeserver,
+                ..Default::default()
+            }),
         )
         .await
         .expect("the lookup waited out the limit");
@@ -5098,6 +5099,7 @@ pub(super) mod tests {
             .inner
             .discover(DiscoverParams {
                 server: homeserver.clone(),
+                ..Default::default()
             })
             .await
             .expect("discovered");
@@ -5403,6 +5405,7 @@ pub(super) mod tests {
             .inner
             .discover(DiscoverParams {
                 server: homeserver.to_owned(),
+                ..Default::default()
             })
             .await
             .expect("discovered");
@@ -5874,6 +5877,7 @@ pub(super) mod tests {
                 .inner
                 .discover(DiscoverParams {
                     server: homeserver.url.clone(),
+                    ..Default::default()
                 })
                 .await
                 .expect("discovered");

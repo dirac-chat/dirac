@@ -171,7 +171,7 @@ export const usablePendingAccount = async (
   if (isClaimed(account)) throw new LoginFailure(LoginError.Expired, undefined, ENDED);
   pendingAccountUsed();
   const fresh = await pendingAccount(backend);
-  await backend.client.request('auth.discover', { server }, fresh);
+  await backend.client.request('auth.discover', { server, withoutQr: true }, fresh);
   return fresh;
 };
 
@@ -215,7 +215,11 @@ const discoverOther = async (
   }
   let info: ServerInfo;
   try {
-    info = await backend.client.request('auth.discover', { server: otherServer }, account);
+    info = await backend.client.request(
+      'auth.discover',
+      { server: otherServer, withoutQr: true },
+      account
+    );
   } catch (error) {
     if (error instanceof BackendError && error.matrix?.status === 429) {
       throw new LoginFailure(LoginError.RateLimited, error.matrix.retryAfterMs);

@@ -8,11 +8,17 @@ use ts_rs::TS;
 
 use crate::common::Json;
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoverParams {
     /// What the user typed: a server name, a URL or an MXID.
     pub server: String,
+    /// True: whether the homeserver offers the sign-in with a QR code is not
+    /// asked, and `qrLogin` is left out. For a caller that knows it or does
+    /// not need it: Continuwuity counts the question as it does a login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub without_qr: Option<bool>,
 }
 
 /// What a homeserver offers, gathered before login.

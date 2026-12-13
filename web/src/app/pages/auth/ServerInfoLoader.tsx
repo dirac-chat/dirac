@@ -6,6 +6,7 @@ import { useAuthServer } from '../../hooks/useAuthServer';
 import { DiscoveredServer, ServerInfoProvider } from '../../hooks/useServerInfo';
 import { AuthLayoutError, AuthLayoutLoading } from './AuthLayout';
 import { certificateRefused, notSecure, pendingAccount } from './login/loginUtil';
+import { knownQrLogin, rememberQrLogin } from './qrLoginKnown';
 import { tryAgainIn } from './tryAgainIn';
 import { useAuthFlow } from './authFlow';
 
@@ -22,8 +23,19 @@ export function ServerInfoLoader({ children }: { children: ReactNode }) {
   const [state, discover] = useAsyncCallback<DiscoveredServer, BackendError | Error, []>(
     useCallback(async () => {
       const account = await (pendingSlot ? pendingSlot() : pendingAccount(backend));
-      const info = await backend.client.request('auth.discover', { server }, account);
-      return { server, info, account };
+      const qrLogin = knownQrLogin(server, Date.now());
+      const info = await backend.client.request(
+        'auth.discover',
+        { server, ...(qrLogin && { withoutQr: true }) },
+        account
+      );
+      if (!qrLogin) {
+        rememberQrLogin(server, info.qrLogin, Date.now());
+        return { server, info, account };
+      }
+      // What it said before holds where QR codes can be used at all.
+      const offered = info.oauth && info.slidingSync ? qrLogin : undefined;
+      return { server, info: { ...info, qrLogin: offered }, account };
     }, [backend, server, pendingSlot])
   );
 

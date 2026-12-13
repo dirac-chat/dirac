@@ -646,6 +646,7 @@ impl Ui {
         loop {
             let params = dirac_core::protocol::auth::DiscoverParams {
                 server: server.to_owned(),
+                ..Default::default()
             };
             let error = match self
                 .try_request::<dirac_core::protocol::AuthDiscover>(Some(account), params)

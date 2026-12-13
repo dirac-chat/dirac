@@ -435,7 +435,13 @@ export type DiscoverParams = {
 /**
  * What the user typed: a server name, a URL or an MXID.
  */
-server: string, };
+server: string,
+/**
+ * True: whether the homeserver offers the sign-in with a QR code is not
+ * asked, and `qrLogin` is left out. For a caller that knows it or does
+ * not need it: Continuwuity counts the question as it does a login.
+ */
+withoutQr?: boolean, };
 
 /**
  * The sessions left that the UI told the user about
