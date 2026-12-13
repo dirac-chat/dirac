@@ -35,6 +35,7 @@ function patchManifest(path, enabled) {
       '    android:foregroundServiceType="shortService" android:exported="false" />',
       '<provider android:name="chat.dirac.DiracPushRecovery"',
       '    android:authorities="${applicationId}.dirac-push-recovery" android:exported="false" />',
+      '<receiver android:name="chat.dirac.DiracReadLookReceiver" android:exported="false" />',
     ], `${indent}    `) + `${indent}</application>`);
     after = after.replace(manifestClose, (_, indent) => marked([
       '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
@@ -69,7 +70,6 @@ android {
   const rules = join(app, 'proguard-dirac-push-work.pro');
   if (firebaseEnabled) {
     writeFileSync(rules, `-keep class chat.dirac.DiracPushWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
--keep class chat.dirac.DiracReadLookWorker { public <init>(android.content.Context, androidx.work.WorkerParameters); }
 -keep class chat.dirac.notifications.DiracNotifications {
     public static final int ID_SERVICE;
     public static android.app.Notification serviceNotification(android.content.Context);

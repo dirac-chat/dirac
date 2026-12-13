@@ -74,7 +74,7 @@ for (const id of ['chat.dirac', 'chat.dirac.dev']) {
     assert.doesNotMatch(read(debug), /android:foregroundServiceType/);
     assert.equal(has(wake), true);
     assert.match(read(workerRules), /-keep class chat\.dirac\.DiracPushWorker/);
-    assert.match(read(workerRules), /-keep class chat\.dirac\.DiracReadLookWorker/);
+    assert.match(read(manifest), /<receiver android:name="chat\.dirac\.DiracReadLookReceiver" android:exported="false" \/>/);
     assert.match(read(workerRules), /serviceNotification\(android\.content\.Context\)/);
     assert.match(read(appGradle), /sourceSets.named\("main"\)/);
     assert.doesNotMatch(read(appGradle), /debugImplementation\("androidx\.work:/);

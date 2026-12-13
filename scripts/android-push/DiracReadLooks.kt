@@ -1,17 +1,15 @@
 package chat.dirac
 
+import android.app.AlarmManager
 import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
-import android.util.Log
-import androidx.work.Constraints
-import androidx.work.CoroutineWorker
-import androidx.work.Data
-import androidx.work.ExistingWorkPolicy
-import androidx.work.NetworkType
-import androidx.work.OneTimeWorkRequest
-import androidx.work.WorkManager
-import androidx.work.WorkerParameters
+import android.content.Intent
+import android.net.Uri
+import android.os.SystemClock
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 
 /**
  * Looks by itself whether a message shown while Dirac is closed was read on
@@ -24,8 +22,10 @@ import java.util.concurrent.TimeUnit
  * while, less and less often, for as long as a room's notification is up. An
  * account whose homeserver was seen to push a count needs none of this.
  *
- * Android holds the looks back while the phone lies unused (Doze) and runs
- * those due when it is picked up.
+ * The looks are alarms that neither wake the phone nor ask for an exact time:
+ * one due while it sleeps comes when it wakes. Delayed work of WorkManager
+ * would not do, as Android may keep an idle app's jobs back for half an hour
+ * to run them with others.
  */
 internal object DiracReadLooks {
     private const val PREFERENCES = "dirac-read-looks"
@@ -54,15 +54,11 @@ internal object DiracReadLooks {
         if (counted(context, tag)) return
         val known = preferences(context).getStringSet(COUNTED, emptySet()).orEmpty()
         preferences(context).edit().putStringSet(COUNTED, known + tag).apply()
-        try {
-            WorkManager.getInstance(context).cancelUniqueWork(name(tag))
-        } catch (_: IllegalStateException) {
-            // The next look finds the count and is the last.
-        }
+        context.getSystemService(AlarmManager::class.java).cancel(alarm(context, tag, 0))
     }
 
     /** A message's push was handled: the looks for its account begin anew. */
-    fun told(context: Context, tag: String) = plan(context, tag, 0, ExistingWorkPolicy.REPLACE)
+    fun told(context: Context, tag: String) = plan(context, tag, 0)
 
     /** Look number `step` is due. */
     fun look(context: Context, tag: String, step: Int) {
@@ -70,42 +66,52 @@ internal object DiracReadLooks {
         // Like a homeserver's push of a count that is not zero: the backend
         // takes down what was read, and asks nothing where nothing is shown.
         DiracPushWork.receive(context, DiracPushPayload(tag, null, null, 1), highPriority = false, pushed = false)
-        plan(context, tag, step + 1, ExistingWorkPolicy.APPEND_OR_REPLACE)
+        plan(context, tag, step + 1)
     }
 
     private fun roomShown(context: Context): Boolean =
         context.getSystemService(NotificationManager::class.java).activeNotifications
             .any { it.tag?.startsWith(ROOM_TAG) == true }
 
-    private fun name(tag: String) = "dirac-read-look $tag"
+    // One alarm for each account: the data tells them apart, the step does not.
+    private fun alarm(context: Context, tag: String, step: Int): PendingIntent =
+        PendingIntent.getBroadcast(
+            context,
+            0,
+            Intent(context, DiracReadLookReceiver::class.java)
+                .setData(Uri.fromParts("dirac-read-look", tag, null))
+                .putExtra(DiracReadLookReceiver.STEP, step),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
 
-    private fun plan(context: Context, tag: String, step: Int, policy: ExistingWorkPolicy) {
+    /** Takes the place of the look planned for the account before. */
+    private fun plan(context: Context, tag: String, step: Int) {
         val pause = pauseMinutes(step) ?: return
         if (counted(context, tag)) return
-        val request = OneTimeWorkRequest.Builder(DiracReadLookWorker::class.java)
-            .setInitialDelay(pause, TimeUnit.MINUTES)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .setInputData(
-                Data.Builder().putString(DiracReadLookWorker.TAG, tag).putInt(DiracReadLookWorker.STEP, step).build()
-            )
-            .build()
-        try {
-            WorkManager.getInstance(context).enqueueUniqueWork(name(tag), policy, request)
-        } catch (_: IllegalStateException) {
-            Log.e("DiracPush", "Could not plan a look at what was read")
-        }
+        context.getSystemService(AlarmManager::class.java).set(
+            AlarmManager.ELAPSED_REALTIME,
+            SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(pause),
+            alarm(context, tag, step),
+        )
     }
 }
 
-class DiracReadLookWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun doWork(): Result {
-        val tag = inputData.getString(TAG) ?: return Result.success()
-        DiracReadLooks.look(applicationContext, tag, inputData.getInt(STEP, 0))
-        return Result.success()
+class DiracReadLookReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val tag = intent.data?.schemeSpecificPart ?: return
+        val step = intent.getIntExtra(STEP, 0)
+        val app = context.applicationContext
+        val pending = goAsync()
+        thread(name = "dirac-read-look") {
+            try {
+                DiracReadLooks.look(app, tag, step)
+            } finally {
+                pending.finish()
+            }
+        }
     }
 
     internal companion object {
-        const val TAG = "tag"
         const val STEP = "step"
     }
 }
