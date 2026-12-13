@@ -72,9 +72,11 @@ const run = async () => {
   }
 
   // While `away`, the room sync waits at the gate. While `refusing`, the
-  // homeserver gives no thread's replies, after a moment.
+  // homeserver gives no thread's replies, after a moment: it is out of order,
+  // or, with `forbidding`, will not give them.
   let away = false;
   let refusing = false;
+  let forbidding = false;
   let refused = 0;
   /** @type {(() => void)[]} */
   let held = [];
@@ -90,7 +92,7 @@ const run = async () => {
     refuseRequest: (_, url) => {
       if (!refusing || !url.pathname.includes('/relations/')) return undefined;
       refused += 1;
-      return 'not now';
+      return forbidding ? { status: 403, errcode: 'M_FORBIDDEN', error: 'no' } : 'not now';
     },
   });
 
@@ -240,7 +242,8 @@ const run = async () => {
   await pause(500);
 
   // Again, at the thread's end: the row shows there, and says so when the
-  // replies cannot be loaded. A click loads them.
+  // homeserver refuses the replies. A click loads them.
+  forbidding = true;
   const newest = await message(`First ${AWAY}`).first().getAttribute('data-item-id');
   const stopWatching = await writeAway('Second', () =>
     watchKeptShown(page, {

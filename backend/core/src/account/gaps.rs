@@ -13,14 +13,16 @@
 //! once the homeserver is asked.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
 
+use dirac_protocol::{BackendError, timeline::Focus};
+use futures_util::StreamExt;
 use matrix_sdk::{
     Client,
     event_cache::{GapFill, InnerGap, RoomEventCache, ThreadEventCache},
@@ -32,7 +34,10 @@ use matrix_sdk_ui::timeline::TimelineItem as SdkItem;
 use tokio::sync::{Notify, broadcast};
 
 use super::warm::SCREENFUL;
-use crate::error::{Context, Result};
+use crate::{
+    error::{Context, Result, passes},
+    util::BoxStream,
+};
 
 /// Tells the timeline streams of a room whose gaps changed without a row
 /// changing to mark them again.
@@ -200,6 +205,128 @@ pub(super) async fn fill_newest_gap(
 /// The shortest and the longest wait before what failed is tried again.
 const RETRY_WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
 
+/// How long at most a wait sleeps in one piece: the UI takes a command that
+/// does not stir for a minute for stuck (`Beat`).
+const STIR_EVERY: Duration = Duration::from_secs(20);
+
+async fn pause(mut wait: Duration) {
+    while !wait.is_zero() {
+        let piece = wait.min(STIR_EVERY);
+        sleep(piece).await;
+        wait -= piece;
+    }
+}
+
+/// The waits between the tries of what keeps failing: longer each time, over
+/// as soon as the homeserver is reached again, and never shorter than it asked
+/// for.
+pub(super) struct Retry {
+    /// `Active::reached`, and what it said last.
+    reached: BoxStream<bool>,
+    was_reached: bool,
+    next: Duration,
+}
+
+impl Retry {
+    pub(super) fn new(reached: BoxStream<bool>) -> Self {
+        Self {
+            reached,
+            was_reached: true,
+            next: RETRY_WAITS.0,
+        }
+    }
+
+    /// It worked: the waits begin anew.
+    fn reset(&mut self) {
+        self.next = RETRY_WAITS.0;
+    }
+
+    /// Waits until what failed with `error` is to be tried again.
+    async fn wait(&mut self, error: &BackendError) {
+        let wait = self.next;
+        self.next = (wait * 2).min(RETRY_WAITS.1);
+        let asked = error.matrix.as_ref().and_then(|m| m.retry_after_ms);
+        if let Some(asked) = asked {
+            return pause(wait.max(Duration::from_millis(asked.into()))).await;
+        }
+        tokio::select! {
+            () = pause(wait) => {}
+            () = self.returned() => self.reset(),
+        }
+    }
+
+    /// Waits until the homeserver is reached again after it was not.
+    async fn returned(&mut self) {
+        while let Some(reached) = self.reached.next().await {
+            if reached && !std::mem::replace(&mut self.was_reached, reached) {
+                return;
+            }
+            self.was_reached = reached;
+        }
+        std::future::pending().await
+    }
+}
+
+/// The timelines shown, by room and focus, and how often.
+#[derive(Clone, Default)]
+pub(super) struct Shown(Arc<Mutex<HashMap<(OwnedRoomId, Focus), usize>>>);
+
+/// Counts a timeline as shown until it is dropped.
+pub(super) struct Showing(Shown, (OwnedRoomId, Focus));
+
+impl Shown {
+    pub(super) fn show(&self, room_id: &RoomId, focus: &Focus) -> Showing {
+        let key = (room_id.to_owned(), focus.clone());
+        *self.0.lock().unwrap().entry(key.clone()).or_default() += 1;
+        Showing(self.clone(), key)
+    }
+
+    fn is_shown(&self, room_id: &RoomId, focus: &Focus) -> bool {
+        let key = (room_id.to_owned(), focus.clone());
+        self.0.lock().unwrap().contains_key(&key)
+    }
+}
+
+impl Drop for Showing {
+    fn drop(&mut self) {
+        let mut shown = self.0.0.lock().unwrap();
+        if let Some(count) = shown.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                shown.remove(&self.1);
+            }
+        }
+    }
+}
+
+/// `Gapped::fill_at` for the timeline with this focus, tried again by itself
+/// for as long as that is shown and only the moment stands against it
+/// ([`passes`]): the row that marks the gap says meanwhile that its messages
+/// are loading. Fails with what the homeserver means to stand by.
+pub(super) async fn fill_until_answered(
+    gapped: &Gapped,
+    event_id: Option<&EventId>,
+    count: u16,
+    mut retry: Retry,
+    (shown, focus): (&Shown, &Focus),
+) -> Result<bool> {
+    loop {
+        let error = match gapped.fill_at(event_id, count).await {
+            Ok(closed) => return Ok(closed),
+            Err(error) if passes(&error) => error,
+            Err(error) => return Err(error),
+        };
+        tracing::debug!(
+            room = %gapped.room_id(), %error.message,
+            "could not fill a gap; trying again"
+        );
+        retry.wait(&error).await;
+        if !shown.is_shown(gapped.room_id(), focus) {
+            return Ok(false);
+        }
+    }
+}
+
 /// How long a gap of a thread that is being filled goes unmarked: most are
 /// found to hold no reply within it, and a row that comes and goes would move
 /// the others for nothing.
@@ -232,7 +359,8 @@ impl Filler {
     }
 
     /// Fills the newest of these gaps, unless it is already seen to.
-    pub(super) fn follow(&mut self, inner: &[InnerGap]) {
+    /// `reached` is `Active::reached`.
+    pub(super) fn follow(&mut self, inner: &[InnerGap], reached: impl Fn() -> BoxStream<bool>) {
         let Some(gapped) = &self.gapped else {
             return;
         };
@@ -258,18 +386,17 @@ impl Filler {
         let gapped = gapped.clone();
         let gaps_changed = self.gaps_changed.clone();
         let asks = asking.clone();
+        let mut retry = Retry::new(reached());
         let task = spawn(async move {
-            let (mut wait, longest) = RETRY_WAITS;
             while let Err(error) =
                 fill_newest_gap(&gapped, usize::from(SCREENFUL), &gaps_changed).await
             {
                 asks.store(false, Ordering::SeqCst);
                 tracing::debug!(
-                    room = %gapped.room_id(), %error.message, ?wait,
+                    room = %gapped.room_id(), %error.message,
                     "could not fill the newest gap; trying again"
                 );
-                sleep(wait).await;
-                wait = (wait * 2).min(longest);
+                retry.wait(&error).await;
                 asks.store(true, Ordering::SeqCst);
             }
             asks.store(false, Ordering::SeqCst);
@@ -323,7 +450,7 @@ pub(super) struct SummaryRefresh {
 }
 
 impl SummaryRefresh {
-    pub(super) fn start(client: &Client, room_id: &RoomId) -> Self {
+    pub(super) fn start(client: &Client, room_id: &RoomId, mut retry: Retry) -> Self {
         let wake = Arc::new(Notify::new());
         let woken = wake.clone();
         let client = client.clone();
@@ -333,15 +460,18 @@ impl SummaryRefresh {
                 return;
             };
             loop {
-                let (mut wait, longest) = RETRY_WAITS;
-                while let Err(error) = event_cache.refresh_thread_summaries(&room_id).await {
+                while let Err(error) = event_cache
+                    .refresh_thread_summaries(&room_id)
+                    .await
+                    .context("counting the threads' replies")
+                {
                     tracing::debug!(
-                        room = %room_id, %error, ?wait,
+                        room = %room_id, %error.message,
                         "could not count the threads' replies again; trying again"
                     );
-                    sleep(wait).await;
-                    wait = (wait * 2).min(longest);
+                    retry.wait(&error).await;
                 }
+                retry.reset();
                 woken.notified().await;
             }
         });
@@ -375,6 +505,12 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    /// `Active::reached` of an account whose connection never goes.
+    fn always_reached() -> BoxStream<bool> {
+        let now = futures_util::stream::once(std::future::ready(true));
+        crate::util::boxed(now.chain(futures_util::stream::pending()))
+    }
 
     fn message(event_id: &str, in_thread: bool) -> Value {
         let mut content = json!({ "msgtype": "m.text", "body": event_id });
@@ -539,7 +675,7 @@ mod tests {
         open.relations("more", page(&["$4", "$3", "$2", "$1"], Some("start")))
             .await;
         let mut filler = open.filler();
-        filler.follow(&gaps);
+        filler.follow(&gaps, always_reached);
         until("the gap is gone", async || open.gaps().await.is_empty()).await;
         assert_eq!(open.held().await, ["$1", "$2", "$3", "$4", "$5", "$6"]);
         assert!(open.marked(&filler).await.is_empty());
@@ -564,7 +700,7 @@ mod tests {
         .await;
 
         let mut filler = open.filler();
-        filler.follow(&open.gaps().await);
+        filler.follow(&open.gaps().await, always_reached);
         assert!(open.marked(&filler).await.is_empty(), "not marked at once");
         filler.taking_long().await;
         assert_eq!(open.marked(&filler).await, [("$2".to_owned(), false, true)]);
@@ -573,6 +709,88 @@ mod tests {
         until("the gap is gone", async || open.gaps().await.is_empty()).await;
         assert_eq!(open.held().await, ["$1", "$2", "$3"]);
         assert!(open.marked(&filler).await.is_empty());
+    }
+
+    fn limited(retry_after_ms: u32) -> BackendError {
+        BackendError {
+            code: dirac_protocol::ErrorCode::Matrix,
+            message: String::new(),
+            matrix: Some(dirac_protocol::MatrixErrorInfo {
+                errcode: "M_LIMIT_EXCEEDED".to_owned(),
+                status: 429,
+                retry_after_ms: Some(retry_after_ms),
+            }),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_waits_longer_each_time_and_for_as_long_as_it_was_asked_to() {
+        let lost = BackendError::new(dirac_protocol::ErrorCode::Network, "lost");
+        let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+        let told = futures_util::stream::unfold(told, |mut told| async {
+            Some((told.recv().await?, told))
+        });
+        let mut retry = Retry::new(crate::util::boxed(told));
+        let waited = async |retry: &mut Retry, error: &BackendError| {
+            let started = tokio::time::Instant::now();
+            retry.wait(error).await;
+            started.elapsed().as_secs()
+        };
+        tell.send(true).unwrap();
+        for seconds in [1, 2, 4, 8, 16, 32, 60, 60] {
+            assert_eq!(waited(&mut retry, &lost).await, seconds);
+        }
+
+        // Reached again: at once, and the waits begin anew.
+        tell.send(false).unwrap();
+        assert_eq!(waited(&mut retry, &lost).await, 60);
+        tell.send(true).unwrap();
+        assert_eq!(waited(&mut retry, &lost).await, 0);
+        assert_eq!(waited(&mut retry, &lost).await, 1);
+
+        // What the homeserver asked for holds, reached again or not.
+        tell.send(false).unwrap();
+        tell.send(true).unwrap();
+        assert_eq!(waited(&mut retry, &limited(90_000)).await, 90);
+    }
+
+    /// The user's own look at a gap: what passes is tried again for as long
+    /// as the thread is shown, and the homeserver's refusal is told.
+    #[tokio::test]
+    async fn a_gap_is_tried_again_until_it_is_filled_or_refused() {
+        let open = Open::new().await;
+        open.sync("gap", vec![message("$5", true), message("$6", true)])
+            .await;
+        let gapped = Gapped::Thread(open.thread.clone());
+        let focus = Focus::Thread {
+            root_id: "$root".to_owned(),
+        };
+        let shown = Shown::default();
+        let busy = || ResponseTemplate::new(503).set_body_json(json!({}));
+        let fill = async || {
+            let retry = Retry::new(always_reached());
+            let before = event_id!("$5");
+            fill_until_answered(&gapped, Some(before), 20, retry, (&shown, &focus)).await
+        };
+
+        // Nobody looks any more: left as it is.
+        open.relations("gap", busy()).await;
+        assert!(!fill().await.unwrap());
+        assert_eq!(open.held().await, ["$1", "$2", "$5", "$6"]);
+
+        let _showing = shown.show(open.thread.room_id(), &focus);
+        open.relations(
+            "gap",
+            ResponseTemplate::new(403)
+                .set_body_json(json!({ "errcode": "M_FORBIDDEN", "error": "no" })),
+        )
+        .await;
+        fill().await.expect_err("refused");
+
+        open.relations("gap", busy()).await;
+        open.relations("gap", page(&["$4", "$3", "$2"], None)).await;
+        assert!(fill().await.unwrap());
+        assert_eq!(open.held().await, ["$1", "$2", "$3", "$4", "$5", "$6"]);
     }
 
     /// With replies of the sync after it, the gap is marked before the first

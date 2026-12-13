@@ -60,7 +60,10 @@ use tokio::sync::watch;
 
 use super::{
     Active,
-    gaps::{Filler, Gapped, Gaps, GapsChanged, SummaryRefresh, fill_newest_gap},
+    gaps::{
+        Filler, Gapped, Gaps, GapsChanged, Retry, Shown, SummaryRefresh, fill_newest_gap,
+        fill_until_answered,
+    },
     ledger::{Scope, ThreadView},
 };
 use crate::{
@@ -131,6 +134,8 @@ pub(crate) struct Timelines {
     /// The rooms whose gaps `fill_gap` changed, for their streams to mark them
     /// again.
     pub(super) gaps_changed: GapsChanged,
+    /// The live timelines and threads that a stream shows.
+    shown: Shown,
 }
 
 /// A room's turn to write its read marker, holding the marker this run
@@ -1537,8 +1542,10 @@ impl Active {
         };
         // After a sync that skipped part of the room, the counts and latest
         // replies that the thread roots show are asked for again.
-        let summaries = matches!(params.focus, Focus::Live)
-            .then(|| SummaryRefresh::start(&self.client, room.room_id()));
+        let summaries = matches!(params.focus, Focus::Live).then(|| {
+            SummaryRefresh::start(&self.client, room.room_id(), Retry::new(self.reached()))
+        });
+        let _showing = self.timelines.shown.show(room.room_id(), &params.focus);
         let mut gaps_changed = self.timelines.gaps_changed.subscribe();
         let (mut items, mut diffs) = timeline.subscribe().await;
         let inner_gaps = || async {
@@ -1549,7 +1556,7 @@ impl Active {
         };
         let mut filler = Filler::new(gapped.clone(), self.timelines.gaps_changed.clone());
         let inner = inner_gaps().await;
-        filler.follow(&inner);
+        filler.follow(&inner, || self.reached());
         let mut gaps = filler.marks(&items, &inner);
         // A poll's votes and ends that the timeline has not loaded are read
         // from the homeserver, as v1.9.3 read a poll's responses: see
@@ -1640,7 +1647,7 @@ impl Active {
                         Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update))
                             if update.diffs.is_empty() =>
                         {
-                            filler.follow(&inner_gaps().await);
+                            filler.follow(&inner_gaps().await, || self.reached());
                             if let Some(summaries) = &summaries {
                                 summaries.wake();
                             }
@@ -1725,7 +1732,7 @@ impl Active {
                     // the batch leaves them; the items it does not carry whose
                     // mark changed are sent again.
                     let inner = inner_gaps().await;
-                    filler.follow(&inner);
+                    filler.follow(&inner, || self.reached());
                     let now = filler.marks(&items, &inner);
                     let sent: HashSet<String> = batch
                         .iter()
@@ -1782,7 +1789,7 @@ impl Active {
                         }
                     };
                     if marks_only {
-                        filler.follow(&inner_gaps().await);
+                        filler.follow(&inner_gaps().await, || self.reached());
                         let _ = self.timelines.gaps_changed.send(room.room_id().to_owned());
                     }
                     false
@@ -1946,9 +1953,14 @@ impl Active {
             return Err(BackendError::not_found("the room has no event cache"));
         };
         let target = event_id(&params.event_id)?;
-        let closed = gapped
-            .fill_at((!params.after).then_some(&*target), params.count)
-            .await?;
+        let closed = fill_until_answered(
+            &gapped,
+            (!params.after).then_some(&*target),
+            params.count,
+            Retry::new(self.reached()),
+            (&self.timelines.shown, &params.focus),
+        )
+        .await?;
         let _ = self.timelines.gaps_changed.send(room.room_id().to_owned());
         Ok(GapFilled { closed })
     }
@@ -1990,16 +2002,24 @@ impl Active {
             .await?;
         // A page asked for because the newest events do not fill the view
         // comes first from the gap right above them, not from before the
-        // oldest loaded event: see `fill_newest_gap`.
+        // oldest loaded event: see `fill_newest_gap`. A failure there does
+        // not keep back the page, which may be on the device: the gap is
+        // tried again by itself (`Filler`), or marked where it is.
         if matches!(params.focus, Focus::Live) && matches!(params.dir, Direction::Back) {
             let room = self.room(&params.room_id)?;
             if let Some((cache, _)) = crate::util::room_event_cache(&room).await {
-                fill_newest_gap(
+                let filled = fill_newest_gap(
                     &Gapped::Room(cache),
                     usize::from(params.count),
                     &self.timelines.gaps_changed,
                 )
-                .await?;
+                .await;
+                if let Err(error) = filled {
+                    tracing::debug!(
+                        room = %params.room_id, %error.message,
+                        "could not fill the newest gap before paging back"
+                    );
+                }
             }
         }
         // A connection that drops before the page comes is not the

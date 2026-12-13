@@ -5,7 +5,7 @@ use std::{
     collections::HashSet,
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU8, AtomicU32, Ordering},
     },
 };
 
@@ -520,6 +520,178 @@ async fn an_open_room_fills_a_gap_after_its_newest_message_by_itself() {
     assert_eq!(&now[..BEFORE], &before[..], "the rows shown before stay");
     let away: Vec<&str> = now[BEFORE..].iter().map(|(_, body)| &**body).collect();
     assert_eq!(away, ["away 0", "away 1", "away 2", "away 3", "away 4"]);
+    assert_eq!(
+        ui.replica(timeline).cleared,
+        cleared,
+        "the timeline was cleared"
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The missing messages of an open room load through a bad connection without
+/// the user's doing: the fill goes on trying while requests are dropped, and
+/// asks at once when the homeserver is reached again. Nothing shown changes
+/// meanwhile. Only the homeserver's refusal comes back as an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gap_is_filled_through_a_bad_connection_and_fails_only_when_refused() {
+    use std::time::{Duration, Instant};
+    const BEFORE: usize = 30;
+    const AWAY: usize = 120;
+    // What the link does.
+    const FINE: u8 = 0;
+    const DROPS_PAGES: u8 = 1;
+    const DROPS_ALL: u8 = 2;
+    const REFUSES_PAGES: u8 = 3;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let link = Arc::new(AtomicU8::new(FINE));
+    let dropped = Arc::new(AtomicU32::new(0));
+    let proxy = Proxy::start(&homeserver, {
+        let (link, dropped) = (link.clone(), dropped.clone());
+        move |request| {
+            let page = request.path.contains("/messages");
+            match link.load(Ordering::SeqCst) {
+                DROPS_PAGES | DROPS_ALL if page => {
+                    dropped.fetch_add(1, Ordering::SeqCst);
+                    Verdict::Drop
+                }
+                DROPS_ALL => Verdict::Drop,
+                REFUSES_PAGES if page => {
+                    Verdict::Answer(403, json!({ "errcode": "M_FORBIDDEN", "error": "no" }))
+                }
+                _ => Verdict::Forward,
+            }
+        }
+    })
+    .await;
+    let writer = OtherClient::login(&homeserver, &accounts[GAP_ACCOUNTS.start]).await;
+    let dir = data_dir("gap-bad-link");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let reader = login(&mut ui, &proxy.url, &accounts[GAP_ACCOUNTS.start + 1]).await;
+    let texts: Vec<_> = (0..BEFORE)
+        .map(|index| (&writer, format!("before {index}")))
+        .collect();
+    let (room_id, timeline, before) = open_room(&mut ui, &reader, &writer, &[], &texts).await;
+    let cleared = ui.replica(timeline).cleared;
+
+    backend.set_background(true);
+    ui.pump(Duration::from_secs(2)).await;
+    for index in 0..AWAY {
+        send(
+            &writer,
+            &room_id,
+            format!("away {index}"),
+            format!("gap-bad-link-{}-{index}", std::process::id()),
+        )
+        .await;
+    }
+    link.store(DROPS_PAGES, Ordering::SeqCst);
+    backend.set_background(false);
+    let last = format!("away {}", AWAY - 1);
+    let now = ui
+        .wait(timeline, "the newest message", |r| {
+            let rows = shown(&r.list);
+            rows.iter().any(|(_, body)| *body == last).then_some(rows)
+        })
+        .await;
+    let gap = |ui: &Ui| {
+        ui.replica(timeline)
+            .list
+            .iter()
+            .find(|item| item["gapBefore"] == true)
+            .and_then(|item| item["eventId"].as_str().map(str::to_owned))
+    };
+    let fill = |event_id: String| FillGapParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        event_id,
+        after: false,
+        count: 20,
+    };
+    let after = |pause: u64, to: u8| {
+        let link = link.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(pause)).await;
+            link.store(to, Ordering::SeqCst);
+            Instant::now()
+        })
+    };
+
+    // The pages are dropped for a while, with everything else fine.
+    let at = gap(&ui).expect("the sync had a gap");
+    let fine = after(5, FINE);
+    ui.request::<p::TimelineFillGap>(Some(&reader), fill(at))
+        .await;
+    let fine = fine.await.unwrap();
+    eprintln!(
+        "dropped {} pages; filled {:?} after the last",
+        dropped.load(Ordering::SeqCst),
+        fine.elapsed()
+    );
+    assert!(
+        dropped.load(Ordering::SeqCst) > 1,
+        "no page was asked again"
+    );
+    let replica = ui.replica(timeline);
+    assert_eq!(replica.cleared, cleared, "the timeline was cleared");
+    let rows = shown(&replica.list);
+    assert_eq!(rows[..BEFORE], before[..], "the rows shown before stay");
+    assert!(now.iter().all(|row| rows.contains(row)), "the rows stay");
+
+    // Nothing gets through, until the waits have grown to 16 s: the fill does
+    // not sit the last one out.
+    let at = ui
+        .wait(timeline, "the rest of the gap", |r| {
+            r.list
+                .iter()
+                .find(|item| item["gapBefore"] == true)
+                .and_then(|item| item["eventId"].as_str().map(str::to_owned))
+        })
+        .await;
+    link.store(DROPS_ALL, Ordering::SeqCst);
+    let fine = after(17, FINE);
+    ui.request::<p::TimelineFillGap>(Some(&reader), fill(at))
+        .await;
+    let took = fine.await.unwrap().elapsed();
+    eprintln!("filled {took:?} after the connection came back");
+    assert!(took < Duration::from_secs(11), "waited on: {took:?}");
+
+    // Refused: said, and the gap stays marked for the user to try again.
+    ui.pump(Duration::from_secs(1)).await;
+    let at = gap(&ui).expect("more is missing");
+    link.store(REFUSES_PAGES, Ordering::SeqCst);
+    ui.try_request::<p::TimelineFillGap>(Some(&reader), fill(at.clone()))
+        .await
+        .expect_err("the homeserver refuses the page");
+    assert_eq!(gap(&ui), Some(at), "the gap stays marked");
+    link.store(FINE, Ordering::SeqCst);
+    while let Some(at) = gap(&ui) {
+        ui.request::<p::TimelineFillGap>(Some(&reader), fill(at))
+            .await;
+        ui.pump(Duration::from_millis(200)).await;
+    }
+    // The mark goes a moment before the last rows come.
+    let all: Vec<String> = ui
+        .wait(timeline, "every message, the gap filled", |r| {
+            let rows = shown(&r.list);
+            (rows.len() == BEFORE + AWAY).then_some(rows)
+        })
+        .await
+        .into_iter()
+        .map(|(_, body)| body)
+        .collect();
+    let expected: Vec<String> = (0..BEFORE)
+        .map(|index| format!("before {index}"))
+        .chain((0..AWAY).map(|index| format!("away {index}")))
+        .collect();
+    assert_eq!(all, expected);
     assert_eq!(
         ui.replica(timeline).cleared,
         cleared,

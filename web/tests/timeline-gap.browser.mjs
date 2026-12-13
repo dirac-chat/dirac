@@ -4,7 +4,10 @@
 // From the moment the sync comes back, every animation frame is sampled: the
 // rows that were on the screen stay the same elements, and the row being read
 // does not move. Scrolling down then loads the missing messages in place,
-// where the gap is. Then the app is closed, another device writes a
+// where the gap is. A refusal of the homeserver is said there, with the way to
+// try again; while the connection drops, or the homeserver is out of order, the
+// row goes on saying that they load, and they come by themselves after it.
+// Then the app is closed, another device writes a
 // screenful, and the app opens again on the room: the screenful is there
 // without a scroll, with no gap row in view. Needs two accounts; see the
 // README.
@@ -18,6 +21,7 @@ import {
   keepLinkPreviewsOff,
   signInPrompt,
 } from './support/homeserver.mjs';
+import { watchKeptShown } from './support/keptShown.mjs';
 import { syncGate } from './support/syncGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -66,7 +70,17 @@ const run = async () => {
   let held = [];
   let newest = '';
   let returned = false;
+  // What becomes of the requests for the missing messages, and how many of
+  // them met it.
+  /** @type {'drop' | { status: number, errcode: string, error: string } | undefined} */
+  let pages;
+  let failed = 0;
   gate = await syncGate(homeserver, {
+    refuseRequest: (_, url) => {
+      if (!pages || !url.pathname.endsWith('/messages')) return undefined;
+      failed += 1;
+      return pages;
+    },
     waitForRoomSync: () => {
       if (!away) return undefined;
       return new Promise((resolve) => {
@@ -176,6 +190,7 @@ const run = async () => {
     };
   }, 'Before 20');
 
+  pages = { status: 403, errcode: 'M_FORBIDDEN', error: 'no' };
   away = false;
   const waiting = held;
   held = [];
@@ -202,8 +217,79 @@ const run = async () => {
     )} px`
   );
 
-  // Down to the newest message: the missing ones load in place, in order,
-  // and each comes once.
+  // Down to the gap. The homeserver refuses what is missing: the row in the
+  // gap says so, with the way to try again.
+  const gapRow = page.locator('[data-timeline-gap]');
+  const retry = gapRow.getByRole('button', {
+    name: 'Could not load the missing messages. Try again',
+  });
+  await gapRow.first().evaluate((row) => row.scrollIntoView({ block: 'center' }));
+  await retry.waitFor(PATIENCE);
+
+  // Tried again, with the connection dropping each request, and then with the
+  // homeserver out of order: nothing in view changes, and the row goes on
+  // saying that they load. They come by themselves once it answers.
+  pages = 'drop';
+  failed = 0;
+  await retry.click(PATIENCE);
+  await gapRow.getByText('Loading missing messages…').waitFor(PATIENCE);
+  const gapAt = await gapRow.first().getAttribute('data-timeline-gap');
+  const firstAfter = await timeline.evaluate((scroll) => {
+    const rows = [...scroll.querySelectorAll('[data-timeline-gap], [data-item-id]')];
+    const gap = rows.findIndex((row) => row.hasAttribute('data-timeline-gap'));
+    const row = rows.slice(gap).find((item) => item.hasAttribute('data-item-id'));
+    return Number(row?.textContent?.match(/Away (\d+)(?!\d)/)?.[1]);
+  });
+  assert.ok(firstAfter > 2, `the gap is not among the messages from the time away: ${firstAfter}`);
+  const inSight = await timeline.evaluate((scroll) => {
+    const box = scroll.getBoundingClientRect();
+    return [...scroll.querySelectorAll('[data-item-id]')]
+      .filter((row) => {
+        const rect = row.getBoundingClientRect();
+        return rect.bottom > box.top && rect.top < box.bottom;
+      })
+      .map((row) => `[data-item-id="${row.getAttribute('data-item-id')}"]`);
+  });
+  const stopWatching = await watchKeptShown(page, {
+    shown: [`[data-timeline-gap="${gapAt}"] button[disabled]`, ...inSight],
+    hidden: ['[data-testid="timeline"][data-timeline-loading]'],
+  });
+  await eventually(async () => failed > 3, { timeout: 60_000, every: 100 });
+  pages = { status: 502, errcode: 'M_UNKNOWN', error: 'out of order' };
+  await pause(6_000);
+  const kept = await stopWatching();
+  assert.ok(kept.checks > 10, 'too few checks');
+  assert.deepEqual(kept.broken, [], 'the room changed while the gap could not load');
+  pages = undefined;
+  await page
+    .locator(`[data-timeline-gap="${gapAt}"]`)
+    .waitFor({ state: 'detached', timeout: 60_000 });
+  // The mark goes a moment before the rows come in its place.
+  await message(`Away ${firstAfter - 1}`)
+    .first()
+    .waitFor({ state: 'attached', ...PATIENCE });
+  console.log(`the gap loaded by itself after ${failed} failed requests`);
+
+  // From the top of it down to the newest message: the missing ones are in
+  // place, in order, and each comes once.
+  await message('Before 20')
+    .first()
+    .evaluate((row) => row.scrollIntoView({ block: 'center' }));
+  // One page may leave a smaller gap, which loads as it comes near the view.
+  // The rows below it are there before its own, so the walk starts after them.
+  await eventually(
+    async () => {
+      const { gaps, rows } = await timeline.evaluate((scroll) => ({
+        gaps: scroll.querySelectorAll('[data-timeline-gap]').length,
+        rows: [...scroll.querySelectorAll('[data-item-id]')].flatMap((row) => {
+          const found = (row.textContent ?? '').match(/Away (\d+)(?!\d)/);
+          return found ? [Number(found[1])] : [];
+        }),
+      }));
+      return gaps === 0 && rows.includes(1) && rows.length === Math.max(...rows);
+    },
+    { timeout: 60_000, every: 100 }
+  );
   /** @type {string[]} */
   const seen = [];
   // The gap shows as its own row, in a frame sampled or on the way down (it

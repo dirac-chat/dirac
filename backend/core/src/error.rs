@@ -193,6 +193,27 @@ pub(crate) async fn a_dropped_connection() -> matrix_sdk::reqwest::Error {
 pub(crate) const RESENDS: [std::time::Duration; 2] =
     [std::time::Duration::ZERO, std::time::Duration::from_secs(1)];
 
+/// Whether what failed with `error` may work later with nothing changed but
+/// the time or the connection: no answer came, for whatever reason, or the
+/// homeserver was not up to it or limits its requests. Anything else the
+/// homeserver answered is its answer.
+pub(crate) fn passes(error: &BackendError) -> bool {
+    match (error.code, &error.matrix) {
+        (ErrorCode::Matrix, Some(matrix)) => {
+            matches!(matrix.status, 408 | 429 | 500..=599) || matrix.errcode == "M_LIMIT_EXCEEDED"
+        }
+        (
+            ErrorCode::Network
+            | ErrorCode::Timeout
+            | ErrorCode::Certificate
+            | ErrorCode::Insecure
+            | ErrorCode::Redirected,
+            _,
+        ) => true,
+        _ => false,
+    }
+}
+
 /// A request that did not get an answer: why, when it is a reason the user
 /// can act on (a refused certificate, a refused redirect), or a network
 /// error saying `message`.
@@ -596,6 +617,42 @@ mod tests {
         let said = sync.into_backend_error();
         assert_eq!(said.code, ErrorCode::Network);
         assert_eq!(said.message, CONNECTION_LOST);
+    }
+
+    #[test]
+    fn what_passes_is_told_from_the_homeservers_answer() {
+        let answered = |status, errcode: &str| BackendError {
+            code: ErrorCode::Matrix,
+            message: String::new(),
+            matrix: Some(MatrixErrorInfo {
+                errcode: errcode.to_owned(),
+                status,
+                retry_after_ms: None,
+            }),
+        };
+        for (status, errcode) in [
+            (429, "M_LIMIT_EXCEEDED"),
+            (400, "M_LIMIT_EXCEEDED"),
+            (500, "M_UNKNOWN"),
+            (502, "M_UNKNOWN"),
+            (504, "M_UNKNOWN"),
+        ] {
+            assert!(passes(&answered(status, errcode)), "{status} {errcode}");
+        }
+        for (status, errcode) in [
+            (400, "M_UNKNOWN"),
+            (401, "M_UNKNOWN_TOKEN"),
+            (403, "M_FORBIDDEN"),
+            (404, "M_NOT_FOUND"),
+        ] {
+            assert!(!passes(&answered(status, errcode)), "{status} {errcode}");
+        }
+        assert!(passes(&BackendError::new(
+            ErrorCode::Network,
+            CONNECTION_LOST
+        )));
+        assert!(!passes(&BackendError::internal("the store")));
+        assert!(!passes(&BackendError::not_found("no room")));
     }
 
     #[test]

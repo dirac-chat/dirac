@@ -210,6 +210,29 @@ impl Active {
             .map(|_| false))
     }
 
+    /// Whether the session shows the homeserver reached ([`sync_state`]): as
+    /// it is now, then at each change.
+    pub(super) fn reached(&self) -> crate::util::BoxStream<bool> {
+        let sync = self.sync.clone();
+        let (ended, refused) = (self.ended.clone(), self.refused.clone());
+        let silence = self.silence.clone();
+        let changes = select_all([
+            boxed(sync.state().map(|_| ())),
+            boxed(ended.subscribe().map(|_| ())),
+            boxed(refused.subscribe().map(|_| ())),
+            boxed(silence.subscribe().map(|_| ())),
+        ]);
+        boxed(
+            futures_util::stream::once(std::future::ready(()))
+                .chain(changes)
+                .map(move |()| {
+                    let silent = refused.get() || silence.get().is_silent();
+                    let (state, _) = sync_state(&sync.state().get(), ended.get(), silent);
+                    state == SyncState::Running
+                }),
+        )
+    }
+
     fn session(&self, trust: SessionTrust, verification_checking: bool) -> Session {
         let SessionTrust {
             verified,

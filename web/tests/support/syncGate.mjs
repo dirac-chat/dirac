@@ -12,12 +12,14 @@ const SYNC = /\/org\.matrix\.simplified_msc3575\/sync$/;
  * Starts the gate in front of `upstream`, on a free port of the loopback
  * address. It serves no well-known file, so that accounts signed in through
  * it stay on it. Meant for one account. An optional `refuseRequest` can
- * answer a particular request with a 503 and the message it returns.
+ * answer a particular request with a 503 and the message it returns, or with
+ * the status and error it returns, or drop its connection (`'drop'`).
  * `waitForRequest` can hold a selected request before it reaches the server.
  *
  * @param {string} upstream
  * @param {{
- *   refuseRequest?: (method: string | undefined, url: URL) => string | undefined,
+ *   refuseRequest?: (method: string | undefined, url: URL) =>
+ *     string | { status: number, errcode: string, error: string } | undefined,
  *   waitForRequest?: (method: string | undefined, url: URL) => Promise<void> | undefined,
  *   waitForRoomSync?: () => Promise<void> | undefined,
  *   mapRoomSync?: (body: any) => any,
@@ -73,12 +75,20 @@ export const syncGate = async (
     }
     const refusal =
       incoming.method === 'OPTIONS' ? undefined : refuseRequest?.(incoming.method, target);
+    if (refusal === 'drop') {
+      incoming.socket.destroy();
+      return;
+    }
     if (refusal) {
-      outgoing.writeHead(503, {
+      const { status, ...said } =
+        typeof refusal === 'string'
+          ? { status: 503, errcode: 'M_UNKNOWN', error: refusal }
+          : refusal;
+      outgoing.writeHead(status, {
         'content-type': 'application/json',
         'access-control-allow-origin': '*',
       });
-      outgoing.end(JSON.stringify({ errcode: 'M_UNKNOWN', error: refusal }));
+      outgoing.end(JSON.stringify(said));
       incoming.resume();
       return;
     }
