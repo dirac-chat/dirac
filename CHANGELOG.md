@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.6] - 2026-12-13
+
 - On a touch screen, swipe a message to the left to reply to it, in a room or in a thread: the message follows your finger and a reply icon lights up when letting go will reply. Double tap still replies too.
 - Sign in on a new device with a QR code and a device where you are signed in: "Sign In with QR Code" on the sign-in page, and "Link a New Device" in Settings > Devices. Either of the two shows the code and the other scans it. You type a two-digit number, approve the new device on your homeserver's page, and it is signed in and verified, with your encrypted messages: no password, no Recovery Key, no comparing emoji. It is offered where the homeserver supports it (Synapse with the Matrix Authentication Service and its setting for this turned on, or Continuwuity).
 - Message notifications in the browser and in the desktop app show the avatar of the direct chat or room. Before, the browser showed it only when it happened to be at hand, and the Linux app never did. One that takes a moment to load is put into the notification once it is there, with the initial in its place until then.
