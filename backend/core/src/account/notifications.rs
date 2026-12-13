@@ -736,6 +736,54 @@ fn shield_of(room: &Room, info: Option<&EncryptionInfo>) -> Option<Shield> {
     })
 }
 
+/// How long an event's notification waits for its sender's devices.
+const DEVICES_PATIENCE: Duration = Duration::from_secs(3);
+
+/// `shield_of`, once this device knows the sender's devices. It learns them
+/// with the room's members, which a sync brings as they write: the first
+/// message of someone can be told before that, and what came with its key
+/// does not say that their device is signed. So they are asked for, once for
+/// each key.
+async fn shield_known(
+    active: &Active,
+    room: &Room,
+    sender: &matrix_sdk::ruma::UserId,
+    info: Option<&EncryptionInfo>,
+) -> Option<Shield> {
+    let shield = shield_of(room, info);
+    let Some(session) = info.and_then(EncryptionInfo::session_id) else {
+        return shield;
+    };
+    if shield != Some(Shield::Unsigned) {
+        return shield;
+    }
+    let now = async || {
+        let info = room.get_encryption_info(session, sender).await;
+        match &info {
+            Some(_) => shield_of(room, info.as_deref()),
+            None => shield,
+        }
+    };
+    let shield = now().await;
+    if shield != Some(Shield::Unsigned)
+        || !active
+            .told
+            .lock()
+            .unwrap()
+            .devices_asked
+            .insert(session.to_owned())
+    {
+        return shield;
+    }
+    // Finished also when it takes longer, for the next message.
+    let (client, user) = (active.client.clone(), sender.to_owned());
+    let asked = spawn(async move { client.encryption().request_user_identity(&user).await });
+    match matrix_sdk::timeout::timeout(asked, DEVICES_PATIENCE).await {
+        Ok(Ok(Ok(_))) => now().await,
+        _ => shield,
+    }
+}
+
 /// `notice`, with how the event was encrypted given apart: what a fetched
 /// event carries beside its JSON.
 pub(super) async fn notice_with(
@@ -846,7 +894,7 @@ pub(super) async fn notice_by(
         .flatten()
         .and_then(|member| member.display_name().map(str::to_owned));
     // A message the timeline would warn about says nothing of itself here.
-    let shield = shield_of(room, info);
+    let shield = shield_known(active, room, &parsed.sender, info).await;
     Some(Notification {
         room_id: room.room_id().to_string(),
         event_id: parsed.event_id,
@@ -967,6 +1015,8 @@ pub(crate) struct Told {
     /// Events whose redaction a sync or a fetch of this run saw: never told,
     /// and what was told of them is taken down.
     pub(crate) redacted: Recent<OwnedEventId>,
+    /// The room keys whose senders' devices were asked for (`shield_known`).
+    devices_asked: Recent<String>,
 }
 
 /// How many notifications `Told` keeps to send again.
@@ -2055,6 +2105,143 @@ mod tests {
         account.shutdown().await;
         drop((account, active, room, cache_handles));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The first message of someone whose devices this device does not know:
+    /// its key came with the sender's own copy of the device, which bears no
+    /// signature of their identity. The notification asks for the devices and
+    /// says what the message says. Where the device is not signed, it says
+    /// nothing of it, and the homeserver is asked once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_first_message_is_told_once_its_senders_devices_are_known() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        use dirac_protocol::{
+            notifications::{MessageLevel, UnreadRules},
+            timeline::Shield,
+        };
+        use matrix_sdk::ruma::{device_id, user_id};
+        use matrix_sdk_base::crypto::{
+            OlmMachine,
+            olm::{InboundGroupSession, SenderData},
+            types::EventEncryptionAlgorithm,
+            vodozemac::megolm::{GroupSession, SessionConfig},
+        };
+
+        const ROOM: &str = "!vault:example.org";
+        const SENDER: &str = "@writer:example.org";
+        for signed in [true, false] {
+            let writer =
+                OlmMachine::new(user_id!("@writer:example.org"), device_id!("WRITER")).await;
+            let device = writer
+                .get_device(writer.user_id(), writer.device_id(), None)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_device_keys()
+                .clone();
+            let identity = writer.bootstrap_cross_signing(false).await.unwrap();
+            let mut listed = serde_json::to_value(&device).unwrap();
+            let signatures = serde_json::to_value(&identity.upload_signatures_req.signed_keys)
+                .unwrap()[SENDER]["WRITER"]["signatures"][SENDER]
+                .clone();
+            for (key, signature) in signatures.as_object().unwrap() {
+                if signed {
+                    listed["signatures"][SENDER][key] = signature.clone();
+                }
+            }
+            let answer = json!({
+                "device_keys": { SENDER: { "WRITER": listed } },
+                "master_keys": { SENDER: identity.upload_signing_keys_req.master_key },
+                "self_signing_keys": { SENDER: identity.upload_signing_keys_req.self_signing_key },
+            });
+            let asked = Arc::new(AtomicUsize::new(0));
+            let counted = asked.clone();
+            let (account, active, dir, _) =
+                crate::account::auth::tests::signed_in(move |request| {
+                    if request.method == "POST" && request.path.contains("/join") {
+                        Some((200, json!({ "room_id": ROOM })))
+                    } else if request.path.contains("/state/m.room.encryption") {
+                        Some((200, json!({ "algorithm": "m.megolm.v1.aes-sha2" })))
+                    } else if request.path.contains("/keys/query")
+                        && request.body.to_string().contains(SENDER)
+                    {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                        Some((200, answer.clone()))
+                    } else {
+                        None
+                    }
+                })
+                .await;
+            let room_id = RoomId::parse(ROOM).unwrap();
+            let room_id = room_id.as_ref();
+            let room = active.client.join_room_by_id(room_id).await.unwrap();
+            room.request_encryption_state().await.unwrap();
+            let mut rules = UnreadRules::default();
+            rules.defaults.encrypted_room = MessageLevel::NotifySilent;
+            account.inner.set_unread_rules(rules).await.unwrap();
+
+            let mut outbound = GroupSession::new(SessionConfig::version_1());
+            let inbound = InboundGroupSession::new(
+                device.curve25519_key().unwrap(),
+                device.ed25519_key().unwrap(),
+                room_id,
+                &outbound.session_key(),
+                SenderData::device_info(device.clone()),
+                None,
+                EventEncryptionAlgorithm::MegolmV1AesSha2,
+                None,
+                false,
+            )
+            .unwrap();
+            let machine = active.client.olm_machine_for_testing().await;
+            matrix_sdk_base::crypto::store::CryptoStore::save_inbound_group_sessions(
+                &**machine.as_ref().unwrap().store(),
+                vec![inbound],
+                None,
+            )
+            .await
+            .unwrap();
+            drop(machine);
+
+            for (id, body) in [("$first", "meet at the gate"), ("$second", "at noon")] {
+                let ciphertext = outbound.encrypt(
+                    json!({
+                        "room_id": ROOM, "type": "m.room.message",
+                        "content": { "msgtype": "m.text", "body": body },
+                    })
+                    .to_string()
+                    .as_bytes(),
+                );
+                let event = json!({
+                    "event_id": id, "sender": SENDER, "origin_server_ts": 2,
+                    "type": "m.room.encrypted", "content": {
+                        "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": ciphertext.to_base64(),
+                        "session_id": outbound.session_id(), "device_id": "WRITER",
+                        "sender_key": device.curve25519_key().unwrap().to_base64(),
+                    },
+                });
+                let event = room
+                    .decrypt_event(&Raw::new(&event).unwrap().cast_unchecked(), None)
+                    .await
+                    .unwrap();
+                let notice = super::notice(&active, &room, &event).await.unwrap();
+                if signed {
+                    assert_eq!(notice.shield, None);
+                    assert_eq!(notice.content["body"], body);
+                } else {
+                    assert_eq!(notice.shield, Some(Shield::Unsigned));
+                    assert_eq!(notice.content, json!({}));
+                }
+                assert_eq!(asked.load(Ordering::SeqCst), 1, "signed: {signed}");
+            }
+            account.shutdown().await;
+            drop((account, active, room));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
