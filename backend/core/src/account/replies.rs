@@ -452,7 +452,7 @@ impl Replies {
 }
 
 /// What a fetch came to.
-enum Outcome {
+pub(super) enum Outcome {
     Ready {
         summary: Box<EventSummary>,
         /// The edit it reads after.
@@ -1169,7 +1169,7 @@ pub(super) fn refused(error: &matrix_sdk::Error) -> bool {
 }
 
 /// What a failed load comes to.
-fn failure(error: &matrix_sdk::Error) -> Outcome {
+pub(super) fn failure(error: &matrix_sdk::Error) -> Outcome {
     if let matrix_sdk::Error::UnknownError(error) = error
         && error.is::<MismatchedEventError>()
     {
@@ -1216,10 +1216,13 @@ fn retry_after(api: &matrix_sdk::ruma::api::error::Error) -> Option<Duration> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn http_error(status: u16, body: serde_json::Value) -> matrix_sdk::Error {
+    pub(in crate::account) fn http_error(
+        status: u16,
+        body: serde_json::Value,
+    ) -> matrix_sdk::Error {
         use matrix_sdk::ruma::api::{EndpointError as _, error::FromHttpResponseError};
         let body = body.to_string();
         let response = matrix_sdk::ruma::exports::http::Response::builder()

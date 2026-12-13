@@ -987,3 +987,117 @@ async fn an_open_encrypted_thread_gets_the_replies_a_sync_skipped() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&writer_dir);
 }
+
+/// The list of a room's threads comes by itself, and reads as the threads do
+/// now, where the homeserver could not be asked at first: a device new to the
+/// room, in which nothing else happens.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_of_threads_that_could_not_be_asked_for_comes_by_itself() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let accounts = accounts_of(&accounts);
+    let mut writer = Writer {
+        client: OtherClient::login(&homeserver, &accounts[0]).await,
+        sent: 0,
+    };
+    let first_dir = data_dir("thread-list-failed-first");
+    let first = start(&first_dir).await;
+    let mut ui = Ui::connect(&first);
+    let reader = login(&mut ui, &homeserver, &accounts[1]).await;
+    let rooms = ui
+        .subscribe::<p::Rooms>(Some(&reader), super::Empty {})
+        .await;
+    let room_id = room_with(&mut ui, &reader, &writer, rooms).await;
+    drop(ui);
+    first.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+
+    let edit = |of: &str, text: &str| {
+        json!({
+            "msgtype": "m.text", "body": format!("* {text}"),
+            "m.new_content": { "msgtype": "m.text", "body": text },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": of },
+        })
+    };
+    let root = writer.say(&room_id, "a question").await;
+    let answer = writer.reply(&room_id, &root, "an answer").await;
+    for (of, text) in [
+        (&root, "a question, edited"),
+        (&answer, "an answer, edited"),
+    ] {
+        writer.put(&room_id, "m.room.message", edit(of, text)).await;
+    }
+    // More than a new device loads by itself, so that only the homeserver's
+    // list tells of the thread.
+    for index in 0..4 * AWAY {
+        writer.say(&room_id, &format!("later {index}")).await;
+    }
+
+    // From the first time each is asked, for a while: the list is refused as
+    // by a homeserver that restarts, and the edits are lost on the way.
+    const FAILING: Duration = Duration::from_secs(5);
+    let since: Arc<std::sync::Mutex<[Option<Instant>; 2]>> = Default::default();
+    let failed = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
+    let fails = failed.clone();
+    let proxy = Proxy::start(&homeserver, move |request| {
+        let which = if request.path.ends_with("/threads") {
+            0
+        } else if request.path.contains("/relations/") && request.path.contains("m.replace") {
+            1
+        } else {
+            return Verdict::Forward;
+        };
+        let began = *since.lock().unwrap()[which].get_or_insert_with(Instant::now);
+        if began.elapsed() > FAILING {
+            return Verdict::Forward;
+        }
+        fails[which].store(true, Ordering::SeqCst);
+        if which == 0 {
+            Verdict::Answer(
+                400,
+                json!({ "errcode": "M_UNKNOWN", "error": "not at the moment" }),
+            )
+        } else {
+            Verdict::Drop
+        }
+    })
+    .await;
+    let dir = data_dir("thread-list-failed");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let reader = login(&mut ui, &proxy.url, &accounts[1]).await;
+    let rooms = ui
+        .subscribe::<p::Rooms>(Some(&reader), super::Empty {})
+        .await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&reader),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    let started = Instant::now();
+    ui.wait(threads, "the thread as it reads now", |r| {
+        let thread = r.keyed.get(&root)?;
+        (r.complete
+            && summary_text(&thread["root"]) == Some("a question, edited")
+            && summary_text(&thread["latest"]) == Some("an answer, edited"))
+        .then_some(())
+    })
+    .await;
+    eprintln!(
+        "the list came after {:?}; the list failed: {}, the edits failed: {}",
+        started.elapsed(),
+        failed[0].load(Ordering::SeqCst),
+        failed[1].load(Ordering::SeqCst),
+    );
+    assert!(failed[0].load(Ordering::SeqCst), "the list was refused");
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

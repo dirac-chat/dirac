@@ -17,12 +17,13 @@
 //! learned in this run (`KeptThreads`). The UI adds it to what it shows and
 //! removes nothing. Once the homeserver's list answered and nothing more is
 //! asked, a complete snapshot follows, which the UI takes as the list; from
-//! then on the stream sends changes. Until the list answers, it is asked
-//! again at every touch of the room.
+//! then on the stream sends changes. What could not be asked for is asked
+//! again by itself, the list too (`Again`).
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     sync::Mutex,
+    time::Duration,
 };
 
 use dirac_protocol::{
@@ -39,15 +40,17 @@ use matrix_sdk::{
     room::{IncludeRelations, ListThreadsOptions, RelationsOptions},
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, UInt, api::Direction,
-        events::relation::RelationType,
+        events::relation::RelationType, time::Instant,
     },
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
+    sleep::sleep,
 };
 use serde_json::{Value, json};
 use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
+    replies::{self, Outcome},
     rooms::body_from_raw,
     unread::{self, Counts, Touch},
 };
@@ -147,8 +150,7 @@ struct Known {
     emptied: bool,
     /// The homeserver is being asked for the thread's replies.
     asking: bool,
-    /// Asking for the thread's replies failed; asked again at the room's
-    /// next touch.
+    /// Asking for the thread's replies failed; they are asked for again.
     failed: bool,
     /// The edits of the root and of the latest reply the list read, so that
     /// removing one has the thread looked at again.
@@ -378,6 +380,7 @@ async fn newest_reply(
 }
 
 /// What the stream asks the homeserver for, beside the stream.
+#[derive(Clone, Debug)]
 enum Job {
     /// The room's list of threads.
     List,
@@ -393,32 +396,109 @@ enum Job {
 
 /// What the homeserver answered to a [`Job`].
 enum Fetched {
-    List(std::result::Result<Vec<TimelineEvent>, String>),
-    Root(OwnedEventId, Option<TimelineEvent>),
-    /// `None` when asking failed.
-    Replies(OwnedEventId, Option<Vec<TimelineEvent>>),
-    /// The thread's root, and the edits found (none when asking failed).
+    List(Vec<TimelineEvent>),
+    Root(OwnedEventId, TimelineEvent),
+    Replies(OwnedEventId, Vec<TimelineEvent>),
+    /// The thread's root, and the edits found.
     Edits(OwnedEventId, Vec<Value>),
 }
 
-/// Asks the homeserver.
-async fn fetch(room: Room, gone: HashSet<OwnedEventId>, job: Job) -> Fetched {
+/// A [`Job`] that failed.
+struct Failed {
+    job: Job,
+    /// How many times it failed in a row.
+    times: u32,
+    error: matrix_sdk::Error,
+}
+
+/// The shortest and the longest wait before what failed is asked again.
+const AGAIN_WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(60));
+
+/// What failed and is asked again: after a wait that doubles with every
+/// failure, or the one the homeserver asked for; and at the room's next touch
+/// where the homeserver was not reached, since a touch tells that it is.
+#[derive(Default)]
+struct Again(Vec<Waiting>);
+
+struct Waiting {
+    job: Job,
+    times: u32,
+    at: Instant,
+    unreached: bool,
+}
+
+impl Again {
+    /// Takes in what failed. False where the homeserver refused it for good:
+    /// an event it does not have or does not show. Its list of threads and a
+    /// thread's replies are asked for again in any case: without them the
+    /// list stays as it is, a removed reply in it.
+    fn take(&mut self, failed: &Failed) -> bool {
+        let after = match replies::failure(&failed.error) {
+            Outcome::Retry { after, .. } => after,
+            _ if matches!(failed.job, Job::List | Job::Replies(_)) => None,
+            _ => return false,
+        };
+        let (shortest, longest) = AGAIN_WAITS;
+        let doubled = shortest * 2u32.pow(failed.times.saturating_sub(1).min(10));
+        self.0.push(Waiting {
+            job: failed.job.clone(),
+            times: failed.times,
+            at: Instant::now() + after.unwrap_or(doubled.min(longest)),
+            unreached: matches!(failed.error, matrix_sdk::Error::Http(_))
+                && failed.error.as_client_api_error().is_none(),
+        });
+        true
+    }
+
+    /// The room was touched.
+    fn touched(&mut self) {
+        let now = Instant::now();
+        for waiting in self.0.iter_mut().filter(|waiting| waiting.unreached) {
+            waiting.at = waiting.at.min(now);
+        }
+    }
+
+    /// Waits until something is to be asked again, and gives it with how many
+    /// times it failed. Dropped while it waits, it loses nothing.
+    async fn due(&mut self) -> Vec<(Job, u32)> {
+        let Some(first) = self.0.iter().map(|waiting| waiting.at).min() else {
+            return std::future::pending().await;
+        };
+        sleep(first.saturating_duration_since(Instant::now())).await;
+        let now = Instant::now().max(first);
+        self.0
+            .extract_if(.., |waiting| waiting.at <= now)
+            .map(|waiting| (waiting.job, waiting.times))
+            .collect()
+    }
+}
+
+/// Asks the homeserver. `times` is how many times this failed before.
+async fn fetch(
+    room: Room,
+    gone: HashSet<OwnedEventId>,
+    job: Job,
+    times: u32,
+) -> std::result::Result<Fetched, Failed> {
+    ask(&room, &gone, &job).await.map_err(|error| Failed {
+        job,
+        times: times + 1,
+        error,
+    })
+}
+
+async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk::Result<Fetched> {
     match job {
         Job::List => {
             let options = ListThreadsOptions {
                 limit: Some(LISTED.into()),
                 ..Default::default()
             };
-            Fetched::List(
-                room.list_threads(options)
-                    .await
-                    .map(|list| list.chunk)
-                    .map_err(|error| error.to_string()),
-            )
+            Ok(Fetched::List(room.list_threads(options).await?.chunk))
         }
         Job::Root(id) => {
-            let root = room.load_or_fetch_event(&id, None).await.ok();
-            Fetched::Root(id, root)
+            let root = room.load_or_fetch_event(id, None).await?;
+            Ok(Fetched::Root(id.clone(), root))
         }
         Job::Replies(id) => {
             // Page by page, newest first, until a reply that is not removed
@@ -432,9 +512,7 @@ async fn fetch(room: Room, gone: HashSet<OwnedEventId>, job: Job) -> Fetched {
                     include_relations: IncludeRelations::RelationsOfType(RelationType::Thread),
                     ..Default::default()
                 };
-                let Ok(page) = room.relations(id.clone(), options).await else {
-                    return Fetched::Replies(id, None);
-                };
+                let page = room.relations(id.clone(), options).await?;
                 let alive: Vec<TimelineEvent> = page
                     .chunk
                     .into_iter()
@@ -446,7 +524,7 @@ async fn fetch(room: Room, gone: HashSet<OwnedEventId>, job: Job) -> Fetched {
                     })
                     .collect();
                 if !alive.is_empty() || page.next_batch_token.is_none() {
-                    return Fetched::Replies(id, Some(alive));
+                    return Ok(Fetched::Replies(id.clone(), alive));
                 }
                 from = page.next_batch_token;
             }
@@ -458,15 +536,14 @@ async fn fetch(room: Room, gone: HashSet<OwnedEventId>, job: Job) -> Fetched {
                 include_relations: IncludeRelations::RelationsOfType(RelationType::Replacement),
                 ..Default::default()
             };
-            let edits = match room.relations(id, options).await {
-                Ok(page) => page
-                    .chunk
-                    .iter()
-                    .filter_map(|edit| raw_value(edit.raw()))
-                    .collect(),
-                Err(_) => Vec::new(),
-            };
-            Fetched::Edits(root_id, edits)
+            let edits = room
+                .relations(id.clone(), options)
+                .await?
+                .chunk
+                .iter()
+                .filter_map(|edit| raw_value(edit.raw()))
+                .collect();
+            Ok(Fetched::Edits(root_id.clone(), edits))
         }
     }
 }
@@ -678,6 +755,7 @@ fn learn(known: &mut Known, reply: Option<TimelineEvent>) {
     {
         known.seen = Some(reply);
         known.emptied = false;
+        known.failed = false;
     }
 }
 
@@ -817,10 +895,10 @@ impl Active {
         // of its own, since the stream waits for the event cache meanwhile.
         let mut asked = FuturesUnordered::new();
         let mut jobs = vec![Job::List];
-        // Whether the homeserver's list answered, and whether asking for it
-        // failed, to be asked again at the room's next touch.
+        // What failed, to be asked again.
+        let mut again = Again::default();
+        // Whether the homeserver's list answered.
         let mut listed = false;
-        let mut list_failed = false;
         // Whether the complete snapshot went out.
         let mut complete = false;
         for (root, reply) in held_threads(&cache, STORED_CHUNKS).await {
@@ -845,13 +923,14 @@ impl Active {
                     room.clone(),
                     hidden(&gone, &queued),
                     job,
+                    0,
                 )));
             }
             let mut changes = Changes::default();
             // What the events change; a touch of the room (a sync, keys)
             // has the threads whose events this device could not read
-            // looked at again, and those whose replies could not be asked
-            // for asked again.
+            // looked at again, and what did not reach the homeserver asked
+            // again.
             tokio::select! {
                 update = updates.recv() => {
                     if !changes.take(update, threads) {
@@ -864,24 +943,47 @@ impl Active {
                         return Ok(());
                     }
                     changes.dirty.extend(unreadable(threads));
-                    if list_failed {
-                        list_failed = false;
-                        jobs.push(Job::List);
-                    }
-                    for (root, known) in threads.iter_mut() {
-                        if known.failed {
-                            known.failed = false;
-                            changes.dirty.insert(root.clone());
-                        }
-                    }
+                    again.touched();
                     changes.counts = true;
                 }
-                Some(fetched) = asked.next(), if !asked.is_empty() => {
-                    if let Fetched::List(answer) = &fetched {
-                        listed |= answer.is_ok();
-                        list_failed = answer.is_err();
+                due = again.due() => {
+                    for (job, times) in due {
+                        if let Job::Replies(id) = &job
+                            && let Some(known) = threads.get_mut(id)
+                        {
+                            known.asking = true;
+                            known.failed = false;
+                        }
+                        asked.push(in_own_task(fetch(
+                            room.clone(),
+                            hidden(&gone, &queued),
+                            job,
+                            times,
+                        )));
                     }
-                    take_fetched(fetched, threads, &mut changes, room.room_id());
+                }
+                Some(fetched) = asked.next(), if !asked.is_empty() => {
+                    match fetched {
+                        Ok(fetched) => {
+                            listed |= matches!(fetched, Fetched::List(_));
+                            take_fetched(fetched, threads, &mut changes);
+                        }
+                        Err(failed) => {
+                            let retried = again.take(&failed);
+                            tracing::warn!(
+                                room = %room.room_id(), job = ?failed.job,
+                                error = %failed.error, retried,
+                                "could not ask for a room's threads"
+                            );
+                            if let Job::Replies(id) = failed.job
+                                && let Some(known) = threads.get_mut(&id)
+                            {
+                                known.asking = false;
+                                known.failed = true;
+                                changes.dirty.insert(id);
+                            }
+                        }
+                    }
                 }
                 update = queue_update(&mut queue_updates) => match update {
                     Ok(RoomSendQueueUpdate::NewLocalEvent(LocalEcho {
@@ -977,36 +1079,49 @@ impl Active {
     }
 }
 
+/// Whether a copy of an event, newer than the one kept, takes its place: not
+/// where only the one kept can be read.
+fn replaces(kept: Option<&TimelineEvent>, copy: &TimelineEvent) -> bool {
+    kept.is_none_or(|kept| {
+        kept.event_id() != copy.event_id() || kept.kind.is_utd() || !copy.kind.is_utd()
+    })
+}
+
 /// Takes in what the homeserver answered.
 fn take_fetched(
     fetched: Fetched,
     threads: &mut BTreeMap<OwnedEventId, Known>,
     changes: &mut Changes,
-    room_id: &matrix_sdk::ruma::RoomId,
 ) {
+    let at = |event: &TimelineEvent| raw_value(event.raw()).map(|json| sent_at(&json));
     match fetched {
-        Fetched::List(Ok(list)) => {
+        Fetched::List(list) => {
             for root in list {
                 let Some(id) = root.event_id().map(ToOwned::to_owned) else {
                     continue;
                 };
                 let known = threads.entry(id.clone()).or_default();
-                if known.latest.is_none() {
-                    known.latest = root.bundled_latest_thread_event();
+                // What an earlier stream of the room kept may be older than
+                // the homeserver's list.
+                if let Some(latest) = root.bundled_latest_thread_event()
+                    && replaces(known.latest.as_ref(), &latest)
+                    && known
+                        .latest
+                        .as_ref()
+                        .is_none_or(|kept| at(&latest) >= at(kept))
+                {
+                    known.latest = Some(latest);
                 }
-                if known.root.is_none() {
+                if replaces(known.root.as_ref(), &root) {
                     known.root = Some(root);
                 }
                 changes.dirty.insert(id);
             }
         }
-        Fetched::List(Err(error)) => {
-            tracing::warn!(room = %room_id, %error, "could not list the room's threads");
-        }
         Fetched::Root(id, root) => {
             if let Some(known) = threads.get_mut(&id) {
                 if known.root.is_none() {
-                    known.root = root;
+                    known.root = Some(root);
                 }
                 changes.dirty.insert(id);
             }
@@ -1014,15 +1129,8 @@ fn take_fetched(
         Fetched::Replies(id, replies) => {
             if let Some(known) = threads.get_mut(&id) {
                 known.asking = false;
-                match replies {
-                    Some(replies) => {
-                        known.latest = replies
-                            .into_iter()
-                            .max_by_key(|reply| raw_value(reply.raw()).map(|json| sent_at(&json)));
-                        known.emptied = known.latest.is_none();
-                    }
-                    None => known.failed = true,
-                }
+                known.latest = replies.into_iter().max_by_key(at);
+                known.emptied = known.latest.is_none();
                 changes.dirty.insert(id);
             }
         }
@@ -1507,6 +1615,130 @@ mod tests {
                 |job| matches!(job, super::Job::Edits(root, event) if *root == root_id && *event == id),
             );
             assert_eq!(edits_asked, asked, "{id}: the edits asked for");
+        }
+    }
+
+    /// What failed is asked again, later each time; what did not reach the
+    /// homeserver also at the room's next touch; what the homeserver refuses
+    /// for good is left, but for its list of threads and a thread's replies.
+    #[tokio::test]
+    async fn what_failed_is_asked_again() {
+        use matrix_sdk::ruma::time::{Duration, Instant};
+
+        use super::{Again, Failed, Job};
+        use crate::account::replies::tests::http_error;
+
+        let failed = |job: Job, times: u32, status: u16, body: Value| Failed {
+            job,
+            times,
+            error: http_error(status, body),
+        };
+        let wait = |again: &Again| again.0[0].at.saturating_duration_since(Instant::now());
+        let root = EventId::parse("$root").unwrap();
+        let refused = json!({ "errcode": "M_NOT_FOUND", "error": "no" });
+        let broken = json!({ "errcode": "M_UNKNOWN", "error": "no" });
+
+        // Refused: an event that is not there is left, the list is not.
+        let mut again = Again::default();
+        let edits = Job::Edits(root.clone(), root.clone());
+        assert!(!again.take(&failed(edits.clone(), 1, 404, refused.clone())));
+        assert!(again.0.is_empty());
+        assert!(again.take(&failed(Job::Replies(root.clone()), 1, 403, refused.clone())));
+        again.0.clear();
+        assert!(again.take(&failed(Job::List, 1, 404, refused)));
+        // The homeserver was reached: a touch does not end the wait.
+        again.touched();
+        assert!(
+            wait(&again) > Duration::from_millis(500),
+            "{:?}",
+            wait(&again)
+        );
+        let due = again.due().await;
+        assert!(matches!(due[..], [(Job::List, 1)]), "{due:?}");
+        assert!(again.0.is_empty());
+
+        // The waits grow up to a minute, and the homeserver's own counts.
+        for (times, body, status, least, most) in [
+            (3, broken.clone(), 500, 3, 4),
+            (30, broken, 500, 59, 60),
+            (
+                1,
+                json!({ "errcode": "M_LIMIT_EXCEEDED", "error": "slow", "retry_after_ms": 20_000 }),
+                429,
+                19,
+                20,
+            ),
+        ] {
+            assert!(again.take(&failed(edits.clone(), times, status, body)));
+            let waits = wait(&again);
+            assert!(
+                waits > Duration::from_secs(least) && waits <= Duration::from_secs(most),
+                "{status} after {times}: {waits:?}"
+            );
+            again.0.clear();
+        }
+
+        // Not reached: asked again at once when the room is touched.
+        let unreached = matrix_sdk::reqwest::get("http://127.0.0.1:1")
+            .await
+            .expect_err("nobody answers");
+        let lost = Failed {
+            job: Job::List,
+            times: 10,
+            error: matrix_sdk::Error::Http(Box::new(matrix_sdk::HttpError::Reqwest(unreached))),
+        };
+        assert!(again.take(&lost));
+        assert!(wait(&again) > Duration::from_secs(30), "{:?}", wait(&again));
+        again.touched();
+        let due = tokio::time::timeout(Duration::from_secs(5), again.due()).await;
+        assert!(matches!(due.as_deref(), Ok([(Job::List, 10)])), "{due:?}");
+    }
+
+    /// The homeserver's list is newer than what an earlier stream of the room
+    /// kept, and does not take a copy that can be read for one that cannot.
+    #[test]
+    fn the_list_replaces_what_was_kept() {
+        use std::collections::BTreeMap;
+
+        use matrix_sdk::{deserialized_responses::TimelineEvent, ruma::serde::Raw};
+
+        use super::{Changes, Fetched, take_fetched};
+
+        let root_with = |reply: &str, ts: u64| {
+            let mut root = message(
+                "$root",
+                1,
+                json!({ "msgtype": "m.text", "body": "a question" }),
+            );
+            root["unsigned"]["m.relations"]["m.thread"] = json!({
+                "latest_event": message(reply, ts, json!({
+                    "msgtype": "m.text", "body": reply,
+                    "m.relates_to": { "rel_type": "m.thread", "event_id": "$root" },
+                })),
+                "count": 1, "current_user_participated": false,
+            });
+            TimelineEvent::from_plaintext(Raw::new(&root).unwrap().cast_unchecked())
+        };
+        let mut threads = BTreeMap::new();
+        for (listed, ts, expected) in [
+            ("$old", 2, "$old"),
+            ("$new", 5, "$new"),
+            ("$older", 3, "$new"),
+        ] {
+            take_fetched(
+                Fetched::List(vec![root_with(listed, ts)]),
+                &mut threads,
+                &mut Changes::default(),
+            );
+            let known: &Known = threads.values().next().unwrap();
+            let latest = known
+                .latest
+                .as_ref()
+                .unwrap()
+                .event_id()
+                .unwrap()
+                .to_owned();
+            assert_eq!(latest.as_str(), expected);
         }
     }
 }
