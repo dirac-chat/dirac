@@ -3579,6 +3579,10 @@ impl Inner {
         active.keep(spawn(super::pushed::unread_task(active.clone())));
         active.keep(spawn(super::pushed::posted_task(active.clone())));
         active.keep(spawn(super::pushed::withdrawn_task(active.clone())));
+        active.keep(spawn(super::pushed::read_by_sync_task(
+            active.clone(),
+            client.subscribe_to_all_room_updates(),
+        )));
         active.keep(spawn(super::pushed::posted_deletions_task(active.clone())));
         let mut background = self.background.subscribe();
         if !*background.borrow_and_update() {

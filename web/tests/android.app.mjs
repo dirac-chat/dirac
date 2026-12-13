@@ -1981,8 +1981,13 @@ const run = async () => {
     { timeout: 25_000 }
   );
   assert.match(both, /lunch at noon\?/);
+  // Android lists a notification twice for the moment it is updated.
   assert.equal(
-    (await notificationRecords()).filter((record) => record.includes(`tag=room|`)).length,
+    new Set(
+      (await notificationRecords())
+        .map((record) => /id=\d+ tag=room\|\S+/.exec(record)?.[0])
+        .filter(Boolean)
+    ).size,
     1,
     'more than one notification for one room'
   );

@@ -1566,6 +1566,126 @@ async fn a_push_is_done_with_only_once_a_notifier_has_it() {
     let _ = std::fs::remove_dir_all(&sender_dir);
 }
 
+/// The account's other device reads, with a public receipt alone.
+async fn read_at(ui: &mut Ui, account: &str, room: &str, event: &str) {
+    ui.request::<p::RawRequest>(
+        Some(account),
+        RawRequestParams {
+            method: "POST".to_owned(),
+            path: format!(
+                "/_matrix/client/v3/rooms/{}/receipt/m.read/{}",
+                enc(room),
+                enc(event)
+            ),
+            query: None,
+            body: Some(json!({})),
+        },
+    )
+    .await;
+}
+
+/// A message a push told while the app was in the background, and another
+/// device read meanwhile, goes as the app comes back: the sync brings the
+/// message and its read at once, so the list of rooms never shows it unread,
+/// and brings only the newest messages of a room. One that came after the
+/// read stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_read_elsewhere_in_the_background_goes_as_the_app_comes_back() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let dir = data_dir("push-read-back");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let rae = login(&mut ui, &homeserver, &accounts[6]).await;
+    let sender_dir = data_dir("push-read-back-sender");
+    let sender_backend = start(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    let mut rooms = Vec::new();
+    for name in ["Read whole", "Read in part", "Read at the last"] {
+        let room = sender_ui
+            .request::<p::RoomCreate>(
+                Some(&kim),
+                CreateRoomParams {
+                    request: json!({ "name": name, "invite": [rae.as_str()] }),
+                },
+            )
+            .await
+            .room_id;
+        join(&mut ui, &rae, &room).await;
+        rooms.push(room);
+    }
+    ui.request::<p::NotificationsSetRules>(Some(&rae), every_message())
+        .await;
+    set_token(&mut ui, &rae, &key).await;
+    let tag = kept_tag(&mut ui, &host, &rae).await;
+    let mut n = notifier(&mut ui, &rae).await;
+    until_sync(&mut ui, &rae, "running").await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &rae, "idle").await;
+
+    let whole = send(&mut sender_ui, &kim, &rooms[0], text("read elsewhere")).await;
+    let part = send(&mut sender_ui, &kim, &rooms[1], text("read elsewhere too")).await;
+    let after = send(&mut sender_ui, &kim, &rooms[1], text("not read yet")).await;
+    let earlier = send(
+        &mut sender_ui,
+        &kim,
+        &rooms[2],
+        text("read through the next"),
+    )
+    .await;
+    let last = send(&mut sender_ui, &kim, &rooms[2], text("read at this one")).await;
+    for (room, id) in [
+        (&rooms[0], &whole),
+        (&rooms[1], &part),
+        (&rooms[1], &after),
+        (&rooms[2], &earlier),
+        (&rooms[2], &last),
+    ] {
+        assert_eq!(
+            push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, room, id)).await,
+            PushOutcome::Notified
+        );
+    }
+    read_at(&mut ui, &rae, &rooms[0], &whole).await;
+    read_at(&mut ui, &rae, &rooms[1], &part).await;
+    read_at(&mut ui, &rae, &rooms[2], &last).await;
+    backend.set_background(false);
+    for (room, id) in [
+        (&rooms[0], &whole),
+        (&rooms[1], &part),
+        (&rooms[2], &earlier),
+        (&rooms[2], &last),
+    ] {
+        ui.wait(n.clears, "the read message taken down", |r| {
+            r.values
+                .iter()
+                .any(|v| v["eventId"] == id.as_str() && v["roomId"] == room.as_str())
+                .then_some(())
+        })
+        .await;
+    }
+    pump_for(&mut ui, std::time::Duration::from_secs(3)).await;
+    assert!(
+        !ui.replica(n.clears)
+            .values
+            .iter()
+            .any(|v| v["eventId"] == after.as_str()),
+        "the message still unread was taken down: {:?}",
+        ui.replica(n.clears).values
+    );
+    drop(ui);
+    backend.shutdown().await;
+    drop(sender_ui);
+    sender_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}
+
 /// What the account has read decides, whatever order pushes, receipts and
 /// counts come in: a late push of a message read since on another device,
 /// by a receipt alone, at a later message, also one this device does not
@@ -1606,24 +1726,6 @@ async fn a_push_is_judged_by_what_was_read_since() {
     until_sync(&mut ui, &rae, "running").await;
     backend.set_background(true);
     until_sync_state(&mut ui, &rae, "idle").await;
-
-    // Rae's other device reads, with a public receipt alone.
-    async fn read_at(ui: &mut Ui, account: &str, room: &str, event: &str) {
-        ui.request::<p::RawRequest>(
-            Some(account),
-            RawRequestParams {
-                method: "POST".to_owned(),
-                path: format!(
-                    "/_matrix/client/v3/rooms/{}/receipt/m.read/{}",
-                    enc(room),
-                    enc(event)
-                ),
-                query: None,
-                body: Some(json!({})),
-            },
-        )
-        .await;
-    }
     let clear = || Push {
         tag: tag.clone(),
         room_id: None,

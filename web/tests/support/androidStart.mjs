@@ -38,15 +38,45 @@ const wait = (ms) =>
     setTimeout(resolve, ms);
   });
 
-/** How long the recording goes on once the app has drawn, in ms. */
+/**
+ * Waits for the launcher to stand still: after a boot it draws itself for a
+ * while, which would count as the app's first frames. A dialog of Android's
+ * own over it ("System UI isn't responding") is named, and is no fault of
+ * the app.
+ */
+const launcherSettled = async (adb) => {
+  const look = () => adb('shell', 'screencap | md5sum').trim();
+  const focus = () => /mCurrentFocus=([^\n]*)/.exec(adb('shell', 'dumpsys', 'window'))?.[1] ?? '';
+  const until = Date.now() + 60_000;
+  let before = look();
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    await wait(1000);
+    const now = look();
+    const front = focus();
+    const blocked = /Application Not Responding/.test(front);
+    if (now === before && front && !blocked) return;
+    assert.ok(
+      Date.now() < until,
+      `Android's launcher did not come to rest: ${blocked ? front : 'it keeps changing'}`
+    );
+    before = now;
+  }
+};
+
+/** How long the recording goes on once the app has drawn and it has that, in ms. */
 const AFTER_DRAWN = 4000;
+
+/** How often a start is recorded at most, where the recording missed the app. */
+const TRIES = 3;
 
 /**
  * Records the screen into `file` while `launch` runs and `AFTER_DRAWN`
  * longer. `launch` begins once the recording has its first frame, which is
  * then the launcher's: screenrecord takes over two seconds to get there on a
  * device that has just booted, under one later on, and its own time limit
- * already runs meanwhile. The file is empty until that first frame.
+ * already runs meanwhile. The file is empty until that first frame, and on a
+ * busy machine grows only seconds after the screen changed.
  */
 const recordScreen = async ({ adb, serial, file, launch }) => {
   adb('shell', 'rm', '-f', RECORDED);
@@ -83,7 +113,13 @@ const recordScreen = async ({ adb, serial, file, launch }) => {
       await wait(100);
     }
     await wait(300);
+    const before = size();
     await launch();
+    const drawnBy = Date.now() + 20_000;
+    while (size() <= before && Date.now() < drawnBy) {
+      // eslint-disable-next-line no-await-in-loop
+      await wait(200);
+    }
     await wait(AFTER_DRAWN);
     assert.ok(!ended, `the screen recording ended early: ${said.trim()}`);
   } finally {
@@ -230,19 +266,35 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
       const expected = start.chosen ?? start.system;
       adb('shell', 'am', 'force-stop', pkg);
       adb('shell', 'cmd', 'uimode', 'night', start.system === 'dark' ? 'yes' : 'no');
-      adb('shell', 'input', 'keyevent', 'KEYCODE_HOME');
-      // eslint-disable-next-line no-await-in-loop
-      await wait(1500);
       const file = join(work, `${start.name}.mp4`);
-      // eslint-disable-next-line no-await-in-loop
-      await recordScreen({ adb, serial, file, launch });
-      const frames = decode(file);
-      assert.ok(frames.length > 2, `${start.name}: nothing recorded`);
-      const launcher = frames[0];
-      const judged = frames.map((frame) => ({ ...frame, ...judge(frame, launcher) }));
-      const first = judged.findIndex((f) => f.undrawn < (f.light + f.dark + f.undrawn) * 0.3);
-      if (first <= 0 && shots) copyFileSync(file, join(shots, `start-${start.name}.mp4`));
-      assert.ok(first > 0, `${start.name}: the app never covered the launcher`);
+      let launcher;
+      let judged;
+      let first = -1;
+      for (let tries = 1; first <= 0; tries += 1) {
+        adb('shell', 'am', 'force-stop', pkg);
+        adb('shell', 'input', 'keyevent', 'KEYCODE_HOME');
+        // eslint-disable-next-line no-await-in-loop
+        await wait(1500);
+        // eslint-disable-next-line no-await-in-loop
+        await launcherSettled(adb);
+        // eslint-disable-next-line no-await-in-loop
+        await recordScreen({ adb, serial, file, launch });
+        const front = /mCurrentFocus=([^\n]*)/.exec(adb('shell', 'dumpsys', 'window'))?.[1] ?? '';
+        const frames = decode(file);
+        [launcher] = frames;
+        judged = frames.map((frame) => ({ ...frame, ...judge(frame, launcher) }));
+        first = judged.findIndex((f) => f.undrawn < (f.light + f.dark + f.undrawn) * 0.3);
+        if (first <= 0) {
+          if (shots) copyFileSync(file, join(shots, `start-${start.name}.mp4`));
+          // A busy machine's recorder can miss the whole start: the app is
+          // in front and the recording has only the launcher. Recorded again.
+          assert.ok(
+            front.includes(`${pkg}/`) && tries < TRIES,
+            `${start.name}: the app never covered the launcher (${frames.length} frames, try ${tries}; in front: ${front})`
+          );
+          console.log(`start, ${start.name}: the recording missed the app, recorded again`);
+        }
+      }
       const from = judged[first].t;
       const recording = {
         mappedAfter: from - launcher.t,
@@ -272,6 +324,7 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
       }
       if (!record) {
         const wrong = wrongFrames(recording, expected);
+        if (wrong.length && shots) copyFileSync(file, join(shots, `start-${start.name}.mp4`));
         assert.equal(
           wrong.length,
           0,

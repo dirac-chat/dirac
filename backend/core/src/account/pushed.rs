@@ -64,6 +64,7 @@ use matrix_sdk::{
         time::Instant,
         uint,
     },
+    sync::RoomUpdates,
 };
 use matrix_sdk_ui::{
     notification_client::{
@@ -77,7 +78,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
-    ledger::{Judged, held_notification_was_read, notification_judged},
+    ledger::{Judged, held_notification_was_read, notification_id_was_read, notification_judged},
     notifications::{
         Recent, Telling, is_redacted, notice_by, notice_unreadable_by, settle, tell,
         tell_unless_deleted,
@@ -2057,6 +2058,86 @@ impl Active {
         Some(acked)
     }
 
+    /// The rooms and events of what this device told and may still show, in
+    /// this run or an earlier one.
+    fn told_and_shown(&self) -> Vec<(OwnedRoomId, OwnedEventId)> {
+        let mut shown = self.told.lock().unwrap().shown();
+        for p in self.pushes.posted.lock().unwrap().iter() {
+            if !p.deleted && !shown.iter().any(|(_, id)| *id == p.event_id) {
+                shown.push((p.room_id.clone(), p.event_id.clone()));
+            }
+        }
+        shown
+    }
+
+    /// The rooms of `told_and_shown`.
+    fn rooms_told(&self) -> HashSet<OwnedRoomId> {
+        let shown = self.told_and_shown();
+        shown.into_iter().map(|(room, _)| room).collect()
+    }
+
+    /// Takes down what this device told of a room and the syncs applied
+    /// have as read, each message by itself. A message the device does not
+    /// hold (a push told it and no sync brought it yet, or the sync left a
+    /// gap there) is read only where a receipt names it, or, when `ask`,
+    /// where the homeserver's order of the messages says so.
+    async fn retire_read_by_sync(&self, room_id: &RoomId, ask: bool) {
+        let Some(room) = self.client.get_room(room_id) else {
+            return;
+        };
+        let Some((cache, _handles)) = crate::util::room_event_cache(&room).await else {
+            return;
+        };
+        let mut read = HashSet::new();
+        let mut unplaced = Vec::new();
+        {
+            let _applied = self.client.hold_applied_sync().await;
+            for (of, id) in self.told_and_shown() {
+                if of != room_id {
+                    continue;
+                }
+                let was_read = match cache.find_event(&id).await {
+                    Ok(Some(event)) => held_notification_was_read(&room, &event).await,
+                    _ => {
+                        let named = notification_id_was_read(&room, &id, None, None, 0).await;
+                        if !named {
+                            unplaced.push((of, id.clone()));
+                        }
+                        named
+                    }
+                };
+                if was_read {
+                    read.insert(id);
+                }
+            }
+            self.retire_each(room_id, &read);
+        }
+        if ask && !unplaced.is_empty() {
+            let unread = self.unread_of(&unplaced).await;
+            let found: HashSet<OwnedEventId> = unplaced
+                .into_iter()
+                .map(|(_, id)| id)
+                .filter(|id| !unread.contains(id))
+                .collect();
+            self.retire_each(room_id, &found);
+            read.extend(found);
+        }
+        let read: Vec<OwnedEventId> = read.into_iter().collect();
+        self.pushes.forget_unread(&read).await;
+    }
+
+    /// Takes down what was told of these messages of a room, each by itself.
+    fn retire_each(&self, room_id: &RoomId, read: &HashSet<OwnedEventId>) {
+        if read.is_empty() {
+            return;
+        }
+        let mut told = self.told.lock().unwrap();
+        told.retire(read);
+        for id in read {
+            self.take_down(Some(room_id.to_string()), Some(id.to_string()));
+        }
+    }
+
     /// The account's receipts in these rooms, with when, as the homeserver
     /// has them now, by one request; `None` where it cannot say. The answer is read here
     /// and goes into no store.
@@ -3011,6 +3092,45 @@ pub(super) async fn withdrawn_task(active: Arc<Active>) {
                 () = withdrawn => {}
             }
             backoff = (backoff * 2).min(WITHDRAWN_BACKOFF_MAX);
+        }
+    }
+}
+
+/// Takes down what was told of messages a sync brings as read
+/// (`Active::retire_read_by_sync`), for as long as the account runs. The
+/// room list cannot say it where the message and its read come at once, as
+/// after a pause: the room was read before, and is read after.
+pub(super) async fn read_by_sync_task(
+    active: Arc<Active>,
+    mut updates: broadcast::Receiver<RoomUpdates>,
+) {
+    let me = active.user_id.to_string();
+    loop {
+        // The rooms a sync brought something of, and whether a receipt of
+        // the account's own is in it: only then is the homeserver asked.
+        let mut rooms: HashMap<OwnedRoomId, bool> = match updates.recv().await {
+            Ok(update) => update
+                .joined
+                .into_iter()
+                .map(|(room_id, update)| {
+                    let own = |event: &Raw<_>| event.json().get().contains(&me);
+                    (room_id, update.ephemeral.iter().any(own))
+                })
+                .collect(),
+            Err(RecvError::Lagged(_)) => {
+                let told = active.rooms_told().into_iter();
+                told.map(|room_id| (room_id, true)).collect()
+            }
+            Err(RecvError::Closed) => return,
+        };
+        let told = active.rooms_told();
+        rooms.retain(|room_id, _| told.contains(room_id));
+        if rooms.is_empty() {
+            continue;
+        }
+        super::ledger::syncs_settled(&active.client).await;
+        for (room_id, ask) in rooms {
+            active.retire_read_by_sync(&room_id, ask).await;
         }
     }
 }
@@ -4498,6 +4618,56 @@ mod tests {
 
         account.shutdown().await;
         drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A message a push told, which a later sync brings together with its
+    /// read, is taken down by that sync; one that no sync brought yet stays,
+    /// and so does one that came after the read.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_told_by_a_push_goes_when_a_sync_brings_it_read() {
+        let (account, active, dir, cache, handles) = in_room(|_| None).await;
+        let room_id = room_id!("!push:example.org");
+        let mut clears = active.pushes.read_elsewhere.subscribe();
+        let mut feed = active.notifications.subscribe();
+        for id in ["$read", "$not-here", "$after"] {
+            let content = json!({ "msgtype": "m.text", "body": "hello" });
+            tell(&active, told_of(id, content), true);
+            assert_eq!(feed.try_recv().unwrap().event_id, id);
+        }
+        active.retire_read_by_sync(room_id, false).await;
+        assert!(clears.try_recv().is_err(), "taken down before any sync");
+
+        // The account wrote on another device after the first message.
+        let own = json!({
+            "room_id": ROOM, "event_id": "$own", "type": "m.room.message",
+            "sender": active.user_id, "origin_server_ts": 3,
+            "content": { "msgtype": "m.text", "body": "on it" },
+        });
+        active
+            .client
+            .event_cache()
+            .unwrap()
+            .handle_room_updates(batch(vec![
+                message("$read", "hello"),
+                own,
+                message("$after", "hello"),
+            ]))
+            .await
+            .unwrap();
+        active.retire_read_by_sync(room_id, false).await;
+        let clear = clears.try_recv().expect("the read message was taken down");
+        assert_eq!(clear.room_id.as_deref(), Some(ROOM));
+        assert_eq!(clear.event_id.as_deref(), Some("$read"));
+        assert!(
+            clears.try_recv().is_err(),
+            "an unread message was taken down"
+        );
+        // Once.
+        active.retire_read_by_sync(room_id, false).await;
+        assert!(clears.try_recv().is_err());
+        account.shutdown().await;
+        drop((account, active, cache, handles));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
