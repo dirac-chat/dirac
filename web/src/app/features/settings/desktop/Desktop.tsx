@@ -203,33 +203,35 @@ function BrowserTabsSetting() {
               </Button>
             }
           />
-          <SettingTile
-            title="HTTPS"
-            description={
-              status.https === 'on'
-                ? 'Tabs use HTTPS, with a certificate Dirac made for this computer alone. A browser that does not accept it yet stays on HTTP, and moves over by itself once it does.'
-                : `Tabs use HTTP, over which a browser loads only six things at once. HTTPS has no such limit. ${
-                    status.https === 'off'
-                      ? 'It needs this system to trust a certificate that Dirac makes for this computer alone.'
-                      : `${systemName()} asks you to trust a certificate that Dirac makes for this computer alone.`
-                  }`
-            }
-            after={
-              status.https !== 'on' && (
-                <Button
-                  size="300"
-                  variant="Secondary"
-                  fill="Soft"
-                  outlined
-                  radii="300"
-                  disabled={busy}
-                  onClick={() => act(turnOnBrowserHttps)}
-                >
-                  <Text size="B300">Use HTTPS</Text>
-                </Button>
-              )
-            }
-          />
+          {status.https !== 'never' && (
+            <SettingTile
+              title="HTTPS"
+              description={
+                status.https === 'on'
+                  ? 'Tabs use HTTPS, with a certificate Dirac made for this computer alone. A browser that does not accept it yet stays on HTTP, and moves over by itself once it does.'
+                  : `Tabs use HTTP, over which a browser loads only six things at once. HTTPS has no such limit. ${
+                      status.https === 'off'
+                        ? 'It needs this system to trust a certificate that Dirac makes for this computer alone.'
+                        : `${systemName()} asks you to trust a certificate that Dirac makes for this computer alone.`
+                    }`
+              }
+              after={
+                status.https !== 'on' && (
+                  <Button
+                    size="300"
+                    variant="Secondary"
+                    fill="Soft"
+                    outlined
+                    radii="300"
+                    disabled={busy}
+                    onClick={() => act(turnOnBrowserHttps)}
+                  >
+                    <Text size="B300">Use HTTPS</Text>
+                  </Button>
+                )
+              }
+            />
+          )}
         </SequenceCard>
       )}
       {asking && (

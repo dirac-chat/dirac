@@ -96,6 +96,9 @@ pub enum Https {
     /// It cannot be had, for now or on this system.
     #[default]
     Off,
+    /// This installation of the app never asks for it
+    /// ([`Options::no_tabs_certificate`](crate::Options)).
+    Never,
 }
 
 /// What Open in Browser did.
@@ -170,6 +173,7 @@ pub(crate) struct Browser {
     /// What a sign-out deletes.
     dir: PathBuf,
     certificate: CertificateDir,
+    no_certificate: bool,
     running: tokio::sync::Mutex<Option<Running>>,
     status: Mutex<BrowserTabsStatus>,
     /// The system being asked to trust the certificate, if it is now.
@@ -179,10 +183,11 @@ pub(crate) struct Browser {
 
 impl Browser {
     /// `data` is the app's own folder.
-    pub(crate) fn new(data: &Path) -> Self {
+    pub(crate) fn new(data: &Path, no_certificate: bool) -> Self {
         Self {
             dir: data.join("browser"),
             certificate: CertificateDir::new(data),
+            no_certificate,
             running: tokio::sync::Mutex::new(None),
             status: Mutex::new(BrowserTabsStatus::default()),
             asking: Asking::default(),
@@ -414,6 +419,9 @@ async fn spread<R: Runtime>(app: &AppHandle<R>) {
 /// Answers HTTPS if the system trusts the certificate there is, and says
 /// how HTTPS stands. Changes nothing of the system's and asks nothing.
 async fn offer(browser: &Browser, server: &Server) -> (Https, Found) {
+    if browser.no_certificate {
+        return (Https::Never, Found::Nothing);
+    }
     let unasked = (Https::Unasked, Found::Nothing);
     let (Some(tabs), Some(secured)) = (server.tabs(), browser.certificate.read()) else {
         return unasked;
@@ -473,6 +481,9 @@ fn answer_https(browser: &Browser, tabs: &Tabs, site: &str, certificate: &Certif
 /// new one, and answers HTTPS with it. On Windows and macOS this waits for
 /// the user's answer to the system.
 async fn secure(browser: &Browser, server: &Server) -> Https {
+    if browser.no_certificate {
+        return Https::Never;
+    }
     let now = https::now();
     let mut secured = browser.certificate.read().unwrap_or_else(Secured::new);
     let key_file = browser.certificate.key();
@@ -890,7 +901,8 @@ pub async fn open<R: Runtime>(app: &AppHandle<R>, answer: Option<bool>) -> Resul
         return Err(problem);
     }
     // The first time of all, nothing listens before the answer.
-    if answer.is_none() && system_asks() && app.state::<Browser>().certificate.read().is_none() {
+    let may_ask = system_asks() && !app.state::<Browser>().no_certificate;
+    if answer.is_none() && may_ask && app.state::<Browser>().certificate.read().is_none() {
         let _ = app.emit(QUESTION_EVENT, ());
         return Ok(Opened::Question);
     }
@@ -1145,7 +1157,7 @@ mod tests {
     fn a_sign_out_ends_the_tabs_name_and_not_the_certificate() {
         let data = std::env::temp_dir().join(format!("dirac-browser-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&data);
-        let browser = Browser::new(&data);
+        let browser = Browser::new(&data, false);
         let mut secured = Secured::new();
         secured.declined = true;
         browser.certificate.save(&secured).unwrap();

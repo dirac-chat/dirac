@@ -355,13 +355,15 @@ export type UpdatesItem = {
   downloading?: boolean;
   /** That update is installed, and runs once the app restarts. */
   restart?: boolean;
+  /** The store that updates this copy of the app, by its name; the button opens it. */
+  byStore?: string;
 };
 
 /**
  * Follows the menu item of the desktop app that looks for updates, for the
  * button in Settings and the rail's update tile: what it is when this is
- * called, then each change. Never called back where the app does not update
- * itself.
+ * called, then each change. Never called back where neither the app nor a
+ * store updates it.
  */
 export const followUpdates = (onChange: (item: UpdatesItem) => void): (() => void) => {
   if (!appAnswers()) return () => undefined;
@@ -398,9 +400,10 @@ export type BrowserTabsStatus = {
   /**
    * Whether tabs go on over HTTPS: `on`, once the system trusts the
    * certificate Dirac made; `unasked` and `declined` where the system asks
-   * the user for that; `off` where it cannot be had for now.
+   * the user for that; `off` where it cannot be had for now; `never` where
+   * this installation does not do it (the app from the Microsoft Store).
    */
-  https: 'on' | 'unasked' | 'declined' | 'off';
+  https: 'on' | 'unasked' | 'declined' | 'off' | 'never';
 };
 
 export const browserTabsChangedEvent = 'browser-tabs-changed';

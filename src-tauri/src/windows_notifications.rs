@@ -8,7 +8,8 @@
 //!
 //! Windows takes toasts from an app it knows by an ID, with the name and the
 //! icon it shows for it: both are written to the user's registry at every
-//! start ([`register`]), which works with and without an installer. Whether
+//! start ([`register`]), which works with and without an installer. The app
+//! from the Store has both from its package ([`store_package`]). Whether
 //! a toast pops up, under "Do not disturb" too, is Windows' to decide, by
 //! the user's settings for that ID.
 //!
@@ -18,7 +19,9 @@
 //!
 //! Windows tells a click on a toast to the app's own COM class
 //! ([`Activator`]), named beside the ID, as well as to the toast's
-//! `Activated` handler. Only through the class may the app put its window in
+//! `Activated` handler (the app from the Store names the class in its
+//! package's manifest, `scripts/msix.mjs`, where Windows looks for it
+//! instead of the registry). Only through the class may the app put its window in
 //! front: the click went to the shell, which refuses the foreground to
 //! anyone else, and the window stayed behind the one in front, its taskbar
 //! button flashing. For a click on a toast a crash left, Windows starts the
@@ -61,6 +64,7 @@ use windows::{
 };
 
 use crate::shell_notifications::{Clicked, LaidBy, Picture, Pictures, Said, CLICKED_EVENT};
+use crate::store_package;
 
 /// The group of every toast of the app: a tag alone is not enough to take
 /// one away.
@@ -124,6 +128,11 @@ fn content(key: &Key, said: &Said, picture: Option<&Path>) -> String {
         escaped(&said.title),
         escaped(&said.body),
     )
+}
+
+/// The ID Windows knows the app by.
+pub fn app_id(app: &AppHandle) -> &str {
+    store_package::app_id().unwrap_or(&app.config().identifier)
 }
 
 /// Tells Windows the app's name and icon for `app_id`.
@@ -253,6 +262,9 @@ fn start_activator(app_id: &str, clicked: Arc<dyn Fn(&str) + Send + Sync>) -> Wi
     // SAFETY: COM runs on this thread (tao's `OleInitialize`); the
     // registration lasts until the process ends.
     unsafe { CoRegisterClassObject(&class, &factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE) }?;
+    if store_package::app_id().is_some() {
+        return Ok(());
+    }
     register_activator(app_id, &class)
 }
 
@@ -315,7 +327,7 @@ fn remove(app_id: &str, gone: Vec<(HSTRING, Toast)>) -> WindowsResult<()> {
 /// Takes away every notification as the app ends: a click on one would
 /// start the app again.
 pub fn clear(app: &AppHandle) {
-    if let Err(error) = clear_all(&app.config().identifier) {
+    if let Err(error) = clear_all(app_id(app)) {
         eprintln!("notifications were not cleared: {error}");
     }
 }
@@ -360,19 +372,23 @@ pub fn start(app: &AppHandle) {
     let config = app.config();
     let name = config.product_name.as_deref().unwrap_or("Dirac");
     let icon = cache.join("notification-icon.png");
-    let registered = std::fs::create_dir_all(&cache)
-        .and_then(|()| std::fs::write(&icon, include_bytes!("../icons/128x128@2x.png")))
-        .map_err(|error| error.to_string())
-        .and_then(|()| {
-            register(&config.identifier, name, &icon).map_err(|error| error.to_string())
-        });
-    if let Err(error) = registered {
-        eprintln!("Windows was not told the app's name and icon: {error}");
+    if store_package::app_id().is_none() {
+        let registered = std::fs::create_dir_all(&cache)
+            .and_then(|()| std::fs::write(&icon, include_bytes!("../icons/128x128@2x.png")))
+            .map_err(|error| error.to_string())
+            .and_then(|()| {
+                register(&config.identifier, name, &icon).map_err(|error| error.to_string())
+            });
+        if let Err(error) = registered {
+            eprintln!("Windows was not told the app's name and icon: {error}");
+        }
     }
     let clicked = app.clone();
     let output = Arc::new(WindowsNotifications {
-        app_id: config.identifier.clone(),
-        pictures_dir: cache.join("notification-pictures"),
+        app_id: app_id(app).to_owned(),
+        pictures_dir: store_package::shared_folder()
+            .unwrap_or(cache)
+            .join("notification-pictures"),
         pictures: Arc::default(),
         toasts: Arc::default(),
         showing: tokio::sync::Mutex::default(),
@@ -704,6 +720,17 @@ mod tests {
         let class = activator_class("chat.dirac.dev");
         assert_eq!(format!("{class:?}"), "1744A531-416D-8623-AC6B-7A956E95ED2A");
         assert_ne!(activator_class("chat.dirac"), class);
+    }
+
+    /// The package's manifest names the class of the app from the Store
+    /// (`STORE_ACTIVATOR` in `scripts/msix.mjs`).
+    #[test]
+    fn the_store_apps_class_is_the_one_its_manifest_names() {
+        let identifier = store_package::own_identifier("chat.dirac");
+        assert_eq!(
+            format!("{:?}", activator_class(&identifier)),
+            "30C817B7-2FA9-8EDD-868C-9B3638597694"
+        );
     }
 
     /// Against Windows itself, whose notification center lists what the app

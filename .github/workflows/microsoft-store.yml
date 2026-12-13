@@ -1,0 +1,111 @@
+name: Microsoft Store package
+
+# Packs a published release's Windows programs for the Microsoft Store (docs/windows-store.md)
+# and leaves the package in this run's artifacts for seven days. It takes the programs out of
+# the installer everyone downloads. No release waits for it, contains it or can fail by it: it
+# starts once a Release run is over, and only while all four variables of the Store identity
+# are set. Started by hand, it packs any published release, and with none of them set uses a
+# made-up identity, which the Store refuses. It submits and publishes nothing.
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published release to pack (X.Y.Z, or X.Y.Z-alpha.N, -beta.N, -rc.N)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    name: Pack the Windows programs
+    # A Release run by hand is a rehearsal, which has published nothing.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success' &&
+      vars.STORE_IDENTITY_NAME != '' && vars.STORE_PUBLISHER != '' &&
+      vars.STORE_PUBLISHER_DISPLAY_NAME != '' && vars.STORE_APP_NAME != '')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version || github.event.workflow_run.head_branch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: The version has a place in the Store
+        run: node scripts/msix.mjs version "$VERSION"
+      - name: The Store identity
+        id: identity
+        env:
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+          STORE_APP_NAME: ${{ vars.STORE_APP_NAME }}
+        run: |
+          artifact=microsoft-store
+          if [ -z "$STORE_IDENTITY_NAME$STORE_PUBLISHER$STORE_PUBLISHER_DISPLAY_NAME$STORE_APP_NAME" ]; then
+            echo "::notice::No Store identity is set: this package has a made-up one and is for tests only"
+            artifact=microsoft-store-test
+            STORE_IDENTITY_NAME=00000Test.DiracTest
+            STORE_PUBLISHER='CN=Dirac Store Test'
+            STORE_PUBLISHER_DISPLAY_NAME='Dirac Store Test'
+            STORE_APP_NAME=Dirac
+          fi
+          for name in STORE_IDENTITY_NAME STORE_PUBLISHER STORE_PUBLISHER_DISPLAY_NAME STORE_APP_NAME; do
+            if [ -z "${!name}" ]; then echo "::error::the $name variable is not set"; exit 1; fi
+            printf '%s=%s\n' "$name" "${!name}" >> "$GITHUB_ENV"
+          done
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+      - name: Take the programs out of the release's installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v${VERSION#v}" --repo "$GITHUB_REPOSITORY" --pattern Dirac_x64-setup.exe --dir "$RUNNER_TEMP/setup"
+          7z e -y -r "-o$RUNNER_TEMP/programs" "$RUNNER_TEMP/setup/Dirac_x64-setup.exe" Dirac.exe dirac-thumbnails.exe
+      - name: The app knows that the Store updates it
+        # A release from before the Store package would open the installed app's data and
+        # update itself. It can show that packing works, but is never to be submitted.
+        env:
+          ARTIFACT: ${{ steps.identity.outputs.artifact }}
+        run: |
+          if ! grep -aqF 'ms-windows-store://downloadsandupdates' "$RUNNER_TEMP/programs/Dirac.exe"; then
+            if [ "$ARTIFACT" = microsoft-store ]; then
+              echo "::error::$VERSION was made before the Store package and cannot be submitted"
+              exit 1
+            fi
+            echo "::warning::$VERSION was made before the Store package: this shows only that packing works"
+          fi
+      - name: Install the backend's Rust toolchain
+        working-directory: backend
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build the one program only the package needs
+        # With its C runtime in it, like the app's.
+        working-directory: backend
+        run: |
+          RUSTFLAGS='-C target-feature=+crt-static' CARGO_TARGET_DIR="$RUNNER_TEMP/relay" \
+            cargo build --locked --release -p dirac-thumbnails --features start --bin dirac-thumbnails-relay
+      - name: Pack
+        run: |
+          node scripts/msix.mjs layout "$RUNNER_TEMP/programs" "$RUNNER_TEMP/relay/release/dirac-thumbnails-relay.exe" "$RUNNER_TEMP/store" "$VERSION"
+          node scripts/msix.mjs pack "$RUNNER_TEMP/store" "$RUNNER_TEMP/Dirac_x64.msix"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.identity.outputs.artifact }}
+          path: ${{ runner.temp }}/Dirac_x64.msix
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7

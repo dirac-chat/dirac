@@ -17,6 +17,8 @@ mod windows;
 use unix as system;
 #[cfg(windows)]
 use windows as system;
+#[cfg(windows)]
+pub use windows::run_as_relay;
 
 /// What starts a worker: a program that runs [`crate::run_as_worker`], and
 /// its arguments ([`crate::WORKER`] the first). It gets nothing of this
@@ -25,6 +27,9 @@ use windows as system;
 pub struct Worker {
     program: PathBuf,
     args: Vec<OsString>,
+    /// See [`Worker::started_by`].
+    #[cfg(windows)]
+    relay: Option<PathBuf>,
 }
 
 impl Worker {
@@ -35,7 +40,20 @@ impl Worker {
         Self {
             program: program.into(),
             args: args.into_iter().map(Into::into).collect(),
+            #[cfg(windows)]
+            relay: None,
         }
+    }
+
+    /// Has the program `relay` (`src/relay.rs`) start the worker, outside the
+    /// package this process runs from: Windows gives whatever a packaged app
+    /// starts itself the right to the package's data, and a worker refuses to
+    /// run with any right. It must not lie in the package's own folder:
+    /// Windows takes every program there for a part of the package.
+    #[cfg(windows)]
+    pub fn started_by(mut self, relay: impl Into<PathBuf>) -> Self {
+        self.relay = Some(relay.into());
+        self
     }
 }
 
@@ -109,6 +127,7 @@ pub async fn in_worker_within(
         Some(exit::REFUSED) => Err(Refusal::Undecodable(err)),
         Some(exit::FITS) => Err(Refusal::Fits),
         Some(exit::NO_SANDBOX) => Err(Refusal::Unconfined(err)),
+        Some(exit::NOT_STARTED) => Err(Refusal::Unavailable(err)),
         _ if system::never_began(code) => Err(Refusal::Unconfined(format!("{how} {err}"))),
         _ => Err(Refusal::Worker(format!("{how} {err}"))),
     }

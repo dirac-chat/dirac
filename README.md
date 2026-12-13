@@ -169,6 +169,7 @@ Tests: `npm test` for the tooling in `scripts/` and the push gateway in `gateway
 - [docs/search.md](docs/search.md): the encrypted search index and Recent Mentions
 - [docs/android.md](docs/android.md): building and testing the Android app
 - [docs/code-signing.md](docs/code-signing.md): the code signing policy
+- [docs/windows-store.md](docs/windows-store.md): the package for the Microsoft Store, where Dirac is not yet
 - [CHANGELOG.md](CHANGELOG.md): user-visible changes in every release
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute
 

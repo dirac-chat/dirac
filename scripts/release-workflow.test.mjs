@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { IDENTITY, identity } from './msix.mjs';
 import { CREDENTIALS } from './os-signing.mjs';
 import { ASSETS } from './release-assets.mjs';
 import { hostedDigest, releaseMarker } from './release-publication.mjs';
@@ -613,6 +614,68 @@ test('with its credentials each system signs, and only its own build sees them',
   for (const secret of CREDENTIALS.macos.filter((name) => name !== 'APPLE_TEAM_ID')) {
     assert.ok(build.includes(`{{ matrix.name == 'macos' && secrets.${secret} || '' }}`), secret);
   }
+});
+
+test('the Microsoft Store package cannot touch, stop or delay a release, and publishes nothing', () => {
+  for (const name of ['release', 'web', 'test-builds']) assert.doesNotMatch(workflow(name), /vars\.STORE_|msix|microsoft-store/i, name);
+  const text = workflow('microsoft-store');
+  assert.match(text, /^on:\n  workflow_run:\n    workflows: \[Release\]\n    types: \[completed\]\n  workflow_dispatch:\n/m);
+  assert.match(workflow('release'), /^name: Release$/m);
+  assert.match(text, /^permissions:\n  contents: read\n\n/m);
+  assert.doesNotMatch(text, /: write\b|write-all|^    permissions:|environment:|secrets[.:]|wrangler|git push|git tag/m);
+  assert.deepEqual([...text.matchAll(/\bgh [\w-]+ [\w-]+/g)].map(([command]) => command), ['gh release download']);
+  assert.deepEqual([...jobs(text).keys()], ['pack']);
+  // By itself only after a release was published, and with the whole identity set.
+  const job = jobs(text).get('pack');
+  const [, condition] = job.match(/^    if: >-\n((?: {6}.+\n)+)/m);
+  const words = condition.trim().split(/\s+/).join(' ');
+  const set = Object.values(IDENTITY).map((name) => `vars.${name} != ''`).join(' && ');
+  assert.equal(words, "github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && " +
+    `github.event.workflow_run.conclusion == 'success' && ${set})`);
+  assert.match(job, /^    timeout-minutes: \d+$/m);
+  assert.ok(job.includes('--pattern Dirac_x64-setup.exe '));
+  assert.ok(ASSETS.some(({ name }) => name === 'Dirac_x64-setup.exe'));
+});
+
+test('without a Store identity the package is a test one, and half an identity packs nothing', { skip: process.platform === 'win32' }, (t) => {
+  const cwd = scratch(t);
+  const step = shellStep(jobs(workflow('microsoft-store')).get('pack'), 'The Store identity');
+  const names = Object.values(IDENTITY);
+  const run = (values) => {
+    for (const file of ['env', 'output']) writeFileSync(join(cwd, file), '');
+    const env = { PATH: process.env.PATH, GITHUB_ENV: join(cwd, 'env'), GITHUB_OUTPUT: join(cwd, 'output') };
+    const { status } = spawnSync('bash', ['-eo', 'pipefail', '-c', step], { cwd, env: { ...env, ...values } });
+    const kept = Object.fromEntries(readFileSync(env.GITHUB_ENV, 'utf8').split('\n').filter(Boolean)
+      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+    return { status, kept, output: readFileSync(env.GITHUB_OUTPUT, 'utf8') };
+  };
+  const none = Object.fromEntries(names.map((name) => [name, '']));
+  const made = run(none);
+  assert.equal(made.status, 0);
+  assert.equal(made.output, 'artifact=microsoft-store-test\n');
+  assert.equal(identity(made.kept).name, '00000Test.DiracTest');
+  const all = { ...none, STORE_IDENTITY_NAME: '12345Example.App', STORE_PUBLISHER: 'CN=0=1', STORE_PUBLISHER_DISPLAY_NAME: 'Example & Sons', STORE_APP_NAME: 'Example' };
+  assert.deepEqual(run(all), { status: 0, kept: all, output: 'artifact=microsoft-store\n' });
+  for (const name of names) {
+    const { status, output } = run({ ...all, [name]: '' });
+    assert.deepEqual([status, output], [1, ''], name);
+  }
+});
+
+test('a release from before the Store package is packed for a test only', { skip: process.platform === 'win32' }, (t) => {
+  const cwd = scratch(t);
+  const step = shellStep(jobs(workflow('microsoft-store')).get('pack'), 'The app knows that the Store updates it');
+  const address = readFileSync(new URL('../src-tauri/src/store.rs', import.meta.url), 'utf8').match(/"(ms-windows-store:[^"]+)"/)[1];
+  mkdirSync(join(cwd, 'programs'));
+  const run = (program, ARTIFACT) => {
+    writeFileSync(join(cwd, 'programs/Dirac.exe'), program);
+    return spawnSync('bash', ['-eo', 'pipefail', '-c', step],
+      { env: { PATH: process.env.PATH, RUNNER_TEMP: cwd, VERSION: 'v2.0.0', ARTIFACT } }).status;
+  };
+  const knows = Buffer.concat([Buffer.from([0, 255, 10]), Buffer.from(address), Buffer.from([0])]);
+  assert.equal(run(knows, 'microsoft-store'), 0);
+  assert.equal(run('\0older\0', 'microsoft-store'), 1);
+  assert.equal(run('\0older\0', 'microsoft-store-test'), 0);
 });
 
 test("Windows is signed inside out, and the updater's signature comes last", () => {

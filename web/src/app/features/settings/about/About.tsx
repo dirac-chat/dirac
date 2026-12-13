@@ -136,6 +136,10 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                         Terms of use
                       </a>
                     </Text>
+                    <Text size="T200" data-testid="content-source">
+                      Messages, rooms and profiles come from the Matrix homeservers you connect to.
+                      They are run by others, and their rules apply.
+                    </Text>
                   </Box>
 
                   <Box gap="200" wrap="Wrap">
@@ -198,7 +202,11 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                   {updates && (
                     <SettingTile
                       title="Updates"
-                      description="Dirac also looks for updates by itself while it runs, and asks before it installs one."
+                      description={
+                        updates.byStore
+                          ? `The ${updates.byStore} installs the updates of this copy of Dirac.`
+                          : 'Dirac also looks for updates by itself while it runs, and asks before it installs one.'
+                      }
                       after={
                         <Button
                           onClick={() => chooseUpdates().catch(() => undefined)}

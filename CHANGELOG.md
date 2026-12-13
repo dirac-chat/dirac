@@ -36,6 +36,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a tablet, a menu or dialog that opens from the bottom no longer stretches across the whole screen: it stands in the middle, with each entry's text and icon close together. Phones stay as they are.
 - The emoji board keeps its height after you turn a phone or tablet.
 - The small buttons of the room list, the member list and reactions are easier to hit with a finger.
+- Settings > About says where what you see comes from: "Messages, rooms and profiles come from the Matrix homeservers you connect to. They are run by others, and their rules apply."
 
 ## [v2.0.0-alpha.16] - 2026-12-22
 

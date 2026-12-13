@@ -155,6 +155,14 @@ pub struct Options {
     pub device_name: Option<String>,
     /// The proxy every request to a homeserver goes through.
     pub proxy: Option<String>,
+    /// Never has the system trust a certificate for the app in browser tabs,
+    /// which then stays on HTTP: for an installation nothing of the app's
+    /// runs at the end of, to take the certificate away again.
+    pub no_tabs_certificate: bool,
+    /// A folder to run the thumbnail worker from a copy in, where the app's
+    /// own folder lets nobody open it to the worker's container (Windows'
+    /// folder of packaged apps).
+    pub thumbnail_worker_copy: Option<std::path::PathBuf>,
 }
 
 /// A window's connection, with the number `connect` gave it.
@@ -1593,7 +1601,8 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     process
                 } else {
                     process.not_encrypted_yet()
-                };
+                }
+                .copying_thumbnail_worker_to(options.thumbnail_worker_copy.clone());
                 #[cfg(target_os = "android")]
                 let process = match tls {
                     Ok(()) => process,
@@ -1653,6 +1662,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             {
                 app.manage(browser::Browser::new(
                     &app.path().app_data_dir()?,
+                    options.no_tabs_certificate,
                 ));
                 browser::bridge(app);
                 browser::resume(app);

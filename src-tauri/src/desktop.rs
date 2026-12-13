@@ -517,7 +517,10 @@ async fn notifications_permitted(app: &AppHandle) -> Result<&'static str, String
     }
     #[cfg(windows)]
     {
-        crate::windows_notifications::permission(app.config().identifier.clone()).await
+        crate::windows_notifications::permission(
+            crate::windows_notifications::app_id(app).to_owned(),
+        )
+        .await
     }
     #[cfg(target_os = "linux")]
     {
@@ -1034,7 +1037,10 @@ pub fn page_load<R: tauri::Runtime>(
         && webview.label() == MAIN_WINDOW_LABEL
         && crate::media_permission::is_app_address(webview, payload.url().as_str())
     {
-        crate::update_window::signal_started();
+        // The update it waits for is not of a copy from a store.
+        if crate::store::store().is_none() {
+            crate::update_window::signal_started();
+        }
     }
 }
 

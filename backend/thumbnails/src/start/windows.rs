@@ -23,12 +23,19 @@
 //! installed the app, under Program Files, it is open to every container
 //! already.
 //!
+//! An app that runs from a package (the Microsoft Store's) cannot start such a
+//! container: Windows adds the right to the package's data to it. There the
+//! app starts a small program outside the package, the relay
+//! ([`run_as_relay`]), and that one starts the worker as above, with the pipes it
+//! was given, and ends as the worker does. The app ends the relay, and that
+//! the worker.
+//!
 //! The worker checks all this before it reads anything (`confine::windows`).
 
 use std::{
-    ffi::{OsStr, c_void},
+    ffi::{OsStr, OsString, c_void},
     fs::File,
-    io,
+    io::{self, Write},
     os::windows::{
         ffi::OsStrExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -61,33 +68,33 @@ use windows_sys::Win32::{
             CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
             JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_LIMIT_PROCESS_TIME,
-            JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS,
-            JOB_OBJECT_UILIMIT_EXITWINDOWS, JOB_OBJECT_UILIMIT_GLOBALATOMS,
-            JOB_OBJECT_UILIMIT_HANDLES, JOB_OBJECT_UILIMIT_READCLIPBOARD,
-            JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS, JOB_OBJECT_UILIMIT_WRITECLIPBOARD,
-            JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
-            SetInformationJobObject, TerminateJobObject,
+            JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOB_OBJECT_UILIMIT_DESKTOP,
+            JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
+            JOB_OBJECT_UILIMIT_GLOBALATOMS, JOB_OBJECT_UILIMIT_HANDLES,
+            JOB_OBJECT_UILIMIT_READCLIPBOARD, JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS,
+            JOB_OBJECT_UILIMIT_WRITECLIPBOARD, JOBOBJECT_BASIC_UI_RESTRICTIONS,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicUIRestrictions,
+            JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
         },
         Pipes::CreatePipe,
         Registry::{HKEY_CURRENT_USER, RegDeleteTreeW},
         SystemInformation::GetSystemDirectoryW,
         SystemServices::ACCESS_ALLOWED_ACE_TYPE,
         Threading::{
-            CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DETACHED_PROCESS,
+            CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW, DETACHED_PROCESS,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
             INFINITE, InitializeProcThreadAttributeList,
             PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
             PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
             PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
-            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, STARTF_USESTDHANDLES,
-            STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, PROCESS_INFORMATION, ReleaseMutex,
+            STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
 
 use super::{Running, Worker};
-use crate::{Refusal, WORKER_CPU_SECONDS, WORKER_MEMORY};
+use crate::{Refusal, WORKER_CPU_SECONDS, WORKER_MEMORY, exit};
 
 /// The AppContainer's name, from which Windows derives its identity: the same
 /// on every computer, so that what was opened to it stays open to it.
@@ -96,6 +103,11 @@ const CONTAINER: &str = "chat.dirac.thumbnails";
 // Values of winbase.h that `windows-sys` leaves out.
 const CHILD_PROCESS_RESTRICTED: u32 = 1;
 const ALL_APPLICATION_PACKAGES_OPT_OUT: u32 = 1;
+/// PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, and its
+/// PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_ENABLE_PROCESS_TREE: the process
+/// and what it starts are outside the package.
+const DESKTOP_APP_POLICY: u32 = 0x0002_0012;
+const OUTSIDE_THE_PACKAGE: u32 = 1;
 
 /// PROCESS_CREATION_MITIGATION_POLICY_*, each "always on".
 const MITIGATIONS: u64 = {
@@ -150,22 +162,38 @@ impl Process {
     /// Waits for it to end: its exit code, and how it ended in words.
     pub(super) async fn ended(&mut self) -> io::Result<(Option<i32>, String)> {
         let process = self.process.clone();
-        tokio::task::spawn_blocking(move || {
-            let mut code = 0;
-            // SAFETY: a process this holds open, and a live place for its
-            // code.
-            unsafe {
-                if WaitForSingleObject(process.as_raw_handle(), INFINITE) != WAIT_OBJECT_0
-                    || GetExitCodeProcess(process.as_raw_handle(), &mut code) == 0
-                {
-                    return Err(io::Error::last_os_error());
-                }
-            }
-            Ok((Some(code as i32), format!("exit code: {code:#x}")))
-        })
-        .await
-        .map_err(io::Error::other)?
+        tokio::task::spawn_blocking(move || wait(&process))
+            .await
+            .map_err(io::Error::other)?
+            .map(|code| (Some(code), format!("exit code: {code:#x}")))
     }
+
+    /// What `CreateProcessW` started in `job`.
+    fn of(job: OwnedHandle, started: PROCESS_INFORMATION) -> Self {
+        // SAFETY: both were just made for this process to own.
+        let process = unsafe {
+            drop(OwnedHandle::from_raw_handle(started.hThread));
+            OwnedHandle::from_raw_handle(started.hProcess)
+        };
+        Self {
+            job,
+            process: Arc::new(process),
+        }
+    }
+}
+
+/// Waits for `process` to end: its exit code.
+fn wait(process: &OwnedHandle) -> io::Result<i32> {
+    let mut code = 0;
+    // SAFETY: an open process, and a live place for its code.
+    unsafe {
+        if WaitForSingleObject(process.as_raw_handle(), INFINITE) != WAIT_OBJECT_0
+            || GetExitCodeProcess(process.as_raw_handle(), &mut code) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(code as i32)
 }
 
 impl Drop for Process {
@@ -197,9 +225,24 @@ pub(super) fn never_began(code: Option<i32>) -> bool {
 
 pub(super) async fn start(worker: &Worker) -> Result<Running, Refusal> {
     let worker = worker.clone();
-    tokio::task::spawn_blocking(move || start_confined(&worker))
-        .await
-        .map_err(|e| Refusal::Unavailable(e.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        let (stdin, given_in) = pipe(true)?;
+        let (stdout, given_out) = pipe(false)?;
+        let (stderr, given_err) = pipe(false)?;
+        let given = [&given_in, &given_out, &given_err].map(AsRawHandle::as_raw_handle);
+        let process = match &worker.relay {
+            Some(relay) => start_relay(relay, &worker, given)?,
+            None => start_confined(&worker, given)?,
+        };
+        Ok(Running {
+            stdin: Box::new(tokio::fs::File::from_std(stdin)),
+            stdout: Box::new(tokio::fs::File::from_std(stdout)),
+            stderr: Box::new(tokio::fs::File::from_std(stderr)),
+            process,
+        })
+    })
+    .await
+    .map_err(|e| Refusal::Unavailable(e.to_string()))?
 }
 
 /// Why the worker did not start: for now, or because it cannot be confined
@@ -525,7 +568,7 @@ impl Drop for Attributes {
 
 /// `program` and `args` as one command line. None of them holds a quotation
 /// mark, or ends in a backslash.
-fn command_line(program: &Path, args: &[std::ffi::OsString]) -> Vec<u16> {
+fn command_line(program: &Path, args: &[OsString]) -> Vec<u16> {
     let quote = u16::from(b'"');
     let mut line = Vec::new();
     for part in std::iter::once(program.as_os_str()).chain(args.iter().map(AsRef::as_ref)) {
@@ -571,15 +614,13 @@ fn environment() -> Vec<u16> {
     block
 }
 
-fn start_confined(worker: &Worker) -> Result<Running, Refusal> {
+/// Starts `worker` shut in, with `handles` as its three streams.
+fn start_confined(worker: &Worker, handles: [HANDLE; 3]) -> Result<Process, Refusal> {
     let sid = Sid::of_the_container()?;
     // Where this is not allowed, the program may be open to the container
     // all the same: whether it starts says so.
     let opened = open_to(&worker.program, &sid);
     let job = job()?;
-    let (stdin, given_in) = pipe(true)?;
-    let (stdout, given_out) = pipe(false)?;
-    let (stderr, given_err) = pipe(false)?;
 
     let capabilities = SECURITY_CAPABILITIES {
         AppContainerSid: sid.0,
@@ -587,11 +628,6 @@ fn start_confined(worker: &Worker) -> Result<Running, Refusal> {
         CapabilityCount: 0,
         Reserved: 0,
     };
-    let handles: [HANDLE; 3] = [
-        given_in.as_raw_handle(),
-        given_out.as_raw_handle(),
-        given_err.as_raw_handle(),
-    ];
     let jobs: [HANDLE; 1] = [job.as_raw_handle()];
     let program = wide(worker.program.as_os_str());
     let folder = system_folder()?;
@@ -685,18 +721,122 @@ fn start_confined(worker: &Worker) -> Result<Running, Refusal> {
         (why, _) => why,
     })?;
     drop(one);
-    // SAFETY: both were just made for this process to own.
-    let process = unsafe {
-        drop(OwnedHandle::from_raw_handle(started.hThread));
-        OwnedHandle::from_raw_handle(started.hProcess)
+    Ok(Process::of(job, started))
+}
+
+/// A job that ends the relay with its last handle. The worker is not in it,
+/// but in the one the relay makes, which ends with the relay.
+fn relay_job() -> Result<OwnedHandle, Refusal> {
+    // SAFETY: an unnamed job of this process's own.
+    let job = unsafe { CreateJobObjectW(null(), null()) };
+    check("the relay's job", i32::from(!job.is_null()))?;
+    // SAFETY: just made, and owned by nothing else.
+    let job = unsafe { OwnedHandle::from_raw_handle(job) };
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK;
+    // SAFETY: the class and its structure, live and of the size given.
+    check("the relay's job's limits", unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        )
+    })?;
+    Ok(job)
+}
+
+/// Starts `relay` outside the package, to start `worker` with `handles` as
+/// its three streams.
+fn start_relay(relay: &Path, worker: &Worker, handles: [HANDLE; 3]) -> Result<Process, Refusal> {
+    let job = relay_job()?;
+    let jobs: [HANDLE; 1] = [job.as_raw_handle()];
+    let mut attributes = Attributes::new(3)?;
+    // SAFETY: each value is what its attribute takes, and all of them
+    // outlive `attributes`.
+    unsafe {
+        attributes.set(DESKTOP_APP_POLICY, &OUTSIDE_THE_PACKAGE)?;
+        attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &handles)?;
+        attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+    }
+    let mut startup = STARTUPINFOEXW::default();
+    startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    [
+        startup.StartupInfo.hStdInput,
+        startup.StartupInfo.hStdOutput,
+        startup.StartupInfo.hStdError,
+    ] = handles;
+    startup.lpAttributeList = attributes.0.as_mut_ptr().cast();
+    let program = wide(relay.as_os_str());
+    let args: Vec<OsString> = std::iter::once(worker.program.clone().into())
+        .chain(worker.args.iter().cloned())
+        .collect();
+    let mut line = command_line(relay, &args);
+    let folder = system_folder()?;
+    let environment = environment();
+    let mut started = PROCESS_INFORMATION::default();
+    // SAFETY: as for the worker's own start.
+    check("the relay's start", unsafe {
+        CreateProcessW(
+            program.as_ptr(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | DETACHED_PROCESS,
+            environment.as_ptr().cast(),
+            folder.as_ptr(),
+            (&raw const startup).cast(),
+            &mut started,
+        )
+    })?;
+    Ok(Process::of(job, started))
+}
+
+/// All the relay does (`src/relay.rs`): starts the worker its arguments name,
+/// waits for it, and returns what to exit with.
+pub fn run_as_relay(args: impl IntoIterator<Item = OsString>) -> i32 {
+    let mut args = args.into_iter().skip(1);
+    let Some(program) = args.next() else {
+        return exit::BAD_REQUEST;
     };
-    Ok(Running {
-        stdin: Box::new(tokio::fs::File::from_std(stdin)),
-        stdout: Box::new(tokio::fs::File::from_std(stdout)),
-        stderr: Box::new(tokio::fs::File::from_std(stderr)),
-        process: Process {
-            job,
-            process: Arc::new(process),
-        },
-    })
+    let (why, code) = match relay(&Worker::new(program, args)) {
+        Ok(code) => return code,
+        Err(Refusal::Unconfined(why)) => (why, exit::NO_SANDBOX),
+        Err(Refusal::Unavailable(why)) => (why, exit::NOT_STARTED),
+        Err(other) => (format!("{other:?}"), exit::NOT_STARTED),
+    };
+    let _ = writeln!(io::stderr(), "{why}");
+    code
+}
+
+fn relay(worker: &Worker) -> Result<i32, Refusal> {
+    let handles = [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ];
+    for handle in handles {
+        // SAFETY: one of this process's own streams.
+        check("the relay's streams", unsafe {
+            SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
+        })?;
+    }
+    // One relay at a time, as one thread at a time in `start_confined`.
+    // SAFETY: a NUL-terminated name; the handle is owned from here on.
+    let one = unsafe {
+        let one = CreateMutexW(null(), 0, wide(OsStr::new(CONTAINER)).as_ptr());
+        check("the relays' turn", i32::from(!one.is_null()))?;
+        OwnedHandle::from_raw_handle(one)
+    };
+    // A relay that was ended in its turn gives it up too.
+    // SAFETY: a mutex this holds open.
+    unsafe { WaitForSingleObject(one.as_raw_handle(), INFINITE) };
+    let started = start_confined(worker, handles);
+    // SAFETY: waited for above, on this thread.
+    unsafe { ReleaseMutex(one.as_raw_handle()) };
+    wait(&started?.process)
+        .map_err(|error| Refusal::Unavailable(format!("the worker's end: {error}")))
 }

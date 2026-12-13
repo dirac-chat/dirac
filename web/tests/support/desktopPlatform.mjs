@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -56,9 +56,19 @@ const linux = (identifier) => {
  * Windows. An elevated WebView2 ignores the flag EdgeDriver sets in the
  * environment, so the app is started here and EdgeDriver joins its debugging
  * port, `WEBVIEW2_PORT`, which a policy sets for the app (`desktop-smoke.yml`).
+ *
+ * The app from its Store package (`scripts/msix.mjs`) is named by its app ID,
+ * `DIRAC_APP_ID`, with `DIRAC_APP` its program in the installed package. Its
+ * data is in the package's own AppData.
  */
 const windows = (identifier) => {
-  const { APPDATA: roaming, LOCALAPPDATA: local, WEBVIEW2_PORT: port } = process.env;
+  const { APPDATA, LOCALAPPDATA, WEBVIEW2_PORT: port, DIRAC_APP_ID: packaged } = process.env;
+  const own =
+    packaged &&
+    LOCALAPPDATA &&
+    join(LOCALAPPDATA, 'Packages', packaged.split('!')[0], 'LocalCache');
+  const roaming = own ? join(own, 'Roaming') : APPDATA;
+  const local = own ? join(own, 'Local') : LOCALAPPDATA;
   // Not through WMI: this is asked several times a second, and the runner
   // itself needs WMI to end a step.
   const processes = async () => {
@@ -87,6 +97,9 @@ const windows = (identifier) => {
       .find((target) => target?.includes(identifier));
   let child;
   const stop = () => {
+    if (child && packaged) {
+      spawnSync('taskkill', ['/F', '/IM', 'Dirac.exe'], { stdio: 'ignore', timeout: 30_000 });
+    }
     child?.kill();
     child = undefined;
   };
@@ -109,7 +122,10 @@ const windows = (identifier) => {
     },
     start: async (wd, binary) => {
       others ??= new Set(webviews(await processes()).map(({ id }) => id));
-      child = spawn(binary, [], { cwd: dirname(binary), stdio: 'ignore' });
+      // An app of a package runs as one only if the shell starts it.
+      child = packaged
+        ? spawn('explorer.exe', [`shell:AppsFolder\\${packaged}`], { stdio: 'ignore' })
+        : spawn(binary, [], { cwd: dirname(binary), stdio: 'ignore' });
       await eventually(
         async () => {
           const reply = await fetch(`http://127.0.0.1:${port}/json/version`, {

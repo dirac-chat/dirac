@@ -69,6 +69,8 @@ pub mod exit {
     pub const NO_SANDBOX: i32 = 4;
     pub const FITS: i32 = 5;
     pub const DOWN: i32 = 6;
+    /// A relay could not start the worker this time (`start::run_as_relay`).
+    pub const NOT_STARTED: i32 = 7;
 }
 
 /// The formats decoded, told by their first bytes.

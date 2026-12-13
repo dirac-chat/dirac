@@ -25,6 +25,8 @@ use tokio::sync::OnceCell;
 use dirac_core::{page_journal::PageJournal, page_storage::PageStorage};
 
 use crate::store_key::{Encryption, SecretStore};
+#[cfg(desktop)]
+use dirac_core::prefetch::thumbnail::start::Worker;
 
 /// The backend of this process, once either way in has made it.
 static PROCESS: Mutex<Option<Arc<Process>>> = Mutex::new(None);
@@ -192,6 +194,10 @@ pub(crate) struct Process {
     /// In-memory cache of recently served media bodies, shared across the
     /// process so background grace and OS memory-trim hooks can clear it.
     pub(crate) media: crate::media::Cache,
+    /// Where the thumbnail worker is copied to and run from
+    /// (`Options::thumbnail_worker_copy`).
+    #[cfg(desktop)]
+    thumbnail_worker_copy: Option<PathBuf>,
     #[cfg(any(target_os = "android", test))]
     pub(crate) background: Mutex<Background>,
 }
@@ -248,6 +254,13 @@ impl Process {
         self
     }
 
+    /// Runs the thumbnail worker from a copy in `folder`, where one is given.
+    #[cfg(desktop)]
+    pub(crate) fn copying_thumbnail_worker_to(mut self, folder: Option<PathBuf>) -> Self {
+        self.thumbnail_worker_copy = folder;
+        self
+    }
+
     /// The backend on a host made elsewhere.
     pub(crate) fn with_host(host: DirHost, root: PathBuf) -> Self {
         let host = Arc::new(host);
@@ -267,6 +280,8 @@ impl Process {
             page_journal: OnceCell::new(),
             not_yet: false,
             media,
+            #[cfg(desktop)]
+            thumbnail_worker_copy: None,
             #[cfg(any(target_os = "android", test))]
             background: Mutex::default(),
         }
@@ -476,7 +491,8 @@ impl Process {
             {
                 let _preparing = self.preparing.lock().await;
                 let host = self.host.clone();
-                tokio::task::spawn_blocking(move || open_prefetch(&host))
+                let copy = self.thumbnail_worker_copy.clone();
+                tokio::task::spawn_blocking(move || open_prefetch(&host, copy.as_deref()))
                     .await
                     .map_err(|error| format!("Dirac could not open its data: {error}"))?;
             }
@@ -510,7 +526,7 @@ impl Process {
 /// without it. It makes thumbnails of encrypted pictures where there is a
 /// program to make them ([`thumbnail_worker`]).
 #[cfg(desktop)]
-fn open_prefetch(host: &DirHost) {
+fn open_prefetch(host: &DirHost, worker_copy: Option<&Path>) {
     if host.prefetch().is_some() {
         return;
     }
@@ -518,9 +534,8 @@ fn open_prefetch(host: &DirHost) {
         Ok(()) => {
             if let Some(prefetch) = host.prefetch() {
                 crate::conditions::follow(&prefetch);
-                match thumbnail_worker() {
-                    Ok(program) => prefetch
-                        .set_thumbnail_worker(program, [dirac_core::prefetch::thumbnail::WORKER]),
+                match thumbnail_worker(worker_copy) {
+                    Ok(worker) => prefetch.start_thumbnails_with(worker),
                     Err(error) => tracing::warn!(%error, "no thumbnails are made here"),
                 }
             }
@@ -532,19 +547,37 @@ fn open_prefetch(host: &DirHost) {
 /// The program that runs as the thumbnail worker (`dirac_thumbnails`): this
 /// very one ([`crate::run_as_thumbnail_worker`]), but on Windows, where it is
 /// confined before it starts and could load none of what this program links,
-/// a small one of its own in the same folder.
+/// a small one of its own in the same folder. With `copy_to`, for an app that
+/// runs from a package, that is a copy of it made there, and another small
+/// program beside it starts it (`Worker::started_by`).
 #[cfg(desktop)]
-fn thumbnail_worker() -> std::io::Result<std::path::PathBuf> {
+fn thumbnail_worker(copy_to: Option<&Path>) -> std::io::Result<Worker> {
+    use dirac_core::prefetch::thumbnail::WORKER;
+
+    #[cfg(not(windows))]
+    let _ = copy_to;
     // This program also after an update replaced its file.
     #[cfg(target_os = "linux")]
-    return Ok("/proc/self/exe".into());
+    return Ok(Worker::new("/proc/self/exe", [WORKER]));
     #[cfg(not(any(target_os = "linux", windows)))]
-    return std::env::current_exe();
+    return Ok(Worker::new(std::env::current_exe()?, [WORKER]));
     #[cfg(windows)]
     {
-        let program = std::env::current_exe()?.with_file_name("dirac-thumbnails.exe");
-        std::fs::metadata(&program)?;
-        Ok(program)
+        const PROGRAM: &str = "dirac-thumbnails.exe";
+        let here = std::env::current_exe()?;
+        let Some(folder) = copy_to else {
+            let program = here.with_file_name(PROGRAM);
+            std::fs::metadata(&program)?;
+            return Ok(Worker::new(program, [WORKER]));
+        };
+        std::fs::create_dir_all(folder)?;
+        // Made again at every start: the one there may be an earlier version's.
+        let copy = |name: &str| {
+            let copy = folder.join(name);
+            std::fs::write(&copy, std::fs::read(here.with_file_name(name))?)?;
+            Ok::<_, std::io::Error>(copy)
+        };
+        Ok(Worker::new(copy(PROGRAM)?, [WORKER]).started_by(copy("dirac-thumbnails-relay.exe")?))
     }
 }
 
