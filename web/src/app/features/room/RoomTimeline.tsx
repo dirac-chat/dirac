@@ -333,6 +333,8 @@ type TimelineRowContext = {
   onUserClick: MouseEventHandler<HTMLButtonElement>;
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   onReply: (item: EventItem, startThread?: boolean) => void;
+  /** Answering has somewhere to go: the composer is there, and not busy with an edit. */
+  canSwipeReply: boolean;
   onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
   onEdit: (item?: EventItem) => void;
   onPinToggle: (eventId: string) => void;
@@ -703,6 +705,7 @@ function TimelineRowInner({
         onUserClick={ctx.onUserClick}
         onUsernameClick={ctx.onUsernameClick}
         onReply={ctx.onReply}
+        canSwipeReply={ctx.canSwipeReply}
         onReactionToggle={ctx.onReactionToggle}
         onEdit={ctx.onEdit}
         onPinToggle={ctx.onPinToggle}
@@ -765,6 +768,7 @@ function TimelineRowInner({
         onUserClick={ctx.onUserClick}
         onUsernameClick={ctx.onUsernameClick}
         onReply={ctx.onReply}
+        canSwipeReply={ctx.canSwipeReply}
         onReactionToggle={ctx.onReactionToggle}
         onEdit={item.body.t === 'message' ? ctx.onEdit : undefined}
         onPinToggle={ctx.onPinToggle}
@@ -1014,6 +1018,7 @@ export function RoomTimeline({
   const canRedact = permissions.action('redact');
   const canDeleteOwn = permissions.event('m.room.redaction');
   const canSendReaction = permissions.event('m.reaction');
+  const canMessage = permissions.event('m.room.message');
   const canPinEvent = permissions.stateEvent('m.room.pinned_events');
   // Names in the color of their power tag; in a direct chat, and with the
   // legacy setting, in a color of each user's own.
@@ -2838,6 +2843,8 @@ export function RoomTimeline({
     [setReplyDraft, editor, editId]
   );
 
+  const canSwipeReply = canMessage && !room.tombstoned && !(editId && mobileOrTablet());
+
   const handleReactionToggle = useCallback(
     (itemId: string, key: string, shortcode?: string, source?: 'join') => {
       // Joining a reaction someone else gave counts for less among the emoji
@@ -2998,6 +3005,7 @@ export function RoomTimeline({
       onUserClick: handleUserClick,
       onUsernameClick: handleUsernameClick,
       onReply: handleReply,
+      canSwipeReply,
       onReactionToggle: handleReactionToggle,
       onEdit: handleEdit,
       onPinToggle: handlePinToggle,
@@ -3035,6 +3043,7 @@ export function RoomTimeline({
       handleUserClick,
       handleUsernameClick,
       handleReply,
+      canSwipeReply,
       handleReactionToggle,
       handleEdit,
       handlePinToggle,

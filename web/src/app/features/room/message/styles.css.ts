@@ -9,6 +9,9 @@ export const MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY =
 
 export const MessageBase = style({
   position: 'relative',
+  // Sideways movement is the app's (a swipe answers the message, or goes back
+  // to the chat list); scrolling stays the browser's.
+  touchAction: 'pan-y pinch-zoom',
   '@media': {
     // Touch devices only: native text selection on the bubble fights long-press
     // (you fall into a sticky selection mode that has to be dismissed before the

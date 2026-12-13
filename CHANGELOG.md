@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- On a touch screen, swipe a message to the left to reply to it, in a room or in a thread: the message follows your finger and a reply icon lights up when letting go will reply. Double tap still replies too.
 - Message notifications in the browser and in the desktop app show the avatar of the direct chat or room. Before, the browser showed it only when it happened to be at hand, and the Linux app never did. One that takes a moment to load is put into the notification once it is there, with the initial in its place until then.
 - On Android, a message notification shows its picture wherever the notification is drawn, not only in some when opened out: the other person's avatar in a direct chat, the room's in a room, and each sender's beside their messages. An avatar that is not on the device yet is fetched and put into the notification, and the initial stands in only until then or where there is none. The launcher's menu on Dirac's icon lists your latest chats with it; a room you leave and an account you sign out go from it at once.
 - The Mac app shows notifications. macOS asks once whether Dirac may, and they carry the avatar of the direct chat or room. Before, macOS refused every one and Settings said that they were blocked.

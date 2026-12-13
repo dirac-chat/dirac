@@ -60,7 +60,7 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     const activity = readFileSync(f.activity, 'utf8');
     assert.match(manifest, /android:networkSecurityConfig="@xml\/network_security_config"/);
     assert.equal(manifest.match(/android.permission.ACCESS_NETWORK_STATE/g).length, 1);
-    for (const permission of ['CAMERA', 'RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS']) {
+    for (const permission of ['CAMERA', 'RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS', 'VIBRATE']) {
       assert.equal(manifest.split(`android.permission.${permission}"`).length, 2, permission);
     }
     for (const feature of ['camera', 'microphone']) {

@@ -20,6 +20,7 @@ import {
 import React, {
   MouseEventHandler,
   ReactNode,
+  TouchEventHandler,
   useCallback,
   useEffect,
   useMemo,
@@ -98,6 +99,7 @@ import { memberName, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
 import { useQuickReactions } from '../../../hooks/useRecentEmoji';
 import { PackMedia } from '../../../components/PackMedia';
+import { SwipeReply, SwipeReplyHandle } from './SwipeReply';
 import { ToolbarReactions, createFlag } from './ToolbarReactions';
 
 export type ReactionHandler = (keyOrMxc: string, shortcode: string) => void;
@@ -854,6 +856,8 @@ export type MessageProps = {
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   /** Picks the message to answer; `startThread` answers it in its thread. */
   onReply: (item: EventItem, startThread?: boolean) => void;
+  /** A swipe to the left answers the message, when it can be answered at all. */
+  canSwipeReply?: boolean;
   onEdit?: (item?: EventItem) => void;
   onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
   onPinToggle?: (eventId: string) => void;
@@ -896,6 +900,7 @@ export const Message = as<'div', MessageProps>(
       onUserClick,
       onUsernameClick,
       onReply,
+      canSwipeReply,
       onReactionToggle,
       onEdit,
       onPinToggle,
@@ -978,7 +983,9 @@ export const Message = as<'div', MessageProps>(
       []
     );
 
-    const handleTouchStart = useCallback(() => {
+    const swipeReplyRef = useRef<SwipeReplyHandle>(null);
+    const handleTouchStart: TouchEventHandler<HTMLDivElement> = useCallback((evt) => {
+      swipeReplyRef.current?.onTouchStart(evt);
       touchAutoRevealBlockRef.current = true;
 
       if (touchAutoRevealTimeoutRef.current) {
@@ -1207,6 +1214,13 @@ export const Message = as<'div', MessageProps>(
         onDoubleClick={handleDoubleClick}
         ref={ref}
       >
+        {/* As a double tap does, where a double tap does. */}
+        <SwipeReply
+          ref={swipeReplyRef}
+          identity={item.id}
+          disabled={!canSwipeReply || !!edit || !canReply}
+          onReply={() => onReply(item)}
+        />
         {!edit && (everInteracted || !!menuAnchor || !!emojiBoardAnchor) && (
           <div
             className={classNames(css.MessageOptionsBase, {

@@ -168,7 +168,8 @@ ${everything}
       // the QR code another device shows to verify it. The webview asks for
       // each only when a page wants it, and only for what is declared here;
       // a device without a camera or a microphone still installs the app.
-      for (const permission of ['CAMERA', 'RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS']) {
+      // Vibrating is the tick of a swipe that answers a message.
+      for (const permission of ['CAMERA', 'RECORD_AUDIO', 'MODIFY_AUDIO_SETTINGS', 'VIBRATE']) {
         if (!manifest.includes(`android.permission.${permission}"`)) {
           manifest = manifest.replace('</manifest>', `    <uses-permission android:name="android.permission.${permission}" />\n</manifest>`);
         }
