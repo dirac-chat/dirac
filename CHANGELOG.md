@@ -84,6 +84,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When clearing an account's cache is refused because its sync was slow to stop, the account goes on as before. Before, it could stay without new messages until Dirac was started again.
 - Dirac starts in your theme also when it ended right after you chose it. Before, an Android app that Android ended within seconds of the change first showed the theme before it, and so could the desktop app after a crash.
 - You show as online again with the first click or key after you were shown as idle, also when the computer has just woken from sleep.
+- Loading Dirac again in the browser no longer brings encryption to a standstill now and then. If the tab was reloaded at the wrong moment, messages were neither decrypted nor sent, and verification did nothing, until it was loaded once more.
 
 ## [v2.0.0-alpha.5] - 2026-12-10
 

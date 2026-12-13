@@ -455,7 +455,12 @@ impl Verifications {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::{device_id, user_id};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use matrix_sdk::{
+        cross_process_lock::CrossProcessLockConfig,
+        ruma::{device_id, user_id},
+    };
     use matrix_sdk_base::crypto::{Account, DeviceData};
     use serde_json::{Value, json};
 
@@ -479,9 +484,26 @@ mod tests {
     /// An account whose last run was asked by `NEWLOGIN`, `ago` in the past,
     /// and left it unanswered, with that device still there or not.
     async fn left_unanswered(ago: u64, there: bool) -> (Arc<Active>, impl Sized) {
+        left_unanswered_over(ago, there, false).await
+    }
+
+    /// Like `left_unanswered`. With `handing_over`, the last run still holds
+    /// the encryption store when the next one starts, as when a page is
+    /// loaded again, and lets go of it while the homeserver is asked for the
+    /// account's keys.
+    async fn left_unanswered_over(
+        ago: u64,
+        there: bool,
+        handing_over: bool,
+    ) -> (Arc<Active>, impl Sized) {
         let keys = other_device();
+        let again = Arc::new(AtomicBool::new(false));
+        let next_run = again.clone();
         let (account, active, dir, log) = signed_in(move |request| {
             (request.path == "/_matrix/client/v3/keys/query").then(|| {
+                if handing_over && again.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
                 let devices = if there {
                     json!({ "NEWLOGIN": keys })
                 } else {
@@ -507,9 +529,23 @@ mod tests {
         let bytes = serde_json::to_vec(&request).unwrap();
         let store = active.client.state_store();
         store.set_custom_value(KEY, bytes).await.unwrap();
+        let machine = active.client.olm_machine_for_testing().await.clone();
         drop(active);
+        let held = match machine.filter(|_| handing_over) {
+            Some(machine) => {
+                account.shutdown().await;
+                let last_run = CrossProcessLockConfig::multi_process("last run");
+                let lock = machine
+                    .store()
+                    .create_store_lock("cross_process_lock".into(), last_run);
+                Some(lock.spin_lock(None).await.unwrap().unwrap())
+            }
+            None => None,
+        };
+        next_run.store(true, Ordering::SeqCst);
         // The next run takes the request up by itself.
         let (account, active) = restarted(account, &dir).await;
+        drop(held);
         (active, (account, dir, log))
     }
 
@@ -575,6 +611,18 @@ mod tests {
         active.cancel_verification(closed).await.unwrap();
         assert!(active.verifications.state.borrow().is_none());
         assert!(!kept(&active).await);
+    }
+
+    /// The next run reads the encryption store anew once the last one let go
+    /// of it. A fetch of the account's keys that was out meanwhile waited for
+    /// good, and all that encrypts or decrypts with it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_that_ran_out_is_told_though_the_store_is_handed_over_meanwhile() {
+        let (active, _keep) = left_unanswered_over(11 * MINUTE, true, true).await;
+        shown(&active, "that it ran out", |state| {
+            state.is_some_and(|v| v.flow_id == "flow" && v.expired)
+        })
+        .await;
     }
 
     /// Waits until the request kept is forgotten, which the account does on
