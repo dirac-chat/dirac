@@ -9,6 +9,8 @@ import { SSOLogin } from '../SSOLogin';
 import { LoginTokenError, TokenLogin } from './TokenLogin';
 import { BrowserSSOLogin } from './BrowserSSOLogin';
 import { OrDivider } from '../OrDivider';
+import { QrLogin } from './QrLogin';
+import { useCanScan } from '../../../features/verification/qr';
 import { LoginPathSearchParams } from '../../paths';
 import { useClientConfig } from '../../../hooks/useClientConfig';
 import { usablePendingAccount } from './loginUtil';
@@ -47,7 +49,7 @@ export const providerIconUrl = (baseUrl: string, mxc: string): string | undefine
 
 export function Login() {
   const server = useAuthServer();
-  const { hashRouter } = useClientConfig();
+  const { hashRouter, allowCustomHomeservers } = useClientConfig();
   const backend = useAppBackend();
   const { info, account, server: lookedUpServer } = useServerInfo();
   const [searchParams] = useSearchParams();
@@ -60,6 +62,11 @@ export function Login() {
   useEffect(() => {
     if (returned || refused) consumeSsoReturn();
   }, [returned, refused]);
+
+  const canScan = useCanScan();
+  // A code that is scanned names its own homeserver.
+  const scans = canScan && allowCustomHomeservers !== false;
+  const qrLogin = info.qrLogin && (info.qrLogin.show || scans) ? info.qrLogin : undefined;
 
   if (!info.slidingSync) {
     return (
@@ -135,7 +142,14 @@ export function Login() {
           <span data-spacing-node />
         </>
       )}
-      {!info.passwordLogin && !info.sso && (
+      {qrLogin && (
+        <>
+          {(info.passwordLogin || info.sso) && <OrDivider />}
+          <QrLogin support={qrLogin} canScan={scans} />
+          <span data-spacing-node />
+        </>
+      )}
+      {!info.passwordLogin && !info.sso && !qrLogin && (
         <>
           <Text style={{ color: color.Critical.Main }}>
             {`This client does not support login on "${server}" homeserver. Password and SSO based login method not found.`}

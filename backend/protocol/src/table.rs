@@ -7,7 +7,7 @@ use ts_rs::{TS, TypeVisitor};
 
 use crate::{
     accounts::*, auth::*, calls::*, common::*, crypto::*, devices::*, media::*, notifications::*,
-    prefetch::*, presence::*, profile::*, push::*, rooms::*, search::*, session::Session,
+    prefetch::*, presence::*, profile::*, push::*, qr::*, rooms::*, search::*, session::Session,
     timeline::*, typescript::Collector, verification::*,
 };
 
@@ -246,6 +246,17 @@ commands! {
     /// on a loopback address (hosts with `ssoLoopback`). Finishes with the
     /// login, or fails after five minutes; a second call gives up the first.
     "auth.loginSso" => AuthLoginSso(LoginSsoParams) -> LoggedIn, Account;
+    /// Signs this device in with a QR code that a signed-in device scans, or
+    /// shows (`scanned`). The `auth.qr` stream says what the user has to do;
+    /// the command finishes with the login, the device verified and holding
+    /// the account's keys, or fails with no session left. Another call gives
+    /// up the first.
+    "auth.loginQr" => AuthLoginQr(LoginQrParams) -> LoggedIn, Account;
+    /// The digits the other device shows, in the phase `enterCheckCode`.
+    "auth.qrCheckCode" => AuthQrCheckCode(QrCheckCodeParams) -> (), Account;
+    /// Gives up `auth.loginQr`, and tells the other device. One that has not
+    /// begun yet then does not.
+    "auth.qrCancel" => AuthQrCancel(QrCancelParams) -> (), Account;
     /// Whether the homeserver takes new accounts, and what it asks of them.
     "auth.registerFlows" => AuthRegisterFlows(RegisterFlowsParams) -> RegisterFlows, Account;
     /// Creates an account and logs in to it, like `auth.loginPassword`.
@@ -595,6 +606,19 @@ commands! {
     /// Imports the room keys of a key export file. Fails `bad_request` when the
     /// passphrase is wrong or the file is not a key export.
     "crypto.importKeys" => CryptoImportKeys(ImportKeysParams) -> ImportedKeys, Account;
+    /// Whether this device can sign in another one with a QR code: `null`
+    /// where the homeserver does not offer it, or this device does not hold
+    /// the account's keys.
+    "devices.linkSupport" => DevicesLinkSupport(Empty) -> Option<QrLoginSupport>, Account;
+    /// Signs in a new device with a QR code it scans, or shows (`scanned`).
+    /// The `devices.link` stream says what the user has to do; the command
+    /// finishes once the new device was handed the account's keys. Another
+    /// call gives up the first.
+    "devices.link" => DevicesLink(LinkDeviceParams) -> (), Account;
+    /// The digits the new device shows, in the phase `enterCheckCode`.
+    "devices.linkCheckCode" => DevicesLinkCheckCode(QrCheckCodeParams) -> (), Account;
+    /// Gives up `devices.link`, and tells the new device.
+    "devices.linkCancel" => DevicesLinkCancel(QrCancelParams) -> (), Account;
     /// Changes the name a device shows in the list of the account's devices.
     "devices.rename" => DevicesRename(RenameDeviceParams) -> (), Account;
     /// Signs devices of the account out. A homeserver that asks who is there
@@ -730,6 +754,12 @@ streams! {
     "typingRooms" => TypingRooms(Empty) -> Shape::Keyed { key: "roomId" }, RoomTyping, Account;
     /// The devices the account is logged in on.
     "devices" => Devices(Empty) -> Shape::Value, DeviceList, Account;
+    /// The sign-in of a pending account with a QR code (`auth.loginQr`), or
+    /// the last one; `null` when there has been none.
+    "auth.qr" => AuthQrStream(Empty) -> Shape::Value, Option<QrLogin>, Account;
+    /// The sign-in of another device with a QR code (`devices.link`), or the
+    /// last one; `null` when there has been none.
+    "devices.link" => DevicesLinkStream(Empty) -> Shape::Value, Option<QrLogin>, Account;
     /// The verification with another device of the account, or with another
     /// user, that is under way, or the last one; `null` when there has been
     /// none.

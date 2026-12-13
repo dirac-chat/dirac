@@ -74,17 +74,19 @@ export function useCanScan(): boolean {
 type QrScannerProps = {
   /** Called with each code the camera reads, until the scanner goes away. */
   onScan: (data: number[]) => void;
+  /** What to do where the camera cannot be used; nothing where there is no other way. */
+  instead?: string;
 };
 
 /**
  * The camera, reading the QR code it is pointed at. The decoder is loaded
  * only when the camera opens.
  */
-export function QrScanner({ onScan }: QrScannerProps) {
+export function QrScanner({ onScan, instead }: QrScannerProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const onScanRef = useRef(onScan);
   onScanRef.current = onScan;
-  const [failure, setFailure] = useState<string>();
+  const [failure, setFailure] = useState<'refused' | 'failed'>();
 
   useEffect(() => {
     // The shell's grant of the camera, for as long as the scanner is open and
@@ -105,9 +107,7 @@ export function QrScanner({ onScan }: QrScannerProps) {
       hold.release();
       if (hold.ended) return;
       setFailure(
-        error instanceof DOMException && error.name === 'NotAllowedError'
-          ? 'Dirac may not use the camera. Allow it, or compare emoji instead.'
-          : 'The camera could not be opened. Compare emoji instead.'
+        error instanceof DOMException && error.name === 'NotAllowedError' ? 'refused' : 'failed'
       );
     };
 
@@ -166,7 +166,11 @@ export function QrScanner({ onScan }: QrScannerProps) {
   if (failure) {
     return (
       <Text size="T200" style={{ color: color.Critical.Main }}>
-        <b>{failure}</b>
+        <b>
+          {failure === 'refused'
+            ? `Dirac may not use the camera. Allow it${instead ? `, or ${instead} instead` : ''}.`
+            : `The camera could not be opened.${instead ? ` You can ${instead} instead.` : ''}`}
+        </b>
       </Text>
     );
   }

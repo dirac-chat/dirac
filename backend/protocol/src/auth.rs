@@ -31,6 +31,11 @@ pub struct ServerInfo {
     pub sso: Option<SsoInfo>,
     /// Whether the server delegates authentication to an OAuth 2.0 server.
     pub oauth: bool,
+    /// Set where a device that is signed in can sign this one in with a QR
+    /// code (`auth.loginQr`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub qr_login: Option<crate::qr::QrLoginSupport>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]

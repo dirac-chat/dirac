@@ -279,6 +279,8 @@ export type MockBackendOptions = {
   account?: string;
   /** The account's own display name, as the account switcher has it. */
   displayName?: string;
+  /** The account is a blank login, as on the sign-in pages. */
+  pending?: boolean;
   capabilities?: Capability[];
   /** How long a command or stream message takes to arrive, in milliseconds. */
   latency?: number;
@@ -341,13 +343,17 @@ export class MockBackend {
     const summary: AccountSummary = {
       account: this.account,
       slot: 'slot-1',
-      phase: 'ready',
-      userId: this.account,
-      deviceId: 'MOCKDEVICE',
-      homeserver: 'https://matrix.example.org',
-      displayName: options.displayName,
+      ...(options.pending
+        ? { phase: 'pending' }
+        : {
+            phase: 'ready',
+            userId: this.account,
+            deviceId: 'MOCKDEVICE',
+            homeserver: 'https://matrix.example.org',
+            displayName: options.displayName,
+          }),
       order: 0,
-      sync: 'running',
+      sync: options.pending ? 'idle' : 'running',
       unread: { notifications: 0, mentions: 0 },
     };
     this.keyed('accounts', {}, [summary], null);

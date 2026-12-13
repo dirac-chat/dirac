@@ -11,7 +11,7 @@ use matrix_sdk::{
 };
 use serde_json::Value;
 
-use super::Active;
+use super::{Active, auth::token_replaced};
 use crate::error::{Context, Result};
 
 /// What a homeserver with these versions and features offers.
@@ -325,6 +325,33 @@ impl Active {
         query: Option<&[(String, String)]>,
         body: Option<(&str, Vec<u8>)>,
     ) -> Result<Json> {
+        let token = self.raw_token()?;
+        let sent = self
+            .send_raw_with(&token, method.clone(), path, query, body.clone())
+            .await;
+        match sent {
+            Err(error) if token_replaced(&self.client, &token, &error).await => {
+                let token = self.raw_token()?;
+                self.send_raw_with(&token, method, path, query, body).await
+            }
+            sent => sent,
+        }
+    }
+
+    fn raw_token(&self) -> Result<String> {
+        self.client
+            .access_token()
+            .ok_or_else(|| BackendError::internal("no access token"))
+    }
+
+    async fn send_raw_with(
+        &self,
+        token: &str,
+        method: Method,
+        path: &str,
+        query: Option<&[(String, String)]>,
+        body: Option<(&str, Vec<u8>)>,
+    ) -> Result<Json> {
         let mut url = self.client.homeserver();
         url.set_path(path);
         if let Some(query) = query {
@@ -336,10 +363,6 @@ impl Active {
             ));
         }
 
-        let token = self
-            .client
-            .access_token()
-            .ok_or_else(|| BackendError::internal("no access token"))?;
         let sends_body = body.is_some() || matches!(method, Method::POST | Method::PUT);
         let http = self.client.http_client();
         // A body goes over the client whose redirects never send it to

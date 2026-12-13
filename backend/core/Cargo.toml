@@ -21,6 +21,10 @@ serde_json.workspace = true
 futures-util.workspace = true
 tracing.workspace = true
 tokio = { version = "1", default-features = false, features = ["sync", "macros"] }
+# The cancel token the SDK's sign-ins with a QR code take (`account/qr.rs`),
+# and the drawing of their codes: the versions the SDK brings.
+tokio-util = { version = "0.7", default-features = false }
+qrcode = { version = "0.14.1", default-features = false }
 eyeball = "0.8"
 eyeball-im = "0.9"
 url = "2"

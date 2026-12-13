@@ -41,6 +41,7 @@ const SUITES = {
   'phone-pages': 'CRYPTO_DIALOGS',
   'sign-in-request': 'CRYPTO_DIALOGS',
   'call-share': 'CALL_SHARE',
+  'qr-sign-in-steps': 'QR_STEPS',
 };
 
 /**

@@ -25,7 +25,12 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useAlive } from '../../../hooks/useAlive';
 import { stopPropagation } from '../../../utils/keyboard';
-import { useAccount, useCommand, useStreamValue, useSessionVerification } from '../../../../backend/hooks';
+import {
+  useAccount,
+  useCommand,
+  useStreamValue,
+  useSessionVerification,
+} from '../../../../backend/hooks';
 import { BackupInfo, RestoredBackup } from '../../../../backend/protocol.gen';
 import { restoreReport } from './restoreReport';
 import { BackupProgress } from '../../recovery/BackupProgress';

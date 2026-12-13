@@ -102,6 +102,7 @@ const hold = (method: string): Promise<never> => {
   held.set(method, [...(held.get(method) ?? []), answer]);
   return answer.promise as Promise<never>;
 };
+backend.handle('devices.linkSupport', () => null);
 backend.handle('verification.accept', () => hold('verification.accept'));
 backend.handle('verification.cancel', () => hold('verification.cancel'));
 backend.handle('verification.scan', () => hold('verification.scan'));

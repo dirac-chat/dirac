@@ -1135,9 +1135,31 @@ async fn client_request_with(
     body: Option<serde_json::Value>,
     timeout: Duration,
 ) -> Result<Vec<u8>, BackendError> {
-    let token = client
-        .access_token()
-        .ok_or_else(|| BackendError::internal("no access token for a presence request"))?;
+    let token = || {
+        client
+            .access_token()
+            .ok_or_else(|| BackendError::internal("no access token for a presence request"))
+    };
+    let first = token()?;
+    let (again, body_again) = (method.clone(), body.clone());
+    match client_request_as(client, &first, method, path, query, body, timeout).await {
+        Err(error) if super::auth::token_replaced(client, &first, &error).await => {
+            client_request_as(client, &token()?, again, path, query, body_again, timeout).await
+        }
+        sent => sent,
+    }
+}
+
+/// [`client_request_with`], once, with the access token `token`.
+async fn client_request_as(
+    client: &Client,
+    token: &str,
+    method: matrix_sdk::reqwest::Method,
+    path: &[&str],
+    query: &[(&str, &str)],
+    body: Option<serde_json::Value>,
+    timeout: Duration,
+) -> Result<Vec<u8>, BackendError> {
     let mut url = client.homeserver();
     url.path_segments_mut()
         .map_err(|()| BackendError::internal("the homeserver's URL takes no path"))?

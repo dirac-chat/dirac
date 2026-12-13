@@ -23,7 +23,14 @@ use dirac_protocol::{
 };
 use matrix_sdk::{
     Client, SessionChange, SessionMeta, SessionTokens, ThreadingSupport,
-    authentication::matrix::MatrixSession,
+    authentication::{
+        AuthSession,
+        matrix::MatrixSession,
+        oauth::{
+            OAuthSession,
+            qrcode::{PendingSecrets, QRCodeLoginError, QrCodeSession},
+        },
+    },
     config::RequestConfig,
     cross_process_lock::CrossProcessLockConfig,
     encryption::{BackupDownloadStrategy, EncryptionSettings},
@@ -41,6 +48,7 @@ use matrix_sdk::{
     },
     sliding_sync::{Version as SlidingSyncVersion, VersionBuilder},
 };
+use matrix_sdk_base::crypto::types::SecretsBundle;
 use matrix_sdk_ui::sync_service::SyncService;
 use serde::{Deserialize, Serialize};
 
@@ -67,6 +75,16 @@ pub(crate) struct Discovered {
     info: ServerInfo,
 }
 
+impl Discovered {
+    pub(super) fn base_url(&self) -> &str {
+        &self.info.base_url
+    }
+}
+
+/// Said of a homeserver Dirac cannot sync with.
+pub(super) const NO_SLIDING_SYNC: &str =
+    "this homeserver does not offer simplified sliding sync, which Dirac requires";
+
 /// A session as it is stored between runs.
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredSession {
@@ -86,6 +104,12 @@ struct StoredSession {
     /// one a login left part way: it is ended, never used.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     staged: bool,
+    /// The account's keys, which the device that signed this one in with a
+    /// QR code handed over, until the session's own stores have them: only
+    /// between a "Log in again" and the user's word to go on with it. They
+    /// are as well kept here as there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secrets: Option<SecretsBundle>,
     /// Search storage stays in the generation where the account built it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovered_search: Option<RecoveredSearch>,
@@ -97,10 +121,60 @@ impl StoredSession {
     }
 }
 
+/// What a homeserver gave for a session, which says how it is renewed and
+/// ended.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-enum StoredAuth {
+pub(super) enum StoredAuth {
+    /// A session of the Matrix API, from every sign-in but the next.
     Matrix(MatrixSession),
+    /// A session of the homeserver's OAuth 2.0 server, from a sign-in with a
+    /// QR code. Its access token runs out within minutes, and its refresh
+    /// token does not while it is not used.
+    #[serde(rename = "oauth")]
+    OAuth(OAuthSession),
+}
+
+impl StoredAuth {
+    /// The session `client` runs.
+    fn of(client: &Client) -> Option<Self> {
+        match client.session()? {
+            AuthSession::Matrix(session) => Some(Self::Matrix(session)),
+            AuthSession::OAuth(session) => Some(Self::OAuth(*session)),
+            // The SDK's other sessions are none Dirac makes.
+            _ => None,
+        }
+    }
+
+    fn meta(&self) -> &SessionMeta {
+        match self {
+            Self::Matrix(session) => &session.meta,
+            Self::OAuth(session) => &session.user.meta,
+        }
+    }
+
+    fn tokens(&self) -> &SessionTokens {
+        match self {
+            Self::Matrix(session) => &session.tokens,
+            Self::OAuth(session) => &session.user.tokens,
+        }
+    }
+
+    fn tokens_mut(&mut self) -> &mut SessionTokens {
+        match self {
+            Self::Matrix(session) => &mut session.tokens,
+            Self::OAuth(session) => &mut session.user.tokens,
+        }
+    }
+}
+
+impl From<StoredAuth> for AuthSession {
+    fn from(auth: StoredAuth) -> Self {
+        match auth {
+            StoredAuth::Matrix(session) => session.into(),
+            StoredAuth::OAuth(session) => session.into(),
+        }
+    }
 }
 
 /// The server part of whatever the user typed: `example.org`, a URL, or an
@@ -121,7 +195,7 @@ fn server_of(input: &str) -> &str {
 /// which is also what a login and a restart ask for, so a homeserver that
 /// offers only the stable endpoint would take a login and then never send a
 /// room list.
-fn can_sync_with(versions: &[SlidingSyncVersion]) -> bool {
+pub(super) fn can_sync_with(versions: &[SlidingSyncVersion]) -> bool {
     versions
         .iter()
         .any(|version| matches!(version, SlidingSyncVersion::Unstable))
@@ -267,8 +341,7 @@ async fn end_session_with(
 ) -> Result<()> {
     let (homeserver, session) = {
         let stored = current.lock().unwrap();
-        let StoredAuth::Matrix(session) = &stored.auth;
-        (stored.homeserver.clone(), session.clone())
+        (stored.homeserver.clone(), stored.auth.clone())
     };
     let builder = Client::builder()
         .homeserver_url(&homeserver)
@@ -310,8 +383,7 @@ async fn end_session_with(
         while let Some((tokens, answer)) = recording.recv().await {
             let before = current.lock().unwrap().clone();
             let mut next = before.clone();
-            let StoredAuth::Matrix(next_session) = &mut next.auth;
-            next_session.tokens = tokens;
+            *next.auth.tokens_mut() = tokens;
             let recorded = keep_unended_entry(host, slot, Some(&before), next.clone()).await;
             if recorded.is_ok() {
                 *current.lock().unwrap() = next;
@@ -324,7 +396,7 @@ async fn end_session_with(
     };
     let ending = async {
         client
-            .restore_session(session)
+            .restore_session(AuthSession::from(session))
             .await
             .context("ending the session")?;
         match client.logout().await.context("ending the session") {
@@ -614,11 +686,9 @@ async fn session_taken_again(client: &Client) -> bool {
         .session_tokens()
         .is_some_and(|tokens| tokens.refresh_token.is_some());
     if renews {
-        let renewed = matrix_sdk::timeout::timeout(
-            client.matrix_auth().retry_rejected_refresh(),
-            REFRESH_RECHECK_PATIENCE,
-        )
-        .await;
+        let renewed =
+            matrix_sdk::timeout::timeout(client.retry_rejected_refresh(), REFRESH_RECHECK_PATIENCE)
+                .await;
         return matches!(renewed, Ok(Ok(())));
     }
     let Some(user_id) = client.user_id().map(ToOwned::to_owned) else {
@@ -634,6 +704,30 @@ async fn session_taken_again(client: &Client) -> bool {
     )
     .await;
     matches!(asked, Ok(Ok(answer)) if answer.user_id == user_id)
+}
+
+/// Whether a request of the backend's own that the homeserver answered with
+/// `error` is worth one more try: it refused the access token `sent_with`,
+/// and the client holds another now. The SDK renews a token that ran out for
+/// its own requests only, and one from an OAuth 2.0 server runs out within
+/// minutes.
+pub(super) async fn token_replaced(client: &Client, sent_with: &str, error: &BackendError) -> bool {
+    let refused = error
+        .matrix
+        .as_ref()
+        .is_some_and(|matrix| matrix.status == 401 && matrix.errcode == "M_UNKNOWN_TOKEN");
+    refused && renew_token(client, sent_with).await
+}
+
+/// Has the access token `refused` replaced, unless that happened meanwhile,
+/// and says whether the client holds another one now.
+pub(super) async fn renew_token(client: &Client, refused: &str) -> bool {
+    let renews = client
+        .session_tokens()
+        .is_some_and(|tokens| tokens.refresh_token.is_some());
+    renews
+        && client.refresh_access_token_replacing(refused).await.is_ok()
+        && client.access_token().is_some_and(|token| token != refused)
 }
 
 /// Stores the new pair before the SDK uses it. Its renewal keeps the gate
@@ -654,8 +748,7 @@ async fn store_refreshed(
         .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
         .filter(|stored| stored.sign_in.as_deref() == Some(sign_in.as_str()))
         .ok_or_else(|| BackendError::new(ErrorCode::Cancelled, "the session was signed out"))?;
-    let StoredAuth::Matrix(session) = &mut stored.auth;
-    session.tokens = tokens;
+    *stored.auth.tokens_mut() = tokens;
     let json = serde_json::to_string(&stored).context("storing the refreshed session")?;
     host.save(&key, &json)
         .await
@@ -947,8 +1040,7 @@ async fn settle_unsaved(host: &dyn Host, slot: &str) -> Result<()> {
 
 /// The tokens a stored session holds.
 fn stored_tokens(stored: &StoredSession) -> SessionTokens {
-    let StoredAuth::Matrix(session) = &stored.auth;
-    session.tokens.clone()
+    stored.auth.tokens().clone()
 }
 
 /// Drops a session from the ones to end: the homeserver took its end. Only
@@ -974,15 +1066,58 @@ async fn keep_refreshed(
     host: &dyn Host,
     slot: &str,
     stored: &StoredSession,
-    latest: MatrixSession,
+    latest: StoredAuth,
 ) -> Result<()> {
     let refreshed = StoredSession {
-        auth: StoredAuth::Matrix(latest),
+        auth: latest,
         ..stored.clone()
     };
     keep_unended_entry(host, slot, Some(stored), refreshed)
         .await
         .inspect_err(|error| tracing::error!(%error, "could not record the refreshed session"))
+}
+
+/// The account's keys, which the device that signs this one in hands over
+/// once it hears that the session is there.
+struct KeysToCome<'a> {
+    pending: PendingSecrets,
+    /// Set to what went wrong between the devices, if anything does.
+    why: &'a mut Option<QRCodeLoginError>,
+}
+
+impl KeysToCome<'_> {
+    async fn receive(self) -> Result<SecretsBundle> {
+        self.pending.receive().await.map_err(|error| {
+            let message = format!("getting the account's keys from the other device: {error}");
+            *self.why = Some(error);
+            BackendError::new(ErrorCode::Cancelled, message)
+        })
+    }
+}
+
+/// Takes in the account's keys before this device uploads its own, so that
+/// the account vouches for it from its first moment.
+async fn take_keys_in(client: &Client, secrets: &SecretsBundle) -> Result<()> {
+    client
+        .encryption()
+        .import_secrets_bundle(secrets)
+        .await
+        .map_err(|error| {
+            BackendError::internal(format!("taking in the account's keys: {error}"))
+        })?;
+    let verified = client
+        .encryption()
+        .get_own_device()
+        .await
+        .map_err(|error| BackendError::internal(format!("reading this device's keys: {error}")))?
+        .is_some_and(|device| device.is_cross_signed_by_owner());
+    if verified {
+        Ok(())
+    } else {
+        Err(BackendError::internal(
+            "the account's keys from the other device do not vouch for this one",
+        ))
+    }
 }
 
 /// Deletes the stores of a slot this backend may delete: all of them where
@@ -1017,11 +1152,11 @@ pub(crate) async fn staged_recovery_proof(host: &dyn Host, slot: &str) -> Result
         .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
         .filter(|stored| stored.staged)
         .ok_or_else(|| BackendError::not_found("no staged replacement session"))?;
-    let StoredAuth::Matrix(session) = stored.auth;
+    let user_id = stored.auth.meta().user_id.to_string();
     let sign_in = stored
         .sign_in
         .ok_or_else(|| BackendError::not_found("the staged sign-in is missing"))?;
-    Ok((sign_in, session.meta.user_id.to_string()))
+    Ok((sign_in, user_id))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1349,8 +1484,7 @@ async fn settle_retired_with(
     stored: &StoredSession,
     only_expired: bool,
 ) -> Result<()> {
-    let StoredAuth::Matrix(session) = &stored.auth;
-    let user_id = session.meta.user_id.as_str();
+    let user_id = stored.auth.meta().user_id.as_str();
     let Some(mut retired) = retired_logins(host, slot, Some(user_id)).await? else {
         return Ok(());
     };
@@ -1529,19 +1663,18 @@ pub(crate) async fn install_takeover(
                 session.staged && session.sign_in.as_deref() == Some(&takeover.sign_in)
             })
             .ok_or_else(conflict)?;
-        let StoredAuth::Matrix(session) = &replacement.auth;
-        if session.meta.user_id.as_str() != takeover.user_id {
+        if replacement.auth.meta().user_id.as_str() != takeover.user_id {
             return Err(conflict());
         }
         if let Some(current) = &current {
-            let StoredAuth::Matrix(previous) = &current.auth;
+            let previous = current.auth.meta();
             let stores = current
                 .recovered_search
                 .as_ref()
                 .map_or_else(|| current.stores.clone(), |binding| binding.stores.clone());
             replacement.recovered_search = Some(RecoveredSearch {
                 stores,
-                previous_owner: format!("{} {}", previous.meta.user_id, previous.meta.device_id),
+                previous_owner: format!("{} {}", previous.user_id, previous.device_id),
             });
         }
         if replacement.recovered_search.is_none()
@@ -1570,11 +1703,11 @@ pub(crate) async fn install_takeover(
         replacement.staged = false;
         let retired = match &current {
             Some(current) => {
-                let StoredAuth::Matrix(previous) = &current.auth;
+                let previous = current.auth.meta();
                 Some(Retired {
                     stores: current.stores.clone(),
-                    user_id: previous.meta.user_id.to_string(),
-                    device_id: Some(previous.meta.device_id.to_string()),
+                    user_id: previous.user_id.to_string(),
+                    device_id: Some(previous.device_id.to_string()),
                     homeserver: Some(current.homeserver.clone()),
                     retired_at: now_ms(),
                     keeps: RetiredKeeps::All,
@@ -1664,7 +1797,24 @@ fn cleanup_stores<'a>(
 /// stops part way is finished by calling this again. Says whether the
 /// homeserver took the end of the session. The caller then finishes the
 /// cleanup in the registry (`Claims::finish_cleanup`).
-pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool) -> Result<bool> {
+///
+/// Boxed: see `AccountBackend::apply_takeover`.
+#[inline(never)]
+pub fn erase<'a>(
+    host: &'a dyn Host,
+    slot: &'a str,
+    cleanup: &'a Cleanup,
+    revoke: bool,
+) -> matrix_sdk::BoxFuture<'a, Result<bool>> {
+    Box::pin(erase_stored(host, slot, cleanup, revoke))
+}
+
+async fn erase_stored(
+    host: &dyn Host,
+    slot: &str,
+    cleanup: &Cleanup,
+    revoke: bool,
+) -> Result<bool> {
     let session_key = format!("session/{slot}");
     // A write of the session under way lands first, and none begins until
     // the session is gone.
@@ -1717,10 +1867,14 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
         tracing::warn!(%slot, "the stored session is not the one being cleaned up");
         None
     } else {
-        stored
+        // Ending a session needs none of the account's keys.
+        stored.map(|stored| StoredSession {
+            secrets: None,
+            ..stored
+        })
     };
     if let Some(stored) = &stored {
-        let StoredAuth::Matrix(session) = &stored.auth;
+        let session = stored.auth.meta();
         if never_reached(&stored.homeserver) {
             // Nothing to try now or later; a removal says so, also when it
             // is finished later.
@@ -1741,8 +1895,8 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
                     // the next try records that.
                     let marked = super::membership::mark_ended(
                         host,
-                        session.meta.user_id.as_str(),
-                        session.meta.device_id.as_str(),
+                        session.user_id.as_str(),
+                        session.device_id.as_str(),
                     )
                     .await
                     .inspect_err(|error| {
@@ -1945,7 +2099,7 @@ pub async fn end_unended(host: &dyn Host, slot: &str) -> bool {
         let Some(stored) = unended_session(entry) else {
             continue;
         };
-        let StoredAuth::Matrix(session) = &stored.auth;
+        let session = stored.auth.meta();
         // Recorded before such sessions were left out: dropped.
         if never_reached(&stored.homeserver) {
             ended.push(entry.clone());
@@ -1956,8 +2110,8 @@ pub async fn end_unended(host: &dyn Host, slot: &str) -> bool {
             // forgotten: otherwise nothing would ever say they ended.
             (Ok(()), latest) => match super::membership::mark_ended(
                 host,
-                session.meta.user_id.as_str(),
-                session.meta.device_id.as_str(),
+                session.user_id.as_str(),
+                session.device_id.as_str(),
             )
             .await
             {
@@ -2066,9 +2220,7 @@ impl Discovered {
         if self.info.sliding_sync {
             Ok(())
         } else {
-            Err(BackendError::unsupported(
-                "this homeserver does not offer simplified sliding sync, which Dirac requires",
-            ))
+            Err(BackendError::unsupported(NO_SLIDING_SYNC))
         }
     }
 }
@@ -2373,11 +2525,11 @@ impl Inner {
         };
         let lineage = recovery_lineage(self.host.as_ref(), &self.slot).await?;
         // Shown while the stores open, which can take a moment.
-        let StoredAuth::Matrix(session) = &stored.auth;
+        let session = stored.auth.meta();
         self.update_summary(|s| {
-            s.account = session.meta.user_id.to_string();
-            s.user_id = Some(session.meta.user_id.to_string());
-            s.device_id = Some(session.meta.device_id.to_string());
+            s.account = session.user_id.to_string();
+            s.user_id = Some(session.user_id.to_string());
+            s.device_id = Some(session.device_id.to_string());
             s.homeserver = Some(stored.homeserver.clone());
             s.sign_in = Some(sign_in.clone());
             if lineage.sign_in == sign_in {
@@ -2391,18 +2543,55 @@ impl Inner {
             let exclusive = self.host.opens_stores_alone() && first_client_on(&location);
             return self.start_cleared(stored, exclusive).await;
         }
-        let StoredAuth::Matrix(session) = stored.auth;
         let client = self
             .build_client(&stored.homeserver, Stores::named(stored.stores.as_deref()))
             .await?;
         let changes = self.prepare_client(&client, &sign_in);
         client
-            .restore_session(session)
+            .restore_session(AuthSession::from(stored.auth))
             .await
             .context("restoring the session")?;
+        self.take_kept_keys(&client, &sign_in, stored.secrets).await;
         self.activate(client, changes, sign_in, stored.stores, false)
             .await?;
         Ok(())
+    }
+
+    /// Has the stores of `client` take in the account's keys a "Log in
+    /// again" with a QR code left with the session, and drops them there. Not
+    /// in their place yet, they stay for the next start: the account runs
+    /// meanwhile, as one that was not verified.
+    async fn take_kept_keys(&self, client: &Client, sign_in: &str, secrets: Option<SecretsBundle>) {
+        let Some(secrets) = secrets else { return };
+        if let Err(error) = take_keys_in(client, &secrets).await {
+            tracing::warn!(%error, "could not take in the account's keys yet");
+            return;
+        }
+        let _writer = session_writer(self.host.as_ref(), &self.slot)
+            .lock_owned()
+            .await;
+        let key = self.session_key();
+        let dropped = async {
+            let stored = self
+                .host
+                .load(&key)
+                .await
+                .context("reading the stored session")?
+                .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
+                .filter(|stored| stored.sign_in.as_deref() == Some(sign_in));
+            let Some(mut stored) = stored else {
+                return Ok(());
+            };
+            stored.secrets = None;
+            let json = serde_json::to_string(&stored).context("storing the session")?;
+            self.host
+                .save(&key, &json)
+                .await
+                .context("storing the session")
+        };
+        if let Err(error) = dropped.await {
+            tracing::warn!(%error, "could not drop the keys kept with the session");
+        }
     }
 
     pub(super) async fn apply_takeover(
@@ -2572,6 +2761,15 @@ impl Inner {
             }
         }
         let oauth = probe.oauth().server_metadata().await.is_ok();
+        let qr_login = if oauth && sliding_sync {
+            // One that cannot say right now offers what it did before.
+            super::qr::support(&probe).await.unwrap_or_else(|_| {
+                let before = self.discovered(&params.server).ok()?;
+                before.info.qr_login
+            })
+        } else {
+            None
+        };
 
         let info = ServerInfo {
             base_url: probe.homeserver().to_string(),
@@ -2584,6 +2782,7 @@ impl Inner {
             password_login,
             sso,
             oauth,
+            qr_login,
         };
         let mut discovered = self.discovered.lock().unwrap();
         discovered.retain(|(known, _)| known != server);
@@ -2601,7 +2800,7 @@ impl Inner {
     }
 
     /// What `auth.discover` found for a server.
-    fn discovered(&self, server: &str) -> Result<Arc<Discovered>> {
+    pub(super) fn discovered(&self, server: &str) -> Result<Arc<Discovered>> {
         let server = server_of(server);
         self.discovered
             .lock()
@@ -2739,7 +2938,9 @@ impl Inner {
             },
         };
         let homeserver = discovered.info.base_url.clone();
-        let (logged_in, active) = self.start_session(&homeserver, session).await?;
+        let (logged_in, active) = self
+            .start_session(&homeserver, StoredAuth::Matrix(session), None)
+            .await?;
         drop(turn);
         let Some(active) = active else {
             // An account this device has already: its identity is set up.
@@ -2938,13 +3139,14 @@ impl Inner {
             },
         };
         let homeserver = discovered.info.base_url.clone();
-        self.start_session(&homeserver, session).await
+        self.start_session(&homeserver, StoredAuth::Matrix(session), None)
+            .await
     }
 
     /// Whether a login can start on the slot, which it holds the lifecycle
     /// of: not while the account is going, nor over a session it has. A
     /// teardown that stopped part way is finished first.
-    async fn ready_for_login(&self) -> Result<()> {
+    pub(super) async fn ready_for_login(&self) -> Result<()> {
         if let Some(error) = self.closing.borrow().error() {
             return Err(error);
         }
@@ -3002,14 +3204,19 @@ impl Inner {
     /// A session that cannot start is ended on the homeserver, so that it
     /// does not stay behind as a device nobody uses. The caller holds the
     /// slot's lifecycle.
+    ///
+    /// With `keys`, the account's keys come from the device that signed this
+    /// one in, and a session that does not get them does not start: the
+    /// device is verified from its first moment, or not signed in.
     async fn start_session(
         self: &Arc<Self>,
         homeserver: &str,
-        session: MatrixSession,
+        session: StoredAuth,
+        mut keys: Option<KeysToCome<'_>>,
     ) -> Result<(LoggedIn, Option<Arc<Active>>)> {
         let logged_in = LoggedIn {
-            account: session.meta.user_id.to_string(),
-            device_id: session.meta.device_id.to_string(),
+            account: session.meta().user_id.to_string(),
+            device_id: session.meta().device_id.to_string(),
             switched: false,
             session_left: false,
             recovery: None,
@@ -3022,12 +3229,13 @@ impl Inner {
         // The session is stored before anything else, marked as not started:
         // whatever stops this login part way, the next start finds it and
         // ends it on the homeserver, never just forgets it.
-        let staged = StoredSession {
+        let mut staged = StoredSession {
             homeserver: homeserver.to_owned(),
-            auth: StoredAuth::Matrix(session.clone()),
+            auth: session.clone(),
             stores: Some(stores.clone()),
             sign_in: Some(sign_in.clone()),
             staged: true,
+            secrets: None,
             recovered_search: None,
         };
         let saved = match serde_json::to_string(&staged) {
@@ -3041,6 +3249,9 @@ impl Inner {
             ))),
         };
         if let Err(error) = saved {
+            if let Some(keys) = keys {
+                keys.pending.abandon().await;
+            }
             return Err(self.refuse_session(homeserver, session, error).await.0);
         }
         match self
@@ -3050,6 +3261,23 @@ impl Inner {
         {
             Ok(Claim::Made) => {}
             Ok(Claim::RecoveryStaged(recovery)) => {
+                if let Some(keys) = keys {
+                    // Kept with the session until the user's word moves both
+                    // to the account.
+                    let kept = async {
+                        staged.secrets = Some(keys.receive().await?);
+                        let json = serde_json::to_string(&staged).context("storing the session")?;
+                        self.host
+                            .save(&self.session_key(), &json)
+                            .await
+                            .context("storing the session")
+                    };
+                    if let Err(error) = kept.await {
+                        return Err(self
+                            .give_up_claimed(homeserver, session, &sign_in, error)
+                            .await);
+                    }
+                }
                 return Ok((
                     LoggedIn {
                         recovery: Some(recovery),
@@ -3061,6 +3289,9 @@ impl Inner {
             Ok(Claim::Existing { device_id }) => {
                 // The device has the account: this slot stays a blank
                 // login, and the session made for it is not kept.
+                if let Some(keys) = keys {
+                    keys.pending.abandon().await;
+                }
                 let abandoned = self.abandon_session(homeserver, session).await;
                 self.unstage(abandoned).await;
                 return Ok((
@@ -3076,23 +3307,37 @@ impl Inner {
             Err(error) => {
                 // A claim the registry made but did not answer in time is
                 // given up as well.
-                if let Err(error) = self.claims.release(&self.slot, Some(&sign_in)).await {
-                    tracing::warn!(%error, "could not give the account's user up");
+                if let Some(keys) = keys {
+                    keys.pending.abandon().await;
                 }
-                let (error, abandoned) = self.refuse_session(homeserver, session, error).await;
-                self.unstage(abandoned).await;
-                return Err(error);
+                return Err(self
+                    .give_up_claimed(homeserver, session, &sign_in, error)
+                    .await);
             }
         }
+        let secrets = match keys.take() {
+            None => None,
+            Some(keys) => match keys.receive().await {
+                Ok(secrets) => Some(secrets),
+                Err(error) => {
+                    return Err(self
+                        .give_up_claimed(homeserver, session, &sign_in, error)
+                        .await);
+                }
+            },
+        };
         let started = async {
             let client = self
                 .build_client(homeserver, Stores::Login(&stores))
                 .await?;
             let changes = self.prepare_client(&client, &sign_in);
             client
-                .restore_session(session.clone())
+                .restore_session(AuthSession::from(session))
                 .await
                 .context("starting the session")?;
+            if let Some(secrets) = &secrets {
+                take_keys_in(&client, secrets).await?;
+            }
             self.save_session(&client, &sign_in, Some(&stores), true)
                 .await?;
             self.activate(client, changes, sign_in.clone(), Some(stores.clone()), true)
@@ -3146,6 +3391,74 @@ impl Inner {
         }
     }
 
+    /// Ends a session that claimed the slot, and gives the claim up, before
+    /// anything was made on the login's stores.
+    async fn give_up_claimed(
+        &self,
+        homeserver: &str,
+        session: StoredAuth,
+        sign_in: &str,
+        error: BackendError,
+    ) -> BackendError {
+        if let Err(error) = self.claims.release(&self.slot, Some(sign_in)).await {
+            tracing::warn!(%error, "could not give the account's user up");
+        }
+        let (error, abandoned) = self.refuse_session(homeserver, session, error).await;
+        self.unstage(abandoned).await;
+        error
+    }
+
+    /// Starts on the session a QR code brought (`auth.loginQr`), as a login
+    /// does on its own. `why` says what went wrong with the other device, if
+    /// it was that.
+    pub(super) async fn start_qr_session(
+        self: &Arc<Self>,
+        session: QrCodeSession,
+        device_name: Option<String>,
+        why: &mut Option<QRCodeLoginError>,
+    ) -> Result<LoggedIn> {
+        let QrCodeSession {
+            session,
+            homeserver,
+            secrets,
+        } = session;
+        let _turn = self.lifecycle.lock().await;
+        let session = StoredAuth::OAuth(session);
+        if let Err(error) = self.ready_for_login().await {
+            // Another login signed in here meanwhile.
+            secrets.abandon().await;
+            return Err(self
+                .refuse_session(homeserver.as_str(), session, error)
+                .await
+                .0);
+        }
+        let keys = KeysToCome {
+            pending: secrets,
+            why,
+        };
+        let (logged_in, active) = self
+            .start_session(homeserver.as_str(), session, Some(keys))
+            .await?;
+        // The OAuth 2.0 server names the device after the app; the user knows
+        // it by the name every other sign-in gives it.
+        if let Some(active) = active
+            && let Some(device_id) = active.client.device_id().map(ToOwned::to_owned)
+        {
+            let name = device_name.unwrap_or_else(|| self.host.device_name());
+            let client = active.client.clone();
+            let changed = active.devices_changed.clone();
+            active.keep(spawn(async move {
+                match client.rename_device(&device_id, &name).await {
+                    Ok(_) => {
+                        let _ = changed.send(());
+                    }
+                    Err(error) => tracing::warn!(%error, "could not name the new device"),
+                }
+            }));
+        }
+        Ok(logged_in)
+    }
+
     /// Writes the session record of the failed login `sign_in` back as not
     /// started, so that the next start ends it: what is left when its
     /// cleanup could not be recorded. Only over its own record.
@@ -3164,6 +3477,7 @@ impl Inner {
                 .filter(|s| s.sign_in.as_deref() == Some(sign_in))
                 .ok_or_else(|| BackendError::internal("the session is not this login's"))?;
             stored.staged = true;
+            stored.secrets = None;
             stored.stores = Some(stores.to_owned());
             let json = serde_json::to_string(&stored).context("storing the session")?;
             self.host
@@ -3195,16 +3509,17 @@ impl Inner {
     /// Ends a session on the homeserver that this device will not use, and
     /// says how that went. One it did not end is recorded and tried again
     /// each time the backend starts (see `AppBackend::load`).
-    async fn abandon_session(&self, homeserver: &str, session: MatrixSession) -> Abandoned {
+    async fn abandon_session(&self, homeserver: &str, session: StoredAuth) -> Abandoned {
         // Recorded before the homeserver is asked, and forgotten once it
         // took the end: whatever stops this part way (the app closing, a
         // newer version taking over), the device is signed out later.
         let stored = StoredSession {
             homeserver: homeserver.to_owned(),
-            auth: StoredAuth::Matrix(session.clone()),
+            auth: session.clone(),
             stores: None,
             sign_in: None,
             staged: false,
+            secrets: None,
             recovered_search: None,
         };
         let recorded = keep_unended(self.host.as_ref(), &self.slot, stored.clone())
@@ -3235,7 +3550,7 @@ impl Inner {
     async fn refuse_session(
         &self,
         homeserver: &str,
-        session: MatrixSession,
+        session: StoredAuth,
         mut error: BackendError,
     ) -> (BackendError, Abandoned) {
         let abandoned = self.abandon_session(homeserver, session).await;
@@ -3297,16 +3612,18 @@ impl Inner {
                     "the session was signed out",
                 ));
             }
-            let session = client
-                .matrix_auth()
-                .session()
+            let auth = StoredAuth::of(&client)
                 .ok_or_else(|| BackendError::internal("no session to store"))?;
             let stored = StoredSession {
                 homeserver: client.homeserver().to_string(),
-                auth: StoredAuth::Matrix(session),
+                auth,
                 stores,
                 sign_in: Some(sign_in.clone()),
                 staged: false,
+                secrets: current
+                    .as_ref()
+                    .filter(|_| !first)
+                    .and_then(|stored| stored.secrets.clone()),
                 recovered_search: current.and_then(|stored| stored.recovered_search),
             };
             let json = serde_json::to_string(&stored).context("storing the session")?;
@@ -3435,6 +3752,7 @@ impl Inner {
             account_data_written: tokio::sync::broadcast::channel(16).0,
             state_cache: Default::default(),
             verifications,
+            qr: Default::default(),
             unread_rules: watch::channel(Arc::new(unread::Rules::new(
                 self.load_unread_rules().await,
             )))
@@ -3726,6 +4044,7 @@ impl Inner {
                                 match code {
                                     matrix_sdk::RefreshErrcode::UnknownToken => "M_UNKNOWN_TOKEN",
                                     matrix_sdk::RefreshErrcode::Forbidden => "M_FORBIDDEN",
+                                    matrix_sdk::RefreshErrcode::InvalidGrant => "invalid_grant",
                                 }
                             }),
                             renewal_in_flight: this.refresh_gate.in_flight(),
@@ -4032,18 +4351,15 @@ impl Inner {
         // forgotten once the homeserver took its end: whatever stops this
         // part way, the device is signed out on the homeserver later, never
         // just forgotten here.
-        let stored = active
-            .client
-            .matrix_auth()
-            .session()
-            .map(|session| StoredSession {
-                homeserver: active.client.homeserver().to_string(),
-                auth: StoredAuth::Matrix(session),
-                stores: None,
-                sign_in: Some(active.sign_in.clone()),
-                staged: false,
-                recovered_search: None,
-            });
+        let stored = StoredAuth::of(&active.client).map(|auth| StoredSession {
+            homeserver: active.client.homeserver().to_string(),
+            auth,
+            stores: None,
+            sign_in: Some(active.sign_in.clone()),
+            staged: false,
+            secrets: None,
+            recovered_search: None,
+        });
         let recorded = match &stored {
             Some(stored) => keep_unended(self.host.as_ref(), &self.slot, stored.clone())
                 .await
@@ -4091,8 +4407,8 @@ impl Inner {
         let mut recorded = recorded;
         if !ended
             && let Some(stored) = &stored
-            && let Some(latest) = active.client.matrix_auth().session()
-            && latest.tokens != stored_tokens(stored)
+            && let Some(latest) = StoredAuth::of(&active.client)
+            && *latest.tokens() != stored_tokens(stored)
         {
             // Refreshed since they were recorded: only the latest tokens
             // still work, and they must be recorded before the session that
@@ -4295,15 +4611,16 @@ impl Inner {
             if !super::cache::alone(&client).await {
                 break Err((client, "the account was busy: nothing was cleared"));
             }
-            let Some(session) = client.matrix_auth().session() else {
+            let Some(auth) = StoredAuth::of(&client) else {
                 break Err((client, "the account has no session to keep"));
             };
             let kept = StoredSession {
                 homeserver: stored.homeserver.clone(),
-                auth: StoredAuth::Matrix(session),
+                auth,
                 stores: stored.stores.clone(),
                 sign_in: Some(sign_in.clone()),
                 staged: false,
+                secrets: stored.secrets.clone(),
                 recovered_search: stored.recovered_search.clone(),
             };
             let Ok(json) = serde_json::to_string(&kept) else {
@@ -4440,11 +4757,11 @@ impl Inner {
             .clone()
             .ok_or_else(|| BackendError::internal("the stored session has no sign-in"))?;
         let changes = self.prepare_client(&client, &sign_in);
-        let StoredAuth::Matrix(session) = stored.auth;
         client
-            .restore_session(session)
+            .restore_session(AuthSession::from(stored.auth))
             .await
             .context("restoring the session")?;
+        self.take_kept_keys(&client, &sign_in, stored.secrets).await;
         super::cache::drop_positions(&client).await?;
         super::cache::check(&client, &dropped.kept).await?;
         // What the pre-fetch keeps for the account goes with the media cache.
@@ -5700,19 +6017,16 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The tokens of a session, as stored to end it.
     /// The device a stored session is.
     fn session_device(stored: &StoredSession) -> String {
-        let StoredAuth::Matrix(session) = &stored.auth;
-        format!("{} {}", session.meta.user_id, session.meta.device_id)
+        let session = stored.auth.meta();
+        format!("{} {}", session.user_id, session.device_id)
     }
 
+    /// The tokens of a session, as stored to end it.
     fn tokens_of(stored: &StoredSession) -> (String, Option<String>) {
-        let StoredAuth::Matrix(session) = &stored.auth;
-        (
-            session.tokens.access_token.clone(),
-            session.tokens.refresh_token.clone(),
-        )
+        let tokens = stored.auth.tokens();
+        (tokens.access_token.clone(), tokens.refresh_token.clone())
     }
 
     fn unended_of(json: Option<String>) -> Vec<StoredSession> {
@@ -5737,8 +6051,7 @@ pub(super) mod tests {
         });
         homeserver.logout_arrived().await;
         let mut newer = first.clone();
-        let StoredAuth::Matrix(session) = &mut newer.auth;
-        session.tokens.access_token = "token-newer".to_owned();
+        newer.auth.tokens_mut().access_token = "token-newer".to_owned();
         keep_unended(host.as_ref(), "slot", newer.clone())
             .await
             .unwrap();
@@ -5791,8 +6104,7 @@ pub(super) mod tests {
         give_patience(&homeserver, WAIT);
         let (host, dir) = native_host();
         let mut stored = stored_session(&homeserver, "DEVICE");
-        let StoredAuth::Matrix(session) = &mut stored.auth;
-        session.tokens.refresh_token = Some("refresh-first".to_owned());
+        stored.auth.tokens_mut().refresh_token = Some("refresh-first".to_owned());
         keep_unended(host.as_ref(), "slot", stored).await.unwrap();
 
         assert!(!end_unended(host.as_ref(), "slot").await);
@@ -5865,8 +6177,7 @@ pub(super) mod tests {
         give_patience(&homeserver, WAIT);
         let host: Arc<dyn Host> = Arc::new(DirHost::new(&dir, "Dirac test"));
         let mut stored = stored_session(&homeserver, "DEVICE");
-        let StoredAuth::Matrix(session) = &mut stored.auth;
-        session.tokens.refresh_token = Some("refresh-first".to_owned());
+        stored.auth.tokens_mut().refresh_token = Some("refresh-first".to_owned());
         keep_unended(host.as_ref(), "slot", stored).await.unwrap();
 
         assert!(!end_unended(host.as_ref(), "slot").await);
@@ -5918,8 +6229,7 @@ pub(super) mod tests {
         let dir = std::env::temp_dir().join(format!("dirac-revoke-{}", random_id()));
         let host = crate::host::flaky::FlakyHost::new(&dir);
         let mut stored = stored_session(&homeserver, "DEVICE");
-        let StoredAuth::Matrix(session) = &mut stored.auth;
-        session.tokens.refresh_token = Some("refresh-first".to_owned());
+        stored.auth.tokens_mut().refresh_token = Some("refresh-first".to_owned());
         keep_unended(host.as_ref(), "slot", stored).await.unwrap();
 
         host.fail_saving(Some("unended/slot"));
@@ -6824,8 +7134,40 @@ pub(super) mod tests {
             stores: None,
             sign_in: None,
             staged: false,
+            secrets: None,
             recovered_search: None,
         }
+    }
+
+    #[test]
+    fn a_session_of_the_oauth_server_is_stored_whole() {
+        use matrix_sdk::authentication::oauth::{ClientId, UserSession};
+
+        let StoredAuth::Matrix(session) = stored_session("https://example.org", "QR").auth else {
+            unreachable!()
+        };
+        let stored = StoredSession {
+            auth: StoredAuth::OAuth(OAuthSession {
+                client_id: ClientId::new("client".into()),
+                user: UserSession {
+                    meta: session.meta,
+                    tokens: SessionTokens {
+                        refresh_token: Some("renews".into()),
+                        ..session.tokens
+                    },
+                },
+            }),
+            ..stored_session("https://example.org", "QR")
+        };
+        let json = serde_json::to_string(&stored).unwrap();
+        let read: StoredSession = serde_json::from_str(&json).unwrap();
+        let StoredAuth::OAuth(session) = &read.auth else {
+            panic!("it is another kind of session now: {json}")
+        };
+        assert_eq!(session.client_id.as_str(), "client");
+        assert_eq!(read.auth.meta().device_id, "QR");
+        assert_eq!(read.auth.tokens().access_token, "token-QR");
+        assert_eq!(read.auth.tokens().refresh_token.as_deref(), Some("renews"));
     }
 
     /// What a removal of the whole slot erases, once nothing runs it.
@@ -6990,7 +7332,7 @@ pub(super) mod tests {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
         let (account, _claims, dir) = test_account(&homeserver.url).await;
-        let StoredAuth::Matrix(session) = stored_session(&homeserver.url, "EXTRA").auth;
+        let session = stored_session(&homeserver.url, "EXTRA").auth;
         let held = homeserver.hold_logouts();
         let giving_up = tokio::spawn({
             let account = account.clone();
@@ -8047,8 +8389,7 @@ pub(super) mod tests {
             .await
             .unwrap();
         let mut newer = stored.clone();
-        let StoredAuth::Matrix(session) = &mut newer.auth;
-        session.tokens.access_token = "token-newer".to_owned();
+        newer.auth.tokens_mut().access_token = "token-newer".to_owned();
         keep_unended(host.as_ref(), "slot", newer).await.unwrap();
 
         homeserver.logout_status.store(400, Ordering::SeqCst);

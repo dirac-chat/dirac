@@ -860,8 +860,8 @@ impl Active {
                 // A token another request's refresh replaced meanwhile is
                 // not refreshed again: that would replace the new one, which
                 // the other requests carry now.
-                if self.client.access_token() != sent_with
-                    || self.client.refresh_access_token().await.is_ok()
+                if let Some(sent_with) = sent_with
+                    && super::auth::renew_token(&self.client, &sent_with).await
                 {
                     continue;
                 }

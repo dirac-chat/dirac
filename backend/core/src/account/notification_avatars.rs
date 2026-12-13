@@ -109,7 +109,13 @@ impl Active {
             key,
         ]);
         let token = self.client.access_token()?;
-        let mut response = http.get(url).bearer_auth(token).send().await.ok()?;
+        let ask = |token: &str| http.get(url.clone()).bearer_auth(token).send();
+        let mut response = ask(&token).await.ok()?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            && super::auth::renew_token(&self.client, &token).await
+        {
+            response = ask(&self.client.access_token()?).await.ok()?;
+        }
         if !response.status().is_success() {
             return None;
         }

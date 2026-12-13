@@ -540,7 +540,7 @@ export function AccountVerification({ named }: { named: boolean }) {
               <Text size="T300">
                 Point the camera at the code <b>{other}</b> shows.
               </Text>
-              <QrScanner onScan={handleScan} />
+              <QrScanner onScan={handleScan} instead="compare emoji" />
               {scanState.status === AsyncStatus.Loading && waiting('Checking the code...')}
               {scanFailure}
             </>

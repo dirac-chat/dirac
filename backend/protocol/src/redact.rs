@@ -12,6 +12,7 @@ use crate::{
         RecoveryKey, ResetIdentityParams,
     },
     envelope::{Down, Up},
+    qr::{LinkDeviceParams, LoginQrParams, QrCheckCodeParams, QrLogin},
     verification::{QrCode, ScanVerificationParams},
 };
 
@@ -164,6 +165,50 @@ impl fmt::Debug for ScanVerificationParams {
         f.debug_struct("ScanVerificationParams")
             .field("flow_id", &self.flow_id)
             .field("data", &HIDDEN)
+            .finish()
+    }
+}
+
+impl fmt::Debug for QrLogin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QrLogin")
+            .field("attempt", &self.attempt)
+            .field("phase", &self.phase)
+            .field("code", &self.code)
+            .field("check_code", &hidden(&self.check_code))
+            .field("user_code", &hidden(&self.user_code))
+            .field("approval_url", &hidden(&self.approval_url))
+            .field("failure", &self.failure)
+            .field("message", &self.message)
+            .finish()
+    }
+}
+
+impl fmt::Debug for LoginQrParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginQrParams")
+            .field("attempt", &self.attempt)
+            .field("server", &self.server)
+            .field("scanned", &hidden(&self.scanned))
+            .field("device_name", &self.device_name)
+            .finish()
+    }
+}
+
+impl fmt::Debug for LinkDeviceParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LinkDeviceParams")
+            .field("attempt", &self.attempt)
+            .field("scanned", &hidden(&self.scanned))
+            .finish()
+    }
+}
+
+impl fmt::Debug for QrCheckCodeParams {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("QrCheckCodeParams")
+            .field("attempt", &self.attempt)
+            .field("code", &HIDDEN)
             .finish()
     }
 }
@@ -425,6 +470,45 @@ mod tests {
                 ScanVerificationParams {
                     flow_id: "flow".into(),
                     data: secret.into(),
+                }
+            ),
+            format!(
+                "{:?}",
+                QrLogin {
+                    attempt: "attempt".into(),
+                    phase: crate::qr::QrLoginPhase::Approve,
+                    code: Some(QrCode {
+                        width: 25,
+                        modules: secret.into(),
+                    }),
+                    check_code: Some(secret.into()),
+                    user_code: Some(secret.into()),
+                    approval_url: Some(format!("https://example.org/link?code={secret}")),
+                    failure: None,
+                    message: None,
+                }
+            ),
+            format!(
+                "{:?}",
+                LoginQrParams {
+                    attempt: "attempt".into(),
+                    server: "example.org".into(),
+                    scanned: Some(secret.into()),
+                    device_name: None,
+                }
+            ),
+            format!(
+                "{:?}",
+                LinkDeviceParams {
+                    attempt: "attempt".into(),
+                    scanned: Some(secret.into()),
+                }
+            ),
+            format!(
+                "{:?}",
+                QrCheckCodeParams {
+                    attempt: "attempt".into(),
+                    code: secret.into(),
                 }
             ),
         ];

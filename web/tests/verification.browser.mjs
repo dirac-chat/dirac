@@ -8,10 +8,10 @@
 // It needs what the `app` suite needs; see the README.
 
 import assert from 'node:assert/strict';
-import { writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
+import { cameraFilm, shownCode } from './support/cameraFilm.mjs';
 import { holdRequests, matrixProxy } from './support/matrixProxy.mjs';
 import {
   continueForNow,
@@ -41,47 +41,12 @@ const launch = (options = {}) =>
     : chromium.launch({ channel: browserName, headless: true, ...options });
 const browser = await launch();
 
-// What the fake camera films, as a Y4M video of one frame: what is written
-// there before the camera opens is what it sees.
-const filmDir = mkdtempSync(join(tmpdir(), 'dirac-qr-'));
-const film = join(filmDir, 'camera.y4m');
-const FILM_WIDTH = 640;
-const FILM_HEIGHT = 480;
-/** Films dark squares at `dark` (module coordinates of a `side` square). */
-const shoot = (side, dark) => {
-  const scale = Math.floor(Math.min(FILM_WIDTH, FILM_HEIGHT) / (side + 4));
-  const left = Math.floor((FILM_WIDTH - side * scale) / 2);
-  const top = Math.floor((FILM_HEIGHT - side * scale) / 2);
-  const luma = Buffer.alloc(FILM_WIDTH * FILM_HEIGHT, 235);
-  dark.forEach(([x, y]) => {
-    for (let row = 0; row < scale; row += 1) {
-      const start = (top + y * scale + row) * FILM_WIDTH + left + x * scale;
-      luma.fill(16, start, start + scale);
-    }
-  });
-  const chroma = Buffer.alloc((FILM_WIDTH / 2) * (FILM_HEIGHT / 2), 128);
-  writeFileSync(
-    film,
-    Buffer.concat([
-      Buffer.from(`YUV4MPEG2 W${FILM_WIDTH} H${FILM_HEIGHT} F10:1 Ip A1:1 C420jpeg\nFRAME\n`),
-      luma,
-      chroma,
-      chroma,
-    ])
-  );
-};
-shoot(1, []);
+const film = cameraFilm();
 // Only Chromium can film a file.
 const camera =
   browserName === 'firefox' || browserName === 'webkit'
     ? undefined
-    : await launch({
-        args: [
-          '--use-fake-device-for-media-stream',
-          '--use-fake-ui-for-media-stream',
-          `--use-file-for-fake-video-capture=${film}`,
-        ],
-      });
+    : await launch({ args: film.args });
 
 let secrets;
 let encryptedHeld = 0;
@@ -634,16 +599,7 @@ const run = async () => {
     const code = inPhase(first, 'ready').getByTestId('verification-qr-code');
     await code.waitFor(PATIENCE);
     assert.equal(await dialogOf(first).getByTestId('verification-scan').count(), 0);
-    const [side, path] = await code.evaluate((svg) => [
-      svg.viewBox.baseVal.width,
-      svg.querySelector('path').getAttribute('d'),
-    ]);
-    const dark = [...path.matchAll(/M(\d+) (\d+)h1v1h-1z/g)].map((m) => [
-      Number(m[1]),
-      Number(m[2]),
-    ]);
-    assert.ok(dark.length > 100, path);
-    shoot(side, dark);
+    film.shoot(await shownCode(code));
     // The fourth's answer to the code is refused the first time: the code
     // stays taken, the fourth says that the first was not reached, and Try
     // Again sends the same answer, with the same transaction ID, which the

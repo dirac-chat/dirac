@@ -883,6 +883,31 @@ impl Active {
     /// The homeserver's 400-pixel thumbnail of `mxc`, refused as soon as it
     /// is longer than an avatar may be.
     async fn thumbnail(&self, mxc: &MxcUri) -> Result<Vec<u8>> {
+        let sent_with = self.client.access_token();
+        let mut response = self.ask_for_thumbnail(mxc).await?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED
+            && let Some(sent_with) = sent_with
+            && super::auth::renew_token(&self.client, &sent_with).await
+        {
+            response = self.ask_for_thumbnail(mxc).await?;
+        }
+        let status = response.status();
+        if !status.is_success() {
+            return Err(BackendError::new(
+                ErrorCode::Matrix,
+                format!("the homeserver answered {status} for an avatar"),
+            ));
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > AVATAR_MAX_BYTES as u64)
+        {
+            return Err(too_large());
+        }
+        read_capped(response.bytes_stream(), AVATAR_MAX_BYTES).await
+    }
+
+    async fn ask_for_thumbnail(&self, mxc: &MxcUri) -> Result<reqwest::Response> {
         let versions = self
             .client
             .supported_versions()
@@ -921,27 +946,12 @@ impl Active {
             };
         let request = reqwest::Request::try_from(http.map(reqwest::Body::from))
             .map_err(|e| BackendError::internal(format!("making the request: {e}")))?;
-        let response = self
-            .client
+        self.client
             .http_client()
             .raw()
             .execute(request)
             .await
-            .map_err(|e| crate::error::from_reqwest(&e))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(BackendError::new(
-                ErrorCode::Matrix,
-                format!("the homeserver answered {status} for an avatar"),
-            ));
-        }
-        if response
-            .content_length()
-            .is_some_and(|length| length > AVATAR_MAX_BYTES as u64)
-        {
-            return Err(too_large());
-        }
-        read_capped(response.bytes_stream(), AVATAR_MAX_BYTES).await
+            .map_err(|e| crate::error::from_reqwest(&e))
     }
 }
 

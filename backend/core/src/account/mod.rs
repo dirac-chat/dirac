@@ -43,6 +43,7 @@ pub use presence::set_in_background;
 mod profile;
 pub(crate) mod pushed;
 pub(crate) mod pushers;
+mod qr;
 mod raw;
 mod readers;
 mod recency;
@@ -74,28 +75,29 @@ use std::{
 };
 
 use dirac_protocol::{
-    AccountListData, AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken,
-    AuthLogout, AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError,
-    CallDecline, CallFromWidget, CallTransports, Command, CryptoBackupDeletionPlan,
-    CryptoBackupInfo, CryptoCancelReset, CryptoChangeRecoveryKey, CryptoDeleteBackup,
-    CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
-    CryptoKeepRecoveryKey, CryptoRecover, CryptoRequestDeviceVerification, CryptoResetIdentity,
-    CryptoRestoreBackup, CryptoSetUpBackup, CryptoStagedRecoveryKey, DevicesDelete, DevicesRename,
-    EmojiImportUsage, ErrorCode, EventDecryptionInfo, EventItemGet, EventRaw, HomeserverFeaturesOf,
-    MediaCancelUpload, MediaUpload, NotificationsAck, NotificationsCanDeliver, NotificationsList,
-    NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules, NotificationsStillUnread,
-    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership,
-    RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomGetStates, RoomInvite, RoomJoin,
-    RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions,
-    RoomMentionsLoaded, RoomPrepareToEncrypt, RoomSetState, RoomSetTyping, RoomShareHistory,
-    RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsMarkRead, SearchCount, SearchEmoji,
-    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
-    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit,
-    TimelineFillGap, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact,
-    TimelineRetry, TimelineSend, TimelineSendAttachment, TimelineSendConfirmed, UserIgnore,
-    UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel,
-    VerificationConfirm, VerificationRequest, VerificationRequestUser, VerificationScan,
-    VerificationStartSas,
+    AccountListData, AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginQr, AuthLoginSso,
+    AuthLoginToken, AuthLogout, AuthQrCancel, AuthQrCheckCode, AuthRegister, AuthRegisterFlows,
+    AuthResetPassword, AuthSsoUrl, BackendError, CallDecline, CallFromWidget, CallTransports,
+    Command, CryptoBackupDeletionPlan, CryptoBackupInfo, CryptoCancelReset,
+    CryptoChangeRecoveryKey, CryptoDeleteBackup, CryptoDropRecoveryKey, CryptoEnableRecovery,
+    CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
+    CryptoRequestDeviceVerification, CryptoResetIdentity, CryptoRestoreBackup, CryptoSetUpBackup,
+    CryptoStagedRecoveryKey, DevicesDelete, DevicesLink, DevicesLinkCancel, DevicesLinkCheckCode,
+    DevicesLinkSupport, DevicesRename, EmojiImportUsage, ErrorCode, EventDecryptionInfo,
+    EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsAck,
+    NotificationsCanDeliver, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
+    NotificationsSetRules, NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName,
+    RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget,
+    RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt,
+    RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
+    RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages,
+    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel,
+    TimelineCancelEdit, TimelineEdit, TimelineFillGap, TimelineMarkRead, TimelinePaginate,
+    TimelineReact, TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment,
+    TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, Attention, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -107,7 +109,7 @@ use futures_util::{
     pin_mut,
 };
 use matrix_sdk::{
-    Client, TransmissionProgress,
+    BoxFuture, Client, TransmissionProgress,
     executor::{JoinHandle, spawn},
     ruma::{OwnedRoomId, OwnedUserId, RoomId},
 };
@@ -283,6 +285,8 @@ pub(crate) struct Active {
     /// State the sync does not carry, as the homeserver last said, with when.
     pub state_cache: Mutex<StateCache>,
     pub verifications: Arc<verification::Verifications>,
+    /// The sign-in of another device with a QR code.
+    qr: Arc<qr::QrLogins>,
     /// This device's rules for unread counts.
     pub unread_rules: watch::Sender<Arc<unread::Rules>>,
     /// Each room's unread state, counted in one place for every consumer.
@@ -642,6 +646,8 @@ pub(crate) struct Inner {
     /// Gives up the single sign-on that is waiting for the browser.
     #[cfg_attr(target_family = "wasm", allow(dead_code))]
     sso_waiting: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    /// The sign-in of this slot with a QR code.
+    qr: Arc<qr::QrLogins>,
     /// Stops each upload in flight that has a progress name, by name:
     /// `media.upload`, and `timeline.sendAttachment` with `direct`.
     uploads: Mutex<Uploads>,
@@ -690,6 +696,9 @@ fn ends_with_session(request: &Request) -> bool {
             | Request::AuthSsoUrl(_)
             | Request::AuthLoginToken(_)
             | Request::AuthLoginSso(_)
+            | Request::AuthLoginQr(_)
+            | Request::AuthQrCheckCode(_)
+            | Request::AuthQrCancel(_)
             | Request::AuthRegisterFlows(_)
             | Request::AuthRegister(_)
             | Request::AuthResetPassword(_)
@@ -992,6 +1001,7 @@ impl AccountBackend {
             discovered: Mutex::new(Vec::new()),
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),
+            qr: Default::default(),
             uploads: Default::default(),
             scans: Default::default(),
             edits: Default::default(),
@@ -1558,13 +1568,10 @@ impl AccountBackend {
                 // Looked at again under the refresh lock: a renewal that
                 // ended since replaced the token already, and renewing the
                 // pair it issued would spend its refresh token twice.
-                let renewed = match active.client.auth_api() {
-                    Some(matrix_sdk::AuthApi::Matrix(auth)) => {
-                        auth.refresh_access_token_replacing(&refused).await
-                    }
-                    _ => active.client.refresh_access_token().await,
-                };
-                renewed
+                active
+                    .client
+                    .refresh_access_token_replacing(&refused)
+                    .await
                     .map_err(|error| BackendError::new(ErrorCode::Network, error.to_string()))?;
             }
             inner
@@ -1574,9 +1581,17 @@ impl AccountBackend {
         }
     }
 
-    pub async fn apply_takeover(&self, takeover: &crate::app::Takeover) -> Result<()> {
-        self.begin();
-        self.inner.apply_takeover(takeover).await
+    /// Boxed, as everything large a host calls: the web host would get a
+    /// copy of all the code behind it, in a module that has a size to keep.
+    #[inline(never)]
+    pub fn apply_takeover<'a>(
+        &'a self,
+        takeover: &'a crate::app::Takeover,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            self.begin();
+            self.inner.apply_takeover(takeover).await
+        })
     }
 
     /// Stops syncing. The stores stay. A restore or a login under way ends
@@ -1608,7 +1623,13 @@ impl AccountBackend {
         self.inner.refresh_gate.close().await;
     }
 
-    pub async fn shutdown(&self) {
+    /// Boxed: see `apply_takeover`.
+    #[inline(never)]
+    pub fn shutdown(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.shut_down())
+    }
+
+    async fn shut_down(&self) {
         self.inner.close(Closing::ShutDown);
         self.inner.refresh_gate.close().await;
         // A logout or a removal can take a while on a slow homeserver. The
@@ -1632,10 +1653,15 @@ impl AccountBackend {
     /// this device stored for the account. Says whether the homeserver took
     /// the end of the session. One that fails part way can be called again
     /// to finish; the account does not start again either way.
-    pub async fn wipe(&self) -> Result<bool> {
-        // What it stored is found by its restore, as for any account.
-        self.begin();
-        self.inner.wipe().await
+    ///
+    /// Boxed: see `apply_takeover`.
+    #[inline(never)]
+    pub fn wipe(&self) -> BoxFuture<'_, Result<bool>> {
+        Box::pin(async move {
+            // What it stored is found by its restore, as for any account.
+            self.begin();
+            self.inner.wipe().await
+        })
     }
 }
 
@@ -1960,6 +1986,33 @@ impl Inner {
             Request::AuthSsoUrl(p) => op!(reply::<AuthSsoUrl>(self.sso_url(p).await?)),
             Request::AuthLoginToken(p) => op!(reply::<AuthLoginToken>(self.login_token(p).await?)),
             Request::AuthLoginSso(p) => op!(reply::<AuthLoginSso>(self.login_sso(p).await?)),
+            Request::AuthLoginQr(p) => {
+                op!(reply::<AuthLoginQr>(
+                    Box::pin(self.login_qr(p, asker)).await?
+                ))
+            }
+            Request::AuthQrCheckCode(p) => {
+                op!(reply::<AuthQrCheckCode>(self.qr.check_code(&p).await?))
+            }
+            Request::AuthQrCancel(p) => op!({
+                self.qr.cancel(p);
+                reply::<AuthQrCancel>(())
+            }),
+            Request::DevicesLinkSupport(_) => op!(reply::<DevicesLinkSupport>(
+                self.bound(bound).await?.link_support().await?
+            )),
+            Request::DevicesLink(p) => op!({
+                let active = self.bound(bound).await?;
+                Box::pin(active.link_device(p, asker)).await?;
+                reply::<DevicesLink>(())
+            }),
+            Request::DevicesLinkCheckCode(p) => op!(reply::<DevicesLinkCheckCode>(
+                self.bound(bound).await?.qr.check_code(&p).await?
+            )),
+            Request::DevicesLinkCancel(p) => op!({
+                self.bound(bound).await?.qr.cancel(p);
+                reply::<DevicesLinkCancel>(())
+            }),
             Request::AuthRegisterFlows(p) => {
                 op!(reply::<AuthRegisterFlows>(self.register_flows(p).await?))
             }
@@ -2387,6 +2440,10 @@ impl Inner {
         emitter: &Emitter,
         bound: &Bound,
     ) -> Result<()> {
+        // The one stream of an account that is not signed in yet.
+        if let Subscribe::AuthQrStream(_) = subscribe {
+            return self.qr.stream(emitter).await;
+        }
         let active = &self.bound(bound).await?;
         let run: Boxed<'_, Result<()>> = match subscribe {
             Subscribe::SessionStream(_) => work(move || active.session_stream(emitter)),
@@ -2414,6 +2471,7 @@ impl Inner {
             Subscribe::ReadElsewhereStream(_) => {
                 work(move || active.read_elsewhere_stream(emitter))
             }
+            Subscribe::DevicesLinkStream(_) => work(move || active.qr.stream(emitter)),
             Subscribe::Devices(_) => work(move || active.devices_stream(emitter)),
             Subscribe::SearchIndexStream(_) => work(move || active.search_index_stream(emitter)),
             Subscribe::VerificationStream(_) => work(move || active.verification_stream(emitter)),

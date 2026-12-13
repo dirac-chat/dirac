@@ -82,6 +82,7 @@ import {
 import { LocalBackup } from './LocalBackup';
 import { KeyBackupTile } from './KeyBackup';
 import { useCanScan } from '../../verification/qr';
+import { LinkNewDeviceTile } from './LinkNewDeviceTile';
 
 function DeviceTilePlaceholder() {
   return (
@@ -950,6 +951,7 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
                   <KeyBackupTile />
                 </SequenceCard>
               </Box>
+              <LinkNewDeviceTile verified={shownVerified} />
               {!listReady && devices.length === 0 && (
                 <Box direction="Column" gap="100">
                   <DeviceTilePlaceholder />

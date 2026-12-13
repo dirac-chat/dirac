@@ -342,6 +342,11 @@ impl Ui {
         }
     }
 
+    /// The window closes, as the hosts say it.
+    pub fn close(self) {
+        self.conn.close();
+    }
+
     fn id(&mut self) -> u32 {
         self.next_id += 1;
         self.next_id
@@ -505,7 +510,7 @@ impl Ui {
     }
 
     /// What `done` gives, or `None` when it gave nothing within `patience`.
-    async fn done_within<T>(
+    pub async fn done_within<T>(
         &mut self,
         patience: Duration,
         what: &str,
@@ -987,6 +992,8 @@ pub struct Seen<'a> {
     /// The query, without the `?`.
     pub query: &'a str,
     pub body: Value,
+    /// The body as it was sent, for one that is not JSON.
+    pub raw: &'a [u8],
     /// The access token the request carries, if any.
     pub token: Option<&'a str>,
 }
@@ -1151,6 +1158,7 @@ async fn relay(
         path,
         query,
         body,
+        raw: &request[head_end..],
         token,
     });
     while let Verdict::Wait(later) = verdict {
@@ -1251,7 +1259,28 @@ async fn relay(
         return client.write_all(&answer).await;
     };
     let (status, body) = edit(status, body).await;
-    client.write_all(&response(status, &body)).await
+    // The other headers are the homeserver's: some say what the body is.
+    let answer = String::from_utf8_lossy(&answer[..split]);
+    let headers: Vec<_> = answer
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(name, _)| {
+            ![
+                "connection",
+                "content-encoding",
+                "content-length",
+                "content-type",
+                "transfer-encoding",
+            ]
+            .iter()
+            .any(|ours| name.eq_ignore_ascii_case(ours))
+        })
+        .map(|(name, value)| (name, value.trim().to_owned()))
+        .collect();
+    client
+        .write_all(&response_with(status, &headers, &body))
+        .await
 }
 
 /// Puts `body` in place of the request's body, whose head is `head` and

@@ -20,6 +20,7 @@ pub mod prefetch;
 pub mod presence;
 pub mod profile;
 pub mod push;
+pub mod qr;
 mod redact;
 pub mod rooms;
 pub mod search;

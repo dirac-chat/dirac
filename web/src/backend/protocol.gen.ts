@@ -1074,6 +1074,17 @@ export type KeywordMatch = "wholeWord" | "substring";
  */
 export type LevelDefaults = { dm: MessageLevel, encryptedDm: MessageLevel, room: MessageLevel, encryptedRoom: MessageLevel, };
 
+export type LinkDeviceParams = {
+/**
+ * Names the attempt: a random string.
+ */
+attempt: string,
+/**
+ * The code the new device shows, as the camera read it, byte by byte;
+ * none to show one here.
+ */
+scanned?: Array<number>, };
+
 /**
  * `account.listData` and the `accountDataEvents` stream: the account data
  * this device holds, of the account or of one room or space.
@@ -1177,6 +1188,26 @@ server: string,
  * A localpart, an MXID, or an email address.
  */
 user: string, password: string,
+/**
+ * The device's display name.
+ */
+deviceName?: string, };
+
+export type LoginQrParams = {
+/**
+ * Names the attempt: a random string.
+ */
+attempt: string,
+/**
+ * The server to log in to, as it was given to `auth.discover`, to show
+ * a code. A scanned code names its own.
+ */
+server: string,
+/**
+ * The code the other device shows, as the camera read it, byte by byte;
+ * none to show one here.
+ */
+scanned?: Array<number>,
 /**
  * The device's display name.
  */
@@ -1744,6 +1775,14 @@ lastPushAt?: number, };
  */
 export type PusherState = "noToken" | "setting" | "set" | "failed";
 
+export type QrCancelParams = { attempt: string, };
+
+export type QrCheckCodeParams = { attempt: string,
+/**
+ * The two digits the other device shows.
+ */
+code: string, };
+
 /**
  * A QR code, module by module. It holds the verification's shared secret:
  * its `Debug` is in `redact.rs`.
@@ -1758,6 +1797,40 @@ width: number,
  * for a light one. The code needs a light margin around it.
  */
 modules: string, };
+
+/**
+ * A sign-in with a QR code, as one of its two devices sees it.
+ */
+export type QrLogin = {
+/**
+ * The attempt it is, as the command that started it named it.
+ */
+attempt: string, phase: QrLoginPhase, code?: QrCode, checkCode?: string, userCode?: string, approvalUrl?: string, failure?: QrLoginFailure,
+/**
+ * The failure in words, in English.
+ */
+message?: string, };
+
+/**
+ * Why a sign-in with a QR code failed.
+ */
+export type QrLoginFailure = "cancelled" | "expired" | "stopped" | "declined" | "wrongCheckCode" | "notACode" | "sameSide" | "unsupported" | "keysMissing" | "network" | "other";
+
+/**
+ * How far a sign-in with a QR code has come, on either device.
+ */
+export type QrLoginPhase = "starting" | "showCode" | "enterCheckCode" | "showCheckCode" | "approve" | "finishing" | "done" | "failed";
+
+/**
+ * What a sign-in with a QR code can do at a homeserver that offers it: this
+ * device can always scan the code of the other.
+ */
+export type QrLoginSupport = {
+/**
+ * Whether this device can show a code too. Some homeservers let only a
+ * device that is signed in do so.
+ */
+show: boolean, };
 
 /**
  * Whose QR code was scanned, in a verification by QR code.
@@ -2708,7 +2781,12 @@ slidingSync: boolean, passwordLogin: boolean, sso?: SsoInfo,
 /**
  * Whether the server delegates authentication to an OAuth 2.0 server.
  */
-oauth: boolean, };
+oauth: boolean,
+/**
+ * Set where a device that is signed in can sign this one in with a QR
+ * code (`auth.loginQr`).
+ */
+qrLogin?: QrLoginSupport, };
 
 export type ServerUnread = {
 /**
@@ -3463,6 +3541,9 @@ export interface Commands {
   'auth.ssoUrl': { params: SsoUrlParams; result: SsoUrl };
   'auth.loginToken': { params: LoginTokenParams; result: LoggedIn };
   'auth.loginSso': { params: LoginSsoParams; result: LoggedIn };
+  'auth.loginQr': { params: LoginQrParams; result: LoggedIn };
+  'auth.qrCheckCode': { params: QrCheckCodeParams; result: null };
+  'auth.qrCancel': { params: QrCancelParams; result: null };
   'auth.registerFlows': { params: RegisterFlowsParams; result: RegisterFlows };
   'auth.register': { params: RegisterParams; result: Registered };
   'auth.resetPassword': { params: ResetPasswordParams; result: null };
@@ -3544,6 +3625,10 @@ export interface Commands {
   'crypto.restoreBackup': { params: Empty; result: RestoredBackup };
   'crypto.exportKeys': { params: ExportKeysParams; result: ExportedKeys };
   'crypto.importKeys': { params: ImportKeysParams; result: ImportedKeys };
+  'devices.linkSupport': { params: Empty; result: QrLoginSupport | null };
+  'devices.link': { params: LinkDeviceParams; result: null };
+  'devices.linkCheckCode': { params: QrCheckCodeParams; result: null };
+  'devices.linkCancel': { params: QrCancelParams; result: null };
   'devices.rename': { params: RenameDeviceParams; result: null };
   'devices.delete': { params: DeleteDevicesParams; result: null };
   'devices.refresh': { params: Empty; result: null };
@@ -3599,6 +3684,8 @@ export interface Streams {
   'eventChanges': { params: RoomParams; shape: 'value'; item: EventChanges; snapshot: EventChanges; op: never };
   'typingRooms': { params: Empty; shape: 'keyed'; item: RoomTyping; snapshot: Array<RoomTyping>; op: KeyedOp<RoomTyping> };
   'devices': { params: Empty; shape: 'value'; item: DeviceList; snapshot: DeviceList; op: never };
+  'auth.qr': { params: Empty; shape: 'value'; item: QrLogin | null; snapshot: QrLogin | null; op: never };
+  'devices.link': { params: Empty; shape: 'value'; item: QrLogin | null; snapshot: QrLogin | null; op: never };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
   'userRooms': { params: UserParams; shape: 'value'; item: UserRooms; snapshot: UserRooms; op: never };
@@ -3636,6 +3723,9 @@ export const COMMANDS = {
   'auth.ssoUrl': { scope: 'account' },
   'auth.loginToken': { scope: 'account' },
   'auth.loginSso': { scope: 'account' },
+  'auth.loginQr': { scope: 'account' },
+  'auth.qrCheckCode': { scope: 'account' },
+  'auth.qrCancel': { scope: 'account' },
   'auth.registerFlows': { scope: 'account' },
   'auth.register': { scope: 'account' },
   'auth.resetPassword': { scope: 'account' },
@@ -3717,6 +3807,10 @@ export const COMMANDS = {
   'crypto.restoreBackup': { scope: 'account' },
   'crypto.exportKeys': { scope: 'account' },
   'crypto.importKeys': { scope: 'account' },
+  'devices.linkSupport': { scope: 'account' },
+  'devices.link': { scope: 'account' },
+  'devices.linkCheckCode': { scope: 'account' },
+  'devices.linkCancel': { scope: 'account' },
   'devices.rename': { scope: 'account' },
   'devices.delete': { scope: 'account' },
   'devices.refresh': { scope: 'account' },
@@ -3766,6 +3860,8 @@ export const STREAMS = {
   'eventChanges': { scope: 'account', shape: 'value' },
   'typingRooms': { scope: 'account', shape: 'keyed', key: 'roomId' },
   'devices': { scope: 'account', shape: 'value' },
+  'auth.qr': { scope: 'account', shape: 'value' },
+  'devices.link': { scope: 'account', shape: 'value' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },
   'userRooms': { scope: 'account', shape: 'value' },

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BackendError } from '../../../../backend/client';
-import { LoggedIn, ServerInfo, SsoAction } from '../../../../backend/protocol.gen';
+import { LoggedIn, LoginQrParams, ServerInfo, SsoAction } from '../../../../backend/protocol.gen';
 import { ClientConfig, clientAllowedServer } from '../../../hooks/useClientConfig';
 import { ErrorCode } from '../../../cs-errorcode';
 import {
@@ -290,6 +290,32 @@ export const loginWithToken = async (
       backend,
       target,
       () => backend.client.request('auth.loginToken', { server, token, deviceName }, target),
+      signedInBy
+    );
+    return loggedIn(result);
+  } catch (error) {
+    throw toLoginFailure(error);
+  }
+};
+
+/**
+ * Signs in with a QR code, shown here or `scanned` from the device that is
+ * signed in. `onSlot` is told the pending account it runs on, whose
+ * `auth.qr` stream says what there is to do.
+ */
+export const loginWithQr = async (
+  backend: AppBackend,
+  account: string,
+  params: LoginQrParams,
+  onSlot: (slot: string) => void
+): Promise<LoggedIn> => {
+  try {
+    const target = await usablePendingAccount(backend, account, params.server);
+    onSlot(target);
+    const result = await runOnSlot(
+      backend,
+      target,
+      () => backend.client.request('auth.loginQr', params, target),
       signedInBy
     );
     return loggedIn(result);

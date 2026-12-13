@@ -27,7 +27,7 @@ pub trait IntoBackendError {
     fn into_backend_error(self) -> BackendError;
 }
 
-fn from_http(error: &HttpError) -> BackendError {
+pub(crate) fn from_http(error: &HttpError) -> BackendError {
     use matrix_sdk::{
         RefreshTokenError,
         authentication::oauth::error::{HttpClientError, OAuthError, RequestTokenError},

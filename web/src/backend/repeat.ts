@@ -51,6 +51,9 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'auth.ssoUrl': 'read',
   'auth.loginToken': 'once',
   'auth.loginSso': 'once',
+  'auth.loginQr': 'once',
+  'auth.qrCheckCode': 'once',
+  'auth.qrCancel': 'repeat',
   'auth.registerFlows': 'read',
   'auth.register': 'once',
   'auth.resetPassword': 'once',
@@ -151,6 +154,10 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'devices.delete': 'once',
   'devices.refresh': 'repeat',
   'devices.accountManagement': 'read',
+  'devices.linkSupport': 'read',
+  'devices.link': 'once',
+  'devices.linkCheckCode': 'once',
+  'devices.linkCancel': 'repeat',
   // A second request gives up on the first, which the other side may
   // have taken up; each step of a verification is taken once.
   'verification.request': 'once',
