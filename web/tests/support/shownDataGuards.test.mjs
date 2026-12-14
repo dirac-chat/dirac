@@ -33,6 +33,21 @@ test('a react-query read outside useKeptRead is refused', async () => {
   assert.deepEqual(await guardText("import { useQueryClient } from '@tanstack/react-query';"), []);
 });
 
+test('a room opened around navigateRoom is refused', async () => {
+  assert.deepEqual(await guardText('navigate(getHomeRoomPath(roomId), { replace: true });'), [
+    MESSAGES.roomAddress,
+  ]);
+  assert.deepEqual(await guardText('navigate(withThread(getSpaceRoomPath(space, roomId)));'), [
+    MESSAGES.roomAddress,
+  ]);
+  assert.deepEqual(await guardText('const go = <Navigate to={getHomeRoomPath(roomId)} />;'), [
+    MESSAGES.roomAddress,
+  ]);
+  assert.deepEqual(await guardText('navigateRoom(roomId, eventId);'), []);
+  // A link of a list, which the user clicks to go to a room.
+  assert.deepEqual(await guardText('const to = getHomeRoomPath(roomId);'), []);
+});
+
 test('the web client breaks no guard beyond the known places', async () => {
   const found = await guardTree();
   const added = [];

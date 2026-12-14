@@ -80,6 +80,21 @@ const SEARCH_PARAMS = [
   'at',
 ];
 
+/**
+ * Names the query of a search for its list of results: its rooms and filters,
+ * of the address's own parameters only those that are the search's. The
+ * room's (a thread opened, its servers) are no part of it, and neither are
+ * the words and the order, which the list names itself.
+ */
+export const searchScopeId = (search: string): string => {
+  const own = new URLSearchParams();
+  const params = new URLSearchParams(search);
+  SEARCH_PARAMS.filter(
+    (key) => ![SIDE_PARAM, FILTERS_PARAM, 'mode', 'term', 'order', 'at'].includes(key)
+  ).forEach((key) => params.getAll(key).forEach((value) => own.append(key, value)));
+  return own.toString();
+};
+
 /** The room's address without the search beside it. */
 export const withoutSideSearch = (params: URLSearchParams): URLSearchParams => {
   const next = new URLSearchParams(params);
@@ -102,6 +117,47 @@ export const sideSearchCarried = (search: string, opened?: string): string => {
   if (opened) params.set('at', opened);
   const carried = params.toString();
   return carried ? `?${carried}` : '';
+};
+
+/**
+ * The query of a room's new address when that room is the one already open:
+ * the search open beside it, as the address `href` holds it now (its cursor
+ * is written there without the router), and nothing while none is open. Only
+ * closing a search, or leaving the room, ends it: a message sent, a thread
+ * left or a jump within the room does not.
+ */
+export const sideSearchKept = (href: string, isRoom: (idOrAlias: string) => boolean): string => {
+  const url = new URL(href);
+  // The hash router keeps the address in the hash.
+  const address = url.hash.startsWith('#/') ? url.hash.slice(1) : `${url.pathname}${url.search}`;
+  const queryAt = address.indexOf('?');
+  if (queryAt < 0) return '';
+  const query = address.slice(queryAt);
+  if (new URLSearchParams(query).get(SIDE_PARAM) !== '1') return '';
+  const open = address
+    .slice(0, queryAt)
+    .split('/')
+    .some((segment) => {
+      try {
+        return isRoom(decodeURIComponent(segment));
+      } catch {
+        return false;
+      }
+    });
+  return open ? sideSearchCarried(query) : '';
+};
+
+/**
+ * Names the search an address holds, for the search bar to follow it: the
+ * same while only the room's own part of the address changes (a message, a
+ * thread) or the cursor of the list. Empty while none is open.
+ */
+export const sideSearchId = (search: string): string => {
+  const params = new URLSearchParams(sideSearchCarried(search));
+  if (params.get(SIDE_PARAM) !== '1') return '';
+  params.delete('at');
+  params.sort();
+  return params.toString();
 };
 
 /**

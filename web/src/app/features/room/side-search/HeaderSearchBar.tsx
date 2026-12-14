@@ -75,6 +75,7 @@ import {
   focusComposer,
   fullPageSearch,
   sideSearchFits,
+  sideSearchId,
   useGlobalRooms,
   useRoomWidth,
   useSideSearchRooms,
@@ -141,11 +142,12 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   };
   const [draft, setDraft] = useState<URLSearchParams>(initialDraft);
   const [text, setText] = useState(open ? params.get('term') ?? '' : '');
-  // The address changed (a search sent, a filter changed in the column):
-  // the bar shows it.
   const [anchor, setAnchor] = useState<RectCords>();
-  // Closed, the search leaves the bar as a new one finds it.
-  const { search } = location;
+  // The search changed (one sent, a filter changed in the column): the bar
+  // shows it. Closed, the search leaves the bar as a new one finds it. What
+  // is being typed stays while the address changes otherwise, as when a
+  // message sent takes the room back to its newest.
+  const search = sideSearchId(location.search);
   const lastSearch = useRef(search);
   const wasOpen = useRef(open);
   useEffect(() => {

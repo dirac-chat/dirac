@@ -74,7 +74,7 @@ import { ResultStore, StoreOrder, lastShownStore, showStore, storeFor } from './
 import { useStoreRemovals } from './useStoreRemovals';
 import { ColumnFilters } from './ColumnFilters';
 import * as css from './MergedSearch.css';
-import { FILTERS_PARAM, sideSearchCarried } from './sideSearch';
+import { FILTERS_PARAM, searchScopeId, sideSearchCarried } from './sideSearch';
 
 /** How long scrolling rests before the cursor in the address follows it. */
 const CURSOR_SETTLE_MS = 400;
@@ -445,13 +445,9 @@ export function MergedSearch({
   // new index stamp, a failure, a request in flight) is ever drawn itself.
   // The store's query is the words, the scope, the filters, the order and
   // who is ignored; the rooms the index holds, its stamp and the pages read
-  // so far are not part of it.
-  const queryParams = useMemo(() => {
-    const rest = new URLSearchParams(paramsKey);
-    [CURSOR_PARAM, 'mode', FILTERS_PARAM, 'term', 'order'].forEach((key) => rest.delete(key));
-    rest.sort();
-    return rest.toString();
-  }, [paramsKey]);
+  // so far are not part of it, nor is what the address says of the room
+  // beside it (a thread opened there).
+  const queryParams = useMemo(() => searchScopeId(paramsKey), [paramsKey]);
   let storeOrder: StoreOrder = 'newest';
   if (order === SearchOrderOldest) storeOrder = 'oldest';
   else if (order === SearchOrderBy.Rank) storeOrder = 'rank';

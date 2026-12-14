@@ -7,7 +7,8 @@ import { guessBestParent } from '../utils/bestParent';
 import { createNavigationGate } from '../utils/navigationGate';
 import { useAccount, useReadStreamValue } from '../../backend/hooks';
 import { RoomDetails } from '../../backend/protocol.gen';
-import { aliasOrRoomId } from '../state/rooms';
+import { aliasOrRoomId, roomIdForAlias } from '../state/rooms';
+import { sideSearchKept } from '../features/room/side-search/sideSearch';
 import { useRooms } from './useRooms';
 import { roomToParentsAtom } from '../state/room/roomToParents';
 import { RoomToParents } from '../../types/matrix/room';
@@ -36,11 +37,11 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
   const readValue = useReadStreamValue();
 
   const withThreadParam = useCallback(
-    (path: string, threadRootId?: string, keep?: RoomAddressSuffix): string => {
-      const searchParams = new URLSearchParams(keep?.search);
+    (path: string, threadRootId: string | undefined, keep: RoomAddressSuffix): string => {
+      const searchParams = new URLSearchParams(keep.search);
       if (threadRootId) searchParams.set('thread', threadRootId);
       const search = searchParams.toString();
-      return `${path}${search ? `?${search}` : ''}${keep?.hash ?? ''}`;
+      return `${path}${search ? `?${search}` : ''}${keep.hash ?? ''}`;
     },
     []
   );
@@ -54,13 +55,21 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
     [rooms, navigate]
   );
 
+  // Within the room already open, the search beside it stays: every way back
+  // to its newest messages, out of a thread or to another message keeps it,
+  // without having to know of it. `keep` says otherwise what stays.
   const navigateRoom = useCallback(
     (
       roomId: string,
       eventId?: string,
       opts?: NavigateOptions,
       threadRootId?: string,
-      keep?: RoomAddressSuffix
+      keep: RoomAddressSuffix = {
+        search: sideSearchKept(
+          window.location.href,
+          (idOrAlias) => idOrAlias === roomId || roomIdForAlias(rooms, idOrAlias) === roomId
+        ),
+      }
     ) => {
       const current = gate.begin();
       const roomIdOrAlias = aliasOrRoomId(rooms, roomId);
