@@ -335,6 +335,7 @@ export const getBrowserTabsStatus = (): Promise<BrowserTabsStatus> =>
   invoke<BrowserTabsStatus>('browser_tabs_status');
 
 const browserHttpsQuestionEvent = 'browser-tabs-https-question';
+const browserTabsFailedEvent = 'browser-tabs-failed';
 
 /**
  * Opens Dirac in the default browser, listening first if it does not yet.
@@ -350,6 +351,18 @@ export const openInBrowser = async (https?: boolean): Promise<void> => {
 export const onBrowserHttpsQuestion = (ask: () => void): (() => void) => {
   if (!isDesktopApp()) return () => undefined;
   const unlisten = listen(browserHttpsQuestionEvent, ask);
+  return () => {
+    unlisten.then((stop) => stop()).catch(() => undefined);
+  };
+};
+
+/**
+ * Hears why Open in Browser in the tray menu opened nothing, which the tray
+ * menu cannot say; the returned function stops.
+ */
+export const onBrowserTabsFailed = (tell: (reason: string) => void): (() => void) => {
+  if (!isDesktopApp()) return () => undefined;
+  const unlisten = listen<string>(browserTabsFailedEvent, ({ payload }) => tell(payload));
   return () => {
     unlisten.then((stop) => stop()).catch(() => undefined);
   };

@@ -22,7 +22,9 @@
 // (NSS): its tabs go on over HTTPS and HTTP/2, with their session and what
 // the browser kept for them. With `DIRAC_TEST_HTTPS_ASKS` set, for the app
 // too (a debug build), the app asks before it has the system trust the
-// certificate, as on Windows and macOS, and the suite answers.
+// certificate, as on Windows and macOS, and the suite answers. The system's
+// own question is a file beside that of the opened addresses then: open for
+// as long as the suite leaves it there.
 // With BACKEND_TEST_URL, a served web client, a new sign-in there asks to be
 // verified, and the request comes up in the window and in every tab.
 // `DESKTOP_TEST_SCREENSHOTS` gets the Settings rows in light and dark, before
@@ -41,7 +43,7 @@ import {
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer, request } from 'node:http';
-import { join } from 'node:path';
+import { join, parse } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { chromium } from 'playwright-core';
 import { closeTabsWhileLoading } from './support/closedTab.mjs';
@@ -291,6 +293,7 @@ const pressOpenInBrowser = async () => {
 };
 
 const question = '[data-testid="browser-https-question"]';
+const failure = '[data-testid="browser-tabs-failed"]';
 
 /**
  * Open in Browser where the system asks about the certificate: the app
@@ -312,6 +315,49 @@ const openDecliningHttps = async () => {
   await waitFor(question);
   await clickText(`${question} button`, 'Not Now');
   return eventually(() => openedUrls()[0], { ...PATIENCE, what: 'the opening address' });
+};
+
+/** The system's question: noted each time, and open while `hold` is there. */
+const system = join(parse(opened).dir, parse(opened).name);
+const timesAsked = () =>
+  existsSync(`${system}.asked`)
+    ? readFileSync(`${system}.asked`, 'utf8').trim().split('\n').length
+    : 0;
+
+/**
+ * Opens the system's question with `ask`, and asks for the browser again
+ * twice while it is open, as the tray does and as Settings does: no question
+ * comes, of the app's or the system's, and nothing opens before the answer.
+ * Resolves with the addresses opened then.
+ */
+const openAgainWhileAsked = async (ask, expected) => {
+  const before = { urls: openedUrls().length, asked: timesAsked() };
+  writeFileSync(`${system}.question`, '');
+  try {
+    await ask();
+    await eventually(() => timesAsked() > before.asked || undefined, {
+      ...PATIENCE,
+      what: "the system's question",
+    });
+    await js(`window.again = Promise.all([1, 2].map(() =>
+      window.__TAURI_INTERNALS__.invoke('browser_tabs_open', {})));`);
+    const until = Date.now() + 1500;
+    while (Date.now() < until) {
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(await exists(question), false, 'the app asked again while the system asks');
+      assert.equal(openedUrls().length, before.urls, 'the browser opened before the answer');
+    }
+  } finally {
+    rmSync(`${system}.question`, { force: true });
+  }
+  await eventually(() => openedUrls().length >= before.urls + expected || undefined, {
+    ...PATIENCE,
+    what: 'the browser to open after the answer',
+  });
+  await session.executeAsync('window.again.then(() => arguments[0](true), arguments[0])');
+  assert.equal(await exists(question), false, 'the app asked again after the answer');
+  assert.equal(openedUrls().length, before.urls + expected, 'the browser opened too often');
+  assert.equal(timesAsked(), before.asked + 1, 'the system was asked twice');
 };
 
 /**
@@ -410,7 +456,8 @@ const run = async () => {
     await pressOpenInBrowser();
     assert.equal(await exists(question), false, 'the app asked again after a no');
     assert.ok((await browserSection()).text.includes('Tabs use HTTP,'));
-    await clickText('button', 'Use HTTPS');
+    // Both who asked for the browser meanwhile get their tab.
+    await openAgainWhileAsked(() => clickText('button', 'Use HTTPS'), 2);
     console.log('PASS the app asks about HTTPS once, and Settings turns it on later');
   }
   await eventually(
@@ -792,6 +839,35 @@ const run = async () => {
   execFileSync(app, ['--remove-browser-certificate'], { timeout: 30_000 });
   assert.equal(trustedCertificates(), 0, "the app's certificate is still in the system's list");
   assert.equal(existsSync(certificateDir), false, 'the certificate is kept by an uninstall');
+  if (asksHttps) {
+    session = await startSession();
+    await waitFor(`[data-room-id="${roomId}"]`);
+    await openDesktopSettings();
+    await clickText('button', 'Open in Browser');
+    await waitFor(question);
+    // One tab, of the one who was asked.
+    await openAgainWhileAsked(() => clickText(`${question} button`, 'Continue'), 1);
+    assert.equal(trustedCertificates(), 1, "not one certificate of the app's is trusted");
+    console.log("PASS Open in Browser while the system's question is open asks nothing again");
+
+    // What the tray menu cannot say comes up in the window.
+    await js(`window.__TAURI_INTERNALS__.invoke('plugin:event|emit',
+      { event: 'browser-tabs-failed', payload: 'No browser for the tabs.' });`);
+    await waitFor(failure);
+    assert.ok(
+      (await js('return document.querySelector(arguments[0]).innerText', failure)).includes(
+        'No browser for the tabs.'
+      )
+    );
+    if (shots) writeFileSync(join(shots, 'browser-failed.png'), await session.screenshot());
+    await clickText(`${failure} button`, 'Close');
+    await eventually(async () => ((await exists(failure)) ? undefined : true), {
+      ...PATIENCE,
+      what: 'the reason to close',
+    });
+    await quit();
+    console.log('PASS the window says why the tray menu opened no browser');
+  }
   console.log('PASS uninstalling takes the certificate along');
 };
 

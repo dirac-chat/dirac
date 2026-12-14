@@ -931,7 +931,11 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                 Ok(dirac_host_tauri::browser::Opened::Question) => {
                     let _ = show_main_window(&app);
                 }
-                Err(err) => eprintln!("failed to open Dirac in the browser from the tray: {err}"),
+                Err(err) => {
+                    eprintln!("failed to open Dirac in the browser from the tray: {err}");
+                    let _ = show_main_window(&app);
+                    let _ = app.emit(dirac_host_tauri::browser::FAILED_EVENT, err);
+                }
             }
         });
         return;

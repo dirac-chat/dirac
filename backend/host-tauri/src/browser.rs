@@ -67,6 +67,10 @@ const RETRY_LATER: Duration = Duration::from_secs(30);
 /// the user is to be asked about HTTPS first.
 pub const QUESTION_EVENT: &str = "browser-tabs-https-question";
 
+/// The event the app's window hears, with the reason, when Open in Browser in
+/// the tray menu could not: nothing else there says so.
+pub const FAILED_EVENT: &str = "browser-tabs-failed";
+
 /// How long a certificate is good for. macOS takes none for longer than 825
 /// days, the day before it was made included.
 const CERTIFICATE_LIFE: u64 = if cfg!(target_os = "macos") {
@@ -167,6 +171,8 @@ pub(crate) struct Browser {
     certificate: CertificateDir,
     running: tokio::sync::Mutex<Option<Running>>,
     status: Mutex<BrowserTabsStatus>,
+    /// The system being asked to trust the certificate, if it is now.
+    asking: Asking,
     retry: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
@@ -178,6 +184,7 @@ impl Browser {
             certificate: CertificateDir::new(data),
             running: tokio::sync::Mutex::new(None),
             status: Mutex::new(BrowserTabsStatus::default()),
+            asking: Asking::default(),
             retry: Mutex::new(None),
         }
     }
@@ -214,6 +221,71 @@ impl Browser {
         dirac_host_server::auth::write_private(&file, &name, false)
             .map_err(|e| format!("could not keep the tabs' name: {e}"))?;
         Ok(name)
+    }
+}
+
+/// The system is asked to trust the certificate by one at a time: who comes
+/// while its question is open waits for that answer, and nobody is asked
+/// twice.
+#[derive(Default)]
+struct Asking(Mutex<Option<Asked>>);
+
+#[derive(Clone)]
+struct Asked {
+    answer: tokio::sync::watch::Receiver<Option<Https>>,
+    /// Who asked opens the browser once it is answered.
+    opens: bool,
+}
+
+impl Asked {
+    /// How it ended.
+    async fn ended(mut self) -> Https {
+        match self.answer.wait_for(Option::is_some).await {
+            Ok(answer) => answer.unwrap_or_default(),
+            Err(_) => Https::Off,
+        }
+    }
+}
+
+impl Asking {
+    fn now(&self) -> Option<Asked> {
+        self.0.lock().unwrap().clone()
+    }
+
+    /// Runs `ask`, or waits for the one that runs. Says how it ended, and
+    /// whether the one waited for opens the browser.
+    async fn once(&self, opens: bool, ask: impl Future<Output = Https>) -> (Https, bool) {
+        /// Over, also when `ask` was dropped before its end.
+        struct Over<'a>(&'a Asking);
+        impl Drop for Over<'_> {
+            fn drop(&mut self) {
+                *self.0.0.lock().unwrap() = None;
+            }
+        }
+        let answered = {
+            let mut asked = self.0.lock().unwrap();
+            match &*asked {
+                Some(asked) => Err(asked.clone()),
+                None => {
+                    let (answered, answer) = tokio::sync::watch::channel(None);
+                    *asked = Some(Asked { answer, opens });
+                    Ok(answered)
+                }
+            }
+        };
+        match answered {
+            Ok(answered) => {
+                let over = Over(self);
+                let https = ask.await;
+                drop(over);
+                answered.send_replace(Some(https));
+                (https, false)
+            }
+            Err(asked) => {
+                let opens = asked.opens;
+                (asked.ended().await, opens)
+            }
+        }
     }
 }
 
@@ -274,6 +346,30 @@ fn system_asks() -> bool {
         return true;
     }
     trust::ASKS
+}
+
+/// A debug build's stand-in for the system's question, for the tests of what
+/// the app does while it is open: noted in a file, and open for as long as
+/// another file is there.
+#[cfg(debug_assertions)]
+fn stand_in_question() {
+    if std::env::var_os("DIRAC_TEST_HTTPS_ASKS").is_none() {
+        return;
+    }
+    let Some(opened) = std::env::var_os("DIRAC_TEST_OPENED_URLS").map(PathBuf::from) else {
+        return;
+    };
+    use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(opened.with_extension("asked"))
+    {
+        let _ = writeln!(file, "asked");
+    }
+    while opened.with_extension("question").exists() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// How long a system that asks nothing may take with its certificates.
@@ -411,6 +507,8 @@ async fn secure(browser: &Browser, server: &Server) -> Https {
         if trust::trusted(&der) {
             return Ok(false);
         }
+        #[cfg(debug_assertions)]
+        stand_in_question();
         trust::trust(&der, &label).map(|()| true)
     })
     .await
@@ -458,6 +556,90 @@ fn decline(browser: &Browser) {
     if let Err(error) = browser.certificate.save(&secured) {
         tracing::error!(%error, "the answer about HTTPS is not kept");
     }
+}
+
+/// Safari asks the system for the tabs' name, and macOS knows no name under
+/// `.localhost` before macOS 26. The browsers that know them by themselves
+/// open the tabs on any.
+#[cfg(target_os = "macos")]
+mod safari {
+    use std::net::ToSocketAddrs;
+
+    use core_foundation::{
+        base::TCFType,
+        bundle::CFBundle,
+        error::CFErrorRef,
+        string::CFString,
+        url::{CFURL, CFURLCreateWithString, CFURLRef},
+    };
+
+    #[link(name = "CoreServices", kind = "framework")]
+    unsafe extern "C" {
+        fn LSCopyDefaultApplicationURLForURL(
+            url: CFURLRef,
+            roles: u32,
+            error: *mut CFErrorRef,
+        ) -> CFURLRef;
+    }
+    const ROLES_ALL: u32 = u32::MAX;
+
+    /// The bundle identifier of the browser that opens web addresses.
+    fn default_browser() -> Option<String> {
+        let web = CFString::from_static_string("http://localhost/");
+        // SAFETY: what each call is given lives through it, and what each
+        // returns is ours to release, if it is not null.
+        let app = unsafe {
+            let web = CFURLCreateWithString(
+                std::ptr::null(),
+                web.as_concrete_TypeRef(),
+                std::ptr::null(),
+            );
+            if web.is_null() {
+                return None;
+            }
+            let web = CFURL::wrap_under_create_rule(web);
+            let app = LSCopyDefaultApplicationURLForURL(
+                web.as_concrete_TypeRef(),
+                ROLES_ALL,
+                std::ptr::null_mut(),
+            );
+            if app.is_null() {
+                return None;
+            }
+            CFURL::wrap_under_create_rule(app)
+        };
+        let bundle = CFBundle::new(app)?;
+        let info = bundle.info_dictionary();
+        let identifier = info.find(CFString::from_static_string("CFBundleIdentifier"))?;
+        Some(identifier.downcast::<CFString>()?.to_string())
+    }
+
+    /// Whether Safari is what would open the tabs and cannot find them.
+    pub(super) fn is_lost() -> bool {
+        ("dirac.localhost", 80).to_socket_addrs().is_err()
+            && default_browser().is_some_and(|browser| browser.starts_with("com.apple.Safari"))
+    }
+
+    #[test]
+    fn the_default_browser_is_found() {
+        let browser = default_browser().expect("no default browser");
+        assert!(browser.contains('.'), "not a bundle identifier");
+    }
+}
+
+/// Why the default browser could not open the tabs, if it could not.
+async fn lost_browser() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if tauri::async_runtime::spawn_blocking(safari::is_lost)
+        .await
+        .unwrap_or(false)
+    {
+        return Some(
+            "Safari can open Dirac only on macOS 26 or later. To use Dirac in browser tabs on this Mac, choose another default web browser in System Settings, such as Chrome or Firefox."
+                .to_owned(),
+        );
+    }
+    None
 }
 
 /// The app's web client, as its window loads it, for the tabs: only files
@@ -655,7 +837,10 @@ pub(crate) fn resume<R: Runtime>(app: &AppHandle<R>) {
 async fn settle_https<R: Runtime>(app: &AppHandle<R>, server: &Server) -> Https {
     let browser = app.state::<Browser>();
     let https = match offer(&browser, server).await.0 {
-        Https::Unasked if !system_asks() => secure(&browser, server).await,
+        Https::Unasked if !system_asks() => {
+            let secured = browser.asking.once(false, secure(&browser, server));
+            secured.await.0
+        }
         known => known,
     };
     set_status(app, |status| status.https = https);
@@ -666,7 +851,9 @@ async fn settle_https<R: Runtime>(app: &AppHandle<R>, server: &Server) -> Https 
 /// whatever was answered before.
 pub async fn use_https<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let server = start(app, true).await?;
-    let https = secure(&app.state::<Browser>(), &server).await;
+    let browser = app.state::<Browser>();
+    let secured = browser.asking.once(false, secure(&browser, &server));
+    let https = secured.await.0;
     set_status(app, |status| status.https = https);
     match https {
         Https::On => Ok(()),
@@ -679,8 +866,21 @@ pub async fn use_https<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
 /// browser on an address with a one-time token, which lets that browser in.
 /// Where the system would ask the user about the tabs' certificate and
 /// nobody was asked yet, it asks the window to ask first and opens nothing;
-/// the `answer` then comes with the next call.
+/// the `answer` then comes with the next call. While the system's own
+/// question is open it only waits for that answer: what asked opens the
+/// browser, once.
 pub async fn open<R: Runtime>(app: &AppHandle<R>, answer: Option<bool>) -> Result<Opened, String> {
+    if let Some(asked) = app.state::<Browser>().asking.now() {
+        let opens = asked.opens;
+        let https = asked.ended().await;
+        if opens {
+            return Ok(Opened::Browser);
+        }
+        set_status(app, |status| status.https = https);
+    }
+    if let Some(problem) = lost_browser().await {
+        return Err(problem);
+    }
     // The first time of all, nothing listens before the answer.
     if answer.is_none() && system_asks() && app.state::<Browser>().certificate.read().is_none() {
         let _ = app.emit(QUESTION_EVENT, ());
@@ -697,7 +897,14 @@ pub async fn open<R: Runtime>(app: &AppHandle<R>, answer: Option<bool>) -> Resul
                 let _ = app.emit(QUESTION_EVENT, ());
                 return Ok(Opened::Question);
             }
-            Some(true) => secure(&browser, &server).await,
+            Some(true) => {
+                let secured = browser.asking.once(true, secure(&browser, &server));
+                let (https, opened) = secured.await;
+                if opened {
+                    return Ok(Opened::Browser);
+                }
+                https
+            }
             Some(false) => {
                 decline(&browser);
                 offer(&browser, &server).await.0
@@ -760,6 +967,46 @@ pub async fn set_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_system_is_asked_by_one_at_a_time() {
+        let asking = Arc::new(Asking::default());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (answer, question) = tokio::sync::watch::channel(false);
+        let ask = || {
+            let (asked, mut question) = (asked.clone(), question.clone());
+            async move {
+                asked.fetch_add(1, Ordering::Relaxed);
+                let _ = question.wait_for(|answered| *answered).await;
+                Https::On
+            }
+        };
+        let first = tokio::spawn({
+            let (asking, ask) = (asking.clone(), ask());
+            async move { asking.once(true, ask).await }
+        });
+        while asking.now().is_none() {
+            tokio::task::yield_now().await;
+        }
+        // Others while the question is open: none asks, all wait.
+        let second = tokio::spawn({
+            let (asking, ask) = (asking.clone(), ask());
+            async move { asking.once(false, ask).await }
+        });
+        let third = tokio::spawn(asking.now().unwrap().ended());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!second.is_finished() && !third.is_finished());
+        answer.send_replace(true);
+        assert_eq!(first.await.unwrap(), (Https::On, false));
+        assert_eq!(second.await.unwrap(), (Https::On, true));
+        assert_eq!(third.await.unwrap(), Https::On);
+        assert_eq!(asked.load(Ordering::Relaxed), 1);
+        // Answered: the next one asks again, and one cut short blocks none.
+        assert_eq!(asking.once(false, ask()).await, (Https::On, false));
+        let cut = asking.once(true, std::future::pending());
+        let _ = tokio::time::timeout(Duration::from_millis(10), cut).await;
+        assert!(asking.now().is_none());
+    }
 
     #[test]
     fn a_sign_out_ends_the_tabs_name_and_not_the_certificate() {

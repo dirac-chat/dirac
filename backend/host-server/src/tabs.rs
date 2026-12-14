@@ -10,8 +10,8 @@
 //! The tabs have a name of their own, `dirac-<random>.localhost`, made once
 //! for each time the tabs are turned on and kept beside their sessions
 //! ([`load_or_make_name`]). Browsers resolve every name under `.localhost`
-//! to loopback by themselves (Chromium, Firefox and WebKit, macOS's own
-//! resolver too) and keep a cookie for the name it was set on: on
+//! to loopback by themselves (Chromium and Firefox) or have the system do it
+//! (Safari, from macOS 26 on: before, it finds no such name) and keep a cookie for the name it was set on: on
 //! 127.0.0.1, by contrast, one cookie is sent to every port, so a program
 //! listening on another port of this machine that the browser was sent to
 //! would get it. Under the name, only a program that knows the name can be

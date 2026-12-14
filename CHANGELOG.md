@@ -11,6 +11,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - "Check for Updates…" in the menu of the desktop app's tray icon, in Settings > About, and on macOS in the Dirac menu: it always answers, with the new version to install, with "Dirac is up to date", or with why it could not look.
 - The desktop app looks for updates while it runs too, every few hours and after the computer slept, not only when it starts. It asks once about each new version. One that you leave for later stays in the tray menu as "Install Update…" until you install it.
 - When an update could not be downloaded or installed, the desktop app says so and why. Before, nothing happened.
+- Choosing Open in Browser again while Windows or macOS still asks you to trust Dirac's certificate no longer asks you twice. Your browser opens once, after your answer.
+- On macOS 15 and older, where Safari cannot open Dirac's browser tabs, Dirac now says so when Safari is the default browser, instead of opening a tab that cannot load. Chrome, Edge and Firefox open them there.
+- When Open in Browser in the tray menu cannot open your browser, Dirac's window says why.
 
 ## [v2.0.0-alpha.6] - 2026-12-13
 
