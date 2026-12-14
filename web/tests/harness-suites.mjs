@@ -29,6 +29,7 @@ const SUITES = {
   'mobile-surfaces': 'MOBILE_SURFACES',
   'emoji-preview': 'EMOJI_PREVIEW',
   'client-layout': 'CLIENT_LAYOUT',
+  'top-banner': 'TOP_BANNER',
   'error-boundaries': 'ERROR_BOUNDARY',
   'emoji-usage': 'EMOJI',
   'login-switch': 'LOGIN',

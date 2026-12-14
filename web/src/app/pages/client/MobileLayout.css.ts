@@ -41,7 +41,12 @@ export const mobileLayoutRoot = style({
  * element keeps its own insets everywhere else.
  */
 globalStyle(`:root body > #root:has(${mobileLayoutRoot})`, {
-  padding: 0,
+  vars: {
+    '--root-inset-top': '0px',
+    '--root-inset-right': '0px',
+    '--root-inset-bottom': '0px',
+    '--root-inset-left': '0px',
+  },
 });
 
 export const mobileRail = style({

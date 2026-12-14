@@ -13,6 +13,7 @@ import type {} from './pack-management.harness';
 import type {} from './pack-media.harness';
 import type {} from './search-settings.harness';
 import type {} from './support/mockBackend';
+import type {} from './top-banner.harness';
 import type {} from './uia-fallback.harness';
 
 // What is left is untyped: the records and hooks a suite installs on

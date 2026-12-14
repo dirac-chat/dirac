@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- On a phone, the "Connection Lost!" banner stands below the clock and the status icons, in one strip of its color, and the app begins right under it. Before, its text ran through the status bar, and an empty strip followed it.
+- Coming back to Dirac on a phone no longer shows "Connection Lost!" for a few seconds while the connection is fine. The banner comes only when the homeserver really does not answer.
 - A reply that was deleted while Dirac was away for long goes from the open thread too. Before, it could stay readable there.
 - The Threads list goes on past the 30 newest threads: scroll down and the next ones come. A thread that someone just wrote in is always near the top, however old the message it began with; on some homeservers it could be missing.
 - The web client is a smaller download and takes less room in the browser.

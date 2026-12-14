@@ -56,6 +56,14 @@ const NOTED_AFTER: Duration = Duration::from_secs(5);
 /// nobody looks at by up to a minute.
 const SLEPT: Duration = Duration::from_secs(if cfg!(target_family = "wasm") { 90 } else { 15 });
 
+/// How far apart two looks must be for the syncs not to have run between
+/// them either: the system suspended the process, or the device slept.
+const PAUSED_AFTER: Duration = Duration::from_secs(5);
+
+/// How long after that an answer may take to come, over new connections if
+/// the old ones died meanwhile, before it is overdue.
+const ANSWERED_WITHIN: Duration = Duration::from_secs(8);
+
 /// How long an answer may be overdue, with nothing done about it, before
 /// the syncs are stopped and started again. They see to it themselves long
 /// before; this is for a fault in that.
@@ -90,6 +98,13 @@ struct Watch {
     off: Option<Going>,
     /// When the syncs were last seen off, until one is answered.
     unproven: Option<Instant>,
+    /// When the syncs were last looked at, and when they last went on after
+    /// a time in which nothing here ran. An answer due in that time could
+    /// not come: the homeserver was not silent.
+    looked: Option<Instant>,
+    woke: Option<Instant>,
+    /// What the last look said.
+    silence: Silence,
 }
 
 /// What a look at the syncs calls for.
@@ -98,6 +113,9 @@ struct Look {
     silence: Silence,
     /// The notes to keep: of stalls that began, or ended.
     notes: Vec<SyncStall>,
+    /// An answer is overdue for so long that the syncs are to be started
+    /// again.
+    stuck: bool,
 }
 
 fn failure(health: &SyncHealth) -> (Option<SyncStallFailure>, Option<u16>) {
@@ -167,6 +185,12 @@ impl Watch {
             return look;
         }
 
+        let last = self.looked.replace(now).unwrap_or(now);
+        if now.saturating_duration_since(last) >= PAUSED_AFTER {
+            self.woke = Some(now);
+        }
+        let awake = self.woke.map(|woke| woke + ANSWERED_WITHIN);
+
         if off {
             self.unproven = Some(now);
         } else if self
@@ -183,23 +207,31 @@ impl Watch {
                 SyncPhase::Waiting => SyncStallDoing::Waiting,
                 SyncPhase::Handling => SyncStallDoing::Handling,
             };
-            Some((now.checked_sub(overdue)?, doing))
+            let since = now.checked_sub(overdue)?;
+            Some((awake.map_or(since, |awake| since.max(awake)), doing))
         };
         let rooms = overdue(&health.room_list);
         let encryption = overdue(&health.encryption);
-        let shown = |stalled: &Option<(Instant, SyncStallDoing)>| {
+        // Told to be disconnected before the pause: still so, until an answer
+        // says otherwise.
+        let still = self.silence.is_silent() && (rooms.is_some() || encryption.is_some());
+        let rooms = rooms.filter(|(since, _)| *since <= now);
+        let encryption = encryption.filter(|(since, _)| *since <= now);
+        let waited = |stalled: &Option<(Instant, SyncStallDoing)>, least: Duration| {
             stalled.as_ref().is_some_and(|(since, doing)| {
-                *doing == SyncStallDoing::Waiting
-                    && now.saturating_duration_since(*since) >= SHOWN_AFTER
+                *doing == SyncStallDoing::Waiting && now.saturating_duration_since(*since) >= least
             })
         };
-        look.silence = if shown(&rooms) || shown(&encryption) {
+        look.stuck =
+            waited(&rooms, STARTED_AGAIN_AFTER) || waited(&encryption, STARTED_AGAIN_AFTER);
+        look.silence = if waited(&rooms, SHOWN_AFTER) || waited(&encryption, SHOWN_AFTER) {
             Silence::Overdue
-        } else if self.unproven.is_some() {
+        } else if self.unproven.is_some() || (still && awake.is_some()) {
             Silence::Unproven
         } else {
             Silence::None
         };
+        self.silence = look.silence;
 
         let notes = &mut look.notes;
         follow(
@@ -394,14 +426,7 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
             continue;
         }
 
-        let stuck = sync.health();
-        if matches!(state, State::Running)
-            && [stuck.room_list, stuck.encryption].iter().any(|health| {
-                health.phase == SyncPhase::Waiting
-                    && health.overdue(Instant::now()) >= Some(STARTED_AGAIN_AFTER)
-            })
-            && started_again.elapsed() >= STARTED_AGAIN_AFTER
-        {
+        if look.stuck && started_again.elapsed() >= STARTED_AGAIN_AFTER {
             tracing::error!("the sync got no answer for minutes; starting it again");
             started_again = Instant::now();
             sync.stop().await;
@@ -529,6 +554,62 @@ mod tests {
         assert_eq!(look.silence, Silence::None);
         assert_eq!(look.notes.len(), 1);
         assert_eq!(look.notes[0].lasted, Some(8_000));
+    }
+
+    /// Looks at `health` every second from `from` to `to`.
+    fn looks(watch: &mut Watch, health: &SyncServiceHealth, from: Instant, to: Instant) -> Look {
+        let mut now = from;
+        loop {
+            let look = watch.look(&State::Running, health, now);
+            if now >= to {
+                return look;
+            }
+            now += SECOND;
+        }
+    }
+
+    #[test]
+    fn the_time_the_process_was_suspended_is_no_silence() {
+        let start = Instant::now();
+        let mut watch = Watch::default();
+        let health = both(waiting(start + SECOND * 15));
+        looks(&mut watch, &health, start, start + SECOND * 5);
+        // Suspended with a request under way, for hours.
+        let woke = start + SECOND * 20_000;
+        let look = watch.look(&State::Running, &health, woke);
+        assert_eq!(look, Look::default());
+        // Asked again, which takes a moment.
+        let look = looks(&mut watch, &health, woke, woke + SECOND * 10);
+        assert_eq!(look, Look::default());
+        // No answer comes: the homeserver cannot be reached.
+        let look = watch.look(&State::Running, &health, woke + SECOND * 11);
+        assert_eq!((look.silence, look.stuck), (Silence::Overdue, false));
+        let look = looks(
+            &mut watch,
+            &health,
+            woke + SECOND * 12,
+            woke + ANSWERED_WITHIN + STARTED_AGAIN_AFTER,
+        );
+        assert!(look.stuck);
+    }
+
+    #[test]
+    fn disconnected_before_the_process_was_suspended_is_so_until_an_answer_comes() {
+        let due = Instant::now();
+        let mut watch = Watch::default();
+        let mut health = both(waiting(due));
+        let look = looks(&mut watch, &health, due, due + SECOND * 4);
+        assert_eq!(look.silence, Silence::Overdue);
+        let woke = due + SECOND * 20_000;
+        let look = looks(&mut watch, &health, woke, woke + SECOND * 10);
+        // Not found out anew: whoever shows it may wait a moment.
+        assert_eq!(look.silence, Silence::Unproven);
+        health = both(SyncHealth {
+            answered: Some(woke + SECOND * 10),
+            ..waiting(woke + SECOND * 60)
+        });
+        let look = watch.look(&State::Running, &health, woke + SECOND * 11);
+        assert_eq!(look.silence, Silence::None);
     }
 
     #[test]

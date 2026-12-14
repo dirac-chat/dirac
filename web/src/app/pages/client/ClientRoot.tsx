@@ -40,6 +40,7 @@ import { stopPropagation } from '../../utils/keyboard';
 import { sessionEndedReason } from '../../utils/sessionEndedReason';
 import { SyncStatus } from './SyncStatus';
 import { PopOut } from '../../components/popout';
+import { BelowTopBanner } from '../../components/TopBanner';
 import { useAppBackend } from '../../components/BackendLoader';
 import {
   AccountProvider,
@@ -564,7 +565,9 @@ function ClientSession({ children }: { children: ReactNode }) {
   return (
     <MediaClientProvider value={mediaClient}>
       <SyncStatus />
-      <ReadFailureToasts key={signIn ?? account}>{children}</ReadFailureToasts>
+      <BelowTopBanner>
+        <ReadFailureToasts key={signIn ?? account}>{children}</ReadFailureToasts>
+      </BelowTopBanner>
       {(restarting || phase !== 'ready') && (
         <Box
           style={{ position: 'fixed', inset: 0, zIndex: 1000 }}

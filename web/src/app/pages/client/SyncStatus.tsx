@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Box, config, Line, Text } from 'folds';
-import { ContainerColor } from '../../styles/ContainerColor.css';
+import { TopBanner } from '../../components/TopBanner';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
 import { Session } from '../../../backend/protocol.gen';
 import { unreachableText } from './unreachable';
+import { useReturnsFromAway } from '../../hooks/useReturnsFromAway';
 import { useServerLost } from '../../state/serverConnection';
 import { desktopTabHost } from '../../../backend/serverHost';
 import { onPageStorageWriteProblem, pageStorageWriteProblem } from '../../../backend/pageStorage';
@@ -31,18 +31,32 @@ const isDown = (session: Session | undefined): boolean =>
  * `SHOW_AFTER_MS`, or at once when the backend has waited already
  * (`waited`: the homeserver refused the sync for a while), until it has
  * run again for `HIDE_AFTER_MS`.
+ *
+ * A phone that comes back to the app after a while begins anew: the sync was
+ * stopped in between, and what it said before that tells nothing about now.
+ * The banner is gone then, and comes only if the sync does not get through.
  */
 export function useDownForAWhile(down: boolean, waited = false): boolean {
-  const [shown, setShown] = useState(false);
+  const returns = useReturnsFromAway();
+  const [said, setSaid] = useState({ shown: false, returns });
+  const shown = said.shown && said.returns === returns;
+  // Whether the backend had waited before the page came back.
+  const [before, setBefore] = useState({ waited: false, returns });
+  if (before.returns !== returns) setBefore({ waited, returns });
+  else if (before.waited && !waited) setBefore({ waited: false, returns });
+  const waitedNow = waited && !before.waited && before.returns === returns;
   useEffect(() => {
     if (down === shown) return undefined;
-    if (down && waited) {
-      setShown(true);
+    if (down && waitedNow) {
+      setSaid({ shown: true, returns });
       return undefined;
     }
-    const timer = window.setTimeout(() => setShown(down), down ? SHOW_AFTER_MS : HIDE_AFTER_MS);
+    const timer = window.setTimeout(
+      () => setSaid({ shown: down, returns }),
+      down ? SHOW_AFTER_MS : HIDE_AFTER_MS
+    );
     return () => window.clearTimeout(timer);
-  }, [down, shown, waited]);
+  }, [down, shown, waitedNow, returns]);
   return shown;
 }
 
@@ -68,40 +82,19 @@ export function SyncStatus() {
 
   if (notKept) {
     return (
-      <Box direction="Column" shrink="No">
-        <Box
-          className={ContainerColor({ variant: 'Critical' })}
-          style={{ padding: `${config.space.S100} ${config.space.S300}` }}
-          alignItems="Center"
-          justifyContent="Center"
-          data-testid="page-storage-not-kept"
-        >
-          <Text size="L400" align="Center">
-            {`Dirac could not save your settings and drafts on this device (${notKept}). It keeps trying.`}
-          </Text>
-        </Box>
-        <Line variant="Critical" size="300" />
-      </Box>
+      <TopBanner variant="Critical" data-testid="page-storage-not-kept">
+        {`Dirac could not save your settings and drafts on this device (${notKept}). It keeps trying.`}
+      </TopBanner>
     );
   }
 
   if (serverLost) {
     return (
-      <Box direction="Column" shrink="No">
-        <Box
-          className={ContainerColor({ variant: 'Warning' })}
-          style={{ padding: `${config.space.S100} ${config.space.S300}` }}
-          alignItems="Center"
-          justifyContent="Center"
-        >
-          <Text size="L400" align="Center">
-            {desktopTabHost()
-              ? 'Dirac is not running. This tab connects again when Dirac starts.'
-              : 'Connection to the Dirac server lost! Reconnecting...'}
-          </Text>
-        </Box>
-        <Line variant="Warning" size="300" />
-      </Box>
+      <TopBanner variant="Warning">
+        {desktopTabHost()
+          ? 'Dirac is not running. This tab connects again when Dirac starts.'
+          : 'Connection to the Dirac server lost! Reconnecting...'}
+      </TopBanner>
     );
   }
 
@@ -110,54 +103,13 @@ export function SyncStatus() {
   const sync = said?.sync;
 
   if (said?.unreachable) {
-    return (
-      <Box direction="Column" shrink="No">
-        <Box
-          className={ContainerColor({ variant: 'Critical' })}
-          style={{ padding: `${config.space.S100} ${config.space.S300}` }}
-          alignItems="Center"
-          justifyContent="Center"
-        >
-          <Text size="L400" align="Center">
-            {unreachableText(said.unreachable.message)}
-          </Text>
-        </Box>
-        <Line variant="Critical" size="300" />
-      </Box>
-    );
+    return <TopBanner variant="Critical">{unreachableText(said.unreachable.message)}</TopBanner>;
   }
-
   if (sync === 'offline') {
-    return (
-      <Box direction="Column" shrink="No">
-        <Box
-          className={ContainerColor({ variant: 'Warning' })}
-          style={{ padding: `${config.space.S100} 0` }}
-          alignItems="Center"
-          justifyContent="Center"
-        >
-          <Text size="L400">Connection Lost! Reconnecting...</Text>
-        </Box>
-        <Line variant="Warning" size="300" />
-      </Box>
-    );
+    return <TopBanner variant="Warning">Connection Lost! Reconnecting...</TopBanner>;
   }
-
   if (sync === 'error') {
-    return (
-      <Box direction="Column" shrink="No">
-        <Box
-          className={ContainerColor({ variant: 'Critical' })}
-          style={{ padding: `${config.space.S100} 0` }}
-          alignItems="Center"
-          justifyContent="Center"
-        >
-          <Text size="L400">Connection Lost!</Text>
-        </Box>
-        <Line variant="Critical" size="300" />
-      </Box>
-    );
+    return <TopBanner variant="Critical">Connection Lost!</TopBanner>;
   }
-
   return null;
 }
