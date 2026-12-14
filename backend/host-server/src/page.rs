@@ -78,6 +78,18 @@ fn document(
     heading: &str,
     body: &str,
 ) -> Response<Body> {
+    document_under(PAGE_CSP, status, mark, title, heading, body)
+}
+
+/// A page under the rules of `csp`.
+fn document_under(
+    csp: &str,
+    status: StatusCode,
+    mark: &str,
+    title: &str,
+    heading: &str,
+    body: &str,
+) -> Response<Body> {
     // The mark as the tab's icon too: a browser that finds none asks for
     // `/favicon.ico`, which a browser not signed in may not have.
     let icon = percent_encoding::utf8_percent_encode(mark, percent_encoding::NON_ALPHANUMERIC);
@@ -88,7 +100,7 @@ fn document(
         .status(status)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
-        .header(header::CONTENT_SECURITY_POLICY, PAGE_CSP)
+        .header(header::CONTENT_SECURITY_POLICY, csp)
         .header(header::X_FRAME_OPTIONS, "DENY")
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .body(Body::from(html))
@@ -233,10 +245,48 @@ pub(crate) async fn open(
     }
     let token = server.auth.new_session();
     tracing::info!("a browser was let in to Dirac's tabs");
-    see_other("/")
+    let to = if !https && tabs.offered().is_some() {
+        OPENING_PATH
+    } else {
+        "/"
+    };
+    see_other(to)
         .header(header::SET_COOKIE, server.set_cookie(Some(&token), https))
         .body(Body::empty())
         .unwrap()
+}
+
+/// Where a tab opens while the app has HTTPS to offer.
+pub(crate) const OPENING_PATH: &str = "/_dirac/opening";
+/// The page there shows nothing unless it takes a while.
+const OPENING_STYLE: &str = "@keyframes late { from { visibility: hidden; } to { visibility: visible; } } main { animation: late 1ms 400ms both; }";
+
+/// The page there: it has the tab go on to the app over HTTPS if the browser
+/// takes the certificate, and else over HTTP (`tabs.js`), before anything of
+/// the app loads.
+pub(crate) async fn opening(State(server): State<Arc<Server>>, request: Request) -> Response<Body> {
+    let https = request
+        .extensions()
+        .get::<Reached>()
+        .is_some_and(|r| r.https);
+    let offered = server
+        .tabs()
+        .filter(|_| !https)
+        .and_then(|tabs| Some((tabs.secure_origin()?, tabs.may_go_unnoticed())));
+    let Some((to, new)) = offered else {
+        return see_other("/").body(Body::empty()).unwrap();
+    };
+    let opening = if new { "new" } else { "known" };
+    document_under(
+        &format!("{PAGE_CSP}; script-src 'self'; connect-src 'self' {to}"),
+        StatusCode::OK,
+        &server.mark,
+        "Dirac",
+        "Dirac",
+        &format!(
+            "<style>{OPENING_STYLE}</style><p>Opening…</p><script src=\"{TABS_SCRIPT_PATH}\" data-to=\"{to}\" data-opening=\"{opening}\"></script>"
+        ),
+    )
 }
 
 /// What the app's page in a tab over HTTP begins with while the app has

@@ -24,11 +24,15 @@
 //!
 //! Once the system trusts the certificate the app made itself ([`crate::https`]),
 //! the same port answers HTTPS too, under a name of its own
-//! ([`Tabs::offer`]). Tabs still open over HTTP, and the app's page there
-//! asks first whether this browser takes the certificate: only then does it
-//! move, with its session and what the browser kept for it
-//! ([`Tabs::depart`]). The cookie there is `__Host-` and never sent over
-//! HTTP.
+//! ([`Tabs::offer`]). Tabs still open over HTTP, at a page that asks first
+//! whether this browser takes the certificate, as the app's page there does
+//! for a tab that came another way: only then does the tab move, with its
+//! session and what the browser kept for it ([`Tabs::depart`]). The cookie
+//! there is `__Host-` and never sent over HTTP.
+//!
+//! A browser that runs while the system is told to trust the certificate
+//! notices a moment later, so the page opened right after that asks until it
+//! has ([`Tabs::just_trusted`]).
 //!
 //! Every request must name this listener by that name and its port in
 //! `Host`, so that a page of another site that rebinds its name to
@@ -59,6 +63,10 @@ pub const TOKEN_LIFE: Duration = Duration::from_secs(120);
 /// their way at once (a browser opening many again).
 const DEPART_LIFE: Duration = Duration::from_secs(60);
 const DEPARTED: usize = 64;
+
+/// How long after the system came to trust the certificate a running browser
+/// may not know it yet, with much room: Chrome on Windows takes a second.
+const NOTICED_WITHIN: Duration = Duration::from_secs(60);
 
 /// The tabs' name: `dirac-` and 26 random letters and digits (130 bits)
 /// under `.localhost`, which no other program can guess.
@@ -111,6 +119,8 @@ pub struct Tabs {
     token: Mutex<Option<([u8; 32], Instant)>>,
     /// What HTTPS is answered with, while the system trusts it.
     offer: RwLock<Option<Offer>>,
+    /// When the system came to trust the certificate, if it just did.
+    trusted: Mutex<Option<Instant>>,
     /// What is done before a page over HTTP asks for HTTPS.
     before_asking: OnceLock<BeforeAsking>,
     departed: Mutex<VecDeque<Departed>>,
@@ -144,6 +154,7 @@ impl Tabs {
             port: AtomicU16::new(port),
             token: Mutex::new(None),
             offer: RwLock::new(None),
+            trusted: Mutex::new(None),
             before_asking: OnceLock::new(),
             departed: Mutex::new(VecDeque::new()),
         }
@@ -156,6 +167,18 @@ impl Tabs {
 
     pub fn offered(&self) -> Option<Offer> {
         self.offer.read().unwrap().clone()
+    }
+
+    /// Notes that the system trusts the certificate since now: a browser that
+    /// runs may still refuse it for a moment.
+    pub fn just_trusted(&self) {
+        *self.trusted.lock().unwrap() = Some(Instant::now());
+    }
+
+    /// Whether that was so short ago that a browser may not have noticed.
+    pub(crate) fn may_go_unnoticed(&self) -> bool {
+        let trusted = *self.trusted.lock().unwrap();
+        trusted.is_some_and(|at| at.elapsed() < NOTICED_WITHIN)
     }
 
     /// Has every page over HTTP wait for `what` before it asks whether its

@@ -152,6 +152,8 @@ const openedUrls = () =>
  * or lets it again.
  */
 const holdHttps = (page) => page.route('**/_dirac/secure', (route) => route.abort());
+/** Whether a tab that was at `url` had the app's page there, over HTTP. */
+const appOverHttp = (url) => url.startsWith('http:') && !url.includes('/_dirac/');
 const releaseHttps = (page) => page.unroute('**/_dirac/secure');
 
 /** Resolves every name to loopback, as browsers do `.localhost` names. */
@@ -417,6 +419,29 @@ const run = async () => {
   );
   assert.equal(trustedCertificates(), 1, "not one certificate of the app's is trusted");
   await captureSettings('settings-browser-light-https');
+  if (asksHttps && pwTrusting) {
+    // A browser that runs notices a moment after the system does that it can
+    // take the certificate (Chrome on Windows: a second). The tab opened
+    // meanwhile waits for that, and shows nothing of the app over HTTP.
+    const trusting = await chromium.connect(pwTrusting);
+    const tab = await trusting.newPage();
+    const shown = [];
+    tab.on('framenavigated', (frame) => shown.push(frame.url()));
+    let asked;
+    let refused = 0;
+    await tab.route('**/_dirac/secure', (route) => {
+      asked ??= Date.now();
+      if (Date.now() - asked >= 1000) return route.continue();
+      refused += 1;
+      return route.abort();
+    });
+    await tab.goto(await pressOpenInBrowser());
+    await tab.waitForURL((url) => url.protocol === 'https:' && url.hash !== '', PATIENCE);
+    assert.ok(refused > 0, 'the browser was never asked too early');
+    assert.deepEqual(shown.filter(appOverHttp), [], 'the app was shown over HTTP first');
+    await trusting.close();
+    console.log('PASS the first tab goes on over HTTPS once its browser noticed the certificate');
+  }
   // Opened again, the address before it is of no use.
   if (asksHttps) first = await pressOpenInBrowser();
 
@@ -611,10 +636,13 @@ const run = async () => {
     await say(secure, 'sent over HTTPS');
     await one.getByText('sent over HTTPS').waitFor(PATIENCE);
 
-    // Opened again, the tab is there without a stop in between.
+    // Opened again, the tab is there without the app over HTTP in between.
     const next = await tabs.newPage();
+    const shown = [];
+    next.on('framenavigated', (frame) => shown.push(frame.url()));
     await next.goto(await pressOpenInBrowser());
     await next.waitForURL((url) => url.protocol === 'https:' && url.hash !== '', PATIENCE);
+    assert.deepEqual(shown.filter(appOverHttp), [], 'the app was shown over HTTP first');
     await closeTabsWhileLoading({
       context: tabs,
       address: `${there.origin}/manifest.json`,

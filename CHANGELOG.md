@@ -7,6 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A reply that was deleted while Dirac was away for long goes from the open thread too. Before, it could stay readable there.
 - The Threads list goes on past the 30 newest threads: scroll down and the next ones come. A thread that someone just wrote in is always near the top, however old the message it began with; on some homeservers it could be missing.
 - The web client is a smaller download and takes less room in the browser.
+- On Windows and macOS, the browser tab that opens right after you trust Dirac's certificate uses HTTPS. Before, a browser that was already running could open it over HTTP, and only a tab opened later used HTTPS.
 
 ## [v2.0.0-alpha.6] - 2026-12-13
 

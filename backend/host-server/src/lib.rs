@@ -65,7 +65,7 @@ pub enum Mode {
     Server,
     /// The desktop app's browser tabs: loopback alone, let in by a
     /// one-time token from the app.
-    Tabs(tabs::Tabs),
+    Tabs(Box<tabs::Tabs>),
 }
 
 pub struct Server {
@@ -310,7 +310,7 @@ impl Server {
                 host,
                 auth,
                 config,
-                Mode::Tabs(tabs::Tabs::new(name, port)),
+                Mode::Tabs(Box::new(tabs::Tabs::new(name, port))),
                 web,
                 stage,
             )
@@ -362,6 +362,7 @@ impl Server {
             .route("/_dirac/relay", any(relay::route))
             .route("/_dirac/relay/socket", any(relay::socket))
             .route("/_dirac/move", post(page::depart))
+            .route(page::OPENING_PATH, get(page::opening))
             .route(page::TABS_SCRIPT_PATH, get(page::tabs_script))
             .route(relay::FRAME_SCRIPT_PATH, get(relay::frame_script))
             // What a tab asks once its socket is lost: whether the server

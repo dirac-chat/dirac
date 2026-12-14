@@ -42,6 +42,7 @@ use dirac_host_server::{
     Server,
     https::{self, Certificate, Offer},
     serve_tabs,
+    tabs::Tabs,
     web::Assets,
 };
 use serde::{Deserialize, Serialize};
@@ -345,20 +346,28 @@ async fn offer(browser: &Browser, server: &Server) -> (Https, Found) {
         certificate,
         key: key.into(),
     };
+    if !answer_https(browser, tabs, &secured.site, &certificate) {
+        return refused;
+    }
+    // Near its end, the user is asked for the next one, once.
+    let asks = secured.until < now + RENEW_WITHIN && !secured.declined;
+    let https = if asks { Https::Unasked } else { Https::On };
+    (https, Found::Nothing)
+}
+
+/// Answers HTTPS with `certificate`, which the system trusts.
+fn answer_https(browser: &Browser, tabs: &Tabs, site: &str, certificate: &Certificate) -> bool {
     let offered = browser
-        .https_name(&secured.site)
-        .and_then(|name| Offer::new(name, &certificate));
+        .https_name(site)
+        .and_then(|name| Offer::new(name, certificate));
     match offered {
         Ok(offered) => {
             tabs.offer(Some(offered));
-            // Near its end, the user is asked for the next one, once.
-            let asks = secured.until < now + RENEW_WITHIN && !secured.declined;
-            let https = if asks { Https::Unasked } else { Https::On };
-            (https, Found::Nothing)
+            true
         }
         Err(error) => {
             tracing::error!(%error, "the tabs' certificate cannot be used");
-            refused
+            false
         }
     }
 }
@@ -400,9 +409,9 @@ async fn secure(browser: &Browser, server: &Server) -> Https {
     let (der, label) = (certificate.certificate.clone(), secured.label());
     let answer = blocking(move || {
         if trust::trusted(&der) {
-            return Ok(());
+            return Ok(false);
         }
-        trust::trust(&der, &label)
+        trust::trust(&der, &label).map(|()| true)
     })
     .await
     .unwrap_or_else(|| Err(Refusal::Failed("the question was cut short".to_owned())));
@@ -417,13 +426,28 @@ async fn secure(browser: &Browser, server: &Server) -> Https {
         tracing::error!(%error, "the browser tabs stay on HTTP");
         return Https::Off;
     }
-    if let Err(error) = answer {
-        tracing::info!(%error, "the system does not trust the browser tabs' certificate");
-    }
-    let (https, _) = offer(browser, server).await;
-    match https {
-        Https::Unasked => Https::Off,
-        known => known,
+    match answer {
+        // Its answer is taken as it is: what the system's list shows may be
+        // a moment behind it.
+        Ok(new) => {
+            let Some(tabs) = server.tabs() else {
+                return Https::Off;
+            };
+            if !answer_https(browser, tabs, &secured.site, &certificate) {
+                return Https::Off;
+            }
+            if new && system_asks() {
+                tabs.just_trusted();
+            }
+            Https::On
+        }
+        Err(error) => {
+            tracing::info!(%error, "the system does not trust the browser tabs' certificate");
+            match offer(browser, server).await.0 {
+                Https::Unasked => Https::Off,
+                known => known,
+            }
+        }
     }
 }
 

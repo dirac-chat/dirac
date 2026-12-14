@@ -502,6 +502,7 @@ async fn a_tab_moves_to_https_with_its_session_and_what_it_kept() {
             .is_err()
     );
     assert!(!page().await.text().await.unwrap().contains("tabs.js"));
+    assert_eq!(opened.headers()["location"], "/");
     assert_eq!(depart("{}", &tabs.origin()).await.status(), 404);
 
     let certificate = Certificate::new(&site, https::now() + 86_400, None).unwrap();
@@ -547,6 +548,37 @@ async fn a_tab_moves_to_https_with_its_session_and_what_it_kept() {
         .unwrap();
     assert_eq!(probe.status(), 204);
     assert_eq!(probe.version(), reqwest::Version::HTTP_2);
+
+    // An address opened now leads to a page that asks before the app loads,
+    // and that keeps asking right after the system came to trust the
+    // certificate, which a running browser may not know yet.
+    let opened = client
+        .get(state.opening_address(&state.mint()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(opened.headers()["location"], "/_dirac/opening");
+    assert!(cookie_of(&opened).is_some());
+    let opening = tabs.url("/_dirac/opening");
+    assert_eq!(client.get(&opening).send().await.unwrap().status(), 401);
+    for kind in ["known", "new"] {
+        if kind == "new" {
+            state.just_trusted();
+        }
+        let asking = client.get(&opening).header("cookie", &cookie);
+        let asking = asking.send().await.unwrap();
+        assert_eq!(asking.status(), 200);
+        let policy = format!("{:?}", asking.headers()["content-security-policy"]);
+        assert!(
+            policy.contains(&format!("script-src 'self'; connect-src 'self' {secure}")),
+            "{policy}"
+        );
+        let html = asking.text().await.unwrap();
+        let script = format!(
+            r#"<script src="/_dirac/tabs.js" data-to="{secure}" data-opening="{kind}"></script>"#
+        );
+        assert!(html.contains(&script), "{html}");
+    }
 
     // Only the tabs' own name over HTTPS gets a certificate at all.
     for other in [state.name(), "dirac-other.localhost"] {
