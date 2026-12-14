@@ -22,8 +22,10 @@ mod elsewhere;
 mod emoji;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod notification_avatars;
+mod notification_text;
 #[cfg(not(target_family = "wasm"))]
 pub use download::{Budget, MediaDownload, Session, Within};
+pub use notification_text::cut_text;
 #[cfg(test)]
 mod fake;
 mod gaps;

@@ -131,6 +131,7 @@ export function SystemNotification() {
   const shellPermission = useShellPermission();
   const notifPermission = shellNotifications() ? shellPermission : browserPermission;
   const [showNotifications, setShowNotifications] = useSetting(settingsAtom, 'showNotifications');
+  const [showContent, setShowContent] = useSetting(settingsAtom, 'showNotificationContent');
   const [isNotificationSounds, setIsNotificationSounds] = useSetting(
     settingsAtom,
     'isNotificationSounds'
@@ -189,6 +190,18 @@ export function SystemNotification() {
                 onChange={setShowNotifications}
               />
             )
+          }
+        />
+        <SettingTile
+          title="Show Message Content"
+          description="Show what a message says. When off, a notification names only the chat and the sender."
+          after={
+            <Switch
+              aria-label="Show Message Content"
+              disabled={!showNotifications}
+              value={showContent}
+              onChange={setShowContent}
+            />
           }
         />
       </SequenceCard>

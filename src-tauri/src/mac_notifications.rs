@@ -320,15 +320,30 @@ pub fn start(app: &AppHandle) {
 }
 
 impl Output for MacNotifications {
-    fn show<'a>(&'a self, shown: &'a Shown, _: Settings) -> BoxFuture<'a, Result<(), String>> {
+    fn show<'a>(
+        &'a self,
+        shown: &'a Shown,
+        settings: Settings,
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let (key, said) = Said::of(shown)?;
-            let picture = said
-                .event_id
-                .as_ref()
-                .and_then(|event| self.pictures.of(event));
+            let (key, said) = Said::of(shown, settings, &self.pictures)?;
             let _turn = self.showing.lock().await;
-            self.put(key, said, picture, false).await
+            if matches!(shown, Shown::Message { replaces: true, .. }) {
+                return self.change(key, |stands| stands.replaced_by(&said)).await;
+            }
+            self.put(key, said, false).await
+        })
+    }
+
+    fn hide_text(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async {
+            let _turn = self.showing.lock().await;
+            let keys: Vec<Key> = self.said.lock().unwrap().keys().cloned().collect();
+            let mut done = Ok(());
+            for key in keys {
+                done = done.and(self.change(key, Said::without_text).await);
+            }
+            done
         })
     }
 
@@ -337,13 +352,17 @@ impl Output for MacNotifications {
             let _turn = self.showing.lock().await;
             // What this run showed, which macOS may not list yet, and what it
             // lists.
-            let mut gone: Vec<Key> = self.said.lock().unwrap().keys().cloned().collect();
-            gone.extend(listed().await.unwrap_or_default());
-            gone.retain(|key| close.matches(key));
-            self.said
-                .lock()
-                .unwrap()
-                .retain(|key, _| !close.matches(key));
+            let left = listed().await.unwrap_or_default();
+            let gone: Vec<Key> = {
+                let mut said = self.said.lock().unwrap();
+                let left = left.into_iter().filter(|key| !said.contains_key(key));
+                let mut gone: Vec<Key> = left.filter(|key| close.matches(key)).collect();
+                gone.extend(
+                    said.extract_if(|key, said| said.goes(close, key))
+                        .map(|(key, _)| key),
+                );
+                gone
+            };
             remove(&gone);
             Ok(())
         })
@@ -377,33 +396,43 @@ impl MacNotifications {
         picture: Picture,
     ) -> Result<(), String> {
         let _turn = self.showing.lock().await;
-        let said = self.said.lock().unwrap().get(&key).cloned();
-        let Some(said) = said.filter(|said| said.event_id.as_deref() == Some(event_id)) else {
+        let picture = Some(Arc::new(picture));
+        self.change(key, |said| {
+            (said.event_id.as_deref() == Some(event_id)).then(|| Said {
+                picture: picture.clone(),
+                ..said.clone()
+            })
+        })
+        .await
+    }
+
+    /// Changes what the notification of `key` says while macOS still lists
+    /// it. The caller holds `showing`.
+    async fn change(
+        &self,
+        key: Key,
+        changed: impl Fn(&Said) -> Option<Said>,
+    ) -> Result<(), String> {
+        let Some(said) = self.said.lock().unwrap().get(&key).and_then(changed) else {
             return Ok(());
         };
         if !listed().await?.contains(&key) {
             return Ok(());
         }
-        self.put(key, said, Some(picture), true).await
+        self.put(key, said, true).await
     }
 
     /// Shows `said` as the notification of `key`; the caller holds
     /// `showing`.
-    async fn put(
-        &self,
-        key: Key,
-        said: Said,
-        picture: Option<Picture>,
-        quiet: bool,
-    ) -> Result<(), String> {
+    async fn put(&self, key: Key, said: Said, quiet: bool) -> Result<(), String> {
         match permission().await? {
             Permission::Granted => {}
             // The user's word: not a failure.
             Permission::Denied => return Ok(()),
             Permission::Prompt => return Err("the user was not asked yet".to_owned()),
         }
-        let file = picture.and_then(|picture| {
-            write_picture(&self.pictures_dir, &picture)
+        let file = said.picture.as_ref().and_then(|picture| {
+            write_picture(&self.pictures_dir, picture)
                 .inspect_err(|error| eprintln!("a notification's picture was not kept: {error}"))
                 .ok()
         });
@@ -513,6 +542,25 @@ mod tests {
         assert_eq!(key_of(r#"["room","@ana:example.org"]"#), None);
     }
 
+    /// The body of what macOS lists for `key`.
+    async fn body_of(key: &Key) -> Option<String> {
+        let wanted = identifier(key);
+        let (answer, receiver) = Answer::new();
+        center()?.getDeliveredNotificationsWithCompletionHandler(&RcBlock::new(
+            move |listed: NonNull<NSArray<UNNotification>>| {
+                let listed = unsafe { listed.as_ref() };
+                answer.give(
+                    listed
+                        .iter()
+                        .map(|one| one.request())
+                        .find(|request| request.identifier().to_string() == wanted)
+                        .map(|request| request.content().body().to_string()),
+                );
+            },
+        ));
+        super::answer(receiver).await.unwrap()
+    }
+
     /// The title of what macOS lists for `key`, and its picture: the name of
     /// the file macOS keeps it in, which it makes from what the picture
     /// shows. Not even the app may read the file.
@@ -560,11 +608,6 @@ mod tests {
             account: "@ana:example.org".into(),
             room_id: room.into(),
         };
-        let said = |title: &str| Said {
-            event_id: Some("$1".into()),
-            title: title.into(),
-            body: "New inbox notification from Bo".into(),
-        };
         let tile = |pixel: [u8; 4]| Picture {
             width: 128,
             height: 128,
@@ -572,6 +615,13 @@ mod tests {
         };
         const FIRST: [u8; 4] = [192, 48, 224, 255];
         const LATER: [u8; 4] = [18, 196, 114, 255];
+        let said = |title: &str| Said {
+            event_id: Some("$1".into()),
+            title: title.into(),
+            body: "Bo: Boots on?".into(),
+            plain: Some("New inbox notification from Bo".into()),
+            picture: Some(Arc::new(tile(FIRST))),
+        };
         let settled = || tokio::time::sleep(Duration::from_secs(1));
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -598,7 +648,7 @@ mod tests {
                 assert_eq!(permission().await, Ok(Permission::Granted));
                 for room in ["!a", "!b"] {
                     output
-                        .put(key(room), said("Trail crew"), Some(tile(FIRST)), false)
+                        .put(key(room), said("Trail crew"), false)
                         .await
                         .unwrap();
                 }
@@ -619,6 +669,37 @@ mod tests {
                 assert_eq!(later.0, "Trail crew");
                 assert!(later.1.ends_with(".png") && later.1 != first.1);
 
+                // What it says that could be read only later, and without it,
+                // both with the picture that is there.
+                let now = Said {
+                    body: "Bo: Gaiters too".into(),
+                    ..said("Trail crew")
+                };
+                assert_eq!(body_of(&key("!a")).await.unwrap(), "Bo: Boots on?");
+                let replaced = |stands: &Said| stands.replaced_by(&now);
+                output.change(key("!a"), replaced).await.unwrap();
+                settled().await;
+                assert_eq!(body_of(&key("!a")).await.unwrap(), "Bo: Gaiters too");
+                output.hide_text().await.unwrap();
+                settled().await;
+                for room in ["!a", "!b"] {
+                    assert_eq!(
+                        body_of(&key(room)).await.unwrap(),
+                        "New inbox notification from Bo"
+                    );
+                    let shown = shown_for(&key(room)).await.unwrap();
+                    assert!(shown.1.ends_with(".png"), "no picture: {shown:?}");
+                }
+                // Another message's deletion leaves it.
+                let deleted = |room: &str, event: &str| Close::Event {
+                    account: "@ana:example.org".into(),
+                    room_id: room.into(),
+                    event_id: event.into(),
+                };
+                output.close(&deleted("!a", "$0")).await.unwrap();
+                settled().await;
+                assert_eq!(listed().await.unwrap().len(), 2);
+
                 // Read: the room's goes, the other stays.
                 let read = Close::Rooms {
                     account: "@ana:example.org".into(),
@@ -628,6 +709,14 @@ mod tests {
                 settled().await;
                 assert_eq!(listed().await.unwrap(), vec![key("!b")]);
                 late("$1").await.unwrap();
+                output.close(&deleted("!b", "$1")).await.unwrap();
+                settled().await;
+                assert_eq!(listed().await.unwrap(), vec![]);
+                output
+                    .put(key("!b"), said("Trail crew"), false)
+                    .await
+                    .unwrap();
+                settled().await;
                 output.close(&Close::All).await.unwrap();
                 settled().await;
                 assert_eq!(listed().await.unwrap(), vec![]);

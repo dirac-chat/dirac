@@ -449,6 +449,8 @@ if (platform !== 'linux') await runTier(tiers.at(-1), async () => {
     const message = await progress('/message', 'POST');
     await delay(mac ? 1_500 : 6_000);
     shot(`${how}-message`);
+    // It says what the message says.
+    if (!mac) assert.match(screen('find', message.text), /^found/);
     seen.push(`${how}: ${clickIt()}`);
     shot(`${how}-click`);
     await opened(message);

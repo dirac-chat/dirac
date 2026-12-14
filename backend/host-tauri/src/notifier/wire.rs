@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Close, Forget, Settings, Shown, text};
+use super::{Close, Forget, Settings, Shown, sender_name};
 
 // The helper's channels (`DiracNotifications.CHANNEL_*`).
 pub const CHANNEL_DIRECT: &str = "messages_direct";
@@ -58,15 +58,11 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
             notification,
             replaces,
         } => {
-            let sender_name = notification
-                .sender_name
-                .clone()
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| localpart(&notification.sender));
+            let sender_name = sender_name(notification);
             // A message whose sender the timeline would warn about says
             // nothing of itself (the backend withheld it).
             let text = if settings.content && notification.shield.is_none() {
-                text::message_text(notification)
+                notification.text.clone()
             } else {
                 "New message".to_owned()
             };
@@ -168,15 +164,6 @@ pub fn forget(forget: &Forget) -> Value {
     }
 }
 
-fn localpart(user_id: &str) -> String {
-    user_id
-        .trim_start_matches('@')
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
-}
-
 #[cfg(test)]
 mod tests {
     use dirac_protocol::notifications::{MatchKind, Matched, Notification};
@@ -209,6 +196,7 @@ mod tests {
                 shield: None,
                 seq: None,
                 room_name: None,
+                text: "Trailhead at 8?".into(),
             }),
             replaces: false,
         }

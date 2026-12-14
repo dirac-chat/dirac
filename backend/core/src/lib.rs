@@ -49,6 +49,7 @@ use std::{
 
 pub use account::AccountBackend;
 pub use account::MediaOwner;
+pub use account::cut_text;
 #[cfg(not(target_family = "wasm"))]
 pub use account::{Budget, MediaDownload, Session, Within};
 pub use account::{came_back, set_in_background};

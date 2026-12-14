@@ -79,6 +79,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use super::{
     Active,
     ledger::{Judged, held_notification_was_read, notification_id_was_read, notification_judged},
+    notification_text::message_text,
     notifications::{
         Recent, Telling, is_redacted, notice_by, notice_unreadable_by, settle, tell,
         tell_unless_deleted,
@@ -1566,6 +1567,7 @@ impl Active {
             let mut notification = told.sent(id.as_str()).cloned().expect("kept above");
             // Sent again: after any read the rooms stream told of before.
             notification.seq = Some(self.book.stamp(room_id));
+            notification.text = message_text(&notification);
             told.resend(notification.clone());
             self.notifications.send(notification).map_err(|_| {
                 failed(
@@ -2408,6 +2410,64 @@ impl Active {
         fetched_of(telling, false)
     }
 
+    /// An event a sync brought whose key did not come with it, nor for a
+    /// while after: told as unread, and read again once its key is here, as
+    /// one a push brought is (`fetch_pushed`).
+    pub(super) async fn tell_sealed(self: &Arc<Self>, room: &Room, event: &TimelineEvent) {
+        let Some(event_id) = event.event_id().map(ToOwned::to_owned) else {
+            return;
+        };
+        // By a push meanwhile, or found to tell nothing.
+        let handled = {
+            let told = self.told.lock().unwrap();
+            told.was_told(&event_id)
+                || told.settled.contains(&event_id)
+                || told.judged.contains(&event_id)
+                || told.redacted.contains(&event_id)
+        };
+        if handled {
+            return;
+        }
+        let room_id = room.room_id().to_owned();
+        // An edit and a message of a thread say so unencrypted: neither
+        // tells anything by itself (`notice_by`).
+        let relation = event
+            .raw()
+            .get_field::<serde_json::Value>("content")
+            .ok()
+            .flatten()
+            .and_then(|content| content.get("m.relates_to").cloned())
+            .unwrap_or_default();
+        let relates = relation["rel_type"].as_str() == Some("m.replace")
+            || (relation["rel_type"].as_str() == Some("m.thread")
+                && relation["is_falling_back"].as_bool() == Some(true));
+        let notification = if relates {
+            None
+        } else {
+            notice_unreadable_by(self, room, event, &self.client).await
+        };
+        let telling = match notification {
+            Some(notification) => tell_recorded(self, &room_id, event, notification, false).await,
+            None => None,
+        };
+        if telling == Some(Telling::Removed) {
+            return;
+        }
+        // Kept also when it is not told now: what it says may name the user.
+        let kept = Kept {
+            room_id,
+            event_id,
+            shown: telling == Some(Telling::Sent),
+            session_id: session_of(event.raw()),
+        };
+        self.pushes.keep_unread(kept.clone()).await;
+        // A key that came meanwhile woke nothing for it.
+        let mut readable = self.readable_kept().await.into_iter();
+        if readable.any(|k| k.event_id == kept.event_id) {
+            reread(self, &kept).await;
+        }
+    }
+
     /// A room this device does not know at all: the homeserver says, once,
     /// whether the account may see the event there. Refused (not a room of
     /// the account, or the event gone), nothing is owed; otherwise the room
@@ -2584,6 +2644,7 @@ impl Active {
             shield: None,
             seq: None,
             room_name,
+            text: String::new(),
         };
         {
             let mut invites = self.pushes.invites.lock().unwrap();
@@ -2632,8 +2693,22 @@ impl Active {
     /// Takes down what was told of a deleted event, and of the edits of it,
     /// whichever run told it: those listed again and again, until a notifier
     /// acknowledges it (`withdrawn_task`); the event, not listed, once.
+    /// Where none acknowledges (the desktop app, a browser), whose
+    /// notifications do not outlive it: each once, now.
     pub(super) async fn withdraw_deleted(&self, room_id: &RoomId, id: &EventId) {
-        if !self.pushes.note_deleted(room_id, id, true).await {
+        let listed = self.pushes.note_deleted(room_id, id, true).await;
+        let mut gone = Vec::new();
+        if !listed {
+            gone.push(id.to_owned());
+        }
+        if !self.pushes.acknowledged_by_anyone() {
+            let owed = self.pushes.owed_withdrawals().into_iter();
+            gone.extend(
+                owed.filter(|p| (listed && p.event_id == id) || p.edits.as_deref() == Some(id))
+                    .map(|p| p.event_id),
+            );
+        }
+        for id in gone {
             self.send_take_down(Some(room_id.to_string()), Some(id.to_string()));
         }
     }
@@ -3733,6 +3808,7 @@ mod tests {
             shield: None,
             seq: None,
             room_name: None,
+            text: String::new(),
         }
     }
 
@@ -3853,6 +3929,43 @@ mod tests {
             clears.try_recv().is_err(),
             "taken down after the acknowledgment"
         );
+
+        account.shutdown().await;
+        drop((account, active, cache, handles));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Where no notifier acknowledges (the desktop app, a browser), a
+    /// deletion takes down what was told of the message and of its edits at
+    /// once, each one time; what was told of others stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deletion_takes_down_at_once_where_nobody_acknowledges() {
+        let (account, active, dir, cache, handles) = in_room(|_| None).await;
+        let mut feed = active.notifications.subscribe();
+        let mut clears = active.pushes.read_elsewhere.subscribe();
+        let me = active.user_id.to_string();
+        use super::super::notifications::tell;
+        let text = |body: &str| json!({ "msgtype": "m.text", "body": body });
+        let edit = edit_of("$edit", "$plain", &me);
+        for told in [
+            told_of("$plain", text("old news")),
+            told_of("$edit", edit["content"].clone()),
+            told_of("$other", text("stays")),
+        ] {
+            assert_eq!(tell(&active, told, true), Telling::Sent);
+        }
+        let texts: Vec<String> = std::iter::from_fn(|| feed.try_recv().ok())
+            .map(|told| told.text)
+            .collect();
+        assert_eq!(texts, ["old news", "the code is 4711", "stays"]);
+
+        let room = room_id!("!push:example.org");
+        active.withdraw_deleted(room, event_id!("$plain")).await;
+        let mut gone: Vec<String> = std::iter::from_fn(|| clears.try_recv().ok())
+            .filter_map(|clear| clear.event_id)
+            .collect();
+        gone.sort();
+        assert_eq!(gone, ["$edit", "$plain"]);
 
         account.shutdown().await;
         drop((account, active, cache, handles));
@@ -4262,6 +4375,7 @@ mod tests {
                     shield: None,
                     seq: None,
                     room_name: None,
+                    text: String::new(),
                 },
                 true,
             );

@@ -6,10 +6,10 @@
 //! backend announced to the account, or the account's invitations. The
 //! notifier decides: it shows nothing while notifications are off, nothing
 //! for an event the backend did not announce, and closes what was read,
-//! left or signed out. This side writes the text from what the backend says:
-//! the room's name, and "New inbox notification from" the sender, never
-//! anything from the message. The picture comes from the page, which has
-//! the avatars. Every notification goes over one connection to
+//! left, deleted or signed out. This side writes the text from what the
+//! backend says: the room's name, the sender, and what the message says,
+//! unless the user turned that off. The picture comes from the page, which
+//! has the avatars. Every notification goes over one connection to
 //! the session bus, each call with a deadline, off the UI thread. A room has
 //! one notification at most, which a newer one replaces, and only `MAX_LIVE`
 //! are shown at once. One listener follows the clicks and closes for all of
@@ -48,7 +48,7 @@ pub(crate) const MAX_LIVE: usize = 10;
 
 /// `picture` as the `image-data` hint has it: width, height, bytes a row,
 /// whether it has an alpha channel, bits a channel, channels, pixels.
-fn hint(picture: Picture) -> zbus::Variant<'static> {
+fn hint(picture: &Picture) -> zbus::Variant<'static> {
     zbus::Variant::from((
         picture.width,
         picture.height,
@@ -56,7 +56,7 @@ fn hint(picture: Picture) -> zbus::Variant<'static> {
         true,
         8i32,
         4i32,
-        picture.rgba,
+        picture.rgba.clone(),
     ))
 }
 
@@ -286,15 +286,18 @@ pub fn start(app: &AppHandle) {
 }
 
 impl Output for LinuxNotifications {
-    fn show<'a>(&'a self, shown: &'a Shown, _: Settings) -> BoxFuture<'a, Result<(), String>> {
+    fn show<'a>(
+        &'a self,
+        shown: &'a Shown,
+        settings: Settings,
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let (key, what) = Said::of(shown)?;
+            let (key, what) = Said::of(shown, settings, &self.pictures)?;
             let _turn = self.showing.lock().await;
-            let picture = what
-                .event_id
-                .as_ref()
-                .and_then(|event| self.pictures.of(event));
-            let id = self.show_notification(key.clone(), &what, picture).await?;
+            if matches!(shown, Shown::Message { replaces: true, .. }) {
+                return self.change(&key, |said| said.replaced_by(&what)).await;
+            }
+            let id = self.show_notification(key.clone(), &what).await?;
             let mut said = self.said.lock().unwrap();
             // Only of those still shown.
             let live = self.live.lock().unwrap();
@@ -306,8 +309,25 @@ impl Output for LinuxNotifications {
 
     fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            self.close_matching(move |key| close.matches(key)).await;
+            let said = |key: &Key| self.said.lock().unwrap().get(key).cloned();
+            self.close_matching(move |key| match said(key) {
+                Some((_, said)) => said.goes(close, key),
+                None => close.matches(key),
+            })
+            .await;
             Ok(())
+        })
+    }
+
+    fn hide_text(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async {
+            let _turn = self.showing.lock().await;
+            let keys: Vec<Key> = self.said.lock().unwrap().keys().cloned().collect();
+            let mut done = Ok(());
+            for key in keys {
+                done = done.and(self.change(&key, Said::without_text).await);
+            }
+            done
         })
     }
 
@@ -447,36 +467,47 @@ impl LinuxNotifications {
         picture: Picture,
     ) -> Result<(), String> {
         let _turn = self.showing.lock().await;
-        let said = self.said.lock().unwrap().get(&key).cloned();
-        let Some((id, said)) = said.filter(|(_, said)| said.event_id.as_deref() == Some(event_id))
-        else {
+        let picture = Some(Arc::new(picture));
+        self.change(&key, |said| {
+            (said.event_id.as_deref() == Some(event_id)).then(|| Said {
+                picture: picture.clone(),
+                ..said.clone()
+            })
+        })
+        .await
+    }
+
+    /// Changes what the notification of `key` says, if it is still shown.
+    /// The caller holds `showing`.
+    async fn change(
+        &self,
+        key: &Key,
+        changed: impl Fn(&Said) -> Option<Said>,
+    ) -> Result<(), String> {
+        let Some((id, said)) = self.said.lock().unwrap().get(key).cloned() else {
             return Ok(());
         };
-        if self.live.lock().unwrap().key(id) != Some(&key) {
+        if self.live.lock().unwrap().key(id) != Some(key) {
             return Ok(());
         }
-        let id = self
-            .show_notification(key.clone(), &said, Some(picture))
-            .await?;
-        self.said.lock().unwrap().insert(key, (id, said));
+        let Some(said) = changed(&said) else {
+            return Ok(());
+        };
+        let id = self.show_notification(key.clone(), &said).await?;
+        self.said.lock().unwrap().insert(key.clone(), (id, said));
         Ok(())
     }
 
     /// Shows a notification in the place of the last one for `key`; the
     /// caller holds `showing`. The server's number for it.
-    async fn show_notification(
-        &self,
-        key: Key,
-        said: &Said,
-        picture: Option<Picture>,
-    ) -> Result<u32, String> {
+    async fn show_notification(&self, key: Key, said: &Said) -> Result<u32, String> {
         let app = &self.app;
         let bus = self.bus().await?;
         let replaces = self.live.lock().unwrap().replaces(&key).unwrap_or(0);
         let mut hints: HashMap<&str, zbus::Variant> = HashMap::new();
         // The page plays Dirac's own sound when the user wants one.
         hints.insert("suppress-sound", zbus::Variant::Bool(true));
-        if let Some(picture) = picture {
+        if let Some(picture) = &said.picture {
             hints.insert("image-data", hint(picture));
         }
         // A call's stays until it stops ringing.
@@ -684,7 +715,7 @@ mod tests {
             height: 1,
             rgba: vec![0; 8],
         };
-        assert_eq!(hint(picture).value_signature().to_string(), "(iiibiiay)");
+        assert_eq!(hint(&picture).value_signature().to_string(), "(iiibiiay)");
     }
 
     #[test]

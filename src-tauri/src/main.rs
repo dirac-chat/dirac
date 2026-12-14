@@ -100,7 +100,7 @@ fn main() {
             desktop::get_desktop_settings,
             desktop::set_close_to_tray_enabled,
             desktop::set_unread_badge,
-            desktop::set_notifications_enabled,
+            desktop::set_notification_settings,
             desktop::notification_permission,
             desktop::show_notification,
             desktop::set_notification_picture,

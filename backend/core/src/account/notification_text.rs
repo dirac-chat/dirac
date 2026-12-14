@@ -1,15 +1,19 @@
-//! What a notification says about a message, where the user lets it show
-//! what the message says (Android).
+//! What a notification says about a message, on every platform, where the
+//! user lets it show what the message says.
 
 use dirac_protocol::notifications::Notification;
 use serde_json::Value;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// How much of a message a notification shows at most.
 const MAX_CHARS: usize = 600;
 
 /// The line a notification shows for the message: its text, or what kind of
-/// message it is.
-pub fn message_text(notification: &Notification) -> String {
+/// message it is. Nothing of one whose sender the timeline would warn about.
+pub(crate) fn message_text(notification: &Notification) -> String {
+    if notification.shield.is_some() {
+        return "New message".to_owned();
+    }
     let content = &notification.content;
     // An edit shows what it changed the message to.
     let content = content.get("m.new_content").unwrap_or(content);
@@ -100,10 +104,25 @@ fn without_reply_quote(body: &str) -> String {
 }
 
 fn shortened(text: &str) -> String {
-    match text.char_indices().nth(MAX_CHARS) {
-        Some((at, _)) => format!("{}…", &text[..at]),
-        None => text.to_owned(),
-    }
+    cut_text(text, MAX_CHARS)
+}
+
+/// `text`, or as much of its start as `max` characters hold, with an
+/// ellipsis: never with half of what shows as one (an emoji with its skin
+/// tone, a letter with its accents).
+pub fn cut_text(text: &str, max: usize) -> String {
+    let Some((limit, _)) = text.char_indices().nth(max) else {
+        return text.to_owned();
+    };
+    let at = text
+        .grapheme_indices(true)
+        .map(|(at, _)| at)
+        .take_while(|at| *at <= limit)
+        .last()
+        // One that is longer than all of it.
+        .filter(|at| *at > 0)
+        .unwrap_or(limit);
+    format!("{}…", text[..at].trim_end())
 }
 
 #[cfg(test)]
@@ -126,6 +145,7 @@ mod tests {
             shield: None,
             seq: None,
             room_name: None,
+            text: String::new(),
         }
     }
 
@@ -212,5 +232,32 @@ mod tests {
         ));
         assert_eq!(shown.chars().count(), MAX_CHARS + 1);
         assert!(shown.ends_with('…'));
+    }
+
+    #[test]
+    fn a_cut_never_parts_what_shows_as_one_character() {
+        // A family of three, joined; a wave with a skin tone; an accent of
+        // its own.
+        for one in ["👩‍👧‍👦", "👋🏽", "e\u{301}"] {
+            let text = format!("abc{one}def");
+            assert_eq!(cut_text(&text, 4), "abc…", "{one}");
+            assert_eq!(
+                cut_text(&text, 3 + one.chars().count()),
+                format!("abc{one}…"),
+                "{one}"
+            );
+            assert_eq!(cut_text(&text, text.chars().count()), text);
+        }
+        assert_eq!(cut_text("one two", 4), "one…");
+        // What alone is too long is cut all the same.
+        let tall = format!("e{}", "\u{301}".repeat(50));
+        assert_eq!(cut_text(&tall, 10).chars().count(), 11);
+    }
+
+    #[test]
+    fn a_message_the_timeline_warns_about_says_nothing_of_itself() {
+        let mut shielded = message("m.room.message", json!({"msgtype": "m.text", "body": "Hi"}));
+        shielded.shield = Some(dirac_protocol::timeline::Shield::Unsigned);
+        assert_eq!(message_text(&shielded), "New message");
     }
 }

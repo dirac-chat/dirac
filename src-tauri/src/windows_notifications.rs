@@ -269,15 +269,18 @@ pub fn start(app: &AppHandle) {
 }
 
 impl Output for WindowsNotifications {
-    fn show<'a>(&'a self, shown: &'a Shown, _: Settings) -> BoxFuture<'a, Result<(), String>> {
+    fn show<'a>(
+        &'a self,
+        shown: &'a Shown,
+        settings: Settings,
+    ) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
-            let (key, said) = Said::of(shown)?;
-            let picture = said
-                .event_id
-                .as_ref()
-                .and_then(|event| self.pictures.of(event));
+            let (key, said) = Said::of(shown, settings, &self.pictures)?;
+            if matches!(shown, Shown::Message { replaces: true, .. }) {
+                return self.replace(key, said).await;
+            }
             let _turn = self.showing.lock().await;
-            self.put(key, said, picture, false).await
+            self.put(key, said, false).await
         })
     }
 
@@ -286,7 +289,7 @@ impl Output for WindowsNotifications {
             let _turn = self.showing.lock().await;
             let gone: Vec<(HSTRING, Toast)> = {
                 let mut toasts = self.toasts.lock().unwrap();
-                let gone = toasts.extract_if(|key, _| close.matches(key));
+                let gone = toasts.extract_if(|key, toast| toast.said.goes(close, key));
                 gone.map(|(key, toast)| (tag(&key), toast)).collect()
             };
             if gone.is_empty() {
@@ -294,6 +297,28 @@ impl Output for WindowsNotifications {
             }
             let app_id = self.app_id.clone();
             blocking(move || remove(&app_id, gone)).await
+        })
+    }
+
+    // At once, also from a popup on the screen.
+    fn hide_text(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async {
+            let _turn = self.showing.lock().await;
+            let standing: Vec<(Key, Said)> = {
+                let toasts = self.toasts.lock().unwrap();
+                let said =
+                    |(key, toast): (&Key, &Toast)| Some((key.clone(), toast.said.without_text()?));
+                toasts.iter().filter_map(said).collect()
+            };
+            let mut done = Ok(());
+            for (key, said) in standing {
+                let hidden = match self.is_listed(&key).await {
+                    Ok(true) => self.put(key, said, true).await,
+                    listed => listed.map(|_| ()),
+                };
+                done = done.and(hidden);
+            }
+            done
         })
     }
 
@@ -325,13 +350,37 @@ impl WindowsNotifications {
 
     /// Puts `picture` into the notification of `key` while it still stands
     /// for `event_id`: a newer message's, or one closed, is left as it is.
-    /// Windows takes a popup from the screen when its toast is replaced, so
-    /// this waits for the popup to go by itself.
     pub async fn set_picture(
         &self,
         key: Key,
         event_id: &str,
         picture: Picture,
+    ) -> Result<(), String> {
+        let picture = Some(Arc::new(picture));
+        self.change(key, event_id, |said| {
+            Some(Said {
+                picture: picture.clone(),
+                ..said.clone()
+            })
+        })
+        .await
+    }
+
+    /// Puts `now` in the place of what stands for its event (`Said::replaced_by`).
+    async fn replace(&self, key: Key, now: Said) -> Result<(), String> {
+        let event_id = now.event_id.clone().unwrap_or_default();
+        self.change(key, &event_id, |said| said.replaced_by(&now))
+            .await
+    }
+
+    /// Changes what the notification of `key` says while it stands for
+    /// `event_id`. Windows takes a popup from the screen when its toast is
+    /// replaced, so this waits for the popup to go by itself.
+    async fn change(
+        &self,
+        key: Key,
+        event_id: &str,
+        changed: impl Fn(&Said) -> Option<Said>,
     ) -> Result<(), String> {
         let standing = || {
             let toasts = self.toasts.lock().unwrap();
@@ -344,31 +393,27 @@ impl WindowsNotifications {
         };
         let _ = tokio::time::timeout(POPUP, gone.wait_for(|gone| *gone)).await;
         let _turn = self.showing.lock().await;
-        let Some((said, _)) = standing() else {
+        let Some(said) = standing().and_then(|(said, _)| changed(&said)) else {
             return Ok(());
         };
-        let app_id = self.app_id.clone();
-        if !blocking(move || listed(&app_id))
-            .await?
-            .contains(&tag(&key))
-        {
+        if !self.is_listed(&key).await? {
             return Ok(());
         }
-        self.put(key, said, Some(picture), true).await
+        self.put(key, said, true).await
+    }
+
+    /// Whether the notification of `key` is in the notification center.
+    async fn is_listed(&self, key: &Key) -> Result<bool, String> {
+        let app_id = self.app_id.clone();
+        Ok(blocking(move || listed(&app_id)).await?.contains(&tag(key)))
     }
 
     /// Shows `said` as the notification of `key`, in the place of the one
     /// before. With `quiet`, it changes what stands in the notification
     /// center and does not pop up. The caller holds `showing`.
-    async fn put(
-        &self,
-        key: Key,
-        said: Said,
-        picture: Option<Picture>,
-        quiet: bool,
-    ) -> Result<(), String> {
-        let file = picture.and_then(|picture| {
-            self.keep(&picture)
+    async fn put(&self, key: Key, said: Said, quiet: bool) -> Result<(), String> {
+        let file = said.picture.as_ref().and_then(|picture| {
+            self.keep(picture)
                 .inspect_err(|error| eprintln!("a notification's picture was not kept: {error}"))
                 .ok()
         });
@@ -435,7 +480,16 @@ mod tests {
         Said {
             event_id: Some(event_id.into()),
             title: title.into(),
-            body: "New inbox notification from Bo".into(),
+            body: format!("Bo: boots on for {event_id}"),
+            plain: Some("New inbox notification from Bo".into()),
+            picture: None,
+        }
+    }
+
+    fn with(picture: &Picture, said: Said) -> Said {
+        Said {
+            picture: Some(Arc::new(picture.clone())),
+            ..said
         }
     }
 
@@ -512,21 +566,22 @@ mod tests {
             let second = tile([18, 196, 114, 255]);
             let a = || room("!a");
             output
-                .put(a(), said("$1", "Trail crew"), Some(first.clone()), false)
+                .put(a(), with(&first, said("$1", "Trail crew")), false)
                 .await
                 .unwrap();
             output
-                .put(room("!b"), said("$2", "Bo"), Some(first), false)
+                .put(room("!b"), with(&first, said("$2", "Bo")), false)
                 .await
                 .unwrap();
             settled().await;
             assert_eq!(listed(app_id).unwrap().len(), 2);
             let before = standing(&a()).unwrap();
             assert!(before.contains("Trail crew") && before.contains("appLogoOverride"));
+            assert!(before.contains("Bo: boots on for $1"));
 
             // A newer message takes the place of the one before.
             output
-                .put(a(), said("$3", "Trail crew"), None, false)
+                .put(a(), said("$3", "Trail crew"), false)
                 .await
                 .unwrap();
             settled().await;
@@ -541,6 +596,38 @@ mod tests {
             let late = standing(&a()).unwrap();
             assert!(late.contains("appLogoOverride") && late != before);
 
+            // So does what a message says that could be read only later,
+            // which keeps the picture.
+            let readable = |event: &str| Said {
+                body: "Bo: gaiters too".into(),
+                ..said(event, "Trail crew")
+            };
+            output.replace(a(), readable("$1")).await.unwrap();
+            assert_eq!(standing(&a()).unwrap(), late);
+            output.replace(a(), readable("$3")).await.unwrap();
+            settled().await;
+            let text = standing(&a()).unwrap();
+            assert!(text.contains("Bo: gaiters too") && text.contains("appLogoOverride"));
+
+            // Not to say it any more.
+            output.hide_text().await.unwrap();
+            settled().await;
+            for key in [a(), room("!b")] {
+                let hidden = standing(&key).unwrap();
+                assert!(hidden.contains("New inbox notification from Bo"));
+                assert!(!hidden.contains("gaiters") && !hidden.contains("boots"));
+            }
+
+            // Another message's deletion leaves it.
+            let deleted = |event: &str| Close::Event {
+                account: "@ana:example.org".into(),
+                room_id: "!a".into(),
+                event_id: event.into(),
+            };
+            output.close(&deleted("$1")).await.unwrap();
+            settled().await;
+            assert_eq!(listed(app_id).unwrap().len(), 2);
+
             tokio::time::sleep(look).await;
             // Read: the room's goes, the other stays.
             let read = Close::Rooms {
@@ -551,6 +638,16 @@ mod tests {
             settled().await;
             assert_eq!(listed(app_id).unwrap(), vec![tag(&room("!b"))]);
             output.set_picture(a(), "$3", second).await.unwrap();
+            // Its own takes it away.
+            output
+                .put(a(), said("$4", "Trail crew"), false)
+                .await
+                .unwrap();
+            settled().await;
+            assert_eq!(listed(app_id).unwrap().len(), 2);
+            output.close(&deleted("$4")).await.unwrap();
+            settled().await;
+            assert_eq!(listed(app_id).unwrap(), vec![tag(&room("!b"))]);
             output.close(&Close::All).await.unwrap();
             settled().await;
             assert!(listed(app_id).unwrap().is_empty());

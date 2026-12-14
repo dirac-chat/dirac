@@ -96,6 +96,17 @@ fn notification(room_id: &str, event_id: &str) -> Notification {
         shield: None,
         seq: None,
         room_name: None,
+        text: "Lunch?".into(),
+    }
+}
+
+/// One announced before its key came.
+fn sealed(room_id: &str, event_id: &str) -> Notification {
+    Notification {
+        event_type: SEALED.into(),
+        content: json!({}),
+        text: "Encrypted message".into(),
+        ..notification(room_id, event_id)
     }
 }
 
@@ -1567,6 +1578,172 @@ fn a_read_elsewhere_leaves_what_was_told_after_it_was_decided() {
         );
         assert_eq!(acked(&notifier).1, vec![1, 3]);
     });
+}
+
+/// The desktop app's notifier with notifications on, following ANA in two
+/// rooms.
+async fn desktop(recorder: &Arc<Recorder>) -> Arc<Notifier> {
+    let notifier = Notifier::new(recorder.clone(), Trigger::Page, None);
+    notifier.set_enabled(true).await;
+    following(
+        &notifier,
+        vec![account(ANA, "ready")],
+        json!([room("!a", "Alpha", 1), room("!b", "Beta", 1)]),
+    )
+    .await;
+    notifier
+}
+
+async fn announce(notifier: &Arc<Notifier>, notification: &Notification) {
+    let sub = sub_of(notifier, "notifications", ANA);
+    let value = serde_json::to_value(notification).unwrap();
+    notifier.take_in(snap(sub, value)).await;
+}
+
+async fn take_back(notifier: &Arc<Notifier>, room_id: &str, event_id: &str) {
+    let sub = sub_of(notifier, "readElsewhere", ANA);
+    let value = json!({"roomId": room_id, "eventId": event_id, "seq": 1});
+    notifier.take_in(snap(sub, value)).await;
+}
+
+/// Waits for what the notifier does by itself.
+async fn by_itself() {
+    tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+/// What was shown, as the text and whether it replaces what shows.
+fn texts(recorder: &Recorder) -> Vec<(String, bool)> {
+    let shown = recorder.shown.lock().unwrap();
+    shown
+        .iter()
+        .filter_map(|shown| match shown {
+            Shown::Message {
+                notification,
+                replaces,
+                ..
+            } => Some((notification.text.clone(), *replaces)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn in_the_desktop_app_a_message_shown_sealed_gets_its_text_once_it_can_be_read() {
+    let recorder = Arc::new(Recorder::default());
+    tauri::async_runtime::block_on(async {
+        let notifier = desktop(&recorder).await;
+        announce(&notifier, &sealed("!a", "$1")).await;
+        notifier.show_event(ANA, "!a", "$1").await.unwrap();
+        assert_eq!(texts(&recorder), [("Encrypted message".to_owned(), false)]);
+        announce(&notifier, &notification("!a", "$1")).await;
+        by_itself().await;
+        let both = [
+            ("Encrypted message".to_owned(), false),
+            ("Lunch?".to_owned(), true),
+        ];
+        assert_eq!(texts(&recorder), both);
+        // Once, and only for what was shown.
+        announce(&notifier, &notification("!a", "$1")).await;
+        announce(&notifier, &sealed("!b", "$2")).await;
+        announce(&notifier, &notification("!b", "$2")).await;
+        by_itself().await;
+        assert_eq!(texts(&recorder), both);
+        // Asked for after the key came: with its text at once.
+        notifier.show_event(ANA, "!b", "$2").await.unwrap();
+        assert_eq!(texts(&recorder).last(), Some(&("Lunch?".to_owned(), false)));
+    });
+}
+
+#[test]
+fn in_the_desktop_app_a_key_that_comes_while_the_notification_is_put_up_is_not_missed() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let recorder = Arc::new(Recorder {
+        gate: Some(gate.clone()),
+        ..Recorder::default()
+    });
+    tauri::async_runtime::block_on(async {
+        let notifier = desktop(&recorder).await;
+        announce(&notifier, &sealed("!a", "$1")).await;
+        let showing = {
+            let notifier = notifier.clone();
+            tauri::async_runtime::spawn(async move { notifier.show_event(ANA, "!a", "$1").await })
+        };
+        while recorder.shown.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        announce(&notifier, &notification("!a", "$1")).await;
+        gate.add_permits(2);
+        showing.await.unwrap().unwrap();
+        by_itself().await;
+        assert_eq!(texts(&recorder).last(), Some(&("Lunch?".to_owned(), true)));
+    });
+}
+
+#[test]
+fn in_the_desktop_app_a_message_read_left_or_deleted_meanwhile_gets_no_text() {
+    let recorder = Arc::new(Recorder::default());
+    tauri::async_runtime::block_on(async {
+        let notifier = desktop(&recorder).await;
+        for (room_id, event_id) in [("!a", "$1"), ("!b", "$2")] {
+            announce(&notifier, &sealed(room_id, event_id)).await;
+            notifier.show_event(ANA, room_id, event_id).await.unwrap();
+        }
+        // Deleted.
+        take_back(&notifier, "!a", "$1").await;
+        announce(&notifier, &notification("!a", "$1")).await;
+        // With the content switched off.
+        let off = Settings {
+            content: false,
+            ..notifier.settings()
+        };
+        notifier.set_settings(off).await;
+        announce(&notifier, &notification("!b", "$2")).await;
+        by_itself().await;
+        assert!(texts(&recorder).iter().all(|(_, replaces)| !replaces));
+    });
+}
+
+#[test]
+fn in_the_desktop_app_a_deleted_message_s_notification_goes_and_never_comes() {
+    let recorder = Arc::new(Recorder::default());
+    tauri::async_runtime::block_on(async {
+        let notifier = desktop(&recorder).await;
+        announce(&notifier, &notification("!a", "$1")).await;
+        announce(&notifier, &notification("!a", "$2")).await;
+        notifier.show_event(ANA, "!a", "$1").await.unwrap();
+        take_back(&notifier, "!a", "$1").await;
+        assert_eq!(
+            recorder.closed.lock().unwrap().as_slice(),
+            [Close::Event {
+                account: ANA.into(),
+                room_id: "!a".into(),
+                event_id: "$1".into(),
+            }]
+        );
+        // Asked for after the deletion, or announced after it.
+        assert!(notifier.show_event(ANA, "!a", "$1").await.is_err());
+        take_back(&notifier, "!b", "$3").await;
+        announce(&notifier, &notification("!b", "$3")).await;
+        assert!(notifier.show_event(ANA, "!b", "$3").await.is_err());
+        // The others are not touched.
+        notifier.show_event(ANA, "!a", "$2").await.unwrap();
+        assert_eq!(recorder.shown.lock().unwrap().len(), 2);
+    });
+}
+
+#[test]
+fn in_the_desktop_app_too_turning_message_content_off_takes_the_text_out() {
+    let recorder = Arc::new(Recorder::default());
+    tauri::async_runtime::block_on(async {
+        let notifier = desktop(&recorder).await;
+        let off = Settings {
+            content: false,
+            ..notifier.settings()
+        };
+        notifier.set_settings(off).await;
+    });
+    let hidden = &recorder.texts_hidden;
+    assert_eq!(hidden.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 #[test]

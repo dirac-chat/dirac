@@ -5,8 +5,11 @@
 // an invitation is announced, a message written before an invitation was
 // accepted is not announced after it, what the account reads on another
 // device is neither announced nor left on the screen, nor is what comes in
-// the room they have in front of them there, two tabs announce an event once, the tab's icon follows the unread state, and a notification
-// shows the avatar of its chat or room, also when that comes late. It needs
+// the room they have in front of them there, two tabs announce an event
+// once, the tab's icon follows the unread state, and a notification shows
+// the avatar of its chat or room, also when that comes late. A notification
+// says what the message says, goes when the message is deleted, and names
+// only its sender while "Show Message Content" is off. It needs
 // what the `app` suite needs, and four accounts.
 //
 // The browser's notifications and sounds are replaced by recorders, so the
@@ -132,8 +135,7 @@ const run = async (context, page) => {
   await page.waitForTimeout(2000);
   assert.deepEqual((await recorded(page)).notifications, []);
 
-  // A direct message is announced: the chat, who wrote, and a sound. What
-  // was written stays out of the notification.
+  // A direct message is announced: the chat, what was written, and a sound.
   await page.evaluate(() => {
     /** @type {any} */ (window).rejectNotificationSound = true;
   });
@@ -142,11 +144,8 @@ const run = async (context, page) => {
     const { notifications } = await recorded(page);
     return notifications.find(hasTag(hello));
   }, PATIENCE);
-  assert.match(
-    first.body,
-    new RegExp(`^New inbox notification from .*${localpart(friend.userId)}`)
-  );
-  assert.ok(!JSON.stringify(first).includes('are you there'));
+  assert.match(first.title, new RegExp(localpart(friend.userId)));
+  assert.equal(first.body, 'are you there?');
   // With the friend's avatar, although nothing had fetched it in that size.
   await showsAvatar(page, `${me.userId}:${hello}`, friendColor);
   await eventually(async () =>
@@ -208,7 +207,7 @@ const run = async (context, page) => {
   assert.equal(mention.title, 'Lounge');
   assert.match(
     mention.body,
-    new RegExp(`^New inbox notification from .*${localpart(stranger.userId)}`)
+    new RegExp(`^.*${localpart(stranger.userId)}.*: you should see this$`)
   );
   const meanwhile = await pictured(page, `${me.userId}:${naming}`);
   assert.ok(meanwhile, 'a notification without any picture');
@@ -233,7 +232,7 @@ const run = async (context, page) => {
   }, PATIENCE);
   assert.equal(played.desktopDeliveredAt, undefined, 'a failed banner was recorded as delivered');
 
-  // A poll that names the user gets the same generic Inbox notification.
+  // A poll that names the user says what it asks.
   const question = 'Which finish?';
   const poll = await stranger.sendEvent(lounge, 'org.matrix.msc3381.poll.start', {
     'org.matrix.msc1767.text': question,
@@ -255,8 +254,74 @@ const run = async (context, page) => {
   assert.equal(pollNotification.title, 'Lounge');
   assert.match(
     pollNotification.body,
-    new RegExp(`^New inbox notification from .*${localpart(stranger.userId)}`)
+    new RegExp(`^.*${localpart(stranger.userId)}.*: Poll: Which finish\\?$`)
   );
+
+  // Every other kind of message, in the direct chat, which is off the screen.
+  await page.goto(`${base}/#/home/`);
+  const shownFor = (eventId) =>
+    eventually(async () => {
+      const { notifications } = await recorded(page);
+      return notifications.findLast(hasTag(eventId));
+    }, PATIENCE);
+  const picture = await friend.upload(png(16, friendColor));
+  const kinds = [
+    ['m.room.message', { msgtype: 'm.image', body: 'boat.png', url: picture }, 'Sent an image'],
+    ['m.room.message', { msgtype: 'm.emote', body: 'waves' }, '* waves'],
+    [
+      'm.room.message',
+      {
+        msgtype: 'm.text',
+        body: `> <${me.userId}> a quote\n\nthe answer`,
+        'm.relates_to': { 'm.in_reply_to': { event_id: hello } },
+      },
+      'the answer',
+    ],
+  ];
+  for (const [type, content, text] of kinds) {
+    const eventId = await friend.sendEvent(chat, type, content);
+    const { body } = await shownFor(eventId);
+    assert.equal(body, text);
+  }
+
+  // A deleted message takes its notification along.
+  const closedFor = (eventId) =>
+    page.evaluate(
+      (tag) => window.testNotifications.filter((n) => n.tag === tag).every((n) => n.closed),
+      `${me.userId}:${eventId}`
+    );
+  const regret = await friend.send(chat, 'sent by mistake');
+  assert.equal((await shownFor(regret)).body, 'sent by mistake');
+  assert.equal(await closedFor(regret), false);
+  await friend.put(
+    `/rooms/${encodeURIComponent(chat)}/redact/${encodeURIComponent(regret)}/regret-${Date.now()}`,
+    {}
+  );
+  await eventually(() => closedFor(regret), PATIENCE);
+
+  // With "Show Message Content" off, the notification on the screen loses its
+  // text, and the next one names only who wrote.
+  const contentSwitch = page.getByRole('switch', { name: 'Show Message Content', exact: true });
+  const openNotificationSettings = async () => {
+    await page.getByTestId('account-tab').click();
+    await page.getByRole('button', { name: 'Notifications', exact: true }).click();
+    await contentSwitch.waitFor(PATIENCE);
+  };
+  const onScreen = await friend.send(chat, 'the code is 4711');
+  assert.equal((await shownFor(onScreen)).body, 'the code is 4711');
+  await openNotificationSettings();
+  assert.equal(await contentSwitch.getAttribute('aria-checked'), 'true', 'on from the start');
+  await contentSwitch.click();
+  const generic = new RegExp(`^New inbox notification from .*${localpart(friend.userId)}`);
+  await eventually(async () => generic.test((await shownFor(onScreen)).body), PATIENCE);
+  const secret = await friend.send(chat, 'nobody reads this over a shoulder');
+  assert.match((await shownFor(secret)).body, generic);
+  assert.equal(await contentSwitch.getAttribute('aria-checked'), 'false');
+  await contentSwitch.click();
+  const open = await friend.send(chat, 'and this one again');
+  assert.equal((await shownFor(open)).body, 'and this one again');
+  await page.keyboard.press('Escape');
+  await contentSwitch.waitFor({ state: 'detached', ...PATIENCE });
 
   // An invitation is announced, with its own wording and sound.
   const invitation = await stranger.createRoom({ name: 'Backroom', preset: 'private_chat' });

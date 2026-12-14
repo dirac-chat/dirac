@@ -83,7 +83,7 @@ import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import {
   onShellNotificationClick,
-  setShellNotificationsEnabled,
+  setShellNotificationSettings,
   shellNotifications,
 } from '../../utils/desktop';
 import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
@@ -592,6 +592,7 @@ function reportNotificationError(error: unknown) {
  */
 function useShellNotifications(active: string | undefined) {
   const [enabled] = useSetting(settingsAtom, 'showNotifications');
+  const [content] = useSetting(settingsAtom, 'showNotificationContent');
   const switchTo = useSwitchAccount();
   const openVerification = useOpenVerification(active);
   const activeRef = useRef(active);
@@ -599,8 +600,8 @@ function useShellNotifications(active: string | undefined) {
 
   useEffect(() => {
     if (!shellNotifications()) return;
-    setShellNotificationsEnabled(enabled).catch(reportNotificationError);
-  }, [enabled]);
+    setShellNotificationSettings(enabled, content).catch(reportNotificationError);
+  }, [enabled, content]);
 
   useEffect(() => {
     if (!shellNotifications()) return undefined;

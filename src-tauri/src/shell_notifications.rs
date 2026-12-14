@@ -10,7 +10,7 @@ use std::{
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use dirac_host_tauri::{
-    notifier::{Key, Shown},
+    notifier::{cut_text, sender_name, Close, Key, Settings, Shown},
     protocol::notifications::Notification,
 };
 use serde::Serialize;
@@ -49,23 +49,24 @@ impl Clicked {
     }
 }
 
-/// The body of a message notification: who sent it, never what it says.
-fn message_body(notification: &Notification) -> String {
-    let name = notification
-        .sender_name
-        .as_deref()
-        .filter(|name| !name.trim().is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            notification
-                .sender
-                .trim_start_matches('@')
-                .split(':')
-                .next()
-                .unwrap_or_default()
-                .to_owned()
-        });
-    format!("New inbox notification from {name}")
+/// How much of a message a notification shows at most: more than any of the
+/// systems has room for. macOS opens one out to show more of it.
+const MAX_CHARS: usize = if cfg!(target_os = "macos") { 600 } else { 300 };
+
+/// The body of a message notification: what the message says, after who sent
+/// it where that is not the title already.
+fn message_body(notification: &Notification, direct: bool) -> String {
+    let text = cut_text(&notification.text, MAX_CHARS);
+    if direct {
+        text
+    } else {
+        format!("{}: {text}", sender_name(notification))
+    }
+}
+
+/// The body while messages are not to show what they say.
+fn plain_message_body(notification: &Notification) -> String {
+    format!("New inbox notification from {}", sender_name(notification))
 }
 
 fn invites_body(count: usize) -> String {
@@ -121,61 +122,125 @@ impl TryFrom<crate::desktop::NotificationPicture> for Picture {
     }
 }
 
-/// What a notification says, also for showing it again with a picture that
-/// came late.
-#[derive(Clone, Debug)]
+/// What a notification says, also for showing it again when that changes:
+/// with a picture that came late, the text of a message that could not be
+/// read before, or without what the message says.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Said {
     /// The event a message's is for.
     pub event_id: Option<String>,
     pub title: String,
     pub body: String,
+    /// The body without what the message says, for a message's.
+    pub plain: Option<String>,
+    pub picture: Option<Arc<Picture>>,
 }
 
 impl Said {
-    /// The notification for `shown`: what it stands for, and what it says.
-    pub fn of(shown: &Shown) -> Result<(Key, Self), String> {
-        let key = shown.key();
-        let (event_id, title, body) = match shown {
+    /// The notification for `shown`: what it stands for, and what it says,
+    /// with the picture the page gave for it.
+    pub fn of(
+        shown: &Shown,
+        settings: Settings,
+        pictures: &Pictures,
+    ) -> Result<(Key, Self), String> {
+        let key = shown.key().ok_or("nothing to show")?;
+        let said = |title: &str, body: String| Said {
+            event_id: None,
+            title: title.to_owned(),
+            body,
+            plain: None,
+            picture: None,
+        };
+        let said = match shown {
             Shown::Message {
                 room_name,
+                direct,
                 notification,
                 ..
-            } => (
-                Some(notification.event_id.clone()),
-                room_name.clone().unwrap_or_else(|| "Dirac".to_owned()),
-                message_body(notification),
-            ),
-            Shown::Invites { new, .. } => (None, "Invitation".to_owned(), invites_body(new.len())),
-            Shown::SignIn { request, .. } => (None, request.title().to_owned(), request.text()),
-            Shown::Call { title, .. } => (None, title.clone(), "Incoming call".to_owned()),
+            } => {
+                let plain = plain_message_body(notification);
+                let body = if settings.content {
+                    message_body(notification, *direct)
+                } else {
+                    plain.clone()
+                };
+                Said {
+                    event_id: Some(notification.event_id.clone()),
+                    plain: Some(plain),
+                    picture: pictures.of(&notification.event_id),
+                    ..said(room_name.as_deref().unwrap_or("Dirac"), body)
+                }
+            }
+            Shown::Invites { new, .. } => said("Invitation", invites_body(new.len())),
+            Shown::SignIn { request, .. } => said(request.title(), request.text()),
+            Shown::Call { title, .. } => said(title, "Incoming call".to_owned()),
             Shown::Test => return Err("the page tests notifications here".to_owned()),
         };
-        let said = Said {
-            event_id,
-            title,
-            body,
-        };
-        Ok((key.ok_or("nothing to show")?, said))
+        Ok((key, said))
+    }
+
+    /// What stands for an event, with what can be said of it now
+    /// ([`Shown::Message`] with `replaces`); nothing where another event's
+    /// stands, it says that already, or what it said was taken out.
+    pub fn replaced_by(&self, now: &Said) -> Option<Said> {
+        let stands = self.event_id == now.event_id
+            && self.body != now.body
+            && self.plain.as_ref() != Some(&self.body);
+        stands.then(|| Said {
+            picture: now.picture.clone().or_else(|| self.picture.clone()),
+            ..now.clone()
+        })
+    }
+
+    /// It without what its message says; nothing where it does not say it.
+    pub fn without_text(&self) -> Option<Said> {
+        let plain = self.plain.as_ref().filter(|plain| **plain != self.body)?;
+        Some(Said {
+            body: plain.clone(),
+            ..self.clone()
+        })
+    }
+
+    /// Whether `close` takes away the notification of `key` that says this.
+    pub fn goes(&self, close: &Close, key: &Key) -> bool {
+        match (close, key) {
+            (
+                Close::Event {
+                    account,
+                    room_id,
+                    event_id,
+                },
+                Key::Room {
+                    account: a,
+                    room_id: r,
+                },
+            ) => a == account && r == room_id && self.event_id.as_ref() == Some(event_id),
+            _ => close.matches(key),
+        }
     }
 }
 
 /// The pictures the page gave for the events it has shown now.
 #[derive(Default)]
-pub struct Pictures(Mutex<HashMap<String, Picture>>);
+pub struct Pictures(Mutex<HashMap<String, Arc<Picture>>>);
 
 impl Pictures {
     /// Lays `picture` by for the notification of `event_id`, until what
     /// this returns is dropped.
     pub fn lay_by(self: &Arc<Self>, event_id: &str, picture: Option<Picture>) -> Option<LaidBy> {
         let event_id = event_id.to_owned();
-        self.0.lock().unwrap().insert(event_id.clone(), picture?);
+        self.0
+            .lock()
+            .unwrap()
+            .insert(event_id.clone(), Arc::new(picture?));
         Some(LaidBy {
             pictures: self.clone(),
             event_id,
         })
     }
 
-    pub fn of(&self, event_id: &str) -> Option<Picture> {
+    fn of(&self, event_id: &str) -> Option<Arc<Picture>> {
         self.0.lock().unwrap().get(event_id).cloned()
     }
 }
@@ -212,13 +277,120 @@ mod tests {
         assert!(Picture::try_from(sent(u32::MAX, u32::MAX, 4)).is_err());
     }
 
+    fn told(text: &str, direct: bool) -> Shown {
+        Shown::Message {
+            account: "@ana:example.org".to_owned(),
+            sign_in: None,
+            account_name: "Ana".to_owned(),
+            account_label: None,
+            room_name: Some(if direct { "Bo" } else { "Trail crew" }.to_owned()),
+            direct,
+            unread: 1,
+            notification: Box::new(Notification {
+                room_id: "!a:example.org".to_owned(),
+                event_id: "$1".to_owned(),
+                sender: "@bo:example.org".to_owned(),
+                sender_name: Some("Bo".to_owned()),
+                event_type: "m.room.message".to_owned(),
+                content: serde_json::json!({}),
+                sound: true,
+                highlight: false,
+                matched: None,
+                ts: None,
+                shield: None,
+                seq: None,
+                room_name: None,
+                text: text.to_owned(),
+            }),
+            replaces: false,
+        }
+    }
+
+    fn says(shown: &Shown, content: bool) -> Said {
+        let settings = Settings {
+            content,
+            ..Settings::default()
+        };
+        Said::of(shown, settings, &Pictures::default()).unwrap().1
+    }
+
+    #[test]
+    fn a_message_s_says_what_it_says_after_its_sender_in_a_room() {
+        let direct = says(&told("Boots on?", true), true);
+        assert_eq!((&*direct.title, &*direct.body), ("Bo", "Boots on?"));
+        let room = says(&told("Boots on?", false), true);
+        assert_eq!((&*room.title, &*room.body), ("Trail crew", "Bo: Boots on?"));
+        for direct in [true, false] {
+            let off = says(&told("Boots on?", direct), false);
+            assert_eq!(off.body, "New inbox notification from Bo");
+            assert_eq!(off.without_text(), None);
+        }
+        assert_eq!(
+            room.without_text().unwrap().body,
+            "New inbox notification from Bo"
+        );
+        let mut nameless = told("Boots on?", false);
+        let Shown::Message { notification, .. } = &mut nameless else {
+            unreachable!()
+        };
+        notification.sender_name = Some(" ".to_owned());
+        assert_eq!(says(&nameless, true).body, "bo: Boots on?");
+    }
+
+    #[test]
+    fn a_long_message_is_cut_between_characters() {
+        let body = says(&told(&"👋🏽".repeat(MAX_CHARS), true), true).body;
+        assert_eq!(body, format!("{}…", "👋🏽".repeat(MAX_CHARS / 2)));
+    }
+
+    #[test]
+    fn what_stands_for_an_event_takes_its_text_and_keeps_its_picture() {
+        let picture = Arc::new(Picture {
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 255],
+        });
+        let sealed = Said {
+            picture: Some(picture.clone()),
+            ..says(&told("Encrypted message", true), true)
+        };
+        let now = says(&told("Boots on?", true), true);
+        let replaced = sealed.replaced_by(&now).unwrap();
+        assert_eq!(replaced.body, "Boots on?");
+        assert_eq!(replaced.picture, Some(picture));
+        assert_eq!(replaced.replaced_by(&now), None);
+        // Taken out while it waited.
+        assert_eq!(sealed.without_text().unwrap().replaced_by(&now), None);
+        let newer = Said {
+            event_id: Some("$2".to_owned()),
+            ..sealed
+        };
+        assert_eq!(newer.replaced_by(&now), None);
+    }
+
+    #[test]
+    fn a_deleted_message_s_goes_and_another_s_stays() {
+        let said = says(&told("Boots on?", true), true);
+        let key = told("", true).key().unwrap();
+        let deleted = |event_id: &str| Close::Event {
+            account: "@ana:example.org".to_owned(),
+            room_id: "!a:example.org".to_owned(),
+            event_id: event_id.to_owned(),
+        };
+        assert!(said.goes(&deleted("$1"), &key));
+        assert!(!said.goes(&deleted("$2"), &key));
+        assert!(said.goes(&Close::All, &key));
+    }
+
     #[test]
     fn a_click_names_the_account_and_what_to_open_there() {
         let account = || "@ana:example.org".to_owned();
         let said = Said {
             event_id: Some("$1".to_owned()),
             title: "Trail crew".to_owned(),
-            body: "New inbox notification from Bo".to_owned(),
+            body: "Bo: Boots on".to_owned(),
+            plain: None,
+            picture: None,
         };
         let room = Key::Room {
             account: account(),

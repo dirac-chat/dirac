@@ -67,6 +67,12 @@ pub struct Notification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub room_name: Option<String>,
+    /// What a notification says of the message: its text, what kind of
+    /// message it is ("Sent an image"), "Encrypted message" for one this
+    /// device cannot read yet, or "New message" where nothing of it is to
+    /// be shown. Empty for an invitation.
+    #[serde(default)]
+    pub text: String,
 }
 
 /// The `notifications` stream's parameters.

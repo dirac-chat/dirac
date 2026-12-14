@@ -28,6 +28,7 @@ import { deviceVerification } from '../../features/recovery/recoveryNeed';
 import { useAlive } from '../../hooks/useAlive';
 import { accountDeliveryLedger } from '../../notifications/delivery';
 import { claimNotification } from '../../notifications/backend';
+import { isSealed, notificationBody } from '../../notifications/body';
 import {
   AccountProvider,
   useAccount,
@@ -50,7 +51,6 @@ import { makeMediaClient } from '../../utils/media/mediaClient';
 import { showableAccount } from '../../state/backend';
 import { isRoomAlias } from '../../utils/matrix';
 import { isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
-import { userIdName } from '../../hooks/useMembers';
 import { androidNotifications } from '../../utils/androidNotifications';
 import { AndroidNotifier } from './AndroidNotifier';
 import { desktopTabHost } from '../../../backend/serverHost';
@@ -229,6 +229,20 @@ function InviteNotifications() {
   );
 }
 
+/** The notification the page shows, or is about to show, for a message. */
+type Told = {
+  roomId: string;
+  eventId: string;
+  /** The message as the backend told it last. */
+  said: BackendNotification;
+  /** It was deleted, or read: it is not shown any more. */
+  gone?: boolean;
+  /** Whether it came up, once it is shown. */
+  confirmed?: Promise<boolean>;
+  /** Puts the notification up, in the place of its last one. */
+  show?: () => { noti: Notification; confirmed: Promise<boolean> };
+};
+
 function MessageNotifications({ shown, slot }: { shown: boolean; slot: string }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const notifRef = useRef<Notification>(undefined);
@@ -237,8 +251,12 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
   const askedRef = useRef(0);
   const newestRef = useRef(new Map<string, number>());
   useEffect(() => () => notifRef.current?.close(), []);
-  // The message the notification on the screen tells of.
-  const toldRef = useRef<{ roomId: string; eventId: string }>(undefined);
+  // The message the notification on the screen tells of, and those whose
+  // notification waits for its picture.
+  const toldRef = useRef<Told>(undefined);
+  const comingRef = useRef(new Map<string, Told>());
+  // Messages told before this device could read them.
+  const sealedRef = useRef(new Set<string>());
   const account = useAccount();
   const signIn = useSignIn();
   const replica = useReplica();
@@ -257,6 +275,9 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
   );
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
+  const [showContent] = useSetting(settingsAtom, 'showNotificationContent');
+  const showContentRef = useRef(showContent);
+  showContentRef.current = showContent;
   const matches = useMatches();
   const roomIdOrAlias = matches[matches.length - 1]?.params.roomIdOrAlias;
   const alias = shown && roomIdOrAlias && isRoomAlias(roomIdOrAlias) ? roomIdOrAlias : undefined;
@@ -266,9 +287,26 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
   const switchTo = useSwitchAccount();
   const alive = useAlive();
 
-  const notify = useCallback(
-    async (notification: BackendNotification, roomName: string, roomAvatar: string | undefined) => {
-      const { roomId, eventId, sender, senderName } = notification;
+  // Shows what the message on the screen says now, with a picture or a text
+  // that came late, or without its text: under the same tag, while it is
+  // still shown.
+  const showAgain = useCallback(async (told: Told) => {
+    if (!(await told.confirmed) || told.gone) return;
+    if (!notifRef.current || toldRef.current !== told || !told.show) return;
+    notifRef.current = told.show().noti;
+  }, []);
+
+  const takeDown = useCallback((told: Told) => {
+    told.gone = true;
+    if (toldRef.current !== told) return;
+    notifRef.current?.close();
+    notifRef.current = undefined;
+    toldRef.current = undefined;
+  }, []);
+
+  const tell = useCallback(
+    async (told: Told, roomName: string, roomAvatar: string | undefined, direct: boolean) => {
+      const { roomId, eventId } = told;
       askedRef.current += 1;
       const turn = askedRef.current;
       const { picture, later } = await notificationPicture(mediaClient || undefined, roomAvatar, {
@@ -278,10 +316,10 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
       // The message may be read, or the account signed out, while its picture
       // was fetched.
       const wanted = async () => {
-        if (!alive()) return false;
+        if (!alive() || told.gone) return false;
         return command('notifications.canDeliver', { roomId, eventId });
       };
-      if (!(await wanted())) return true;
+      if (!(await wanted()) || told.gone) return true;
       // Nor is one shown whose place a newer one, with its picture here
       // first, has taken: the app's is its room's, the page's the account's.
       const place = shellNotifications() ? roomId : '';
@@ -298,12 +336,12 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
           .catch(notificationFailed);
         return true;
       }
-      const body = `New inbox notification from ${senderName || userIdName(sender)}`;
-      const show = (icon: HTMLCanvasElement) => {
+      let icon = picture;
+      const show = () => {
         const noti = new window.Notification(roomName, {
           icon: icon.toDataURL('image/png'),
           badge: LogoSVG,
-          body,
+          body: notificationBody(told.said, direct, showContentRef.current),
           silent: true,
           tag: `${account}:${eventId}`,
         });
@@ -334,21 +372,47 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
         return { noti, confirmed };
       };
 
-      const { noti, confirmed } = show(picture);
+      const { noti, confirmed } = show();
       notifRef.current?.close();
       notifRef.current = noti;
-      toldRef.current = { roomId, eventId };
+      told.confirmed = confirmed;
+      told.show = show;
+      toldRef.current = told;
       later
         ?.then(async (arrived) => {
-          // Put in place, under the same tag, while it is still shown.
           if (!arrived || !(await confirmed) || !(await wanted())) return;
-          if (notifRef.current === noti) notifRef.current = show(arrived).noti;
+          icon = arrived;
+          await showAgain(told);
         })
         .catch(notificationFailed);
       return confirmed;
     },
-    [mediaClient, account, switchTo, alive, command]
+    [mediaClient, account, switchTo, alive, command, showAgain]
   );
+
+  const notify = useCallback(
+    async (
+      notification: BackendNotification,
+      roomName: string,
+      roomAvatar: string | undefined,
+      direct: boolean
+    ) => {
+      const { roomId, eventId } = notification;
+      const told: Told = { roomId, eventId, said: notification };
+      comingRef.current.set(eventId, told);
+      try {
+        return await tell(told, roomName, roomAvatar, direct);
+      } finally {
+        if (comingRef.current.get(eventId) === told) comingRef.current.delete(eventId);
+      }
+    },
+    [tell]
+  );
+
+  // Turned off, the one on the screen says nothing of its message either.
+  useEffect(() => {
+    if (!showContent && toldRef.current) showAgain(toldRef.current).catch(notificationFailed);
+  }, [showContent, showAgain]);
 
   const playSound = useCallback(async () => {
     const audioElement = audioRef.current;
@@ -381,8 +445,23 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
     const waiting = new Map<string, BackendNotification>();
     let close: (() => void) | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    const toldOf = (eventId: string) => {
+      const told = toldRef.current;
+      return told?.eventId === eventId ? told : comingRef.current.get(eventId);
+    };
     const deliver = (notification: BackendNotification) => {
       const { roomId, eventId } = notification;
+      if (isSealed(notification)) sealedRef.current.add(eventId);
+      else if (sealedRef.current.delete(eventId)) {
+        // Told before it could be read: the notification says now what the
+        // message says. The desktop app puts that in by itself.
+        const told = toldOf(eventId);
+        if (told) {
+          told.said = notification;
+          if (toldRef.current === told) showAgain(told).catch(notificationFailed);
+        }
+        if (told || deliveryLedger.hasDesktopDelivered(eventId)) return;
+      }
       const listed = rooms.get(roomId);
       if (!listed || listed.membership === 'invited') {
         waiting.set(eventId, notification);
@@ -413,7 +492,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
           !already.desktopDeliveredAt &&
           !deliveryLedger.hasDesktopDelivered(eventId)
             ? now
-                .notify(notification, room.name, roomAvatarMxc(room, room.isDirect))
+                .notify(notification, room.name, roomAvatarMxc(room, room.isDirect), room.isDirect)
                 .then((delivered) => {
                   if (!delivered) return false;
                   const at = Date.now();
@@ -481,7 +560,41 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
       stop();
       replica.release(rooms);
     };
-  }, [account, signIn, replica, rooms, playSound, alive, command, deliveryLedger]);
+  }, [account, signIn, replica, rooms, playSound, alive, command, deliveryLedger, showAgain]);
+
+  // The notification of a message that is deleted goes at once.
+  useEffect(() => {
+    let close: (() => void) | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const open = () => {
+      close = replica.client.subscribe(
+        'readElsewhere',
+        {},
+        account,
+        {
+          snapshot: (gone) => {
+            const eventId = gone?.eventId;
+            if (!eventId) return;
+            const coming = comingRef.current.get(eventId);
+            if (coming) coming.gone = true;
+            if (toldRef.current?.eventId === eventId) takeDown(toldRef.current);
+          },
+          diff: () => undefined,
+          end: (error) => {
+            if (error.code !== 'cancelled' && error.code !== 'bad_request') {
+              retry = setTimeout(open, 1000);
+            }
+          },
+        },
+        signIn
+      );
+    };
+    open();
+    return () => {
+      close?.();
+      clearTimeout(retry);
+    };
+  }, [account, signIn, replica, takeDown]);
 
   // A notification goes once its message is read, here or on another
   // device: its room changes then.
@@ -493,14 +606,11 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
       const room = rooms.get(told.roomId);
       if (room === seen) return;
       seen = room;
-      command('notifications.canDeliver', told).then(
+      const { roomId, eventId } = told;
+      command('notifications.canDeliver', { roomId, eventId }).then(
         (unread) => {
-          // Another message's may be on the screen by now; its own may have
-          // been put in again with a picture that came late.
-          if (unread || toldRef.current !== told) return;
-          notifRef.current?.close();
-          notifRef.current = undefined;
-          toldRef.current = undefined;
+          // Another message's may be on the screen by now.
+          if (!unread) takeDown(told);
         },
         () => undefined
       );
@@ -510,7 +620,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
       stop();
       replica.release(rooms);
     };
-  }, [rooms, replica, command]);
+  }, [rooms, replica, command, takeDown]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption

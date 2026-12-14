@@ -14,7 +14,9 @@ const SYNC = /\/org\.matrix\.simplified_msc3575\/sync$/;
  * it stay on it. Meant for one account. An optional `refuseRequest` can
  * answer a particular request with a 503 and the message it returns, or with
  * the status and error it returns, or drop its connection (`'drop'`).
- * `waitForRequest` can hold a selected request before it reaches the server.
+ * `waitForRequest` can hold a selected request before it reaches the server,
+ * and `waitForEncryptionAnswer` an answer of the encryption sync, which
+ * carries the message keys, before it reaches the app.
  *
  * @param {string} upstream
  * @param {{
@@ -22,12 +24,13 @@ const SYNC = /\/org\.matrix\.simplified_msc3575\/sync$/;
  *     string | { status: number, errcode: string, error: string } | undefined,
  *   waitForRequest?: (method: string | undefined, url: URL) => Promise<void> | undefined,
  *   waitForRoomSync?: () => Promise<void> | undefined,
+ *   waitForEncryptionAnswer?: (body: any) => Promise<void> | undefined,
  *   mapRoomSync?: (body: any) => any,
  * }} [options]
  */
 export const syncGate = async (
   upstream,
-  { refuseRequest, waitForRequest, waitForRoomSync, mapRoomSync } = {}
+  { refuseRequest, waitForRequest, waitForRoomSync, waitForEncryptionAnswer, mapRoomSync } = {}
 ) => {
   /** Encryption sync requests on their way, with their position. */
   const inFlight = new Set();
@@ -154,14 +157,17 @@ export const syncGate = async (
           // carries.
           const answer = [];
           response.on('data', (chunk) => answer.push(chunk));
-          response.on('end', () => {
+          response.on('end', async () => {
             if (outgoing.headersSent) return;
             let text = Buffer.concat(answer);
             if (response.statusCode === 200) {
               try {
                 const body = JSON.parse(text.toString());
-                if (encryption) gate.nextPos = body.pos ?? gate.nextPos;
-                else text = Buffer.from(JSON.stringify(mapRoomSync?.(body) ?? body));
+                if (encryption) {
+                  await waitForEncryptionAnswer?.(body);
+                  if (outgoing.headersSent || outgoing.destroyed) return;
+                  gate.nextPos = body.pos ?? gate.nextPos;
+                } else text = Buffer.from(JSON.stringify(mapRoomSync?.(body) ?? body));
               } catch {
                 // Not an answer to keep a position from.
               }

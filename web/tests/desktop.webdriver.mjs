@@ -1985,7 +1985,7 @@ const run = async () => {
       'm.mentions': { user_ids: [me.userId] },
     });
     const notification = await newNotification(before);
-    assert.equal(notification.body, `New inbox notification from ${friendName}`);
+    assert.equal(notification.body, `${friendName}: ${me.userId} are you there?`);
     // With the room's avatar, as pixels: the window that fetched it is hidden.
     const { 'image-data': image, ...hints } = notification.hints;
     assert.ok(image, `a notification without a picture: ${JSON.stringify(hints)}`);
@@ -2226,23 +2226,24 @@ const run = async () => {
     before = daemon.notifications.length;
     await mentionMe('before notifications go off');
     const beforeOff = await newNotification(before);
-    const setNotifications = async (on) => {
+    const setSwitch = async (title, on) => {
       await click('[data-testid="account-tab"]');
       await clickText('button', 'Notifications');
       const toggled = await eventually(
         () =>
           js(
             `const tile = Array.from(document.querySelectorAll('*')).find(
-               (el) => el.childElementCount === 0 && el.textContent === 'Desktop Notifications');
+               (el) => el.childElementCount === 0 && el.textContent === arguments[1]);
              let box = tile;
              while (box && !box.querySelector('[aria-checked]')) box = box.parentElement;
              const toggle = box && box.querySelector('[aria-checked]');
              if (!toggle) return null;
              if ((toggle.getAttribute('aria-checked') === 'true') !== arguments[0]) toggle.click();
              return true;`,
-            on
+            on,
+            title
           ),
-        { ...PATIENCE, what: 'the Desktop Notifications switch' }
+        { ...PATIENCE, what: `the ${title} switch` }
       );
       assert.ok(toggled);
       // The close button of the settings page's header.
@@ -2258,8 +2259,73 @@ const run = async () => {
         { ...PATIENCE, what: 'the settings to close' }
       );
     };
+    const setNotifications = (on) => setSwitch('Desktop Notifications', on);
+
+    // With "Show Message Content" off, the notification shown loses its text
+    // in place, and the next one names only who wrote.
+    assert.match(beforeOff.body, /: .*before notifications go off$/);
+    before = daemon.notifications.length;
+    await setSwitch('Show Message Content', false);
+    const hidden = await newNotification(before);
+    assert.equal(hidden.replacesId, beforeOff.id);
+    assert.equal(hidden.body, `New inbox notification from ${friendName}`);
+    before = daemon.notifications.length;
+    await mentionMe('nobody reads this over a shoulder');
+    assert.equal((await newNotification(before)).body, `New inbox notification from ${friendName}`);
+    await setSwitch('Show Message Content', true);
+
+    // A deleted message takes its notification along.
+    before = daemon.notifications.length;
+    const regret = await mentionMe('sent by mistake');
+    const regretted = await newNotification(before);
+    assert.match(regretted.body, /: .*sent by mistake$/);
+    await friend.put(
+      `/rooms/${encodeURIComponent(talk)}/redact/${encodeURIComponent(
+        regret
+      )}/regret-${Date.now()}`,
+      {}
+    );
+    await eventually(() => daemon.closed.includes(regretted.id) || undefined, {
+      ...PATIENCE,
+      what: 'the notification of a deleted message to close',
+    });
+
+    // A message whose key does not come is told as an encrypted one, in a
+    // direct chat without its sender, who is its title.
+    const sealedChat = await friend.createRoom({
+      preset: 'trusted_private_chat',
+      is_direct: true,
+      invite: [me.userId],
+      initial_state: [
+        {
+          type: 'm.room.encryption',
+          state_key: '',
+          content: { algorithm: 'm.megolm.v1.aes-sha2' },
+        },
+      ],
+    });
+    await me.join(sealedChat);
+    const chats = await me.getAccountData('m.direct').catch(() => ({}));
+    await me.setAccountData('m.direct', {
+      ...chats,
+      [friend.userId]: [...(chats[friend.userId] ?? []), sealedChat],
+    });
+    await waitFor(`[data-room-id="${sealedChat}"]`);
+    before = daemon.notifications.length;
+    await friend.sendEvent(sealedChat, 'm.room.encrypted', {
+      algorithm: 'm.megolm.v1.aes-sha2',
+      ciphertext: 'AwgAEhCmF0yY7Yk9v3C0c2VhbGVk',
+      device_id: 'GONE',
+      sender_key: 'c2VhbGVkIHNlbmRlciBrZXkgb2YgYSB0ZXN0IQAAAAA',
+      session_id: 'c2VhbGVkIHNlc3Npb24gb2YgYSB0ZXN0IQAAAAAAAAA',
+    });
+    assert.equal((await newNotification(before, friendName)).body, 'Encrypted message');
+
+    before = daemon.notifications.length;
+    await mentionMe('last before they go off');
+    const lastBeforeOff = await newNotification(before);
     await setNotifications(false);
-    await eventually(() => daemon.closed.includes(beforeOff.id) || undefined, {
+    await eventually(() => daemon.closed.includes(lastBeforeOff.id) || undefined, {
       ...PATIENCE,
       what: 'the notification to close when notifications go off',
     });

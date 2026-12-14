@@ -14,6 +14,10 @@
 //!   the notifier shows what the backend announces by itself
 //!   ([`Trigger::Native`]), once per event, in this run or an earlier one
 //!   (the [`ledger`]), except for the room the user has in front of them;
+//! - a message's notification says what it says, or only who sent it while
+//!   the user has "Show Message Content" off. One shown before its message
+//!   could be decrypted gets the text once it can, while it still stands,
+//!   and one whose message is deleted goes;
 //! - a room's notification goes when the room is read (it had something
 //!   unread and has nothing now) or left, or a push says it was read
 //!   elsewhere; an account's when it signs out; every one when notifications
@@ -29,9 +33,10 @@ pub mod android;
 mod artwork;
 pub mod ledger;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-pub mod text;
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub mod wire;
+
+/// `text` cut to a number of characters, for a system that shows less.
+pub use dirac_core::cut_text;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -88,6 +93,7 @@ const PAGE_STREAMS: &[&str] = &[
     "verification",
     "session",
     "incomingCalls",
+    "readElsewhere",
 ];
 const NATIVE_STREAMS: &[&str] = &[
     "rooms",
@@ -583,6 +589,26 @@ struct AccountKnown {
     /// took in: a notification numbered up to it was read, whenever its
     /// announcement arrives (the backend numbers what it tells in order).
     read_through: HashMap<String, u64>,
+    /// The latest events taken back one by one (deleted, or read): one that
+    /// is announced only after that, on another stream, is not shown (the
+    /// desktop app).
+    withdrawn: VecDeque<String>,
+    /// The latest events shown before they could be read, to put in what
+    /// they say (the desktop app; Android has the ledger).
+    sealed: VecDeque<String>,
+}
+
+/// How many events `AccountKnown::withdrawn` and `AccountKnown::sealed` keep.
+const EVENTS_KEPT: usize = 64;
+
+/// Puts `event_id` at the end of `kept`, which holds the latest few.
+fn keep_event(kept: &mut VecDeque<String>, event_id: &str) {
+    if !kept.iter().any(|kept| kept == event_id) {
+        kept.push_back(event_id.to_owned());
+        if kept.len() > EVENTS_KEPT {
+            kept.pop_front();
+        }
+    }
 }
 
 /// How many events read `AccountKnown::read_events` keeps per room.
@@ -982,6 +1008,19 @@ impl State {
     }
 }
 
+/// The name of who sent the message, or the local part of their ID.
+pub fn sender_name(notification: &Notification) -> String {
+    notification
+        .sender_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| {
+            let id = notification.sender.trim_start_matches('@');
+            id.split(':').next().unwrap_or_default()
+        })
+        .to_owned()
+}
+
 pub struct Notifier {
     output: Arc<dyn Output>,
     trigger: Trigger,
@@ -1170,8 +1209,17 @@ impl Notifier {
         if !now.enabled {
             let _ = self.output.close(&Close::All).await;
         } else if before.content && !now.content {
-            self.owed.lock().unwrap().scrub = true;
-            self.pay_owed().await;
+            match self.trigger {
+                Trigger::Native => {
+                    self.owed.lock().unwrap().scrub = true;
+                    self.pay_owed().await;
+                }
+                Trigger::Page => {
+                    if let Err(error) = self.output.hide_text().await {
+                        tracing::warn!("notifications still show messages: {error}");
+                    }
+                }
+            }
         }
     }
 
@@ -1272,8 +1320,9 @@ impl Notifier {
         }
     }
 
-    /// Turns notifications on or off, as the user's setting says.
-    pub async fn set_enabled(&self, enabled: bool) {
+    /// Turns notifications on or off.
+    #[cfg(test)]
+    async fn set_enabled(&self, enabled: bool) {
         let settings = Settings {
             enabled,
             ..self.settings()
@@ -1928,25 +1977,71 @@ impl Notifier {
         self.rings_over(account, vec![ring.clone()]).await;
     }
 
-    async fn announced_event(&self, account: &str, notification: Notification) {
+    async fn announced_event(self: &Arc<Self>, account: &str, notification: Notification) {
+        let mut replaces = false;
         if let Some(known) = self.state.lock().unwrap().accounts.get_mut(account) {
             tracing::debug!(
                 event = %notification.event_id,
                 room = %notification.room_id,
                 "notifier: announced"
             );
-            // An event of a room read since is no request the page can make.
-            if !known.read_already(&notification) {
+            // An event of a room read since is no request the page can make,
+            // nor is one taken back.
+            if !known.read_already(&notification)
+                && !known.withdrawn.contains(&notification.event_id)
+            {
                 known.recent.push_back(notification.clone());
+                replaces = notification.event_type != SEALED
+                    && known.sealed.contains(&notification.event_id);
             }
             while known.recent.len() > RECENT {
                 known.recent.pop_front();
             }
         }
         self.announced.notify_waiters();
-        if self.trigger == Trigger::Native {
-            self.consider(account, &notification).await;
+        match self.trigger {
+            Trigger::Native => self.consider(account, &notification).await,
+            Trigger::Page if replaces => self.unseal(account, notification),
+            Trigger::Page => {}
         }
+    }
+
+    /// Puts what an event says into the notification shown for it before it
+    /// could be read, if that still stands (the desktop app). Not waited
+    /// for: Windows takes the change only once the popup has gone.
+    fn unseal(self: &Arc<Self>, account: &str, notification: Notification) {
+        let this = self.clone();
+        let account = account.to_owned();
+        tauri::async_runtime::spawn(async move {
+            let turn = this.turn.lock().await;
+            let settings = this.settings();
+            let shown = {
+                let mut state = this.state.lock().unwrap();
+                let Some(known) = state.accounts.get_mut(&account) else {
+                    return;
+                };
+                known.sealed.retain(|id| *id != notification.event_id);
+                // Read, left or deleted while this waited for its turn.
+                let stands = known
+                    .recent
+                    .iter()
+                    .any(|recent| recent.event_id == notification.event_id);
+                if !settings.enabled || !settings.content || !stands {
+                    return;
+                }
+                message(
+                    &state,
+                    &account,
+                    &state.accounts[&account],
+                    &notification,
+                    true,
+                )
+            };
+            drop(turn);
+            if let Err(error) = this.output.show(&shown, settings).await {
+                tracing::warn!("a notification does not say what its message says: {error}");
+            }
+        });
     }
 
     /// A push said the account's notifications of a room, or all of them,
@@ -1961,11 +2056,15 @@ impl Notifier {
             let since = known.told_since(read.through);
             match (read.room_id, read.event_id) {
                 // One event, which is not to be told after all.
-                (Some(room_id), Some(event_id)) => Close::Event {
-                    account: account.to_owned(),
-                    room_id,
-                    event_id,
-                },
+                (Some(room_id), Some(event_id)) => {
+                    known.recent.retain(|n| n.event_id != event_id);
+                    keep_event(&mut known.withdrawn, &event_id);
+                    Close::Event {
+                        account: account.to_owned(),
+                        room_id,
+                        event_id,
+                    }
+                }
                 // Something of the room was told meanwhile, and its
                 // notification shows that too: not applied, and not
                 // acknowledged, so that the backend looks again.
@@ -2210,7 +2309,7 @@ impl Notifier {
     /// `account` in `room_id`, as the page asks (the desktop app). A room read
     /// or left since takes the request back.
     pub async fn show_event(
-        &self,
+        self: &Arc<Self>,
         account: &str,
         room_id: &str,
         event_id: &str,
@@ -2245,7 +2344,25 @@ impl Notifier {
             tracing::debug!(event = %event_id, "notifier: read or left before its turn");
             "the room was read or left".to_owned()
         })?;
-        self.output.show(&shown, settings).await
+        self.output.show(&shown, settings).await?;
+        if let Shown::Message { notification, .. } = &shown
+            && notification.event_type == SEALED
+        {
+            let readable = {
+                let mut state = self.state.lock().unwrap();
+                let Some(known) = state.accounts.get_mut(account) else {
+                    return Ok(());
+                };
+                keep_event(&mut known.sealed, event_id);
+                // Announced while it was shown.
+                let newest = known.recent.iter().rev().find(|n| n.event_id == event_id);
+                newest.filter(|newest| newest.event_type != SEALED).cloned()
+            };
+            if let Some(readable) = readable {
+                self.unseal(account, readable);
+            }
+        }
+        Ok(())
     }
 
     /// Shows how many invitations `account` has, when it has new ones, as

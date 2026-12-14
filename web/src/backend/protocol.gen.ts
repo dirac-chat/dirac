@@ -1538,7 +1538,14 @@ seq?: number,
  * this device does not show yet (an invitation, a room joined on
  * another device), what a notifier names the room by.
  */
-roomName?: string, };
+roomName?: string,
+/**
+ * What a notification says of the message: its text, what kind of
+ * message it is ("Sent an image"), "Encrypted message" for one this
+ * device cannot read yet, or "New message" where nothing of it is to
+ * be shown. Empty for an invitation.
+ */
+text: string, };
 
 export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
 
