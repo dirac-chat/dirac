@@ -74,6 +74,7 @@ pub const NAME: &str = "dirac-host-tauri";
 /// The URI scheme media loads from.
 pub const MEDIA_SCHEME: &str = "dirac-media";
 
+pub use dirac_core::came_back;
 pub use dirac_core::protocol;
 pub use store_key::Encryption;
 

@@ -26,6 +26,7 @@ use tauri_plugin_dialog::{
 use crate::linux_notifications::LinuxNotifications as ShellNotifications;
 #[cfg(target_os = "macos")]
 use crate::mac_notifications::MacNotifications as ShellNotifications;
+use crate::updates;
 #[cfg(windows)]
 use crate::windows_notifications::WindowsNotifications as ShellNotifications;
 use dirac_host_tauri::protocol::calls::RingRef;
@@ -184,6 +185,8 @@ pub struct DesktopState {
 struct TrayState {
     toggle_visibility_item: MenuItem<tauri::Wry>,
     close_to_tray_item: CheckMenuItem<tauri::Wry>,
+    /// Only in an app that updates itself.
+    update_item: Option<MenuItem<tauri::Wry>>,
 }
 
 impl DesktopState {
@@ -236,8 +239,13 @@ pub fn set_calls_disabled(
 }
 
 #[tauri::command]
-pub fn restart_app(app: AppHandle, state: State<'_, DesktopState>) {
-    request_app_leave(&app, &state, Leave::Restart);
+pub fn restart_app(app: AppHandle) {
+    ask_to_restart(&app);
+}
+
+/// Restarts the app, after asking when that would lose a message.
+pub fn ask_to_restart(app: &AppHandle) {
+    request_app_leave(app, &app.state::<DesktopState>(), Leave::Restart);
 }
 
 #[tauri::command]
@@ -274,7 +282,6 @@ pub fn update_install_blocked(state: tauri::State<'_, DesktopState>, in_hand: bo
 /// installer closing the app. Returns whether a message would be lost, as
 /// the window knew it then; `None` when it did not answer in time, or the
 /// windows could not be told.
-#[cfg_attr(debug_assertions, allow(dead_code))]
 pub async fn hold_submissions(app: &AppHandle) -> Option<bool> {
     let state = app.try_state::<DesktopState>()?;
     let (ack, acked) = mpsc::channel();
@@ -300,7 +307,6 @@ pub async fn hold_submissions(app: &AppHandle) -> Option<bool> {
 /// Tells the person that an update is not installed now, for the main
 /// window did not answer: on Windows it is offered again at the next start,
 /// elsewhere it is installed and takes effect then.
-#[cfg_attr(debug_assertions, allow(dead_code))]
 pub fn tell_update_postponed(app: &AppHandle, installed: bool) {
     let message = if installed {
         "The update is installed. It takes effect the next time Dirac starts."
@@ -316,7 +322,6 @@ pub fn tell_update_postponed(app: &AppHandle, installed: bool) {
 
 /// Lets the windows take submissions again: the update is not installed
 /// after all.
-#[cfg_attr(debug_assertions, allow(dead_code))]
 pub fn release_submissions(app: &AppHandle) {
     if let Some(state) = app.try_state::<DesktopState>() {
         *state
@@ -932,6 +937,11 @@ pub fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         return;
     }
 
+    if event.id() == updates::ITEM_ID {
+        updates::choose(app);
+        return;
+    }
+
     if event.id() == TRAY_DISABLE_PROXY_ID {
         if let Err(err) = disable_proxy_and_restart(app, &state) {
             eprintln!("failed to disable proxy from tray menu: {err}");
@@ -993,6 +1003,10 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
         if let Err(err) = apply_unread_badge(window.app_handle(), unread, ping) {
             eprintln!("failed to redraw the tray icon: {err}");
         }
+    }
+
+    if let WindowEvent::Focused(true) = event {
+        updates::in_use(window.app_handle());
     }
 
     let Some(state) = window.app_handle().try_state::<DesktopState>() else {
@@ -2030,6 +2044,10 @@ fn build_tray(
         None
     };
 
+    let update_item = updates::supported(app_handle)
+        .then(|| update_item(app_handle))
+        .transpose()?;
+
     let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![
         &toggle_visibility_item,
         &open_in_browser_item,
@@ -2039,6 +2057,9 @@ fn build_tray(
         items.push(item);
     }
     items.push(&separator);
+    if let Some(item) = &update_item {
+        items.push(item);
+    }
     items.push(&quit_item);
     let tray_menu = Menu::with_items(app, &items)?;
 
@@ -2060,7 +2081,47 @@ fn build_tray(
     Ok(TrayState {
         toggle_visibility_item,
         close_to_tray_item,
+        update_item,
     })
+}
+
+/// "Check for Updates…", for the tray menu and the app menu on macOS. What
+/// it says later comes through [`show_update_item`].
+pub fn update_item(app: &AppHandle) -> tauri::Result<MenuItem<tauri::Wry>> {
+    MenuItemBuilder::with_id(updates::ITEM_ID, "Check for Updates…").build(app)
+}
+
+/// Puts what `item` says into the menus. On the main thread.
+pub fn show_update_item(app: &AppHandle, item: &crate::update_checks::Item) {
+    let show = |shown: &MenuItem<tauri::Wry>| {
+        let done = shown
+            .set_text(&item.label)
+            .and_then(|()| shown.set_enabled(item.enabled));
+        if let Err(err) = done {
+            eprintln!("failed to show the state of updates in a menu: {err}");
+        }
+    };
+    let state = app.state::<DesktopState>();
+    if let Some(shown) = state
+        .tray
+        .as_ref()
+        .and_then(|tray| tray.update_item.as_ref())
+    {
+        show(shown);
+    }
+    #[cfg(target_os = "macos")]
+    for menu in app
+        .menu()
+        .and_then(|menu| menu.items().ok())
+        .unwrap_or_default()
+    {
+        if let Some(tauri::menu::MenuItemKind::MenuItem(shown)) = menu
+            .as_submenu()
+            .and_then(|menu| menu.get(updates::ITEM_ID))
+        {
+            show(&shown);
+        }
+    }
 }
 
 #[cfg(test)]

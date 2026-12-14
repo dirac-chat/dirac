@@ -41,6 +41,7 @@ mod placement;
 mod prefetch;
 mod presence;
 pub use presence::set_in_background;
+pub use stall::came_back;
 mod profile;
 pub(crate) mod pushed;
 pub(crate) mod pushers;

@@ -142,3 +142,7 @@ thumbnail-program = []
 # The macOS test build's screen capture probe (src/capture_probe.rs). Never in
 # a release: only `tauri.macos-test.conf.json` builds turn it on.
 capture-probe = []
+# Takes the update feed, its key and the time between two looks from the
+# environment (src/updates.rs), for web/tests/desktop-updates.app.mjs. Never in
+# a release: only `tauri.update-test.conf.json` builds turn it on.
+update-test = []

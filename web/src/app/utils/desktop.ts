@@ -282,6 +282,37 @@ export const setCallsDisabled = async (disabled: boolean): Promise<DesktopSettin
 
 export const restartApp = async (): Promise<void> => invoke('restart_app');
 
+/** What the desktop app's menu says of updates, and whether it can be chosen now. */
+export type UpdatesItem = { label: string; enabled: boolean };
+
+/**
+ * Follows the menu item of the desktop app that looks for updates, for the
+ * button in Settings. Never called back where the app does not update itself.
+ */
+export const followUpdates = (onChange: (item: UpdatesItem) => void): (() => void) => {
+  if (!isDesktopApp()) return () => undefined;
+  let heard = false;
+  let stopped = false;
+  const unlisten = listen<UpdatesItem>('updates-changed', ({ payload }) => {
+    heard = true;
+    onChange(payload);
+  });
+  unlisten
+    .then(() => invoke<UpdatesItem | null>('updates_item'))
+    .then((item) => {
+      // What came meanwhile is newer.
+      if (item && !heard && !stopped) onChange(item);
+    })
+    .catch(() => undefined);
+  return () => {
+    stopped = true;
+    unlisten.then((stop) => stop()).catch(() => undefined);
+  };
+};
+
+/** Does what that menu item does. The app answers in a message box of its own. */
+export const chooseUpdates = (): Promise<void> => invoke<void>('updates_choose');
+
 /** The app in browser tabs, as the desktop app reports it. */
 export type BrowserTabsStatus = {
   /** Used, and not turned off since: Dirac listens whenever it runs. */

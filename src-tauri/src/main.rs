@@ -20,17 +20,16 @@ mod menu;
 mod shell_notifications;
 #[cfg(desktop)]
 mod update;
+#[cfg(desktop)]
+mod update_checks;
+#[cfg(desktop)]
+mod updates;
 #[cfg(windows)]
 mod webview2_capture;
 #[cfg(windows)]
 mod windows_notifications;
 #[cfg(target_os = "macos")]
 mod wkwebview_capture;
-
-#[cfg(all(desktop, not(debug_assertions)))]
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-#[cfg(all(desktop, not(debug_assertions)))]
-use tauri_plugin_updater::UpdaterExt;
 
 fn main() {
     // Started by the app itself to make a thumbnail: it ends here.
@@ -120,6 +119,8 @@ fn main() {
             desktop::browser_tabs_open,
             desktop::browser_tabs_use_https,
             desktop::browser_tabs_set_enabled,
+            updates::updates_item,
+            updates::updates_choose,
             media_permission::capture_begin,
             media_permission::capture_loaded,
             media_permission::capture_end,
@@ -217,15 +218,8 @@ fn main() {
             app.handle()
                 .plugin(tauri_plugin_updater::Builder::new().build())?;
 
-            #[cfg(all(desktop, not(debug_assertions)))]
-            {
-                let handle = app.handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(err) = check_for_updates(handle).await {
-                        eprintln!("failed to check for updates: {err}");
-                    }
-                });
-            }
+            #[cfg(desktop)]
+            updates::start(app.handle());
 
             Ok(())
         })
@@ -264,106 +258,5 @@ fn on_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         if let Err(err) = desktop::surface_main_window(app) {
             eprintln!("failed to surface window from macOS reopen event: {err}");
         }
-    }
-}
-
-#[cfg(all(desktop, not(debug_assertions)))]
-async fn check_for_updates(app: tauri::AppHandle) -> tauri_plugin_updater::Result<()> {
-    // The updater has its own reqwest client, covered by neither the webview
-    // proxy nor plugin-http — without this, every launch would beacon the
-    // user's real IP to the release host even with a proxy configured.
-    let mut updater_builder = app.updater_builder();
-    if let Some(proxy) = desktop::launch_proxy_for_native() {
-        updater_builder = updater_builder.proxy(proxy);
-    }
-
-    let Some(update) = updater_builder.build()?.check().await? else {
-        return Ok(());
-    };
-
-    let mut prompt = format!("Dirac {} is available.", update.version);
-    if let Some(body) = update
-        .body
-        .as_deref()
-        .map(str::trim)
-        .filter(|body| !body.is_empty())
-    {
-        prompt.push_str("\n\n");
-        prompt.push_str(body);
-    }
-    prompt.push_str("\n\nInstall this update now?");
-
-    let should_install = app
-        .dialog()
-        .message(prompt)
-        .title("Update Available")
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Install".to_string(),
-            "Later".to_string(),
-        ))
-        .blocking_show();
-
-    if !should_install {
-        return Ok(());
-    }
-
-    // Downloaded and checked first; then submissions stop and a message
-    // still being prepared is asked about, right before what closes the app
-    // (see `update`).
-    let mut steps = AppUpdate { app, update };
-    update::install(&mut steps, cfg!(target_os = "windows")).await?;
-    Ok(())
-}
-
-#[cfg(all(desktop, not(debug_assertions)))]
-struct AppUpdate {
-    app: tauri::AppHandle,
-    update: tauri_plugin_updater::Update,
-}
-
-#[cfg(all(desktop, not(debug_assertions)))]
-impl update::Steps for AppUpdate {
-    type Error = tauri_plugin_updater::Error;
-
-    async fn download(&mut self) -> Result<Vec<u8>, Self::Error> {
-        // Checks the signature too.
-        self.update
-            .download(
-                |chunk_length, content_length| {
-                    eprintln!("downloaded {chunk_length} bytes from {content_length:?}");
-                },
-                || {
-                    eprintln!("update download finished");
-                },
-            )
-            .await
-    }
-
-    async fn hold_submissions(&mut self) -> Option<bool> {
-        desktop::hold_submissions(&self.app).await
-    }
-
-    fn release_submissions(&mut self) {
-        desktop::release_submissions(&self.app);
-    }
-
-    fn postponed(&mut self, outcome: &update::Outcome) {
-        desktop::tell_update_postponed(
-            &self.app,
-            matches!(outcome, update::Outcome::InstalledForNextStart),
-        );
-    }
-
-    fn confirm(&mut self) -> bool {
-        desktop::confirm_losing_sends(&self.app, desktop::Leave::Restart)
-    }
-
-    fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error> {
-        self.update.install(bytes)
-    }
-
-    fn restart(&mut self) {
-        self.app.restart();
     }
 }

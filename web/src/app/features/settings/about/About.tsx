@@ -12,6 +12,7 @@ import { usePWAInstallState } from '../../../hooks/usePWAInstall';
 import { pwaInstallAtom } from '../../../state/pwaInstall';
 import { useAccount, useBackend, useSignIn } from '../../../../backend/hooks';
 import { useMediaClient } from '../../../hooks/useMediaClient';
+import { UpdatesItem, chooseUpdates, followUpdates } from '../../../utils/desktop';
 import { clearCacheAndReload } from '../../../utils/clearCache';
 import { VersionLabel } from './VersionLabel';
 import {
@@ -52,6 +53,8 @@ export function About({ requestClose, closeSettings }: AboutProps) {
   useEffect(() => {
     storeEncryption().then(setEncryption, () => undefined);
   }, []);
+  const [updates, setUpdates] = useState<UpdatesItem>();
+  useEffect(() => followUpdates(setUpdates), []);
   const encryptionText = storeEncryptionText(encryption);
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState<string>();
@@ -192,6 +195,26 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                           before={<Icon src={Icons.Download} size="100" filled />}
                         >
                           <Text size="B300">Install</Text>
+                        </Button>
+                      }
+                    />
+                  )}
+                  {updates && (
+                    <SettingTile
+                      title="Updates"
+                      description="Dirac also looks for updates by itself while it runs, and asks before it installs one."
+                      after={
+                        <Button
+                          onClick={() => chooseUpdates().catch(() => undefined)}
+                          disabled={!updates.enabled}
+                          variant="Secondary"
+                          fill="Soft"
+                          size="300"
+                          radii="300"
+                          outlined
+                          data-testid="check-for-updates"
+                        >
+                          <Text size="B300">{updates.label}</Text>
                         </Button>
                       }
                     />

@@ -16,10 +16,9 @@
 //!
 //! Declined on Windows, the downloaded update is dropped: it is only held in
 //! memory, and keeping it for a later quit would run an installer the person
-//! did not ask for at that moment. The update is offered again at the next
-//! start. Declined elsewhere, the update is installed already and takes
+//! did not ask for at that moment. The update stays in the menu, and is
+//! offered again at the next start. Declined elsewhere, the update is installed already and takes
 //! effect at the next start.
-#![cfg_attr(debug_assertions, allow(dead_code))]
 
 /// The steps the order is made of, so that tests can follow it.
 pub(crate) trait Steps {

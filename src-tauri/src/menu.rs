@@ -1,9 +1,22 @@
 use tauri::{
     menu::{AboutMetadata, Menu, MenuItemBuilder, PredefinedMenuItem, Submenu},
-    AppHandle, Runtime,
+    AppHandle,
 };
 
-pub(crate) fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+use crate::{desktop, updates};
+
+pub(crate) fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = all_but_updates(app)?;
+    if updates::supported(app) {
+        // Under About, where Mac apps have it.
+        if let Some(first) = menu.items()?.first().and_then(|menu| menu.as_submenu()) {
+            first.insert(&desktop::update_item(app)?, 1)?;
+        }
+    }
+    Ok(menu)
+}
+
+fn all_but_updates(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Menu::with_items(
         app,
         &[
@@ -20,7 +33,7 @@ pub(crate) fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                     &PredefinedMenuItem::separator(app)?,
                     // Not the predefined Quit, which ends the app at once:
                     // ours asks first while a message is being prepared.
-                    &MenuItemBuilder::with_id(crate::desktop::APP_QUIT_ID, "Quit Dirac")
+                    &MenuItemBuilder::with_id(desktop::APP_QUIT_ID, "Quit Dirac")
                         .accelerator("Cmd+Q")
                         .build(app)?,
                 ],

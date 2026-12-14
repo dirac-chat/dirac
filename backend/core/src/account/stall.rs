@@ -349,6 +349,18 @@ fn changed_network(last: &mut Option<std::net::IpAddr>, now: Option<std::net::Ip
     last.replace(now).is_some_and(|last| last != now)
 }
 
+/// Told when an account's watch finds that this device was asleep, or that
+/// its network changed or is back, for what else the app then makes up for
+/// (the desktop app's look for an update). It keeps one such moment for a
+/// listener that comes later, however many accounts told of it.
+static CAME_BACK: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// The device woke up, or its network changed or is back. Told only while
+/// an account syncs, and to one listener.
+pub async fn came_back() {
+    CAME_BACK.notified().await;
+}
+
 /// Watches the syncs for as long as the account runs, and sets its `silence`.
 pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot: String) {
     let (client, sync) = (active.client.clone(), active.sync.clone());
@@ -356,6 +368,7 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
     let mut states = sync.state();
     let mut watch = Watch::default();
     let mut address = own_address();
+    let mut had_network = address.is_some();
     let mut started_again = Instant::now();
     let (mut looked, mut looked_ms) = (Instant::now(), now_ms());
     loop {
@@ -410,11 +423,17 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
             .elapsed()
             .max(Duration::from_millis(now_ms().saturating_sub(looked_ms)));
         let slept = late >= SLEPT;
-        let moved = changed_network(&mut address, own_address());
+        let now_address = own_address();
+        let back = !had_network && now_address.is_some();
+        had_network = now_address.is_some();
+        let moved = changed_network(&mut address, now_address);
         (looked, looked_ms) = (Instant::now(), now_ms());
         if slept || moved {
             tracing::info!(slept, moved, "leaving the connections to the homeserver");
             client.renew_sync();
+        }
+        if slept || moved || back {
+            CAME_BACK.notify_one();
         }
     }
 }
