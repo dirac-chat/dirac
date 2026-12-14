@@ -1,7 +1,12 @@
 /* eslint-disable no-param-reassign, no-use-before-define */
 import { receivedImage } from './receivedMedia';
 import type { MediaClient } from './mediaClient';
-import { loadPackMediaDisplay, packBlobAnimated, PackDisplayOptions } from './loadPackMediaDisplay';
+import {
+  forgetPackFailures,
+  loadPackMediaDisplay,
+  packBlobAnimated,
+  PackDisplayOptions,
+} from './loadPackMediaDisplay';
 import { packClientScope, PackMediaLoadError } from './packMediaTransfer';
 import { packIsAnimated } from './packMediaSource';
 import { isPathologicalResolution } from './animatedImage';
@@ -252,7 +257,8 @@ const publish = async (entry: Resource, blob: Blob, size: number, version: numbe
 const visible = (entry: Resource) => Array.from(entry.demands.values()).some((d) => d.visible);
 const scheduleRetry = (entry: Resource) => {
   clearTimeout(entry.retry);
-  if (!Number.isFinite(entry.retryAt) || !visible(entry) || !online() || !foreground()) return;
+  // Also while the browser says it is offline, which can be wrong (see `drive`).
+  if (!visible(entry) || !foreground()) return;
   entry.retry = setTimeout(() => {
     entry.signature = undefined;
     drive(entry);
@@ -330,6 +336,7 @@ const drive = (entry: Resource) => {
   entry.controller = controller;
   const { version } = entry;
   const failures: unknown[] = [];
+  let sourceReady = Infinity;
   let publications = Promise.resolve();
   const preview = (blob: Blob) => {
     publications = publications.then(() => publish(entry, blob, options.size, version));
@@ -343,7 +350,10 @@ const drive = (entry: Resource) => {
       onPreview: (value) => {
         if (!entry.blob) preview(value);
       },
-      onFailure: (error) => failures.push(error),
+      onFailure: (error, until) => {
+        failures.push(error);
+        sourceReady = Math.min(sourceReady, until);
+      },
     });
     if (blob) preview(blob);
     await publications;
@@ -356,25 +366,20 @@ const drive = (entry: Resource) => {
       failures.some(
         (error) =>
           !(error instanceof InvalidPackMediaError) &&
-          !(error instanceof PackMediaLoadError && [401, 403, 404].includes(error.status ?? 0))
+          !(error instanceof PackMediaLoadError && [401, 403, 404, 410].includes(error.status ?? 0))
       );
     if ((!blob || upgradeFailed) && options.allowNetwork) {
       entry.failures += 1;
-      const permanent =
-        failures.length > 0 &&
-        failures.every(
-          (error) =>
-            error instanceof InvalidPackMediaError ||
-            (error instanceof PackMediaLoadError && [401, 403, 404].includes(error.status ?? 0))
-        );
       const serverDelay = Math.max(
         0,
         ...failures.map((error) => (error instanceof PackMediaLoadError ? error.retryAfter : 0))
       );
       const delay = [1000, 3000, 10_000][entry.failures - 1] ?? 30_000;
-      entry.retryAt = permanent
-        ? Infinity
-        : Date.now() + Math.max(serverDelay, delay + Math.random() * 250);
+      // Never final, only not before one of the sources may be asked again.
+      entry.retryAt = Math.max(
+        Date.now() + Math.max(serverDelay, delay + Math.random() * 250),
+        Number.isFinite(sourceReady) ? sourceReady : 0
+      );
       emit(entry, { ...entry.snapshot, error: true });
       scheduleRetry(entry);
     } else if (blob) {
@@ -485,14 +490,16 @@ subscribePackMedia(() => {
   });
 });
 if (typeof window !== 'undefined') {
-  const resume = () =>
+  const resume = () => {
+    if (online() && foreground()) forgetPackFailures();
     resources.forEach((entry) => {
-      if (online() && foreground() && Number.isFinite(entry.retryAt)) {
+      if (online() && foreground()) {
         entry.retryAt = 0;
         entry.signature = undefined;
       }
       drive(entry);
     });
+  };
   window.addEventListener('online', resume);
   window.addEventListener('offline', resume);
   document.addEventListener('visibilitychange', resume);

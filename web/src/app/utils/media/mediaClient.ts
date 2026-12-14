@@ -182,6 +182,33 @@ export const nativeWithin = (src: string, maxBytes: number): string => {
   }
 };
 
+/** The query parameters of the two below (`backend/host-tauri/src/media.rs`). */
+const PACK = 'pack';
+const KEPT = 'kept';
+
+/**
+ * `src` as a picture an emoji or sticker pack offers: the apps' backend then
+ * serves it also when a sticker message that held it was deleted.
+ */
+export const nativeFromPack = (src: string): string => {
+  if (!isNativeMediaSrc(src)) return src;
+  const url = new URL(src);
+  url.searchParams.set(PACK, 'true');
+  return url.href;
+};
+
+/**
+ * The address at which the apps' backend answers `src` from what it keeps on
+ * this device, never from the homeserver, and 404 when it keeps nothing;
+ * undefined where no such backend serves it.
+ */
+export const nativeKept = (src: string): string | undefined => {
+  if (!isNativeMediaSrc(src)) return undefined;
+  const url = new URL(src);
+  url.searchParams.set(KEPT, 'true');
+  return url.href;
+};
+
 const asksWithin = (src: string): boolean => {
   try {
     return new URL(src).searchParams.has(WITHIN);

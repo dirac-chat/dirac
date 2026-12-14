@@ -1629,6 +1629,34 @@ async fn the_server_makes_thumbnails_of_encrypted_pictures() {
             .unwrap();
         assert_eq!(shown.status(), 200, "before the deletion: {address}");
     }
+    let status = async |address: String| {
+        client
+            .get(running.url(&format!(
+                "/_dirac/media/{account}/encrypted/{server_name}/{address}"
+            )))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    // What is kept here is answered without the homeserver, and what is not
+    // is not fetched for it.
+    assert_eq!(
+        status(format!("{media_id}?file={encoded}&kept=true")).await,
+        200
+    );
+    let mut unseen = file.clone();
+    unseen["url"] = json!(format!("mxc://{server_name}/neverfetched"));
+    let unseen = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        serde_json::to_vec(&unseen).unwrap(),
+    );
+    assert_eq!(
+        status(format!("neverfetched?file={unseen}&kept=true")).await,
+        404
+    );
     let seen = tab
         .subscribe(Some(&me), "timeline", live_timeline(&room_id), None)
         .await;
@@ -1664,6 +1692,12 @@ async fn the_server_makes_thumbnails_of_encrypted_pictures() {
             .unwrap();
         assert_eq!(gone.status(), 410, "after the deletion: {address}");
     }
+    // A pack that offers the same picture still shows it, fetched for that
+    // and not kept again.
+    assert_eq!(
+        status(format!("{media_id}?file={encoded}&pack=true")).await,
+        200
+    );
     let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
         let state = prefetch_state(&mut tab).await;

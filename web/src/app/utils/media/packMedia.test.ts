@@ -21,6 +21,9 @@ import {
 import { inspectPackMedia } from './inspectPackMedia';
 import { mergePackMediaInfo } from './mergePackMediaInfo';
 import { MATRIX_IMAGE_ANIMATED_PROPERTY_NAME } from '../../../types/matrix/common';
+import { packSourceWait } from './loadPackMediaDisplay';
+import { PackMediaLoadError } from './packMediaTransfer';
+import { InvalidPackMediaError, PackMediaDecodeTimeoutError } from './validatePackMedia';
 
 test('pack targets respect overrides, both usage, and bounded DPR', () => {
   assert.deepEqual(packMediaTargets([ImageUsage.Emoticon]), { original: 256, preview: 128 });
@@ -188,4 +191,19 @@ test('optimization keeps extension metadata while replacing media-derived info',
   const retained = mergePackMediaInfo(existing, replacement, true);
   assert.equal(retained?.thumbnail_url, existing.thumbnail_url);
   assert.equal(existing.w, 1024);
+});
+
+test('no failure of a pack picture is final, and each waits longer than the last', () => {
+  const waits = (error: unknown) =>
+    Array.from({ length: 12 }, (_, i) => packSourceWait(error, i + 1));
+  [401, 403, 404, 410].forEach((status) => {
+    const refused = waits(new PackMediaLoadError('refused', status));
+    assert.equal(refused[0], 1000);
+    assert.ok(refused.every((wait) => wait <= 300_000));
+    assert.ok(refused.every((wait, i) => i === 0 || wait >= refused[i - 1]));
+  });
+  assert.equal(packSourceWait(new PackMediaLoadError('busy', 429, 7000), 1), 7000);
+  assert.ok(waits(new InvalidPackMediaError('broken')).every(Number.isFinite));
+  // A decode that took too long says nothing about the file.
+  assert.equal(packSourceWait(new PackMediaDecodeTimeoutError('slow'), 5), 1000);
 });

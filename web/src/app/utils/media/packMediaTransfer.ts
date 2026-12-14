@@ -65,16 +65,21 @@ export const transferPackMedia = (
   original: boolean,
   signal?: AbortSignal,
   maxBytes = Infinity,
-  automatic = false
+  automatic = false,
+  // Asks only for what the apps' backend keeps: no answer for a request that
+  // may go to the homeserver.
+  keptOnly = false
 ): Promise<Blob> => {
   if (signal?.aborted) return Promise.reject(new DOMException('Canceled', 'AbortError'));
   // A bounded automatic probe must not cancel/fail an explicit full preview.
-  const transferKey = JSON.stringify([key, maxBytes, automatic]);
+  const transferKey = JSON.stringify([key, maxBytes, automatic, keptOnly]);
   let entry = transfers.get(transferKey);
   if (entry?.controller.signal.aborted) {
     return entry.promise
       .catch(() => undefined)
-      .then(() => transferPackMedia(key, url, token, original, signal, maxBytes, automatic));
+      .then(() =>
+        transferPackMedia(key, url, token, original, signal, maxBytes, automatic, keptOnly)
+      );
   }
   if (!entry) {
     const controller = new AbortController();

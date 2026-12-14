@@ -98,6 +98,25 @@ impl Active {
         }
     }
 
+    /// What this device keeps for `request`, from the pre-fetch or the
+    /// account's media cache, never from the homeserver: `None` when it
+    /// keeps nothing.
+    pub(super) async fn kept_media(
+        &self,
+        request: &MediaRequestParameters,
+    ) -> Result<Option<Vec<u8>>> {
+        let request = &as_served(request);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(body) = self.prefetched(request).await? {
+            return Ok(Some(body));
+        }
+        self.client
+            .media()
+            .get_cached_media_content(request)
+            .await
+            .map_err(|e| BackendError::internal(format!("reading the media cache: {e}")))
+    }
+
     /// A file the send queue holds for a local echo, by the media ID of its
     /// local address, with its media type when the echo says it. Never asks
     /// the homeserver, which has no such file; a thumbnail of it is the file

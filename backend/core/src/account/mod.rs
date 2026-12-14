@@ -1340,6 +1340,17 @@ impl AccountBackend {
         async move { self.inner.bound(&bound).await?.media_content(request).await }
     }
 
+    /// What this device keeps for `request`, from the pre-fetch or the media
+    /// cache, without asking the homeserver: `None` when it keeps nothing.
+    /// Waits for a session that is still being restored.
+    pub fn kept_media<'a>(
+        &'a self,
+        request: &'a matrix_sdk::media::MediaRequestParameters,
+    ) -> impl std::future::Future<Output = Result<Option<Vec<u8>>>> + 'a {
+        let bound = self.inner.bind(None);
+        async move { self.inner.bound(&bound).await?.kept_media(request).await }
+    }
+
     /// What the account's media cache holds for `request`, without asking
     /// the homeserver: `None` when it holds nothing.
     pub fn cached_media<'a>(

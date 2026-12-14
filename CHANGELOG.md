@@ -6,6 +6,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - The search beside a room stays as it is while you write: your words, the results and your place in them. Before, after you opened a result, sending a message, "Jump to Latest", leaving a thread or opening a pinned message in that room closed the search, and opening a thread took its list back to the top.
 - The emoji and sticker pickers, the emoji suggestions while you type and the quick reactions always show their pictures, also with "Disable Media Auto Load" on. Before, they showed only names there, and nothing could load them.
+- With "Disable Media Auto Load" on, the desktop app shows the custom emoji and stickers in messages and reactions that it already has on your device, also after a restart. Before, it forgot them each time it started.
+- A custom emoji or sticker that your homeserver could not deliver for a moment appears as soon as it can. Before, its place stayed empty until you restarted Dirac.
+- Deleting a sticker you sent no longer takes its picture out of the sticker picker until the next restart.
 - On a phone, the "Connection Lost!" banner stands below the clock and the status icons, in one strip of its color, and the app begins right under it. Before, its text ran through the status bar, and an empty strip followed it.
 - Coming back to Dirac on a phone no longer shows "Connection Lost!" for a few seconds while the connection is fine. The banner comes only when the homeserver really does not answer.
 - A reply that was deleted while Dirac was away for long goes from the open thread too. Before, it could stay readable there.

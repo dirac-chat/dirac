@@ -457,6 +457,13 @@ pub(crate) struct MediaUrl {
     /// are served so that the media cache drops them when that event is
     /// deleted or the room left.
     pub owner: Option<MediaOwner>,
+    /// A picture an emoji or sticker pack offers (`pack`): it is the pack's
+    /// as well, so it is served also after a message that held it, a sticker
+    /// sent from that pack, was deleted.
+    pub pack: bool,
+    /// Only what this device keeps is wanted (`kept`): the
+    /// homeserver is not asked, and a file that is not kept is a 404.
+    pub kept: bool,
 }
 
 /// The `mxc://` address of a media source.
@@ -573,11 +580,15 @@ pub(crate) fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String>
         params.get("room").map(String::as_str),
         params.get("event").map(String::as_str),
     );
+    let set = |name: &str| params.get(name).is_some_and(|v| v == "true");
+    let (pack, kept) = (set("pack"), set("kept"));
     Ok(MediaUrl {
         account: account.clone(),
         request,
         within,
         owner,
+        pack,
+        kept,
     })
 }
 
@@ -1090,6 +1101,7 @@ pub(crate) async fn respond(
     // form and from every cache: nothing is kept of them in memory, and
     // they are not fetched again.
     if !queued_media(&media.request.source)
+        && !media.pack
         && backend.media_gone(&media.account, &media.request.source, media.owner.as_ref())
     {
         cache.forget_media(&media.account, mxc_of(&media.request.source));
@@ -1100,6 +1112,22 @@ pub(crate) async fn respond(
     // or canceled: it is neither kept in the shared cache nor by the
     // webview's.
     let queued = queued_media(&media.request.source);
+    if media.kept {
+        let body = match backend.kept_media(&media.account, &media.request).await {
+            Ok(Some(body)) => body,
+            Ok(None) => return failure(404, "not kept here"),
+            Err(error) => return failure(failure_status(&error), &error.message),
+        };
+        return if refuses_whole(head, range, body.len(), WHOLE_LIMIT) {
+            too_large(Some(body.len() as u64))
+        } else {
+            head_or_get(
+                head,
+                body_response(&body, range, decrypted || queued),
+                WEBVIEW_SKIPS_TO_RANGE,
+            )
+        };
+    }
     // Where memory is short, a file is read only up to what may be held of
     // it, and refused as too large beyond that.
     let cap = cap_for(
@@ -1423,6 +1451,19 @@ mod tests {
         assert!(room.owner.is_some_and(|owner| owner.event_id.is_none()));
         assert!(parse(file, None).unwrap().owner.is_none());
         assert!(parse(file, Some("room=pictures")).unwrap().owner.is_none());
+    }
+
+    #[test]
+    fn an_address_says_it_is_for_a_pack_or_only_for_what_is_kept() {
+        let file = "/%40ann%3Aexample.org/thumbnail/example.org/abc";
+        let asked = |query| {
+            let url = parse(file, Some(query)).unwrap();
+            (url.pack, url.kept)
+        };
+        assert_eq!(asked("width=64&height=64"), (false, false));
+        assert_eq!(asked("width=64&height=64&pack=true"), (true, false));
+        assert_eq!(asked("width=64&height=64&kept=true"), (false, true));
+        assert_eq!(asked("width=64&height=64&pack=no&kept="), (false, false));
     }
 
     #[test]

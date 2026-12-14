@@ -1,5 +1,5 @@
 /* eslint-disable no-await-in-loop, no-restricted-syntax, no-continue, no-void, no-nested-ternary */
-import { MediaClient } from './mediaClient';
+import { MediaClient, nativeFromPack, nativeKept } from './mediaClient';
 import type { PackImage } from '../../plugins/custom-emoji/types';
 import { packMediaSources, packIsAnimated } from './packMediaSource';
 import { inspectAnimatedImageBytes, isPathologicalResolution } from './animatedImage';
@@ -11,7 +11,7 @@ import {
   invalidateCachedMedia,
 } from '../media-cache';
 import { mxcUrlToHttp } from '../matrix';
-import { packMediaGeneration } from './packMediaRegistry';
+import { getRegisteredPackMedia, packMediaGeneration } from './packMediaRegistry';
 import { validatePackMedia, InvalidPackMediaError, packBlobDimensions } from './validatePackMedia';
 import {
   packClientScope,
@@ -20,7 +20,32 @@ import {
   transferPackMedia,
 } from './packMediaTransfer';
 
-const failedSources = new Map<string, { until: number; error: unknown }>();
+type FailedSource = { until: number; error: unknown; failures: number };
+const failedSources = new Map<string, FailedSource>();
+const MINUTE = 60_000;
+// No failure is final: a homeserver refuses or misses a picture for a while
+// (it restarts, its session check stumbles, the other server is out of reach)
+// and has it later. A refusal is asked about again soon, then ever more
+// rarely. A body that is no picture was transferred whole, so it waits longer.
+const REFUSED_WAITS = [1000, 3000, 10_000, 30_000, 2 * MINUTE, 5 * MINUTE];
+const INVALID_WAITS = [30_000, 5 * MINUTE, 30 * MINUTE, 120 * MINUTE];
+export const packSourceWait = (error: unknown, failures: number): number => {
+  const step = (waits: number[]) => waits[Math.min(failures, waits.length) - 1];
+  if (error instanceof PackMediaTooLargeError) return 5 * MINUTE;
+  if (error instanceof InvalidPackMediaError) return step(INVALID_WAITS);
+  if (!(error instanceof PackMediaLoadError)) return 1000;
+  const wait = [401, 403, 404, 410].includes(error.status ?? 0) ? step(REFUSED_WAITS) : 1000;
+  return Math.max(wait, error.retryAfter);
+};
+/**
+ * Forgets the waits of refused and failed requests, as when the device is
+ * online again. Bodies that are no pictures or too large keep theirs.
+ */
+export const forgetPackFailures = () =>
+  failedSources.forEach(({ error }, key) => {
+    if (!(error instanceof InvalidPackMediaError || error instanceof PackMediaTooLargeError))
+      failedSources.delete(key);
+  });
 const diskReads = new Map<string, Promise<Blob | undefined>>();
 // Blob identity and the session-scoped source key deduplicate persistence when
 // a later consumer makes an already-loaded image eligible for the disk cache.
@@ -58,7 +83,8 @@ export type PackDisplayOptions = {
   signal?: AbortSignal;
   isCancelled?: () => boolean;
   onPreview?: (blob: Blob) => void;
-  onFailure?: (error: unknown) => void;
+  /** A source failed, or still waits after it did; `until` is when it may be asked again. */
+  onFailure?: (error: unknown, until: number) => void;
 };
 
 export const loadPackMediaDisplay = async (
@@ -90,6 +116,7 @@ export const loadPackMediaDisplay = async (
       diskReads.clear();
       failedGeneration = generation;
     }
+    const offered = !!getRegisteredPackMedia(mxcUrl);
     const sources = packMediaSources(mxcUrl, info, size, animate).flatMap((source) => {
       let url = mxcUrlToHttp(
         mx,
@@ -105,7 +132,8 @@ export const loadPackMediaDisplay = async (
         parsed.searchParams.set('animated', String(animate));
         url = parsed.href;
       }
-      return [{ ...source, url, key: buildMediaCacheKey({ url, scope: packClientScope(mx) }) }];
+      const key = buildMediaCacheKey({ url, scope: packClientScope(mx) });
+      return [{ ...source, url: offered ? nativeFromPack(url) : url, key }];
     });
     type Source = (typeof sources)[number];
     const failureKey = (source: Source) => `${source.key}:${manual ? 'manual' : 'automatic'}`;
@@ -154,33 +182,20 @@ export const loadPackMediaDisplay = async (
     };
     const failure = (source: Source, error: unknown) => {
       if (cancelled()) return;
-      if (error instanceof PackMediaTooLargeError) {
-        failedSources.set(failureKey(source), { until: Date.now() + 300_000, error });
-        while (failedSources.size > 512) {
-          const oldest = failedSources.keys().next().value;
-          if (oldest === undefined) break;
-          failedSources.delete(oldest);
-        }
-        return;
-      }
-      if (error instanceof InvalidPackMediaError) {
-        invalidateCachedMedia(source.key);
-        if (persist) void removePackMedia(source.diskKey);
-      }
-      const status = error instanceof PackMediaLoadError ? error.status : undefined;
-      const delay =
-        status === 401 || status === 403
-          ? Infinity
-          : status === 404 || error instanceof InvalidPackMediaError
-          ? 300_000
-          : Math.max(1000, error instanceof PackMediaLoadError ? error.retryAfter : 0);
-      failedSources.set(failureKey(source), { until: Date.now() + delay, error });
+      const failures = (failedSources.get(failureKey(source))?.failures ?? 0) + 1;
+      const until = Date.now() + packSourceWait(error, failures);
+      failedSources.set(failureKey(source), { until, error, failures });
       while (failedSources.size > 512) {
         const oldest = failedSources.keys().next().value;
         if (oldest === undefined) break;
         failedSources.delete(oldest);
       }
-      options.onFailure?.(error);
+      if (error instanceof PackMediaTooLargeError) return;
+      if (error instanceof InvalidPackMediaError) {
+        invalidateCachedMedia(source.key);
+        if (persist) void removePackMedia(source.diskKey);
+      }
+      options.onFailure?.(error, until);
     };
     const read = (source: Source) => {
       let pending = diskReads.get(source.key);
@@ -273,7 +288,25 @@ export const loadPackMediaDisplay = async (
           if (winner) return winner;
           continue;
         }
-        if (!allowNetwork) continue;
+        if (!allowNetwork) {
+          // What the apps' backend keeps of it costs no request: what was
+          // shown once stays, also after a restart and an update.
+          const kept = nativeKept(source.url);
+          if (!kept) continue;
+          const blob = await transferPackMedia(
+            source.key,
+            kept,
+            undefined,
+            source.original,
+            networkController.signal,
+            source.original ? originalLimit : Infinity,
+            true,
+            true
+          ).catch(() => undefined);
+          await accept(blob, source);
+          if (winner) return winner;
+          continue;
+        }
         if (
           source.original &&
           !manual &&
@@ -291,7 +324,8 @@ export const loadPackMediaDisplay = async (
           continue;
         const failed = failedSources.get(failureKey(source));
         if (!options.retry && failed && failed.until > Date.now()) {
-          if (!(failed.error instanceof PackMediaTooLargeError)) options.onFailure?.(failed.error);
+          if (!(failed.error instanceof PackMediaTooLargeError))
+            options.onFailure?.(failed.error, failed.until);
           continue;
         }
         const index = sources.indexOf(source);

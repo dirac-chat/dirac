@@ -245,6 +245,13 @@ pub struct MediaUrl {
     /// are served so that the media cache drops them when that event is
     /// deleted or the room left.
     pub owner: Option<MediaOwner>,
+    /// A picture an emoji or sticker pack offers (`pack`): it is the pack's
+    /// as well, so it is served also after a message that held it, a sticker
+    /// sent from that pack, was deleted.
+    pub pack: bool,
+    /// Only what this device keeps is wanted (`kept`): the
+    /// homeserver is not asked, and a file that is not kept is a 404.
+    pub kept: bool,
 }
 
 /// The `mxc://` address of a media source.
@@ -362,12 +369,16 @@ pub fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String> {
         params.get("room").map(String::as_str),
         params.get("event").map(String::as_str),
     );
+    let set = |name: &str| params.get(name).is_some_and(|v| v == "true");
+    let (pack, kept) = (set("pack"), set("kept"));
     Ok(MediaUrl {
         account: account.clone(),
         request,
         within,
         download,
         owner,
+        pack,
+        kept,
     })
 }
 
@@ -556,6 +567,7 @@ pub async fn respond(
     // every form and from every cache: nothing is kept of them in memory,
     // and they are not fetched again.
     if !queued(&media.request.source)
+        && !media.pack
         && backend.media_gone(&media.account, &media.request.source, media.owner.as_ref())
     {
         cache.forget_media(&media.account, mxc_of(&media.request.source));
@@ -566,6 +578,13 @@ pub async fn respond(
     }
     let decrypted = matches!(media.request.source, MediaSource::Encrypted(_));
     let queued = queued(&media.request.source);
+    if media.kept {
+        return match backend.kept_media(&media.account, &media.request).await {
+            Ok(Some(body)) => body_response(&body, range, decrypted || queued, head),
+            Ok(None) => failure(404, "not kept here"),
+            Err(error) => failure(failure_status(&error), &error.message),
+        };
+    }
     let note = async |backend: &Backend| {
         if let Some(owner) = &media.owner
             && !queued

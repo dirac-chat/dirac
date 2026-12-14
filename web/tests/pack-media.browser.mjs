@@ -20,6 +20,7 @@ let corruptThumbnail = false;
 let animatedResponses = false;
 let stillThumbnails = false;
 let failOriginal = false;
+let refuseAll = 0;
 await page.route('**/__media/**', async (route) => {
   const request = route.request();
   requests.push({
@@ -29,7 +30,8 @@ await page.route('**/__media/**', async (route) => {
   });
   const thumbnail = new URL(request.url()).searchParams.get('width');
   const animated = animatedResponses && !(thumbnail && stillThumbnails);
-  if (failThumbnail && thumbnail) await route.fulfill({ status: 404, body: 'No thumbnail' });
+  if (refuseAll) await route.fulfill({ status: refuseAll, body: 'Refused' });
+  else if (failThumbnail && thumbnail) await route.fulfill({ status: 404, body: 'No thumbnail' });
   else if (failOriginal && !thumbnail) await route.fulfill({ status: 404, body: 'No original' });
   else if (corruptThumbnail && thumbnail)
     await route.fulfill({ contentType: 'image/png', body: 'broken' });
@@ -328,6 +330,79 @@ try {
     (await page.locator('[data-drawer] button img').count()) > 20,
     'the picker showed placeholders with auto-load disabled'
   );
+  await run('setting', 'mediaAutoLoad', 'always');
+
+  // A refusal is not final: the homeserver may have the picture a moment
+  // later, and the placeholder gives way to it without a restart.
+  for (const status of [404, 403, 401]) {
+    await run('reset');
+    requests = [];
+    refuseAll = status;
+    await run('mountDrawer', 10);
+    for (let i = 0; i < 100 && requests.length < 10; i += 1) await page.waitForTimeout(50);
+    assert.ok(requests.length >= 10);
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('[data-drawer] button img').count(), 0);
+    refuseAll = 0;
+    await page
+      .waitForFunction(
+        () =>
+          new Set(
+            Array.from(document.querySelectorAll('[data-drawer] button img')).map((img) =>
+              img.closest('button').getAttribute('data-emoji-data')
+            )
+          ).size === 10,
+        { timeout: 15_000 }
+      )
+      .catch(() => undefined);
+    assert.ok(
+      (await page.locator('[data-drawer] button:has(img)').count()) === 10,
+      `pictures refused once with ${status} stayed placeholders`
+    );
+  }
+
+  // In the apps, with auto-load disabled, an emoji in a message or a reaction
+  // shows what the backend keeps on this device, and asks for nothing else.
+  await page.evaluate(() => {
+    Object.assign(window, {
+      __TAURI_INTERNALS__: { convertFileSrc: () => `${window.location.origin}/__media/` },
+    });
+  });
+  await run('setting', 'mediaAutoLoad', 'never');
+  await run('reset');
+  requests = [];
+  refuseAll = 404;
+  await run('mountMedia', 1, false);
+  for (let i = 0; i < 100 && !requests.length; i += 1) await page.waitForTimeout(50);
+  await page.waitForTimeout(1500);
+  assert.equal(await page.locator('#root img').count(), 0);
+  const askedKept = requests.length;
+  assert.ok(askedKept > 0, 'the backend was not asked for what it keeps');
+  assert.ok(askedKept <= 2, 'asked again and again for what is not kept');
+  refuseAll = 0;
+  await run('reset');
+  await run('mountMedia', 1, false);
+  await page.locator('#root img:not([data-pack-poster])').first().waitFor({ timeout: 10_000 });
+  assert.ok(
+    requests.every(({ url }) => new URL(url).searchParams.get('kept') === 'true'),
+    'auto-load is disabled and the homeserver was asked'
+  );
+  // A pack's own pictures are asked for as such: they stay when a sticker
+  // message that held one is deleted.
+  await run('reset');
+  requests = [];
+  await run('mountDrawer', 10);
+  for (let i = 0; i < 100 && requests.length < 10; i += 1) await page.waitForTimeout(50);
+  assert.ok(requests.length >= 10);
+  requests.forEach(({ url }) => {
+    const { searchParams } = new URL(url);
+    assert.equal(searchParams.get('pack'), 'true');
+    assert.equal(searchParams.get('kept'), null);
+  });
+  await run('reset');
+  await page.evaluate(() => {
+    Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+  });
   await run('setting', 'mediaAutoLoad', 'always');
   await page.setViewportSize({ width: 390, height: 844 });
   await run('reset');

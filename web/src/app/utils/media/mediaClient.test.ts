@@ -13,6 +13,8 @@ import {
   nativeDecryptingThumbnailSrc,
   nativeMediaSrc,
   nativePlayableSrc,
+  nativeFromPack,
+  nativeKept,
   nativeWithin,
   readWithin,
   resumeNativePlayer,
@@ -540,6 +542,26 @@ test("the apps' backend is asked to read no more of a preview than its limit", a
       assert.equal(response.status, MEDIA_TOO_LARGE);
     });
     assert.equal(asked.length, 1);
+  } finally {
+    globals.window = before;
+  }
+});
+
+test("only the apps' backend is asked for what it keeps, or for a pack's picture", () => {
+  const web = 'https://example.org/file?width=64';
+  assert.equal(nativeKept(web), undefined);
+  assert.equal(nativeFromPack(web), web);
+  const before = globals.window;
+  globals.window = {
+    __TAURI_INTERNALS__: {
+      convertFileSrc: (path, protocol) => `http://${protocol}.localhost/${path}`,
+    },
+  };
+  try {
+    const src = nativeMediaSrc(mx, 'mxc://example.org/smile') as string;
+    assert.equal(new URL(nativeKept(src) as string).searchParams.get('kept'), 'true');
+    assert.equal(new URL(nativeFromPack(src)).searchParams.get('pack'), 'true');
+    assert.equal(nativeKept(web), undefined);
   } finally {
     globals.window = before;
   }

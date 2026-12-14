@@ -286,6 +286,18 @@ impl Backend {
         account.media_content(request).await
     }
 
+    /// What this device keeps for `request` of an account, named by its MXID,
+    /// from the pre-fetch or the media cache, without asking the homeserver:
+    /// what a host that serves media by URL answers where only that is wanted.
+    pub async fn kept_media(
+        &self,
+        account: &str,
+        request: &matrix_sdk::media::MediaRequestParameters,
+    ) -> Result<Option<Vec<u8>>> {
+        let account = self.inner.account(Some(account))?;
+        account.kept_media(request).await
+    }
+
     /// What an account's media cache holds for `request`, named by its MXID,
     /// without asking the homeserver.
     pub async fn cached_media(
