@@ -1051,7 +1051,11 @@ const run = async () => {
     /mInputShown=true/.test((await phone.shell('dumpsys input_method')).toString());
   const composerEdges = () =>
     composer.evaluate((editor) => {
-      const { bottom } = document.getElementById('root').firstElementChild.getBoundingClientRect();
+      // The app's first element with a box of its own: what only groups the
+      // app under a banner has none.
+      let first = document.getElementById('root').firstElementChild;
+      while (getComputedStyle(first).display === 'contents') first = first.firstElementChild;
+      const { bottom } = first.getBoundingClientRect();
       // The phone's page reaches under the navigation bar and pads itself
       // clear of it.
       const page = document.querySelector('[data-testid="client-content"]');
@@ -1260,7 +1264,9 @@ const run = async () => {
       // What the app draws its content in. On a phone the layers reach
       // under the bars and pad themselves clear of them: the rail's padding
       // box gives the top, the bottom and the left, the page's the right.
-      const whole = document.getElementById('root').firstElementChild.getBoundingClientRect();
+      let first = document.getElementById('root').firstElementChild;
+      while (getComputedStyle(first).display === 'contents') first = first.firstElementChild;
+      const whole = first.getBoundingClientRect();
       const rail = document.querySelector('[data-testid="client-rail"]');
       const page = document.querySelector('[data-testid="client-content"]');
       let app = { top: whole.top, bottom: whole.bottom, left: whole.left, right: whole.right };
