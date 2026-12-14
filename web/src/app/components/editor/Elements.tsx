@@ -149,6 +149,7 @@ function RenderEmoticonElement({
       >
         {element.key.startsWith('mxc://') ? (
           <PackMedia
+            asked
             className={css.EmoticonImg}
             mxc={element.key}
             size={64}

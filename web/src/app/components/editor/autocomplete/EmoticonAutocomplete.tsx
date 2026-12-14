@@ -96,6 +96,7 @@ export function EmoticonAutocomplete({
             before={
               isCustomEmoji ? (
                 <PackMedia
+                  asked
                   interactive={false}
                   mxc={key}
                   size={32}

@@ -30,7 +30,7 @@ export function Preview({ previewAtom }: PreviewProps) {
           justifyContent="Center"
         >
           {key.startsWith('mxc://') ? (
-            <PackMedia className={css.PreviewImg} mxc={key} size={32} alt={shortcode} />
+            <PackMedia asked className={css.PreviewImg} mxc={key} size={32} alt={shortcode} />
           ) : (
             key
           )}

@@ -64,6 +64,7 @@ export function ToolbarReactions({
           >
             {isCustom ? (
               <PackMedia
+                asked
                 interactive={false}
                 roomId={roomId}
                 mxc={key}

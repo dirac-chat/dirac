@@ -312,6 +312,23 @@ try {
   await page.locator('img:not([data-pack-poster])').waitFor();
   animatedResponses = false;
   await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  // The pictures of a picker the user opened are asked for whatever the
+  // auto-load setting says: nothing there could load them otherwise.
+  await run('reset');
+  requests = [];
+  await run('setting', 'mediaAutoLoad', 'never');
+  await run('mountDrawer', 40);
+  await page
+    .waitForFunction(() => document.querySelectorAll('[data-drawer] button img').length > 20, {
+      timeout: 10_000,
+    })
+    .catch(() => undefined);
+  assert.ok(
+    (await page.locator('[data-drawer] button img').count()) > 20,
+    'the picker showed placeholders with auto-load disabled'
+  );
+  await run('setting', 'mediaAutoLoad', 'always');
   await page.setViewportSize({ width: 390, height: 844 });
   await run('reset');
   await run('mountPack');

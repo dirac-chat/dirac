@@ -123,6 +123,7 @@ export function ImageGroupIcon<T extends string>({
     <SidebarBtn active={active} id={id} label={label} onClick={onClick}>
       {mxc ? (
         <PackMedia
+          asked
           interactive={false}
           className={css.SidebarBtnImg}
           mxc={mxc}

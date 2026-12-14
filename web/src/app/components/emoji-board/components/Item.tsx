@@ -62,6 +62,7 @@ export function CustomEmojiItem({ image }: CustomEmojiItemProps) {
       data-emoji-shortcode={image.shortcode}
     >
       <PackMedia
+        asked
         interactive={false}
         mxc={image.url}
         info={image.info}
@@ -93,6 +94,7 @@ export function StickerItem({ image }: StickerItemProps) {
       data-emoji-shortcode={image.shortcode}
     >
       <PackMedia
+        asked
         interactive={false}
         mxc={image.url}
         info={image.info}

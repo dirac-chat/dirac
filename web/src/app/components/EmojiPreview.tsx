@@ -15,6 +15,7 @@ export function EmojiPreview({ emoji, shortcode, roomId }: EmojiPreviewProps) {
       <Box className={css.ImageSlot} alignItems="Center" justifyContent="Center" aria-hidden>
         {emoji.startsWith('mxc://') ? (
           <PackMedia
+            asked
             key={emoji}
             mxc={emoji}
             roomId={roomId}

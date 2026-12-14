@@ -139,6 +139,7 @@ export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
               >
                 {isCustom ? (
                   <PackMedia
+                    asked
                     interactive={false}
                     roomId={roomId}
                     mxc={key}

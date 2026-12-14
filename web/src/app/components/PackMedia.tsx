@@ -5,6 +5,8 @@ import * as css from './PackMedia.css';
 
 export type PackMediaProps = Omit<ImgHTMLAttributes<HTMLImageElement>, 'src'> & {
   interactive?: boolean;
+  /** Shown in something the user opened: asked for whatever the auto-load setting says. */
+  asked?: boolean;
   mxc: string;
   info?: PackImage['info'];
   size?: number;
@@ -19,6 +21,7 @@ export function PackMedia({
   roomId,
   alt,
   interactive = true,
+  asked,
   ...props
 }: PackMediaProps) {
   const [hovered, setHovered] = useState(false);
@@ -31,6 +34,7 @@ export function PackMedia({
     size,
     persist,
     roomId,
+    asked,
     previewAnimation: hovered || preview,
   });
   useEffect(() => {

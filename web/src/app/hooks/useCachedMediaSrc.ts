@@ -18,6 +18,12 @@ import {
 
 export { observeIntersection, selectCachedMediaSrc } from '../utils/media/packMediaVisibility';
 export type UseCachedMediaSrcOptions = {
+  /**
+   * The user opened what shows this picture to pick from it or look at it (a
+   * picker, a list of suggestions), so it is asked for whatever the auto-load
+   * setting says: that holds back what arrives without the user asking.
+   */
+  asked?: boolean;
   autoLoad?: boolean;
   mimeType?: string;
   eager?: boolean;
@@ -68,7 +74,7 @@ export const useCachedMediaSrc = (
   const [attempt, setAttempt] = useState(0);
   const manual = requested === mxcUrl && !!mxcUrl;
   const animate = !reduced || !!opts?.previewAnimation || manual;
-  const allowNetwork = (autoLoad && opts?.autoLoad !== false) || manual;
+  const allowNetwork = !!opts?.asked || (autoLoad && opts?.autoLoad !== false) || manual;
   const requestAnimation = !!opts?.previewAnimation && allowNetwork;
   const size = packSourceSize(
     opts?.size ?? 64,
