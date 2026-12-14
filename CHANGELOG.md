@@ -9,12 +9,12 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A reply that was deleted while Dirac was away for long goes from the open thread too. Before, it could stay readable there.
 - The Threads list goes on past the 30 newest threads: scroll down and the next ones come. A thread that someone just wrote in is always near the top, however old the message it began with; on some homeservers it could be missing.
 - The web client is a smaller download and takes less room in the browser.
-- On Windows and macOS, the browser tab that opens right after you trust Dirac's certificate uses HTTPS. Before, a browser that was already running could open it over HTTP, and only a tab opened later used HTTPS.
+- On Windows, the browser tab that opens right after you trust Dirac's certificate uses HTTPS. Before, a browser that was already running could open it over HTTP, and only a tab opened later used HTTPS.
 - "Check for Updates…" in the menu of the desktop app's tray icon, in Settings > About, and on macOS in the Dirac menu: it always answers, with the new version to install, with "Dirac is up to date", or with why it could not look.
 - The desktop app looks for updates while it runs too, every few hours and after the computer slept, not only when it starts. It asks once about each new version. One that you leave for later stays in the tray menu as "Install Update…" until you install it.
 - When an update could not be downloaded or installed, the desktop app says so and why. Before, nothing happened.
-- Choosing Open in Browser again while Windows or macOS still asks you to trust Dirac's certificate no longer asks you twice. Your browser opens once, after your answer.
-- On macOS 15 and older, where Safari cannot open Dirac's browser tabs, Dirac now says so when Safari is the default browser, instead of opening a tab that cannot load. Chrome, Edge and Firefox open them there.
+- Choosing Open in Browser again while Windows still asks you to trust Dirac's certificate no longer asks you twice. Your browser opens once, after your answer.
+- On macOS 15 and older, where Safari cannot open Dirac's browser tabs, Dirac now says so when Safari is the default browser, instead of opening a tab that cannot load.
 - When Open in Browser in the tray menu cannot open your browser, Dirac's window says why.
 
 ## [v2.0.0-alpha.6] - 2026-12-13
