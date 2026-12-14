@@ -20355,6 +20355,34 @@ async fn unread_counts_outlast_a_restart_offline() {
     })
     .await;
 
+    // A message read first: in a room never read, Synapse counts the
+    // invitation too, once its counts are summed up (every half minute).
+    let first = there
+        .request::<p::RawRequest>(
+            Some(&friend),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-kept-first"
+                ),
+                query: None,
+                body: Some(json!({ "msgtype": "m.text", "body": "read before" })),
+            },
+        )
+        .await;
+    let first = first["event_id"].as_str().unwrap();
+    let _: Value = ui
+        .request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/read_markers"),
+                query: None,
+                body: Some(json!({ "m.fully_read": first, "m.read": first })),
+            },
+        )
+        .await;
+
     // Six messages and two mentions.
     let room = matrix_sdk::ruma::RoomId::parse(&room_id).unwrap();
     let written = dirac_core::test_hooks::hold_after_unread_count(&room, 8, 2);
@@ -30246,6 +30274,15 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
     let bob_phone = login(&mut phone, &homeserver, bob_account).await;
     let phone_device = device_id_of(&mut phone, &bob_phone).await;
     until_devices_changed(&traffic, &bob, changes).await;
+    let session = phone
+        .subscribe::<p::SessionStream>(Some(&bob_phone), Empty {})
+        .await;
+    phone
+        .wait(session, "the phone's first sync", |r| {
+            (r.value["roomListLoaded"] == true).then_some(())
+        })
+        .await;
+    phone.unsubscribe(session);
     let phone_timeline = phone
         .subscribe::<p::Timeline>(Some(&bob_phone), live_timeline(&room_id))
         .await;

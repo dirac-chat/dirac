@@ -460,7 +460,14 @@ async fn a_direct_chat_is_read_at_once_whatever_is_newest() {
     let before = chat.text(&other, "before the thread").await;
     chat.read("before the thread", true).await;
     chat.say(&other, reply("in the thread")).await;
-    super::pump_for(&mut chat.ui, Duration::from_secs(2)).await;
+    // Here, or the mark is made before it and rightly leaves it unread.
+    let rooms = chat.rooms;
+    chat.ui
+        .wait(rooms, "the reply in the thread to count", |r| {
+            (r.keyed[&room_id]["unread"]["messages"] == 1).then_some(())
+        })
+        .await;
+    super::pump_for(&mut chat.ui, Duration::from_secs(1)).await;
     chat.mark("mark: a thread reply last").await;
     let row = chat.newest(theirs).unwrap();
     if row["eventId"] != before.as_str()
