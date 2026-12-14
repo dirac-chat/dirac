@@ -391,6 +391,11 @@ commands! {
     /// Whether a pending alert's room is still joined and the event has
     /// not been read or redacted since sync announced it.
     "notifications.canDeliver" => NotificationsCanDeliver(CanDeliverParams) -> bool, Account;
+    /// The room a window has in front of the user. The window says it when
+    /// it changes and every half minute while it holds (it counts for little
+    /// longer), and takes it back when it ends. The account's other devices
+    /// hear of it and stay silent for what comes there, read or not.
+    "notifications.inFront" => NotificationsInFront(InFrontParams) -> (), Account;
     /// The messages this device's rules count as unread notifications, in
     /// rooms the account is in and has not muted, among the events held
     /// here: what the room list counts, one message at a time, as each

@@ -5,11 +5,13 @@
 //! are reading on another, so it waits a moment for that device's read
 //! receipt before it alerts: only in a room where another device of the
 //! account showed the user lately ([`RECENT`]), by a receipt or a message of
-//! the account's that this device did not send. Anywhere else nothing waits.
+//! the account's that this device did not send, or by saying so. Anywhere
+//! else nothing waits.
 //!
 //! The evidence only ever decides whether to wait. What silences an alert is
-//! that the account has read the message (`ledger::notification_judged`), or
-//! that the account is typing in the room on another device as it comes.
+//! that the account has read the message (`ledger::notification_judged`),
+//! that the account is typing in the room on another device as it comes, or
+//! that another device says it came in front of the user there (`in_front`).
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -28,6 +30,8 @@ use matrix_sdk::{
     sync::JoinedRoomUpdate,
 };
 use serde::{Deserialize, Serialize};
+
+mod in_front;
 
 use super::{Active, ledger::held_notification_was_read, pushed::Order};
 use crate::host::Host;
@@ -79,6 +83,10 @@ pub(crate) struct Elsewhere {
     loaded: tokio::sync::Mutex<bool>,
     /// The alerts that wait, so that a room's stay in order.
     order: Arc<Order>,
+    /// Another device said something of what is in front of the user.
+    said: tokio::sync::Notify,
+    /// One write at a time of what this device says of it.
+    writing: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -92,6 +100,8 @@ struct State {
     typing: HashMap<OwnedRoomId, u64>,
     /// When this backend last told a room that the user types.
     typed_here: HashMap<OwnedRoomId, u64>,
+    /// What is in front of the user, here and on other devices.
+    in_front: in_front::InFront,
 }
 
 /// How long a typing notice counts without a newer one: what homeservers
@@ -106,6 +116,8 @@ impl Elsewhere {
             state: Mutex::default(),
             loaded: Default::default(),
             order: Default::default(),
+            said: Default::default(),
+            writing: Default::default(),
         }
     }
 
@@ -116,6 +128,7 @@ impl Elsewhere {
         {
             let mut state = self.state.lock().unwrap();
             state.here.insert(room_id.to_owned(), now);
+            Self::signed(&mut state, room_id, now);
             state.wrote.retain(|w| w.event_id != event_id);
             state.wrote.push_back(Wrote {
                 event_id: event_id.to_owned(),
@@ -225,7 +238,8 @@ impl Elsewhere {
     fn lately(&self, room_id: &RoomId, windows: bool, now: u64) -> bool {
         let state = self.state.lock().unwrap();
         let is = |at: Option<&u64>| at.is_some_and(|at| recent(*at, now));
-        is(state.seen.get(room_id)) || windows && is(state.here.get(room_id))
+        is(state.seen.get(room_id))
+            || windows && (is(state.here.get(room_id)) || state.in_front.shows(room_id, now))
     }
 
     /// Whether this device wrote the read of this event.
@@ -345,23 +359,58 @@ impl Active {
         waiting: &Waiting,
     ) -> bool {
         waiting.place.turn(None).await;
+        let room_id = room.room_id();
+        let there = || {
+            let now = now_ms();
+            self.elsewhere.types_elsewhere(room_id, now)
+                || event
+                    .event_id()
+                    .is_some_and(|id| self.elsewhere.in_front_elsewhere(room_id, id))
+                // Of several windows on this backend, the one the user is at
+                // is silent, and so are the others.
+                || self.shown_in_windows() > 1
+                    && !in_front::rings(event)
+                    && self.elsewhere.in_front_here(room_id, now)
+        };
+        self.until_read(room, event, waiting.deadline, &there).await
+    }
+
+    /// Waits until the account has read the event, or `there` says so, but
+    /// no longer than `deadline`; says whether.
+    async fn until_read(
+        &self,
+        room: &Room,
+        event: &TimelineEvent,
+        deadline: Instant,
+        there: &impl Fn() -> bool,
+    ) -> bool {
         let mut updates = self.client.subscribe_to_room_updates(room.room_id());
         loop {
+            // Before the look, so that nothing said after it is missed.
+            let said = self.elsewhere.said.notified();
+            tokio::pin!(said);
+            said.as_mut().enable();
             {
                 let _applied = self.client.hold_applied_sync().await;
                 if held_notification_was_read(room, event).await {
                     return true;
                 }
             }
-            if self.elsewhere.types_elsewhere(room.room_id(), now_ms()) {
+            if there() {
                 return true;
             }
-            let remaining = waiting.deadline.saturating_duration_since(Instant::now());
+            let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return false;
             }
             // A missed update is only looked for again.
-            let _ = matrix_sdk::timeout::timeout(updates.recv(), remaining).await;
+            let changed = async {
+                tokio::select! {
+                    _ = updates.recv() => {},
+                    () = said => {},
+                }
+            };
+            let _ = matrix_sdk::timeout::timeout(changed, remaining).await;
         }
     }
 

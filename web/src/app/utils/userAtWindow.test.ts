@@ -9,7 +9,7 @@ after(() => {
   Reflect.deleteProperty(globalThis, 'window');
 });
 
-test('a window without input for ten minutes has nobody at it, until the next input', async () => {
+test('a window without input for half an hour has nobody at it, until the next input', async () => {
   let at = 1_000_000;
   Date.now = () => at;
   const { AWAY_AFTER_MS, onUserReturn, userAtWindow } = await import('./userAtWindow');
@@ -31,4 +31,33 @@ test('a window without input for ten minutes has nobody at it, until the next in
   at += AWAY_AFTER_MS;
   target.dispatchEvent(new Event('focus'));
   assert.equal(returns, 1);
+});
+
+test('a window is in front while it has the focus and somebody at it', async () => {
+  let at = 900_000_000;
+  let focus = true;
+  let visibilityState = 'visible';
+  Date.now = () => at;
+  Object.assign(globalThis, {
+    document: {
+      hasFocus: () => focus,
+      get visibilityState() {
+        return visibilityState;
+      },
+    },
+  });
+  const { windowInFront } = await import('./userAtWindow');
+  target.dispatchEvent(new Event('pointerdown'));
+  assert.equal(windowInFront(), true);
+  at += 20 * 60_000;
+  assert.equal(windowInFront(), true, 'somebody reads along');
+  focus = false;
+  assert.equal(windowInFront(), false, 'another window is in front');
+  focus = true;
+  visibilityState = 'hidden';
+  assert.equal(windowInFront(), false);
+  visibilityState = 'visible';
+  at += 10 * 60_000;
+  assert.equal(windowInFront(), false, 'left open with nobody there');
+  Reflect.deleteProperty(globalThis, 'document');
 });

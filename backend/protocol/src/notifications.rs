@@ -90,6 +90,19 @@ pub struct CanDeliverParams {
     pub event_id: String,
 }
 
+/// Which room a window has in front of the user: shown, in focus, and
+/// somebody at it.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InFrontParams {
+    /// Names the window among those of the backend.
+    pub window: String,
+    /// None: no room, or nobody at the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub room_id: Option<String>,
+}
+
 /// What a notifier took for good: notifications by event ID, verification
 /// requests by flow ID (among `eventIds`), and `readElsewhere` values by
 /// `seq`.

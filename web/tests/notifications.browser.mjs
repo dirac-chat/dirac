@@ -4,8 +4,8 @@
 // click opens the room at the message in the account it was for,
 // an invitation is announced, a message written before an invitation was
 // accepted is not announced after it, what the account reads on another
-// device is neither announced nor left on the screen, two tabs announce an
-// event once, the tab's icon follows the unread state, and a notification
+// device is neither announced nor left on the screen, nor is what comes in
+// the room they have in front of them there, two tabs announce an event once, the tab's icon follows the unread state, and a notification
 // shows the avatar of its chat or room, also when that comes late. It needs
 // what the `app` suite needs, and four accounts.
 //
@@ -14,7 +14,7 @@
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
+import { device, eventually, goOnUnverified, png, say } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -364,6 +364,81 @@ const run = async (context, page) => {
     assert.equal(await announced(eventId), 0, 'announced while the user chats at another device');
   }
   assert.equal((await recorded(page)).sounds.length, heard);
+  // What that window does not read is in front of the user there too: an
+  // answer in a thread to what they just wrote, and what comes while they
+  // look at older messages. In a room and in a direct chat, of this step's
+  // own: the answers stay unread in their threads.
+  const study = await friend.createRoom({
+    name: 'Study',
+    preset: 'private_chat',
+    invite: [me.userId, stranger.userId],
+  });
+  const den = await friend.createRoom({
+    name: 'Den',
+    preset: 'trusted_private_chat',
+    is_direct: true,
+    invite: [me.userId],
+  });
+  for (const room of [study, den]) {
+    // Before the account joins, and so not announced.
+    for (let i = 0; i < 40; i += 1) await friend.send(room, `of old ${i}`);
+    await me.join(room);
+    await desk.locator(`[data-room-id="${room}"]`).waitFor(PATIENCE);
+  }
+  // Not the sounds of the two invitations.
+  await page.waitForTimeout(2000);
+  const heardHere = (await recorded(page)).sounds.length;
+  const inFront = [];
+  for (const [room, path] of [
+    [study, 'home'],
+    [den, 'direct'],
+  ]) {
+    await desk.goto(`${base}/#/${path}/${encodeURIComponent(room)}/`);
+    await deskRows.getByText('of old 39', { exact: true }).waitFor(PATIENCE);
+    await say(desk, `my question in ${path}`);
+    const question = await eventually(
+      async () => (await me.latest(room, 10)).find((event) => event.sender === me.userId)?.event_id,
+      PATIENCE
+    );
+    // Sooner than this nobody answers what somebody just wrote.
+    await page.waitForTimeout(1000);
+    const names = { 'm.mentions': { user_ids: [me.userId] } };
+    const answer = (body) =>
+      friend.sendEvent(room, 'm.room.message', {
+        ...names,
+        msgtype: 'm.text',
+        body,
+        'm.relates_to': {
+          rel_type: 'm.thread',
+          event_id: question,
+          is_falling_back: false,
+          'm.in_reply_to': { event_id: question },
+        },
+      });
+    for (const body of ['an answer in a thread', 'and another']) {
+      inFront.push([`${path}: ${body}`, await answer(body)]);
+      await page.waitForTimeout(2500);
+    }
+    await deskRows.hover();
+    await desk.mouse.wheel(0, -900);
+    await page.waitForTimeout(800);
+    for (const body of ['further down', 'further down still']) {
+      const content = { ...names, msgtype: 'm.text', body };
+      inFront.push([`${path}: ${body}`, await friend.sendEvent(room, 'm.room.message', content)]);
+      await page.waitForTimeout(2500);
+    }
+  }
+  await page.waitForTimeout(2000);
+  const loud = [];
+  for (const [what, eventId] of inFront) if (await announced(eventId)) loud.push(what);
+  assert.deepEqual(loud, [], 'announced though in front of the user at another device');
+  for (const room of [study, den]) {
+    await me.post(`/rooms/${encodeURIComponent(room)}/leave`, {});
+    await page.locator(`[data-room-id="${room}"]`).waitFor({ state: 'detached', ...PATIENCE });
+  }
+  await desk.goto(`${base}/#/direct/${encodeURIComponent(chat)}/`);
+  await deskRows.getByText('talking 4').waitFor(PATIENCE);
+  assert.equal((await recorded(page)).sounds.length, heardHere);
   await desk.evaluate(() => {
     document.hasFocus = () => false;
     window.dispatchEvent(new Event('blur'));

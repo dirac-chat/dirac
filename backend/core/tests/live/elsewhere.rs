@@ -47,6 +47,87 @@ async fn types(ui: &mut Ui, account: &str, room: &str, typing: bool) {
     .await;
 }
 
+/// A window there says what the user has in front of them in it.
+async fn in_front(ui: &mut Ui, account: &str, room: Option<&str>) {
+    ui.request::<p::NotificationsInFront>(
+        Some(account),
+        p::notifications::InFrontParams {
+            window: "the one window".to_owned(),
+            room_id: room.map(ToOwned::to_owned),
+        },
+    )
+    .await;
+}
+
+/// Replies to `root`, the user's own message, in its thread: it names them, and
+/// the window that shows the room does not read it.
+async fn answer(ui: &mut Ui, from: &str, room: &str, root: &str, content: Value) -> String {
+    let focus = Focus::Thread {
+        root_id: root.to_owned(),
+    };
+    send_replying(ui, from, room, focus, Some(root.to_owned()), content).await
+}
+
+/// The caller rings the room, as a call that starts there does.
+async fn ring(caller: &OtherClient, room: &str) {
+    let put = matrix_sdk::reqwest::Method::PUT;
+    let device = caller
+        .ask(
+            matrix_sdk::reqwest::Method::GET,
+            "/account/whoami",
+            json!({}),
+        )
+        .await;
+    let device = device["device_id"].as_str().expect("a device");
+    let user = &caller.user_id;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let room = format!("/rooms/{}", enc(room));
+    let key = enc(&format!("_{user}_{device}_m.call"));
+    let state = format!("{room}/state/org.matrix.msc3401.call.member/{key}");
+    let member = json!({
+        "application": "m.call", "call_id": "", "scope": "m.room", "device_id": device,
+        "membershipID": format!("{user}:{device}"), "created_ts": now, "expires": 14_400_000,
+        "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+        "foci_preferred": [],
+    });
+    let member = caller.ask(put.clone(), &state, member).await;
+    let send = format!("{room}/send/org.matrix.msc4075.rtc.notification/ring-{now}");
+    let ring = json!({
+        "m.mentions": { "user_ids": [], "room": true }, "notification_type": "ring",
+        "m.relates_to": { "rel_type": "m.reference", "event_id": member["event_id"] },
+        "sender_ts": now, "lifetime": 60_000, "m.call.intent": "audio",
+    });
+    caller.ask(put, &send, ring).await;
+}
+
+/// A room of two, at the account's own notification rules.
+async fn talk(
+    sender: &mut Ui,
+    from: &str,
+    ui: &mut Ui,
+    me: &str,
+    direct: bool,
+    encrypted: bool,
+) -> String {
+    let mut request = json!({ "invite": [me], "is_direct": direct });
+    request["preset"] = json!("trusted_private_chat");
+    if encrypted {
+        request["initial_state"] = json!([{
+            "type": "m.room.encryption", "state_key": "",
+            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+        }]);
+    }
+    let room = sender
+        .request::<p::RoomCreate>(Some(from), CreateRoomParams { request })
+        .await
+        .room_id;
+    join(ui, me, &room).await;
+    room
+}
+
 /// How long after the homeserver took each of three messages the device
 /// alerted, the quickest: a loaded machine slows one, not all.
 async fn quickest(
@@ -386,6 +467,182 @@ async fn a_pushed_device_is_silent_for_a_room_the_user_is_in_on_another() {
     .await;
     eprintln!("left unread: the push takes {:?}", came.elapsed());
     assert_eq!(outcome, PushOutcome::Notified);
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop((ui, active_ui, sender_ui));
+    for backend in [backend, active, sender] {
+        backend.shutdown().await;
+    }
+    for dir in &dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// What comes in the room the user has in front of them on one device does
+/// not alert the device that syncs beside it, though nothing there reads it
+/// (a reply in a thread, a view scrolled up): at the default rules, in a
+/// room and a direct chat, encrypted and not. A call rings all the same, and
+/// once nobody is at that window, messages are told again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_syncing_device_is_silent_for_what_is_in_front_of_the_user_on_another() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let _turn = TURN.lock().await;
+    let dirs = ["front", "beside", "kim"].map(|n| data_dir(&format!("elsewhere-{n}")));
+    let active = start(&dirs[0]).await;
+    let idle = start(&dirs[1]).await;
+    let sender = start(&dirs[2]).await;
+    let (mut active_ui, mut ui, mut sender_ui) = (
+        Ui::connect(&active),
+        Ui::connect(&idle),
+        Ui::connect(&sender),
+    );
+    let me = login(&mut active_ui, &homeserver, &accounts[5]).await;
+    assert_eq!(login(&mut ui, &homeserver, &accounts[5]).await, me);
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    until_sync(&mut ui, &me, "running").await;
+    let n = notifier(&mut ui, &me).await;
+
+    for (direct, encrypted) in [(false, false), (true, false), (false, true), (true, true)] {
+        let what = format!("direct {direct}, encrypted {encrypted}");
+        let room = talk(&mut sender_ui, &kim, &mut ui, &me, direct, encrypted).await;
+        knows(&mut active_ui, &me, &room).await;
+        knows(&mut ui, &me, &room).await;
+        settle(&mut ui, Duration::from_secs(1)).await;
+        let root = send(&mut active_ui, &me, &room, text("what the user said")).await;
+        settle(&mut ui, Duration::from_secs(1)).await;
+
+        // Opened, and nothing of it read.
+        in_front(&mut active_ui, &me, Some(&room)).await;
+        let mut silent = Vec::new();
+        for (threaded, content) in [
+            (true, mention("in a thread", &me)),
+            (false, mention("by name", &me)),
+            (true, mention("there again", &me)),
+            (false, text("plain")),
+        ] {
+            silent.push(if threaded {
+                answer(&mut sender_ui, &kim, &room, &root, content).await
+            } else {
+                send(&mut sender_ui, &kim, &room, content).await
+            });
+            settle(&mut ui, Duration::from_millis(700)).await;
+        }
+        settle(&mut ui, SETTLED).await;
+        let heard = told(ui.replica(n.told), &[&room]);
+        let loud = silent.iter().filter(|id| heard.contains(id)).count();
+        assert_eq!(loud, 0, "{what}: alerted for some of {}", silent.len());
+
+        // A call rings here too, in front of them there or not.
+        if direct && !encrypted {
+            let incoming = ui.subscribe::<p::IncomingCalls>(Some(&me), Empty {}).await;
+            let caller = OtherClient::login(&homeserver, &accounts[4]).await;
+            ring(&caller, &room).await;
+            ui.wait(incoming, "the call to ring", |r| {
+                r.value
+                    .as_array()?
+                    .iter()
+                    .any(|ring| ring["roomId"] == room.as_str())
+                    .then_some(())
+            })
+            .await;
+            ui.unsubscribe(incoming);
+        }
+
+        // The user left that window.
+        in_front(&mut active_ui, &me, None).await;
+        settle(&mut ui, Duration::from_secs(1)).await;
+        let left = send(&mut sender_ui, &kim, &room, mention("gone?", &me)).await;
+        let sent = Instant::now();
+        ui.wait(n.told, "what came once they had left", |r| {
+            r.values
+                .iter()
+                .any(|v| v["eventId"] == left.as_str())
+                .then_some(())
+        })
+        .await;
+        eprintln!(
+            "{what}: {} silent, left unread told {:?} on",
+            silent.len(),
+            sent.elapsed()
+        );
+    }
+
+    drop((active_ui, ui, sender_ui));
+    for backend in [active, idle, sender] {
+        backend.shutdown().await;
+    }
+    for dir in &dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// The same of a device a push wakes, which has nothing but what it asks the
+/// homeserver for: in a room the user read or wrote nothing in lately.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pushed_device_is_silent_for_what_is_in_front_of_the_user_on_another() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let _turn = TURN.lock().await;
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let dirs = ["front-phone", "front-there", "front-kim"].map(data_dir);
+    let (backend, host) = start_with_host(&dirs[0]).await;
+    let active = start(&dirs[1]).await;
+    let sender = start(&dirs[2]).await;
+    let (mut ui, mut active_ui, mut sender_ui) = (
+        Ui::connect(&backend),
+        Ui::connect(&active),
+        Ui::connect(&sender),
+    );
+    let me = login(&mut ui, &homeserver, &accounts[5]).await;
+    login(&mut active_ui, &homeserver, &accounts[5]).await;
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    set_token(&mut ui, &me, &format!("{run}-key")).await;
+    let tag = kept_tag(&mut ui, &host, &me).await;
+    let mut n = notifier(&mut ui, &me).await;
+    let mut rooms = Vec::new();
+    for (direct, encrypted) in [(false, false), (true, false), (false, true), (true, true)] {
+        let room = talk(&mut sender_ui, &kim, &mut ui, &me, direct, encrypted).await;
+        knows(&mut active_ui, &me, &room).await;
+        knows(&mut ui, &me, &room).await;
+        rooms.push((room, format!("direct {direct}, encrypted {encrypted}")));
+    }
+    until_sync(&mut ui, &me, "running").await;
+    settle(&mut ui, Duration::from_secs(1)).await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &me, "idle").await;
+
+    for (room, what) in &rooms {
+        let root = send(&mut sender_ui, &kim, room, text("the start of it")).await;
+        push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, room, &root)).await;
+        in_front(&mut active_ui, &me, Some(room)).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        for threaded in [true, false] {
+            let content = mention(&format!("threaded {threaded}"), &me);
+            let id = if threaded {
+                answer(&mut sender_ui, &kim, room, &root, content).await
+            } else {
+                send(&mut sender_ui, &kim, room, content).await
+            };
+            let came = Instant::now();
+            let outcome =
+                push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, room, &id)).await;
+            eprintln!("{what}: the push takes {:?}", came.elapsed());
+            assert_eq!(outcome, PushOutcome::Nothing, "{what}");
+            assert!(!told(ui.replica(n.told), &[room]).contains(&id), "{what}");
+        }
+        in_front(&mut active_ui, &me, None).await;
+        let left = send(&mut sender_ui, &kim, room, mention("gone?", &me)).await;
+        let outcome =
+            push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, room, &left)).await;
+        assert_eq!(outcome, PushOutcome::Notified, "{what}: left");
+        n.ack(&mut ui).await;
+    }
 
     ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
         .await;

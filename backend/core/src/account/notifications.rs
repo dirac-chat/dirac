@@ -370,6 +370,9 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                         }
                         None => None,
                     };
+                    if notification.is_some() {
+                        active.tell_in_front(&room, &event);
+                    }
                     let notification = match (notification, active.waits_elsewhere(room.room_id()))
                     {
                         (Some(_), Some(waiting))
@@ -430,6 +433,7 @@ async fn announce_readable(active: &Arc<Active>, room: &Room, event: &TimelineEv
         judged_unless_unheard(active, event, None);
         return;
     };
+    active.tell_in_front(room, event);
     // The user may be reading the room on another device: told only once its
     // read had a moment to come, apart, so that no other room waits.
     if let Some(waiting) = active.waits_elsewhere(room.room_id()) {

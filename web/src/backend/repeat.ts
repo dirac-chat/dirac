@@ -112,6 +112,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'notifications.setRules': 'repeat',
   'notifications.muteRoom': 'repeat',
   'notifications.ack': 'repeat',
+  'notifications.inFront': 'repeat',
   'room.mentions': 'read',
   'room.mention': 'read',
   'room.mentionNames': 'read',

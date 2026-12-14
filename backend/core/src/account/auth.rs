@@ -3874,6 +3874,7 @@ impl Inner {
             active.clone(),
             client.subscribe_to_all_room_updates(),
         )));
+        active.elsewhere.follow(&client).await;
         let (live, handle) = notifications::live_updates(
             &client,
             active.sync.room_list_service().state(),

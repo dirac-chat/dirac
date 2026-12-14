@@ -352,6 +352,18 @@ async fn send_in(
     focus: Focus,
     content: Value,
 ) -> String {
+    send_replying(ui, account, room_id, focus, None, content).await
+}
+
+/// `send_in`, as a reply to the message `reply_to` names.
+async fn send_replying(
+    ui: &mut Ui,
+    account: &str,
+    room_id: &str,
+    focus: Focus,
+    reply_to: Option<String>,
+    content: Value,
+) -> String {
     let body = content["body"].as_str().unwrap().to_owned();
     // The sender's own device may hear of a room it just made a moment
     // after the homeserver made it.
@@ -379,7 +391,7 @@ async fn send_in(
             show_hidden: false,
             content,
             event_type: None,
-            reply_to: None,
+            reply_to,
             txn_id: None,
         },
     )

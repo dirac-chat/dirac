@@ -2193,9 +2193,10 @@ impl Active {
 
     /// Where the user was in the room on another device lately, waits for
     /// the read of the event there, until `deadline`: a small sync of its
-    /// own, which the homeserver answers as soon as a receipt comes. Says
-    /// whether the account has read the event by then. Nowhere else does
-    /// anything wait, and one that cannot be asked is told.
+    /// own, which the homeserver answers as soon as a receipt comes; or for
+    /// that device to say that it came in front of the user. Says whether
+    /// either was so by then. Nowhere else does anything wait, and one that
+    /// cannot be asked is told.
     async fn read_elsewhere_by(
         &self,
         room: &Room,
@@ -2203,7 +2204,19 @@ impl Active {
         fresh: &Room,
         deadline: Instant,
     ) -> bool {
+        let Some(event_id) = event.event_id() else {
+            return false;
+        };
+        let room_id = room.room_id();
+        let (there, said) = self
+            .elsewhere
+            .in_front_by(&fresh.client(), room_id, event_id)
+            .await;
+        if there {
+            return true;
+        }
         let lately = match self.elsewhere.lately_by_receipts(fresh).await {
+            _ if said => true,
             Some(lately) => lately,
             // None came: the user read nothing there yet, or reads there
             // this moment. Tuwunel's answer then has neither the receipt
@@ -2270,9 +2283,25 @@ impl Active {
             }
             false
         };
-        matrix_sdk::timeout::timeout(waiting, remaining)
+        // Or the other device says that it came in front of the user there.
+        let client = fresh.client();
+        let there = self
+            .elsewhere
+            .until_in_front_elsewhere(&client, room_id, event_id);
+        let either = async {
+            pin_mut!(waiting, there);
+            tokio::select! {
+                read = &mut waiting => {
+                    if !read {
+                        there.await;
+                    }
+                }
+                () = &mut there => {}
+            }
+        };
+        matrix_sdk::timeout::timeout(either, remaining)
             .await
-            .unwrap_or(false)
+            .is_ok()
     }
 
     async fn fetch_pushed(

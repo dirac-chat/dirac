@@ -20,7 +20,7 @@ const FIRST_MESSAGES_ACCOUNTS: std::ops::Range<usize> = 69..71;
 
 impl OtherClient {
     /// A request as another client makes it, which must succeed.
-    async fn ask(&self, method: Method, path: &str, body: Value) -> Value {
+    pub(super) async fn ask(&self, method: Method, path: &str, body: Value) -> Value {
         let answer = self
             .http
             .request(
