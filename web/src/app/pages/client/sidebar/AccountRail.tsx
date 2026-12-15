@@ -427,6 +427,7 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
             type="button"
             onClick={() => open({ kind: 'home' })}
             onContextMenu={homeMenu.onContextMenu}
+            data-touch-menu
             data-testid="account-home"
             aria-label={`${name}: Home`}
           >

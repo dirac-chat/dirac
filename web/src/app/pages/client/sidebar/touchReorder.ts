@@ -13,6 +13,8 @@
  *
  * Items carry `data-touch-reorder="<scope>"` (picked up and dropped on) or
  * `data-touch-target="<scope>"` (dropped on only), and `data-touch-key`.
+ * An item whose menu belongs to an element inside it marks that element with
+ * `data-touch-menu`.
  * The caller says what may be dropped where (`kinds`) and does the move
  * (`onDrop`), with what the mouse's drop does. Alt+ArrowUp and Alt+ArrowDown
  * move a focused item by keyboard (`onKeyboardMove`).
@@ -240,9 +242,11 @@ export const useTouchReorder = (options: TouchReorderOptions): void => {
       } else if (dropIt && current.lifted && !current.dragging) {
         // Held and let go where it was: the item's menu, as a long press
         // opened it before.
-        const box = current.source.getBoundingClientRect();
+        const menuOwner =
+          current.source.querySelector<HTMLElement>('[data-touch-menu]') ?? current.source;
+        const box = menuOwner.getBoundingClientRect();
         ownMenu = true;
-        current.source.dispatchEvent(
+        menuOwner.dispatchEvent(
           new MouseEvent('contextmenu', {
             bubbles: true,
             cancelable: true,

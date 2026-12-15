@@ -307,6 +307,23 @@ const run = async (page) => {
   await page.mouse.click(600, 450);
   console.log('CASE a long press let go opens the menu: pass');
 
+  // The same on an account's picture: the open account's, then the other's.
+  for (const { userId } of [me, other]) {
+    const picture = page.locator(
+      `[data-testid="account-group"][data-account="${userId}"] [data-touch-menu]`
+    );
+    await picture.scrollIntoViewIfNeeded();
+    await pickUp(picture);
+    await touch('touchEnd', []);
+    await page.getByText('Mark as Read', { exact: true }).first().waitFor(PATIENCE);
+    await page.keyboard.press('Escape');
+    await page.getByText('Mark as Read', { exact: true }).first().waitFor({
+      ...PATIENCE,
+      state: 'detached',
+    });
+  }
+  console.log("CASE a long press let go on an account's picture opens its menu: pass");
+
   // Keyboard: Alt+ArrowDown moves Alder below Dogwood.
   await space('Alder').focus();
   await page.keyboard.press('Alt+ArrowDown');

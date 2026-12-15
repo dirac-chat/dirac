@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- On a touch screen, holding an account's picture on the rail and letting go without moving it opens its menu, with Mark as Read, again. Since 2.0.0-alpha.5 nothing happened.
 - Delete Account, at the end of Settings > Account, deletes the account on its homeserver for good. Dirac first says what happens, lets you ask for your messages to be erased too, and asks for your password or your homeserver's sign-in if the homeserver wants them. Once the homeserver confirms the deletion, the account is removed from this device, even if the app is closed meanwhile; other accounts stay signed in. If the homeserver refuses, Dirac says so with its reason. If its answer does not come, Dirac says that it does not know whether the account was deleted, wherever it offers to remove the account and also after a restart, and lets you check again or log in again to find out before anything is removed. An account managed by a separate account service is deleted on that service's page, which Dirac opens.
 - Signing in and registering say that you agree to Dirac's Terms of Use, with a link to them; Settings > About links to them too.
 - Dirac sends your password or a login token to your homeserver only once: never again by itself when an answer is lost, and never on to another server it is redirected to. Once sent, your password no longer stays in the field where Dirac asked for it.

@@ -129,6 +129,7 @@ export function HomeTab({
             className={avatarClassName}
             outlined={!avatar}
             onContextMenu={handleContextMenu}
+            data-touch-menu
           >
             {avatar ?? <Icon src={Icons.Home} filled={homeSelected} />}
           </SidebarAvatar>
