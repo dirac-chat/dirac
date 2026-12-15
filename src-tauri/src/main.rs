@@ -17,13 +17,13 @@ mod media_permission;
 #[cfg(target_os = "macos")]
 mod menu;
 #[cfg(desktop)]
+mod message_box;
+#[cfg(desktop)]
 mod shell_notifications;
 #[cfg(desktop)]
 mod update;
 #[cfg(desktop)]
 mod update_checks;
-#[cfg(desktop)]
-mod update_dialog;
 #[cfg(desktop)]
 mod updates;
 #[cfg(windows)]

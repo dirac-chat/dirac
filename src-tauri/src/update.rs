@@ -33,7 +33,7 @@ pub(crate) trait Steps {
     /// Lets the windows take submissions again.
     fn release_submissions(&mut self);
     /// Asks whether to go on although that message is then lost.
-    fn confirm(&mut self) -> bool;
+    async fn confirm(&mut self) -> bool;
     /// Tells the person that the update is not installed now, and when it
     /// comes: at the next start, offered again or already installed.
     fn postponed(&mut self, outcome: &Outcome);
@@ -64,7 +64,7 @@ async fn may_close<S: Steps>(steps: &mut S, instead: &Outcome) -> bool {
         steps.postponed(instead);
         return false;
     };
-    if in_hand && !steps.confirm() {
+    if in_hand && !steps.confirm().await {
         steps.release_submissions();
         return false;
     }
@@ -150,7 +150,7 @@ mod tests {
             });
         }
 
-        fn confirm(&mut self) -> bool {
+        async fn confirm(&mut self) -> bool {
             self.steps.push("ask");
             self.answer
         }

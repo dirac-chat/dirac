@@ -1,17 +1,20 @@
-//! The questions and answers about updates. They do not stand in the way:
-//! over the main window while it is on screen, above it whatever else is in
-//! front, without disabling it, and without taking the keyboard from someone
-//! typing there unless they asked. Alone and in front when the user asked
-//! while the window is away.
+//! The desktop app's own message boxes: the questions and answers about
+//! updates, and those that answer something the user just did (closing the
+//! window, quitting while a message is being prepared, an update put off).
+//! They do not stand in the way: over the main window while it is on screen,
+//! above it whatever else is in front, without disabling it. A box that
+//! comes by itself does not take the keyboard from someone typing; one that
+//! answers the user does. While the window is away (minimized, in the tray)
+//! a box that answers the user comes alone and in front, never unseen.
 //!
 //! On Windows the dialog plugin's boxes have no owner, so they could open
 //! behind other windows and behind Dirac's own; with one, they would disable
 //! the window. Here the box gets the main window as its owner after it is
 //! made, which keeps it above that window and leaves the window enabled. On
-//! Linux the plugin's box is modal to the whole app and knows no window to
-//! stay with; here it stays with the main window and is not modal. On macOS
-//! the plugin's alert floats above every window without disabling any, and
-//! is kept.
+//! Linux the plugin's box is modal to the whole app, which then drops what
+//! is typed into it, and knows no window to stay with; here it stays with
+//! the main window and is not modal. On macOS the plugin's alert floats
+//! above every window without disabling any, and is kept.
 
 use tauri::AppHandle;
 
@@ -21,8 +24,11 @@ pub(crate) struct Question {
     pub(crate) title: String,
     pub(crate) message: String,
     pub(crate) warning: bool,
-    /// The buttons that take it and that leave it, or OK alone.
-    pub(crate) choice: Option<(String, String)>,
+    /// Its buttons, the default first; none for OK alone.
+    pub(crate) buttons: Vec<String>,
+    /// The update question or answer, which [`retell`] and [`raise`] address:
+    /// one at a time.
+    pub(crate) update: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,8 +40,9 @@ pub(crate) enum Manner {
     InFront,
 }
 
-/// Shows it and waits until it is closed: whether it was taken.
-pub(crate) async fn ask(app: &AppHandle, question: Question, manner: Manner) -> bool {
+/// Shows it and waits until it is closed: the button pressed, by its place
+/// in `buttons` (OK is 0), or none when it was closed otherwise.
+pub(crate) async fn ask(app: &AppHandle, question: Question, manner: Manner) -> Option<usize> {
     #[cfg(windows)]
     {
         let owner = match manner {
@@ -45,7 +52,8 @@ pub(crate) async fn ask(app: &AppHandle, question: Question, manner: Manner) -> 
         let take_focus = manner != Manner::Over { take_focus: false };
         tauri::async_runtime::spawn_blocking(move || win::run(&question, owner, take_focus))
             .await
-            .unwrap_or(false)
+            .ok()
+            .flatten()
     }
     #[cfg(target_os = "linux")]
     {
@@ -56,17 +64,20 @@ pub(crate) async fn ask(app: &AppHandle, question: Question, manner: Manner) -> 
                 Manner::Over { .. } => desktop::main_gtk_window(&shown_by),
                 Manner::InFront => None,
             };
-            gtk_box::show(parent, &question, manner, done);
+            gtk_box::show(parent, question, manner, done);
         });
         if shown.is_err() {
-            return false;
+            return None;
         }
-        answer.await.unwrap_or(false)
+        answer.await.ok().flatten()
     }
     #[cfg(target_os = "macos")]
     {
-        use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+        use tauri_plugin_dialog::{
+            DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+        };
         let _ = manner;
+        let buttons = question.buttons;
         let mut dialog = app
             .dialog()
             .message(question.message)
@@ -76,13 +87,42 @@ pub(crate) async fn ask(app: &AppHandle, question: Question, manner: Manner) -> 
             } else {
                 MessageDialogKind::Info
             });
-        if let Some((yes, no)) = question.choice {
-            dialog = dialog.buttons(MessageDialogButtons::OkCancelCustom(yes, no));
+        dialog = match buttons.as_slice() {
+            [] => dialog,
+            [ok] => dialog.buttons(MessageDialogButtons::OkCustom(ok.clone())),
+            [yes, no] => dialog.buttons(MessageDialogButtons::OkCancelCustom(
+                yes.clone(),
+                no.clone(),
+            )),
+            [yes, no, cancel, ..] => dialog.buttons(MessageDialogButtons::YesNoCancelCustom(
+                yes.clone(),
+                no.clone(),
+                cancel.clone(),
+            )),
+        };
+        let result =
+            tauri::async_runtime::spawn_blocking(move || dialog.blocking_show_with_result())
+                .await
+                .ok()?;
+        match result {
+            MessageDialogResult::Custom(label) => buttons.iter().position(|one| *one == label),
+            MessageDialogResult::Ok | MessageDialogResult::Yes => Some(0),
+            MessageDialogResult::No if buttons.len() > 1 => Some(1),
+            _ => None,
         }
-        tauri::async_runtime::spawn_blocking(move || dialog.blocking_show())
-            .await
-            .unwrap_or(false)
     }
+}
+
+/// [`ask`] for a box that answers what the user just did: over the window,
+/// with the keyboard, while the window is on screen; alone and in front
+/// while it is away.
+pub(crate) async fn ask_user(app: &AppHandle, question: Question) -> Option<usize> {
+    let manner = if desktop::main_window_on_screen(app) {
+        Manner::Over { take_focus: true }
+    } else {
+        Manner::InFront
+    };
+    ask(app, question, manner).await
 }
 
 /// The question that is open says this now. Where it cannot be changed (on
@@ -174,10 +214,10 @@ mod win {
 
     use super::Question;
 
-    const TAKE: i32 = 100;
-    const LEAVE: i32 = 101;
+    /// The first button's ID; the others follow.
+    const FIRST: i32 = 100;
 
-    /// The box that is open; 0 when none is.
+    /// The update box that is open; 0 when none is.
     static OPEN: AtomicIsize = AtomicIsize::new(0);
 
     thread_local! {
@@ -190,6 +230,8 @@ mod win {
         /// The main window's thread, whose input this thread shares while
         /// the box is being shown; 0 when it does not.
         static SHARING: Cell<u32> = const { Cell::new(0) };
+        /// Whether the box shown on this thread is the update box.
+        static UPDATE: Cell<bool> = const { Cell::new(false) };
     }
 
     fn wide(text: &str) -> Vec<u16> {
@@ -200,26 +242,20 @@ mod win {
         HWND(window as _)
     }
 
-    pub(super) fn run(question: &Question, owner: Option<isize>, take_focus: bool) -> bool {
+    pub(super) fn run(
+        question: &Question,
+        owner: Option<isize>,
+        take_focus: bool,
+    ) -> Option<usize> {
         let title = wide(&question.title);
         let message = wide(&question.message);
-        let labels = question
-            .choice
-            .as_ref()
-            .map(|(take, leave)| (wide(take), wide(leave)));
+        let labels: Vec<Vec<u16>> = question.buttons.iter().map(|one| wide(one)).collect();
         let buttons: Vec<TASKDIALOG_BUTTON> = labels
             .iter()
-            .flat_map(|(take, leave)| {
-                [
-                    TASKDIALOG_BUTTON {
-                        nButtonID: TAKE,
-                        pszButtonText: PCWSTR(take.as_ptr()),
-                    },
-                    TASKDIALOG_BUTTON {
-                        nButtonID: LEAVE,
-                        pszButtonText: PCWSTR(leave.as_ptr()),
-                    },
-                ]
+            .zip(FIRST..)
+            .map(|(label, id)| TASKDIALOG_BUTTON {
+                nButtonID: id,
+                pszButtonText: PCWSTR(label.as_ptr()),
             })
             .collect();
         let config = TASKDIALOGCONFIG {
@@ -241,7 +277,7 @@ mod win {
             pszContent: PCWSTR(message.as_ptr()),
             cButtons: buttons.len() as u32,
             pButtons: buttons.as_ptr(),
-            nDefaultButton: if buttons.is_empty() { IDOK.0 } else { TAKE },
+            nDefaultButton: if buttons.is_empty() { IDOK.0 } else { FIRST },
             pfCallback: Some(notified),
             ..Default::default()
         };
@@ -249,6 +285,7 @@ mod win {
         OWNER.set(owner.unwrap_or(0));
         QUIET.set(!take_focus);
         IN_FRONT.set(take_focus && owner.is_none());
+        UPDATE.set(question.update);
         // A box that must not take the keyboard is kept from being
         // activated as it is shown (a hook on this thread, the box's). Alone,
         // that left no window active at all, Windows having handed the
@@ -266,7 +303,7 @@ mod win {
                 }
             }
             unsafe { SetWindowsHookExW(WH_CBT, Some(activation), None, GetCurrentThreadId()) }
-                .inspect_err(|err| eprintln!("failed to keep the update box quiet: {err}"))
+                .inspect_err(|err| eprintln!("failed to keep the box quiet: {err}"))
                 .ok()
         };
         let mut pressed = 0;
@@ -275,12 +312,19 @@ mod win {
         if let Some(hook) = hook {
             let _ = unsafe { UnhookWindowsHookEx(hook) };
         }
-        OPEN.store(0, Ordering::SeqCst);
-        if let Err(err) = shown {
-            eprintln!("failed to show the update box: {err}");
-            return false;
+        if question.update {
+            OPEN.store(0, Ordering::SeqCst);
         }
-        pressed == TAKE || (buttons.is_empty() && pressed == IDOK.0)
+        if let Err(err) = shown {
+            eprintln!("failed to show the box: {err}");
+            return None;
+        }
+        if buttons.is_empty() {
+            return (pressed == IDOK.0).then_some(0);
+        }
+        usize::try_from(pressed - FIRST)
+            .ok()
+            .filter(|at| *at < buttons.len())
     }
 
     unsafe extern "system" fn notified(
@@ -293,7 +337,9 @@ mod win {
         match notification {
             // Made, not shown yet.
             TDN_CREATED => {
-                OPEN.store(window.0 as isize, Ordering::SeqCst);
+                if UPDATE.get() {
+                    OPEN.store(window.0 as isize, Ordering::SeqCst);
+                }
                 let owner = OWNER.get();
                 if owner != 0 {
                     unsafe { own(window, handle(owner)) };
@@ -311,7 +357,7 @@ mod win {
                     let _ = unsafe { SetForegroundWindow(window) };
                 }
             }
-            TDN_DESTROYED => OPEN.store(0, Ordering::SeqCst),
+            TDN_DESTROYED if UPDATE.get() => OPEN.store(0, Ordering::SeqCst),
             _ => {}
         }
         S_OK
@@ -432,14 +478,15 @@ mod gtk_box {
     use super::{Manner, Question};
 
     thread_local! {
+        /// The update box that is open, and whether it has an owner.
         static OPEN: RefCell<Option<(gtk::MessageDialog, bool)>> = const { RefCell::new(None) };
     }
 
     pub(super) fn show(
         parent: Option<gtk::ApplicationWindow>,
-        question: &Question,
+        question: Question,
         manner: Manner,
-        done: tokio::sync::oneshot::Sender<bool>,
+        done: tokio::sync::oneshot::Sender<Option<usize>>,
     ) {
         let owned = parent.is_some();
         let dialog = gtk::MessageDialog::new(
@@ -455,32 +502,41 @@ mod gtk_box {
         );
         dialog.set_title(&question.title);
         dialog.set_secondary_text(Some(&question.message));
-        match &question.choice {
-            Some((take, leave)) => {
-                dialog.add_button(take, gtk::ResponseType::Ok);
-                dialog.add_button(leave, gtk::ResponseType::Cancel);
-            }
-            None => {
-                dialog.add_button("OK", gtk::ResponseType::Ok);
-            }
+        let ok = ["OK".to_owned()];
+        let labels = if question.buttons.is_empty() {
+            &ok[..]
+        } else {
+            &question.buttons[..]
+        };
+        for (at, label) in (0u16..).zip(labels) {
+            dialog.add_button(label, gtk::ResponseType::Other(at));
         }
-        dialog.set_default_response(gtk::ResponseType::Ok);
+        dialog.set_default_response(gtk::ResponseType::Other(0));
         dialog.set_modal(false);
         let take_focus = manner != Manner::Over { take_focus: false };
         dialog.set_focus_on_map(take_focus);
         let done = Cell::new(Some(done));
+        let update = question.update;
         dialog.connect_response(move |dialog, response| {
             if let Some(done) = done.take() {
-                let _ = done.send(response == gtk::ResponseType::Ok);
+                let pressed = match response {
+                    gtk::ResponseType::Other(at) => Some(usize::from(at)),
+                    _ => None,
+                };
+                let _ = done.send(pressed);
             }
-            OPEN.with(|open| open.borrow_mut().take());
+            if update {
+                OPEN.with(|open| open.borrow_mut().take());
+            }
             unsafe { dialog.destroy() };
         });
         dialog.show_all();
         if take_focus {
             dialog.present();
         }
-        OPEN.with(|open| *open.borrow_mut() = Some((dialog, owned)));
+        if update {
+            OPEN.with(|open| *open.borrow_mut() = Some((dialog, owned)));
+        }
     }
 
     pub(super) fn retell(message: &str) {

@@ -14,9 +14,10 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
 use crate::{
-    desktop, update,
+    desktop,
+    message_box::{self, Manner, Question},
+    update,
     update_checks::{By, Checks, Choice, Item, Show, EVERY},
-    update_dialog::{self, Manner, Question},
 };
 
 /// The item in the tray menu, and in the app menu on macOS.
@@ -162,7 +163,7 @@ pub(crate) fn choose(app: &AppHandle) {
             let app = app.clone();
             tauri::async_runtime::spawn(async move { look(&app, By::User).await });
         }
-        Choice::Show => update_dialog::raise(app),
+        Choice::Show => message_box::raise(app),
         Choice::Restart => desktop::ask_to_restart(app),
         Choice::Nothing => {}
     }
@@ -243,7 +244,7 @@ async fn look(app: &AppHandle, by: By) {
         Show::Nothing => {}
         Show::Newer(_) => {
             if let Some(update) = app.state::<Updates>().found() {
-                update_dialog::retell(&app, prompt(&update));
+                message_box::retell(&app, prompt(&update));
             }
         }
         Show::Offer { asked, .. } => {
@@ -353,10 +354,11 @@ async fn offer(app: &AppHandle, manner: Manner) {
         title: "Update Available".to_owned(),
         message: prompt(&update),
         warning: false,
-        choice: Some(("Install".to_owned(), "Later".to_owned())),
+        buttons: vec!["Install".to_owned(), "Later".to_owned()],
+        update: true,
     };
     // It may stay open for days.
-    if !update_dialog::ask(app, question, manner).await {
+    if message_box::ask(app, question, manner).await != Some(0) {
         closed(app);
         return;
     }
@@ -408,9 +410,10 @@ async fn tell(app: &AppHandle, title: &str, message: String, warning: bool, mann
         title: title.to_owned(),
         message,
         warning,
-        choice: None,
+        buttons: Vec::new(),
+        update: true,
     };
-    update_dialog::ask(app, answer, manner).await;
+    message_box::ask(app, answer, manner).await;
 }
 
 /// Why it failed, for someone who does not read logs.
@@ -472,8 +475,8 @@ impl update::Steps for AppUpdate {
         );
     }
 
-    fn confirm(&mut self) -> bool {
-        desktop::confirm_losing_sends(&self.app, desktop::Leave::Restart)
+    async fn confirm(&mut self) -> bool {
+        desktop::confirm_losing_sends(&self.app, desktop::Leave::Restart).await
     }
 
     fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error> {

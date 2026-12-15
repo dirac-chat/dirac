@@ -231,10 +231,11 @@ const windows = () => {
       powershell(
         `$box = Boxes | Where-Object { $_.Current.Name -eq $given[0] } | Select-Object -First 1
          if (-not $box) { throw 'no such box' }
-         # A box that has just opened may not have them yet.
+         # A box that has just opened may not have them yet. UI Automation
+         # gives them now as the box's own, now as plain windows of theirs.
          $buttons = Await {
            $box.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) |
-             Where-Object { $_.Current.AutomationId -like 'CommandButton_*' }
+             Where-Object { $_.Current.AutomationId -like 'CommandButton_*' -or $_.Current.ClassName -eq 'Button' }
          } | Sort-Object { $_.Current.BoundingRectangle.X }
          if (-not $buttons) { throw 'no buttons in the box' }
          Press $(if ($given[1]) { @($buttons)[0] } else { @($buttons)[-1] }) $false`,

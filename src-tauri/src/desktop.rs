@@ -1,3 +1,4 @@
+use crate::message_box::{self, Question};
 use notify_rust::Notification;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,9 +18,6 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     App, AppHandle, Emitter, Manager, State, Url, WebviewUrl, WebviewWindowBuilder, Window,
     WindowEvent,
-};
-use tauri_plugin_dialog::{
-    DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
 
 #[cfg(target_os = "linux")]
@@ -313,11 +311,17 @@ pub fn tell_update_postponed(app: &AppHandle, installed: bool) {
     } else {
         "Dirac could not get ready to install the update now. It is offered again the next time Dirac starts."
     };
-    app.dialog()
-        .message(message)
-        .title("Update")
-        .kind(MessageDialogKind::Info)
-        .show(|_| {});
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let told = Question {
+            title: "Update".to_owned(),
+            message: message.to_owned(),
+            warning: false,
+            buttons: Vec::new(),
+            update: false,
+        };
+        message_box::ask_user(&app, told).await;
+    });
 }
 
 /// Lets the windows take submissions again: the update is not installed
@@ -1063,20 +1067,17 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
         }
 
         let app = window.app_handle().clone();
-        std::thread::spawn(move || {
-            let result = app
-                .dialog()
-                .message(
-                    "Closing the window will keep Dirac running in the tray so you can reopen it quickly. You can change this later in Desktop settings.",
-                )
-                .title("Keep Dirac running in the background?")
-                .kind(MessageDialogKind::Info)
-                .buttons(MessageDialogButtons::YesNoCancelCustom(
-                    PROMPT_HIDE_LABEL.to_string(),
-                    PROMPT_QUIT_LABEL.to_string(),
-                    PROMPT_CANCEL_LABEL.to_string(),
-                ))
-                .blocking_show_with_result();
+        tauri::async_runtime::spawn(async move {
+            let question = Question {
+                title: "Keep Dirac running in the background?".to_owned(),
+                message: "Closing the window will keep Dirac running in the tray so you can reopen it quickly. You can change this later in Desktop settings.".to_owned(),
+                warning: false,
+                buttons: [PROMPT_HIDE_LABEL, PROMPT_QUIT_LABEL, PROMPT_CANCEL_LABEL]
+                    .map(str::to_owned)
+                    .to_vec(),
+                update: false,
+            };
+            let result = message_box::ask_user(&app, question).await;
 
             let Some(state) = app.try_state::<DesktopState>() else {
                 return;
@@ -1085,7 +1086,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
             state.close_prompt_open.store(false, Ordering::SeqCst);
 
             match result {
-                MessageDialogResult::Custom(choice) if choice == PROMPT_HIDE_LABEL => {
+                Some(0) => {
                     if let Err(err) = mark_close_warning_seen(&app, &state) {
                         eprintln!("failed to persist close warning state: {err}");
                     }
@@ -1094,7 +1095,7 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
                         eprintln!("failed to hide main window after close prompt: {err}");
                     }
                 }
-                MessageDialogResult::Custom(choice) if choice == PROMPT_QUIT_LABEL => {
+                Some(1) => {
                     if let Err(err) = mark_close_warning_seen(&app, &state) {
                         eprintln!("failed to persist close warning state: {err}");
                     }
@@ -1140,8 +1141,8 @@ fn request_app_leave(app: &AppHandle, state: &DesktopState, leave: Leave) {
         return;
     }
     let app = app.clone();
-    std::thread::spawn(move || {
-        let confirmed = confirm_losing_sends(&app, leave);
+    tauri::async_runtime::spawn(async move {
+        let confirmed = confirm_losing_sends(&app, leave).await;
         let Some(state) = app.try_state::<DesktopState>() else {
             return;
         };
@@ -1170,8 +1171,8 @@ pub fn hold_exit_request(app: &AppHandle) -> bool {
 }
 
 /// Asks whether to quit or restart although a message being prepared is then
-/// lost. Blocks until answered: never on the main thread.
-pub fn confirm_losing_sends(app: &AppHandle, leave: Leave) -> bool {
+/// lost. Waits until it is answered.
+pub async fn confirm_losing_sends(app: &AppHandle, leave: Leave) -> bool {
     let (title, message, confirm) = match leave {
         Leave::Quit => (
             "Quit before the message is sent?",
@@ -1184,21 +1185,14 @@ pub fn confirm_losing_sends(app: &AppHandle, leave: Leave) -> bool {
             PROMPT_RESTART_ANYWAY_LABEL,
         ),
     };
-    let answer = app
-        .dialog()
-        .message(message)
-        .title(title)
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            confirm.to_string(),
-            PROMPT_CANCEL_LABEL.to_string(),
-        ))
-        .blocking_show_with_result();
-    match answer {
-        MessageDialogResult::Ok | MessageDialogResult::Yes => true,
-        MessageDialogResult::Custom(choice) => choice == confirm,
-        _ => false,
-    }
+    let question = Question {
+        title: title.to_owned(),
+        message: message.to_owned(),
+        warning: true,
+        buttons: vec![confirm.to_owned(), PROMPT_CANCEL_LABEL.to_owned()],
+        update: false,
+    };
+    message_box::ask_user(app, question).await == Some(0)
 }
 
 fn leave_app(app: &AppHandle, state: &DesktopState, leave: Leave) {
@@ -1353,8 +1347,10 @@ fn load_settings(app: &AppHandle) -> tauri::Result<DesktopSettings> {
     load_settings_from_path(&path).map_err(Into::into)
 }
 
-/// What became of a settings file [`keep_private`] was given.
+/// What became of a settings file [`keep_private`] was given. Elsewhere than
+/// on Unix nothing is changed, and the file is always taken as private.
 #[derive(Debug)]
+#[cfg_attr(not(unix), allow(dead_code))]
 enum Kept {
     /// It is the user's alone.
     Private,
