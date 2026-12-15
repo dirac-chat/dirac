@@ -3,9 +3,10 @@
 // carry a symbol table or debug sections, and neither the APK nor any library
 // may grow past a bound. A release build once kept its libraries' symbols
 // (about 55 MB of the 179 MB arm64 library) because Tauri's template keeps
-// them for every build type (scripts/prepare-android-toolchain.mjs).
+// them for every build type (scripts/prepare-android-toolchain.mjs). It reads
+// an APK or an Android App Bundle, whose libraries are in its base module.
 //
-//   node scripts/check-android-size.mjs <apk>
+//   node scripts/check-android-size.mjs <apk|aab>
 
 import { readFileSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -51,13 +52,36 @@ export function elfSections(elf) {
   });
 }
 
-/** What is wrong with the APK `apk` (its bytes) of `size` bytes: a list of findings. */
+/** The native libraries among an APK's or app bundle's entries `names`. */
+export const nativeLibraries = (names) => names.filter((name) => /^(?:base\/)?lib\/[^/]+\/[^/]+\.so$/.test(name));
+
+/**
+ * The part of an app bundle's `size` bytes that is not its metadata for Google
+ * Play: the native debug symbols Play keeps for crash reports (about 150 MB),
+ * which no device downloads.
+ */
+export function bundleModulesSize({ names, storedSize }, size) {
+  return names.filter((name) => name.startsWith('BUNDLE-METADATA/')).reduce((rest, name) => rest - storedSize(name), size);
+}
+
+/**
+ * What is wrong with the APK or app bundle `apk` (its bytes) of `size` bytes:
+ * a list of findings. A bundle holds the same libraries, and its modules are
+ * bounded as the universal APK is.
+ */
 export function sizeProblems(apk, size = apk.length, bounds = limits) {
   const problems = [];
-  if (size > bounds.apk) problems.push(`the APK is ${(size / MB).toFixed(1)} MB, more than ${bounds.apk / MB} MB`);
-  const { names, read } = zipEntries(apk);
-  const libraries = names.filter((name) => /^lib\/[^/]+\/[^/]+\.so$/.test(name));
-  if (!libraries.length) problems.push('the APK contains no native libraries');
+  const entries = zipEntries(apk);
+  const { names, read } = entries;
+  if (names.includes('base/manifest/AndroidManifest.xml')) {
+    const modules = bundleModulesSize(entries, size);
+    if (modules > bounds.apk) problems.push(`the bundle's modules are ${(modules / MB).toFixed(1)} MB, more than ${bounds.apk / MB} MB`);
+  } else if (size > bounds.apk) {
+    problems.push(`the APK is ${(size / MB).toFixed(1)} MB, more than ${bounds.apk / MB} MB`);
+  }
+  const app = names.includes('base/manifest/AndroidManifest.xml') ? 'bundle' : 'APK';
+  const libraries = nativeLibraries(names);
+  if (!libraries.length) problems.push(`the ${app} contains no native libraries`);
   for (const name of libraries) {
     const library = read(name);
     if (library.length > bounds.library) {
@@ -76,7 +100,7 @@ export function sizeProblems(apk, size = apk.length, bounds = limits) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [apkPath] = process.argv.slice(2);
   try {
-    if (!apkPath) throw new Error('usage: check-android-size.mjs <apk>');
+    if (!apkPath) throw new Error('usage: check-android-size.mjs <apk|aab>');
     const problems = sizeProblems(readFileSync(apkPath), statSync(apkPath).size);
     if (problems.length) throw new Error(`${apkPath}:\n  ${problems.join('\n  ')}`);
     console.log(`${apkPath}: ${(statSync(apkPath).size / MB).toFixed(1)} MB, native libraries stripped.`);

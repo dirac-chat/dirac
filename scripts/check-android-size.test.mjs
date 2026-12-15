@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { elfSections, limits, sizeProblems, symbolTableAllowance } from './check-android-size.mjs';
+import { bundleModulesSize, elfSections, limits, nativeLibraries, sizeProblems, symbolTableAllowance } from './check-android-size.mjs';
 
 /** A little-endian ELF file of `bits` (32 or 64) with `sections` (name to size), its contents zero. */
 function elf(bits, sections) {
@@ -115,4 +115,28 @@ test('symbols, debug sections and oversized files fail', () => {
     `lib/arm64-v8a/libdirac_lib.so is 0.0 MB, more than ${100 / 1e6} MB`,
   ]);
   assert.deepEqual(sizeProblems(zip({ 'classes.dex': Buffer.from('dex') })), ['the APK contains no native libraries']);
+});
+
+test('an app bundle is checked by the libraries of its base module', () => {
+  const manifest = { 'base/manifest/AndroidManifest.xml': Buffer.from('manifest') };
+  const bundle = zip({
+    ...manifest,
+    'base/lib/arm64-v8a/libdirac_lib.so': elf(64, stripped),
+    'base/lib/armeabi-v7a/libdirac_lib.so': elf(32, unstripped),
+  });
+  assert.deepEqual(sizeProblems(bundle, 319_900_000), [
+    `the bundle's modules are 319.9 MB, more than ${limits.apk / 1e6} MB`,
+    'base/lib/armeabi-v7a/libdirac_lib.so is not stripped: it has .symtab (15.9 MB)',
+  ]);
+  assert.deepEqual(sizeProblems(zip(manifest)), ['the bundle contains no native libraries']);
+  // Play's metadata (the native debug symbols) is not downloaded, so it does not count.
+  const symbols = Buffer.alloc(4096, 1);
+  const withSymbols = zip({ ...manifest, 'base/lib/arm64-v8a/libdirac_lib.so': elf(64, stripped), 'BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libdirac_lib.so.sym': symbols });
+  assert.equal(bundleModulesSize({ names: ['BUNDLE-METADATA/a', 'base/b'], storedSize: (name) => (name === 'BUNDLE-METADATA/a' ? 40 : 7) }, 100), 60);
+  assert.deepEqual(sizeProblems(withSymbols, limits.apk + 4000), []);
+  assert.deepEqual(sizeProblems(withSymbols, limits.apk + 5000), [`the bundle's modules are ${((limits.apk + 5000 - 4096) / 1e6).toFixed(1)} MB, more than ${limits.apk / 1e6} MB`]);
+  assert.deepEqual(nativeLibraries(['base/lib/x86_64/libdirac_lib.so', 'lib/x86/a.so', 'base/assets/lib/x.so', 'feature/lib/x86/b.so']), [
+    'base/lib/x86_64/libdirac_lib.so',
+    'lib/x86/a.so',
+  ]);
 });

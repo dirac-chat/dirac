@@ -1,12 +1,16 @@
 #!/usr/bin/env node
-// Verify the ZIP and ELF alignment of the signed APK with the build's Android tools.
-//   node scripts/check-android-page-size.mjs <apk> <zipalign> <llvm-objdump>
+// Verify the ZIP and ELF alignment of an Android app with the build's Android tools: a
+// signed APK; an app bundle (.aab), whose native libraries are checked (the APKs a store
+// makes from it are aligned by bundletool, not by us); or an APK set (.apks) that
+// bundletool made from a bundle, every APK of which is checked as a device receives it.
+//   node scripts/check-android-page-size.mjs <apk|aab|apks> <zipalign> <llvm-objdump>
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { zipEntries } from './check-android-apk.mjs';
+import { nativeLibraries } from './check-android-size.mjs';
 
 export function requireAlignedLoadSegments(name, headers) {
   const segments = headers.split(/\r?\n/).filter((line) => /^\s*LOAD\s/.test(line));
@@ -19,31 +23,64 @@ export function requireAlignedLoadSegments(name, headers) {
   }
 }
 
-function checkApk(apk, zipalign, objdump) {
-  execFileSync(zipalign, ['-c', '-P', '16', '4', apk], { stdio: 'inherit' });
-  const { names, read } = zipEntries(readFileSync(apk));
-  const libraries = names.filter((name) => /^lib\/[^/]+\/[^/]+\.so$/.test(name));
-  if (!libraries.length) throw new Error(`${apk} contains no native libraries`);
+/**
+ * What a zip archive with the entries `names` is: an app `bundle` (its base module's manifest
+ * at `base/manifest/AndroidManifest.xml`), an APK `set` (bundletool's table of contents
+ * `toc.pb` beside APKs), or an `apk`.
+ */
+export function archiveKind(names) {
+  if (names.includes('base/manifest/AndroidManifest.xml')) return 'bundle';
+  if (names.includes('toc.pb') && names.some((name) => name.endsWith('.apk'))) return 'set';
+  return 'apk';
+}
 
+/** Checks the ELF alignment of the native libraries of one archive; returns how many there are. */
+function checkLibraries(label, archive, objdump, temp) {
+  const { names, read } = zipEntries(archive);
+  const libraries = nativeLibraries(names);
+  const library = join(temp, 'library.so');
+  for (const name of libraries) {
+    writeFileSync(library, read(name));
+    const headers = execFileSync(objdump, ['-p', library], { encoding: 'utf8' });
+    requireAlignedLoadSegments(`${label}: ${name}`, headers);
+  }
+  return libraries.length;
+}
+
+function checkApp(path, zipalign, objdump) {
+  const bytes = readFileSync(path);
+  const kind = archiveKind(zipEntries(bytes).names);
   const temp = mkdtempSync(join(tmpdir(), 'dirac-apk-'));
   try {
-    const library = join(temp, 'library.so');
-    for (const name of libraries) {
-      writeFileSync(library, read(name));
-      const headers = execFileSync(objdump, ['-p', library], { encoding: 'utf8' });
-      requireAlignedLoadSegments(name, headers);
+    let libraries = 0;
+    if (kind === 'set') {
+      const { names, read } = zipEntries(bytes);
+      const apks = names.filter((name) => name.endsWith('.apk'));
+      for (const name of apks) {
+        const apk = join(temp, 'split.apk');
+        writeFileSync(apk, read(name));
+        execFileSync(zipalign, ['-c', '-P', '16', '4', apk], { stdio: 'inherit' });
+        libraries += checkLibraries(name, readFileSync(apk), objdump, temp);
+      }
+      if (!libraries) throw new Error(`${path} contains no native libraries`);
+      console.log(`${path}: ZIP alignment of ${apks.length} APKs and ${libraries} native libraries pass the 16 KB check.`);
+      return;
     }
+    if (kind === 'apk') execFileSync(zipalign, ['-c', '-P', '16', '4', path], { stdio: 'inherit' });
+    libraries = checkLibraries(path, bytes, objdump, temp);
+    if (!libraries) throw new Error(`${path} contains no native libraries`);
+    const what = kind === 'apk' ? 'ZIP alignment and ' : '';
+    console.log(`${path}: ${what}${libraries} native libraries pass the 16 KB check.`);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
-  console.log(`${apk}: ZIP alignment and ${libraries.length} native libraries pass the 16 KB check.`);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [apk, zipalign, objdump] = process.argv.slice(2);
+  const [app, zipalign, objdump] = process.argv.slice(2);
   try {
-    if (!objdump) throw new Error('usage: check-android-page-size.mjs <apk> <zipalign> <llvm-objdump>');
-    checkApk(apk, zipalign, objdump);
+    if (!objdump) throw new Error('usage: check-android-page-size.mjs <apk|aab|apks> <zipalign> <llvm-objdump>');
+    checkApp(app, zipalign, objdump);
   } catch (error) {
     console.error(`check-android-page-size: ${error.message}`);
     process.exitCode = 1;

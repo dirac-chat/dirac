@@ -2,9 +2,11 @@
 // Checks a built Android app before it is signed or installed: the classes
 // the native backend calls over JNI must be in it. They are looked up by name
 // only at the first https connection, so an app without them starts and then
-// fails every https request; the build fails here instead.
+// fails every https request; the build fails here instead. It reads an APK or
+// an Android App Bundle (the .aab Google Play takes), whose dex files are in
+// its base module.
 //
-//   node scripts/check-android-apk.mjs <apk>
+//   node scripts/check-android-apk.mjs <apk|aab>
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -18,7 +20,7 @@ import { inflateRawSync } from 'node:zlib';
  */
 export const requiredClasses = ['Lorg/rustls/platformverifier/CertificateVerifier;'];
 
-/** The entries of a zip archive (an APK), by name, as their stored bytes. */
+/** The entries of a zip archive (an APK or an app bundle), by name, as their stored bytes. */
 export function zipEntries(zip) {
   const endSignature = 0x06054b50;
   let end = zip.length - 22;
@@ -49,7 +51,9 @@ export function zipEntries(zip) {
     if (method === 8) return inflateRawSync(stored);
     throw new Error(`${name}: compression method ${method} is not supported`);
   };
-  return { names: [...entries.keys()], read };
+  /** The bytes `name` takes in the archive, compressed as it is stored. */
+  const storedSize = (name) => entries.get(name)?.size ?? 0;
+  return { names: [...entries.keys()], read, storedSize };
 }
 
 /** Reads the unsigned LEB128 number at `at` in `bytes`: its value and length. */
@@ -142,20 +146,31 @@ export function definedClasses(dex) {
 }
 
 /**
+ * Where the dex files of an app archive with the entries `names` are: at the
+ * top of an APK, in `base/dex/` of an app bundle (which has its base module's
+ * manifest at `base/manifest/AndroidManifest.xml`).
+ */
+export function dexDirectory(names) {
+  return names.includes('base/manifest/AndroidManifest.xml') ? 'base/dex/' : '';
+}
+
+/**
  * The dex files of an APK in the order Android loads them: `classes.dex`,
  * then `classes2.dex`, `classes3.dex` and on until a number is missing. One
- * after a gap is never loaded.
+ * after a gap is never loaded. In an app bundle they are those of `base/dex/`.
  */
-export function loadedDexNames(names) {
+export function loadedDexNames(names, directory = dexDirectory(names)) {
   const present = new Set(names);
   const loaded = [];
-  for (let n = 1; present.has(n === 1 ? 'classes.dex' : `classes${n}.dex`); n += 1) {
-    loaded.push(n === 1 ? 'classes.dex' : `classes${n}.dex`);
+  for (let n = 1; ; n += 1) {
+    const name = `${directory}${n === 1 ? 'classes.dex' : `classes${n}.dex`}`;
+    if (!present.has(name)) break;
+    loaded.push(name);
   }
   return loaded;
 }
 
-/** The required classes `apk` (its bytes) does not define in a dex file Android loads. */
+/** The required classes `apk` (the bytes of an APK or app bundle) does not define in a dex file Android loads. */
 export function missingClasses(apk, required = requiredClasses) {
   const { names, read } = zipEntries(apk);
   const defined = new Set(loadedDexNames(names).flatMap((name) => [...definedClasses(read(name))]));
@@ -165,7 +180,7 @@ export function missingClasses(apk, required = requiredClasses) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [apkPath] = process.argv.slice(2);
   try {
-    if (!apkPath) throw new Error('usage: check-android-apk.mjs <apk>');
+    if (!apkPath) throw new Error('usage: check-android-apk.mjs <apk|aab>');
     const missing = missingClasses(readFileSync(apkPath));
     if (missing.length > 0) {
       throw new Error(

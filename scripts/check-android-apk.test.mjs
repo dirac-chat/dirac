@@ -4,6 +4,7 @@ import { deflateRawSync } from 'node:zlib';
 import {
   adler32,
   definedClasses,
+  dexDirectory,
   loadedDexNames,
   missingClasses,
   requiredClasses,
@@ -194,4 +195,24 @@ test('only the dex files Android loads count, in order and without gaps', () => 
     'classes3.dex': dex(...requiredClasses),
   });
   assert.deepEqual(missingClasses(apk), requiredClasses);
+});
+
+test('an app bundle is read from the dex files of its base module', () => {
+  const manifest = { 'base/manifest/AndroidManifest.xml': 'manifest' };
+  const bundle = zip({
+    ...manifest,
+    'base/dex/classes.dex': dex('Lchat/dirac/MainActivity;'),
+    'base/dex/classes2.dex': dex(...requiredClasses),
+  });
+  assert.deepEqual(missingClasses(bundle), []);
+  // A bundle's top-level or gapped dex files are never loaded.
+  const misplaced = zip({
+    ...manifest,
+    'base/dex/classes.dex': dex('Lchat/dirac/MainActivity;'),
+    'base/dex/classes3.dex': dex(...requiredClasses),
+    'classes2.dex': dex(...requiredClasses),
+  });
+  assert.deepEqual(missingClasses(misplaced), requiredClasses);
+  assert.equal(dexDirectory(Object.keys(manifest)), 'base/dex/');
+  assert.equal(dexDirectory(['AndroidManifest.xml', 'classes.dex']), '');
 });
