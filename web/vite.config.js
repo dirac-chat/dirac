@@ -84,6 +84,18 @@ const copyFiles = {
       dest: '',
       rename: { stripBase: true },
     },
+    // The terms of use and the account deletion page, static pages that the
+    // app links to, with their stylesheet and the logo.
+    {
+      src: 'public/legal/*.html',
+      dest: '',
+      rename: { stripBase: true },
+    },
+    {
+      src: ['public/legal/page.css', 'public/res/svg/dirac.svg', 'public/res/svg/dirac-icon.svg'],
+      dest: 'legal',
+      rename: { stripBase: true },
+    },
     // The headers Cloudflare sends with the deployed client.
     {
       src: 'public/_headers',

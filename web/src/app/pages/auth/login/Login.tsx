@@ -17,6 +17,7 @@ import { usablePendingAccount } from './loginUtil';
 import { useAuthFlow } from '../authFlow';
 import { consumeSsoReturn, peekSsoRefusal, peekSsoReturn } from '../ssoReturn';
 import { desktopTabHost } from '../../../../backend/serverHost';
+import { TermsNotice } from '../TermsNotice';
 
 /** What the login page says of a token it was sent back with but did not ask for. */
 const NOT_HERE =
@@ -160,6 +161,7 @@ export function Login() {
       <Text align="Center">
         Do not have an account? <Link to={flow.registerPath(server)}>Register</Link>
       </Text>
+      <TermsNotice />
     </Box>
   );
 }

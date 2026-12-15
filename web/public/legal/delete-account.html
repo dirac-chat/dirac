@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Delete your Dirac account</title>
+    <meta
+      name="description"
+      content="How to delete the account you use in Dirac, and what is deleted."
+    />
+    <meta name="theme-color" content="#191919" />
+    <link rel="icon" href="/legal/dirac.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/legal/page.css" />
+  </head>
+  <body>
+    <header>
+      <a href="https://dirac.chat/"><img src="/legal/dirac-icon.svg" alt="" />Dirac</a>
+    </header>
+    <main>
+      <h1>Delete your Dirac account</h1>
+      <p>
+        Dirac is an app for the Matrix network, published by Marduk Institute, LLC. The account you
+        use in Dirac is a Matrix account on the homeserver you signed up with, run by that
+        homeserver's operator. Deleting it closes it on that homeserver.
+      </p>
+
+      <h2>In the app</h2>
+      <p>
+        Open <strong>Settings &gt; Account</strong> and choose <strong>Delete</strong> at the end of
+        the page. If several accounts are signed in, it is the one whose settings are open. Dirac
+        says what happens and lets you ask for your messages to be erased. If your homeserver asks
+        you to confirm who you are, Dirac asks for your password or sends you to your homeserver's
+        sign-in page; if it asks for nothing, the account is closed when you confirm in Dirac.
+      </p>
+      <p>
+        Dirac tells you that the account was deleted only when the homeserver answers that it was.
+        It never tells you that it was not: when the homeserver refuses and the account still works
+        when Dirac checks right after, Dirac says just that, with what the homeserver said.
+        Otherwise Dirac says that it does not know, also after a restart, until you log in again or
+        remove the account from the device: if logging in works, the account still exists.
+      </p>
+      <p>
+        Some homeservers have their accounts managed by a separate account service. Dirac then opens
+        that service's page for deleting accounts, or its account page where it names none, and you
+        delete the account there. That page shows whoever is signed in to the service in your
+        browser, so check that it shows the account you mean to delete. Dirac cannot confirm a
+        deletion made there.
+      </p>
+
+      <h2>Without the app</h2>
+      <p>
+        Sign in to the Dirac web app at <a href="https://app.dirac.chat/">app.dirac.chat</a> in any
+        browser and follow the same steps. Any other Matrix app that can deactivate an account works
+        too.
+      </p>
+      <p>
+        If you can no longer sign in, ask the operator of your homeserver to close the account: only
+        they can do it without you. We cannot delete accounts on homeservers we do not run, but
+        write to <a href="mailto:support@dirac.chat">support@dirac.chat</a> and we will help you
+        find whom to ask.
+      </p>
+
+      <h2>What is deleted</h2>
+      <ul>
+        <li>
+          <strong>On the homeserver.</strong> The account is closed for good: it leaves every room,
+          all its devices are signed out, and nobody can sign in to it again. Its Matrix ID can
+          never be used again, by you or anyone else.
+        </li>
+        <li>
+          <strong>Your messages.</strong> Messages you sent stay in the rooms, with the people who
+          received them. If you ask for them to be erased, Dirac passes the request on to the
+          homeserver, which decides whether it honors it; a homeserver that does shows them as
+          deleted to people who join a room later. People who have already seen them, and other
+          homeservers in the room, may keep their copies. What else the homeserver keeps, and for
+          how long, is set by its operator's privacy policy.
+        </li>
+        <li>
+          <strong>On your device.</strong> Once the homeserver has answered that the account is
+          deleted, Dirac deletes what it stored for the account: its messages, encryption keys,
+          settings, search index and files. The pictures and files Dirac saved for showing are
+          cleared for every account on the device and fetched again when needed; other accounts stay
+          signed in. If the app is closed before this is done, or something cannot be deleted yet,
+          Dirac tries again when it starts. An account deleted on its account service's page stays
+          on the device until you remove it there.
+        </li>
+        <li>
+          <strong>With us.</strong> We hold no Dirac accounts and no messages. Our push notification
+          gateway passes notifications on to phones through Google's Firebase Cloud Messaging and
+          keeps no notification, message or device token. To limit floods it keeps short-lived
+          counts by connecting address and by a hash of each device token, and Cloudflare, which
+          runs it, keeps request records (time, path, status, address) as it does for any site; see
+          the <a href="https://dirac.chat/privacy">privacy policy</a>.
+        </li>
+      </ul>
+
+      <h2>For homeserver operators</h2>
+      <p>
+        Dirac deletes an account with the standard Matrix request,
+        <code>POST /_matrix/client/v3/account/deactivate</code>, with <code>erase</code> set when
+        the user asks for it, after the user-interactive authentication your homeserver asks for.
+        Your homeserver has to allow users to deactivate their own accounts.
+      </p>
+      <p>
+        If your homeserver answers that it has no such request, because an OAuth 2.0 service such as
+        the Matrix Authentication Service manages its accounts, Dirac opens the account management
+        page your homeserver's metadata names: with the action
+        <code>org.matrix.account_deactivate</code> where the service lists that action in
+        <code>account_management_actions_supported</code> or lists no actions there; otherwise with
+        <code>org.matrix.profile</code> where it lists that, and else the page as it is. That
+        service has to offer account deletion to its users.
+      </p>
+      <p>
+        A request to delete an account that a user sends you directly is yours to handle under your
+        own policies and the law that applies to you.
+      </p>
+    </main>
+    <footer>
+      <span>Published by <a href="https://marduk.works/">Marduk Institute, LLC</a></span>
+      <a href="https://dirac.chat/privacy">Privacy</a>
+      <a href="/terms.html">Terms of use</a>
+      <a href="/delete-account.html">Delete your account</a>
+      <a href="https://github.com/dirac-chat/dirac">Source</a>
+    </footer>
+  </body>
+</html>

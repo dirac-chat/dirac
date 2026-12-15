@@ -18,6 +18,7 @@ import { REGISTER_STAGES } from '../../../components/uia';
 import { tryAgainIn } from '../tryAgainIn';
 import { AuthLayoutError, AuthLayoutLoading } from '../AuthLayout';
 import { desktopTabHost } from '../../../../backend/serverHost';
+import { TermsNotice } from '../TermsNotice';
 
 const useRegisterSearchParams = (searchParams: URLSearchParams): RegisterPathSearchParams =>
   useMemo(
@@ -163,6 +164,7 @@ export function Register() {
       <Text align="Center">
         Already have an account? <Link to={authFlow.loginPath(server)}>Login</Link>
       </Text>
+      <TermsNotice />
     </Box>
   );
 }

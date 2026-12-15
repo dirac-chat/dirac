@@ -1,0 +1,125 @@
+/* The terms of use and the account deletion page, served with the web
+   client: static text, no scripts, in the look of dirac.chat. */
+:root {
+  color-scheme: dark;
+  --ink: #f5f5f6;
+  --copy: #bcbec4;
+  --link: #78b1ff;
+  --link-hover: #bcd9ff;
+  --line: #39393b;
+  --ground: #191919;
+  --gutter: clamp(16px, 5.6vw, 104px);
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+}
+h1,
+h2,
+p {
+  margin: 0;
+}
+a {
+  color: var(--link);
+  text-underline-offset: 0.2em;
+}
+a:hover {
+  color: var(--link-hover);
+}
+a:focus-visible {
+  outline: 3px solid #fc853d;
+  outline-offset: 4px;
+}
+header,
+footer {
+  padding: 22px var(--gutter);
+}
+header a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 26px;
+  font-weight: 720;
+  letter-spacing: -0.06em;
+  text-decoration: none;
+}
+header img {
+  width: 36px;
+  height: 36px;
+}
+main {
+  margin: auto;
+  max-width: 46rem;
+  padding: clamp(32px, 6vw, 80px) var(--gutter);
+  box-sizing: content-box;
+}
+h1,
+h2 {
+  font-weight: 620;
+  letter-spacing: -0.05em;
+}
+h1 {
+  font-size: clamp(38px, 6vw, 64px);
+  line-height: 1.1;
+  margin-bottom: 26px;
+}
+h2 {
+  font-size: 26px;
+  letter-spacing: -0.035em;
+  margin-block: 44px 14px;
+}
+p,
+li {
+  font-size: 17px;
+  color: var(--copy);
+  line-height: 1.65;
+  letter-spacing: -0.012em;
+}
+p + p,
+li + li,
+ul + p {
+  margin-top: 14px;
+}
+ul {
+  padding-left: 1.25em;
+  margin: 14px 0 0;
+}
+strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+.note {
+  font-size: 15px;
+}
+code {
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+footer {
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  font-size: 14px;
+  color: var(--copy);
+}
+footer a {
+  color: inherit;
+  text-decoration: none;
+}
+footer a:hover {
+  color: var(--link);
+}
+@media (max-width: 720px) {
+  p,
+  li {
+    font-size: 16px;
+  }
+}

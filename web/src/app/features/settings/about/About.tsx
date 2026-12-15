@@ -20,6 +20,7 @@ import {
   storeEncryption,
   storeEncryptionText,
 } from '../../../../backend/storeEncryption';
+import { TERMS_URL } from '../../../pages/auth/TermsNotice';
 
 type AboutProps = {
   requestClose: () => void;
@@ -138,6 +139,10 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                       Published by Marduk Institute, LLC.{' '}
                       <a href={PRIVACY_URL} rel="noreferrer noopener" target="_blank">
                         Privacy policy
+                      </a>
+                      {' · '}
+                      <a href={TERMS_URL} rel="noreferrer noopener" target="_blank">
+                        Terms of use
                       </a>
                     </Text>
                   </Box>
