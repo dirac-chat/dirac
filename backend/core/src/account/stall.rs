@@ -353,7 +353,10 @@ fn own_address() -> Option<std::net::IpAddr> {
         let socket = UdpSocket::bind(own).ok()?;
         socket.connect(to).ok()?;
         let address = socket.local_addr().ok()?.ip();
-        (!address.is_unspecified() && !address.is_loopback()).then_some(address)
+        let in_use = !address.is_unspecified() && !address.is_loopback();
+        #[cfg(windows)]
+        let in_use = in_use && preferred(address) != Some(false);
+        in_use.then_some(address)
     };
     from(
         (Ipv4Addr::UNSPECIFIED, 0).into(),
@@ -365,6 +368,48 @@ fn own_address() -> Option<std::net::IpAddr> {
             (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1), 9).into(),
         )
     })
+}
+
+/// Whether Windows prefers `address` as one to send from; `None` if it does
+/// not know it. Windows keeps the addresses of an adapter whose network went,
+/// with their routes, only no longer preferred: a socket still finds one, so
+/// a network that went and came back would look the same all along.
+#[cfg(windows)]
+fn preferred(address: std::net::IpAddr) -> Option<bool> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    use windows_sys::Win32::{
+        NetworkManagement::IpHelper::{
+            FreeMibTable, GetUnicastIpAddressTable, MIB_UNICASTIPADDRESS_ROW,
+            MIB_UNICASTIPADDRESS_TABLE,
+        },
+        Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, IpDadStatePreferred},
+    };
+    let mut table: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
+    // SAFETY: Windows fills `table`, which is freed below.
+    if unsafe { GetUnicastIpAddressTable(AF_UNSPEC, &mut table) } != 0 || table.is_null() {
+        return None;
+    }
+    // SAFETY: the table holds `NumEntries` rows from `Table` on, and each
+    // row's address is of the family it names.
+    let found = unsafe {
+        let first = std::ptr::addr_of!((*table).Table).cast::<MIB_UNICASTIPADDRESS_ROW>();
+        std::slice::from_raw_parts(first, (*table).NumEntries as usize)
+            .iter()
+            .find(|row| {
+                let own: Option<std::net::IpAddr> = match row.Address.si_family {
+                    AF_INET => Some(
+                        Ipv4Addr::from(row.Address.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes()).into(),
+                    ),
+                    AF_INET6 => Some(Ipv6Addr::from(row.Address.Ipv6.sin6_addr.u.Byte).into()),
+                    _ => None,
+                };
+                own == Some(address)
+            })
+            .map(|row| row.DadState == IpDadStatePreferred)
+    };
+    // SAFETY: from `GetUnicastIpAddressTable`, and not read after.
+    unsafe { FreeMibTable(table.cast()) };
+    found
 }
 
 /// A browser tells the page instead, which asks with
@@ -668,6 +713,20 @@ mod tests {
         let json = serde_json::to_string(&notes).unwrap();
         assert_eq!(stored_notes(Some(&json)), notes);
         assert!(stored_notes(Some("not json")).is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_tells_whether_an_address_is_in_use() {
+        assert_eq!(preferred(std::net::Ipv4Addr::LOCALHOST.into()), Some(true));
+        assert_eq!(preferred(std::net::Ipv6Addr::LOCALHOST.into()), Some(true));
+        assert_eq!(
+            preferred(std::net::Ipv4Addr::new(192, 0, 2, 1).into()),
+            None
+        );
+        if let Some(address) = own_address() {
+            assert_eq!(preferred(address), Some(true));
+        }
     }
 
     #[test]

@@ -75,9 +75,10 @@ dirac-thumbnails = { workspace = true, features = ["start"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.191"
 
-# How much room a disk has (`store_conversion`).
+# How much room a disk has (`store_conversion`), and whether the address the
+# device would send from is in use (`account/stall.rs`).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 matrix-sdk = { workspace = true, features = ["js", "indexeddb"] }
