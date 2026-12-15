@@ -754,7 +754,13 @@ try {
   let requests = 0;
   await page.route('**/__media/**', async (route) => {
     requests += 1;
-    if (animationUpgrade && route.request().url().includes('/fixture/graphic?width=&')) {
+    const asked = new URL(route.request().url());
+    // The animated original: the picture itself, asked without a size.
+    if (
+      animationUpgrade &&
+      asked.pathname.endsWith('/fixture/graphic') &&
+      !asked.searchParams.get('width')
+    ) {
       await route.fulfill(
         failAnimation
           ? { status: 503, body: 'Try again' }
