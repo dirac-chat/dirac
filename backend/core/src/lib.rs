@@ -58,8 +58,8 @@ pub use conn::{Connection, Emitter, Sink};
 pub use dirac_protocol as protocol;
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
-    AppDismissRetired, AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command, PushSetToken, Request,
-    Scope, Subscribe, Up,
+    AppDismissRetired, AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command,
+    PushSetToken, Request, Scope, Subscribe, Up,
     accounts::{BeginLogin, Removed},
     push::SetPushTokenParams,
 };

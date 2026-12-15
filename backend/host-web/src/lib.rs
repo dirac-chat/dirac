@@ -26,8 +26,8 @@ use dirac_core::{
 use dirac_index::model::{Op, Reply};
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
-    AppDismissRetired, AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Capability, Command, Down,
-    ErrorCode, HostKind, Request, Scope, Subscribe, Up,
+    AppDismissRetired, AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Capability,
+    Command, Down, ErrorCode, HostKind, Request, Scope, Subscribe, Up,
     accounts::{AccountSummary, BeginLogin, RemoveParams, Removed, SessionLeft},
     search::IndexUnavailable,
 };
