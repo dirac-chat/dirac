@@ -11,12 +11,12 @@ use std::{
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
 use crate::{
     desktop, update,
-    update_checks::{By, Checks, Choice, Item, EVERY},
+    update_checks::{By, Checks, Choice, Item, Show, EVERY},
+    update_dialog::{self, Manner, Question},
 };
 
 /// The item in the tray menu, and in the app menu on macOS.
@@ -32,11 +32,21 @@ pub(crate) struct Updates {
     checks: Mutex<Checks>,
     /// Something changed that says when to look next.
     changed: tokio::sync::Notify,
+    /// The update found last: the one asked about, and installed when the
+    /// user takes it.
+    found: Mutex<Option<Update>>,
 }
 
 impl Updates {
     fn checks(&self) -> MutexGuard<'_, Checks> {
         self.checks.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn found(&self) -> Option<Update> {
+        self.found
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -103,6 +113,7 @@ pub(crate) fn start(app: &AppHandle) {
     app.manage(Updates {
         checks: Mutex::new(Checks::new(SystemTime::now(), every)),
         changed: tokio::sync::Notify::new(),
+        found: Mutex::new(None),
     });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -131,10 +142,12 @@ pub(crate) fn start(app: &AppHandle) {
 }
 
 /// The window is in use again: a look that came due while the computer
-/// slept is made now, where nothing else said that it woke up.
+/// slept is made now, where nothing else said that it woke up, and an update
+/// found while the window was away is asked about.
 pub(crate) fn in_use(app: &AppHandle) {
     if let Some(updates) = app.try_state::<Updates>() {
         updates.changed.notify_one();
+        ask_due(app);
     }
 }
 
@@ -149,6 +162,7 @@ pub(crate) fn choose(app: &AppHandle) {
             let app = app.clone();
             tauri::async_runtime::spawn(async move { look(&app, By::User).await });
         }
+        Choice::Show => update_dialog::raise(app),
         Choice::Restart => desktop::ask_to_restart(app),
         Choice::Nothing => {}
     }
@@ -207,34 +221,88 @@ async fn look(app: &AppHandle, by: By) {
     if let Err(error) = &found {
         eprintln!("failed to check for updates: {error}");
     }
+    if let Ok(Some(update)) = &found {
+        *app.state::<Updates>()
+            .found
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(update.clone());
+    }
     let version = match &found {
         Ok(update) => Ok(update.as_ref().map(|update| update.version.as_str())),
         Err(_) => Err(()),
     };
     let chance = RandomState::new().build_hasher().finish() as f64 / u64::MAX as f64;
-    if !change(app, |checks| {
-        checks.looked(version, SystemTime::now(), chance)
-    }) {
-        return;
+    let on_screen = desktop::main_window_on_screen(app);
+    let show = change(app, |checks| {
+        checks.looked(version, SystemTime::now(), chance, on_screen)
+    });
+    // What is shown stays open as long as the user leaves it, while the app
+    // goes on looking.
+    let app = app.clone();
+    match show {
+        Show::Nothing => {}
+        Show::Newer(_) => {
+            if let Some(update) = app.state::<Updates>().found() {
+                update_dialog::retell(&app, prompt(&update));
+            }
+        }
+        Show::Offer { asked, .. } => {
+            let manner = if on_screen {
+                Manner::Over { take_focus: asked }
+            } else {
+                Manner::InFront
+            };
+            tauri::async_runtime::spawn(async move { offer(&app, manner).await });
+        }
+        Show::Answer => {
+            let manner = if on_screen {
+                Manner::Over { take_focus: true }
+            } else {
+                Manner::InFront
+            };
+            let (title, message, warning) = match &found {
+                Ok(_) => {
+                    let version = &app.package_info().version;
+                    let message = format!("You have the latest version, {version}.");
+                    ("Dirac is up to date", message, false)
+                }
+                Err(error) => ("Could not check for updates", reason(error), true),
+            };
+            tauri::async_runtime::spawn(async move {
+                tell(&app, title, message, warning, manner).await;
+                closed(&app);
+            });
+        }
     }
-    match found {
-        Ok(Some(update)) => offer(app, update).await,
-        Ok(None) => {
-            let version = &app.package_info().version;
-            let message = format!("You have the latest version, {version}.");
-            tell(app, "Dirac is up to date", message, MessageDialogKind::Info).await;
-            change(app, Checks::closed);
-        }
-        Err(error) => {
-            tell(
-                app,
-                "Could not check for updates",
-                reason(&error),
-                MessageDialogKind::Warning,
-            )
-            .await;
-            change(app, Checks::closed);
-        }
+}
+
+/// What is open was closed: an update that waited for that is asked about.
+fn closed(app: &AppHandle) {
+    change(app, Checks::closed);
+    ask_due(app);
+}
+
+/// The main window was restored or shown: an update found while it was
+/// away is asked about. Focus alone does not say it, for a window restored
+/// from the taskbar is focused while it is still minimized.
+pub(crate) fn window_back(app: &AppHandle) {
+    let Some(updates) = app.try_state::<Updates>() else {
+        return;
+    };
+    if updates.checks().waits() {
+        ask_due(app);
+    }
+}
+
+/// Asks about the update that waited for the window to be on screen, or for
+/// what was open to be closed, if that is now so.
+fn ask_due(app: &AppHandle) {
+    let on_screen = desktop::main_window_on_screen(app);
+    if change(app, |checks| checks.due(on_screen)).is_some() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            offer(&app, Manner::Over { take_focus: false }).await;
+        });
     }
 }
 
@@ -258,8 +326,8 @@ async fn find(app: &AppHandle) -> tauri_plugin_updater::Result<Option<Update>> {
     updater.build()?.check().await
 }
 
-/// Asks whether to install the update, and does it.
-async fn offer(app: &AppHandle, update: Update) {
+/// The question about an update.
+fn prompt(update: &Update) -> String {
     let mut prompt = format!("Dirac {} is available.", update.version);
     if let Some(body) = update
         .body
@@ -271,24 +339,31 @@ async fn offer(app: &AppHandle, update: Update) {
         prompt.push_str(body);
     }
     prompt.push_str("\n\nInstall this update now?");
+    prompt
+}
 
-    let dialog = app
-        .dialog()
-        .message(prompt)
-        .title("Update Available")
-        .kind(MessageDialogKind::Info)
-        .buttons(MessageDialogButtons::OkCancelCustom(
-            "Install".to_string(),
-            "Later".to_string(),
-        ));
+/// Asks whether to install the update found last, and does it. A newer one
+/// found while the question is open takes its place there.
+async fn offer(app: &AppHandle, manner: Manner) {
+    let Some(update) = app.state::<Updates>().found() else {
+        closed(app);
+        return;
+    };
+    let question = Question {
+        title: "Update Available".to_owned(),
+        message: prompt(&update),
+        warning: false,
+        choice: Some(("Install".to_owned(), "Later".to_owned())),
+    };
     // It may stay open for days.
-    let install = tauri::async_runtime::spawn_blocking(move || dialog.blocking_show())
-        .await
-        .unwrap_or(false);
-    if !install {
-        change(app, Checks::closed);
+    if !update_dialog::ask(app, question, manner).await {
+        closed(app);
         return;
     }
+    let Some(update) = app.state::<Updates>().found() else {
+        closed(app);
+        return;
+    };
 
     change(app, Checks::download);
     // Downloaded and checked first; then submissions stop and a message
@@ -302,25 +377,40 @@ async fn offer(app: &AppHandle, update: Update) {
         Ok(update::Outcome::InstalledForNextStart) => change(app, Checks::installed),
         // The app ends.
         Ok(update::Outcome::Installing | update::Outcome::Restarted) => {}
-        Ok(update::Outcome::Dropped) => change(app, Checks::closed),
+        Ok(update::Outcome::Dropped) => {
+            change(app, Checks::not_installed);
+            ask_due(app);
+        }
         Err(error) => {
             eprintln!("failed to install the update: {error}");
+            change(app, Checks::install_failed);
+            let manner = if desktop::main_window_on_screen(app) {
+                Manner::Over { take_focus: true }
+            } else {
+                Manner::InFront
+            };
             tell(
                 app,
                 "Could not install the update",
                 reason(&error),
-                MessageDialogKind::Warning,
+                true,
+                manner,
             )
             .await;
-            change(app, Checks::closed);
+            closed(app);
         }
     }
 }
 
 /// Shows an answer, and waits until it is closed.
-async fn tell(app: &AppHandle, title: &str, message: String, kind: MessageDialogKind) {
-    let dialog = app.dialog().message(message).title(title).kind(kind);
-    let _ = tauri::async_runtime::spawn_blocking(move || dialog.blocking_show()).await;
+async fn tell(app: &AppHandle, title: &str, message: String, warning: bool, manner: Manner) {
+    let answer = Question {
+        title: title.to_owned(),
+        message,
+        warning,
+        choice: None,
+    };
+    update_dialog::ask(app, answer, manner).await;
 }
 
 /// Why it failed, for someone who does not read logs.

@@ -190,7 +190,7 @@ try {
   await silentLooks(1);
   passed('looks at its start and again by itself, without a word when there is nothing');
 
-  // Asked for, it answers. Until that is read the item cannot be chosen.
+  // Asked for, it answers.
   feed.hold('feed');
   const before = feed.looks;
   await choose(CHECK);
@@ -206,7 +206,13 @@ try {
   feed.release();
   await ui.box(UP_TO_DATE);
   shot('up-to-date');
-  await itemSays(CHECK, false);
+  // While the answer is open the item brings it to the front, and looks for nothing.
+  await itemSays(CHECK, true);
+  const answered = feed.looks;
+  await choose(CHECK);
+  await sleep(1_000);
+  assert.equal(feed.looks, answered, 'a look with the answer open');
+  assert.deepEqual(answersUp(), [UP_TO_DATE]);
   await ui.answer(UP_TO_DATE, true);
   await itemSays(CHECK, true);
   assert.equal(answersUp().length, 0, 'a second answer');
@@ -230,23 +236,45 @@ try {
   feed.offer = '98.0.0';
   await ui.box(AVAILABLE, EVERY * 3);
   shot('available');
-  await itemSays(install('98.0.0'), false);
+  await itemSays(install('98.0.0'), true);
+  // The question holds nothing up, and a second one never comes.
   const open = feed.looks;
-  await sleep(EVERY * 1.5);
-  assert.equal(feed.looks, open, 'it looks while its question is open');
+  await eventually(
+    () => {
+      assert.equal(answersUp().length, 1, 'two boxes at once');
+      return feed.looks >= open + 2 || undefined;
+    },
+    { timeout: EVERY * 4, interval: 500, what: 'looks while the question is open' }
+  );
+  // Chosen meanwhile, the item brings the question back, and starts nothing.
+  const chosen = feed.looks;
+  await choose(install('98.0.0'));
+  await sleep(1_000);
+  assert.equal(feed.looks, chosen, 'a look while the question is open');
+  assert.deepEqual(answersUp(), [AVAILABLE]);
   await ui.answer(AVAILABLE, false);
   await itemSays(install('98.0.0'), true);
   await silentLooks(2);
   await itemSays(install('98.0.0'), true);
-  passed('asks about an update once, and keeps it in the menu');
+  passed('asks about an update once, keeps it in the menu, and looks on meanwhile');
   await choose(install('98.0.0'));
   await ui.box(AVAILABLE);
   await ui.answer(AVAILABLE, false);
-  feed.offer = '99.0.0';
+  feed.offer = '98.5.0';
   await ui.box(AVAILABLE, EVERY * 3);
-  await ui.answer(AVAILABLE, false);
+  // A newer one found while it is open takes its place there.
+  const asked = feed.looks;
+  feed.offer = '99.0.0';
+  await eventually(() => feed.looks > asked || undefined, {
+    timeout: EVERY * 2,
+    what: 'the next look',
+  });
   await itemSays(install('99.0.0'), true);
-  passed('offers it again from the menu, and asks about a newer one');
+  assert.deepEqual(answersUp(), [AVAILABLE], 'two boxes at once');
+  await ui.answer(AVAILABLE, false);
+  await silentLooks(1);
+  await itemSays(install('99.0.0'), true);
+  passed('offers it again from the menu, and asks about a newer one in the same box');
 
   if (homeserver && account) {
     await signIn(homeserver, account);

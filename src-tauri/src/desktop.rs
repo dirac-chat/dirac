@@ -1017,6 +1017,9 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     if let WindowEvent::Focused(true) = event {
         updates::in_use(window.app_handle());
     }
+    if let WindowEvent::Resized(_) = event {
+        updates::window_back(window.app_handle());
+    }
 
     let Some(state) = window.app_handle().try_state::<DesktopState>() else {
         return;
@@ -1850,6 +1853,26 @@ fn settings_path(app: &AppHandle) -> tauri::Result<PathBuf> {
 fn main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     app.get_webview_window(MAIN_WINDOW_LABEL)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "main window not found").into())
+}
+
+/// Whether the main window is on screen: shown, and not minimized. It may
+/// be behind other windows.
+pub fn main_window_on_screen(app: &AppHandle) -> bool {
+    main_window(app).is_ok_and(|window| {
+        window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(true)
+    })
+}
+
+/// The main window's handle, for a box that stays above it.
+#[cfg(windows)]
+pub fn main_window_handle(app: &AppHandle) -> Option<isize> {
+    Some(main_window(app).ok()?.hwnd().ok()?.0 as isize)
+}
+
+/// The main window, for a box that stays with it. On the main thread.
+#[cfg(target_os = "linux")]
+pub fn main_gtk_window(app: &AppHandle) -> Option<gtk::ApplicationWindow> {
+    main_window(app).ok()?.gtk_window().ok()
 }
 
 /// Reflect unread/ping state on the OS taskbar, dock, or tray — the desktop

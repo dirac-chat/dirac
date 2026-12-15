@@ -23,6 +23,8 @@ mod update;
 #[cfg(desktop)]
 mod update_checks;
 #[cfg(desktop)]
+mod update_dialog;
+#[cfg(desktop)]
 mod updates;
 #[cfg(windows)]
 mod webview2_capture;

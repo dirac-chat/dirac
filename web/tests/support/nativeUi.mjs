@@ -182,7 +182,13 @@ function Items($menu) {
   }
 }
 function CloseMenu { (New-Object -ComObject WScript.Shell).SendKeys('{ESC}'); Start-Sleep -Milliseconds 200 }
-function Boxes { $root.FindAll('Children', (Is $A::ClassNameProperty '#32770')) }
+function Boxes {
+  $box = Is $A::ClassNameProperty '#32770'
+  $root.FindAll('Children', $box)
+  # A box with an owner window is among that window's children.
+  $root.FindAll('Children', [Windows.Automation.Condition]::TrueCondition) |
+    ForEach-Object { $_.FindAll('Children', $box) }
+}
 `;
 
 const windows = () => {
@@ -225,9 +231,11 @@ const windows = () => {
       powershell(
         `$box = Boxes | Where-Object { $_.Current.Name -eq $given[0] } | Select-Object -First 1
          if (-not $box) { throw 'no such box' }
-         $buttons = $box.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) |
-           Where-Object { $_.Current.AutomationId -like 'CommandButton_*' } |
-           Sort-Object { $_.Current.BoundingRectangle.X }
+         # A box that has just opened may not have them yet.
+         $buttons = Await {
+           $box.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) |
+             Where-Object { $_.Current.AutomationId -like 'CommandButton_*' }
+         } | Sort-Object { $_.Current.BoundingRectangle.X }
          if (-not $buttons) { throw 'no buttons in the box' }
          Press $(if ($given[1]) { @($buttons)[0] } else { @($buttons)[-1] }) $false`,
         title,
