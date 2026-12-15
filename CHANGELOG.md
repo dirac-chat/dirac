@@ -7,6 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The choices under Videos in the media pre-fetch settings no longer touch each other, nor does the bar under Network limit.
 - Report User, beside Block User in a person's profile, sends a report about them to your homeserver's moderators, with your reason. A homeserver that does not take reports of users yet says so; you can still report one of their messages.
 - On Windows, a click on one of Dirac's notifications brings its window to the front, also when the window was open behind another one or when you click the notification in the notification center, which then closes. Before, the room opened behind the other windows while Dirac's taskbar button only flashed, and the notification center stayed open over it. A click on the "Dirac is still running in the tray" notification opens the window too, and one on a notification that Dirac left after it crashed starts it again.
+- Custom emoji and stickers that Dirac already keeps on your device are no longer downloaded again when many of them show at once, as in the emoji or sticker picker after a start. Before, on a busy device, many of them were fetched again from the homeserver, which used data and made them appear later.
 
 ## [v2.0.0-alpha.7] - 2026-12-14
 

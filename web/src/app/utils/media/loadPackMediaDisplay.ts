@@ -46,7 +46,10 @@ export const forgetPackFailures = () =>
     if (!(error instanceof InvalidPackMediaError || error instanceof PackMediaTooLargeError))
       failedSources.delete(key);
   });
-const diskReads = new Map<string, Promise<Blob | undefined>>();
+// A disk read shared by the loads of one source: `stored` is what the disk
+// gave, `checked` the same once it was validated.
+type DiskRead = { stored: Promise<Blob | undefined>; checked: Promise<Blob | undefined> };
+const diskReads = new Map<string, DiskRead>();
 // Blob identity and the session-scoped source key deduplicate persistence when
 // a later consumer makes an already-loaded image eligible for the disk cache.
 const persisted = new WeakMap<Blob, Set<string>>();
@@ -200,7 +203,8 @@ export const loadPackMediaDisplay = async (
     const read = (source: Source) => {
       let pending = diskReads.get(source.key);
       if (!pending) {
-        pending = getPackMedia(source.diskKey).then(async (blob) => {
+        const stored = getPackMedia(source.diskKey);
+        const checked = stored.then(async (blob) => {
           if (!blob || generation !== packMediaGeneration()) return undefined;
           await validatePackMedia(blob);
           if (generation !== packMediaGeneration()) return undefined;
@@ -208,11 +212,13 @@ export const loadPackMediaDisplay = async (
           cacheMedia('pack', source.key, blob);
           return blob;
         });
-        diskReads.set(source.key, pending);
+        const shared: DiskRead = { stored, checked };
+        pending = shared;
+        diskReads.set(source.key, shared);
         const done = () => {
-          if (diskReads.get(source.key) === pending) diskReads.delete(source.key);
+          if (diskReads.get(source.key) === shared) diskReads.delete(source.key);
         };
-        pending.then(done, done);
+        checked.then(done, done);
       }
       return pending;
     };
@@ -230,15 +236,36 @@ export const loadPackMediaDisplay = async (
       const available = new Promise<void>((resolve) => {
         finish = resolve;
       });
+      // A picture the disk gave is being checked: the network waits for the
+      // check, which a busy device (a drawer of pictures opening at once) can
+      // keep past the head start, instead of fetching the picture again.
+      let checking = 0;
+      let headStartOver = false;
+      let endHeadStart: (() => void) | undefined;
       const reads = Promise.all(
         sources.map(async (source) => {
           if (getCachedMedia('pack', source.key)) return;
+          let found = false;
           try {
-            const blob = await read(source);
+            const { stored, checked } = read(source);
+            void stored.then(
+              (blob) => {
+                if (blob && !found) {
+                  found = true;
+                  checking += 1;
+                }
+              },
+              () => undefined
+            );
+            const blob = await checked;
             await accept(blob, source);
             if (winner) finish();
           } catch (error) {
             failure(source, error);
+          } finally {
+            if (found) checking -= 1;
+            found = true;
+            if (headStartOver && checking === 0) endHeadStart?.();
           }
         })
       );
@@ -249,7 +276,11 @@ export const loadPackMediaDisplay = async (
       if (allowNetwork)
         diskResults.push(
           new Promise<void>((resolve) => {
-            timer = setTimeout(resolve, 100);
+            endHeadStart = resolve;
+            timer = setTimeout(() => {
+              headStartOver = true;
+              if (checking === 0) resolve();
+            }, 100);
           })
         );
       await Promise.race(diskResults);

@@ -128,6 +128,23 @@ try {
       await Promise.all(Array.from({ length: 12 }, () => load(mx, 'mxc://warm/item', small)));
       check(gets === 0 && decodes === 0 && requests === 0, 'warm memory repeated work');
       {
+        // A picture found on disk is not fetched again while it is checked:
+        // the network's wait covers the read, not a decoder kept busy by a
+        // drawer of pictures opening at once.
+        await reset();
+        await disk.putPackMedia('mxc://slow-check/item', png);
+        const counted = HTMLImageElement.prototype.decode;
+        HTMLImageElement.prototype.decode = function (...args) {
+          return wait(250).then(() => counted.apply(this, args));
+        };
+        const shown = await load(mx, 'mxc://slow-check/item', small);
+        HTMLImageElement.prototype.decode = counted;
+        check(
+          shown && requests === 0,
+          'a picture on disk checked slowly was fetched again: ' + requests
+        );
+      }
+      {
         // Adversarial regression: a cache-only consumer must receive a slow disk
         // hit without needing another scroll or mount to publish it.
         await reset();
