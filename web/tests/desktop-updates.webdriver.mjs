@@ -12,6 +12,7 @@ import {
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
@@ -26,7 +27,11 @@ const built = process.env.DIRAC_APP;
 const identifier = process.env.DIRAC_APP_IDENTIFIER ?? 'chat.dirac.dev';
 const onWindows = process.platform === 'win32';
 const config = process.env.XDG_CONFIG_HOME ?? process.env.APPDATA;
-/** On Windows, the installer that updates the installed app. */
+/**
+ * On Windows, the installer that updates the installed app: a build of
+ * version 99.0.0, the one it is offered as, which the app's update window
+ * finds in place once it is installed.
+ */
 const setup = process.env.DIRAC_UPDATE;
 if (!built || !config || (onWindows && !setup)) {
   console.log('skipped: DIRAC_APP and XDG_CONFIG_HOME (or APPDATA, and DIRAC_UPDATE) are needed');
@@ -105,6 +110,28 @@ const NOT_INSTALLED = 'Could not install the update';
 const LOSES = 'Restart before the message is sent?';
 const ANSWERS = [AVAILABLE, UP_TO_DATE, NO_ANSWER, NOT_INSTALLED, LOSES];
 const install = (version) => `Install Update ${version}…`;
+
+/**
+ * On Windows, the titles of the windows on the screen of the processes so
+ * named (`*` for any letters).
+ */
+const windowsOf = (name) =>
+  onWindows
+    ? execFileSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          `Get-Process -Name '${name}' -ErrorAction SilentlyContinue | Where-Object MainWindowHandle -ne 0 | ForEach-Object MainWindowTitle; exit 0`,
+        ],
+        { encoding: 'utf8' }
+      )
+        .split(/\r?\n/)
+        .filter(Boolean)
+    : [];
+/** The folders the app writes an installer to, which its window removes. */
+const installerFolders = () =>
+  readdirSync(tmpdir()).filter((name) => /^Dirac-.+-update-\d+-\d+$/.test(name));
 
 const ui = nativeUi();
 const platform = desktopPlatform(identifier);
@@ -364,13 +391,16 @@ try {
   }
   passed('asks before it closes over a message that would be lost');
 
-  // The app ends, and the new one runs.
+  // The app ends, and the new one runs. On Windows the installer shows no
+  // window of its own: the app's update window shows its progress.
   feed.offer = '0.0.1';
   const first = pid;
+  const installerWindows = new Set();
+  let updateWindow = false;
   await eventually(
     () => {
-      // The setup of Windows shows its pages, the last of which starts the app.
-      ui.goOn();
+      windowsOf('Dirac-*-setup').forEach((title) => installerWindows.add(title));
+      if (windowsOf('dirac-update').length > 0) updateWindow = true;
       const now = ui.pids(app);
       [pid] = now;
       return (now.length > 0 && !now.includes(first)) || undefined;
@@ -378,6 +408,15 @@ try {
     { timeout: 300_000, interval: 1_000, what: 'the updated app to run' }
   );
   await itemSays(CHECK, true);
+  if (onWindows) {
+    assert.deepEqual([...installerWindows], [], 'the installer showed a window');
+    assert.ok(updateWindow, 'the update window was not seen');
+    await eventually(
+      () =>
+        (windowsOf('dirac-update').length === 0 && installerFolders().length === 0) || undefined,
+      { ...PATIENCE, what: 'the update window to close and remove the installer' }
+    );
+  }
   passed('installs it and starts again');
   console.log('PASS the desktop app looks for updates while it runs');
 } catch (error) {

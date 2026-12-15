@@ -14,9 +14,13 @@ use std::{
 };
 
 use tauri::AppHandle;
-use windows::Win32::{
-    Foundation::{HWND, RECT},
-    UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetWindowRect},
+use windows::{
+    core::HSTRING,
+    Win32::{
+        Foundation::{HWND, RECT},
+        Storage::FileSystem::GetDiskFreeSpaceExW,
+        UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetWindowRect},
+    },
 };
 
 use crate::{appearance, desktop};
@@ -51,19 +55,108 @@ pub(crate) fn tidy() {
         .ok()
         .and_then(|exe| Some(exe.parent()?.to_owned()))
     {
-        let _ = std::fs::remove_file(folder.join(OLD_PROGRAM));
+        if let Some(aside) = aside_program() {
+            if aside.0.is_file() {
+                let _ = std::fs::remove_file(&aside.1);
+            }
+        }
+        let old = folder.join(OLD_PROGRAM);
+        // An installer that stopped before it copied anything (it could not
+        // close the app, say) has renamed the program and put none in its
+        // place: the old one is the one to keep.
+        if folder.join(PROGRAM).is_file() {
+            let _ = std::fs::remove_file(old);
+        } else if old.is_file() {
+            let _ = std::fs::rename(old, folder.join(PROGRAM));
+        }
     }
     // An installer whose window was ended before it could clean up after
-    // itself leaves its folder behind; none of them is in use at a start.
+    // itself leaves its folder behind.
     if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
         for entry in entries.flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with("Dirac-") && name.contains("-update-") {
-                let _ = std::fs::remove_dir_all(entry.path());
+            if is_left_installer(&entry) {
+                let _ = remove_left_installer(&entry.path());
             }
         }
     }
+}
+
+/// The app's program and where the update window sets it aside while the
+/// installer runs (see dirac-update.rs).
+fn aside_program() -> Option<(PathBuf, PathBuf)> {
+    let program = std::env::current_exe().ok()?;
+    let mut name = program.file_name()?.to_owned();
+    name.push(".prev");
+    let aside = program.with_file_name(name);
+    Some((program, aside))
+}
+
+/// Free bytes on the disk of `path`.
+fn free_space(path: &Path) -> Option<u64> {
+    let mut free = 0;
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(path), Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}
+
+/// The room an update needs: the installer, beside it a new program as
+/// large as the one there now (the old one stays until the installer
+/// ended well), and some to spare.
+fn room_for_update(installer: u64) -> Option<u64> {
+    let folder = std::env::current_exe().ok()?.parent()?.to_owned();
+    let installed: u64 = std::fs::read_dir(&folder)
+        .ok()?
+        .flatten()
+        .filter_map(|file| file.metadata().ok())
+        .filter(|metadata| metadata.is_file())
+        .map(|metadata| metadata.len())
+        .sum();
+    let needed = installer + installed + 64 * 1024 * 1024;
+    let free = free_space(&folder)?.min(free_space(&std::env::temp_dir())?);
+    Some(needed.saturating_sub(free))
+}
+
+/// Whether this is a folder `install` made: its name as `install` gives it,
+/// a folder itself and not a link to one, and in it nothing but installers.
+fn is_left_installer(entry: &std::fs::DirEntry) -> bool {
+    let name = entry.file_name();
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    let Some((head, tail)) = name.rsplit_once("-update-") else {
+        return false;
+    };
+    let ours = head.starts_with("Dirac-")
+        && tail.split_once('-').is_some_and(|(pid, stamp)| {
+            [pid, stamp]
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        });
+    ours && entry.file_type().is_ok_and(|kind| kind.is_dir())
+        && std::fs::read_dir(entry.path()).is_ok_and(|inside| {
+            inside.flatten().all(|file| {
+                file.file_type().is_ok_and(|kind| kind.is_file())
+                    && file.file_name().to_str().is_some_and(|file| {
+                        file.starts_with("Dirac-") && file.ends_with("-setup.exe")
+                    })
+            })
+        })
+}
+
+/// Removes its installers one by one, then the folder if that left it
+/// empty: never more than what `is_left_installer` saw. One still running is
+/// kept.
+fn remove_left_installer(folder: &std::path::Path) -> std::io::Result<()> {
+    for file in std::fs::read_dir(folder)?.flatten() {
+        let name = file.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with("Dirac-") && name.ends_with("-setup.exe"))
+            && file.file_type()?.is_file()
+        {
+            std::fs::remove_file(file.path())?;
+        }
+    }
+    std::fs::remove_dir(folder)
 }
 
 impl Window {
@@ -181,6 +274,10 @@ impl Window {
         if self.gone() {
             return Err(InstallError::WindowGone);
         }
+        // A full disk would stop the installer halfway: better not begin.
+        if room_for_update(bytes.len() as u64).is_some_and(|missing| missing > 0) {
+            return Err(InstallError::Write(std::io::Error::from_raw_os_error(112)));
+        }
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos());
@@ -199,10 +296,26 @@ impl Window {
             self.ended = true;
             return Ok(());
         }
-        remove(&installer);
         if answer.is_none() {
+            // The window ended before it answered: it may have started the
+            // installer first. A running installer cannot be deleted, and
+            // then the app must end for it, as for "started": the installer
+            // starts the new version itself.
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if installer.is_file() && std::fs::remove_file(&installer).is_err() {
+                self.ended = true;
+                return Ok(());
+            }
+            remove(&installer);
+            // It may have set the program aside before it ended.
+            if let Some((program, aside)) = aside_program() {
+                if !program.is_file() && aside.is_file() {
+                    let _ = std::fs::rename(aside, program);
+                }
+            }
             return Err(InstallError::WindowGone);
         }
+        remove(&installer);
         let code = answer
             .as_deref()
             .and_then(|answer| answer.strip_prefix("failed "))

@@ -84,6 +84,10 @@ mod win {
             },
             System::{
                 LibraryLoader::GetModuleHandleW,
+                Registry::{
+                    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegFlushKey, RegSetValueExW,
+                    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+                },
                 Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
                 Threading::{
                     CreateProcessW, GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW,
@@ -275,12 +279,16 @@ mod win {
                         shared.stage = Stage::Installing;
                         shared.visible = true;
                     });
+                    let aside = set_aside(app);
                     match run_installer(Path::new(path)) {
                         Ok(process) => {
                             answer("started");
                             break (process, PathBuf::from(path));
                         }
                         Err(code) => {
+                            if aside {
+                                put_back(app);
+                            }
                             answer(&format!("failed {code}"));
                             set(|shared| shared.stage = Stage::Downloading(Some(1.0)));
                         }
@@ -308,8 +316,14 @@ mod win {
         set(|shared| shared.stage = Stage::Starting);
         // The installer may end well without having replaced the app (a
         // file it could not write): what counts is the version there now.
-        let failed =
-            ended != Some(0) || installed_version(app).is_some_and(|there| there != version);
+        // A program cut off in the middle (a full disk) has no version.
+        let failed = ended != Some(0) || installed_version(app).as_deref() != Some(version);
+        if failed {
+            put_back(app);
+        } else {
+            let _ = std::fs::remove_file(aside_path(app));
+        }
+        forget_repair();
         if failed {
             start(app, Some(UPDATE_FAILED));
         }
@@ -421,6 +435,74 @@ mod win {
             Ok(()) => Err(0),
             Err(error) => Err(error.code().0 as u32 & 0xffff),
         }
+    }
+
+    /// Where the app's program waits while the installer writes the new one.
+    fn aside_path(app: &Path) -> PathBuf {
+        let mut name = app.file_name().unwrap_or_default().to_owned();
+        name.push(".prev");
+        app.with_file_name(name)
+    }
+
+    const REPAIR: PCWSTR = w!("Dirac update");
+    const RUN_ONCE: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce");
+
+    /// Moves the app's program aside (a running program may be renamed),
+    /// so that an installer that stops halfway, on a full disk say, can be
+    /// undone; and has Windows put it back at the next sign-in, should the
+    /// PC go off before this window could. Whether it was moved.
+    fn set_aside(app: &Path) -> bool {
+        let aside = aside_path(app);
+        let _ = std::fs::remove_file(&aside);
+        // The way back is on the disk before the program moves: Windows
+        // writes the registry out lazily, a few seconds later.
+        let command = wide(&format!(
+            "cmd.exe /d /c if exist \"{aside}\" move /y \"{aside}\" \"{app}\"",
+            aside = aside.display(),
+            app = app.display()
+        ));
+        let mut key = HKEY::default();
+        if unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                RUN_ONCE,
+                None,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                None,
+                &mut key,
+                None,
+            )
+        }
+        .is_ok()
+        {
+            let bytes = unsafe {
+                std::slice::from_raw_parts(command.as_ptr().cast::<u8>(), command.len() * 2)
+            };
+            let _ = unsafe { RegSetValueExW(key, REPAIR, None, REG_SZ, Some(bytes)) };
+            let _ = unsafe { RegFlushKey(key) };
+            let _ = unsafe { RegCloseKey(key) };
+        }
+        if std::fs::rename(app, &aside).is_err() {
+            forget_repair();
+            return false;
+        }
+        true
+    }
+
+    /// Puts the app's program back from beside it, over whatever the
+    /// installer left in its place.
+    fn put_back(app: &Path) {
+        let aside = aside_path(app);
+        if aside.is_file() {
+            let _ = std::fs::remove_file(app);
+            let _ = std::fs::rename(&aside, app);
+        }
+    }
+
+    fn forget_repair() {
+        let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_ONCE, REPAIR) };
     }
 
     /// The process's exit code, or none when it did not end in time (it is

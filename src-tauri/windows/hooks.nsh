@@ -37,4 +37,5 @@
 
 !macro NSIS_HOOK_POSTUNINSTALL
   Delete "$INSTDIR\dirac-update.exe.old"
+  Delete "$INSTDIR\${MAINBINARYNAME}.exe.prev"
 !macroend
