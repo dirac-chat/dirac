@@ -151,6 +151,28 @@ const shoot = async (page, name) => {
 };
 
 /**
+ * The space between the rows of the card that holds the setting `title` and
+ * the element `last` matches, in CSS pixels, top to bottom.
+ */
+const rowGaps = async (page, title, last) =>
+  page
+    .getByText(title, { exact: true })
+    .first()
+    .evaluate((start, lastRow) => {
+      const end = document.evaluate(lastRow, document, null, 9, null).singleNodeValue;
+      if (!end) return [];
+      let card = start.parentElement;
+      while (card && !card.contains(end)) card = card.parentElement;
+      if (!card) return [];
+      const rows = [...card.children].filter((child) => child.getBoundingClientRect().height > 0);
+      return rows
+        .slice(1)
+        .map((row, i) =>
+          Math.round(row.getBoundingClientRect().top - rows[i].getBoundingClientRect().bottom)
+        );
+    }, last);
+
+/**
  * Opens `roomId` from the home list and returns, for each event of
  * `eventIds`, the milliseconds from the click until its picture showed.
  */
@@ -283,6 +305,22 @@ const run = async () => {
   await page.getByRole('button', { name: 'Clear', exact: true }).click();
   await eventually(async () => (await items(page, 'Thumbnails')) === 0, PATIENCE);
   console.log('ok: Clear');
+  if (shots) {
+    // For the captures: Videos on and a network limit, so that every row of
+    // those two cards shows.
+    await setSwitch(page, 'Videos', true);
+    await page.getByText('Storage for videos', { exact: true }).waitFor(PATIENCE);
+    const limitTile = page
+      .getByText('Network limit', { exact: true })
+      .first()
+      .locator('xpath=ancestor::div[.//button][1]');
+    await limitTile.getByRole('button', { name: 'No limit' }).click(PATIENCE);
+    await page.getByRole('button', { name: '5 GB', exact: true }).last().click(PATIENCE);
+    await page
+      .getByText(/ of 5 GB used /)
+      .first()
+      .waitFor(PATIENCE);
+  }
   await context.close();
 
   // Captures: light and dark, desktop and phone width.
@@ -305,6 +343,23 @@ const run = async () => {
         await openMediaSettings(look.page);
         // eslint-disable-next-line no-await-in-loop
         await shoot(look.page, `settings-${form}-${colorScheme}`);
+        // The Videos and Network limit cards with all their rows.
+        for (const [title, last, shot] of [
+          ['Videos', '//*[text()="Storage for videos"]', 'videos'],
+          [
+            'Network limit',
+            '//*[text()="Network limit"]/following::*[@role="progressbar"][1]',
+            'network',
+          ],
+        ]) {
+          // eslint-disable-next-line no-await-in-loop
+          await look.page.getByText(title, { exact: true }).first().scrollIntoViewIfNeeded();
+          // eslint-disable-next-line no-await-in-loop
+          const gaps = await rowGaps(look.page, title, last);
+          console.log(`rows: ${title}, ${form} ${colorScheme}: gaps ${gaps.join(', ')} px`);
+          // eslint-disable-next-line no-await-in-loop
+          await shoot(look.page, `settings-${shot}-${form}-${colorScheme}`);
+        }
         // eslint-disable-next-line no-await-in-loop
         await look.page
           .getByText('Pre-fetched media', { exact: true })
