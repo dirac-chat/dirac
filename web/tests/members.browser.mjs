@@ -65,9 +65,10 @@ appHomeserver = `http://127.0.0.1:${
 
 const loginUrl = `${base}/#/login/${encodeURIComponent(appHomeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
-// The app asks again about someone shown about every second: a change of
-// theirs shows within seconds, as Dirac 1.9 showed what its sync brought.
-const PRESENCE_PATIENCE = { timeout: 5_000 };
+// The app asks again about the person of an open profile every twenty
+// seconds, within six rechecks a minute for the account: a change of theirs
+// shows within half a minute or so.
+const PRESENCE_PATIENCE = { timeout: 40_000 };
 
 const errors = [];
 const consoleLines = [];

@@ -6,20 +6,25 @@
 //! `presence` stream are the demand, and without one nothing is sent. Every
 //! UI of the account shares one schedule:
 //!
-//! - **Users shown** (a profile, the rows of a list in view) are asked about
-//!   again every [`DUE_SHOWN`], at most [`SHOWN`] times a second in all, so
-//!   that a change shows within about a second, as Dirac 1.9 showed what
-//!   its classic `/sync` brought.
 //! - **Filling**: users never asked about yet are asked about first, the
 //!   users shown first, then the members of the open lists, recent senders
-//!   first and then by power.
-//! - **Members of an open list who are not shown** are asked about again
-//!   too, less often and at most [`LISTED`] times a second, those last seen
-//!   online or idle sooner, so that a list sees them leave.
+//!   first and then by power, at most [`FILL`] a second.
+//! - **Asked about again**: everyone answered for before is asked about
+//!   again at most [`RECHECK`] times a minute for the account in all, one
+//!   every ten seconds at the most (the pace decided on 2026-12-02: a
+//!   homeserver sees no more of Dirac than of a person). The six go first
+//!   to the person of an open profile or direct message (due every
+//!   [`DUE_PROFILE`]), then to someone active lately, then to the rows in
+//!   view (every [`DUE_SHOWN`] for someone there, less often for someone
+//!   offline or unknown), then to the other members of an open list who are
+//!   online, idle or active lately, and last to the silent ones.
 //! - **Activity first**: a member who sends a message, a receipt or a typing
 //!   notice in an open list's room, and a user whose profile opens, goes
-//!   ahead of every other check once their answer is older than
-//!   [`NUDGE_AFTER`].
+//!   ahead of the others of their kind once their answer is older than
+//!   [`NUDGE_AFTER`]; a message, typing notice or receipt shows them online
+//!   at once without a check ([`ACTIVE_FOR`]).
+//! - **Nothing while hidden**: the web client closes its presence streams
+//!   while its page is hidden, and with no stream open nothing is asked.
 //!
 //! Checks of every kind together never exceed [`FILL`] a second.
 //!
@@ -123,42 +128,40 @@ use crate::conn::Emitter;
 /// How many requests may be sent in a second, of every kind: users never
 /// asked about, users asked about again, and the account's own.
 pub(crate) const FILL: Pace = Pace {
-    max: 12,
+    max: 5,
     per: Duration::from_secs(1),
-    // Evenly spread, with room for the network to bunch them up a little:
-    // a homeserver never sees more than twelve in a second.
-    gap: Duration::from_millis(90),
+    // Evenly spread: a homeserver never sees more than five in a second.
+    gap: Duration::from_millis(200),
 };
-/// How many times in a second users shown, or active lately, may be asked
-/// about again; the rest of [`FILL`] is left to filling and to the members
-/// of a list who are not shown.
-pub(crate) const SHOWN: Pace = Pace {
+/// How many times a minute users asked about before may be asked about
+/// again, of every kind together: the person of a profile or a direct
+/// message, the rows in view, those active lately and the other members of
+/// an open list. Evenly spread, so that a profile just opened waits at most
+/// one gap.
+pub(crate) const RECHECK: Pace = Pace {
     max: 6,
-    per: Duration::from_secs(1),
-    gap: Duration::ZERO,
-};
-/// How many times in a second members of an open list who are not shown
-/// may be asked about again.
-pub(crate) const LISTED: Pace = Pace {
-    max: 1,
-    per: Duration::from_secs(1),
-    gap: Duration::ZERO,
+    per: Duration::from_secs(60),
+    gap: Duration::from_secs(10),
 };
 /// Checks under way at once.
 const IN_FLIGHT: usize = 4;
 /// How long one check may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
-/// How long after its last answer a user shown is due again: about as soon
-/// as Dirac 1.9's classic `/sync` brought a change. One the homeserver
-/// keeps no presence for, or will not tell about, is due less often.
-const DUE_SHOWN: Duration = Duration::from_secs(1);
-const DUE_SHOWN_UNKNOWN: Duration = Duration::from_secs(10);
+/// How long after its last answer the person of a profile or a direct
+/// message (a look at no more than [`PROFILE_USERS`]) is due again; one the
+/// homeserver keeps no presence for, or will not tell about, less often.
+const DUE_PROFILE: Duration = Duration::from_secs(20);
+const DUE_PROFILE_UNKNOWN: Duration = Duration::from_secs(2 * 60);
+/// The same for a row in view: online or idle, offline, unknown.
+const DUE_SHOWN: Duration = Duration::from_secs(60);
+const DUE_SHOWN_OFFLINE: Duration = Duration::from_secs(2 * 60);
+const DUE_SHOWN_UNKNOWN: Duration = Duration::from_secs(5 * 60);
 /// The same for a member of an open list who is not shown.
-const DUE_LISTED_ACTIVE: Duration = Duration::from_secs(30);
-const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(60);
+const DUE_LISTED_ACTIVE: Duration = Duration::from_secs(2 * 60);
+const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(10 * 60);
 /// A member out of view the homeserver would not tell about (a 404 for
 /// someone who never had presence) is asked about again this rarely.
-const DUE_LISTED_UNKNOWN: Duration = Duration::from_secs(5 * 60);
+const DUE_LISTED_UNKNOWN: Duration = Duration::from_secs(10 * 60);
 /// Activity puts a member first in line once their answer is this old.
 pub(crate) const NUDGE_AFTER: Duration = Duration::from_secs(10);
 /// How long someone counts as there after a message, a typing notice or a
@@ -348,7 +351,7 @@ struct Entry {
     /// When the last answer came.
     answered: Option<Instant>,
     /// When the user was last asked about, answered or not: any later look
-    /// is a repeat, held to [`SHOWN`] or [`LISTED`].
+    /// is a repeat, held to [`RECHECK`].
     attempted: Option<Instant>,
     /// The last attempt failed for this user alone, so many times in a row;
     /// it is not tried again before `retry`.
@@ -361,24 +364,34 @@ struct Entry {
     /// Asked about ahead of everyone else: the user was active in an open
     /// list's room, or their profile opened.
     nudged: bool,
+    /// Their profile or direct message just opened, with an answer older
+    /// than [`NUDGE_AFTER`]: asked about at once, out of the allowance of
+    /// first looks ([`FILL`]) rather than [`RECHECK`]'s.
+    opened: bool,
 }
 
 impl Entry {
-    /// How long after an answer the user is due again, if ever: `shown`
-    /// when a UI shows them (a profile, a row in view), not when they are
-    /// only in an open list.
-    fn interval(&self, shown: bool) -> Option<Duration> {
+    /// How long after an answer the user is due again, if ever, as a UI
+    /// looks at them; `lately` when they did something in the last
+    /// [`ACTIVE_FOR`], which counts as being there.
+    fn interval(&self, look: Look, lately: bool) -> Option<Duration> {
         let state = self.known.as_ref().map(|k| k.presence);
-        Some(match (state, shown) {
-            (
-                Some(PresenceState::Online | PresenceState::Unavailable | PresenceState::Offline),
-                true,
-            ) => DUE_SHOWN,
-            (_, true) => DUE_SHOWN_UNKNOWN,
-            (Some(PresenceState::Online | PresenceState::Unavailable), false) => DUE_LISTED_ACTIVE,
-            (Some(PresenceState::Offline), false) => DUE_LISTED_OFFLINE,
-            (Some(PresenceState::Unknown), false) => DUE_LISTED_UNKNOWN,
-            (None, false) => return None,
+        let there = lately
+            || matches!(
+                state,
+                Some(PresenceState::Online | PresenceState::Unavailable)
+            );
+        let offline = state == Some(PresenceState::Offline);
+        Some(match look {
+            Look::Profile if there || offline => DUE_PROFILE,
+            Look::Profile => DUE_PROFILE_UNKNOWN,
+            Look::Shown if there => DUE_SHOWN,
+            Look::Shown if offline => DUE_SHOWN_OFFLINE,
+            Look::Shown => DUE_SHOWN_UNKNOWN,
+            Look::Listed if state.is_none() => return None,
+            Look::Listed if there => DUE_LISTED_ACTIVE,
+            Look::Listed if offline => DUE_LISTED_OFFLINE,
+            Look::Listed => DUE_LISTED_UNKNOWN,
         })
     }
 
@@ -391,6 +404,19 @@ impl Entry {
             self.nudged = true;
         }
     }
+}
+
+/// How a UI looks at a user, the closest first: what comes first in line
+/// when more are due than [`RECHECK`] allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Look {
+    /// The person of a profile or a direct message: a look at no more than
+    /// [`PROFILE_USERS`].
+    Profile,
+    /// A row in view.
+    Shown,
+    /// A member of an open list who is not shown.
+    Listed,
 }
 
 /// What one subscription wants.
@@ -408,11 +434,9 @@ struct Schedule {
     in_flight: HashSet<OwnedUserId>,
     /// Every check sent, held to [`FILL`].
     fill: Window,
-    /// Checks of users shown, or active lately, asked about before, also
-    /// held to [`SHOWN`].
-    shown: Window,
-    /// Checks of other members asked about before, also held to [`LISTED`].
-    listed: Window,
+    /// Checks of users asked about before, of every kind, also held to
+    /// [`RECHECK`].
+    recheck: Window,
     /// No presence request is sent before this, the account's own
     /// included: the homeserver limited us, or failed.
     paused_until: Option<Instant>,
@@ -456,27 +480,39 @@ enum Next {
 enum Kind {
     /// A user never asked about.
     Fill,
-    /// A user shown, or active lately, asked about again.
+    /// The person of a profile, a row in view or someone active lately,
+    /// asked about again.
     Recheck,
+    /// The person of a profile or direct message just opened, asked about
+    /// again at once: a look the user asked for, counted with first looks.
+    Opened,
     /// A member of an open list, not shown, asked about again.
     Listed,
 }
 
 impl Schedule {
-    fn wanted(&self) -> impl Iterator<Item = (&OwnedUserId, bool)> {
-        // The latest subscription first: a profile just opened goes before
-        // the list behind it.
+    fn wanted(&self) -> impl Iterator<Item = (&OwnedUserId, Look)> {
+        // The closest look first, and the latest subscription first: a
+        // profile just opened goes before the list behind it.
+        let profile = |d: &Demand| d.shown.len() <= PROFILE_USERS;
+        let profiles = self
+            .demands
+            .iter()
+            .rev()
+            .filter(move |(_, d)| profile(d))
+            .flat_map(|(_, d)| d.shown.iter().map(|u| (u, Look::Profile)));
         let shown = self
             .demands
             .iter()
             .rev()
-            .flat_map(|(_, d)| d.shown.iter().map(|u| (u, true)));
+            .filter(move |(_, d)| !profile(d))
+            .flat_map(|(_, d)| d.shown.iter().map(|u| (u, Look::Shown)));
         let roster = self
             .demands
             .iter()
             .rev()
-            .flat_map(|(_, d)| d.roster.iter().map(|u| (u, false)));
-        shown.chain(roster)
+            .flat_map(|(_, d)| d.roster.iter().map(|u| (u, Look::Listed)));
+        profiles.chain(shown).chain(roster)
     }
 
     fn next(&mut self, now: Instant, own: OwnView) -> Next {
@@ -514,18 +550,20 @@ impl Schedule {
         }
 
         // Users never answered for are filled in, the nudged and the shown
-        // first. Users answered for are asked about again, the nudged and
-        // the shown at one pace and the other members at another, the most
-        // overdue for how often they are due first: when there are more due
-        // than a pace allows, everyone waits the same multiple of their
-        // interval, and nobody waits for good.
-        type Rank = (bool, std::cmp::Reverse<u128>);
+        // first. Users answered for are asked about again, all of them at
+        // one pace ([`RECHECK`]): the person of a profile or a direct
+        // message first, then those active lately, the rows in view, the
+        // other members there or lately active and last the silent ones;
+        // within each, the most overdue for how often they are due first,
+        // so that when more are due than the pace allows, everyone of a kind
+        // waits the same multiple of their interval.
+        type Rank = (u8, std::cmp::Reverse<u128>);
         let mut fill: Option<(bool, bool, &OwnedUserId)> = None;
-        let mut shown_pick: Option<(Rank, &OwnedUserId)> = None;
-        let mut listed_pick: Option<(Rank, &OwnedUserId)> = None;
+        let mut pick: Option<(Rank, &OwnedUserId)> = None;
+        let mut opened: Option<&OwnedUserId> = None;
         let mut later: Option<Instant> = None;
         let mut seen = HashSet::new();
-        for (user, shown) in self.wanted() {
+        for (user, look) in self.wanted() {
             if !seen.insert(user) || self.in_flight.contains(user) {
                 continue;
             }
@@ -535,22 +573,40 @@ impl Schedule {
                 continue;
             }
             let nudged = entry.is_some_and(|e| e.nudged);
-            let mut offer = |rank: Rank| {
-                let pick = if nudged || shown {
-                    &mut shown_pick
-                } else {
-                    &mut listed_pick
+            if look == Look::Profile && entry.is_some_and(|e| e.opened && e.attempted.is_some()) {
+                // Opened just now: at once, before everything else.
+                opened = opened.or(Some(user));
+                continue;
+            }
+            let lately = self.active.get(user).is_some_and(|(until, _)| *until > now);
+            let mut offer = |overdue: u128, there: bool| {
+                let class = match look {
+                    Look::Profile => 0,
+                    _ if nudged => 1,
+                    Look::Shown => 2,
+                    Look::Listed if there => 3,
+                    Look::Listed => 4,
                 };
+                let rank = (class, std::cmp::Reverse(overdue));
                 if pick.is_none_or(|(best, _)| rank < best) {
-                    *pick = Some((rank, user));
+                    pick = Some((rank, user));
                 }
+            };
+            let there = |entry: &Entry| {
+                lately
+                    || entry.known.as_ref().is_some_and(|k| {
+                        matches!(
+                            k.presence,
+                            PresenceState::Online | PresenceState::Unavailable
+                        )
+                    })
             };
             match entry.filter(|e| e.attempted.is_some()) {
                 None => {
                     // The shown come first in `wanted`; a nudged member
                     // goes before them.
                     if fill.is_none_or(|(first, _, _)| nudged && !first) {
-                        fill = Some((nudged, shown, user));
+                        fill = Some((nudged, look != Look::Listed, user));
                     }
                 }
                 // Asked about before and never answered (the look failed):
@@ -559,16 +615,16 @@ impl Schedule {
                     let since = now
                         .saturating_duration_since(entry.attempted.expect("attempted"))
                         .as_millis();
-                    let interval = entry.interval(shown).unwrap_or(DUE_LISTED_OFFLINE);
+                    let interval = entry.interval(look, lately).unwrap_or(DUE_LISTED_OFFLINE);
                     let overdue = since * 1000 / interval.as_millis().max(1);
-                    offer((!nudged, std::cmp::Reverse(overdue)));
+                    offer(if nudged { u128::MAX } else { overdue }, there(entry));
                 }
                 Some(entry) => {
                     let answered = entry.answered.expect("answered");
-                    let Some(interval) = entry.interval(shown) else {
+                    let Some(interval) = entry.interval(look, lately) else {
                         if nudged {
                             // Not due by itself, but active lately.
-                            offer((false, std::cmp::Reverse(u128::MAX)));
+                            offer(u128::MAX, true);
                         }
                         continue;
                     };
@@ -577,41 +633,50 @@ impl Schedule {
                         later = Some(later.map_or(due, |l| l.min(due)));
                         continue;
                     }
-                    let overdue = now.saturating_duration_since(answered).as_millis() * 1000
-                        / interval.as_millis().max(1);
-                    offer((!nudged, std::cmp::Reverse(overdue)));
+                    let overdue = if nudged {
+                        u128::MAX
+                    } else {
+                        now.saturating_duration_since(answered).as_millis() * 1000
+                            / interval.as_millis().max(1)
+                    };
+                    offer(overdue, there(entry));
                 }
             }
         }
 
-        // In this order, each as soon as its pace allows: the nudged (at the
-        // pace of every check), the shown never asked about, the shown asked about again, the other
-        // members asked about again, and the other members never asked
-        // about, so that a long first sweep of a large room neither holds
-        // the rows in view nor is held by them for good.
+        // In this order, each as soon as its pace allows: the person of a
+        // profile or a direct message just opened, at the pace of first
+        // looks, then asked about again, the nudged and the
+        // shown never asked about, everyone else asked about again, and the
+        // other members never asked about, so that a long first sweep of a
+        // large room neither holds the rows in view nor is held by them for
+        // good.
+        let opened = opened.cloned();
         let fill = fill.map(|(nudged, shown, user)| (nudged || shown, user.clone()));
-        let shown_pick = shown_pick.map(|((not_nudged, _), user)| (!not_nudged, user.clone()));
-        let listed_pick = listed_pick.map(|(_, user)| user.clone());
+        let pick = pick.map(|((class, _), user)| {
+            let kind = if class >= 3 {
+                Kind::Listed
+            } else {
+                Kind::Recheck
+            };
+            (class == 0, user.clone(), kind)
+        });
         let all_free = self.fill.free_at(FILL, now);
-        let shown_free = self.shown.free_at(SHOWN, now).max(all_free);
-        let listed_free = self.listed.free_at(LISTED, now).max(all_free);
+        let recheck_free = self.recheck.free_at(RECHECK, now).max(all_free);
         let mut wait = later;
         let mut consider = |free: Instant| {
             wait = Some(wait.map_or(free, |w| w.min(free)));
             free <= now
         };
         let order = [
-            // At the pace of every check alone: a member active lately, or
-            // a profile just opened, does not wait for the rows in view.
-            shown_pick
-                .clone()
-                .filter(|(nudged, _)| *nudged)
-                .map(|(_, user)| (user, Kind::Recheck, all_free)),
+            opened.map(|user| (user, Kind::Opened, all_free)),
+            pick.clone()
+                .filter(|(profile, _, _)| *profile)
+                .map(|(_, user, kind)| (user, kind, recheck_free)),
             fill.clone()
                 .filter(|(first, _)| *first)
                 .map(|(_, user)| (user, Kind::Fill, all_free)),
-            shown_pick.map(|(_, user)| (user, Kind::Recheck, shown_free)),
-            listed_pick.map(|user| (user, Kind::Listed, listed_free)),
+            pick.map(|(_, user, kind)| (user, kind, recheck_free)),
             fill.map(|(_, user)| (user, Kind::Fill, all_free)),
         ];
         for (user, kind, free) in order.into_iter().flatten() {
@@ -627,9 +692,8 @@ impl Schedule {
         self.in_flight.insert(user.to_owned());
         self.fill.record(now);
         match kind {
-            Kind::Fill => {}
-            Kind::Recheck => self.shown.record(now),
-            Kind::Listed => self.listed.record(now),
+            Kind::Fill | Kind::Opened => {}
+            Kind::Recheck | Kind::Listed => self.recheck.record(now),
         }
     }
 
@@ -667,6 +731,7 @@ impl Schedule {
                 entry.known = Some(known);
                 entry.answered = Some(now);
                 entry.nudged = false;
+                entry.opened = false;
                 entry.failures = 0;
                 entry.retry = None;
                 entry.stale = false;
@@ -943,6 +1008,7 @@ impl Schedule {
             entry.used = uses;
             if profile {
                 entry.nudge(now);
+                entry.opened = entry.nudged;
             }
         }
         self.demands.push((id, Demand { shown, roster }));
@@ -3402,6 +3468,46 @@ mod tests {
         most_of(&times, span)
     }
 
+    /// The most checks of users asked about before, of every kind, in any
+    /// span of `span`.
+    fn most_rechecks(sent: &[(Duration, OwnedUserId, Kind)], span: Duration) -> usize {
+        let times: Vec<Duration> = sent
+            .iter()
+            .filter(|s| matches!(s.2, Kind::Recheck | Kind::Listed))
+            .map(|s| s.0)
+            .collect();
+        most_of(&times, span)
+    }
+
+    /// Whether rechecks keep to [`RECHECK`]: six a minute, ten seconds apart.
+    fn keeps_to_recheck(sent: &[(Duration, OwnedUserId, Kind)]) {
+        assert!(most_rechecks(sent, RECHECK.per) <= RECHECK.max, "{sent:?}");
+        let times: Vec<Duration> = sent
+            .iter()
+            .filter(|s| matches!(s.2, Kind::Recheck | Kind::Listed))
+            .map(|s| s.0)
+            .collect();
+        assert!(
+            times.windows(2).all(|w| w[1] - w[0] >= RECHECK.gap),
+            "{times:?}"
+        );
+    }
+
+    /// Runs the schedule from `from` until its next check, and sends it.
+    fn next_check(schedule: &mut Schedule, from: Instant) -> (Instant, OwnedUserId, Kind) {
+        let mut now = from;
+        loop {
+            match schedule.next(now, OwnView::default()) {
+                Next::Check(user, kind) => {
+                    schedule.sent(&user, kind, now);
+                    return (now, user, kind);
+                }
+                Next::Until(at) => now = at.max(now + Duration::from_millis(1)),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
     /// The most checks of any kind in any span of `span`.
     fn most_in_all(sent: &[(Duration, OwnedUserId, Kind)], span: Duration) -> usize {
         let times: Vec<Duration> = sent.iter().map(|s| s.0).collect();
@@ -3439,7 +3545,7 @@ mod tests {
         let sent = run(
             &mut schedule,
             Instant::now(),
-            Duration::from_secs(120),
+            Duration::from_secs(200),
             |_| state(PresenceState::Offline),
         );
         let fills: Vec<_> = sent.iter().filter(|s| s.2 == Kind::Fill).collect();
@@ -3449,31 +3555,31 @@ mod tests {
         assert!(most_in_all(&sent, Duration::from_secs(1)) <= FILL.max);
         let gaps = sent.windows(2).map(|w| w[1].0 - w[0].0);
         assert!(gaps.min().unwrap() >= FILL.gap);
-        // The rows in view are asked about again every second, as far as
-        // their pace allows, beside the sweep, which takes the rest: 300 in
-        // well under a minute.
-        assert!(most_in_any(&sent, Kind::Recheck, SHOWN.per) <= SHOWN.max);
+        // Five a second: 300 in about a minute, and the rows in view are
+        // asked about again beside it, six a minute in all.
         assert!(
-            fills.last().unwrap().0 <= Duration::from_secs(60),
+            fills.last().unwrap().0 <= Duration::from_secs(62),
             "{:?}",
             fills.last().unwrap().0
         );
+        keeps_to_recheck(&sent);
         let shown_rechecks = sent
             .iter()
             .filter(|s| s.2 == Kind::Recheck && s.1 == user(295))
             .count();
-        assert!(shown_rechecks >= 60, "{shown_rechecks}");
+        assert!(shown_rechecks >= 1, "{shown_rechecks}");
     }
 
     #[test]
-    fn rechecks_keep_to_the_pace_and_reach_everyone() {
+    fn rechecks_keep_to_six_a_minute_rows_in_view_first() {
         let mut schedule = Schedule::default();
         let roster: Vec<_> = (0..40).map(user).collect();
         let shown: Vec<_> = (0..20).map(user).collect();
         demand(&mut schedule, shown, roster);
-        // Even users are online. Twenty rows in view are due every second,
-        // more than their pace allows: each waits about as long as the
-        // others.
+        // Even users are online. Twenty rows in view are due more often
+        // than six a minute allows: they take every recheck, each waiting
+        // about as long as the others for how often it is due, and the
+        // members out of view wait.
         let answer = |u: &UserId| {
             state(if number(u).is_multiple_of(2) {
                 PresenceState::Online
@@ -3484,25 +3590,65 @@ mod tests {
         let start = Instant::now();
         let span = Duration::from_secs(10 * 60);
         let sent = run(&mut schedule, start, span, answer);
-        assert!(most_in_any(&sent, Kind::Recheck, SHOWN.per) <= SHOWN.max);
-        assert!(most_in_any(&sent, Kind::Listed, LISTED.per) <= LISTED.max);
+        keeps_to_recheck(&sent);
         assert!(most_in_all(&sent, Duration::from_secs(1)) <= FILL.max);
+        let rechecks = sent
+            .iter()
+            .filter(|s| matches!(s.2, Kind::Recheck | Kind::Listed))
+            .count();
+        assert!((50..=56).contains(&rechecks), "{rechecks}");
         let count = |n: usize| sent.iter().filter(|s| number(&s.1) == n).count();
-        // A row in view: about 6 a second shared by 20, every 3.3 s.
+        // A row in view online twice as often as one offline: 4 and 2
+        // rechecks each in ten minutes, with the first look.
         for n in 0..20 {
             let c = count(n);
-            assert!((170..=190).contains(&c), "row {n}: {c}");
+            let expected = if n % 2 == 0 { 5 } else { 3 };
+            assert!((expected - 1..=expected + 1).contains(&c), "row {n}: {c}");
         }
-        // Members out of view: online ones every 30 s, offline ones every
-        // minute, well within their pace.
         for n in 20..40 {
-            let expected = if n % 2 == 0 { 20 } else { 10 };
-            let c = count(n);
-            assert!(
-                (expected - 1..=expected + 1).contains(&c),
-                "member {n}: {c}"
-            );
+            assert_eq!(count(n), 1, "member {n}");
         }
+    }
+
+    #[test]
+    fn a_direct_message_goes_first_within_six_a_minute() {
+        let mut schedule = Schedule::default();
+        // A room of a hundred, five rows in view, and the person of a
+        // direct message beside it, everyone online.
+        demand(
+            &mut schedule,
+            (0..5).map(user).collect(),
+            (0..100).map(user).collect(),
+        );
+        demand(&mut schedule, vec![user(500)], vec![]);
+        let start = Instant::now();
+        let span = Duration::from_secs(30 * 60);
+        let sent = run(&mut schedule, start, span, |_| state(PresenceState::Online));
+        keeps_to_recheck(&sent);
+        let asked = |n: usize| -> Vec<Duration> {
+            sent.iter()
+                .filter(|s| number(&s.1) == n)
+                .map(|s| s.0)
+                .collect()
+        };
+        // The person of the direct message: every twenty seconds or so.
+        let dm = asked(500);
+        assert!(
+            dm.windows(2)
+                .all(|w| w[1] - w[0] <= DUE_PROFILE + RECHECK.gap),
+            "{dm:?}"
+        );
+        assert!(dm.len() >= 75, "{}", dm.len());
+        // The rows in view share the rest, each still asked about again.
+        for n in 0..5 {
+            let rows = asked(n);
+            assert!(rows.len() >= 10, "row {n}: {rows:?}");
+        }
+        let rechecks = sent
+            .iter()
+            .filter(|s| matches!(s.2, Kind::Recheck | Kind::Listed))
+            .count();
+        assert!(rechecks <= 6 * 30, "{rechecks}");
     }
 
     #[test]
@@ -3528,13 +3674,14 @@ mod tests {
             .unwrap();
         schedule.open(vec![target.clone()], vec![], later);
         let sent = run(&mut schedule, later, Duration::from_secs(60), answer);
-        // First of every check, counted with the rows in view.
+        // First of every check, at once, out of the allowance of first
+        // looks.
         let first = sent.first().expect("something is checked");
         assert_eq!(first.1, target);
-        assert_eq!(first.2, Kind::Recheck);
-        assert!(first.0 <= SHOWN.per, "{:?}", first.0);
-        // The profile's one check comes on top of the rows' pace.
-        assert!(most_in_any(&sent, Kind::Recheck, SHOWN.per) <= SHOWN.max + 1);
+        assert_eq!(first.2, Kind::Opened);
+        assert!(first.0 <= FILL.gap, "{:?}", first.0);
+        // Counted with first looks: the rechecks keep to their pace.
+        keeps_to_recheck(&sent);
         // Opened again at once, it does not go first again.
         let again = later + first.0 + Duration::from_secs(5);
         schedule.open(vec![target.clone()], vec![], again);
@@ -3562,9 +3709,9 @@ mod tests {
         assert!(schedule.nudge([user(200)], at));
         let sent = run(&mut schedule, at, Duration::from_secs(60), answer);
         let first = sent.first().expect("something is checked");
-        // First of every check, at once.
+        // First of every check, within one gap of the pace.
         assert_eq!(first.1, user(200));
-        assert!(first.0 <= SHOWN.per, "{:?}", first.0);
+        assert!(first.0 <= RECHECK.gap, "{:?}", first.0);
         assert_eq!(
             schedule.entries[&user(200)]
                 .known
@@ -3684,17 +3831,18 @@ mod tests {
         });
         schedule.demands.retain(|(id, _)| *id != first);
         // The list opens again eleven minutes later: everyone is overdue,
-        // and asked about again at the pace of members out of view, still
+        // and asked about again once each at the pace of rechecks, still
         // shown meanwhile.
         let later = start + Duration::from_secs(11 * 60);
         schedule.open(vec![], roster, later);
         assert!(schedule.entries[&user(7)].known.is_some());
-        let sent = run(&mut schedule, later, Duration::from_secs(90), |_| {
+        let sent = run(&mut schedule, later, Duration::from_secs(9 * 60), |_| {
             state(PresenceState::Offline)
         });
         assert!(sent.iter().all(|s| s.2 == Kind::Listed), "{sent:?}");
-        assert!(sent.len() >= 50, "{sent:?}");
-        assert!(most_in_any(&sent, Kind::Listed, LISTED.per) <= LISTED.max);
+        let users: HashSet<_> = sent.iter().map(|s| s.1.clone()).collect();
+        assert_eq!((sent.len(), users.len()), (50, 50), "{sent:?}");
+        keeps_to_recheck(&sent);
     }
 
     #[test]
@@ -3819,7 +3967,7 @@ mod tests {
         );
         schedule.sent(&alice, Kind::Fill, start);
         schedule.answered(&alice, state(PresenceState::Online), start);
-        let later = start + DUE_SHOWN;
+        let later = start + DUE_PROFILE;
         assert_eq!(
             schedule.next(later, OwnView::default()),
             Next::Check(alice.clone(), Kind::Recheck)
@@ -3857,25 +4005,21 @@ mod tests {
         schedule.answered(&alice, state(PresenceState::Online), start);
 
         // The recheck crosses her change: she still shows as she was, and
-        // is asked again within seconds, not minutes.
-        let later = start + DUE_SHOWN;
+        // is asked again within seconds, as soon as the pace allows.
+        let later = start + DUE_PROFILE;
         assert_eq!(
             schedule.next(later, OwnView::default()),
             Next::Check(alice.clone(), Kind::Recheck)
         );
         schedule.sent(&alice, Kind::Recheck, later);
         assert!(schedule.answered(&alice, not_found(), later).is_none());
-        let again = match schedule.next(later, OwnView::default()) {
-            Next::Until(at) => at,
-            other => panic!("{other:?}"),
-        };
+        let (again, asked, kind) = next_check(&mut schedule, later);
+        assert_eq!((asked, kind), (alice.clone(), Kind::Recheck));
         assert!(again >= later + NOT_FOUND_RETRY.mul_f64(0.79), "{again:?}");
-        assert!(again <= later + NOT_FOUND_RETRY.mul_f64(1.21), "{again:?}");
-        assert_eq!(
-            schedule.next(again, OwnView::default()),
-            Next::Check(alice.clone(), Kind::Recheck)
+        assert!(
+            again <= later + RECHECK.gap.max(NOT_FOUND_RETRY.mul_f64(1.21)),
+            "{again:?}"
         );
-        schedule.sent(&alice, Kind::Recheck, again);
         let shown = schedule
             .answered(&alice, state(PresenceState::Unavailable), again)
             .unwrap();
@@ -3884,7 +4028,7 @@ mod tests {
 
         // A 404 that persists is nothing known after a few tries, a
         // bounded number, and she is then due as anyone unknown.
-        let mut now = again + DUE_SHOWN;
+        let mut now = again + DUE_PROFILE;
         let mut tries = 0;
         let cleared = loop {
             match schedule.next(now, OwnView::default()) {
@@ -3904,12 +4048,12 @@ mod tests {
         assert_eq!(tries, NOT_FOUND_RETRIES + 1);
         assert_eq!(cleared.presence, PresenceState::Unknown);
         assert!(
-            now <= again + DUE_SHOWN + Duration::from_secs(20),
+            now <= again + DUE_PROFILE + Duration::from_secs(60),
             "{:?}",
             now - again
         );
         match schedule.next(now, OwnView::default()) {
-            Next::Until(at) => assert_eq!(at, now + DUE_SHOWN_UNKNOWN),
+            Next::Until(at) => assert_eq!(at, now + DUE_PROFILE_UNKNOWN),
             other => panic!("{other:?}"),
         }
     }
@@ -3920,12 +4064,12 @@ mod tests {
         let start = Instant::now();
         let alice = user(1);
         demand(&mut schedule, vec![alice.clone()], vec![user(2)]);
-        let sent = run(&mut schedule, start, Duration::from_secs(9 * 60), |_| {
+        let sent = run(&mut schedule, start, Duration::from_secs(11 * 60), |_| {
             not_found()
         });
         // A 404 for someone who never had presence is Continuwuity's answer
         // for someone who never set any: nothing known at once, and asked
-        // about again only every ten seconds while shown, every five
+        // about again only every two minutes in a profile, every ten
         // minutes while only listed.
         assert_eq!(
             sent.iter().filter(|s| s.1 == user(2)).count(),
@@ -3933,9 +4077,9 @@ mod tests {
             "{sent:?}"
         );
         let asked: Vec<_> = sent.iter().filter(|s| s.1 == alice).map(|s| s.0).collect();
-        assert!((54..=55).contains(&asked.len()), "{asked:?}");
+        assert_eq!(asked.len(), 6, "{asked:?}");
         assert!(
-            asked.windows(2).all(|w| w[1] - w[0] >= DUE_SHOWN_UNKNOWN),
+            asked.windows(2).all(|w| w[1] - w[0] >= DUE_PROFILE_UNKNOWN),
             "{asked:?}"
         );
         let shown = schedule.entries[&alice].known.clone().unwrap();
@@ -4732,7 +4876,7 @@ mod tests {
             }
         }
         assert!(sent.len() > users.len(), "{sent:?}");
-        assert!(most_in_any(&sent, Kind::Recheck, SHOWN.per) <= SHOWN.max);
+        keeps_to_recheck(&sent);
     }
 
     #[test]
