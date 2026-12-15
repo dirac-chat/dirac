@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, say } from './support/homeserver.mjs';
+import { device, eventually, png, say } from './support/homeserver.mjs';
 
 /**
  * Home's notifications, from the Notifications row of Home's list. Home is
@@ -45,6 +45,10 @@ const pages = [];
 const ogVideoLink = 'https://board.example.invalid/video';
 const tweetVideoLink = 'https://x.com/fieldnotes/status/2501';
 const previewMedia = 'https://media.example.invalid/preview.webm';
+// The still images fxTwitter names for a post's video and for the GIF of the
+// post it quotes; the GIF's is missing.
+const tweetPoster = 'https://pictures.example.invalid/tweet-still.png';
+const quotePoster = 'https://pictures.example.invalid/quote-still.png';
 const ogVideo = {
   'og:title': 'Trail camera preview',
   'og:video:url': `${previewMedia}?player=og&quality=small`,
@@ -244,6 +248,17 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
   const tweetVideoUrl = `${previewMedia}?player=tweet`;
   const quoteVideoUrl = `${previewMedia}?player=quote`;
   const mediaRequests = [];
+  const posterRequests = [];
+  await page.context().route('https://pictures.example.invalid/**', async (route) => {
+    const request = route.request();
+    const { referer } = await request.allHeaders();
+    posterRequests.push({ url: request.url(), referer });
+    if (request.url() !== tweetPoster) {
+      await route.fulfill({ status: 404, body: '' });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'image/png', body: png(32, [20, 20, 30]) });
+  });
   await page.context().route('https://media.example.invalid/preview.webm?**', async (route) => {
     const request = route.request();
     const { range, referer } = await request.allHeaders();
@@ -261,15 +276,23 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
     });
   });
   await page.evaluate(
-    ({ tweetUrl, quoteUrl }) => {
+    ({ tweetUrl, quoteUrl, tweetStill, quoteStill }) => {
       const request = window.fetch.bind(window);
       const preview = {
         tweet: {
           text: 'Field notes video',
-          media: { videos: [{ url: tweetUrl, format: 'video/webm', type: 'video' }] },
+          media: {
+            videos: [
+              { url: tweetUrl, format: 'video/webm', type: 'video', thumbnail_url: tweetStill },
+            ],
+          },
           quote: {
             text: 'Field notes GIF',
-            media: { videos: [{ url: quoteUrl, format: 'video/webm', type: 'gif' }] },
+            media: {
+              videos: [
+                { url: quoteUrl, format: 'video/webm', type: 'gif', thumbnail_url: quoteStill },
+              ],
+            },
           },
         },
       };
@@ -280,7 +303,12 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
         return request(input, init);
       };
     },
-    { tweetUrl: tweetVideoUrl, quoteUrl: quoteVideoUrl }
+    {
+      tweetUrl: tweetVideoUrl,
+      quoteUrl: quoteVideoUrl,
+      tweetStill: tweetPoster,
+      quoteStill: quotePoster,
+    }
   );
 
   const checkFrame = async (frame, url, sandbox) => {
@@ -313,19 +341,46 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
     assert.equal(layout.wide, false, JSON.stringify(layout));
     return video;
   };
-  const checkPlayback = async (video) => {
+  /**
+   * The still image the player shows before it plays: drawn in the player,
+   * under a shade that keeps the play button in sight, which goes once the
+   * video plays.
+   */
+  const checkPoster = async (video, still) => {
+    const poster = await video.getAttribute('poster');
+    if (still instanceof RegExp) assert.match(poster ?? '', still);
+    else assert.equal(poster, still);
+    // The player's own policy lets it draw the picture.
+    const size = await video.evaluate(async (element) => {
+      const image = new Image();
+      image.src = element.poster;
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    });
+    assert.ok(size[0] > 0 && size[1] > 0, `the still image ${poster} is not drawn`);
+    const shade = video.locator('xpath=../div[@class="shade"]');
+    assert.equal(await shade.evaluate((element) => getComputedStyle(element).display), 'block');
+    return shade;
+  };
+  const checkPlayback = async (video, shade) => {
     assert.equal(await video.evaluate((element) => element.controls), true);
     await video.evaluate((element) => element.play());
     await eventually(() => video.evaluate((element) => element.currentTime > 0.1), PATIENCE);
+    if (shade)
+      assert.equal(await shade.evaluate((element) => getComputedStyle(element).display), 'none');
   };
 
   await friend.send(roomId, `See the trail camera ${ogVideoLink}`);
   const ogFrame = message('See the trail camera').locator('iframe[title="Video player"]');
-  await checkPlayback(await checkFrame(ogFrame, ogVideo['og:video:url'], ''));
+  // The homeserver's copy of the page's picture, fetched by the page.
+  const ogPlayer = await checkFrame(ogFrame, ogVideo['og:video:url'], 'allow-scripts');
+  await checkPlayback(ogPlayer, await checkPoster(ogPlayer, /^data:image\/png;base64,/));
 
   await friend.send(roomId, `Watch field notes ${tweetVideoLink}`);
   const tweetFrames = message('Watch field notes').locator('iframe[title="Video player"]');
-  await checkPlayback(await checkFrame(tweetFrames.nth(0), tweetVideoUrl, ''));
+  // fxTwitter's still image of the post's video, fetched by the player.
+  const tweetPlayer = await checkFrame(tweetFrames.nth(0), tweetVideoUrl, 'allow-scripts');
+  await checkPlayback(tweetPlayer, await checkPoster(tweetPlayer, tweetPoster));
 
   const webKitGtk = await page.evaluate(() => {
     const ua = navigator.userAgent;
@@ -337,6 +392,9 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
   });
   const gifFrame = tweetFrames.nth(1);
   const gif = await checkFrame(gifFrame, quoteVideoUrl, 'allow-scripts');
+  // Its still image is missing: the GIF plays all the same, with no shade.
+  assert.equal(await gif.getAttribute('poster'), quotePoster);
+  assert.equal(await gif.locator('xpath=../div[@class="shade"]').count(), 0);
   await gifFrame.evaluate((iframe) => iframe.scrollIntoView({ block: 'center' }));
   assert.deepEqual(await gif.evaluate(({ autoplay, muted, loop }) => ({ autoplay, muted, loop })), {
     autoplay: true,
@@ -366,19 +424,26 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
         video.addEventListener('timeupdate', check);
       })
   );
-  for (const url of [ogVideo['og:video:url'], tweetVideoUrl, quoteVideoUrl]) {
-    const requests = mediaRequests.filter((request) => request.url === url);
-    assert.ok(requests.length, `the player fetched ${url}`);
-    assert.ok(
-      requests.every(({ referer }) => !referer),
-      `the player sent a referrer to ${url}`
-    );
-  }
+  // Neither the videos nor the still images are sent a referrer.
+  [ogVideo['og:video:url'], tweetVideoUrl, quoteVideoUrl, tweetPoster, quotePoster].forEach(
+    (url) => {
+      const requests = [...mediaRequests, ...posterRequests].filter(
+        (request) => request.url === url
+      );
+      assert.ok(requests.length, `the player fetched ${url}`);
+      assert.ok(
+        requests.every(({ referer }) => !referer),
+        `the player sent a referrer to ${url}`
+      );
+    }
+  );
 };
 
 const run = async () => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
+  // The page's picture, as the homeserver keeps a copy of it.
+  ogVideo['og:image'] = await friend.upload(png(64, [230, 230, 220]));
 
   const details = await me.createRoom({ name: 'Details', preset: 'public_chat' });
   await friend.join(details);

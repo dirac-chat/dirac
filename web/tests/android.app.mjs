@@ -538,6 +538,37 @@ const xClip = (width, height, sound) => {
 };
 
 /**
+ * A still image in a video's shape, as fxTwitter names one for a post's
+ * video: light (a pale sky over a pale field) or dark (a dim band of sky over
+ * a night field), so that the play button is seen on both.
+ */
+const xStill = (width, height, light) => {
+  const path = join(mkdtempSync(join(tmpdir(), 'dirac-android-')), 'still.jpg');
+  const [ground, sky, field] = light
+    ? ['0xf4f1e8', '0xdde9f2', '0xc9dcc0']
+    : ['0x0e1118', '0x5a6b8c', '0x232b3a'];
+  execFileSync('ffmpeg', [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    `color=c=${ground}:size=${width}x${height}`,
+    '-vf',
+    [
+      `drawbox=x=0:y=0:w=iw:h=ih*0.35:color=${sky}:t=fill`,
+      `drawbox=x=0:y=ih*0.6:w=iw:h=ih*0.4:color=${field}:t=fill`,
+    ].join(','),
+    '-frames:v',
+    '1',
+    '-y',
+    path,
+  ]);
+  return readFileSync(path);
+};
+
+/**
  * What the player of a link preview's video shows, read inside its frame:
  * the frame's page and the video's box in it, and how far the video is.
  */
@@ -554,6 +585,9 @@ const playerState = async (player) => {
       box: box && [box.left, box.top, box.right, box.bottom].map((n) => Math.round(n)),
       scrolled: scroller ? [scroller.scrollLeft, scroller.scrollTop] : [0, 0],
       wide: scroller ? scroller.scrollWidth > scroller.clientWidth : false,
+      poster: video?.getAttribute('poster') ?? null,
+      shaded:
+        Boolean(document.querySelector('.shade')) && !document.body.classList.contains('played'),
       readyState: video?.readyState,
       networkState: video?.networkState,
       error: video?.error?.code ?? null,
@@ -593,6 +627,10 @@ const untilPlayer = async (player, what, check, timeout = 30_000) => {
  * plays a video (its time advances), a GIF plays by itself, and a video
  * plays on in full screen. The players are srcdoc frames, which inherit the
  * app's CSP: Tauri once added a style-src to it that refused their style.
+ * Before it plays, each shows the still image fxTwitter names for it (light
+ * or dark), in the place its video then takes, under a shade that keeps the
+ * play button in sight until the video is played (Android's WebView draws
+ * no first frame: without it the player is black).
  */
 const checkPreviewVideos = async () => {
   // The same policy refused the <style> elements libraries add to the page
@@ -607,7 +645,21 @@ const checkPreviewVideos = async () => {
     ['/landscape.mp4', xClip(512, 288, true)],
     ['/gif.mp4', xClip(320, 320, false)],
   ]);
+  const stills = new Map([
+    ['/portrait-light.jpg', xStill(288, 512, true)],
+    ['/landscape-dark.jpg', xStill(512, 288, false)],
+    ['/gif-dark.jpg', xStill(320, 320, false)],
+    ['/quoted-light.jpg', xStill(512, 288, true)],
+  ]);
+  const stillsAsked = [];
   const server = createServer((request, response) => {
+    const still = stills.get(request.url ?? '');
+    if (request.method === 'GET' && still) {
+      stillsAsked.push(request.url);
+      response.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': still.length });
+      response.end(still);
+      return;
+    }
     const body = media.get(request.url ?? '');
     if (request.method !== 'GET' || !body) {
       response.writeHead(404).end();
@@ -648,26 +700,33 @@ const checkPreviewVideos = async () => {
   };
   execFileSync('adb', ['-s', phone.serial(), 'reverse', port, port]);
   const base = `http://127.0.0.1:${address.port}`;
-  const video = (path, [width, height], type = 'video') => ({
+  const video = (path, [width, height], still, type = 'video') => ({
     url: `${base}${path}`,
     format: 'video/mp4',
     type,
     width,
     height,
+    thumbnail_url: `${base}${still}`,
   });
   const posts = {
-    991230061: { text: 'portrait-video', media: { videos: [video('/portrait.mp4', [288, 512])] } },
+    991230061: {
+      text: 'portrait-video',
+      media: { videos: [video('/portrait.mp4', [288, 512], '/portrait-light.jpg')] },
+    },
     991230062: {
       text: 'landscape-video',
-      media: { videos: [video('/landscape.mp4', [512, 288])] },
+      media: { videos: [video('/landscape.mp4', [512, 288], '/landscape-dark.jpg')] },
     },
-    991230063: { text: 'gif-video', media: { videos: [video('/gif.mp4', [320, 320], 'gif')] } },
+    991230063: {
+      text: 'gif-video',
+      media: { videos: [video('/gif.mp4', [320, 320], '/gif-dark.jpg', 'gif')] },
+    },
     991230064: {
       text: 'quoting-video',
       quote: {
         text: 'quoted-video',
         author: { name: 'Quoted Fixture', screen_name: 'quotedfixture' },
-        media: { videos: [video('/landscape.mp4', [512, 288])] },
+        media: { videos: [video('/landscape.mp4', [512, 288], '/quoted-light.jpg')] },
       },
     },
   };
@@ -732,7 +791,7 @@ const checkPreviewVideos = async () => {
    * The share of the player's place on the screen that is not black, as
    * Android draws it (the page's own screenshots leave the video out).
    */
-  const drawn = async (player) => {
+  const lighted = async (player) => {
     const box = await player.boundingBox();
     assert.ok(box);
     const [x1, y1, x2, y2] = [box.x, box.y, box.x + box.width, box.y + box.height].map((n) =>
@@ -745,49 +804,112 @@ const checkPreviewVideos = async () => {
     );
     let lit = 0;
     let all = 0;
+    // Where the top fifth of the player is not black, from left to right:
+    // the picture's own width there (the controls lie lower).
+    let left = Infinity;
+    let right = -Infinity;
+    // Clear of the frame's rounded corners, where the card shows.
+    const bandTop = y1 + 8;
+    const band = y1 + (y2 - y1) / 5;
     for (let y = y1 + 2; y < y2 - 2; y += 3) {
       for (let x = x1 + 2; x < x2 - 2; x += 3) {
         const at = (y * width + x) * 4;
         all += 1;
-        if (Math.max(pixels[at], pixels[at + 1], pixels[at + 2]) > 48) lit += 1;
+        if (Math.max(pixels[at], pixels[at + 1], pixels[at + 2]) > 48) {
+          lit += 1;
+          if (y >= bandTop && y < band) {
+            left = Math.min(left, x);
+            right = Math.max(right, x);
+          }
+        }
       }
     }
-    return all ? lit / all : 0;
+    return { share: all ? lit / all : 0, span: [left - x1, right - x1] };
   };
+  const drawn = async (player) => (await lighted(player)).share;
   /** What the screen shows, as Android draws it. */
   const screenShot = async (name) => {
     if (shots) writeFileSync(join(shots, `${name}.png`), await phone.screenshot());
   };
 
-  /** A video waits for a tap, and a tap plays it. */
-  const playsOnTap = async (id, name) => {
+  const share = (portion) => `${Math.round(portion * 100)}%`;
+  /**
+   * The player shows its still image before it plays: the picture is drawn
+   * (Android's own capture), under the shade while the video waits for a tap.
+   */
+  const showsStill = async (player, name, still, waits) => {
+    const state = await untilPlayer(
+      player,
+      `${name}: the player has no still image`,
+      (s) => s.poster === `${base}${still}`
+    );
+    assert.equal(state.shaded, waits, `${name}: the shade is ${state.shaded ? 'on' : 'off'}`);
+    // Drawn once fetched: the player fetched it itself.
+    let seen = await lighted(player);
+    const deadline = Date.now() + 15_000;
+    while (seen.share < 0.15 && Date.now() < deadline) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, 250);
+      });
+      // eslint-disable-next-line no-await-in-loop
+      seen = await lighted(player);
+    }
+    assert.ok(stillsAsked.includes(still), `${name}: the still image was never asked for`);
+    assert.ok(seen.share >= 0.15, `${name}: ${share(seen.share)} of the player shows its still`);
+    return seen;
+  };
+
+  /** A video waits for a tap, and a tap plays it, its picture where the still was. */
+  const playsOnTap = async (id, name, still) => {
     const player = await playerOf(id);
     const before = await checkLayout(player, name);
     assert.equal(before.paused, true, `${name}: the video plays before a tap`);
-    const still = await drawn(player);
     await screenShot(`preview-video-${name}`);
+    const shownBefore = await showsStill(player, name, still, true);
+    await screenShot(`preview-video-${name}-still`);
     await tap(player);
-    const playing = await untilPlayer(player, `${name}: a tap did not play it`, plays(0));
+    const playing = await untilPlayer(
+      player,
+      `${name}: a tap did not play it`,
+      (s) => plays(0)(s) && !s.shaded
+    );
     // The picture is on the screen: the test pattern fills the video's box.
-    const shown = await drawn(player);
+    const shown = await lighted(player);
     await screenShot(`preview-video-${name}-playing`);
-    const share = (portion) => `${Math.round(portion * 100)}%`;
     console.log(
       `preview video ${name}: plays on a tap (${JSON.stringify(playing.size)}), ` +
-        `${share(still)} of its place drawn before, ${share(shown)} while playing`
+        `${share(shownBefore.share)} of its place drawn before (still across ` +
+        `${JSON.stringify(shownBefore.span)}), ${share(shown.share)} while playing ` +
+        `(across ${JSON.stringify(shown.span)})`
     );
-    assert.ok(shown > 0.1, `${name}: ${share(shown)} of the player is drawn while it plays`);
+    assert.ok(
+      shown.share > 0.1,
+      `${name}: ${share(shown.share)} of the player is drawn while it plays`
+    );
+    // Nothing moves when play begins: the video takes the still's place.
+    assert.ok(
+      shown.span.every((edge, i) => Math.abs(edge - shownBefore.span[i]) <= 4),
+      `${name}: the still lay across ${shownBefore.span}, the video across ${shown.span}`
+    );
   };
-  await playsOnTap(991230061, 'portrait');
-  await playsOnTap(991230062, 'landscape');
+  await playsOnTap(991230061, 'portrait', '/portrait-light.jpg');
+  await playsOnTap(991230062, 'landscape', '/landscape-dark.jpg');
 
   const gif = await playerOf(991230063);
   await checkLayout(gif, 'GIF');
+  // A GIF has no button to keep in sight, and plays by itself.
+  const gifState = await playerState(gif);
+  assert.equal(gifState.poster, `${base}/gif-dark.jpg`, 'GIF: the player has no still image');
+  assert.equal(gifState.shaded, false, 'GIF: the shade is on');
   await untilPlayer(gif, 'GIF: it does not play by itself', plays(0));
+  await screenShot('preview-video-gif');
   console.log('preview video GIF: plays by itself');
 
   const quoted = await playerOf(991230064);
   await checkLayout(quoted, 'quoted');
+  await showsStill(quoted, 'quoted', '/quoted-light.jpg', true);
+  await screenShot('preview-video-quoted-still');
   await tap(quoted);
   const quotedPlaying = await untilPlayer(quoted, 'quoted: a tap did not play it', plays(0));
 

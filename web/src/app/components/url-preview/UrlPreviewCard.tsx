@@ -71,7 +71,7 @@ import { loopsByRestart } from '../../utils/media/videoLoop';
 import { settingsAtom } from '../../state/settings';
 import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { timeDateAndTime } from '../../utils/time';
-import { buildPreviewVideoDocument, PreviewVideoDocument } from './previewVideoDocument';
+import { parsePreviewVideo, PreviewVideo, previewVideoDocument } from './previewVideoDocument';
 import {
   getPreviewUrl,
   getTwitterProfileHandle,
@@ -114,6 +114,8 @@ type TwitterVideo = {
   url: string;
   format?: string;
   type?: 'video' | 'gif';
+  // The still image fxTwitter names for it, in the video's shape.
+  thumbnailUrl?: string;
 };
 
 type TwitterTranslation = {
@@ -643,10 +645,13 @@ function parseFxTwitterVideo(media: Record<string, unknown> | null): TwitterVide
   const fallbackVideoUrl = !videoUrl && externalType === 'video' ? externalVideoUrl : '';
   const resolvedUrl = videoUrl || fallbackVideoUrl;
   if (!resolvedUrl) return undefined;
+  // Only a posted video's: it comes from where the post's pictures come from.
+  const thumbnailUrl = videoUrl ? getSafeText(firstVideo?.thumbnail_url) : '';
   return {
     url: resolvedUrl,
     format: videoFormat || undefined,
     type: videoType,
+    thumbnailUrl: thumbnailUrl || undefined,
   };
 }
 
@@ -775,14 +780,170 @@ function formatCompactCount(value: number): string {
   }).format(value);
 }
 
-// A referrer-free player with an opaque origin.
+/** Pictures the page fetched, as the data: URLs the players are given. */
+const posterDataUrls = new WeakMap<Blob, string>();
+/** The same, of pictures fetched by their address (the service worker signs them in). */
+const POSTER_LIMIT = 40;
+const fetchedPosters = new Map<string, string>();
+
+const readDataUrl = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+
+/**
+ * The still image a player shows before its video plays, from `src`:
+ * `undefined` while it is fetched, `null` when there is none. A picture of
+ * the homeserver (`fromHomeserver`) is fetched by the page, signed in as
+ * any of its media, and handed over as a data: URL: the player's opaque
+ * origin could not fetch it. One elsewhere on the web the player fetches
+ * itself, as it does its video, and never on a page of a Dirac server.
+ */
+function usePreviewPoster(
+  src: string | null,
+  fromHomeserver: boolean,
+  useAuthentication: boolean,
+  accessToken: string | null
+): string | null | undefined {
+  const shown = useAuthenticatedImgSrc(src, useAuthentication, accessToken);
+  const blob = typeof shown === 'string' ? blobOfObjectUrl(shown) : undefined;
+  // An address the page itself fetches (on the web, its service worker adds
+  // the sign-in).
+  const address =
+    fromHomeserver && typeof shown === 'string' && !blob && !shown.startsWith('blob:')
+      ? shown
+      : undefined;
+  const [read, setRead] = useState<{ from: Blob | string; url: string | null } | null>(null);
+  useEffect(() => {
+    let job: Promise<string> | undefined;
+    let from: Blob | string | undefined;
+    if (blob && !posterDataUrls.has(blob)) {
+      from = blob;
+      job = readDataUrl(blob).then((url) => {
+        posterDataUrls.set(blob, url);
+        return url;
+      });
+    } else if (address && !fetchedPosters.has(address)) {
+      from = address;
+      job = downloadMedia(address)
+        .then((fetched) => receivedImage(fetched))
+        .then(readDataUrl)
+        .then((url) => {
+          keepBounded(fetchedPosters, address, url, POSTER_LIMIT);
+          return url;
+        });
+    }
+    if (!job || from === undefined) return undefined;
+    const source = from;
+    let stopped = false;
+    job
+      .then((url) => {
+        if (!stopped) setRead({ from: source, url });
+      })
+      .catch(() => {
+        if (!stopped) setRead({ from: source, url: null });
+      });
+    return () => {
+      stopped = true;
+    };
+  }, [blob, address]);
+  if (!src || shown === false) return null;
+  if (shown === null) return undefined;
+  const from = blob ?? address;
+  if (!from) return shown.startsWith('blob:') ? null : shown;
+  const known = blob ? posterDataUrls.get(blob) : fetchedPosters.get(from as string);
+  if (known) return known;
+  return read?.from === from ? read.url : undefined;
+}
+
+/** Where a player's still image comes from. */
+type PosterSource = { url: string; fromHomeserver: boolean };
+
+/**
+ * The homeserver's copy of a page's picture (`og:image`, an mxc URI), at a
+ * size for a player's still image; it keeps the picture's shape.
+ */
+const previewPosterUrl = (
+  mx: MediaClient,
+  ogImage: string,
+  useAuthentication: boolean
+): PosterSource | null => {
+  const url = mxcUrlToHttp(mx, ogImage, useAuthentication, 1280, 1280, 'scale', false);
+  return url ? { url, fromHomeserver: true } : null;
+};
+
+/** A still image on the web, which the player fetches itself. */
+const webPoster = (url: string | undefined): PosterSource | null =>
+  url ? { url, fromHomeserver: false } : null;
+
+// How long a player waits for its still image before it shows without one.
+const POSTER_PATIENCE_MS = 3000;
+
+const previewVideoFrameStyle = (maxHeight: number): React.CSSProperties => ({
+  width: '100%',
+  aspectRatio: '16/9',
+  maxHeight: `${maxHeight}px`,
+  border: 'none',
+  borderRadius: '4px',
+  marginTop: '4px',
+  backgroundColor: '#000',
+});
+
+/**
+ * A referrer-free player with an opaque origin, showing `posterSrc` before
+ * its video plays (the video's own first frame is not drawn by every
+ * engine: Android's WebView leaves the player black). The player's document
+ * is made once, with the still image it has by then, and kept: a picture
+ * that comes later would load the player afresh, under a video being
+ * watched.
+ */
 function PreviewVideoFrame({
-  player,
+  video,
+  posterSrc,
+  useAuthentication,
+  accessToken,
   maxHeight = 400,
 }: {
-  player: PreviewVideoDocument;
+  video: PreviewVideo;
+  posterSrc: PosterSource | null;
+  useAuthentication: boolean;
+  accessToken: string | null;
   maxHeight?: number;
 }) {
+  const poster = usePreviewPoster(
+    posterSrc?.url ?? null,
+    posterSrc?.fromHomeserver ?? false,
+    useAuthentication,
+    accessToken
+  );
+  const videoKey = `${video.playback} ${video.type} ${video.url}`;
+  const [kept, setKept] = useState<{ key: string; poster: string | null } | null>(null);
+  let chosen: { key: string; poster: string | null } | null = null;
+  if (kept?.key === videoKey) chosen = kept;
+  else if (poster !== undefined) chosen = { key: videoKey, poster };
+  useEffect(() => {
+    if (kept?.key === videoKey) return undefined;
+    if (poster !== undefined) {
+      setKept({ key: videoKey, poster });
+      return undefined;
+    }
+    const wait = window.setTimeout(
+      () => setKept({ key: videoKey, poster: null }),
+      POSTER_PATIENCE_MS
+    );
+    return () => window.clearTimeout(wait);
+  }, [kept, videoKey, poster]);
+  const player = useMemo(
+    () => (chosen ? previewVideoDocument(video, chosen.poster) : null),
+    // The document follows the video and the still image it was made with.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [videoKey, chosen?.poster]
+  );
+  // The player's place, black as the player is, while its picture comes.
+  if (!player) return <div aria-hidden style={previewVideoFrameStyle(maxHeight)} />;
   return (
     <iframe
       sandbox={player.sandbox}
@@ -790,15 +951,7 @@ function PreviewVideoFrame({
       allowFullScreen
       srcDoc={player.srcDoc}
       title="Video player"
-      style={{
-        width: '100%',
-        aspectRatio: '16/9',
-        maxHeight: `${maxHeight}px`,
-        border: 'none',
-        borderRadius: '4px',
-        marginTop: '4px',
-        backgroundColor: '#000',
-      }}
+      style={previewVideoFrameStyle(maxHeight)}
     />
   );
 }
@@ -880,11 +1033,19 @@ function TwitterEmbed({
     (typeof prev['og:video:type'] === 'string' && prev['og:video:type'].trim()) ||
     status?.video?.format ||
     'video/mp4';
-  const videoDocument = buildPreviewVideoDocument(
+  const videoDocument = parsePreviewVideo(
     videoUrl,
     videoType,
     getTwitterVideoPlayback(status?.video?.type === 'gif')
   );
+  // Its still image: the homeserver's copy of the page's picture, which
+  // belongs to the page's video, else the one fxTwitter names for the post's.
+  let videoPosterSrc: PosterSource | null = null;
+  if (ogVideoUrl && ogImage) {
+    videoPosterSrc = previewPosterUrl(mx, ogImage, useAuthentication);
+  } else if (!ogVideoUrl) {
+    videoPosterSrc = webPoster(status?.video?.thumbnailUrl);
+  }
   const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
   const profileName = profile?.name?.trim();
   const profileScreenName = profile?.screenName?.trim();
@@ -976,7 +1137,14 @@ function TwitterEmbed({
   if (mediaGated && (videoDocument || fullImgUrl)) {
     mediaNode = <MediaAutoLoadGate video={Boolean(videoDocument)} onReveal={onRevealMedia} />;
   } else if (videoDocument) {
-    mediaNode = <PreviewVideoFrame player={videoDocument} />;
+    mediaNode = (
+      <PreviewVideoFrame
+        video={videoDocument}
+        posterSrc={videoPosterSrc}
+        useAuthentication={useAuthentication}
+        accessToken={mx.getAccessToken()}
+      />
+    );
   } else if (imgSrc && !imgErrored) {
     mediaNode = (
       <button
@@ -1277,7 +1445,7 @@ function TwitterEmbed({
   // nested, bordered card below the main text — its author byline, text and any
   // image, mirroring how X displays a quote.
   const quote = isProfileLink ? undefined : status?.quote;
-  const quoteVideo = buildPreviewVideoDocument(
+  const quoteVideo = parsePreviewVideo(
     quote?.video?.url,
     quote?.video?.format,
     getTwitterVideoPlayback(quote?.video?.type === 'gif')
@@ -1348,7 +1516,15 @@ function TwitterEmbed({
       {mediaGated && (quoteVideo || quote.photoUrl) && (
         <MediaAutoLoadGate video={Boolean(quoteVideo)} onReveal={onRevealMedia} />
       )}
-      {!mediaGated && quoteVideo && <PreviewVideoFrame player={quoteVideo} maxHeight={300} />}
+      {!mediaGated && quoteVideo && (
+        <PreviewVideoFrame
+          video={quoteVideo}
+          posterSrc={webPoster(quote.video?.thumbnailUrl)}
+          useAuthentication={useAuthentication}
+          accessToken={mx.getAccessToken()}
+          maxHeight={300}
+        />
+      )}
       {!mediaGated && !quoteVideo && quote.photoUrl && (
         <AuthImg
           useAuthentication={useAuthentication}
@@ -1756,7 +1932,7 @@ export const UrlPreviewCard = as<
     const imgUrl = hasImage
       ? mxcUrlToHttp(mx, ogImage, useAuthentication, 256, 256, 'scale', false)
       : null;
-    const videoDocument = buildPreviewVideoDocument(
+    const videoDocument = parsePreviewVideo(
       prev['og:video'] || prev['og:video:url'],
       prev['og:video:type']
     );
@@ -2008,7 +2184,14 @@ export const UrlPreviewCard = as<
               </Box>
             )}
             {mediaGated && videoDocument && <MediaAutoLoadGate video onReveal={revealMedia} />}
-            {!mediaGated && videoDocument && <PreviewVideoFrame player={videoDocument} />}
+            {!mediaGated && videoDocument && (
+              <PreviewVideoFrame
+                video={videoDocument}
+                posterSrc={hasImage ? previewPosterUrl(mx, ogImage, useAuthentication) : null}
+                useAuthentication={useAuthentication}
+                accessToken={mx.getAccessToken()}
+              />
+            )}
           </UrlPreviewContent>
         </>
       ),

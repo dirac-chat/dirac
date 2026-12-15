@@ -11,12 +11,42 @@ const videoUrl = 'https://media.example.invalid/clip.mp4';
 const inspectPlayer = (html: string) => {
   const [document] = parse(html).filter(isTag);
   const [head, body] = document.children.filter(isTag);
-  const [video, script] = body.children.filter(isTag);
+  const tags = body.children.filter(isTag);
+  const video = tags.find((tag) => tag.name === 'video');
+  assert.ok(video);
+  const script = tags.find((tag) => tag.name === 'script');
+  const shade = tags.find((tag) => tag.attribs.class === 'shade');
   const [source] = video.children.filter(isTag);
   const policy = head.children
     .filter(isTag)
     .find((tag) => tag.attribs['http-equiv'] === 'Content-Security-Policy');
-  return { video, source, script, policy };
+  return { video, source, script, shade, policy };
+};
+
+const repoFile = (path: string) =>
+  readFileSync(new URL(`../../../../../${path}`, import.meta.url), 'utf8');
+
+/** Whether the app's own policies (Tauri's and the web deployment's) allow a frame script. */
+const nativePoliciesAllow = (hash: string) => {
+  const config = JSON.parse(repoFile('src-tauri/tauri.conf.json'));
+  const scriptSources = [
+    config.app.security.csp as string,
+    ...repoFile('web/public/_headers')
+      .split('\n')
+      .filter((line) => line.trim().startsWith("Content-Security-Policy: frame-ancestors 'none'")),
+    repoFile('scripts/check-web-dist.mjs'),
+  ];
+  return scriptSources.every((policy) =>
+    policy
+      .split(';')
+      .some((directive) => directive.trim().startsWith('script-src ') && directive.includes(hash))
+  );
+};
+
+const scriptHash = (script: ReturnType<typeof inspectPlayer>['script']) => {
+  assert.ok(script);
+  const [scriptText] = script.children.filter(isText);
+  return `'sha256-${createHash('sha256').update(scriptText.data).digest('base64')}'`;
 };
 
 test('keeps URL and type metadata within their source attributes', () => {
@@ -85,18 +115,66 @@ test('allows only the fixed GIF restart script in the opaque WebKit player', () 
   const { video, script, policy } = inspectPlayer(player.srcDoc);
   assert.equal(player.sandbox, 'allow-scripts');
   assert.deepEqual(video.attribs, { autoplay: '', muted: '', playsinline: '', name: 'media' });
-  const [scriptText] = script.children.filter(isText);
-  const hash = `'sha256-${createHash('sha256').update(scriptText.data).digest('base64')}'`;
+  const hash = scriptHash(script);
   assert.ok(policy?.attribs.content.includes(`script-src ${hash};`));
-  const config = JSON.parse(
-    readFileSync(new URL('../../../../../src-tauri/tauri.conf.json', import.meta.url), 'utf8')
+  assert.ok(nativePoliciesAllow(hash));
+});
+
+const poster = 'https://pictures.example.invalid/still.jpg?size=large&kind="wide"';
+
+test('shows a still image with a shade over it until a video waiting for a tap plays', () => {
+  const player = buildPreviewVideoDocument(videoUrl, 'video/mp4', 'controls', poster);
+  assert.ok(player);
+  const { video, script, shade, policy } = inspectPlayer(player.srcDoc);
+  assert.equal(
+    video.attribs.poster,
+    'https://pictures.example.invalid/still.jpg?size=large&kind=%22wide%22'
   );
-  assert.ok(
-    config.app.security.csp
-      .split(';')
-      .some(
-        (directive: string) =>
-          directive.trim().startsWith('script-src ') && directive.includes(hash)
-      )
-  );
+  assert.ok(shade);
+  // The frame may run only the script that takes the shade away.
+  assert.equal(player.sandbox, 'allow-scripts');
+  const hash = scriptHash(script);
+  assert.ok(policy?.attribs.content.includes(`script-src ${hash};`));
+  assert.match(policy?.attribs.content ?? '', /img-src http: https: data:/);
+  assert.ok(nativePoliciesAllow(hash), `the app's policies refuse ${hash}`);
+  assert.match(player.srcDoc, /\.played \.shade \{ display: none; \}/);
+});
+
+test('takes a picture the page fetched as a data URL', () => {
+  const still = 'data:image/png;base64,iVBORw0KGgo=';
+  const player = buildPreviewVideoDocument(videoUrl, 'video/mp4', 'controls', still);
+  assert.ok(player);
+  assert.equal(inspectPlayer(player.srcDoc).video.attribs.poster, still);
+});
+
+test('leaves the player as it was without a usable still image', () => {
+  [
+    null,
+    '',
+    'javascript:alert(1)', // eslint-disable-line no-script-url -- rejected URL input
+    'blob:https://pictures.example.invalid/still',
+    'data:text/html;base64,PGI+',
+    'data:image/svg+xml,<svg onload="x"/>',
+    '/still.jpg',
+  ].forEach((still) => {
+    const player = buildPreviewVideoDocument(videoUrl, 'video/mp4', 'controls', still);
+    assert.ok(player);
+    const { video, script, shade } = inspectPlayer(player.srcDoc);
+    assert.equal(video.attribs.poster, undefined, String(still));
+    assert.equal(shade, undefined);
+    assert.equal(script, undefined);
+    assert.equal(player.sandbox, '');
+  });
+});
+
+test('shows a GIF its still image without a shade, as it plays by itself', () => {
+  (['loop', 'restart'] as const).forEach((playback) => {
+    const player = buildPreviewVideoDocument(videoUrl, 'video/mp4', playback, poster);
+    assert.ok(player);
+    const { video, shade, script } = inspectPlayer(player.srcDoc);
+    assert.ok(video.attribs.poster);
+    assert.equal(shade, undefined);
+    if (playback === 'loop') assert.equal(script, undefined);
+    else assert.ok(nativePoliciesAllow(scriptHash(script)));
+  });
 });
