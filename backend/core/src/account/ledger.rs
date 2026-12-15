@@ -1540,6 +1540,26 @@ impl Book {
         self.published.lock().unwrap().get(room_id).cloned()
     }
 
+    /// Shows the user's unread marks of the room as they are now in what is
+    /// published. A mark changes no count, so it does not wait for one: a
+    /// count reads the room's stores, which a busy device can keep for half
+    /// a second and more. The count it asks for follows all the same.
+    fn show_mark(&self, room_id: &RoomId) {
+        let changed = {
+            let mut published = self.published.lock().unwrap();
+            let Some(counting) = published.get_mut(room_id) else {
+                return;
+            };
+            let marked = self.marks.of(room_id);
+            let changed = counting.marked_unread != marked;
+            counting.marked_unread = marked;
+            changed
+        };
+        if changed {
+            let _ = self.changed.send(room_id.to_owned());
+        }
+    }
+
     /// The room's state: as last published, or counted now when it was not
     /// counted yet, or counted by other rules while nothing follows the
     /// rules. Where the driver follows them, a room counted by other rules
@@ -2333,6 +2353,9 @@ impl Book {
             if self.outdated(rules) {
                 return counting;
             }
+            // The marks as of now: one set since they were read above shows
+            // already (`Book::show_mark`), and is not taken back here.
+            counting.marked_unread = self.marks.of(room_id);
             #[cfg(test)]
             self.publications.lock().unwrap().push(counting.counts);
             let before = published.insert(room_id.to_owned(), counting.clone());

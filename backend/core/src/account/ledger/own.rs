@@ -405,6 +405,7 @@ impl Drop for MarkHere {
                 marks[at].undid = undid;
             }
         });
+        self.book.show_mark(room_id);
         let _ = self.book.again.send(room_id.to_owned());
     }
 }
@@ -443,6 +444,7 @@ impl Book {
             });
             id
         };
+        self.show_mark(room_id);
         let _ = self.again.send(room_id.to_owned());
         Some(MarkHere {
             book: self.clone(),

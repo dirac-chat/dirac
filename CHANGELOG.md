@@ -10,6 +10,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Custom emoji and stickers that Dirac already keeps on your device are no longer downloaded again when many of them show at once, as in the emoji or sticker picker after a start. Before, on a busy device, many of them were fetched again from the homeserver, which used data and made them appear later.
 - Videos in link previews play again in the Android and desktop apps, from posts on X and from other sites: the player is black with the whole video in it, and a tap plays it, also in full screen. Since 2.0.0-alpha.2 the player there showed a white or empty frame with only a corner of the video, and its controls were out of reach. The same fault also took away how the panels that slide up from the bottom on a phone move, and the color picker of a power level; both are back.
 - On Windows, when the desktop app could not look for an update because the network was gone, it looks again as soon as the network is back. Before, it waited a quarter of an hour.
+- Marking a chat as unread, or taking the mark off, shows in the room list the moment you do it, also on a busy device. Before, it could take half a second or more to show.
 
 ## [v2.0.0-alpha.7] - 2026-12-14
 

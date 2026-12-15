@@ -5179,3 +5179,58 @@ async fn an_unread_mark_shows_at_once_and_goes_back_only_if_refused() {
     lab.marked(&[true]).await;
     assert!(shown(&lab).await);
 }
+
+/// The user's unread mark changes no count: it shows the moment it is set
+/// or taken back, also while a count of the room is under way (one that
+/// waited on a busy store kept it off the screen for over half a second),
+/// and a count that read the marks before it does not take it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unread_mark_does_not_wait_for_a_count() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (0, 0)).await;
+    lab.sync_with(vec![], (0, 0), None, Some(lab.receipt("$one", None)))
+        .await;
+    lab.count().await;
+    let published = |lab: &Lab| {
+        let counting = lab.book.published(&lab.room_id).expect("published");
+        super::as_unread(&lab.rules, &lab.room(), &counting).marked_unread
+    };
+    assert!(!published(&lab));
+
+    // Set while a count holds the room.
+    let hold = Arc::new(Hold::default());
+    *lab.book.hold.lock().unwrap() = Some(hold.clone());
+    let (book, room, rules) = (lab.book.clone(), lab.room(), lab.rules.clone());
+    let held = tokio::spawn(async move { book.count(&room, &rules).await });
+    hold.reached.notified().await;
+    let mark = lab.book.mark_here(&lab.room(), true).unwrap();
+    assert!(published(&lab), "the mark waited for a count");
+    hold.go.notify_one();
+    held.await.unwrap();
+    assert!(published(&lab));
+
+    // Taken back, refused, while a count holds the room.
+    let hold = Arc::new(Hold::default());
+    *lab.book.hold.lock().unwrap() = Some(hold.clone());
+    let (book, room, rules) = (lab.book.clone(), lab.room(), lab.rules.clone());
+    let held = tokio::spawn(async move { book.count(&room, &rules).await });
+    hold.reached.notified().await;
+    drop(mark);
+    assert!(!published(&lab), "the refusal waited for a count");
+    hold.go.notify_one();
+    held.await.unwrap();
+    assert!(!published(&lab));
+
+    // Set after a count read the marks, before it publishes.
+    let (book, room) = (lab.book.clone(), lab.room());
+    let late = Arc::new(std::sync::Mutex::new(None));
+    let keep = late.clone();
+    *lab.book.before_publishing.lock().unwrap() = Some(Box::new(move || {
+        *keep.lock().unwrap() = book.mark_here(&room, true);
+    }));
+    lab.count().await;
+    assert!(late.lock().unwrap().is_some());
+    assert!(published(&lab), "a count took the mark back");
+    late.lock().unwrap().take().unwrap().taken();
+}
