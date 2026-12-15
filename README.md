@@ -1,5 +1,12 @@
 # Dirac
 
+<p align="center">
+  <img src="https://dirac.chat/assets/desktop.webp" width="77%" alt="Dirac on desktop with search results beside the Astrophotography conversation">
+  <img src="https://dirac.chat/assets/android.webp" width="21%" alt="The same conversation in Dirac on Android">
+</p>
+
+<p align="center"><a href="https://dirac.chat/">dirac.chat</a></p>
+
 Dirac is a Matrix chat client for desktop, Android and the web. It supports calls, search in encrypted rooms, a send queue that survives bad connections, and controls for notifications and media.
 
 Dirac's Matrix side is its own backend on [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk). In the desktop and Android apps it runs natively inside the app. On the web it runs as WebAssembly in workers that all of the app's tabs share, so several tabs use one session.
