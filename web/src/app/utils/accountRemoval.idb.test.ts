@@ -275,3 +275,54 @@ test('a removal never deletes what a later sign-in of the same user stored, and 
   await assert.rejects(removeAccount(refusing, F, { signIn: 'sign-in-6' }));
   assert.equal(storage.getItem(`hiddenMedia${F}`), '["kept"]', 'put back');
 });
+
+test("nothing of the page's data goes before the backend removed the sign-in", async () => {
+  const { removeAccount } = await import('./accountRemoval');
+  const { newJournalRecord, putJournalRecord, takeJournalRecords } = await import(
+    '../state/outbox/journal'
+  );
+  const H = '@h:example.org';
+  const draft = `dirac.draft.text:${JSON.stringify(H)} !room:example.org`;
+  await putJournalRecord(
+    newJournalRecord(H, 'DEVH', 'unsent', {
+      signIn: 'sign-in-8',
+      kind: 'text',
+      roomId: '!room:example.org',
+      createdAt: Date.now(),
+      txnIds: ['txn-unsent'],
+      issued: 0,
+      files: [],
+    } as never)
+  );
+  storage.setItem(draft, '"a draft"');
+  storage.setItem(`hiddenMedia${H}`, '["kept"]');
+  const unsent = async () =>
+    (await takeJournalRecords(H, 'DEVH', 'sign-in-8')).map((record) => record.entryId);
+  // While the backend is asked, and after it refused: all of it is there.
+  const seen: string[][] = [];
+  const refusing = {
+    accounts: { all: () => [summary('s8', H, 'sign-in-8'), summary('s9', '@i:example.org', 'i')] },
+    client: {
+      request: async () => {
+        seen.push(await unsent());
+        assert.equal(storage.getItem(draft), '"a draft"', 'the draft while the backend is asked');
+        assert.equal(storage.getItem(`hiddenMedia${H}`), '["kept"]');
+        throw new Error("not removed: the sign-in it was asked for is not the account's");
+      },
+    },
+  } as never;
+  await assert.rejects(removeAccount(refusing, H, { signIn: 'sign-in-8' }), /not the account's/);
+  assert.deepEqual(seen, [['unsent']], 'the unsent message while the backend is asked');
+  assert.deepEqual(await unsent(), ['unsent'], 'the unsent message after a refusal');
+  assert.equal(storage.getItem(draft), '"a draft"');
+
+  // Taken: then all of it goes.
+  await removeAccount(
+    fakeBackend([summary('s8', H, 'sign-in-8'), summary('s9', '@i:example.org', 'i')], []),
+    H,
+    { signIn: 'sign-in-8' }
+  );
+  assert.deepEqual(await unsent(), []);
+  assert.equal(storage.getItem(draft), null);
+  assert.equal(storage.getItem(`hiddenMedia${H}`), null);
+});

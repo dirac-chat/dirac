@@ -18,7 +18,7 @@ import { forgetEncUrlPreview } from '../state/encUrlPreview';
 import { forgetNotificationDeliveries } from '../notifications/delivery';
 import { forgetHistoryShares } from '../state/historyShare';
 import { forgetNameHues } from './nameHueStore';
-import { takeAccountStorage } from '../state/accountStorage';
+import { dropAccountStorage, readAccountStorage } from '../state/accountStorage';
 import { dropAccountQueries } from '../state/accountQueries';
 import { forgetMovedTexts } from '../state/room/movedTexts';
 import { forgetSignInMark } from '../features/recovery/signInVerificationState';
@@ -30,13 +30,12 @@ export { onSessionLeft } from './sessionLeft';
 
 /**
  * Signs an account out of this device and deletes what it stored here, for
- * the user's press: nothing else calls it. The
- * messages the page wrote down to send, with their files, go first, and a
- * failure to delete them stops the sign-out, to try again; then the backend
- * ends the session and deletes its own stores, and the page what else it
- * kept. `signIn`, the sign-in the caller shows, is the one
- * signed out: one that ended meanwhile is not mistaken for a later one. A
- * removal that fails leaves the account listed, to try again.
+ * the user's press: nothing else calls it. The backend ends the session and
+ * deletes its own stores first; only once it has, the page deletes what it
+ * kept, the messages it wrote down to send included. `signIn`, the sign-in
+ * the caller shows, is the one signed out: one that ended meanwhile is not
+ * mistaken for a later one. A removal that fails leaves the account listed,
+ * and everything of it, to try again.
  */
 export const removeAccount = async (
   backend: AppBackend,
@@ -50,22 +49,15 @@ export const removeAccount = async (
   if (options.signIn !== undefined && summary.signIn !== options.signIn) {
     throw new Error('This sign-in has already ended.');
   }
-  // What the journal holds for that sign-in goes first, and a failure
-  // stops the sign-out; never what a later sign-in of the same user wrote
-  // (this view may not know of it yet, and the backend refuses a removal
-  // asked for an older one). The sign-in is not retired yet: a sign-out
-  // that fails leaves it working.
-  await (signIn !== undefined
-    ? purgeSignIn(account, signIn, { retire: false })
-    : purgeJournal(account));
+  // Nothing of the page's data goes before the backend has removed the
+  // sign-in: a removal it refuses, or a page closed while it is asked,
+  // leaves the drafts and the messages waiting to be sent as they were.
+  // What the account stored per account is read now, and deleted after,
+  // where a later sign-in of the same user did not write its own meanwhile.
+  const stored = readAccountStorage(account);
   // No tab keeps texts for it from here on, whether or not it has heard of
   // the removal yet.
   markAccountRemoving(account);
-  // What it stored per account on this device (where it was, folders,
-  // categories, hidden media, room notification settings, call choices)
-  // goes now, while no later sign-in of the same user can have written its
-  // own; it comes back if the removal fails.
-  const putBack = takeAccountStorage(account);
   // That very slot, whatever account key it is listed under by now, and
   // only for the sign-in the caller shows: the user pressed for it, on the
   // screen of a session the homeserver ended or anywhere else.
@@ -77,17 +69,21 @@ export const removeAccount = async (
     })
     .catch((error: unknown) => {
       unmarkAccountRemoving(account);
-      putBack();
       throw error;
     });
+  dropAccountStorage(account, stored);
   // Its last address, not one a later sign-in of the same user left.
   deleteLastActivePath(account, signIn);
   // From here nothing of the sign-in is kept in this view, and the journal
   // records in its own transaction that it ended, for every view; what a
   // view wrote meanwhile goes with it. Every view does the same once the
-  // list drops the sign-in, and a start sweeps what is left.
+  // list drops the sign-in, and a start sweeps what is left
+  // (`purgeJournalExcept`). Never what a later sign-in of the same user
+  // wrote.
   retireSignIn(signIn);
-  await purgeSignIn(account, signIn).catch(() => undefined);
+  await (signIn !== undefined ? purgeSignIn(account, signIn) : purgeJournal(account)).catch(
+    () => undefined
+  );
   // Decrypted text the Recent Mentions menu kept for it.
   forgetMentionScans(account, signIn);
   // What its searches found must not show to the next account.

@@ -9,7 +9,8 @@ import { ROOM_NOTIFICATION_SYNC_FEATURE } from './roomNotificationSync';
  * v1.9.3, and nothing of it is left for the accounts that stay.
  */
 
-type KeyStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+type KeyStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &
+  Partial<Pick<Storage, 'key' | 'length'>>;
 
 /** The rail's list of collapsed account groups (`AccountRail`). */
 export const RAIL_COLLAPSED_KEY = 'dirac-rail-collapsed';
@@ -46,6 +47,74 @@ const browserStorage = (): KeyStorage | undefined => {
   }
 };
 
+/** The keys of `account`'s drafts in `storage`. */
+const draftKeys = (account: string, storage: KeyStorage): string[] => {
+  const draftOwner = `${JSON.stringify(account)} `;
+  const { key, length } = storage;
+  const keys =
+    key !== undefined && length !== undefined
+      ? Array.from({ length }, (_, at) => key.call(storage, at)).filter(
+          (one): one is string => one !== null
+        )
+      : Object.keys(storage);
+  return keys.filter(
+    (key) =>
+      key.startsWith(`dirac.draft.text:${draftOwner}`) ||
+      key.startsWith(`dirac.draft.reply:${draftOwner}`)
+  );
+};
+
+/**
+ * What `account` stored per account, its drafts included, and whether the
+ * rail has its group collapsed: read before its removal is asked for, and
+ * deleted by `dropAccountStorage` once the backend has removed it.
+ */
+export const readAccountStorage = (
+  account: string,
+  storage: KeyStorage | undefined = browserStorage()
+): Map<string, string> => {
+  const read = new Map<string, string>();
+  if (!storage) return read;
+  try {
+    [...accountStorageKeys(account), ...draftKeys(account, storage)].forEach((key) => {
+      const value = storage.getItem(key);
+      if (value !== null) read.set(key, value);
+    });
+    const collapsed: unknown = JSON.parse(storage.getItem(RAIL_COLLAPSED_KEY) ?? '[]');
+    if (Array.isArray(collapsed) && collapsed.includes(account)) {
+      read.set(RAIL_COLLAPSED_KEY, account);
+    }
+  } catch {
+    // Storage unavailable: nothing read.
+  }
+  return read;
+};
+
+/**
+ * Deletes what `readAccountStorage` read for `account`, after its removal:
+ * each value only while it is still the one read, so that what a later
+ * sign-in of the same user wrote meanwhile stays.
+ */
+export const dropAccountStorage = (
+  account: string,
+  read: ReadonlyMap<string, string>,
+  storage: KeyStorage | undefined = browserStorage()
+): void => {
+  if (!storage) return;
+  try {
+    read.forEach((value, key) => {
+      if (key === RAIL_COLLAPSED_KEY) {
+        const now: unknown = JSON.parse(storage.getItem(key) ?? '[]');
+        if (Array.isArray(now) && now.includes(account)) {
+          storage.setItem(key, JSON.stringify(now.filter((entry) => entry !== account)));
+        }
+      } else if (storage.getItem(key) === value) storage.removeItem(key);
+    });
+  } catch {
+    // Storage unavailable: nothing to delete.
+  }
+};
+
 /**
  * Deletes what `account` stored per account, and takes it off the rail's
  * collapsed groups. Done before the account's session is removed, when no
@@ -59,13 +128,7 @@ export const takeAccountStorage = (
   if (!storage) return () => undefined;
   const taken = new Map<string, string>();
   try {
-    const draftOwner = `${JSON.stringify(account)} `;
-    const drafts = Object.keys(storage).filter(
-      (key) =>
-        key.startsWith(`dirac.draft.text:${draftOwner}`) ||
-        key.startsWith(`dirac.draft.reply:${draftOwner}`)
-    );
-    [...accountStorageKeys(account), ...drafts].forEach((key) => {
+    [...accountStorageKeys(account), ...draftKeys(account, storage)].forEach((key) => {
       const value = storage.getItem(key);
       if (value === null) return;
       taken.set(key, value);
