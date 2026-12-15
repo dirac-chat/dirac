@@ -539,14 +539,24 @@ const xClip = (width, height, sound) => {
 
 /**
  * A still image in a video's shape, as fxTwitter names one for a post's
- * video: light (a pale sky over a pale field) or dark (a dim band of sky over
- * a night field), so that the play button is seen on both.
+ * video: nearly white (a pale sky over a pale field), dark (a dim band of
+ * sky over a night field) or colorful (color bars), so that the play button
+ * is seen on each.
  */
-const xStill = (width, height, light) => {
+const xStill = (width, height, kind) => {
   const path = join(mkdtempSync(join(tmpdir(), 'dirac-android-')), 'still.jpg');
-  const [ground, sky, field] = light
-    ? ['0xf4f1e8', '0xdde9f2', '0xc9dcc0']
-    : ['0x0e1118', '0x5a6b8c', '0x232b3a'];
+  const scene = ([ground, sky, field]) => [
+    `color=c=${ground}:size=${width}x${height}`,
+    [
+      `drawbox=x=0:y=0:w=iw:h=ih*0.35:color=${sky}:t=fill`,
+      `drawbox=x=0:y=ih*0.6:w=iw:h=ih*0.4:color=${field}:t=fill`,
+    ].join(','),
+  ];
+  const [source, filter] = {
+    white: scene(['0xfbfbf8', '0xf1f4f7', '0xeef0ea']),
+    dark: scene(['0x0e1118', '0x5a6b8c', '0x232b3a']),
+    color: [`smptehdbars=size=${width}x${height}`, 'null'],
+  }[kind];
   execFileSync('ffmpeg', [
     '-hide_banner',
     '-loglevel',
@@ -554,12 +564,9 @@ const xStill = (width, height, light) => {
     '-f',
     'lavfi',
     '-i',
-    `color=c=${ground}:size=${width}x${height}`,
+    source,
     '-vf',
-    [
-      `drawbox=x=0:y=0:w=iw:h=ih*0.35:color=${sky}:t=fill`,
-      `drawbox=x=0:y=ih*0.6:w=iw:h=ih*0.4:color=${field}:t=fill`,
-    ].join(','),
+    filter,
     '-frames:v',
     '1',
     '-y',
@@ -586,8 +593,10 @@ const playerState = async (player) => {
       scrolled: scroller ? [scroller.scrollLeft, scroller.scrollTop] : [0, 0],
       wide: scroller ? scroller.scrollWidth > scroller.clientWidth : false,
       poster: video?.getAttribute('poster') ?? null,
-      shaded:
-        Boolean(document.querySelector('.shade')) && !document.body.classList.contains('played'),
+      // What lies in the player beside its video, over its controls.
+      over: Array.from(document.body.children)
+        .filter((child) => child !== video && child.localName !== 'script')
+        .map((child) => child.localName),
       readyState: video?.readyState,
       networkState: video?.networkState,
       error: video?.error?.code ?? null,
@@ -627,10 +636,10 @@ const untilPlayer = async (player, what, check, timeout = 30_000) => {
  * plays a video (its time advances), a GIF plays by itself, and a video
  * plays on in full screen. The players are srcdoc frames, which inherit the
  * app's CSP: Tauri once added a style-src to it that refused their style.
- * Before it plays, each shows the still image fxTwitter names for it (light
- * or dark), in the place its video then takes, under a shade that keeps the
- * play button in sight until the video is played (Android's WebView draws
- * no first frame: without it the player is black).
+ * Before it plays, each shows the still image fxTwitter names for it
+ * (nearly white, dark or colorful) under the video's own controls, with
+ * nothing over them, in the place its video then takes (Android's WebView
+ * draws no first frame: without it the player is black).
  */
 const checkPreviewVideos = async () => {
   // The same policy refused the <style> elements libraries add to the page
@@ -645,12 +654,12 @@ const checkPreviewVideos = async () => {
     ['/landscape.mp4', xClip(512, 288, true)],
     ['/gif.mp4', xClip(320, 320, false)],
   ]);
-  const stills = new Map([
-    ['/portrait-light.jpg', xStill(288, 512, true)],
-    ['/landscape-dark.jpg', xStill(512, 288, false)],
-    ['/gif-dark.jpg', xStill(320, 320, false)],
-    ['/quoted-light.jpg', xStill(512, 288, true)],
-  ]);
+  const stills = new Map();
+  ['white', 'dark', 'color'].forEach((kind) => {
+    stills.set(`/portrait-${kind}.jpg`, xStill(288, 512, kind));
+    stills.set(`/landscape-${kind}.jpg`, xStill(512, 288, kind));
+  });
+  stills.set('/gif-dark.jpg', xStill(320, 320, 'dark'));
   const stillsAsked = [];
   const server = createServer((request, response) => {
     const still = stills.get(request.url ?? '');
@@ -711,7 +720,23 @@ const checkPreviewVideos = async () => {
   const posts = {
     991230061: {
       text: 'portrait-video',
-      media: { videos: [video('/portrait.mp4', [288, 512], '/portrait-light.jpg')] },
+      media: { videos: [video('/portrait.mp4', [288, 512], '/portrait-white.jpg')] },
+    },
+    991230065: {
+      text: 'portrait-dark',
+      media: { videos: [video('/portrait.mp4', [288, 512], '/portrait-dark.jpg')] },
+    },
+    991230066: {
+      text: 'portrait-color',
+      media: { videos: [video('/portrait.mp4', [288, 512], '/portrait-color.jpg')] },
+    },
+    991230067: {
+      text: 'landscape-white',
+      media: { videos: [video('/landscape.mp4', [512, 288], '/landscape-white.jpg')] },
+    },
+    991230068: {
+      text: 'landscape-color',
+      media: { videos: [video('/landscape.mp4', [512, 288], '/landscape-color.jpg')] },
     },
     991230062: {
       text: 'landscape-video',
@@ -726,7 +751,7 @@ const checkPreviewVideos = async () => {
       quote: {
         text: 'quoted-video',
         author: { name: 'Quoted Fixture', screen_name: 'quotedfixture' },
-        media: { videos: [video('/landscape.mp4', [512, 288], '/quoted-light.jpg')] },
+        media: { videos: [video('/landscape.mp4', [512, 288], '/landscape-white.jpg')] },
       },
     },
   };
@@ -834,20 +859,22 @@ const checkPreviewVideos = async () => {
 
   const share = (portion) => `${Math.round(portion * 100)}%`;
   /**
-   * The player shows its still image before it plays: the picture is drawn
-   * (Android's own capture), under the shade while the video waits for a tap.
+   * The player shows its still image before it plays, under the video's own
+   * controls and nothing else: the picture is drawn (Android's own capture)
+   * across the top of the player, where a black player shows nothing.
    */
-  const showsStill = async (player, name, still, waits) => {
+  const showsStill = async (player, name, still) => {
     const state = await untilPlayer(
       player,
       `${name}: the player has no still image`,
       (s) => s.poster === `${base}${still}`
     );
-    assert.equal(state.shaded, waits, `${name}: the shade is ${state.shaded ? 'on' : 'off'}`);
+    assert.deepEqual(state.over, [], `${name}: something lies over the controls`);
+    const drawnAcross = (seen) => seen.span[0] <= seen.span[1];
     // Drawn once fetched: the player fetched it itself.
     let seen = await lighted(player);
     const deadline = Date.now() + 15_000;
-    while (seen.share < 0.15 && Date.now() < deadline) {
+    while (!drawnAcross(seen) && Date.now() < deadline) {
       // eslint-disable-next-line no-await-in-loop
       await new Promise((resolve) => {
         setTimeout(resolve, 250);
@@ -856,7 +883,7 @@ const checkPreviewVideos = async () => {
       seen = await lighted(player);
     }
     assert.ok(stillsAsked.includes(still), `${name}: the still image was never asked for`);
-    assert.ok(seen.share >= 0.15, `${name}: ${share(seen.share)} of the player shows its still`);
+    assert.ok(drawnAcross(seen), `${name}: the player shows no still (${JSON.stringify(seen)})`);
     return seen;
   };
 
@@ -866,14 +893,10 @@ const checkPreviewVideos = async () => {
     const before = await checkLayout(player, name);
     assert.equal(before.paused, true, `${name}: the video plays before a tap`);
     await screenShot(`preview-video-${name}`);
-    const shownBefore = await showsStill(player, name, still, true);
+    const shownBefore = await showsStill(player, name, still);
     await screenShot(`preview-video-${name}-still`);
     await tap(player);
-    const playing = await untilPlayer(
-      player,
-      `${name}: a tap did not play it`,
-      (s) => plays(0)(s) && !s.shaded
-    );
+    const playing = await untilPlayer(player, `${name}: a tap did not play it`, plays(0));
     // The picture is on the screen: the test pattern fills the video's box.
     const shown = await lighted(player);
     await screenShot(`preview-video-${name}-playing`);
@@ -893,22 +916,35 @@ const checkPreviewVideos = async () => {
       `${name}: the still lay across ${shownBefore.span}, the video across ${shown.span}`
     );
   };
-  await playsOnTap(991230061, 'portrait', '/portrait-light.jpg');
+  await playsOnTap(991230061, 'portrait', '/portrait-white.jpg');
   await playsOnTap(991230062, 'landscape', '/landscape-dark.jpg');
+  // The other pictures, as they show before a tap.
+  await [
+    [991230065, 'portrait-dark', '/portrait-dark.jpg'],
+    [991230066, 'portrait-color', '/portrait-color.jpg'],
+    [991230067, 'landscape-white', '/landscape-white.jpg'],
+    [991230068, 'landscape-color', '/landscape-color.jpg'],
+  ].reduce(async (previous, [id, name, still]) => {
+    await previous;
+    const player = await playerOf(id);
+    await checkLayout(player, name);
+    const seen = await showsStill(player, name, still);
+    await screenShot(`preview-video-${name}-still`);
+    console.log(`preview video ${name}: still across ${JSON.stringify(seen.span)}`);
+  }, Promise.resolve());
 
   const gif = await playerOf(991230063);
   await checkLayout(gif, 'GIF');
-  // A GIF has no button to keep in sight, and plays by itself.
   const gifState = await playerState(gif);
   assert.equal(gifState.poster, `${base}/gif-dark.jpg`, 'GIF: the player has no still image');
-  assert.equal(gifState.shaded, false, 'GIF: the shade is on');
+  assert.deepEqual(gifState.over, [], 'GIF: something lies over the player');
   await untilPlayer(gif, 'GIF: it does not play by itself', plays(0));
   await screenShot('preview-video-gif');
   console.log('preview video GIF: plays by itself');
 
   const quoted = await playerOf(991230064);
   await checkLayout(quoted, 'quoted');
-  await showsStill(quoted, 'quoted', '/quoted-light.jpg', true);
+  await showsStill(quoted, 'quoted', '/landscape-white.jpg');
   await screenShot('preview-video-quoted-still');
   await tap(quoted);
   const quotedPlaying = await untilPlayer(quoted, 'quoted: a tap did not play it', plays(0));

@@ -16,15 +16,8 @@ video.addEventListener('ended', () => {
   video.play().catch(() => undefined);
 });`;
 
-// The shade that keeps the play button in sight on a light still image goes
-// once the video is played: from then on the video's own picture shows.
-const shadeScript = `document.querySelector('video').addEventListener('play', () => {
-  document.body.classList.add('played');
-}, { once: true });`;
-
-// The native CSP also needs these hashes because srcdoc inherits the page's policy.
-export const restartScriptHash = 'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU=';
-export const shadeScriptHash = 'sha256-eAOxJxtoJaI53wjopAF09RzSmhjJhyBBELeJkaNVyjk=';
+// The native CSP also needs this hash because srcdoc inherits the page's policy.
+const restartScriptHash = 'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU=';
 
 const escapeAttribute = (value: string): string =>
   value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -77,20 +70,13 @@ export function previewVideoDocument(video: PreviewVideo, poster: string | null 
   const autoplay = playback !== 'controls';
   const restart = playback === 'restart';
   const still = previewPoster(poster);
-  // A video that waits for a tap shows its button over the still image.
-  const shade = Boolean(still) && playback === 'controls';
-  let script = '';
-  if (restart) script = restartScript;
-  else if (shade) script = shadeScript;
-  let scriptSource = "'none'";
-  if (restart) scriptSource = `'${restartScriptHash}'`;
-  else if (shade) scriptSource = `'${shadeScriptHash}'`;
+  const scriptSource = restart ? `'${restartScriptHash}'` : "'none'";
   const videoAttributes = autoplay ? 'autoplay muted playsinline' : 'controls playsinline';
   const posterAttribute = still ? ` poster="${escapeAttribute(still)}"` : '';
   return {
     // The sandbox's automatic features flag is lifted by allow-scripts.
     // The frame CSP still limits script execution independently.
-    sandbox: autoplay || script ? 'allow-scripts' : '',
+    sandbox: autoplay ? 'allow-scripts' : '',
     allow: `${autoplay ? 'autoplay *; ' : ''}fullscreen *; picture-in-picture *`,
     srcDoc: `<!doctype html>
       <html>
@@ -100,8 +86,6 @@ export function previewVideoDocument(video: PreviewVideo, poster: string | null 
           <style>
             body { margin: 0; background-color: #000; display: flex; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
             video { width: 100%; height: 100%; object-fit: contain; }
-            .shade { position: fixed; inset: 0; pointer-events: none; background: radial-gradient(circle at center, rgba(0, 0, 0, 0.4) 0, rgba(0, 0, 0, 0.4) 40px, rgba(0, 0, 0, 0) 84px), linear-gradient(to top, rgba(0, 0, 0, 0.55) 0, rgba(0, 0, 0, 0) 64px); }
-            .played .shade { display: none; }
           </style>
         </head>
         <body>
@@ -110,8 +94,7 @@ export function previewVideoDocument(video: PreviewVideo, poster: string | null 
     }${posterAttribute} name="media">
             <source src="${escapeAttribute(video.url)}" type="${escapeAttribute(video.type)}">
           </video>
-          ${shade ? '<div class="shade"></div>' : ''}
-          ${script ? `<script>${script}</script>` : ''}
+          ${restart ? `<script>${restartScript}</script>` : ''}
         </body>
       </html>`,
   };

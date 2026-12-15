@@ -15,12 +15,13 @@ const inspectPlayer = (html: string) => {
   const video = tags.find((tag) => tag.name === 'video');
   assert.ok(video);
   const script = tags.find((tag) => tag.name === 'script');
-  const shade = tags.find((tag) => tag.attribs.class === 'shade');
+  // Anything else in the page could lie over the video's own controls.
+  const others = tags.filter((tag) => tag.name !== 'video' && tag.name !== 'script');
   const [source] = video.children.filter(isTag);
   const policy = head.children
     .filter(isTag)
     .find((tag) => tag.attribs['http-equiv'] === 'Content-Security-Policy');
-  return { video, source, script, shade, policy };
+  return { video, source, script, others, policy };
 };
 
 const repoFile = (path: string) =>
@@ -122,22 +123,19 @@ test('allows only the fixed GIF restart script in the opaque WebKit player', () 
 
 const poster = 'https://pictures.example.invalid/still.jpg?size=large&kind="wide"';
 
-test('shows a still image with a shade over it until a video waiting for a tap plays', () => {
+test("shows a still image under the video's own controls, with nothing over them", () => {
   const player = buildPreviewVideoDocument(videoUrl, 'video/mp4', 'controls', poster);
   assert.ok(player);
-  const { video, script, shade, policy } = inspectPlayer(player.srcDoc);
+  const { video, script, others, policy } = inspectPlayer(player.srcDoc);
   assert.equal(
     video.attribs.poster,
     'https://pictures.example.invalid/still.jpg?size=large&kind=%22wide%22'
   );
-  assert.ok(shade);
-  // The frame may run only the script that takes the shade away.
-  assert.equal(player.sandbox, 'allow-scripts');
-  const hash = scriptHash(script);
-  assert.ok(policy?.attribs.content.includes(`script-src ${hash};`));
+  assert.deepEqual(others, []);
+  assert.equal(script, undefined);
+  assert.equal(player.sandbox, '');
+  assert.match(policy?.attribs.content ?? '', /script-src 'none';/);
   assert.match(policy?.attribs.content ?? '', /img-src http: https: data:/);
-  assert.ok(nativePoliciesAllow(hash), `the app's policies refuse ${hash}`);
-  assert.match(player.srcDoc, /\.played \.shade \{ display: none; \}/);
 });
 
 test('takes a picture the page fetched as a data URL', () => {
@@ -159,21 +157,21 @@ test('leaves the player as it was without a usable still image', () => {
   ].forEach((still) => {
     const player = buildPreviewVideoDocument(videoUrl, 'video/mp4', 'controls', still);
     assert.ok(player);
-    const { video, script, shade } = inspectPlayer(player.srcDoc);
+    const { video, script, others } = inspectPlayer(player.srcDoc);
     assert.equal(video.attribs.poster, undefined, String(still));
-    assert.equal(shade, undefined);
+    assert.deepEqual(others, []);
     assert.equal(script, undefined);
     assert.equal(player.sandbox, '');
   });
 });
 
-test('shows a GIF its still image without a shade, as it plays by itself', () => {
+test('shows a GIF its still image, as it plays by itself', () => {
   (['loop', 'restart'] as const).forEach((playback) => {
     const player = buildPreviewVideoDocument(videoUrl, 'video/mp4', playback, poster);
     assert.ok(player);
-    const { video, shade, script } = inspectPlayer(player.srcDoc);
+    const { video, others, script } = inspectPlayer(player.srcDoc);
     assert.ok(video.attribs.poster);
-    assert.equal(shade, undefined);
+    assert.deepEqual(others, []);
     if (playback === 'loop') assert.equal(script, undefined);
     else assert.ok(nativePoliciesAllow(scriptHash(script)));
   });

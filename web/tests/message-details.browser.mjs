@@ -342,9 +342,8 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
     return video;
   };
   /**
-   * The still image the player shows before it plays: drawn in the player,
-   * under a shade that keeps the play button in sight, which goes once the
-   * video plays.
+   * The still image the player shows before it plays, drawn in the player
+   * under the video's own controls: nothing else lies over them.
    */
   const checkPoster = async (video, still) => {
     const poster = await video.getAttribute('poster');
@@ -358,29 +357,34 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
       return [image.naturalWidth, image.naturalHeight];
     });
     assert.ok(size[0] > 0 && size[1] > 0, `the still image ${poster} is not drawn`);
-    const shade = video.locator('xpath=../div[@class="shade"]');
-    assert.equal(await shade.evaluate((element) => getComputedStyle(element).display), 'block');
-    return shade;
+    assert.deepEqual(
+      await video.evaluate((element) =>
+        Array.from(document.body.children)
+          .filter((child) => child !== element && child.localName !== 'script')
+          .map((child) => child.outerHTML)
+      ),
+      []
+    );
   };
-  const checkPlayback = async (video, shade) => {
+  const checkPlayback = async (video) => {
     assert.equal(await video.evaluate((element) => element.controls), true);
     await video.evaluate((element) => element.play());
     await eventually(() => video.evaluate((element) => element.currentTime > 0.1), PATIENCE);
-    if (shade)
-      assert.equal(await shade.evaluate((element) => getComputedStyle(element).display), 'none');
   };
 
   await friend.send(roomId, `See the trail camera ${ogVideoLink}`);
   const ogFrame = message('See the trail camera').locator('iframe[title="Video player"]');
   // The homeserver's copy of the page's picture, fetched by the page.
-  const ogPlayer = await checkFrame(ogFrame, ogVideo['og:video:url'], 'allow-scripts');
-  await checkPlayback(ogPlayer, await checkPoster(ogPlayer, /^data:image\/png;base64,/));
+  const ogPlayer = await checkFrame(ogFrame, ogVideo['og:video:url'], '');
+  await checkPoster(ogPlayer, /^data:image\/png;base64,/);
+  await checkPlayback(ogPlayer);
 
   await friend.send(roomId, `Watch field notes ${tweetVideoLink}`);
   const tweetFrames = message('Watch field notes').locator('iframe[title="Video player"]');
   // fxTwitter's still image of the post's video, fetched by the player.
-  const tweetPlayer = await checkFrame(tweetFrames.nth(0), tweetVideoUrl, 'allow-scripts');
-  await checkPlayback(tweetPlayer, await checkPoster(tweetPlayer, tweetPoster));
+  const tweetPlayer = await checkFrame(tweetFrames.nth(0), tweetVideoUrl, '');
+  await checkPoster(tweetPlayer, tweetPoster);
+  await checkPlayback(tweetPlayer);
 
   const webKitGtk = await page.evaluate(() => {
     const ua = navigator.userAgent;
@@ -392,9 +396,8 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
   });
   const gifFrame = tweetFrames.nth(1);
   const gif = await checkFrame(gifFrame, quoteVideoUrl, 'allow-scripts');
-  // Its still image is missing: the GIF plays all the same, with no shade.
+  // Its still image is missing: the GIF plays all the same.
   assert.equal(await gif.getAttribute('poster'), quotePoster);
-  assert.equal(await gif.locator('xpath=../div[@class="shade"]').count(), 0);
   await gifFrame.evaluate((iframe) => iframe.scrollIntoView({ block: 'center' }));
   assert.deepEqual(await gif.evaluate(({ autoplay, muted, loop }) => ({ autoplay, muted, loop })), {
     autoplay: true,
