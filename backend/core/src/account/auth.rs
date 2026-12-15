@@ -4442,7 +4442,18 @@ impl Inner {
         active.stop_tasks_and_writes().await;
         // Closed before its file goes with the stores.
         active.search.close().await;
+        let client = active.client.clone();
         drop(active);
+        // The stores are deleted next. Stopped tasks, streams and commands
+        // let go of the client a moment later, and requests under way hold
+        // it until they are answered: whatever still holds it may write to
+        // the stores, so the deletion waits until nothing does, for a
+        // while. A deletion that still fails is finished by the next try
+        // or start, from the recorded cleanup.
+        if !super::cache::alone(&client).await {
+            tracing::warn!("deleting the stores of a client still in use");
+        }
+        drop(client);
         (ended || recorded).then_some(ended)
     }
 
@@ -7434,6 +7445,55 @@ pub(super) mod tests {
             "the first login's are gone"
         );
         assert!(std::path::Path::new(&second).exists());
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The stores of a session that goes are deleted only once nothing else
+    /// holds its client: a task let go late, or a request under way, may
+    /// still write to them, and a deletion meanwhile fails or leaves files.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sign_out_deletes_the_stores_once_nothing_holds_the_client() {
+        let homeserver = counting_homeserver().await;
+        let (account, _claims, dir) = test_account(&homeserver.url).await;
+        let host = account.inner.host.clone();
+        account
+            .inner
+            .login_password(password(&homeserver.url))
+            .await
+            .expect("signed in");
+        let stores = stored_location(host.as_ref()).await;
+        let held = match &*account.inner.phase.borrow() {
+            Phase::Active(active) => active.client.clone(),
+            _ => panic!("not signed in"),
+        };
+        let inner = account.inner.clone();
+        let out = tokio::spawn(async move { inner.logout(&inner.bind(None)).await });
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(
+            !out.is_finished(),
+            "the sign-out finished while the client was held"
+        );
+        assert!(
+            std::path::Path::new(&stores).exists(),
+            "the stores went while the client was held"
+        );
+        // It writes to them meanwhile, as a task let go late would.
+        held.state_store()
+            .set_custom_value(b"dirac.test.late", b"late".to_vec())
+            .await
+            .expect("written while held");
+        drop(held);
+        let removed = tokio::time::timeout(std::time::Duration::from_secs(5), out)
+            .await
+            .expect("the sign-out went on once the client was let go")
+            .unwrap()
+            .expect("signed out");
+        assert!(removed.session_ended);
+        assert!(
+            !std::path::Path::new(&stores).exists(),
+            "the stores are left"
+        );
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
