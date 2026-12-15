@@ -9,11 +9,23 @@ export type SessionLeft = {
    * device on its own.
    */
   ended?: boolean;
+  /**
+   * The user asked the homeserver to delete the account: `confirmed` when
+   * it answered that it did, `unconfirmed` when its answer was lost and it
+   * ended the session.
+   */
+  deleted?: 'confirmed' | 'unconfirmed';
 };
 
 /** What the user is told, once, about a removed account's open session. */
-export const sessionLeftText = ({ userId, neverReached, ended }: SessionLeft): string => {
+export const sessionLeftText = ({ userId, neverReached, ended, deleted }: SessionLeft): string => {
   const who = userId ?? 'The account';
+  if (deleted === 'confirmed') {
+    return `${who} was deleted by its homeserver and removed from this device.`;
+  }
+  if (deleted === 'unconfirmed') {
+    return `${who} was removed from this device. Dirac does not know whether its homeserver deleted it; if the account still exists, you can log in to it again.`;
+  }
   if (ended) {
     return `The session of ${
       userId ?? 'an account'
@@ -23,6 +35,13 @@ export const sessionLeftText = ({ userId, neverReached, ended }: SessionLeft): s
     return `${who} was removed from this device. Its homeserver does not use a secure connection, so this device cannot tell it that the session ended, and will not try again. The session may still be listed among the account's devices; sign it out from another session.`;
   }
   return `${who} was removed from this device, but its homeserver could not be told that the session ended. Until it is, the session may still be listed among the account's devices. Dirac tries again each time it starts; you can also sign the device out from another session.`;
+};
+
+/** The notice's title. */
+export const sessionLeftTitle = ({ ended, deleted }: SessionLeft): string => {
+  if (deleted === 'confirmed') return 'Account Deleted';
+  if (deleted === 'unconfirmed') return 'Account Removed';
+  return ended ? 'Signed Out' : 'Session Still Open';
 };
 
 const listeners = new Set<(left: SessionLeft) => void>();

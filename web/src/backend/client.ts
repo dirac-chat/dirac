@@ -139,6 +139,9 @@ export const COMMAND_SILENCE_MS = 60_000;
 const LONG_SILENCES: Partial<Record<CommandName, number>> = {
   // Waits up to five minutes for the user to sign in in the system's browser.
   'auth.loginSso': 6 * 60_000,
+  // Waits up to five minutes for the homeserver to close the account, which
+  // it does before it answers, then removes it or asks about the session.
+  'account.deactivate': 6 * 60_000,
 };
 
 /** The bound on silence of a command. */

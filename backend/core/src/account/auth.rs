@@ -1066,6 +1066,23 @@ async fn forget_unended(host: &dyn Host, slot: &str, session: &StoredSession) ->
     save_unended(host, &key, &entries).await
 }
 
+/// Drops the sessions of `user_id` this device kept to end on the slot: its
+/// homeserver deleted the account, which ended every one of them, and their
+/// credentials are of no use to anybody.
+async fn forget_unended_of(host: &dyn Host, slot: &str, user_id: &str) -> Result<()> {
+    let _turn = UNENDED.lock().await;
+    let key = unended_key(slot);
+    let mut entries = load_unended(host, &key).await?;
+    let before = entries.len();
+    entries.retain(|entry| {
+        unended_session(entry).is_none_or(|session| session.auth.meta().user_id != user_id)
+    });
+    if entries.len() == before {
+        return Ok(());
+    }
+    save_unended(host, &key, &entries).await
+}
+
 /// Records the session a failed attempt to end `stored` left, its tokens
 /// refreshed by the attempt, in place of `stored`. Fails when that cannot
 /// be recorded: the refreshed tokens are then only in memory, and nothing
@@ -1834,6 +1851,10 @@ async fn erase_stored(
     .map_err(|_| BackendError::internal("a write of the session did not finish in time"))?;
     settle_session(host, slot).await?;
     settle_unended(host, slot).await?;
+    // An account its homeserver deleted: it ended the sessions, and this
+    // device keeps nothing of them to end.
+    let deleted = cleanup.op == CleanupOp::Deleted;
+    let revoke = revoke && !deleted;
     // A removal that stopped part way after deleting a session it could
     // never end: still not ended.
     let mut ended = !matches!(host.load(&never_reached_key(slot)).await, Ok(Some(_)));
@@ -1881,6 +1902,9 @@ async fn erase_stored(
             ..stored
         })
     };
+    if deleted && let Some(stored) = &stored {
+        forget_unended_of(host, slot, stored.auth.meta().user_id.as_str()).await?;
+    }
     if let Some(stored) = &stored {
         let session = stored.auth.meta();
         if never_reached(&stored.homeserver) {
@@ -2070,6 +2094,18 @@ async fn publish_media_session(host: &dyn Host, slot: &str, sign_in: &str, clien
 }
 
 /// Whether a slot has sessions the homeserver was not told had ended.
+/// Whether the slot stores the session of a sign-in other than the one
+/// `cleanup` is of (`owned_by`): a later sign-in, which that cleanup left
+/// alone and must not be finished over. A session that cannot be read is no
+/// other sign-in's.
+pub async fn held_by_other(host: &dyn Host, slot: &str, cleanup: &Cleanup) -> bool {
+    match host.load(&format!("session/{slot}")).await {
+        Ok(Some(json)) => serde_json::from_str::<StoredSession>(&json)
+            .is_ok_and(|stored| !owned_by(&stored, cleanup)),
+        _ => false,
+    }
+}
+
 pub async fn has_unended(host: &dyn Host, slot: &str) -> bool {
     if let Err(error) = settle_unended(host, slot).await {
         tracing::warn!(%error, "could not take in sessions to end left part way");
@@ -2496,7 +2532,7 @@ impl Inner {
     /// Records a cleanup in the registry (`Claims::begin_cleanup`). When the
     /// registry's answer does not come, what it stored decides: a cleanup
     /// of this sign-in found there is the one in force, and goes on.
-    async fn record_cleanup(&self, cleanup: Cleanup) -> Result<Cleanup> {
+    pub(super) async fn record_cleanup(&self, cleanup: Cleanup) -> Result<Cleanup> {
         match self.claims.begin_cleanup(&self.slot, cleanup.clone()).await {
             Ok(recorded) => Ok(recorded),
             Err(error) => match super::stored_cleanup(self.host.as_ref(), &self.slot).await {
@@ -4195,6 +4231,14 @@ impl Inner {
             self.slot.clone(),
         )));
         active.verifications.attach(&active);
+        // A deletion recorded before this start: its record
+        // goes once the session is seen working long enough after.
+        active.keep(spawn(super::deactivate::settle_deletion(
+            self.host.clone(),
+            self.slot.clone(),
+            self.claims.clone(),
+            active.clone(),
+        )));
 
         // Published under the lock shutdown takes to say it is closing, so
         // that either it sees this account active and stops it, or this
@@ -4243,6 +4287,25 @@ impl Inner {
                 "the session this sign-out was for is over",
             ));
         }
+        // Never while a deletion of the account is under way, or not known:
+        // that sign-out is the user's, after being told
+        // (`accounts.remove` with `deletionAcknowledged`). Held until the
+        // sign-out is recorded, so that no deletion begins meanwhile.
+        let Ok(_deleting) = self.deleting.try_lock() else {
+            return Err(BackendError::new(
+                ErrorCode::DeletionUnresolved,
+                "a deletion of this account is under way",
+            ));
+        };
+        if !matches!(
+            super::stored_deletion(self.host.as_ref(), &self.slot).await,
+            Ok(None)
+        ) {
+            return Err(BackendError::new(
+                ErrorCode::DeletionUnresolved,
+                "whether its homeserver deleted the account is not known",
+            ));
+        }
         match self.sign_out().await {
             Ok(None) => Ok(Removed {
                 session_ended: true,
@@ -4283,6 +4346,7 @@ impl Inner {
                 why_ended: None,
                 replaced_sign_ins: None,
                 cleaning: None,
+                deletion: None,
             };
         });
     }
@@ -4306,6 +4370,7 @@ impl Inner {
             s.cleaning = Some(Cleaning {
                 removing: false,
                 running: false,
+                deleted: false,
             });
         });
         self.phase.send_replace(Phase::NoSession);
@@ -4330,7 +4395,7 @@ impl Inner {
                     ends: Ends::Freed,
                 })
                 .await?;
-            let live = self.stop_session(active).await;
+            let live = self.stop_session(active, true).await;
             return self.finish(&cleanup, live).await.map(Some);
         }
         match self.pending_cleanup().await? {
@@ -4343,8 +4408,10 @@ impl Inner {
     /// everything of it, once its cleanup is recorded. Says whether the
     /// homeserver took the end of the session; None when it did not and
     /// the session could not be recorded to end later either, so that the
-    /// cleanup ends it from its stored record.
-    async fn stop_session(&self, active: Arc<Active>) -> Option<bool> {
+    /// cleanup ends it from its stored record. Without `end` (an account
+    /// the homeserver deleted, whose sessions it ended), nothing is asked of
+    /// the homeserver and nothing of the session is kept to end later.
+    async fn stop_session(&self, active: Arc<Active>, end: bool) -> Option<bool> {
         // Admission closes first, before anything waits on the homeserver:
         // streams end once they see the phase change, commands still under
         // way stop (an identity reset waiting on the user, say) and their
@@ -4371,17 +4438,20 @@ impl Inner {
             recovered_search: None,
         });
         let recorded = match &stored {
-            Some(stored) => keep_unended(self.host.as_ref(), &self.slot, stored.clone())
+            Some(stored) if end => keep_unended(self.host.as_ref(), &self.slot, stored.clone())
                 .await
                 .inspect_err(|error| tracing::error!(%error, "could not record a session to end"))
                 .is_ok(),
-            None => false,
+            _ => false,
         };
         lookups_drained.await;
         // The call is left while the session still works: after the
         // logout, the others would see this device in it for hours on a
-        // homeserver without delayed leaves.
-        active.end_calls(super::LEAVE_PATIENCE).await;
+        // homeserver without delayed leaves. A deleted account left its
+        // calls with its rooms.
+        if end {
+            active.end_calls(super::LEAVE_PATIENCE).await;
+        }
         super::stop_sync(&active.sync).await;
         // Pushes for a device that is gone would only wake this one.
         super::pushers::sign_out(&active, self.host.as_ref(), &self.slot).await;
@@ -4394,24 +4464,29 @@ impl Inner {
         self.stop_uploads();
         // Within the same patience as any other end of a session: past it,
         // the sign-out goes on here, and the homeserver is told later.
-        let logout = matrix_sdk::timeout::timeout(
-            active.client.logout(),
-            revoke_patience(active.client.homeserver().as_str()),
-        );
-        let ended = match logout.await.map(|done| done.context("logging out")) {
-            Ok(Ok(())) => true,
-            // Signed out elsewhere, or by the homeserver.
-            Ok(Err(error)) if already_ended(&error) => true,
-            Ok(Err(error)) => {
-                // The session is gone on this device whatever the
-                // homeserver says. Its record stays, to tell the homeserver
-                // later; until then it lists a device nobody uses.
-                tracing::warn!(%error, "the homeserver did not confirm the logout");
-                false
-            }
-            Err(_) => {
-                tracing::warn!("the homeserver did not answer the logout in time");
-                false
+        let ended = if !end {
+            // Ended by the homeserver with the account.
+            true
+        } else {
+            let logout = matrix_sdk::timeout::timeout(
+                active.client.logout(),
+                revoke_patience(active.client.homeserver().as_str()),
+            );
+            match logout.await.map(|done| done.context("logging out")) {
+                Ok(Ok(())) => true,
+                // Signed out elsewhere, or by the homeserver.
+                Ok(Err(error)) if already_ended(&error) => true,
+                Ok(Err(error)) => {
+                    // The session is gone on this device whatever the
+                    // homeserver says. Its record stays, to tell the homeserver
+                    // later; until then it lists a device nobody uses.
+                    tracing::warn!(%error, "the homeserver did not confirm the logout");
+                    false
+                }
+                Err(_) => {
+                    tracing::warn!("the homeserver did not answer the logout in time");
+                    false
+                }
             }
         };
         let mut recorded = recorded;
@@ -4840,7 +4915,11 @@ impl Inner {
             };
             let phase = self.phase.borrow().clone();
             let live = match phase {
-                Phase::Active(active) => self.stop_session(active).await,
+                // An account its homeserver deleted is not logged out.
+                Phase::Active(active) => {
+                    self.stop_session(active, cleanup.op != CleanupOp::Deleted)
+                        .await
+                }
                 _ => None,
             };
             self.discovered.lock().unwrap().clear();
@@ -4986,16 +5065,34 @@ pub(super) mod tests {
     /// The registry's side, recording what the account claimed, and keeping
     /// its cleanups where a start reads them when it has the host.
     #[derive(Default)]
-    struct Recorded(
+    pub(in crate::account) struct Recorded(
         Mutex<Vec<String>>,
         Mutex<Option<Arc<dyn Host>>>,
         /// Refuses to record a cleanup, as a registry that cannot be stored.
+        std::sync::atomic::AtomicBool,
+        /// Refuses to record a deletion asked for, likewise.
         std::sync::atomic::AtomicBool,
     );
 
     impl Recorded {
         fn host(&self) -> Option<Arc<dyn Host>> {
             self.1.lock().unwrap().clone()
+        }
+
+        /// What the account asked of the registry, in order.
+        pub(in crate::account) fn asked(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+
+        /// Makes recording a cleanup fail, as a registry that cannot be
+        /// stored, or work again.
+        pub(in crate::account) fn refuse_cleanups(&self, refuse: bool) {
+            self.2.store(refuse, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// Makes recording a deletion asked for fail.
+        pub(in crate::account) fn refuse_deletions(&self, refuse: bool) {
+            self.3.store(refuse, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -5030,6 +5127,50 @@ pub(super) mod tests {
                 .unwrap_or(cleanup);
             crate::app::store_cleanup(host.as_ref(), slot, Some(recorded.clone())).await?;
             Ok(recorded)
+        }
+
+        async fn deletion(&self, slot: &str, change: super::super::DeletionChange) -> Result<()> {
+            if matches!(change, super::super::DeletionChange::Asked { .. })
+                && self.3.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(BackendError::internal("the registry cannot be stored"));
+            }
+            // The record a start or a look reads, where the host is known.
+            if let Some(host) = self.host() {
+                let stored = crate::app::stored_deletion(host.as_ref(), slot).await?;
+                let changed = match (&change, stored) {
+                    (super::super::DeletionChange::Waits { sign_in, at }, Some(mut deletion))
+                        if deletion.sign_in == *sign_in =>
+                    {
+                        deletion.ended_at.get_or_insert(*at);
+                        Some(Some(deletion))
+                    }
+                    (
+                        super::super::DeletionChange::Settled { sign_in, ended_at },
+                        Some(deletion),
+                    ) if deletion.sign_in == *sign_in && deletion.ended_at == Some(*ended_at) => {
+                        Some(None)
+                    }
+                    _ => None,
+                };
+                if let Some(deletion) = changed {
+                    crate::app::store_deletion(host.as_ref(), slot, deletion).await?;
+                }
+            }
+            let what = match change {
+                super::super::DeletionChange::Asked { .. } => "asked",
+                super::super::DeletionChange::NotKnown { .. } => "not known",
+                super::super::DeletionChange::Waits { .. } => "waits",
+                super::super::DeletionChange::Refused { .. } => "refused",
+                super::super::DeletionChange::CameToNothing { .. } => "came to nothing",
+                super::super::DeletionChange::Settled { .. } => "settled",
+                super::super::DeletionChange::Confirmed { .. } => "confirmed",
+            };
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("deletion {slot} {what}"));
+            Ok(())
         }
 
         /// A finished cleanup that frees the slot gives its user up.
@@ -5449,6 +5590,21 @@ pub(super) mod tests {
         first: impl Fn(&fake::Received) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static,
         answer: impl Fn(&fake::Received) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static,
     ) -> (AccountBackend, Arc<Active>, std::path::PathBuf, fake::Log) {
+        let (account, active, dir, log, _) = signed_in_recorded(first, answer).await;
+        (account, active, dir, log)
+    }
+
+    /// [`signed_in_asking`], with what the account asks of the registry.
+    pub(in crate::account) async fn signed_in_recorded(
+        first: impl Fn(&fake::Received) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static,
+        answer: impl Fn(&fake::Received) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static,
+    ) -> (
+        AccountBackend,
+        Arc<Active>,
+        std::path::PathBuf,
+        fake::Log,
+        Arc<Recorded>,
+    ) {
         let (url, log) = fake::homeserver_logged(move |received| {
             first(received)
                 .or_else(|| fake::basics(received))
@@ -5470,7 +5626,7 @@ pub(super) mod tests {
                 .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
         })
         .await;
-        let (account, _, dir) = test_account(&url).await;
+        let (account, claims, dir) = test_account(&url).await;
         account
             .inner
             .login_password(password(&url))
@@ -5479,7 +5635,7 @@ pub(super) mod tests {
         let Phase::Active(active) = account.inner.phase.borrow().clone() else {
             panic!("the account is not signed in");
         };
-        (account, active, dir, log)
+        (account, active, dir, log, claims)
     }
 
     /// The account of [`signed_in`] started again on its data, as after a
@@ -7203,6 +7359,41 @@ pub(super) mod tests {
     fn native_host() -> (Arc<dyn Host>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("dirac-revoke-{}", random_id()));
         (Arc::new(DirHost::new(&dir, "Dirac test")), dir)
+    }
+
+    /// The removal of an account its homeserver deleted, finished after a
+    /// stop (at the next start, by a backend that does not run it): nothing
+    /// is asked of the homeserver, which ended the sessions, and nothing of
+    /// them stays, those of the same user kept to end before included.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_deleted_account_is_erased_without_a_word_to_the_homeserver() {
+        let (homeserver, log) =
+            fake::homeserver_logged(|_| (500, json!({ "errcode": "M_UNKNOWN", "error": "no" })))
+                .await;
+        let (host, dir) = native_host();
+        let mut stored = stored_session(&homeserver, "DEVICE");
+        stored.sign_in = Some("sign-in".to_owned());
+        host.save("session/slot", &serde_json::to_string(&stored).unwrap())
+            .await
+            .unwrap();
+        keep_unended(
+            host.as_ref(),
+            "slot",
+            stored_session(&homeserver, "EARLIER"),
+        )
+        .await
+        .unwrap();
+        let cleanup = Cleanup {
+            op: CleanupOp::Deleted,
+            sign_in: Some("sign-in".to_owned()),
+            stores: None,
+            ends: Ends::Removed,
+        };
+        assert!(erase(host.as_ref(), "slot", &cleanup, true).await.unwrap());
+        assert!(log.lock().unwrap().is_empty(), "{:?}", log.lock().unwrap());
+        assert_eq!(host.load("session/slot").await.unwrap(), None);
+        assert_eq!(host.load("unended/slot").await.unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Deleting the stores has one limit for all of it: a deletion that

@@ -58,7 +58,7 @@ pub use conn::{Connection, Emitter, Sink};
 pub use dirac_protocol as protocol;
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
-    AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command, PushSetToken, Request,
+    AppDismissRetired, AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command, PushSetToken, Request,
     Scope, Subscribe, Up,
     accounts::{BeginLogin, Removed},
     push::SetPushTokenParams,
@@ -157,6 +157,24 @@ impl Backend {
             backend.inner.start_account(&slot, background);
         }
         for slot in removing {
+            // An account its homeserver deleted, whose removal the app did
+            // not live to finish: noted before any UI reads the app's state,
+            // which tells the user once the account is gone.
+            let deleted = backend
+                .inner
+                .app
+                .cleanup_of(&slot)
+                .is_some_and(|cleanup| cleanup.op == app::CleanupOp::Deleted);
+            if deleted {
+                let left = dirac_protocol::accounts::SessionLeft {
+                    user_id: backend.inner.app.user_of(&slot),
+                    never_reached: false,
+                    deleted: true,
+                };
+                if let Err(error) = backend.inner.app.note_session_left(left).await {
+                    tracing::warn!(%error, "could not keep a session left to tell");
+                }
+            }
             // A removal that stopped part way: its account does not start
             // again, and what is left of it goes.
             let inner = backend.inner.clone();
@@ -167,10 +185,11 @@ impl Backend {
                 match inner.finish_removal(&slot).await {
                     // Nobody waits on this removal: the UI tells the user at
                     // its next look at the app's state.
-                    Ok(ended) if !ended || never_reached => {
+                    Ok(ended) if !deleted && (!ended || never_reached) => {
                         let left = dirac_protocol::accounts::SessionLeft {
                             user_id,
                             never_reached,
+                            deleted: false,
                         };
                         if let Err(error) = inner.app.note_session_left(left).await {
                             tracing::warn!(%error, "could not keep a session left to tell");
@@ -183,6 +202,20 @@ impl Backend {
                 }
             });
         }
+        // An account its homeserver deleted while the app runs did its part
+        // of its removal; the rest is done here, as at a start.
+        let mut wanted = backend.inner.app.wanted_removals();
+        let weak = Arc::downgrade(&backend.inner);
+        spawn(async move {
+            while let Some(slot) = wanted.recv().await {
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                if let Err(error) = inner.finish_removal(&slot).await {
+                    tracing::warn!(%error, %slot, "could not finish removing a deleted account");
+                }
+            }
+        });
         backend.inner.app.end_unended_later();
         Ok(backend)
     }
@@ -824,6 +857,9 @@ impl Inner {
             Request::AppDismissSessionsLeft(dismiss) => reply::<AppDismissSessionsLeft>(
                 self.app.dismiss_sessions_left(&dismiss.told).await?,
             ),
+            Request::AppDismissRetired(dismiss) => {
+                reply::<AppDismissRetired>(self.app.dismiss_retired(&dismiss.done).await?)
+            }
             Request::AccountsBeginLogin(p) => {
                 let slot = self.app.begin_login_for(p.attempt, p.resume).await?;
                 self.start_account(&slot, false);

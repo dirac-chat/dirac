@@ -182,21 +182,23 @@ export const sweepAvatarMedia = async (keep: (key: string) => boolean): Promise<
   }
 };
 
+/**
+ * Deletes every saved picture. Fails when the page's store could not be
+ * cleared, for the caller to try again later; none is kept by the page in
+ * the desktop app, where nothing is to clear.
+ */
 export const clearAvatarMediaStore = async (): Promise<void> => {
-  try {
-    const db = await open();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(['media', 'meta', 'used'], 'readwrite');
-      const meta = tx.objectStore('meta');
-      const request = meta.get('epoch');
-      request.onsuccess = () => meta.put((request.result ?? 0) + 1, 'epoch');
-      tx.objectStore('media').clear();
-      tx.objectStore('used').clear();
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error);
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    /* Unavailable storage must not prevent logout. */
-  }
+  if (pageKeptByBackend()) return;
+  const db = await open();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(['media', 'meta', 'used'], 'readwrite');
+    const meta = tx.objectStore('meta');
+    const request = meta.get('epoch');
+    request.onsuccess = () => meta.put((request.result ?? 0) + 1, 'epoch');
+    tx.objectStore('media').clear();
+    tx.objectStore('used').clear();
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
+    tx.onerror = () => reject(tx.error);
+  });
 };

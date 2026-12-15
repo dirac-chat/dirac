@@ -26,7 +26,7 @@ test('a login never runs on a slot that is signed in or still being cleaned up',
   } as unknown as AppBackend;
 
   // A failed sign-in's slot, still being cleaned up, is passed over.
-  put({ account: 'pending:old', phase: 'pending', cleaning: { removing: false, running: true } });
+  put({ account: 'pending:old', phase: 'pending', cleaning: { removing: false, running: true, deleted: false } });
   assert.equal(await pendingAccount(backend), 'pending:new1');
   assert.equal(await pendingAccount(backend), 'pending:new1', 'kept while blank');
 

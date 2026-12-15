@@ -88,10 +88,10 @@ pub struct AccountManagementParams {
     pub device_ids: Vec<String>,
 }
 
-/// The pages of the account's identity provider for its devices, from the
-/// homeserver's account management metadata: `https` addresses of the
-/// issuer, none when the homeserver names no provider or one whose metadata
-/// does not validate.
+/// The pages of the account's identity provider for its devices and the
+/// account itself, from the homeserver's account management metadata:
+/// `https` addresses of the issuer, none when the homeserver names no
+/// provider or one whose metadata does not validate.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountManagement {
@@ -103,6 +103,17 @@ pub struct AccountManagement {
     /// now, by device ID.
     #[serde(default)]
     pub remove: std::collections::BTreeMap<String, String>,
+    /// The page where the account is closed for good
+    /// (`org.matrix.account_deactivate`), when the provider lists that action
+    /// among those it supports, or lists none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deactivate: Option<String>,
+    /// The provider's page of the account (`org.matrix.profile` when it
+    /// lists that action), where whatever it offers is found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account: Option<String>,
     /// The homeserver could not be asked: whether it names a provider is not
     /// known.
     #[serde(default)]

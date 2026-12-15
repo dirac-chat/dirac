@@ -68,6 +68,45 @@ try {
     'that very slot'
   );
 
+  // Stopped part way while nobody knows whether the account's deletion went
+  // through: the screen says so, and finishing it says the user was told
+  // (the backend refuses it otherwise).
+  const notKnown = await open('notKnown');
+  const warned = notKnown.getByTestId('teardown-unfinished');
+  await shown(
+    notKnown,
+    warned
+      .getByTestId('deletion-not-known')
+      .getByText('Dirac does not know whether @someone:example.org was deleted.', { exact: true })
+      .waitFor(PATIENCE)
+  );
+  if (process.env.SIGN_OUT_SHOTS) {
+    const capture = async (look, query, viewport) => {
+      const shot = await browser.newPage({ viewport });
+      await shot.goto(`${base}/tests/sign-out.html?view=notKnown${query}`);
+      await shot.getByTestId('deletion-not-known').waitFor(PATIENCE);
+      await shot.screenshot({
+        path: `${process.env.SIGN_OUT_SHOTS}/finish-signing-out-not-known-${look}.png`,
+      });
+      await shot.close();
+    };
+    await capture('desktop-dark', '', { width: 1280, height: 800 });
+    await capture('phone-light', '&theme=light&screen=phone', { width: 390, height: 844 });
+  }
+  await warned.getByRole('button', { name: 'Finish signing out' }).click();
+  await notKnown.waitForFunction(() =>
+    window.mockBackend.calls().some((call) => call.method === 'accounts.remove')
+  );
+  const acknowledged = (await notKnown.evaluate(() => window.mockBackend.calls())).find(
+    (call) => call.method === 'accounts.remove'
+  );
+  assert.deepEqual(acknowledged.params, {
+    account: 'pending:slot-1',
+    reason: 'user',
+    signIn: 'sign-in-1',
+    deletionAcknowledged: true,
+  });
+
   // A sign-out that fails before it starts, from the loading screen: the
   // account stays, and the screen says so.
   const loading = await open('loading');

@@ -18,7 +18,7 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc, time::Duration
 
 use dirac_core::{
     AccountBackend, AppBackend, Connection, Emitter, Host, MediaSession,
-    account::{Claim, Claims, Cleanup, erase, located},
+    account::{Claim, Claims, Cleanup, CleanupOp, DeletionChange, erase, located},
     app::pending_key,
     conn::{Beat, watched},
     host::{Change, IndexFailure, Stores, Update},
@@ -26,9 +26,9 @@ use dirac_core::{
 use dirac_index::model::{Op, Reply};
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
-    AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Capability, Command, Down,
+    AppDismissRetired, AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Capability, Command, Down,
     ErrorCode, HostKind, Request, Scope, Subscribe, Up,
-    accounts::{AccountSummary, BeginLogin, RemoveParams, Removed},
+    accounts::{AccountSummary, BeginLogin, RemoveParams, Removed, SessionLeft},
     search::IndexUnavailable,
 };
 use futures_util::{
@@ -551,6 +551,18 @@ enum Bus {
         nonce: u32,
         cleanup: Cleanup,
     },
+    /// An account did its part of a recorded cleanup, and nothing of it
+    /// runs until a removal finishes it (`Claims::cleanup_stopped`).
+    CleanupStopped {
+        slot: String,
+    },
+    /// An account records a change to the deletion of its sign-in on its
+    /// homeserver (`Claims::deletion`); the hub answers with `Cleaning`.
+    Deletion {
+        slot: String,
+        nonce: u32,
+        change: DeletionChange,
+    },
     /// The hub's answer to `BeginCleanup` (with the cleanup in force) or
     /// `FinishCleanup`.
     Cleaning {
@@ -697,6 +709,24 @@ impl Claims for BusClaims {
             slot: slot.to_owned(),
             nonce,
             cleanup: cleanup.clone(),
+        })
+        .await
+        .map(|_| ())
+    }
+
+    async fn cleanup_stopped(&self, slot: &str) {
+        if let Some(channel) = self.channel.borrow().upgrade() {
+            channel.post(&Bus::CleanupStopped {
+                slot: slot.to_owned(),
+            });
+        }
+    }
+
+    async fn deletion(&self, slot: &str, change: DeletionChange) -> Result<(), BackendError> {
+        self.ask(|nonce| Bus::Deletion {
+            slot: slot.to_owned(),
+            nonce,
+            change,
         })
         .await
         .map(|_| ())
@@ -1457,6 +1487,38 @@ impl Hub {
                         });
                     });
                 }
+                Bus::CleanupStopped { slot } => {
+                    hub.app.cleanup_running(&slot, false);
+                    // An account its homeserver deleted did its part of its
+                    // removal: the hub does the rest, as at a start.
+                    if hub
+                        .app
+                        .cleanup_of(&slot)
+                        .is_some_and(|cleanup| cleanup.op == CleanupOp::Deleted)
+                    {
+                        let hub = hub.clone();
+                        spawn(async move {
+                            if let Err(error) = hub.removal(&slot, None).await {
+                                tracing::warn!(%error, %slot, "could not finish removing a deleted account");
+                            }
+                        });
+                    }
+                }
+                Bus::Deletion {
+                    slot,
+                    nonce,
+                    change,
+                } => {
+                    spawn(async move {
+                        let error = hub.app.deletion(&slot, change).await.err();
+                        hub.post(&Bus::Cleaning {
+                            slot,
+                            nonce,
+                            error,
+                            cleanup: None,
+                        });
+                    });
+                }
                 Bus::TakeoverInstalled {
                     slot: _,
                     sign_in,
@@ -1473,6 +1535,23 @@ impl Hub {
         channel.post(&Bus::Hello);
         *hub.channel.borrow_mut() = Some(channel);
         for slot in removing {
+            // An account its homeserver deleted, whose removal the app did
+            // not live to finish: noted before any page reads the app's
+            // state, which tells the user once the account is gone.
+            if hub
+                .app
+                .cleanup_of(&slot)
+                .is_some_and(|cleanup| cleanup.op == CleanupOp::Deleted)
+            {
+                let left = SessionLeft {
+                    user_id: hub.app.user_of(&slot),
+                    never_reached: false,
+                    deleted: true,
+                };
+                if let Err(error) = hub.app.note_session_left(left).await {
+                    tracing::warn!(%error, "could not keep a session left to tell");
+                }
+            }
             // A removal that stopped part way is finished.
             let hub = hub.clone();
             spawn(async move {
@@ -1661,6 +1740,9 @@ impl Hub {
             Request::AppDismissSessionsLeft(dismiss) => reply::<AppDismissSessionsLeft>(
                 self.app.dismiss_sessions_left(&dismiss.told).await?,
             ),
+            Request::AppDismissRetired(dismiss) => {
+                reply::<AppDismissRetired>(self.app.dismiss_retired(&dismiss.done).await?)
+            }
             Request::AccountsBeginLogin(p) => {
                 // The tab starts the account's worker by talking to it.
                 let slot = self.app.begin_login_for(p.attempt, p.resume).await?;

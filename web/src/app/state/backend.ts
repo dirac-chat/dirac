@@ -1,5 +1,10 @@
 import { BackendClient } from '../../backend/client';
-import { AccountSummary, Capability, PROTOCOL_VERSION } from '../../backend/protocol.gen';
+import {
+  AccountSummary,
+  Capability,
+  PROTOCOL_VERSION,
+  SessionLeft as SessionLeftNote,
+} from '../../backend/protocol.gen';
 import { KeyedStore, Replica } from '../../backend/replica';
 import { WebTransport, claimBackend } from '../../backend/webTransport';
 import { TauriTransport, nativeHostAvailable } from '../../backend/tauriTransport';
@@ -110,6 +115,66 @@ export const pickActiveAccount = (
 ): AccountSummary | undefined => {
   const loggedIn = loggedInAccounts(accounts);
   return loggedIn.find((account) => account.account === preferred) ?? loggedIn[0];
+};
+
+/**
+ * Runs `then` once the account its homeserver deleted (`userId`) is gone from
+ * this device: the backend finishes its removal after it started, and the
+ * user is told it is removed only once it is. While it is listed, it is the
+ * one listed under that ID or, without one, a deletion being removed.
+ */
+export const whenDeletedGone = (
+  store: Pick<KeyedStore<AccountSummary>, 'all' | 'subscribe'>,
+  userId: string | undefined,
+  then: () => void
+): void => {
+  const listed = () =>
+    store
+      .all()
+      .some((one) => (userId !== undefined && one.userId === userId) || one.cleaning?.deleted);
+  if (!listed()) {
+    then();
+    return;
+  }
+  const stop = store.subscribe(() => {
+    if (listed()) return;
+    stop();
+    then();
+  });
+};
+
+/**
+ * Tells the removals the backend noted (`AppState::sessionsLeft`), each once
+ * here, and has the backend forget each only once it was shown: a deletion
+ * once its account is gone from the list (`whenDeletedGone`), so that a
+ * page closed before that leaves it to tell at the next start.
+ */
+export const sessionsLeftTeller = (
+  accounts: Pick<KeyedStore<AccountSummary>, 'all' | 'subscribe'>,
+  dismiss: (told: SessionLeftNote[]) => Promise<void>,
+  announce: typeof announceSessionLeft = announceSessionLeft
+): ((sessionsLeft: SessionLeftNote[] | undefined) => void) => {
+  const told = new Set<string>();
+  return (sessionsLeft) => {
+    (sessionsLeft ?? [])
+      .filter((left) => !told.has(JSON.stringify(left)))
+      .forEach((left) => {
+        told.add(JSON.stringify(left));
+        const show = () => {
+          announce({
+            account: left.userId ?? '',
+            userId: left.userId,
+            neverReached: left.neverReached,
+            // A deletion the homeserver confirmed, whose removal from this
+            // device the backend finishes by itself.
+            deleted: left.deleted ? 'confirmed' : undefined,
+          });
+          dismiss([left]).catch(() => undefined);
+        };
+        if (left.deleted) whenDeletedGone(accounts, left.userId, show);
+        else show();
+      });
+  };
 };
 
 const waitForStore = (replica: Replica, store: KeyedStore<AccountSummary>): Promise<void> =>
@@ -302,18 +367,32 @@ const start = async (forget: () => void): Promise<AppBackend> => {
       client.request('session.networkChanged', {}, account).catch(() => undefined);
     })
   );
-  // Removals the backend finished at its start, whose session may remain:
-  // told once, then forgotten.
-  if (state.sessionsLeft?.length) {
-    state.sessionsLeft.forEach((left) =>
-      announceSessionLeft({
-        account: left.userId ?? '',
-        userId: left.userId,
-        neverReached: left.neverReached,
-      })
-    );
-    client.request('app.dismissSessionsLeft', { told: state.sessionsLeft }).catch(() => undefined);
-  }
+  // Removals the backend noted to tell (finished at its start, whose session
+  // may remain, or of an account its homeserver deleted, whichever process
+  // or tab removed it): told at the start and whenever an account leaves the
+  // list, each once here, and forgotten once it was shown.
+  const tell = sessionsLeftTeller(accounts, (told) =>
+    client.request('app.dismissSessionsLeft', { told }).then(() => undefined)
+  );
+  tell(state.sessionsLeft);
+  let listedAccounts = new Set(accounts.all().map((summary) => summary.account));
+  let looking = Promise.resolve();
+  accounts.subscribe(() => {
+    const now = new Set(accounts.all().map((summary) => summary.account));
+    const left = [...listedAccounts].some((account) => !now.has(account));
+    listedAccounts = now;
+    if (!left) return;
+    looking = looking
+      .then(() => client.request('app.state', {}))
+      .then((later) => tell(later.sessionsLeft))
+      .catch(() => undefined);
+  });
+  // What the page kept of sign-ins the backend removed, whichever process
+  // or tab removed them, goes from the moment the backend answers, whatever
+  // screen opens.
+  import('../utils/accountRemoval')
+    .then(({ watchRetired }) => watchRetired({ client, accounts }))
+    .catch(() => undefined);
   return {
     client,
     replica,
@@ -392,7 +471,13 @@ export const waitForAccount = (
 
 /** What can open for this account, or whether it still needs time to start. */
 export const accountOpening = (account: AccountSummary) => {
-  if (account.cleaning || account.attention === 'teardownUnfinished') return 'signingOut';
+  if (
+    account.cleaning ||
+    account.attention === 'teardownUnfinished' ||
+    account.deletion === 'confirmed'
+  ) {
+    return 'signingOut';
+  }
   if (account.attention === 'clearUnfinished') return 'clearUnfinished';
   if (
     account.phase === 'failed' ||

@@ -5,6 +5,10 @@ import { InfoCard } from './info-card';
 import { useAppBackend } from './BackendLoader';
 import { useAccount, useSignIn, useStreamItems, useStreamValue } from '../../backend/hooks';
 import { removeAccount } from '../utils/accountRemoval';
+import {
+  DeletionNotKnown,
+  unresolvedDeletion,
+} from '../features/settings/account/DeletionNotKnown';
 
 type LogoutDialogProps = {
   handleClose: () => void;
@@ -17,9 +21,18 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
     const session = useStreamValue('session', {}, account);
     const rooms = useStreamItems('rooms', {}, account);
     const hasEncryptedRoom = rooms.some((room) => room.encrypted);
+    // A deletion of this sign-in that nobody knows the outcome of.
+    const deletion = useStreamItems('accounts', {}, undefined).find(
+      (one) => one.account === account && one.signIn === signIn
+    )?.deletion;
 
+    // Logging out then says that the user was told.
+    const told = unresolvedDeletion(deletion);
     const [logoutState, logout] = useAsyncCallback<void, Error, []>(
-      useCallback(() => removeAccount(backend, account, { signIn }), [backend, account, signIn])
+      useCallback(
+        () => removeAccount(backend, account, { signIn, deletionAcknowledged: told }),
+        [backend, account, signIn, told]
+      )
     );
 
     const ongoingLogout = logoutState.status === AsyncStatus.Loading;
@@ -57,7 +70,11 @@ export const LogoutDialog = forwardRef<HTMLDivElement, LogoutDialogProps>(
               description="Set up recovery before logging out to avoid losing access to your encrypted messages."
             />
           )}
-          <Text priority="400">You’re about to log out. Are you sure?</Text>
+          {unresolvedDeletion(deletion) ? (
+            <DeletionNotKnown who={account} page={deletion === 'onProviderPage'} since="working" />
+          ) : (
+            <Text priority="400">You’re about to log out. Are you sure?</Text>
+          )}
           {logoutState.status === AsyncStatus.Error && (
             <Text style={{ color: color.Critical.Main }} size="T300">
               Failed to logout! {logoutState.error.message}

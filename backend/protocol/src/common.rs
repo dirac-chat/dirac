@@ -93,6 +93,10 @@ pub enum ErrorCode {
     /// whether it is encrypted could not be asked, or it must be encrypted
     /// and its encryption is not known here yet. Trying again settles it.
     EncryptionPending,
+    /// Not done: whether the account's homeserver deleted it is not known
+    /// (its summary's `deletion`), and the command did not say that the
+    /// user was told so (`RemoveParams::deletion_acknowledged`).
+    DeletionUnresolved,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

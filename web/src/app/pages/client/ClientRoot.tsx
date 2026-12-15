@@ -53,6 +53,7 @@ import {
   useStreamValue,
   useReplica,
 } from '../../../backend/hooks';
+import { LogoutDialog } from '../../components/LogoutDialog';
 import {
   AppBackend,
   accountOpening,
@@ -73,6 +74,12 @@ import {
 } from '../../state/accountSwitch';
 import { useSwitchAccount, useWarmAccounts } from '../../hooks/useSwitchAccount';
 import { removeAccount } from '../../utils/accountRemoval';
+import {
+  DeletionNotKnown,
+  RemoveFailedText,
+  SessionSince,
+  unresolvedDeletion,
+} from '../../features/settings/account/DeletionNotKnown';
 import { clearCacheAndReload } from '../../utils/clearCache';
 import { forgetAccountMessages, openMessageCache } from '../../plugins/message-cache';
 import { makeMediaClient } from '../../utils/media/mediaClient';
@@ -123,9 +130,19 @@ function ClientRootOptions() {
   const account = useAccount();
   const signIn = useSignIn();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  // While a deletion of this sign-in is unresolved, logging out asks first,
+  // and says so.
+  const deletion = useStreamItems('accounts', {}, undefined).find(
+    (one) => one.account === account && one.signIn === signIn
+  )?.deletion;
+  const told = unresolvedDeletion(deletion);
   const [logoutState, logout] = useAsyncCallback<void, Error, []>(
-    useCallback(() => removeAccount(backend, account, { signIn }), [backend, account, signIn])
+    useCallback(
+      () => removeAccount(backend, account, { signIn, deletionAcknowledged: told }),
+      [backend, account, signIn, told]
+    )
   );
+  const [asking, setAsking] = useState(false);
   const [clearError, setClearError] = useState<string>();
   const clearCache = () => {
     setMenuAnchor(undefined);
@@ -201,7 +218,8 @@ function ClientRootOptions() {
                   <MenuItem
                     onClick={() => {
                       setMenuAnchor(undefined);
-                      logout().catch(() => undefined);
+                      if (unresolvedDeletion(deletion)) setAsking(true);
+                      else logout().catch(() => undefined);
                     }}
                     disabled={logoutState.status === AsyncStatus.Loading}
                     size="300"
@@ -218,6 +236,22 @@ function ClientRootOptions() {
             </FocusTrap>
           }
         />
+        {asking && (
+          <Overlay open backdrop={<OverlayBackdrop />}>
+            <OverlayCenter>
+              <FocusTrap
+                focusTrapOptions={{
+                  initialFocus: false,
+                  onDeactivate: () => setAsking(false),
+                  clickOutsideDeactivates: true,
+                  escapeDeactivates: stopPropagation,
+                }}
+              >
+                <LogoutDialog handleClose={() => setAsking(false)} />
+              </FocusTrap>
+            </OverlayCenter>
+          </Overlay>
+        )}
         {logoutState.status === AsyncStatus.Error && (
           <Text
             size="T300"
@@ -286,16 +320,77 @@ function ClearUnfinished({ summary }: { summary: AccountSummary }) {
  */
 function SigningOut({ summary }: { summary: AccountSummary }) {
   const backend = useAppBackend();
+  // The homeserver confirmed it deleted the account: the backend removes it
+  // by itself, never with a logout. Only a removal that stopped is the
+  // user's to finish: one recorded already through `accounts.remove`, one
+  // that could not be recorded through `account.finishDeletion`.
+  const deleted = summary.cleaning?.deleted ?? summary.deletion === 'confirmed';
+  const recorded = summary.cleaning !== undefined;
+  // Whether its homeserver deleted it is not known: said, and finishing
+  // says the user was told.
+  const notKnown = !deleted && unresolvedDeletion(summary.deletion);
   const [state, finish] = useAsyncCallback<void, Error, []>(
-    useCallback(
-      () => removeAccount(backend, summary.account, { signIn: summary.signIn }),
-      [backend, summary.account, summary.signIn]
-    )
+    useCallback(async () => {
+      if (!deleted) {
+        await removeAccount(backend, summary.account, {
+          signIn: summary.signIn,
+          deletionAcknowledged: notKnown,
+        });
+      } else if (recorded) {
+        await backend.client.request('accounts.remove', {
+          account: `pending:${summary.slot}`,
+          reason: 'user',
+          signIn: summary.signIn,
+        });
+      } else {
+        const answer = await backend.client.request('account.finishDeletion', {}, summary.account);
+        if (answer.t === 'closed' && !answer.recorded) {
+          throw new Error(answer.error ?? 'its removal could not be recorded');
+        }
+      }
+    }, [backend, summary.account, summary.signIn, summary.slot, deleted, recorded, notKnown])
   );
   const who = summary.userId ?? 'this account';
   // Without the record of its cleanup (an older backend), it stopped.
   const running = summary.cleaning?.running ?? false;
   const busy = running || state.status === AsyncStatus.Loading;
+
+  if (deleted) {
+    return (
+      <Box
+        direction="Column"
+        gap="400"
+        style={{ padding: config.space.S400 }}
+        data-testid="teardown-unfinished"
+        data-deleted
+      >
+        {running ? (
+          <Box gap="300" alignItems="Center">
+            <Spinner variant="Secondary" size="200" />
+            <Text>{`Your homeserver deleted ${who}. Removing it from this device…`}</Text>
+          </Box>
+        ) : (
+          <>
+            <RemoveFailedText
+              who={who}
+              error={state.status === AsyncStatus.Error ? state.error : undefined}
+              unrecorded={!recorded}
+            />
+            <Button
+              variant="Primary"
+              onClick={() => finish().catch(() => undefined)}
+              disabled={busy}
+              before={busy && <Spinner variant="Primary" fill="Solid" size="200" />}
+            >
+              <Text as="span" size="B400">
+                Try Again
+              </Text>
+            </Button>
+          </>
+        )}
+      </Box>
+    );
+  }
 
   return (
     <Box
@@ -303,12 +398,15 @@ function SigningOut({ summary }: { summary: AccountSummary }) {
       gap="400"
       style={{ padding: config.space.S400 }}
       data-testid="teardown-unfinished"
+      data-deletion={summary.deletion}
     >
       <Text>
-        {running
-          ? `Signing out ${who}…`
-          : `Couldn't finish signing out ${who}: data is still on this device.`}
+        {running && `Signing out ${who}…`}
+        {!running && `Couldn't finish signing out ${who}: data is still on this device.`}
       </Text>
+      {notKnown && (
+        <DeletionNotKnown who={who} page={summary.deletion === 'onProviderPage'} since="ended" />
+      )}
       {state.status === AsyncStatus.Error && (
         <Text size="T300">{`It could not be finished: ${state.error.message}`}</Text>
       )}
@@ -351,13 +449,27 @@ function SessionEnded({ summary, dismiss }: { summary: AccountSummary; dismiss?:
     );
   };
   const ended = summary.attention === 'loggedOut';
+  // The user asked the homeserver to delete the account, which ends the
+  // session as it does, and as it does for other reasons: until the
+  // homeserver refused, nobody knows whether the account is gone, whatever
+  // the state of the session.
+  const notKnown = unresolvedDeletion(summary.deletion);
+  let since: SessionSince = 'ended';
+  if (summary.attention === 'softLogout') since = 'expired';
+  else if (!ended) since = 'startFailed';
   const [state, remove] = useAsyncCallback<void, Error, [(() => void) | undefined]>(
     useCallback(
       async (onDone) => {
-        await removeAccount(backend, summary.account, { signIn: summary.signIn, ended });
+        // Never as a deletion: nobody knows that the account is gone, and
+        // the backend checks that the homeserver did end the session.
+        await removeAccount(backend, summary.account, {
+          signIn: summary.signIn,
+          ended,
+          deletionAcknowledged: notKnown,
+        });
         onDone?.();
       },
-      [backend, summary.account, summary.signIn, ended]
+      [backend, summary.account, summary.signIn, ended, notKnown]
     )
   );
   const who = summary.userId ?? 'this account';
@@ -374,6 +486,39 @@ function SessionEnded({ summary, dismiss }: { summary: AccountSummary; dismiss?:
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   const timeZone = useTimeZone();
   const reason = sessionEndedReason(summary.whyEnded, hour24Clock, dateFormatString, timeZone);
+
+  if (notKnown) {
+    return (
+      <Box
+        direction="Column"
+        gap="400"
+        style={{ padding: config.space.S400 }}
+        data-testid="session-ended"
+        data-deletion={summary.deletion}
+      >
+        <DeletionNotKnown who={who} page={summary.deletion === 'onProviderPage'} since={since} />
+        {state.status === AsyncStatus.Error && (
+          <Text size="T300">{`Couldn't remove it from this device: ${state.error.message}`}</Text>
+        )}
+        <Button variant="Primary" onClick={resume} disabled={busy}>
+          <Text as="span" size="B400">
+            Log In Again
+          </Text>
+        </Button>
+        <Button
+          variant="Critical"
+          fill="Soft"
+          onClick={() => remove(dismiss).catch(() => undefined)}
+          disabled={busy}
+          before={busy && <Spinner variant="Critical" fill="Soft" size="200" />}
+        >
+          <Text as="span" size="B400">
+            Remove from This Device
+          </Text>
+        </Button>
+      </Box>
+    );
+  }
 
   return (
     <Box

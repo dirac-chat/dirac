@@ -48,6 +48,9 @@ mod stall;
 // A device that starts again and again.
 #[path = "live/restarts.rs"]
 mod restarts;
+// Deleting an account on its homeserver.
+#[path = "live/deactivate.rs"]
+mod deactivate;
 // The runtime of every `#[tokio::test]` here: the apps' (see the module).
 use support::tokio;
 
@@ -1384,6 +1387,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             reason: RemoveReason::User,
             sign_in: bob_sign_in,
             attempt: None,
+            deletion_acknowledged: None,
         },
     )
     .await;
@@ -19193,6 +19197,7 @@ async fn an_account_stopped_while_it_restores_stays_stopped() {
                 reason: RemoveReason::User,
                 sign_in: Some(sign_in),
                 attempt: None,
+                deletion_acknowledged: None,
             },
         ),
         release,

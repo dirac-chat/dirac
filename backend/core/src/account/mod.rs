@@ -15,6 +15,7 @@ mod carry;
 mod catch_up;
 mod classic_sync;
 mod crypto;
+mod deactivate;
 mod devices;
 #[cfg(not(target_family = "wasm"))]
 mod download;
@@ -79,26 +80,27 @@ use std::{
 };
 
 use dirac_protocol::{
-    AccountListData, AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginQr, AuthLoginSso,
-    AuthLoginToken, AuthLogout, AuthQrCancel, AuthQrCheckCode, AuthRegister, AuthRegisterFlows,
-    AuthResetPassword, AuthSsoUrl, BackendError, CallDecline, CallFromWidget, CallTransports,
-    Command, CryptoBackupDeletionPlan, CryptoBackupInfo, CryptoCancelReset,
-    CryptoChangeRecoveryKey, CryptoDeleteBackup, CryptoDropRecoveryKey, CryptoEnableRecovery,
-    CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
-    CryptoRequestDeviceVerification, CryptoResetIdentity, CryptoRestoreBackup, CryptoSetUpBackup,
-    CryptoStagedRecoveryKey, DevicesDelete, DevicesLink, DevicesLinkCancel, DevicesLinkCheckCode,
-    DevicesLinkSupport, DevicesRename, EmojiImportUsage, ErrorCode, EventDecryptionInfo,
-    EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsAck,
-    NotificationsCanDeliver, NotificationsInFront, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, NotificationsStillUnread, ProfileSetAvatar,
-    ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate,
-    RoomEventAt, RoomForget, RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick,
-    RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded,
-    RoomPrepareToEncrypt, RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions,
-    RoomUnban, RoomVia, RoomWarm, RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom,
-    SearchMessage, SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest,
-    Subscribe, ThreadsMore, TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineFillGap,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    AccountDeactivate, AccountDeletionCheck, AccountFinishDeletion, AccountNotePageDeletion, AccountListData, AccountSetData, AuthDiscover,
+    AuthLoginPassword, AuthLoginQr, AuthLoginSso, AuthLoginToken, AuthLogout, AuthQrCancel,
+    AuthQrCheckCode, AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError,
+    CallDecline, CallFromWidget, CallTransports, Command, CryptoBackupDeletionPlan,
+    CryptoBackupInfo, CryptoCancelReset, CryptoChangeRecoveryKey, CryptoDeleteBackup,
+    CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
+    CryptoKeepRecoveryKey, CryptoRecover, CryptoRequestDeviceVerification, CryptoResetIdentity,
+    CryptoRestoreBackup, CryptoSetUpBackup, CryptoStagedRecoveryKey, DevicesDelete, DevicesLink,
+    DevicesLinkCancel, DevicesLinkCheckCode, DevicesLinkSupport, DevicesRename, EmojiImportUsage,
+    ErrorCode, EventDecryptionInfo, EventItemGet, EventRaw, HomeserverFeaturesOf,
+    MediaCancelUpload, MediaUpload, NotificationsAck, NotificationsCanDeliver,
+    NotificationsInFront, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
+    NotificationsSetRules, NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName,
+    RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget,
+    RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt,
+    RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
+    RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages,
+    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, ThreadsMore,
+    TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineFillGap, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore,
     UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
     VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
@@ -127,9 +129,11 @@ use crate::{
     host::Host,
 };
 
-pub use crate::app::{Cleanup, CleanupOp, Ends, stored_cleanup};
+pub use crate::app::{
+    Cleanup, CleanupOp, DeletionChange, DeletionHow, Ends, stored_cleanup, stored_deletion,
+};
 pub use auth::{
-    end_unended, erase, has_unended, located, purge_unsafe_notes, stored_never_reached,
+    end_unended, erase, has_unended, held_by_other, located, purge_unsafe_notes, stored_never_reached,
     stranded_key,
 };
 pub(crate) use auth::{install_takeover, staged_recovery_proof};
@@ -157,6 +161,20 @@ pub trait Claims: matrix_sdk::SendOutsideWasm + matrix_sdk::SyncOutsideWasm + 's
     /// Ends the slot's cleanup of `cleanup`'s sign-in, once everything of it
     /// is gone: the slot is a blank login again, or gone.
     async fn finish_cleanup(&self, slot: &str, cleanup: &Cleanup) -> Result<()>;
+
+    /// The slot's recorded cleanup is no longer under way: the account did
+    /// its part, and the rest waits for the removal that finishes it (the
+    /// deletion of an account, `account.deactivate`). Screens then offer
+    /// to finish it instead of waiting.
+    async fn cleanup_stopped(&self, _slot: &str) {}
+
+    /// Records a change to the deletion of the slot's sign-in on its
+    /// homeserver (see `AppBackend::deletion`). `Asked` fails, and nothing
+    /// was recorded, when the registry cannot store it or the slot no longer
+    /// runs that sign-in.
+    async fn deletion(&self, _slot: &str, _change: DeletionChange) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// What a login's claim on its user came to.
@@ -666,6 +684,12 @@ pub(crate) struct Inner {
     /// of its own: an identity reset waiting on the user, say, which would
     /// otherwise outlive a logout and go on with the old client.
     commands: Mutex<Commands>,
+    /// Held while a deletion of the account is sent and settled
+    /// (`account.deactivate`): one at a time, whichever tab asks.
+    deleting: tokio::sync::Mutex<()>,
+    /// The removal of the account its homeserver answered that it deleted,
+    /// when it could not be recorded: for `account.finishDeletion`.
+    confirmed: Mutex<Option<Cleanup>>,
     /// Whether the app is in the background, where the account does not
     /// sync.
     background: watch::Sender<bool>,
@@ -711,6 +735,13 @@ fn ends_with_session(request: &Request) -> bool {
             | Request::AuthLogout(_)
             // It ends the session's client itself, and starts the next.
             | Request::AccountClearCache(_)
+            // Once the homeserver closed the account, it removes the account
+            // from this device itself, its session first; the look needs
+            // no session.
+            | Request::AccountDeactivate(_)
+            | Request::AccountDeletionCheck(_)
+            | Request::AccountFinishDeletion(_)
+            | Request::AccountNotePageDeletion(_)
     )
 }
 
@@ -988,6 +1019,7 @@ impl AccountBackend {
             why_ended: None,
             replaced_sign_ins: None,
             cleaning: None,
+            deletion: None,
         };
         let lifecycle = Arc::new(tokio::sync::Mutex::new(()));
         // Taken before anything can ask for it: whatever is sent to the
@@ -1012,6 +1044,8 @@ impl AccountBackend {
             scans: Default::default(),
             edits: Default::default(),
             commands: Default::default(),
+            deleting: Default::default(),
+            confirmed: Default::default(),
             background: watch::channel(background).0,
             push: watch::channel(None).0,
             start: watch::channel(start).0,
@@ -2305,6 +2339,18 @@ impl Inner {
             )),
             Request::CryptoEnableRecovery(p) => op!(reply::<CryptoEnableRecovery>(
                 self.bound(bound).await?.enable_recovery(p).await?
+            )),
+            Request::AccountDeactivate(p) => op!(reply::<AccountDeactivate>(
+                self.delete_account(bound, p, asker).await?
+            )),
+            Request::AccountDeletionCheck(_) => {
+                op!(reply::<AccountDeletionCheck>(self.deletion_check().await))
+            }
+            Request::AccountFinishDeletion(_) => op!(reply::<AccountFinishDeletion>(
+                self.finish_deletion().await?
+            )),
+            Request::AccountNotePageDeletion(p) => op!(reply::<AccountNotePageDeletion>(
+                self.note_page_deletion(p).await?
             )),
             Request::CryptoResetIdentity(p) => op!(reply::<CryptoResetIdentity>(
                 self.bound(bound).await?.reset_identity(p, asker).await?

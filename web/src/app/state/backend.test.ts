@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BackendStartError, StartWait, isLoggedIn, onStartWait, startBackend } from './backend';
+import {
+  BackendStartError,
+  StartWait,
+  isLoggedIn,
+  onStartWait,
+  sessionsLeftTeller,
+  startBackend,
+  whenDeletedGone,
+} from './backend';
 import { PROTOCOL_VERSION } from '../../backend/protocol.gen';
 import type { AccountSummary, Up } from '../../backend/protocol.gen';
 
@@ -130,14 +138,92 @@ test('a login that never signed anyone in has no session, also while it is remov
   assert.equal(isLoggedIn(summary({})), false);
   // Forgotten at a start: listed as a removal until it is gone.
   assert.equal(
-    isLoggedIn(summary({ phase: 'failed', cleaning: { removing: true, running: true } })),
+    isLoggedIn(
+      summary({ phase: 'failed', cleaning: { removing: true, running: true, deleted: false } })
+    ),
     false
   );
   // An account with a user keeps showing while it is signed out or removed.
   const user = { account: '@a:example.org', userId: '@a:example.org' };
   assert.equal(isLoggedIn(summary({ ...user, phase: 'ready' })), true);
   assert.equal(
-    isLoggedIn(summary({ ...user, phase: 'failed', cleaning: { removing: true, running: false } })),
+    isLoggedIn(
+      summary({
+        ...user,
+        phase: 'failed',
+        cleaning: { removing: true, running: false, deleted: false },
+      })
+    ),
     true
   );
+});
+
+test('an account deleted on its homeserver is told of once it is gone from this device', () => {
+  const summary = (fields: Partial<AccountSummary>) =>
+    ({ account: '@stays:example.org', slot: 's', phase: 'ready', ...fields } as AccountSummary);
+  let listed: AccountSummary[] = [
+    summary({ userId: '@stays:example.org' }),
+    summary({
+      account: 'pending:slot',
+      slot: 'gone',
+      cleaning: { removing: true, running: true, deleted: true },
+    }),
+  ];
+  const listeners = new Set<() => void>();
+  const store = {
+    all: () => listed,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  let told = 0;
+  whenDeletedGone(store, '@gone:example.org', () => {
+    told += 1;
+  });
+  assert.equal(told, 0, 'told while it is still being removed');
+  listed = [listed[0]];
+  listeners.forEach((listener) => listener());
+  listeners.forEach((listener) => listener());
+  assert.equal(told, 1);
+  assert.equal(listeners.size, 0);
+  // Already gone: told at once.
+  whenDeletedGone(store, '@gone:example.org', () => {
+    told += 1;
+  });
+  assert.equal(told, 2);
+});
+
+test('the backend forgets a removal it noted only once it was shown, each once', async () => {
+  let listed = [
+    { account: '@gone:example.org', userId: '@gone:example.org', slot: 'g', phase: 'ready' },
+  ] as AccountSummary[];
+  const listeners = new Set<() => void>();
+  const store = {
+    all: () => listed,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  const events: string[] = [];
+  const tell = sessionsLeftTeller(
+    store,
+    async (told) => {
+      events.push(`dismissed ${told.map((left) => left.userId).join()}`);
+    },
+    (left) => {
+      events.push(`shown ${left.userId}`);
+    }
+  );
+  const deleted = { userId: '@gone:example.org', neverReached: false, deleted: true };
+  const ended = { userId: '@ended:example.org', neverReached: true, deleted: false };
+  tell([deleted, ended]);
+  tell([deleted, ended]);
+  // The deletion waits until its account is gone, and is forgotten only
+  // after that: a page closed meanwhile leaves it to the next start.
+  assert.deepEqual(events, ['shown @ended:example.org', 'dismissed @ended:example.org']);
+  listed = [];
+  listeners.forEach((listener) => listener());
+  assert.deepEqual(events.slice(2), ['shown @gone:example.org', 'dismissed @gone:example.org']);
 });

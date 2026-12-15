@@ -14,8 +14,8 @@ use std::{
 use dirac_protocol::{
     BackendError, ErrorCode, Hello, HelloParams, PROTOCOL_VERSION,
     accounts::{
-        AccountPhase, AccountSummary, AppState, Attention, Cleaning, RemoveParams, RemoveReason,
-        SessionLeft, UnreadTotals,
+        AccountPhase, AccountSummary, AppState, Attention, Cleaning, DeletionState, RemoveParams,
+        RemoveReason, RetiredSignIn, SessionLeft, UnreadTotals,
     },
     push::SetPushTokenParams,
     session::SyncState,
@@ -63,6 +63,96 @@ pub enum CleanupOp {
     FailedLogin,
     /// A login that was never finished, found at the start.
     Prune,
+    /// The account its homeserver answered that it deleted
+    /// (`account.deactivate`): its session is not ended (the homeserver
+    /// ended it), and nothing of it is kept to end later.
+    Deleted,
+}
+
+/// A deletion of the account on its homeserver, asked for with one sign-in
+/// of the slot: written before the request goes out (or the provider's page
+/// opens), so that whatever stops the app meanwhile, the next start knows
+/// that the outcome is not known. It belongs to that sign-in only: it goes
+/// with the sign-in (a sign-out, a removal, a replacement), and a
+/// confirmation answered to it changes nothing of a later sign-in of the
+/// slot. An attempt that came to nothing (only the homeserver's questions
+/// were answered, or the page did not open) leaves the record as it was
+/// before it. Every other record waits for a look at the same session some
+/// time after its attempt ended (`ended_at`): one that finds the session
+/// working takes the record away without a word (`Settled`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Deletion {
+    pub sign_in: String,
+    pub how: DeletionHow,
+    /// When the attempt ended (milliseconds since the Unix epoch): the
+    /// homeserver's refusal, a request whose answer got lost, the provider's
+    /// page opened, or, for a request the app stopped in, the start after
+    /// it. None while a request is under way. A refusal can be the answer
+    /// to the same request sent again while the first one was still being
+    /// carried out, a lost answer may have been a deletion, and somebody may
+    /// still be on the provider's page: the record goes only when a look
+    /// that long after (`Deletion::settles_after`) finds the session working.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<u64>,
+    /// The record of the earlier attempts of the same sign-in, while this
+    /// one is under way: what stays if it comes to nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Box<Deletion>>,
+}
+
+impl Deletion {
+    /// How long after `ended_at` a look at the session settles the record:
+    /// longer than a homeserver may take to carry out a request sent before
+    /// the answer, and for the provider's page, the day somebody may still
+    /// spend on it.
+    pub fn settles_after(&self) -> u64 {
+        match self.how {
+            DeletionHow::App => 10 * 60 * 1000,
+            DeletionHow::Page => 24 * 60 * 60 * 1000,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeletionHow {
+    /// Dirac asked the homeserver (`account.deactivate`).
+    App,
+    /// The provider's page that deletes accounts was opened.
+    Page,
+}
+
+/// A change to the deletion of a slot's sign-in (`Claims::deletion`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum DeletionChange {
+    /// Recorded before the request goes out, and under way in this run.
+    Asked { sign_in: String, how: DeletionHow },
+    /// The request ended at `at` without an answer that says what
+    /// happened: the record stays until a later look (`Settled`).
+    NotKnown { sign_in: String, at: u64 },
+    /// A start at `at` found the record of a request the app stopped in
+    /// (no `ended_at`): it waits for its look from then on. Changes nothing
+    /// while an attempt is under way.
+    Waits { sign_in: String, at: u64 },
+    /// The attempt came to nothing: only the homeserver's questions were
+    /// answered (a wrong password, a step the user canceled), the
+    /// homeserver has no such request, or the provider's page did not
+    /// open. The record is what it was before the attempt.
+    CameToNothing { sign_in: String },
+    /// The homeserver refused it with an error of its own, and the session
+    /// worked right after (at `at`, milliseconds since the Unix epoch): the
+    /// record stays until a later look (`Settled`).
+    Refused { sign_in: String, at: u64 },
+    /// A look long enough after the attempt that ended at `ended_at` found
+    /// the session working: the record goes, if it is still that one (an
+    /// attempt under way again has none).
+    Settled { sign_in: String, ended_at: u64 },
+    /// The homeserver answered that it deleted the account, and its removal
+    /// from this device could not be recorded: kept in this run only, for
+    /// `account.finishDeletion` to try again.
+    Confirmed { sign_in: String },
 }
 
 /// How the slot ends once its cleanup is done.
@@ -95,6 +185,23 @@ pub async fn stored_cleanup(host: &dyn Host, slot: &str) -> Result<Option<Cleanu
         .and_then(|e| e.cleanup.or(e.removing.then_some(Cleanup::removal()))))
 }
 
+/// The deletion the stored registry records for `slot`.
+pub async fn stored_deletion(host: &dyn Host, slot: &str) -> Result<Option<Deletion>> {
+    let Some(json) = host
+        .load(REGISTRY_KEY)
+        .await
+        .context("reading the account registry")?
+    else {
+        return Ok(None);
+    };
+    let registry: Registry = serde_json::from_str(&json).context("reading the account registry")?;
+    Ok(registry
+        .accounts
+        .into_iter()
+        .find(|e| e.slot == slot)
+        .and_then(|e| e.deletion))
+}
+
 /// Stores `cleanup` as the one the registry records for `slot`, for tests
 /// whose accounts have no registry of their own.
 #[cfg(test)]
@@ -112,6 +219,37 @@ pub(crate) async fn store_cleanup(
         None => {
             let mut entry = Entry::new(slot.to_owned());
             entry.cleanup = cleanup;
+            registry.accounts.push(entry);
+        }
+    }
+    let json = serde_json::to_string(&registry).context("storing")?;
+    host.save(REGISTRY_KEY, &json).await.context("storing")
+}
+
+/// Milliseconds since the Unix epoch.
+fn now_ms() -> u64 {
+    matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
+        .get()
+        .into()
+}
+
+/// Stores `deletion` as the record the registry keeps for `slot`, for tests
+/// whose accounts have no registry of their own.
+#[cfg(test)]
+pub(crate) async fn store_deletion(
+    host: &dyn Host,
+    slot: &str,
+    deletion: Option<Deletion>,
+) -> Result<()> {
+    let mut registry: Registry = match host.load(REGISTRY_KEY).await.context("reading")? {
+        Some(json) => serde_json::from_str(&json).context("reading")?,
+        None => Registry::default(),
+    };
+    match registry.accounts.iter_mut().find(|e| e.slot == slot) {
+        Some(entry) => entry.deletion = deletion,
+        None => {
+            let mut entry = Entry::new(slot.to_owned());
+            entry.deletion = deletion;
             registry.accounts.push(entry);
         }
     }
@@ -154,6 +292,10 @@ struct Registry {
     /// pusher carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     push: Option<SetPushTokenParams>,
+    /// Sign-ins whose stores were removed, for the page to delete what it
+    /// kept of them (`AppState::retired`), until it says it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    retired: Vec<RetiredSignIn>,
 }
 
 /// A registry commit authorizing a replacement of one exact sign-in.
@@ -219,6 +361,10 @@ struct Entry {
     resume: Option<dirac_protocol::accounts::ResumeLogin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     takeover: Option<Takeover>,
+    /// A deletion of the account asked for with the slot's sign-in whose
+    /// outcome is not known to be a refusal (see `Deletion`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deletion: Option<Deletion>,
 }
 
 impl Entry {
@@ -234,6 +380,33 @@ impl Entry {
             attempt_token: None,
             resume: None,
             takeover: None,
+            deletion: None,
+        }
+    }
+
+    /// Whether the slot still runs `sign_in`: the sign-in a login or a
+    /// replacement last gave it, and no other one being cleaned up.
+    fn runs(&self, sign_in: &str) -> bool {
+        self.user_id.is_some()
+            && self.takeover.is_none()
+            && self
+                .attempt
+                .as_deref()
+                .is_none_or(|attempt| attempt == sign_in)
+            && self
+                .cleanup
+                .as_ref()
+                .is_none_or(|cleanup| cleanup.sign_in.as_deref().is_none_or(|c| c == sign_in))
+    }
+
+    /// Forgets a deletion that is not of `sign_in`, the slot's sign-in now.
+    fn keep_deletion_of(&mut self, sign_in: Option<&str>) {
+        if self
+            .deletion
+            .as_ref()
+            .is_some_and(|deletion| Some(deletion.sign_in.as_str()) != sign_in)
+        {
+            self.deletion = None;
         }
     }
 
@@ -301,6 +474,7 @@ impl Entry {
             why_ended: None,
             replaced_sign_ins: None,
             cleaning: None,
+            deletion: None,
         });
         // The sign-in a cleanup names is the one being cleaned up, whatever
         // the account reports.
@@ -312,6 +486,7 @@ impl Entry {
         summary.cleaning = self.cleanup.as_ref().map(|c| Cleaning {
             removing: c.ends == Ends::Removed,
             running,
+            deleted: c.op == CleanupOp::Deleted,
         });
         if self.cleanup.is_some() && !running {
             summary.phase = AccountPhase::Failed;
@@ -360,6 +535,12 @@ struct State {
     /// Logins never finished whose prune could not be recorded: not used,
     /// shown as a cleanup that stopped, until a removal is recorded.
     blocked: HashSet<String>,
+    /// Slots whose deletion request is being sent now, in this run.
+    deleting: HashSet<String>,
+    /// Slots whose homeserver answered that it deleted the account, with the
+    /// sign-in that asked, when the removal could not be recorded: until it
+    /// is (`DeletionChange::Confirmed`).
+    confirmed: HashMap<String, String>,
 }
 
 pub struct AppBackend {
@@ -369,6 +550,9 @@ pub struct AppBackend {
     changed: watch::Sender<u64>,
     /// Keeps registry writes in the order they were made.
     saving: tokio::sync::Mutex<()>,
+    /// Where an account whose homeserver deleted it, and which did its part
+    /// of its removal, asks for the rest (`wanted_removals`).
+    removals: Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>>,
 }
 
 /// The key commands and streams name a pending account by.
@@ -446,6 +630,8 @@ impl AppBackend {
                 summaries: HashMap::new(),
                 running: HashSet::new(),
                 blocked: HashSet::new(),
+                deleting: HashSet::new(),
+                confirmed: HashMap::new(),
                 removing: registry
                     .accounts
                     .iter()
@@ -456,6 +642,7 @@ impl AppBackend {
             }),
             changed: watch::channel(0).0,
             saving: tokio::sync::Mutex::new(()),
+            removals: Mutex::new(None),
         });
         if changed {
             app.commit(|_| Ok(())).await?;
@@ -615,9 +802,38 @@ impl AppBackend {
 
     pub fn app_state(&self) -> AppState {
         let state = self.state.lock().unwrap();
+        let mut listed_users = Vec::new();
+        let mut listed_sign_ins = Vec::new();
+        let list = |into: &mut Vec<String>, one: Option<&String>| {
+            if let Some(one) = one
+                && !into.contains(one)
+            {
+                into.push(one.clone());
+            }
+        };
+        for entry in &state.registry.accounts {
+            list(&mut listed_users, entry.user_id.as_ref());
+            list(&mut listed_users, entry.stranded.as_ref());
+            list(&mut listed_sign_ins, entry.attempt.as_ref());
+            list(
+                &mut listed_sign_ins,
+                entry.cleanup.as_ref().and_then(|c| c.sign_in.as_ref()),
+            );
+            list(
+                &mut listed_sign_ins,
+                entry.takeover.as_ref().map(|t| &t.sign_in),
+            );
+        }
+        for summary in state.summaries.values() {
+            list(&mut listed_users, summary.user_id.as_ref());
+            list(&mut listed_sign_ins, summary.sign_in.as_ref());
+        }
         AppState {
             last_active: state.registry.last_active.clone(),
             sessions_left: state.registry.sessions_left.clone(),
+            retired: state.registry.retired.clone(),
+            listed_users,
+            listed_sign_ins,
         }
     }
 
@@ -636,7 +852,11 @@ impl AppBackend {
     /// waited on (one finished at the start).
     pub async fn note_session_left(&self, left: SessionLeft) -> Result<()> {
         self.commit(|registry| {
-            registry.sessions_left.push(left);
+            // Once: a deleted account whose removal stops again is noted
+            // again at the next start.
+            if !registry.sessions_left.contains(&left) {
+                registry.sessions_left.push(left);
+            }
             Ok(())
         })
         .await
@@ -654,6 +874,160 @@ impl AppBackend {
             Ok(())
         })
         .await
+    }
+
+    /// Forgets the retired sign-ins in `done`, whose page data the page
+    /// deleted.
+    pub async fn dismiss_retired(&self, done: &[RetiredSignIn]) -> Result<()> {
+        self.commit(|registry| {
+            registry.retired.retain(|kept| !done.contains(kept));
+            Ok(())
+        })
+        .await
+    }
+
+    /// Records a change to the deletion of a slot's sign-in. `Asked` is
+    /// refused (`conflict`), and nothing recorded, unless the slot runs that
+    /// sign-in and nothing is being cleaned up; the other changes are of
+    /// that sign-in's record only, and change nothing of a later one.
+    pub async fn deletion(&self, slot: &str, change: DeletionChange) -> Result<()> {
+        match change {
+            DeletionChange::Asked { sign_in, how } => {
+                self.commit(|registry| {
+                    let entry = registry
+                        .accounts
+                        .iter_mut()
+                        .find(|e| e.slot == slot)
+                        .ok_or_else(|| BackendError::not_found("no such account"))?;
+                    if !entry.runs(&sign_in) || entry.cleanup.is_some() {
+                        return Err(BackendError::new(
+                            ErrorCode::Conflict,
+                            "this sign-in no longer runs the account",
+                        ));
+                    }
+                    // The newest way is the one the user waits on; the
+                    // earlier attempts' record is kept beside it, for an
+                    // attempt that comes to nothing.
+                    let earlier = entry
+                        .deletion
+                        .take()
+                        .filter(|earlier| earlier.sign_in == sign_in)
+                        .map(|mut earlier| {
+                            // One level is enough: the record in force when
+                            // this attempt began.
+                            earlier.earlier = None;
+                            Box::new(earlier)
+                        });
+                    entry.deletion = Some(Deletion {
+                        sign_in,
+                        how,
+                        // The page is open from now on; a request is not
+                        // over yet.
+                        ended_at: (how == DeletionHow::Page).then(now_ms),
+                        earlier,
+                    });
+                    Ok(())
+                })
+                .await?;
+                if how == DeletionHow::App {
+                    self.state.lock().unwrap().deleting.insert(slot.to_owned());
+                }
+            }
+            DeletionChange::NotKnown { sign_in, at } => {
+                self.state.lock().unwrap().deleting.remove(slot);
+                // This attempt is the one not known now: what was before it
+                // says no more than it does.
+                self.change_record(slot, &sign_in, |deletion| {
+                    deletion.ended_at = Some(at);
+                    deletion.earlier = None;
+                })
+                .await?;
+            }
+            DeletionChange::Waits { sign_in, at } => {
+                if self.state.lock().unwrap().deleting.contains(slot) {
+                    return Ok(());
+                }
+                self.change_record(slot, &sign_in, |deletion| {
+                    deletion.ended_at.get_or_insert(at);
+                })
+                .await?;
+            }
+            DeletionChange::CameToNothing { sign_in } => {
+                self.state.lock().unwrap().deleting.remove(slot);
+                self.commit(|registry| {
+                    if let Some(entry) = registry.accounts.iter_mut().find(|e| e.slot == slot)
+                        && entry
+                            .deletion
+                            .as_ref()
+                            .is_some_and(|deletion| deletion.sign_in == sign_in)
+                    {
+                        entry.deletion = entry
+                            .deletion
+                            .take()
+                            .and_then(|deletion| deletion.earlier)
+                            .map(|earlier| *earlier);
+                    }
+                    Ok(())
+                })
+                .await?;
+            }
+            DeletionChange::Refused { sign_in, at } => {
+                self.state.lock().unwrap().deleting.remove(slot);
+                self.change_record(slot, &sign_in, |deletion| {
+                    deletion.ended_at = Some(at);
+                    deletion.earlier = None;
+                })
+                .await?;
+            }
+            DeletionChange::Settled { sign_in, ended_at } => {
+                self.commit(|registry| {
+                    if let Some(entry) = registry.accounts.iter_mut().find(|e| e.slot == slot)
+                        && entry.deletion.as_ref().is_some_and(|deletion| {
+                            deletion.sign_in == sign_in && deletion.ended_at == Some(ended_at)
+                        })
+                    {
+                        entry.deletion = None;
+                    }
+                    Ok(())
+                })
+                .await?;
+            }
+            DeletionChange::Confirmed { sign_in } => {
+                let mut state = self.state.lock().unwrap();
+                state.deleting.remove(slot);
+                state.confirmed.insert(slot.to_owned(), sign_in);
+            }
+        }
+        self.notify();
+        Ok(())
+    }
+
+    /// Changes the record of `sign_in`'s deletion, if the slot holds one.
+    async fn change_record(
+        &self,
+        slot: &str,
+        sign_in: &str,
+        change: impl FnOnce(&mut Deletion),
+    ) -> Result<()> {
+        self.commit(|registry| {
+            if let Some(deletion) = registry
+                .accounts
+                .iter_mut()
+                .find(|e| e.slot == slot)
+                .and_then(|e| e.deletion.as_mut())
+                .filter(|deletion| deletion.sign_in == sign_in)
+            {
+                change(deletion);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// The sign-in whose deletion its homeserver confirmed in this run while
+    /// its removal could not be recorded.
+    pub fn confirmed_deletion(&self, slot: &str) -> Option<String> {
+        self.state.lock().unwrap().confirmed.get(slot).cloned()
     }
 
     /// The slot behind an account key: an MXID, or a pending key, which
@@ -733,6 +1107,7 @@ impl AppBackend {
                 }
                 entry.user_id = Some(user_id.to_owned());
                 entry.attempt = Some(attempt.to_owned());
+                entry.keep_deletion_of(Some(attempt));
                 Ok(Claim::Made)
             })
             .await?;
@@ -770,6 +1145,7 @@ impl AppBackend {
         asked: Option<&RemoveParams>,
     ) -> Result<Cleanup> {
         let removal = cleanup.ends == Ends::Removed;
+        let cleanup_op = cleanup.op;
         if let Some(asked) = asked {
             // Refused before anything changes, the `removing` mark included.
             let state = self.state.lock().unwrap();
@@ -800,10 +1176,49 @@ impl AppBackend {
                 if let Some(asked) = asked {
                     check_removal(entry, seen.summaries.get(slot), asked)?;
                 }
+                // The removal of an account its homeserver deleted is of the
+                // sign-in that asked, and only while the slot still runs it
+                // and holds its record: a later sign-in of the slot (a
+                // replacement completed meanwhile) stays as it is.
+                if cleanup.op == CleanupOp::Deleted {
+                    let asking = cleanup.sign_in.as_deref().unwrap_or_default();
+                    let recorded_for = entry
+                        .deletion
+                        .as_ref()
+                        .is_some_and(|deletion| deletion.sign_in == asking);
+                    if !recorded_for || !entry.runs(asking) {
+                        return Err(BackendError::new(
+                            ErrorCode::Conflict,
+                            "the account was signed in to again since its deletion was asked for",
+                        ));
+                    }
+                    entry.deletion = None;
+                    // Told once, in the same change: whatever stops the
+                    // removal or the UI from here on, the user learns that
+                    // the homeserver deleted it (`app.dismissSessionsLeft`).
+                    let left = SessionLeft {
+                        user_id: entry.user_id.clone(),
+                        never_reached: false,
+                        deleted: true,
+                    };
+                    if !registry.sessions_left.contains(&left) {
+                        registry.sessions_left.push(left);
+                    }
+                }
                 let recorded = match entry.cleanup.take() {
                     Some(mut existing) => {
                         if removal {
                             existing.ends = Ends::Removed;
+                        }
+                        // A cleanup of the same sign-in becomes the one of
+                        // its deletion: nothing is asked of the homeserver.
+                        if cleanup.op == CleanupOp::Deleted
+                            && existing
+                                .sign_in
+                                .as_deref()
+                                .is_none_or(|s| Some(s) == cleanup.sign_in.as_deref())
+                        {
+                            existing.op = CleanupOp::Deleted;
                         }
                         // A cleanup of the whole slot learns which sign-in
                         // it is cleaning up before that sign-in's session
@@ -825,6 +1240,10 @@ impl AppBackend {
                 let mut state = self.state.lock().unwrap();
                 state.running.insert(slot.to_owned());
                 state.blocked.remove(slot);
+                if cleanup_op == CleanupOp::Deleted {
+                    state.confirmed.remove(slot);
+                    state.deleting.remove(slot);
+                }
                 drop(state);
                 self.notify();
             }
@@ -867,6 +1286,27 @@ impl AppBackend {
         self.notify();
     }
 
+    /// The slots whose account was deleted on its homeserver and did its
+    /// part of its removal: the caller finishes each removal, as one found at
+    /// the start. Only the last receiver taken hears of them.
+    pub fn wanted_removals(&self) -> tokio::sync::mpsc::UnboundedReceiver<String> {
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        *self.removals.lock().unwrap() = Some(sender);
+        receiver
+    }
+
+    /// Asks for the rest of the removal of a slot whose deletion was
+    /// recorded, once its account stopped (`Claims::cleanup_stopped`).
+    fn deleted_stopped(&self, slot: &str) {
+        if self
+            .cleanup_of(slot)
+            .is_some_and(|cleanup| cleanup.op == CleanupOp::Deleted)
+            && let Some(removals) = self.removals.lock().unwrap().as_ref()
+        {
+            let _ = removals.send(slot.to_owned());
+        }
+    }
+
     /// The cleanup recorded for a slot, if any.
     pub fn cleanup_of(&self, slot: &str) -> Option<Cleanup> {
         let state = self.state.lock().unwrap();
@@ -885,6 +1325,10 @@ impl AppBackend {
     /// told had ended is kept on the list of those to end later.
     pub async fn finish_cleanup(&self, slot: &str, cleanup: &Cleanup) -> Result<()> {
         let unended = crate::account::has_unended(self.host.as_ref(), slot).await;
+        // A slot that stores another sign-in's session than the cleanup's
+        // (left alone by it): that sign-in, its entry and its stores stay,
+        // and the cleanup is dropped instead of finished.
+        let foreign = crate::account::held_by_other(self.host.as_ref(), slot, cleanup).await;
         let finished = self
             .commit(|registry| {
                 let Some(at) = registry.accounts.iter().position(|e| e.slot == slot) else {
@@ -897,12 +1341,19 @@ impl AppBackend {
                 if recorded.sign_in != cleanup.sign_in {
                     return Ok(None);
                 }
+                if foreign {
+                    tracing::warn!(%slot, "a cleanup of a sign-in the slot no longer stores is dropped");
+                    entry.cleanup = None;
+                    entry.removing = false;
+                    return Ok(Some(None));
+                }
                 let user_id = entry.user_id.clone();
                 match recorded.ends {
                     Ends::Freed => {
                         entry.cleanup = None;
                         entry.user_id = None;
                         entry.attempt = None;
+                        entry.deletion = None;
                     }
                     Ends::Removed => {
                         registry.accounts.remove(at);
@@ -910,6 +1361,17 @@ impl AppBackend {
                 }
                 if user_id.is_some() && registry.last_active == user_id {
                     registry.last_active = None;
+                }
+                // What the page kept of the sign-in goes too, wherever it
+                // hears of this.
+                if let Some(account) = user_id.clone() {
+                    let retired = RetiredSignIn {
+                        account,
+                        sign_in: recorded.sign_in.clone(),
+                    };
+                    if !registry.retired.contains(&retired) {
+                        registry.retired.push(retired);
+                    }
                 }
                 // A slot that stays keeps its own sessions to end, which its
                 // account alone tries again; the hub tries those of a slot
@@ -920,7 +1382,7 @@ impl AppBackend {
                 {
                     registry.unended.push(slot.to_owned());
                 }
-                Ok(Some(recorded.ends))
+                Ok(Some(Some(recorded.ends)))
             })
             .await?;
         if let Some(ends) = finished {
@@ -928,7 +1390,9 @@ impl AppBackend {
                 let mut state = self.state.lock().unwrap();
                 state.removing.remove(slot);
                 state.running.remove(slot);
-                if ends == Ends::Removed {
+                state.confirmed.remove(slot);
+                state.deleting.remove(slot);
+                if ends == Some(Ends::Removed) {
                     state.summaries.remove(slot);
                 }
             }
@@ -953,6 +1417,7 @@ impl AppBackend {
                     return Ok(false);
                 }
                 entry.attempt = None;
+                entry.deletion = None;
                 let Some(user_id) = entry.user_id.take() else {
                     return Ok(false);
                 };
@@ -1137,6 +1602,7 @@ impl AppBackend {
             }
             destination.attempt = Some(takeover.sign_in.clone());
             destination.takeover = None;
+            destination.keep_deletion_of(Some(&takeover.sign_in));
             registry
                 .accounts
                 .retain(|entry| entry.slot != takeover.source);
@@ -1334,12 +1800,14 @@ impl AppBackend {
                     state.summaries.get(&entry.slot),
                     state.running.contains(&entry.slot),
                 );
+                summary.deletion = shown_deletion(entry, &state, &summary);
                 if state.blocked.contains(&entry.slot) {
                     summary.phase = AccountPhase::Failed;
                     summary.attention = Some(Attention::TeardownUnfinished);
                     summary.cleaning = Some(Cleaning {
                         removing: true,
                         running: false,
+                        deleted: false,
                     });
                 }
                 summary
@@ -1366,6 +1834,30 @@ impl AppBackend {
     }
 }
 
+/// What the summary says of a deletion of the slot's sign-in: only of the
+/// sign-in it shows, when it shows one.
+fn shown_deletion(entry: &Entry, state: &State, summary: &AccountSummary) -> Option<DeletionState> {
+    let shown = |sign_in: &str| summary.sign_in.as_deref().is_none_or(|s| s == sign_in);
+    if entry
+        .cleanup
+        .as_ref()
+        .is_some_and(|cleanup| cleanup.op == CleanupOp::Deleted)
+    {
+        return Some(DeletionState::Confirmed);
+    }
+    if let Some(sign_in) = state.confirmed.get(&entry.slot)
+        && shown(sign_in)
+    {
+        return Some(DeletionState::Confirmed);
+    }
+    let deletion = entry.deletion.as_ref().filter(|d| shown(&d.sign_in))?;
+    Some(match deletion.how {
+        DeletionHow::Page => DeletionState::OnProviderPage,
+        DeletionHow::App if state.deleting.contains(&entry.slot) => DeletionState::UnderWay,
+        DeletionHow::App => DeletionState::NotKnown,
+    })
+}
+
 /// Whether `asked` may remove the slot of `entry`, which last reported
 /// `summary`. A blank login (no user, no cleanup) and a stranded copy go for
 /// any reason. A slot with a user, signed in or not, goes only for the
@@ -1390,6 +1882,15 @@ fn check_removal(
     };
     if entry.user_id.is_none() && entry.cleanup.is_none() && !entry.removing {
         return Ok(());
+    }
+    // Whether its homeserver deleted it is not known: the user is told so
+    // before it goes, whichever page or way asks (the removal of a deleted
+    // account is the backend's own, `CleanupOp::Deleted`).
+    if entry.deletion.is_some() && asked.deletion_acknowledged != Some(true) {
+        return Err(BackendError::new(
+            ErrorCode::DeletionUnresolved,
+            "not removed: whether its homeserver deleted the account is not known",
+        ));
     }
     if entry.cleanup.is_some() || entry.removing {
         return match asked.reason {
@@ -1462,6 +1963,15 @@ impl crate::account::Claims for AppBackend {
 
     async fn finish_cleanup(&self, slot: &str, cleanup: &Cleanup) -> Result<()> {
         AppBackend::finish_cleanup(self, slot, cleanup).await
+    }
+
+    async fn cleanup_stopped(&self, slot: &str) {
+        self.cleanup_running(slot, false);
+        self.deleted_stopped(slot);
+    }
+
+    async fn deletion(&self, slot: &str, change: DeletionChange) -> Result<()> {
+        AppBackend::deletion(self, slot, change).await
     }
 }
 
@@ -1545,6 +2055,7 @@ mod tests {
             reason,
             sign_in: None,
             attempt: None,
+            deletion_acknowledged: None,
         }
     }
 
@@ -1760,6 +2271,597 @@ mod tests {
             "full removal deletes the retained generation"
         );
         assert_eq!(host.load(&target_key).await.unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn deleted_of(sign_in: &str) -> Cleanup {
+        Cleanup {
+            op: CleanupOp::Deleted,
+            sign_in: Some(sign_in.to_owned()),
+            stores: Some(sign_in.to_owned()),
+            ends: Ends::Removed,
+        }
+    }
+
+    fn shown(app: &AppBackend, slot: &str) -> Option<DeletionState> {
+        app.accounts()
+            .into_iter()
+            .find(|s| s.slot == slot)
+            .and_then(|s| s.deletion)
+    }
+
+    /// The removal of a deleted account is recorded with a note to tell the
+    /// user, in the same change: a start after any stop still tells it,
+    /// once, and a late confirmation that records nothing notes nothing.
+    #[tokio::test]
+    async fn a_deletion_recorded_for_removal_is_told_after_any_stop() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let user = "@me:example.org";
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, user, "first").await.unwrap();
+        report(&app, &slot, "first", None).await;
+        // Without a record, nothing is removed, and nothing told.
+        assert!(app.begin_cleanup(&slot, deleted_of("first")).await.is_err());
+        assert!(app.app_state().sessions_left.is_empty());
+        app.deletion(
+            &slot,
+            DeletionChange::Asked {
+                sign_in: "first".to_owned(),
+                how: DeletionHow::App,
+            },
+        )
+        .await
+        .unwrap();
+        app.begin_cleanup(&slot, deleted_of("first")).await.unwrap();
+        let told = SessionLeft {
+            user_id: Some(user.to_owned()),
+            never_reached: false,
+            deleted: true,
+        };
+        assert_eq!(app.app_state().sessions_left, vec![told.clone()]);
+        // The app stops here, before anything else happened.
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        assert_eq!(app.app_state().sessions_left, vec![told.clone()]);
+        app.dismiss_sessions_left(std::slice::from_ref(&told))
+            .await
+            .unwrap();
+        assert!(app.app_state().sessions_left.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The homeserver's confirmation of a deletion asked for with one
+    /// sign-in, held back while a replacement sign-in of the same slot
+    /// completed: the replacement, its entry and its session stay as they
+    /// are, and nothing of them is recorded for removal.
+    #[tokio::test]
+    async fn a_late_confirmation_leaves_a_completed_replacement_alone() {
+        use dirac_protocol::accounts::ResumeLogin;
+
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let user = "@me:example.org";
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, user, "original").await.unwrap();
+        report(&app, &slot, "original", None).await;
+        app.deletion(
+            &slot,
+            DeletionChange::Asked {
+                sign_in: "original".to_owned(),
+                how: DeletionHow::App,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::UnderWay));
+        // Meanwhile the session expired, and the user logged in again.
+        report(&app, &slot, "original", Some(Attention::SoftLogout)).await;
+        let target = ResumeLogin {
+            slot: slot.clone(),
+            sign_in: Some("original".to_owned()),
+        };
+        let pending = app
+            .begin_login_for(Some("confirm".to_owned()), Some(target))
+            .await
+            .unwrap();
+        app.claim(&pending, user, "replacement").await.unwrap();
+        let session = |sign_in: &str, staged: bool| {
+            serde_json::json!({
+                "homeserver": "https://example.org",
+                "auth": {
+                    "kind": "matrix",
+                    "user_id": user,
+                    "device_id": sign_in,
+                    "access_token": "fixture",
+                },
+                "sign_in": sign_in,
+                "stores": sign_in,
+                "staged": staged,
+            })
+            .to_string()
+        };
+        let target_key = format!("session/{slot}");
+        host.save(&target_key, &session("original", false))
+            .await
+            .unwrap();
+        host.save(&format!("session/{pending}"), &session("replacement", true))
+            .await
+            .unwrap();
+        app.commit_takeover(&pending, "confirm", "replacement", user)
+            .await
+            .unwrap();
+        // While the replacement is being installed, the confirmation of the
+        // old sign-in's deletion records nothing.
+        let early = app
+            .begin_cleanup(&slot, deleted_of("original"))
+            .await
+            .unwrap_err();
+        assert_eq!(early.code, ErrorCode::Conflict);
+        app.install_takeover(&slot).await.unwrap();
+        report(&app, &slot, "replacement", None).await;
+        // The record was of the replaced sign-in: it went with it.
+        assert_eq!(shown(&app, &slot), None);
+
+        // The confirmation comes now.
+        let late = app
+            .begin_cleanup(&slot, deleted_of("original"))
+            .await
+            .unwrap_err();
+        assert_eq!(late.code, ErrorCode::Conflict);
+        assert_eq!(app.cleanup_of(&slot), None);
+        assert_eq!(app.slot_of(user), Some(slot.clone()));
+        let listed = app.accounts().into_iter().find(|s| s.slot == slot).unwrap();
+        assert_eq!(listed.sign_in.as_deref(), Some("replacement"));
+        assert_eq!(listed.cleaning, None);
+        let installed: serde_json::Value =
+            serde_json::from_str(&host.load(&target_key).await.unwrap().unwrap()).unwrap();
+        assert_eq!(installed["sign_in"], "replacement");
+        // Nor after a restart.
+        let again = AppBackend::load(host.clone()).await.unwrap();
+        assert!(again.removing.is_empty());
+        assert_eq!(again.app.cleanup_of(&slot), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A deletion asked for stays not known across restarts, whatever the
+    /// session does meanwhile (it expired, it ended, the account could not
+    /// start), and in every tab, until the homeserver refused it or the
+    /// sign-in goes. Nothing of another sign-in changes it.
+    #[tokio::test]
+    async fn a_deletion_asked_for_is_not_known_after_a_restart_whatever_the_session_does() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let user = "@me:example.org";
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, user, "a").await.unwrap();
+        report(&app, &slot, "a", None).await;
+        // Nothing is recorded where nothing can be stored.
+        host.fail_saving(Some(REGISTRY_KEY));
+        let asked = DeletionChange::Asked {
+            sign_in: "a".to_owned(),
+            how: DeletionHow::App,
+        };
+        app.deletion(&slot, asked.clone()).await.unwrap_err();
+        assert_eq!(shown(&app, &slot), None);
+        host.fail_saving(None);
+        // Nor for a sign-in the slot does not run.
+        let other = DeletionChange::Asked {
+            sign_in: "b".to_owned(),
+            how: DeletionHow::App,
+        };
+        assert_eq!(
+            app.deletion(&slot, other).await.unwrap_err().code,
+            ErrorCode::Conflict
+        );
+        app.deletion(&slot, asked).await.unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::UnderWay));
+
+        // Killed while it waited: the next start does not know.
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        for attention in [
+            None,
+            Some(Attention::SoftLogout),
+            Some(Attention::StartFailed),
+            Some(Attention::LoggedOut),
+        ] {
+            report(&app, &slot, "a", attention).await;
+            assert_eq!(
+                shown(&app, &slot),
+                Some(DeletionState::NotKnown),
+                "{attention:?}"
+            );
+        }
+        // Another sign-in's refusal changes nothing of it.
+        app.deletion(
+            &slot,
+            DeletionChange::Refused {
+                sign_in: "b".to_owned(),
+                at: 1,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::NotKnown));
+        // A confirmation that could not be recorded shows in this run only.
+        app.deletion(
+            &slot,
+            DeletionChange::Confirmed {
+                sign_in: "a".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::Confirmed));
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        report(&app, &slot, "a", None).await;
+        assert_eq!(shown(&app, &slot), Some(DeletionState::NotKnown));
+        // The homeserver's refusal leaves it, until a later look settles
+        // that very refusal.
+        app.deletion(
+            &slot,
+            DeletionChange::Refused {
+                sign_in: "a".to_owned(),
+                at: 7,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::NotKnown));
+        let settled = |ended_at| DeletionChange::Settled {
+            sign_in: "a".to_owned(),
+            ended_at,
+        };
+        app.deletion(&slot, settled(6)).await.unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::NotKnown));
+        app.deletion(&slot, settled(7)).await.unwrap();
+        assert_eq!(shown(&app, &slot), None);
+        // The removal of a deletion nobody asked for is refused.
+        assert_eq!(
+            app.begin_cleanup(&slot, deleted_of("a"))
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::Conflict
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A later attempt that comes to nothing (the password step canceled,
+    /// the provider's page not opened again) leaves the record of an
+    /// earlier one whose outcome is not known; one with nothing before it
+    /// leaves none. A refusal settled later goes, a newer attempt is not
+    /// taken away by the settling of an older refusal.
+    #[tokio::test]
+    async fn an_attempt_that_comes_to_nothing_leaves_the_earlier_record() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, "@me:example.org", "a").await.unwrap();
+        report(&app, &slot, "a", None).await;
+        let asked = |how| DeletionChange::Asked {
+            sign_in: "a".to_owned(),
+            how,
+        };
+        let nothing = || DeletionChange::CameToNothing {
+            sign_in: "a".to_owned(),
+        };
+        // Nothing before it: nothing after it.
+        app.deletion(&slot, asked(DeletionHow::App)).await.unwrap();
+        app.deletion(&slot, nothing()).await.unwrap();
+        assert_eq!(shown(&app, &slot), None);
+        // An answer lost, then Ask Again with the password step canceled.
+        app.deletion(&slot, asked(DeletionHow::App)).await.unwrap();
+        app.deletion(
+            &slot,
+            DeletionChange::NotKnown {
+                sign_in: "a".to_owned(),
+                at: 3,
+            },
+        )
+        .await
+        .unwrap();
+        app.deletion(&slot, asked(DeletionHow::App)).await.unwrap();
+        app.deletion(&slot, nothing()).await.unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::NotKnown));
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        report(&app, &slot, "a", None).await;
+        assert_eq!(shown(&app, &slot), Some(DeletionState::NotKnown));
+        // A refusal, and a newer attempt under way: settling the refusal
+        // does not take the newer one away.
+        app.deletion(&slot, asked(DeletionHow::App)).await.unwrap();
+        app.deletion(
+            &slot,
+            DeletionChange::Refused {
+                sign_in: "a".to_owned(),
+                at: 5,
+            },
+        )
+        .await
+        .unwrap();
+        app.deletion(&slot, asked(DeletionHow::App)).await.unwrap();
+        app.deletion(
+            &slot,
+            DeletionChange::Settled {
+                sign_in: "a".to_owned(),
+                ended_at: 5,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::UnderWay));
+        // ... and should it come to nothing, the refusal is what stays.
+        app.deletion(&slot, nothing()).await.unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::NotKnown));
+
+        // The provider's page: opened once, then not opened again.
+        let page = AppBackend::load(host.clone()).await.unwrap().app;
+        let other = page.begin_login(None).await.unwrap();
+        page.claim(&other, "@you:example.org", "p").await.unwrap();
+        report(&page, &other, "p", None).await;
+        let opened = || DeletionChange::Asked {
+            sign_in: "p".to_owned(),
+            how: DeletionHow::Page,
+        };
+        let declined = || DeletionChange::CameToNothing {
+            sign_in: "p".to_owned(),
+        };
+        page.deletion(&other, opened()).await.unwrap();
+        page.deletion(&other, opened()).await.unwrap();
+        page.deletion(&other, declined()).await.unwrap();
+        assert_eq!(shown(&page, &other), Some(DeletionState::OnProviderPage));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every record waits for its look from the time its attempt ended: a
+    /// lost answer, the provider's page from its opening, a request the app
+    /// stopped in from the start after it. A look that finds the session
+    /// working takes that very record away; a record of an attempt under
+    /// way again is left alone, and a start changes nothing of it.
+    #[tokio::test]
+    async fn every_record_is_settled_by_a_later_look() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, "@me:example.org", "a").await.unwrap();
+        report(&app, &slot, "a", None).await;
+        let asked = |how| DeletionChange::Asked {
+            sign_in: "a".to_owned(),
+            how,
+        };
+        let settled = |ended_at| DeletionChange::Settled {
+            sign_in: "a".to_owned(),
+            ended_at,
+        };
+        let waits = |at| DeletionChange::Waits {
+            sign_in: "a".to_owned(),
+            at,
+        };
+        let stored = || async {
+            stored_deletion(host.as_ref(), &slot)
+                .await
+                .unwrap()
+                .unwrap()
+        };
+
+        // A lost answer: settled by a look after the request ended.
+        app.deletion(&slot, asked(DeletionHow::App)).await.unwrap();
+        assert_eq!(stored().await.ended_at, None);
+        // A start while the request is under way changes nothing of it.
+        app.deletion(&slot, waits(2)).await.unwrap();
+        assert_eq!(stored().await.ended_at, None);
+        app.deletion(
+            &slot,
+            DeletionChange::NotKnown {
+                sign_in: "a".to_owned(),
+                at: 3,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(stored().await.ended_at, Some(3));
+        assert_eq!(stored().await.settles_after(), 10 * 60 * 1000);
+        // A start keeps the time the request ended.
+        app.deletion(&slot, waits(9)).await.unwrap();
+        assert_eq!(stored().await.ended_at, Some(3));
+        app.deletion(&slot, settled(2)).await.unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::NotKnown));
+        app.deletion(&slot, settled(3)).await.unwrap();
+        assert_eq!(shown(&app, &slot), None);
+
+        // A request the app stopped in: from the start after it.
+        app.deletion(&slot, asked(DeletionHow::App)).await.unwrap();
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        report(&app, &slot, "a", None).await;
+        assert_eq!(stored().await.ended_at, None);
+        app.deletion(&slot, waits(20)).await.unwrap();
+        assert_eq!(stored().await.ended_at, Some(20));
+        app.deletion(&slot, settled(20)).await.unwrap();
+        assert_eq!(shown(&app, &slot), None);
+
+        // The provider's page: from its opening, for a day.
+        let before = now_ms();
+        app.deletion(&slot, asked(DeletionHow::Page)).await.unwrap();
+        let page = stored().await;
+        let opened = page.ended_at.unwrap();
+        assert!(opened >= before, "{page:?}");
+        assert_eq!(page.settles_after(), 24 * 60 * 60 * 1000);
+        // Opened again meanwhile: the earlier opening settles nothing.
+        app.deletion(&slot, asked(DeletionHow::App)).await.unwrap();
+        app.deletion(&slot, settled(opened)).await.unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::UnderWay));
+        app.deletion(
+            &slot,
+            DeletionChange::CameToNothing {
+                sign_in: "a".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::OnProviderPage));
+        app.deletion(&slot, settled(opened)).await.unwrap();
+        assert_eq!(shown(&app, &slot), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A recorded cleanup of one sign-in is never finished over another
+    /// sign-in's session that the slot stores: that one, its entry and its
+    /// stores stay, and the cleanup is dropped, also at a start.
+    #[tokio::test]
+    async fn a_cleanup_is_not_finished_over_another_sign_in() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let user = "@me:example.org";
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, user, "a").await.unwrap();
+        report(&app, &slot, "a", None).await;
+        app.deletion(
+            &slot,
+            DeletionChange::Asked {
+                sign_in: "a".to_owned(),
+                how: DeletionHow::App,
+            },
+        )
+        .await
+        .unwrap();
+        app.begin_cleanup(&slot, deleted_of("a")).await.unwrap();
+        // However it came to be, the slot stores B's session now.
+        let session = serde_json::json!({
+            "homeserver": "https://example.org",
+            "auth": {
+                "kind": "matrix",
+                "user_id": user,
+                "device_id": "b",
+                "access_token": "fixture",
+            },
+            "sign_in": "b",
+            "stores": "b",
+            "staged": false,
+        })
+        .to_string();
+        host.save(&format!("session/{slot}"), &session)
+            .await
+            .unwrap();
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        crate::account::erase(host.as_ref(), &slot, &deleted_of("a"), false)
+            .await
+            .unwrap();
+        app.finish_cleanup(&slot, &deleted_of("a")).await.unwrap();
+        assert!(
+            app.accounts().iter().any(|s| s.slot == slot),
+            "the entry of the slot stays"
+        );
+        assert_eq!(app.cleanup_of(&slot), None);
+        assert_eq!(
+            host.load(&format!("session/{slot}")).await.unwrap(),
+            Some(session),
+            "B's session stays"
+        );
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        assert!(app.accounts().iter().any(|s| s.slot == slot));
+        assert!(
+            app.unlisted_known().is_empty(),
+            "nothing of the slot is swept"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No page removes an account whose deletion is not resolved without
+    /// saying that the user was told: whatever the page, the reason or the
+    /// cleanup already recorded.
+    #[tokio::test]
+    async fn an_unresolved_deletion_is_removed_only_when_acknowledged() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let user = "@me:example.org";
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, user, "a").await.unwrap();
+        report(&app, &slot, "a", None).await;
+        app.deletion(
+            &slot,
+            DeletionChange::Asked {
+                sign_in: "a".to_owned(),
+                how: DeletionHow::App,
+            },
+        )
+        .await
+        .unwrap();
+        app.deletion(
+            &slot,
+            DeletionChange::NotKnown {
+                sign_in: "a".to_owned(),
+                at: 3,
+            },
+        )
+        .await
+        .unwrap();
+        let mut asked = asking(user, RemoveReason::User);
+        asked.sign_in = Some("a".to_owned());
+        assert_eq!(
+            app.begin_removal(&slot, &asked).await.unwrap_err().code,
+            ErrorCode::DeletionUnresolved
+        );
+        // A sign-out recorded meanwhile (by an older page, or one stopped
+        // part way): its "Finish signing out" is refused the same way.
+        app.begin_cleanup(
+            &slot,
+            Cleanup {
+                op: CleanupOp::SignOut,
+                sign_in: Some("a".to_owned()),
+                stores: None,
+                ends: Ends::Freed,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            app.begin_removal(&slot, &asked).await.unwrap_err().code,
+            ErrorCode::DeletionUnresolved
+        );
+        asked.deletion_acknowledged = Some(true);
+        app.begin_removal(&slot, &asked).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sign-in whose stores were removed is listed as retired, for the
+    /// page to delete what it kept of it, from the same change that removed
+    /// it until the page says it did: across restarts too.
+    #[tokio::test]
+    async fn a_removed_sign_in_is_retired_until_the_page_is_done() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let user = "@me:example.org";
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, user, "a").await.unwrap();
+        report(&app, &slot, "a", None).await;
+        app.deletion(
+            &slot,
+            DeletionChange::Asked {
+                sign_in: "a".to_owned(),
+                how: DeletionHow::App,
+            },
+        )
+        .await
+        .unwrap();
+        let cleanup = app.begin_cleanup(&slot, deleted_of("a")).await.unwrap();
+        assert_eq!(shown(&app, &slot), Some(DeletionState::Confirmed));
+        app.finish_cleanup(&slot, &cleanup).await.unwrap();
+        let retired = vec![RetiredSignIn {
+            account: user.to_owned(),
+            sign_in: Some("a".to_owned()),
+        }];
+        assert_eq!(app.app_state().retired, retired);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        assert_eq!(app.app_state().retired, retired);
+        app.dismiss_retired(&retired).await.unwrap();
+        assert!(app.app_state().retired.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2073,7 +3175,11 @@ mod tests {
         let left = SessionLeft {
             user_id: Some("@me:example.org".to_owned()),
             never_reached: true,
+            deleted: false,
         };
+        app.note_session_left(left.clone()).await.unwrap();
+        // Noted again (a deleted account whose removal stopped again), it
+        // is told once.
         app.note_session_left(left.clone()).await.unwrap();
         let told = app.app_state().sessions_left;
         assert_eq!(told, vec![left.clone()]);
@@ -2081,6 +3187,7 @@ mod tests {
         let later = SessionLeft {
             user_id: Some("@later:example.org".to_owned()),
             never_reached: false,
+            deleted: false,
         };
         app.note_session_left(later.clone()).await.unwrap();
         app.dismiss_sessions_left(&told).await.unwrap();
@@ -2197,7 +3304,8 @@ mod tests {
             running.cleaning,
             Some(Cleaning {
                 removing: false,
-                running: true
+                running: true,
+                deleted: false,
             })
         );
         // Still as the account reports itself while it signs out.
@@ -2208,6 +3316,7 @@ mod tests {
         stopped.cleaning = Some(Cleaning {
             removing: false,
             running: false,
+            deleted: false,
         });
         app.update_summary(stopped).await.unwrap();
         let unfinished = listed(&app);
@@ -2226,6 +3335,7 @@ mod tests {
         made_up.cleaning = Some(Cleaning {
             removing: true,
             running: true,
+            deleted: false,
         });
         app.update_summary(made_up).await.unwrap();
         let listed_second = app
@@ -2241,7 +3351,8 @@ mod tests {
             listed(&app).cleaning,
             Some(Cleaning {
                 removing: true,
-                running: true
+                running: true,
+                deleted: false,
             })
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -2315,6 +3426,7 @@ mod tests {
             unended: Vec::new(),
             sessions_left: Vec::new(),
             known_slots: Vec::new(),
+            retired: Vec::new(),
             push: None,
         };
         host.save(REGISTRY_KEY, &serde_json::to_string(&registry).unwrap())

@@ -31,6 +31,8 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'app.hello': 'read',
   'app.state': 'read',
   'app.dismissSessionsLeft': 'repeat',
+  // Forgetting what was already forgotten changes nothing.
+  'app.dismissRetired': 'repeat',
   // A second blank login would be left behind.
   'accounts.beginLogin': 'once',
   'accounts.confirmRecovery': 'once',
@@ -133,6 +135,15 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'account.listData': 'read',
   // Asked again, it finishes a clear that stopped part way.
   'account.clearCache': 'repeat',
+  // The user answered the homeserver's questions for this request alone;
+  // what became of it, `account.deletionCheck` finds out.
+  'account.deactivate': 'once',
+  'account.deletionCheck': 'read',
+  // Records a confirmed deletion and finishes it; once recorded, asked
+  // again it finds the removal under way or done.
+  'account.finishDeletion': 'repeat',
+  // Sets what is known of a deletion on the provider's page.
+  'account.notePageDeletion': 'repeat',
   'crypto.recover': 'repeat',
   // Each of these makes a new key, which the user is shown once.
   'crypto.enableRecovery': 'once',

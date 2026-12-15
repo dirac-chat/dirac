@@ -4,13 +4,19 @@
 // sign-in the homeserver accepted that could not start on this device;
 // `?view=loading`: an account still loading, whose sign-out fails before it
 // starts; `?view=ended`: a session the homeserver ended, whose sign-out
-// fails once; `?view=expired`: a session that expired.
+// fails once; `?view=expired`: a session that expired; `?view=notKnown`: a
+// sign-out that stopped part way while nobody knows whether the account's
+// deletion went through. `&theme=light` and `&screen=phone` pick the look
+// for captures; the default is dark on a desktop.
 
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
+import '@fontsource/inter/variable.css';
+import '../src/index.css';
+import '../src/colors.css';
 import { MockBackend, exposeMockBackend } from './support/mockBackend';
 import { AppBackendProvider } from '../src/app/components/BackendLoader';
 import { BackendProvider } from '../src/backend/hooks';
@@ -20,10 +26,12 @@ import { AuthServerProvider } from '../src/app/hooks/useAuthServer';
 import { ClientConfigProvider } from '../src/app/hooks/useClientConfig';
 import { ServerInfoProvider } from '../src/app/hooks/useServerInfo';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
+import { ThemeKind, getTheme } from '../src/app/hooks/useTheme';
 import type { AccountSummary, ServerInfo } from '../src/backend/protocol.gen';
 import { BackendError } from '../src/backend/client';
 
-const view = new URLSearchParams(window.location.search).get('view') ?? 'running';
+const params = new URLSearchParams(window.location.search);
+const view = params.get('view') ?? 'running';
 const backend = new MockBackend({ account: '@someone:example.org' });
 const summary: AccountSummary = {
   account: '@someone:example.org',
@@ -37,9 +45,10 @@ const summary: AccountSummary = {
   sync: 'running',
   unread: { notifications: 0, mentions: 0 },
   cleaning:
-    view === 'running' || view === 'stopped'
-      ? { removing: true, running: view === 'running' }
+    view === 'running' || view === 'stopped' || view === 'notKnown'
+      ? { removing: true, running: view === 'running', deleted: false }
       : undefined,
+  deletion: view === 'notKnown' ? 'notKnown' : undefined,
   attention: ({ ended: 'loggedOut', expired: 'softLogout' } as const)[view as 'ended'],
 };
 backend.fixture('accounts', {}, null)?.upsert(summary, {
@@ -87,13 +96,19 @@ const router = createMemoryRouter([
   },
 ]);
 
-document.documentElement.classList.add(configClass, varsClass);
+document.documentElement.classList.add(
+  configClass,
+  varsClass,
+  getTheme(undefined, params.get('theme') === 'light' ? ThemeKind.Light : ThemeKind.Dark).id
+);
 createRoot(document.getElementById('root') as HTMLElement).render(
   <ClientConfigProvider value={{}}>
     <AuthServerProvider value="example.org">
       <AppBackendProvider value={backend.app}>
         <BackendProvider replica={backend.replica}>
-          <ScreenSizeProvider value={ScreenSize.Desktop}>
+          <ScreenSizeProvider
+            value={params.get('screen') === 'phone' ? ScreenSize.Mobile : ScreenSize.Desktop}
+          >
             <RouterProvider router={router} />
           </ScreenSizeProvider>
         </BackendProvider>

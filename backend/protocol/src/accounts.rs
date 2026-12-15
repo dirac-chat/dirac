@@ -70,6 +70,34 @@ pub struct AccountSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cleaning: Option<Cleaning>,
+    /// A deletion of the account on its homeserver that was asked for with
+    /// this sign-in and whose outcome is not known to be a refusal: written
+    /// before the request goes out (or before the provider's page opens),
+    /// kept across restarts, and gone once the homeserver refused it, or
+    /// with the sign-in. The registry sets it, whatever the account reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deletion: Option<DeletionState>,
+}
+
+/// What is known of a deletion of the account on its homeserver
+/// (`AccountSummary::deletion`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DeletionState {
+    /// Dirac asked the homeserver, and its answer has not come yet.
+    UnderWay,
+    /// Dirac asked the homeserver, and no answer said whether it deleted the
+    /// account: none came, the app stopped meanwhile, or one that was no
+    /// answer of the homeserver's own.
+    NotKnown,
+    /// The homeserver answered that it deleted the account. What this
+    /// device stored for it is being removed (`cleaning`), or, when that
+    /// removal could not be recorded, waits for `account.finishDeletion`.
+    Confirmed,
+    /// The provider's page that deletes accounts was opened for it: Dirac
+    /// cannot know whether the account was deleted there.
+    OnProviderPage,
 }
 
 /// A slot whose sign-in is being deleted from this device.
@@ -82,6 +110,11 @@ pub struct Cleaning {
     /// again (`Attention::TeardownUnfinished`): removing the account
     /// finishes it.
     pub running: bool,
+    /// The removal of an account its homeserver answered that it deleted
+    /// (`account.deactivate`): nothing of it is to stay, and nothing is
+    /// asked of the homeserver for it.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -259,6 +292,13 @@ pub struct RemoveParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub attempt: Option<String>,
+    /// The user was told that whether the account's homeserver deleted it
+    /// is not known, and asked to remove it anyway. Without it the removal
+    /// of an account whose deletion is not resolved is refused
+    /// (`deletionUnresolved`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub deletion_acknowledged: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -289,6 +329,10 @@ pub struct SessionLeft {
     /// As [`Removed::never_reached`].
     #[serde(default)]
     pub never_reached: bool,
+    /// The account was one its homeserver answered that it deleted; what
+    /// this device stored for it is gone now.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 /// The sessions left that the UI told the user about
@@ -312,4 +356,133 @@ pub struct AppState {
     /// user yet: `app.dismissSessionsLeft` forgets them once told.
     #[serde(default)]
     pub sessions_left: Vec<SessionLeft>,
+    /// Sign-ins whose stores the backend removed (a sign-out, a removal, a
+    /// deletion), in whichever process and tab: what the page kept of each
+    /// is to go too. Recorded in the same change that removed the sign-in,
+    /// and kept until `app.dismissRetired` names it.
+    #[serde(default)]
+    pub retired: Vec<RetiredSignIn>,
+    /// The users of every account listed now, and every sign-in any of them
+    /// runs, is being signed in with or cleaned up: nothing of these is
+    /// the page's to delete, whatever account a retired sign-in names.
+    #[serde(default)]
+    pub listed_users: Vec<String>,
+    #[serde(default)]
+    pub listed_sign_ins: Vec<String>,
+}
+
+/// A sign-in the backend removed (`AppState::retired`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RetiredSignIn {
+    /// The account key it was listed under (its MXID).
+    pub account: String,
+    /// None for a session from before sign-ins had IDs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sign_in: Option<String>,
+}
+
+/// `app.dismissRetired`: the retired sign-ins whose page data is gone.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DismissRetired {
+    pub done: Vec<RetiredSignIn>,
+}
+
+/// `account.notePageDeletion`.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NotePageDeletion {
+    /// The sign-in the page shows: nothing is recorded for another.
+    pub sign_in: String,
+    /// True before the provider's page opens; false when it did not open
+    /// after all (the user declined, or it could not open), which forgets
+    /// what was recorded.
+    pub opening: bool,
+}
+
+/// `account.deactivate`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeactivateParams {
+    /// Also asks the homeserver to erase what the account sent, as far as
+    /// it can (the request's `erase`).
+    #[serde(default)]
+    pub erase: bool,
+}
+
+/// How `account.deactivate` ended, when it did not fail. It fails only for
+/// what says that nothing was deleted: the homeserver refused the request
+/// with a Matrix error and the account's session worked right after
+/// (`matrix`), the user gave up when asked (`cancelled`), the deletion could
+/// not be recorded before it was sent (and was not sent), or a deletion of
+/// the same account is under way already (`conflict`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum Deactivated {
+    /// The homeserver answered that it closed the account. Before this
+    /// answer, the account's removal from this device was recorded
+    /// (`recorded`) and what this device stored for it deleted, as far as
+    /// `removed` says; the backend then takes the account off the list by
+    /// itself. When the removal could not be recorded, nothing was deleted,
+    /// and `account.finishDeletion` tries again; when it was recorded but
+    /// not all of it went (`error`, why), what is left goes with
+    /// `accounts.remove`, or at the backend's next start. Its session is
+    /// not ended (the homeserver ended it), and nothing of it is kept to
+    /// end later.
+    Closed {
+        #[serde(default = "yes")]
+        recorded: bool,
+        removed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        error: Option<String>,
+    },
+    /// The homeserver has no such request: its accounts are managed by an
+    /// OAuth 2.0 provider, whose page closes them (`devices.accountManagement`,
+    /// `deactivate`). Nothing changed.
+    NotOffered,
+    /// No answer says whether the homeserver closed the account: none came,
+    /// or one that is no answer of the homeserver to the request (a
+    /// gateway's error, a server error, a body that is not the endpoint's).
+    /// `look` is what a look right after found.
+    Unknown { look: DeletionLook },
+    /// The homeserver answered that it closed the account, but this device
+    /// signed in to it again meanwhile: that sign-in stays as it is, and
+    /// nothing of it was deleted.
+    Replaced,
+    /// The homeserver refused the request with an error of its own
+    /// (`reason`, its message), and the session still worked when it was
+    /// looked at right after. That is not the answer that nothing was done
+    /// (a request sent again can be refused while the first one is being
+    /// carried out): the deletion stays not known until a later look.
+    Refused { reason: String },
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What a look at an account whose deletion has no clear answer finds
+/// (`account.deletionCheck`, and `Deactivated::Unknown`). Only `deleted`
+/// says that the account is gone; the others say what was seen, when it
+/// was seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DeletionLook {
+    /// A deletion of the account is still being sent from this device: its
+    /// answer has not come yet.
+    UnderWay,
+    /// The homeserver answered this device that it deleted the account.
+    Deleted,
+    /// The account's session worked: the account was still there then. The
+    /// homeserver may still be working on a request it got.
+    Open,
+    /// The homeserver no longer takes this device's session. It ends the
+    /// sessions of an account it deletes, and also does for a session that
+    /// was signed out or expired: this says nothing about the account.
+    SessionEnded,
+    /// The homeserver could not be asked.
+    Unreachable,
 }

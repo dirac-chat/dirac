@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 46;
+export const PROTOCOL_VERSION = 47;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -55,10 +55,10 @@ roomId?: string,
 afterSync?: boolean, };
 
 /**
- * The pages of the account's identity provider for its devices, from the
- * homeserver's account management metadata: `https` addresses of the
- * issuer, none when the homeserver names no provider or one whose metadata
- * does not validate.
+ * The pages of the account's identity provider for its devices and the
+ * account itself, from the homeserver's account management metadata:
+ * `https` addresses of the issuer, none when the homeserver names no
+ * provider or one whose metadata does not validate.
  */
 export type AccountManagement = {
 /**
@@ -70,6 +70,17 @@ devices?: string,
  * now, by device ID.
  */
 remove: { [key in string]: string },
+/**
+ * The page where the account is closed for good
+ * (`org.matrix.account_deactivate`), when the provider lists that action
+ * among those it supports, or lists none.
+ */
+deactivate?: string,
+/**
+ * The provider's page of the account (`org.matrix.profile` when it
+ * lists that action), where whatever it offers is found.
+ */
+account?: string,
 /**
  * The homeserver could not be asked: whether it names a provider is not
  * known.
@@ -138,7 +149,15 @@ replacedSignIns?: Array<string>,
  * switches to it, meanwhile. The registry sets it, whatever the account
  * reports.
  */
-cleaning?: Cleaning, };
+cleaning?: Cleaning,
+/**
+ * A deletion of the account on its homeserver that was asked for with
+ * this sign-in and whose outcome is not known to be a refusal: written
+ * before the request goes out (or before the provider's page opens),
+ * kept across restarts, and gone once the homeserver refused it, or
+ * with the sign-in. The registry sets it, whatever the account reports.
+ */
+deletion?: DeletionState, };
 
 /**
  * What a notifier took for good: notifications by event ID, verification
@@ -159,7 +178,20 @@ lastActive?: string,
  * Sessions left by removals finished at the start, not told to the
  * user yet: `app.dismissSessionsLeft` forgets them once told.
  */
-sessionsLeft: Array<SessionLeft>, };
+sessionsLeft: Array<SessionLeft>,
+/**
+ * Sign-ins whose stores the backend removed (a sign-out, a removal, a
+ * deletion), in whichever process and tab: what the page kept of each
+ * is to go too. Recorded in the same change that removed the sign-in,
+ * and kept until `app.dismissRetired` names it.
+ */
+retired: Array<RetiredSignIn>,
+/**
+ * The users of every account listed now, and every sign-in any of them
+ * runs, is being signed in with or cleaned up: nothing of these is
+ * the page's to delete, whatever account a retired sign-in names.
+ */
+listedUsers: Array<string>, listedSignIns: Array<string>, };
 
 export type ApproveAsk = { url: string, };
 
@@ -357,7 +389,13 @@ removing: boolean,
  * again (`Attention::TeardownUnfinished`): removing the account
  * finishes it.
  */
-running: boolean, };
+running: boolean,
+/**
+ * The removal of an account its homeserver answered that it deleted
+ * (`account.deactivate`): nothing of it is to stay, and nothing is
+ * asked of the homeserver for it.
+ */
+deleted: boolean, };
 
 /**
  * Confirms a matching session returned by the authentication command.
@@ -370,7 +408,41 @@ export type CreateRoomParams = {
  */
 request: JsonValue, };
 
+/**
+ * `account.deactivate`.
+ */
+export type DeactivateParams = {
+/**
+ * Also asks the homeserver to erase what the account sent, as far as
+ * it can (the request's `erase`).
+ */
+erase: boolean, };
+
+/**
+ * How `account.deactivate` ended, when it did not fail. It fails only for
+ * what says that nothing was deleted: the homeserver refused the request
+ * with a Matrix error and the account's session worked right after
+ * (`matrix`), the user gave up when asked (`cancelled`), the deletion could
+ * not be recorded before it was sent (and was not sent), or a deletion of
+ * the same account is under way already (`conflict`).
+ */
+export type Deactivated = { "t": "closed", recorded: boolean, removed: boolean, error?: string, } | { "t": "notOffered" } | { "t": "unknown", look: DeletionLook, } | { "t": "replaced" } | { "t": "refused", reason: string, };
+
 export type DeleteDevicesParams = { deviceIds: Array<string>, };
+
+/**
+ * What a look at an account whose deletion has no clear answer finds
+ * (`account.deletionCheck`, and `Deactivated::Unknown`). Only `deleted`
+ * says that the account is gone; the others say what was seen, when it
+ * was seen.
+ */
+export type DeletionLook = "underWay" | "deleted" | "open" | "sessionEnded" | "unreachable";
+
+/**
+ * What is known of a deletion of the account on its homeserver
+ * (`AccountSummary::deletion`).
+ */
+export type DeletionState = "underWay" | "notKnown" | "confirmed" | "onProviderPage";
 
 /**
  * One device of the account.
@@ -442,6 +514,11 @@ server: string,
  * not need it: Continuwuity counts the question as it does a login.
  */
 withoutQr?: boolean, };
+
+/**
+ * `app.dismissRetired`: the retired sign-ins whose page data is gone.
+ */
+export type DismissRetired = { done: Array<RetiredSignIn>, };
 
 /**
  * The sessions left that the UI told the user about
@@ -555,7 +632,7 @@ export type EncryptionHold = "storage" | "checking" | "waiting" | "refused" | "r
  */
 export type EndedElsewhere = "answered" | "canceled" | "verified";
 
-export type ErrorCode = "matrix" | "network" | "certificate" | "insecure" | "redirected" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "timeout" | "internal" | "encryption_pending";
+export type ErrorCode = "matrix" | "network" | "certificate" | "insecure" | "redirected" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "timeout" | "internal" | "encryption_pending" | "deletion_unresolved";
 
 export type EventAtParams = { roomId: string,
 /**
@@ -1474,6 +1551,21 @@ debugFilter?: SearchFilter, };
 export type MuteRoomParams = { roomId: string, muted: boolean, };
 
 /**
+ * `account.notePageDeletion`.
+ */
+export type NotePageDeletion = {
+/**
+ * The sign-in the page shows: nothing is recorded for another.
+ */
+signIn: string,
+/**
+ * True before the provider's page opens; false when it did not open
+ * after all (the user declined, or it could not open), which forgets
+ * what was recorded.
+ */
+opening: boolean, };
+
+/**
  * One event to notify about. The `notifications` stream carries the latest
  * one: every new value is a new notification, and the value a subscription
  * starts with is `null`, so that nothing is announced twice.
@@ -2110,7 +2202,14 @@ signIn?: string,
 /**
  * For `abandonedLogin`: the attempt's token.
  */
-attempt?: string, };
+attempt?: string,
+/**
+ * The user was told that whether the account's homeserver deleted it
+ * is not known, and asked to remove it anyway. Without it the removal
+ * of an account whose deletion is not resolved is refused
+ * (`deletionUnresolved`).
+ */
+deletionAcknowledged?: boolean, };
 
 /**
  * Who asks for a removal, and why.
@@ -2261,6 +2360,19 @@ skipped: number,
 failed: number, };
 
 export type ResumeLogin = { slot: string, signIn?: string, };
+
+/**
+ * A sign-in the backend removed (`AppState::retired`).
+ */
+export type RetiredSignIn = {
+/**
+ * The account key it was listed under (its MXID).
+ */
+account: string,
+/**
+ * None for a session from before sign-ins had IDs.
+ */
+signIn?: string, };
 
 /**
  * A ring, as answering or declining it names it: what `incomingCalls`
@@ -2921,7 +3033,12 @@ export type SessionLeft = { userId?: string,
 /**
  * As [`Removed::never_reached`].
  */
-neverReached: boolean, };
+neverReached: boolean,
+/**
+ * The account was one its homeserver answered that it deleted; what
+ * this device stored for it is gone now.
+ */
+deleted: boolean, };
 
 export type SetAccountDataParams = { type: string, content: JsonValue, roomId?: string, };
 
@@ -3569,6 +3686,7 @@ export interface Commands {
   'app.hello': { params: HelloParams; result: Hello };
   'app.state': { params: Empty; result: AppState };
   'app.dismissSessionsLeft': { params: DismissSessionsLeft; result: null };
+  'app.dismissRetired': { params: DismissRetired; result: null };
   'accounts.beginLogin': { params: BeginLoginParams; result: BeginLogin };
   'accounts.confirmRecovery': { params: ConfirmRecoveryParams; result: string };
   'accounts.remove': { params: RemoveParams; result: Removed };
@@ -3655,6 +3773,10 @@ export interface Commands {
   'account.setData': { params: SetAccountDataParams; result: null };
   'account.listData': { params: ListAccountDataParams; result: Array<AccountDataEntry> };
   'account.clearCache': { params: Empty; result: null };
+  'account.deactivate': { params: DeactivateParams; result: Deactivated };
+  'account.deletionCheck': { params: Empty; result: DeletionLook };
+  'account.finishDeletion': { params: Empty; result: Deactivated };
+  'account.notePageDeletion': { params: NotePageDeletion; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
@@ -3753,6 +3875,7 @@ export const COMMANDS = {
   'app.hello': { scope: 'app' },
   'app.state': { scope: 'app' },
   'app.dismissSessionsLeft': { scope: 'app' },
+  'app.dismissRetired': { scope: 'app' },
   'accounts.beginLogin': { scope: 'app' },
   'accounts.confirmRecovery': { scope: 'app' },
   'accounts.remove': { scope: 'app' },
@@ -3839,6 +3962,10 @@ export const COMMANDS = {
   'account.setData': { scope: 'account' },
   'account.listData': { scope: 'account' },
   'account.clearCache': { scope: 'account' },
+  'account.deactivate': { scope: 'account' },
+  'account.deletionCheck': { scope: 'account' },
+  'account.finishDeletion': { scope: 'account' },
+  'account.notePageDeletion': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
   'crypto.resetIdentity': { scope: 'account' },

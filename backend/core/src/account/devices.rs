@@ -419,6 +419,8 @@ impl Active {
         AccountManagement {
             devices: Some(provider.url(None).into()),
             remove,
+            deactivate: provider.deactivate_url().map(Into::into),
+            account: Some(provider.account_url().into()),
             unreachable: false,
         }
     }
@@ -463,12 +465,25 @@ impl Active {
                     request.auth = auth;
                     // The dialog waits on this: a limit the homeserver sets
                     // is the user's to see at once.
-                    self.client
-                        .send(request)
+                    let token = self.client.access_token();
+                    let sent = self
+                        .client
+                        .send(request.clone())
                         .with_request_config(super::auth::with_secret())
-                        .await
-                        .map(|_| ())
-                        .map_err(Refusal::from_http)
+                        .await;
+                    // An access token that expired just then was refused, so
+                    // nothing was done; once its renewal worked, the request
+                    // goes once more, with the new one.
+                    let sent = match sent {
+                        Err(error) if expired_and_renewed(&error, token, &self.client) => {
+                            self.client
+                                .send(request)
+                                .with_request_config(super::auth::with_secret())
+                                .await
+                        }
+                        sent => sent,
+                    };
+                    sent.map(|_| ()).map_err(Refusal::from_http)
                 }
             })
             .await
@@ -479,6 +494,24 @@ impl Active {
         let _ = self.devices_changed.send(());
         outcome
     }
+}
+
+/// Whether `error` is the homeserver's refusal of an access token that
+/// expired (401 `M_UNKNOWN_TOKEN`) and the client has another one since, its
+/// renewal having worked: the request was refused before anything was done.
+fn expired_and_renewed(
+    error: &matrix_sdk::HttpError,
+    before: Option<String>,
+    client: &matrix_sdk::Client,
+) -> bool {
+    let expired = error.as_client_api_error().is_some_and(|api| {
+        api.status_code.as_u16() == 401
+            && matches!(
+                api.error_kind(),
+                Some(matrix_sdk::ruma::api::error::ErrorKind::UnknownToken(_))
+            )
+    });
+    expired && before.is_some() && client.access_token() != before
 }
 
 fn require_listed<'a>(
@@ -1296,7 +1329,7 @@ impl Provider {
         } else {
             DEVICES_LIST
         };
-        let listed = |name: &str| self.actions.iter().any(|action| action == name);
+        let listed = |name: &str| self.listed(name);
         let action = if self.actions.is_empty() || listed(names[0]) {
             names[0]
         } else {
@@ -1306,18 +1339,47 @@ impl Provider {
                 .find(|name| listed(name))
                 .unwrap_or(names[0])
         };
+        self.with_action(Some(action), device)
+    }
+
+    fn listed(&self, action: &str) -> bool {
+        self.actions.iter().any(|listed| listed == action)
+    }
+
+    /// The page that closes the account for good, when the provider lists
+    /// that action or lists none.
+    fn deactivate_url(&self) -> Option<url::Url> {
+        const DEACTIVATE: &str = "org.matrix.account_deactivate";
+        (self.actions.is_empty() || self.listed(DEACTIVATE))
+            .then(|| self.with_action(Some(DEACTIVATE), None))
+    }
+
+    /// The provider's page of the account: its profile, when the provider
+    /// lists that action, else its page as named.
+    fn account_url(&self) -> url::Url {
+        const PROFILE: &str = "org.matrix.profile";
+        self.with_action(self.listed(PROFILE).then_some(PROFILE), None)
+    }
+
+    /// The account management page with `action` and `device` in its query,
+    /// in place of any it carries.
+    fn with_action(&self, action: Option<&str>, device: Option<&str>) -> url::Url {
         let mut url = self.base.clone();
         let kept: Vec<(String, String)> = url
             .query_pairs()
             .filter(|(name, _)| name != "action" && name != "device_id")
             .map(|(name, value)| (name.into_owned(), value.into_owned()))
             .collect();
+        if kept.is_empty() && action.is_none() {
+            url.set_query(None);
+            return url;
+        }
         {
             let mut query = url.query_pairs_mut();
-            query
-                .clear()
-                .extend_pairs(kept)
-                .append_pair("action", action);
+            query.clear().extend_pairs(kept);
+            if let Some(action) = action {
+                query.append_pair("action", action);
+            }
             if let Some(device) = device {
                 query.append_pair("device_id", device);
             }
@@ -2037,6 +2099,57 @@ mod tests {
         assert_eq!(
             url(&none, None).as_deref(),
             Some("https://auth.example.org/account/?action=org.matrix.devices_list")
+        );
+    }
+
+    fn account_pages(metadata: &Value) -> (Option<String>, Option<String>) {
+        let provider = provider(metadata).unwrap();
+        (
+            provider.deactivate_url().map(Into::into),
+            Some(provider.account_url().into()),
+        )
+    }
+
+    #[test]
+    fn the_account_is_closed_on_its_page_when_the_provider_offers_it() {
+        let listed = metadata(json!({
+            "account_management_actions_supported": [
+                "org.matrix.profile",
+                "org.matrix.account_deactivate",
+            ],
+        }));
+        assert_eq!(
+            account_pages(&listed),
+            (
+                Some(
+                    "https://auth.example.org/account/?action=org.matrix.account_deactivate"
+                        .to_owned()
+                ),
+                Some("https://auth.example.org/account/?action=org.matrix.profile".to_owned()),
+            )
+        );
+        // None listed: every action may be there.
+        let none = metadata(json!({ "account_management_actions_supported": null }));
+        assert_eq!(
+            account_pages(&none).0.as_deref(),
+            Some("https://auth.example.org/account/?action=org.matrix.account_deactivate")
+        );
+        // Listed without it: only the account's page, as named, keeping a
+        // query of its own.
+        let without = metadata(json!({
+            "account_management_uri": "https://auth.example.org/account?lang=en&action=x",
+        }));
+        assert_eq!(
+            account_pages(&without),
+            (
+                None,
+                Some("https://auth.example.org/account?lang=en".to_owned())
+            )
+        );
+        let plain = metadata(json!({}));
+        assert_eq!(
+            account_pages(&plain),
+            (None, Some("https://auth.example.org/account/".to_owned()))
         );
     }
 

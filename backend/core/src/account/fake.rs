@@ -55,9 +55,20 @@ pub(crate) async fn homeserver_logged(
                 let (status, body) = tokio::task::spawn_blocking(move || answer(&received))
                     .await
                     .unwrap();
+                // Status 0: the connection drops with no answer, as one
+                // lost on the way back.
+                if status == 0 {
+                    return;
+                }
+                // A body naming `__location` is a redirect there.
+                let location = body
+                    .get("__location")
+                    .and_then(Value::as_str)
+                    .map(|location| format!("location: {location}\r\n"))
+                    .unwrap_or_default();
                 let body = body.to_string();
                 let response = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n{location}\
                      content-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
                 );

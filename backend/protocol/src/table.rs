@@ -212,6 +212,9 @@ commands! {
     "app.state" => AppGetState(Empty) -> AppState, App;
     /// Forgets the sessions left that `app.state` named: the user was told.
     "app.dismissSessionsLeft" => AppDismissSessionsLeft(DismissSessionsLeft) -> (), App;
+    /// Forgets the retired sign-ins in `done`, whose page data the page
+    /// deleted (`AppState::retired`).
+    "app.dismissRetired" => AppDismissRetired(DismissRetired) -> (), App;
 
     /// Creates a pending account for the `auth.*` commands to log in.
     "accounts.beginLogin" => AccountsBeginLogin(BeginLoginParams) -> BeginLogin, App;
@@ -488,6 +491,42 @@ commands! {
     /// fails once it has started leaves the account `failed` with the
     /// `clearUnfinished` attention; asking again finishes it.
     "account.clearCache" => AccountClearCache(Empty) -> (), Account;
+    /// Closes the account on its homeserver for good (`POST
+    /// /account/deactivate`), with `erase` as asked, sent once: never again
+    /// after a refreshed token, and in a browser never after a redirect. A
+    /// homeserver that asks who is there is answered by the user through
+    /// `ask` (`uia`: the password, single sign-on on the homeserver's page,
+    /// or whatever else it names); a user who gives up fails the command
+    /// `cancelled`. One deletion of an account at a time: another asked
+    /// meanwhile, from any tab, fails `conflict`. A homeserver that has no
+    /// such request, as one that delegates its accounts to an OAuth 2.0
+    /// provider, answers `notOffered`, before anything is asked: the account
+    /// is closed on the provider's page then (`devices.accountManagement`,
+    /// `deactivate`).
+    ///
+    /// Only the homeserver's own answers decide: a success is `closed`, and
+    /// the account's removal from this device is recorded the moment it
+    /// comes, then done, before the command answers (see `Deactivated`); a
+    /// Matrix error that refuses the request fails the command with it, and
+    /// nothing was deleted. Anything else (no answer, a gateway's error, a
+    /// server error) is `unknown`, with a look at the session right after.
+    "account.deactivate" => AccountDeactivate(DeactivateParams) -> Deactivated, Account;
+    /// Looks at an account whose deletion got no clear answer: whether one is
+    /// still being sent, the homeserver answered that it deleted it, or the
+    /// account's session works (`DeletionLook`). Asks the homeserver at most
+    /// once, and never ends or changes anything.
+    "account.deletionCheck" => AccountDeletionCheck(Empty) -> DeletionLook, Account;
+    /// Records and finishes the removal of an account whose homeserver
+    /// answered that it deleted it, when `account.deactivate` could not
+    /// record it (`Deactivated::Closed` with `recorded: false`): never a
+    /// logout, and nothing of the sign-in is kept. Safe to repeat; answers
+    /// as `account.deactivate` does, and fails `not_found` when this run of
+    /// the backend heard of no such answer.
+    "account.finishDeletion" => AccountFinishDeletion(Empty) -> Deactivated, Account;
+    /// Records, before the provider's page that deletes accounts opens, that
+    /// it opens for this sign-in (`DeletionState::OnProviderPage`), or
+    /// forgets that when it did not open.
+    "account.notePageDeletion" => AccountNotePageDeletion(NotePageDeletion) -> (), Account;
     /// Opens the account's recovery with its key or passphrase: this device
     /// becomes verified and can read the encrypted history. The `session`
     /// stream reports the outcome. Fails `not_found` for the key of an

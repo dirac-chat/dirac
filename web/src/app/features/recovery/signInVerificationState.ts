@@ -56,12 +56,14 @@ export const signInAsked = (account: string) => {
 };
 
 /**
- * Forgets the mark of the session `deviceId` of `account`, as when it is
- * removed; a later sign-in's mark, for another session, stays.
+ * Forgets the mark of `account`, once no sign-in of it is left on this
+ * device. One account has one mark at most, the one its latest login set:
+ * while a later sign-in of the same user is listed, the mark is that one's,
+ * and stays.
  */
-export const forgetSignInMark = (account: string, deviceId: string | undefined) => {
+export const forgetSignInMark = (account: string) => {
   const marks = readMarks();
-  if (deviceId === undefined || marks[account] !== deviceId) return;
+  if (!(account in marks)) return;
   delete marks[account];
   writeMarks(marks);
 };
