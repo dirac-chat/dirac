@@ -467,6 +467,9 @@ test('desktop test builds are the test app with its updater off, on the release 
   assert.deepEqual(test.plugins, { updater: { endpoints: [] } });
   assert.equal(test.bundle.createUpdaterArtifacts, false);
   assert.notEqual(test.mainBinaryName, config('tauri.conf.json').mainBinaryName);
+  // An update installs on Windows without the setup wizard: a progress
+  // window with nothing to answer (basicUi walks through every page).
+  assert.equal(config('tauri.conf.json').plugins.updater.windows.installMode, 'passive');
   assert.equal(config('tauri.dev.conf.json').identifier, 'chat.dirac.dev');
   assert.equal(test.identifier, undefined);
 
