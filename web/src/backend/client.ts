@@ -49,6 +49,11 @@ export interface Transport {
    * streams the old one had open.
    */
   onReattached?: () => void;
+  /**
+   * Makes sure the backend's answers still reach the page, and connects
+   * again if they do not: a stream waited long for its first answer.
+   */
+  check?(): void;
 }
 
 /** A command the backend refused, or a stream it ended. */
@@ -201,6 +206,11 @@ export class BackendClient {
   private readonly eventListeners = new Set<(event: BackendEvent) => void>();
 
   private readonly transport: Transport;
+
+  /** See `Transport.check`. */
+  check(): void {
+    this.transport.check?.();
+  }
 
   /** See `Transport.hold`. */
   hold(holding: boolean): void {

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { TopBanner } from '../../components/TopBanner';
-import { useAccount, useStreamValue } from '../../../backend/hooks';
+import { useAccount, useReplica, useStreamValue } from '../../../backend/hooks';
 import { Session } from '../../../backend/protocol.gen';
 import { unreachableText } from './unreachable';
 import { useReturnsFromAway } from '../../hooks/useReturnsFromAway';
@@ -79,6 +79,19 @@ export function SyncStatus() {
     pageStorageWriteProblem,
     () => undefined
   );
+  // Streams on screen that never answered, though asked again (`Replica`):
+  // what they show stays as it is, and this says why it does not fill in.
+  const replica = useReplica();
+  const silent = useSyncExternalStore(replica.onSilent, replica.silent);
+  const notLoaded = (
+    <TopBanner
+      variant="Warning"
+      data-testid="not-loaded"
+      action={{ label: 'Try Again', onClick: () => replica.askAgain() }}
+    >
+      Part of this screen has not loaded yet.
+    </TopBanner>
+  );
 
   if (notKept) {
     return (
@@ -98,7 +111,7 @@ export function SyncStatus() {
     );
   }
 
-  if (!shown) return null;
+  if (!shown) return silent.length > 0 ? notLoaded : null;
   const said = down ? session : last.current;
   const sync = said?.sync;
 
@@ -111,5 +124,5 @@ export function SyncStatus() {
   if (sync === 'error') {
     return <TopBanner variant="Critical">Connection Lost!</TopBanner>;
   }
-  return null;
+  return silent.length > 0 ? notLoaded : null;
 }

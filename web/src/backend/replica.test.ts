@@ -646,3 +646,85 @@ test('changes are applied also when the page is hidden before the frame they wai
     });
   }
 });
+
+test('a stream in use that never answers is asked again, then said to be silent, until it answers', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { transport, client, replica } = setup();
+  let checks = 0;
+  client.check = () => {
+    checks += 1;
+  };
+  let told = 0;
+  replica.onSilent(() => {
+    told += 1;
+  });
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  const first = transport.last('sub').id;
+
+  t.mock.timers.tick(15_000);
+  assert.equal(checks, 1, 'the bridge is checked');
+  assert.equal(transport.last('sub').id, first, 'a late answer is waited for');
+  assert.deepEqual(replica.silent(), []);
+
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(replica.silent(), [store]);
+  assert.equal(told, 1);
+  assert.deepEqual(transport.last('unsub'), { t: 'unsub', id: first });
+  const second = transport.last('sub').id;
+  assert.notEqual(second, first, 'asked again');
+
+  transport.onMessage({ t: 'snap', sub: second, seq: 0, data: { name: 'Room' } });
+  assert.deepEqual(replica.silent(), [], 'an answer ends it at once');
+  replica.flush();
+  assert.equal(store.status, 'ready');
+  t.mock.timers.tick(600_000);
+  assert.equal(transport.last('sub').id, second, 'nothing is asked again after an answer');
+});
+
+test('a stream that answers late by design is not asked again before it does', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { transport, replica } = setup();
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  const first = transport.last('sub').id;
+  t.mock.timers.tick(15_000);
+  t.mock.timers.tick(20_000);
+  transport.onMessage({ t: 'snap', sub: first, seq: 0, data: { name: 'Room' } });
+  t.mock.timers.tick(600_000);
+  assert.equal(transport.sent.filter((up) => up.t === 'sub').length, 1);
+  assert.deepEqual(replica.silent(), []);
+});
+
+test('a silent stream is asked again a few times, then waits for Try Again', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { transport, replica } = setup();
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  [15_000, 30_000, 60_000, 120_000].forEach((ms) => t.mock.timers.tick(ms));
+  const subs = () => transport.sent.filter((up) => up.t === 'sub').length;
+  assert.equal(subs(), 4, 'opened, then asked again after each wait but the first');
+  t.mock.timers.tick(600_000);
+  assert.equal(subs(), 4, 'then left as it is');
+  assert.deepEqual(replica.silent(), [store]);
+
+  replica.askAgain();
+  assert.equal(subs(), 5);
+  assert.deepEqual(replica.silent(), [store], 'still said until it answers');
+  t.mock.timers.tick(15_000);
+  assert.equal(subs(), 5, 'the first wait again only checks');
+  t.mock.timers.tick(30_000);
+  assert.equal(subs(), 6, 'and the waits start over');
+});
+
+test('a silent stream nobody uses any more is not said to be silent', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { replica } = setup();
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  t.mock.timers.tick(15_000);
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(replica.silent(), [store]);
+  replica.release(store);
+  assert.deepEqual(replica.silent(), []);
+});

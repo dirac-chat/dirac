@@ -1,5 +1,5 @@
 import React, { ReactNode } from 'react';
-import { Box, Line, Text } from 'folds';
+import { Box, Button, Line, Text } from 'folds';
 import { ContainerColor } from '../styles/ContainerColor.css';
 import * as css from './TopBanner.css';
 
@@ -7,10 +7,12 @@ type TopBannerProps = {
   variant: 'Warning' | 'Critical';
   children: string;
   'data-testid'?: string;
+  /** A button after the text. */
+  action?: { label: string; onClick: () => void };
 };
 
 /** A line of text across the top of the window, above all of the app. */
-export function TopBanner({ variant, children, 'data-testid': testId }: TopBannerProps) {
+export function TopBanner({ variant, children, 'data-testid': testId, action }: TopBannerProps) {
   return (
     <div className={css.TopBanner} data-top-banner>
       <Box
@@ -18,10 +20,16 @@ export function TopBanner({ variant, children, 'data-testid': testId }: TopBanne
         alignItems="Center"
         justifyContent="Center"
         data-testid={testId}
+        gap="300"
       >
         <Text size="L400" align="Center">
           {children}
         </Text>
+        {action && (
+          <Button size="300" variant={variant} fill="Solid" radii="300" onClick={action.onClick}>
+            <Text size="B300">{action.label}</Text>
+          </Button>
+        )}
       </Box>
       <Line variant={variant} size="300" />
     </div>

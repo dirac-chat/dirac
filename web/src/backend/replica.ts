@@ -2,6 +2,7 @@
 import { BackendClient, BackendError, StreamName } from './client';
 import { KeyedOp, ListOp, STREAMS, Streams } from './protocol.gen';
 import { keepDeviceTrust, keepSessionTrust } from './keptTrust';
+import { diagnostics, pseudonym } from '../app/utils/diagnostics';
 
 /**
  * The UI's copy of the backend state it has on screen. The backend owns the
@@ -84,6 +85,18 @@ const KEPT_WHILE_READ: Partial<Record<StreamName, (held: never, incoming: never)
 /** Delays between attempts to reopen a stream the backend ended. */
 const RETRY_DELAYS = [500, 1000, 2000, 5000, 10000, 30000];
 
+/**
+ * How long a stream in use waits for its first answer, each wait after the
+ * last. After the first, the page only makes sure the backend's answers still
+ * reach it: some streams answer late by design (an index another tab holds
+ * says so after a while). After each later one the stream is closed and
+ * opened again; after the last it is left as it is.
+ */
+export const SILENCE_WAITS = [15_000, 30_000, 60_000, 120_000];
+
+/** After how many waits without an answer the page says so and asks again. */
+export const SILENCE_SHOWN_AFTER = 2;
+
 /** One open stream's state. Subclasses hold it in the stream's shape. */
 export abstract class StreamStore {
   status: StreamStatus = 'loading';
@@ -100,6 +113,14 @@ export abstract class StreamStore {
   retry: ReturnType<typeof setTimeout> | undefined;
 
   failures = 0;
+
+  /** Since when the stream waits for its first answer (`Date.now()`). */
+  waitingSince: number | undefined;
+
+  /** How many waits for the first answer ran out. */
+  silences = 0;
+
+  silence: ReturnType<typeof setTimeout> | undefined;
 
   private readonly listeners = new Set<() => void>();
 
@@ -142,6 +163,43 @@ export abstract class StreamStore {
     this.status = 'ready';
     this.error = undefined;
     this.failures = 0;
+    this.heard();
+  }
+
+  /** The stream is opened: it waits for its first answer from now, if not already. */
+  startWaiting() {
+    if (this.waitingSince === undefined) this.waitingSince = Date.now();
+  }
+
+  /**
+   * Runs `ranOut` once `SILENCE_WAITS`' next wait passed with no answer,
+   * after counting it; nothing after the last wait.
+   */
+  awaitAnswer(ranOut: () => void) {
+    if (this.silence !== undefined) clearTimeout(this.silence);
+    this.silence = undefined;
+    if (this.silences >= SILENCE_WAITS.length) return;
+    this.silence = setTimeout(() => {
+      this.silence = undefined;
+      if (this.waitingSince === undefined || !this.close) return;
+      this.silences += 1;
+      ranOut();
+    }, SILENCE_WAITS[this.silences]);
+    // Never what keeps a process (a test's) running.
+    (this.silence as { unref?: () => void }).unref?.();
+  }
+
+  /** The waits start over, as when the user asks again. */
+  restartWaits() {
+    this.silences = 0;
+  }
+
+  /** The stream answered, or stopped waiting for an answer. */
+  heard() {
+    this.waitingSince = undefined;
+    this.silences = 0;
+    if (this.silence !== undefined) clearTimeout(this.silence);
+    this.silence = undefined;
   }
 
   /** What the store holds stays shown while a fresh snapshot replaces it. */
@@ -178,6 +236,7 @@ export abstract class StreamStore {
     this.close = undefined;
     if (this.retry !== undefined) clearTimeout(this.retry);
     this.retry = undefined;
+    this.heard();
   }
 
   retain() {
@@ -457,6 +516,11 @@ export class Replica {
 
   readonly client: BackendClient;
 
+  /** The streams in use that did not answer for a while (`silent`). */
+  private silentNow: readonly StreamStore[] = [];
+
+  private readonly silentListeners = new Set<() => void>();
+
   constructor(client: BackendClient, options: ReplicaOptions = {}) {
     this.client = client;
     this.schedule = options.schedule ?? withNextFrame;
@@ -508,6 +572,7 @@ export class Replica {
       this.dirty.delete(store);
       // Not a newer store under the same key (see `forgetSignIn`).
       if (this.stores.get(store.key) === store) this.stores.delete(store.key);
+      this.lookForSilence();
     };
     if (linger > 0) store.lingerFor(linger, close);
     else close();
@@ -558,6 +623,71 @@ export class Replica {
   close(): void {
     this.closed = true;
     this.stores.forEach((store) => store.dispose());
+    this.lookForSilence();
+  }
+
+  /**
+   * The streams in use that have not answered at all for a while, after
+   * being asked again: what is on screen waits for them.
+   */
+  silent = (): readonly StreamStore[] => this.silentNow;
+
+  onSilent = (listener: () => void): (() => void) => {
+    this.silentListeners.add(listener);
+    return () => {
+      this.silentListeners.delete(listener);
+    };
+  };
+
+  /** Asks every silent stream again now, as the user's Try Again. */
+  askAgain(): void {
+    this.silentNow.forEach((store) => {
+      store.restartWaits();
+      this.reask(store);
+    });
+  }
+
+  private lookForSilence() {
+    const silent = Array.from(this.stores.values()).filter(
+      (store) =>
+        store.waitingSince !== undefined &&
+        store.silences >= SILENCE_SHOWN_AFTER &&
+        (store.refs > 0 || store.lingering !== undefined)
+    );
+    const same =
+      silent.length === this.silentNow.length &&
+      silent.every((store, index) => store === this.silentNow[index]);
+    if (same) return;
+    this.silentNow = silent;
+    this.silentListeners.forEach((listener) => listener());
+  }
+
+  /** Waits for the stream's first answer; one that does not come is asked again. */
+  private awaitAnswer(store: StreamStore) {
+    store.awaitAnswer(() => {
+      diagnostics.note('stream-silent', {
+        stream: store.stream,
+        account: store.account === undefined ? undefined : pseudonym(store.account),
+        waitedMs: Date.now() - (store.waitingSince ?? Date.now()),
+        silences: store.silences,
+        inUse: store.refs > 0,
+      });
+      this.lookForSilence();
+      this.client.check();
+      const inUse = store.refs > 0 || store.lingering !== undefined;
+      // Asking again waits anew; otherwise the next wait starts here.
+      if (inUse && store.silences >= SILENCE_SHOWN_AFTER) this.reask(store);
+      else this.awaitAnswer(store);
+    });
+  }
+
+  /** Closes the stream and opens it again: the backend starts it anew. */
+  private reask(store: StreamStore) {
+    if (this.closed || !store.close) return;
+    // Still waiting since it was first opened.
+    store.close();
+    store.setClose(undefined);
+    this.open(store);
   }
 
   /** Applies every queued change now. For tests. */
@@ -579,6 +709,7 @@ export class Replica {
 
   private open(store: StreamStore) {
     if (this.closed) return;
+    store.startWaiting();
     const close = this.client.subscribe(
       store.stream,
       store.params as never,
@@ -586,11 +717,17 @@ export class Replica {
       {
         // Applied with the store's other changes of the frame, so what it
         // held is replaced in one step, never emptied first.
-        snapshot: (data, partial) =>
+        snapshot: (data, partial) => {
+          // Heard at once, not at the next frame: a later wait would ask again.
+          if (store.waitingSince !== undefined) {
+            store.heard();
+            this.lookForSilence();
+          }
           this.queue(store, () => {
             store.applySnapshot({ data, partial });
             store.markReady();
-          }),
+          });
+        },
         diff: (ops) => this.queue(store, () => store.applyOps(ops)),
         gap: () => {
           if (store.stream === 'session' || store.stream === 'devices') {
@@ -599,6 +736,11 @@ export class Replica {
         },
         end: (error) => {
           store.setClose(undefined);
+          // An ended stream says so; its retries ask again.
+          if (store.waitingSince !== undefined) {
+            store.heard();
+            this.lookForSilence();
+          }
           this.queue(store, () => store.markEnded(error));
           // A request the backend rejects as malformed, or a logged-out
           // account, will not get better by asking again.
@@ -611,5 +753,6 @@ export class Replica {
       store.signIn
     );
     store.setClose(close);
+    if (store.waitingSince !== undefined) this.awaitAnswer(store);
   }
 }
