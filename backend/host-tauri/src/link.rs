@@ -25,10 +25,15 @@ use std::{
 
 use tokio::sync::Notify;
 
-/// How long a request for messages waits for one when none is there. Well
-/// within the 30 s after which Android's webview gives up on a custom
-/// scheme's answer (`media::ANSWER_WITHIN`).
-pub(crate) const WAIT: Duration = Duration::from_secs(8);
+/// How long a request for messages waits for one when none is there: one
+/// request every so long is all an idle page costs. On Android safely
+/// within the 30 s after which its webview gives up on a custom scheme's
+/// answer (`media::ANSWER_WITHIN`); elsewhere nothing limits it.
+pub(crate) const WAIT: Duration = if cfg!(target_os = "android") {
+    Duration::from_secs(25)
+} else {
+    Duration::from_secs(50)
+};
 
 /// How many messages at most go to the page in one answer.
 const BATCH: usize = 512;

@@ -119,8 +119,11 @@ export const nativeHostAvailable = (): boolean =>
   typeof window !== 'undefined' &&
   !!(window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 
-/** How long a request for messages may take: the host answers within 8 s. */
-export const TAKE_DEADLINE_MS = 20_000;
+/**
+ * How long a request for messages may take: the host answers within 25 s
+ * on Android, 50 s elsewhere (`link.rs`, `WAIT`).
+ */
+export const TAKE_DEADLINE_MS = 65_000;
 
 /** How long a batch may go unacknowledged before it is sent again, at first. */
 export const RESEND_MS = 4_000;
@@ -156,7 +159,20 @@ export type TauriTransportOptions = {
   resendMs?: number;
   takeDeadlineMs?: number;
   retakeMaxMs?: number;
+  /**
+   * Whether the page stops asking for messages while it is hidden, unless a
+   * command waits for its answer or a call is on: Android, where the app's
+   * own native side shows notifications, and a page in the background needs
+   * nothing until it is back. What comes meanwhile is kept by the host.
+   */
+  quietWhenHidden?: boolean;
+  /** Tests: whether the page is hidden, and how to hear it change. */
+  hidden?: () => boolean;
+  onShown?: (listener: () => void) => void;
 };
+
+const isAndroid = (): boolean =>
+  typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
 
 /** Where the app serves the media scheme, ending in a slash. */
 const mediaSchemeBase = (): string => {
@@ -235,6 +251,19 @@ export class TauriTransport implements Transport {
 
   private closed = false;
 
+  private readonly quietWhenHidden: boolean;
+
+  private readonly hidden: () => boolean;
+
+  /** Commands sent whose answer has not come. */
+  private readonly waiting = new Set<number>();
+
+  /** Open streams of calls: a call goes on in the background. */
+  private readonly calls = new Set<number>();
+
+  /** Wakes a paused request for messages. */
+  private wake: (() => void) | undefined;
+
   constructor(options: TauriTransportOptions = {}) {
     this.onMessage = () => undefined;
     this.call = options.invoke ?? invoke;
@@ -245,6 +274,17 @@ export class TauriTransport implements Transport {
     this.takeDeadlineMs = options.takeDeadlineMs ?? TAKE_DEADLINE_MS;
     this.retakeMaxMs = options.retakeMaxMs ?? RETAKE_MAX_MS;
     this.onFatal = options.onFatal;
+    this.quietWhenHidden = options.quietWhenHidden ?? isAndroid();
+    this.hidden =
+      options.hidden ??
+      (() => typeof document !== 'undefined' && document.visibilityState === 'hidden');
+    const onShown =
+      options.onShown ??
+      ((listener: () => void) => {
+        if (typeof document !== 'undefined')
+          document.addEventListener('visibilitychange', listener);
+      });
+    onShown(() => this.wake?.());
     this.connect(false);
   }
 
@@ -270,13 +310,34 @@ export class TauriTransport implements Transport {
   }
 
   send(up: Up): void {
+    if (up.t === 'req') this.waiting.add(up.id);
+    else if (up.t === 'sub' && up.stream === 'call') this.calls.add(up.id);
+    else if (up.t === 'unsub') this.calls.delete(up.id);
     this.queue.push(up);
     this.flush();
+    if (this.waiting.size > 0 || this.calls.size > 0) this.wake?.();
+  }
+
+  /** Whether the page needs the backend's messages now. */
+  private needed(): boolean {
+    return !this.quietWhenHidden || !this.hidden() || this.waiting.size > 0 || this.calls.size > 0;
+  }
+
+  /** Waits until the page needs messages again (`quietWhenHidden`). */
+  private async untilNeeded() {
+    while (!this.closed && !this.needed()) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise<void>((resolve) => {
+        this.wake = resolve;
+      });
+      this.wake = undefined;
+    }
   }
 
   /** Stops taking messages and sending. */
   close(): void {
     this.closed = true;
+    this.wake?.();
     this.link = undefined;
     clearTimeout(this.inFlight?.timer);
     this.inFlight = undefined;
@@ -284,6 +345,7 @@ export class TauriTransport implements Transport {
   }
 
   forget(id: number): void {
+    this.waiting.delete(id);
     this.queue = this.queue.filter((up) => up.t !== 'req' || up.id !== id);
   }
 
@@ -316,6 +378,9 @@ export class TauriTransport implements Transport {
    */
   private async take(link: Link) {
     while (this.link === link) {
+      // eslint-disable-next-line no-await-in-loop
+      await this.untilNeeded();
+      if (this.link !== link) return;
       const url = `${this.base()}link/take?connection=${link.connection}&key=${encodeURIComponent(
         link.key
       )}&after=${this.received}`;
@@ -357,6 +422,8 @@ export class TauriTransport implements Transport {
       const number = taken.first + index;
       if (number <= this.received) return;
       this.received = number;
+      if (down.t === 'res') this.waiting.delete(down.id);
+      else if (down.t === 'end') this.calls.delete(down.sub);
       try {
         this.onMessage(down);
       } catch (error) {
@@ -470,6 +537,7 @@ export class TauriTransport implements Transport {
    */
   private fail(up: Up, message: string) {
     const unknown = message === 'unknown';
+    if (up.t === 'req') this.waiting.delete(up.id);
     const error = unknown
       ? {
           code: 'timeout' as const,

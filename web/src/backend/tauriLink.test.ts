@@ -66,7 +66,11 @@ class Host {
       : never
     : never;
 
+  /** Requests for messages made so far. */
+  taken = 0;
+
   fetch = (async (url: string, init?: RequestInit) => {
+    this.taken += 1;
     const after = Number(new URL(url).searchParams.get('after'));
     const how = this.takes.shift() ?? 'ok';
     if (how === 'gone') return new Response('"gone"', { status: 410 });
@@ -219,4 +223,45 @@ test('a lost connection connects again: what was not sent goes once, what may ha
     host.handled.map((up) => (up as { id: number }).id),
     [1, 2]
   );
+});
+
+test('a page in the background asks for nothing until it is shown or waits for an answer', async () => {
+  const host = new Host();
+  let hidden = true;
+  let shown: (() => void) | undefined;
+  const transport = new TauriTransport({
+    invoke: host.invoke,
+    fetch: host.fetch,
+    base: 'http://dirac-media.localhost/',
+    quietWhenHidden: true,
+    hidden: () => hidden,
+    onShown: (listener) => {
+      shown = listener;
+    },
+  });
+  opened.push(transport);
+  const received: Down[] = [];
+  transport.onMessage = (down) => received.push(down);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 100);
+  });
+  assert.equal(host.taken, 0);
+  // A command waits for its answer: the page asks, hidden or not.
+  transport.send(req(1));
+  await until(() => answered(received).length === 1);
+  // Its answer came: quiet again, while the backend goes on sending.
+  await new Promise((resolve) => {
+    setTimeout(resolve, 100);
+  });
+  const quiet = host.taken;
+  host.push({ t: 'event', kind: 'later', data: null } as unknown as Down);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 100);
+  });
+  assert.ok(host.taken <= quiet + 1);
+  assert.equal(received.length, 1);
+  // Shown again: what was kept arrives.
+  hidden = false;
+  shown?.();
+  await until(() => received.length === 2);
 });

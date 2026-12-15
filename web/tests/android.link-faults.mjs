@@ -457,7 +457,76 @@ if (FAULTS.includes('n')) {
   results.n = { roomOpenMs: times, messageDelayMs: delays, ...front, ...back };
   log('normal:', JSON.stringify(results.n));
 }
-for (const fault of FAULTS.filter((f) => f !== 'freeze' && f !== 'n')) {
+if (FAULTS.includes('idle')) {
+  // At rest: CPU ticks and context switches of the app's process and its
+  // webview's renderer, in front and in the background with the screen off.
+  const minutes = Number(process.env.LINK_IDLE_MIN ?? 10);
+  const runs = Number(process.env.LINK_IDLE_RUNS ?? 3);
+  const sample = () => {
+    const out = shell(
+      `for p in $(pidof ${pkg}) $(ps -A -o PID,NAME | grep sandboxed_process | awk '{print $1}'); do ` +
+        `t=$(cut -d')' -f2 /proc/$p/stat | awk '{print $12+$13}'); ` +
+        `c=$(cat /proc/$p/task/*/status 2>/dev/null | grep ctxt_switches | awk '{s+=$2} END {print s}'); ` +
+        `echo "$p $t $c"; done`
+    );
+    return Object.fromEntries(
+      out
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => {
+          const [p, t, c] = line.trim().split(/\s+/);
+          return [p, { ticks: Number(t), switches: Number(c) }];
+        })
+    );
+  };
+  const spent = (before, after) => {
+    const both = Object.keys(after).filter((p) => p in before);
+    return {
+      ticks: both.reduce((sum, p) => sum + after[p].ticks - before[p].ticks, 0),
+      switches: both.reduce((sum, p) => sum + after[p].switches - before[p].switches, 0),
+      processes: both.length,
+    };
+  };
+  await open(rooms['Fault idle']);
+  await loaded(rooms['Fault idle'], PATIENCE);
+  await sleep(30_000);
+  const idle = [];
+  for (let run = 0; run < runs; run += 1) {
+    let before = sample();
+    await sleep(minutes * 60_000);
+    const front = spent(before, sample());
+    shell('input keyevent KEYCODE_HOME');
+    await sleep(2_000);
+    shell('input keyevent KEYCODE_SLEEP');
+    await sleep(5_000);
+    before = sample();
+    // Messages that come while the app is away show when it is back.
+    const away = `while away ${run} ${Date.now()}`;
+    for (let n = 0; n < 3; n += 1) await other.send(rooms['Fault idle'], `${away} ${n}`);
+    await sleep(minutes * 60_000);
+    const back = spent(before, sample());
+    shell('input keyevent KEYCODE_WAKEUP');
+    shell('wm dismiss-keyguard');
+    shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+    await sleep(10_000);
+    const fine = await loaded(rooms['Fault idle'], 30_000)
+      .then(() =>
+        until(
+          'the messages sent while away',
+          () => page.evaluate((text) => document.body.innerText.includes(text), `${away} 2`),
+          30_000
+        )
+      )
+      .then(
+        () => true,
+        () => false
+      );
+    idle.push({ run, front, back, backAgain: fine });
+    log(`idle run ${run}:`, JSON.stringify(idle.at(-1)));
+  }
+  results.idle = idle;
+}
+for (const fault of FAULTS.filter((f) => f !== 'freeze' && f !== 'n' && f !== 'idle')) {
   const roomId = rooms[`Fault ${fault}`];
   // Start from a room that shows; the fault comes with the switch.
   const fine = await look(page).catch(() => undefined);
@@ -520,7 +589,7 @@ for (const fault of FAULTS.filter((f) => f !== 'freeze' && f !== 'n')) {
 }
 console.log(JSON.stringify(results, null, 2));
 writeFileSync(`${shots}/results.json`, JSON.stringify(results, null, 2));
-const faulted = Object.entries(results).filter(([f]) => f !== 'freeze' && f !== 'n');
+const faulted = Object.entries(results).filter(([f]) => !['freeze', 'n', 'idle'].includes(f));
 const failed = OLD
   ? faulted.filter(([, r]) => r.opened !== undefined || !r.faultMade)
   : faulted.filter(([, r]) => r.opened === undefined || r.opened > 35_000);
