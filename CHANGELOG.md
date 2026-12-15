@@ -4,11 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
-- Delete Account, at the end of Settings > Account, deletes the account whose settings are open on its homeserver, for good, after it says what happens and, if your homeserver asks for it, your password or your homeserver's sign-in. You can ask the homeserver to erase your messages too. Once the homeserver says the account is deleted, it is removed from this device, even if the app is closed meanwhile; other accounts stay signed in. If the homeserver's answer does not come, Dirac says that it does not know whether the account was deleted, and lets you check again or log in again to find out, before anything is removed. An account managed by a separate account service is deleted on that service's page, which Dirac opens.
-- Once sent, your password no longer stays in the field where Dirac asked for it.
 - Logging out or removing an account waits until the account has let go of its files before deleting them. Before, a removal that came while the account was still busy, more often on Windows, could stop with an error and was only finished at the next start.
-- Dirac sends your password or a login token to your homeserver only once, and never on to an address it is redirected to.
-- Signing in and registering say that you agree to Dirac's Terms of Use, with a link to them; Settings > About links to them too.
 - Logging out or removing an account deletes the drafts and the messages still waiting to be sent only once the account is really gone. Before, a logout that failed, or a page closed while it was under way, could lose them while the account stayed.
 - The choices under Videos in the media pre-fetch settings no longer touch each other, nor does the bar under Network limit.
 - Report User, beside Block User in a person's profile, sends a report about them to your homeserver's moderators, with your reason. A homeserver that does not take reports of users yet says so; you can still report one of their messages.
