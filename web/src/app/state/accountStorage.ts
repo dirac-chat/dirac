@@ -22,6 +22,8 @@ export const RAIL_COLLAPSED_KEY = 'dirac-rail-collapsed';
 export const accountStorageKeys = (account: string): string[] =>
   [
     'closedNavCategories',
+    // Whether its closed sections were read since Direct merged into Home.
+    'closedNavCategoriesMerged',
     'closedLobbyCategories',
     'navToActivePath',
     'openedSidebarFolder',
