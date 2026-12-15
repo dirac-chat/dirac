@@ -93,3 +93,49 @@ test('a hold the page missed the end of ends when its follower is set up again',
   stopAgain();
   assert.equal(isInstallingUpdate(), false);
 });
+
+test('the page lets its writes settle before it answers, with what was in hand at the hold', async () => {
+  const shell = app();
+  let inHand = false;
+  stops.push(followSendsInHand(() => inHand));
+  const order: string[] = [];
+  let settled: () => void = () => undefined;
+  stops.push(
+    followHold(
+      {
+        ...shell.events(),
+        answer: (now) => order.push(`answer ${now}`),
+        settle: () =>
+          new Promise<void>((resolve) => {
+            settled = () => {
+              order.push('settled');
+              resolve();
+            };
+          }),
+      },
+      () => undefined
+    )
+  );
+  shell.say(true);
+  inHand = true;
+  assert.deepEqual(order, [], 'answered before the writes settled');
+  settled();
+  await new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  assert.deepEqual(order, ['settled', 'answer false']);
+});
+
+test('a hold said again keeps submissions stopped past the limit', async () => {
+  const shell = app();
+  stops.push(followHold(shell.events(40), () => undefined));
+  shell.say(true);
+  for (let i = 0; i < 4; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 25);
+    });
+    shell.say(true);
+  }
+  assert.equal(isInstallingUpdate(), true, 'the renewed hold ran out');
+});

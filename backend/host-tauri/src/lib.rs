@@ -62,7 +62,7 @@ use std::{
 use dirac_core::{Backend, Connection, host::native::DirHost, protocol::Down};
 use dirac_protocol::{Up, media::FileRef};
 use tauri::{
-    Manager, RunEvent, Runtime, State, WindowEvent,
+    AppHandle, Manager, RunEvent, Runtime, State, WindowEvent,
     ipc::{Channel, InvokeBody, Request},
     plugin::{Builder, TauriPlugin},
 };
@@ -924,6 +924,50 @@ pub(crate) fn default_device_name() -> String {
 /// alike ([`dirac_core::runtime`]): owned here for the life of the process.
 static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
 
+/// Ends the backend as the app ends: what the page wrote is kept, a session
+/// renewal under way is let finish and be stored, and the syncs end their
+/// requests. Once only; after it the app must end. For the app's exit, and
+/// before anything else ends the process (an installer taking over).
+pub fn end<R: Runtime>(app: &AppHandle<R>) {
+    static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ENDED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    // What the page wrote just before its window closed is kept.
+    if !webview_storage::PAGE_WRITES.wait(std::time::Duration::from_secs(3)) {
+        tracing::warn!("a write of the page's storage was still under way as the app ended");
+    }
+    let Some(state) = app.try_state::<HostState>() else {
+        return;
+    };
+    if let Some(backend) = state.process.started().cloned() {
+        // A session renewal under way is let finish and be stored first,
+        // and none starts after it: the homeserver may already have spent
+        // the refresh token it carries.
+        let renewals = backend.clone();
+        let closing = tauri::async_runtime::spawn(async move {
+            renewals
+                .close_renewals_within(dirac_core::RENEWAL_PATIENCE)
+                .await
+        });
+        if !tauri::async_runtime::block_on(closing).unwrap_or(false) {
+            tracing::warn!("a session renewal was still under way as the app ended");
+        }
+        // The stores survive a hard stop; this only lets the syncs end their
+        // requests cleanly. On a worker, whose stack the backend's work
+        // fits, not on the thread that ends the app; dropped where it
+        // stands when the time is up.
+        let mut shutdown = tauri::async_runtime::spawn(async move { backend.shutdown().await });
+        tauri::async_runtime::block_on(async {
+            let in_time =
+                tokio::time::timeout(std::time::Duration::from_secs(2), &mut shutdown).await;
+            if in_time.is_err() {
+                shutdown.abort();
+            }
+        });
+    }
+}
+
 /// Where the app was started by itself as the worker that makes thumbnails
 /// (`dirac_core::prefetch::thumbnail`), runs that and ends the process.
 /// Called before anything else, so that nothing of the app has started: the
@@ -1224,43 +1268,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     None => dirac_core::set_in_background(background),
                 }
             }
-            RunEvent::Exit => {
-                // What the page wrote just before its window closed is kept.
-                if !webview_storage::PAGE_WRITES.wait(std::time::Duration::from_secs(3)) {
-                    tracing::warn!("a write of the page's storage was still under way as the app ended");
-                }
-                let state = app.state::<HostState>();
-                if let Some(backend) = state.process.started().cloned() {
-                    // A session renewal under way is let finish and be
-                    // stored first, and none starts after it: the homeserver
-                    // may already have spent the refresh token it carries.
-                    // The windows are gone meanwhile.
-                    let renewals = backend.clone();
-                    let closing = tauri::async_runtime::spawn(async move {
-                        renewals
-                            .close_renewals_within(dirac_core::RENEWAL_PATIENCE)
-                            .await
-                    });
-                    if !tauri::async_runtime::block_on(closing).unwrap_or(false) {
-                        tracing::warn!("a session renewal was still under way as the app ended");
-                    }
-                    // The stores survive a hard stop; this only lets the
-                    // syncs end their requests cleanly. On a worker, whose
-                    // stack the backend's work fits, not on the thread
-                    // that ends the app; dropped where it stands when the
-                    // time is up.
-                    let mut shutdown =
-                        tauri::async_runtime::spawn(async move { backend.shutdown().await });
-                    tauri::async_runtime::block_on(async {
-                        let in_time =
-                            tokio::time::timeout(std::time::Duration::from_secs(2), &mut shutdown)
-                                .await;
-                        if in_time.is_err() {
-                            shutdown.abort();
-                        }
-                    });
-                }
-            }
+            RunEvent::Exit => end(app),
             _ => {}
         })
         .build()

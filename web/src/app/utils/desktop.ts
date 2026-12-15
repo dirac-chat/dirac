@@ -7,6 +7,7 @@ import type { DownloadSaveMode } from '../state/downloads';
 import { followHold } from './updateHold';
 import type { RingRef } from '../../backend/protocol.gen';
 import { serverCalls } from '../../backend/serverHost';
+import { flushPageStorage } from '../../backend/pageStorage';
 
 export type DesktopSettings = {
   closeToTrayEnabled: boolean;
@@ -242,6 +243,9 @@ export const setSendsInHand = async (pending: boolean): Promise<void> => {
 };
 
 const updateInstallingEvent = 'update-installing';
+/** Longer than a draft takes to be kept after its last key. */
+const SETTLE_DRAFT_MS = 150;
+const SETTLE_LIMIT_MS = 1_500;
 
 export { followSendsInHand, isInstallingUpdate } from './updateHold';
 
@@ -263,6 +267,18 @@ export const followUpdateInstall = (onChange: (installing: boolean) => void): ((
       answer: (inHand) => {
         invoke('update_install_blocked', { inHand }).catch(() => undefined);
       },
+      // A draft is kept a moment after its last key (`LIVE_DRAFT_MS`), and
+      // the page's writes reach the app later still; the app waits a few
+      // seconds for the answer, so this one is bounded well within them.
+      settle: () =>
+        Promise.race([
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, SETTLE_DRAFT_MS);
+          }).then(flushPageStorage),
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, SETTLE_LIMIT_MS);
+          }),
+        ]),
     },
     onChange
   );

@@ -37,6 +37,10 @@ pub(crate) trait Steps {
     /// Tells the person that the update is not installed now, and when it
     /// comes: at the next start, offered again or already installed.
     fn postponed(&mut self, outcome: &Outcome);
+    /// Ends what the app must end in order before the installer takes it
+    /// over: the page's writes, a session renewal under way, the backend.
+    /// The app must end after it.
+    async fn end(&mut self);
     /// Installs the update. On Windows the installer closes the app.
     fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error>;
     fn restart(&mut self);
@@ -80,8 +84,13 @@ pub(crate) async fn install<S: Steps>(
         if !may_close(steps, &Outcome::Dropped).await {
             return Ok(Outcome::Dropped);
         }
+        // The installer ends the process without the app's own end: a
+        // session renewal cut off there, its token spent and not stored,
+        // would sign the person out.
+        steps.end().await;
         if let Err(error) = steps.install(bytes) {
-            steps.release_submissions();
+            // The backend has ended: the app starts again, as it was.
+            steps.restart();
             return Err(error);
         }
         return Ok(Outcome::Installing);
@@ -155,6 +164,10 @@ mod tests {
             self.answer
         }
 
+        async fn end(&mut self) {
+            self.steps.push("end");
+        }
+
         fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error> {
             assert_eq!(bytes, vec![1, 2, 3]);
             self.steps.push("install");
@@ -188,22 +201,26 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(run(&mut steps, true), Ok(Outcome::Installing));
-        assert_eq!(steps.steps, ["download", "hold", "ask", "install"]);
+        assert_eq!(steps.steps, ["download", "hold", "ask", "end", "install"]);
     }
 
     #[test]
     fn submissions_stay_stopped_until_the_installer_closes_the_app() {
         let mut steps = Recorded::default();
         assert_eq!(run(&mut steps, true), Ok(Outcome::Installing));
-        assert_eq!(steps.steps, ["download", "hold", "install"]);
+        assert_eq!(steps.steps, ["download", "hold", "end", "install"]);
 
-        // The installer could not be checked or started: the app goes on.
+        // The installer could not be checked or started: the app, its
+        // backend ended, starts again.
         let mut steps = Recorded {
             install_fails: true,
             ..Default::default()
         };
         assert_eq!(run(&mut steps, true), Err("could not unpack"));
-        assert_eq!(steps.steps, ["download", "hold", "install", "release"]);
+        assert_eq!(
+            steps.steps,
+            ["download", "hold", "end", "install", "restart"]
+        );
     }
 
     #[test]
@@ -258,7 +275,7 @@ mod tests {
     fn nothing_in_hand_installs_without_asking() {
         let mut steps = Recorded::default();
         assert_eq!(run(&mut steps, true), Ok(Outcome::Installing));
-        assert_eq!(steps.steps, ["download", "hold", "install"]);
+        assert_eq!(steps.steps, ["download", "hold", "end", "install"]);
 
         let mut steps = Recorded::default();
         assert_eq!(run(&mut steps, false), Ok(Outcome::Restarted));

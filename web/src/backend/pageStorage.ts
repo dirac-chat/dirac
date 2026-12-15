@@ -350,6 +350,17 @@ const install = (storage: Storage): void => {
  * as it is, and the start fails saying why (`pageStorageProblem`): trying
  * again starts the page anew.
  */
+let installed: BackendStorage | undefined;
+
+/**
+ * Sends what the page wrote and the backend does not have yet, for an end
+ * of the app the page does not see coming (an installer). Resolves when it
+ * is written, or at once when the page keeps its storage itself.
+ */
+export const flushPageStorage = async (): Promise<void> => {
+  await installed?.flush();
+};
+
 export const installPageStorage = async (): Promise<void> => {
   // As `nativeHostAvailable` tells, without loading the transport first.
   const native = !!(window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
@@ -397,6 +408,7 @@ export const installPageStorage = async (): Promise<void> => {
     setWriteProblem
   );
   install(asStorage(storage));
+  installed = storage;
   // A change made just before the window closes still goes out.
   window.addEventListener('pagehide', () => {
     storage.flush().catch(() => undefined);

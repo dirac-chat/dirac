@@ -302,6 +302,29 @@ pub async fn hold_submissions(app: &AppHandle) -> Option<bool> {
     answer
 }
 
+/// How often the hold is said again while it must last: the main window
+/// lets submissions go after a minute without a word (`updateHold.ts`).
+const HOLD_RENEWAL: Duration = Duration::from_secs(20);
+
+/// Keeps the windows holding submissions, saying the hold again now and
+/// then, until the value returned is dropped: for a question the person
+/// takes their time over, and for the app's end before an installer.
+pub fn keep_holding(app: &AppHandle) -> impl Drop {
+    struct Renewal(tauri::async_runtime::JoinHandle<()>);
+    impl Drop for Renewal {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let app = app.clone();
+    Renewal(tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(HOLD_RENEWAL).await;
+            let _ = app.emit(UPDATE_INSTALLING_EVENT, true);
+        }
+    }))
+}
+
 /// Tells the person that an update is not installed now, for the main
 /// window did not answer: on Windows it is offered again at the next start,
 /// elsewhere it is installed and takes effect then.

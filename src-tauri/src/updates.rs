@@ -476,7 +476,14 @@ impl update::Steps for AppUpdate {
     }
 
     async fn confirm(&mut self) -> bool {
+        let _held = desktop::keep_holding(&self.app);
         desktop::confirm_losing_sends(&self.app, desktop::Leave::Restart).await
+    }
+
+    async fn end(&mut self) {
+        let _held = desktop::keep_holding(&self.app);
+        let app = self.app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || dirac_host_tauri::end(&app)).await;
     }
 
     fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error> {

@@ -87,6 +87,11 @@ export type HoldEvents = {
   listen: (onHold: (holding: boolean) => void) => () => void;
   /** Tells the app that submissions stopped, with whether a message is in hand. */
   answer: (inHand: boolean) => void;
+  /**
+   * Lets what the page has just written reach the app before it answers:
+   * the app may end right after the answer.
+   */
+  settle?: () => Promise<void>;
   limitMs?: number;
 };
 
@@ -99,7 +104,7 @@ export type HoldEvents = {
  * good.
  */
 export const followHold = (
-  { listen, answer, limitMs = INSTALL_HOLD_LIMIT_MS }: HoldEvents,
+  { listen, answer, settle, limitMs = INSTALL_HOLD_LIMIT_MS }: HoldEvents,
   onChange: (installing: boolean) => void
 ): (() => void) => {
   const set = (now: boolean) => {
@@ -114,7 +119,15 @@ export const followHold = (
     set(holding);
     if (!holding) return;
     endTimer = setTimeout(() => set(false), limitMs);
-    answer(anySendsInHand());
+    // As it is now that submissions stopped.
+    const inHand = anySendsInHand();
+    if (!settle) {
+      answer(inHand);
+      return;
+    }
+    settle()
+      .catch(() => undefined)
+      .then(() => answer(inHand));
   });
   return () => {
     clearTimeout(endTimer);
