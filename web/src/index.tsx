@@ -4,14 +4,10 @@ import { whenStorageIsWhole } from './app/state/storageCopy';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { enableMapSet } from 'immer';
-import '@fontsource/inter/variable.css';
-import 'folds/dist/style.css';
 import { configClass, varsClass } from 'folds';
 
 enableMapSet();
 
-import './index.css';
-import './colors.css';
 import { trimTrailingSlash } from './app/utils/common';
 import { nativeHostAvailable } from './backend/tauriTransport';
 import { serverHostAvailable } from './backend/serverHost';

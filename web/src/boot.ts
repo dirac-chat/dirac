@@ -2,6 +2,16 @@
 // between starts comes from the app's backend (`backend/pageStorage.ts`) and
 // must be in place before any other module reads `localStorage`; everywhere
 // else the app starts at once.
+//
+// The base styles are imported here, in the entry, because only an entry's
+// styles are sure to come before all others: the build puts those of
+// `./index` in an order that what is loaded on demand changes. Of two equal
+// rules the later wins, so a base style that came late would take back what
+// the app's own styles set. `scripts/check-web-dist.mjs` checks the order.
+import '@fontsource/inter/variable.css';
+import 'folds/dist/style.css';
+import './index.css';
+import './colors.css';
 import { installPageStorage } from './backend/pageStorage';
 import { showStartWaitNotice } from './startWaitNotice';
 

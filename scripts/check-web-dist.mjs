@@ -12,7 +12,7 @@
 
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { frameScriptProblem, scriptElements } from '../web/element-call/frame-html.mjs';
 import { effectiveHeaders } from '../web/deploymentHeaders.mjs';
@@ -138,6 +138,36 @@ function scriptPolicyProblem(directory) {
   return undefined;
 }
 
+/** The rules of a stylesheet that are not inside another: selector and place. */
+const selectorsOf = (css) =>
+  [...css.matchAll(/([^{}]+)\{/g)].map((match) => ({ selector: match[1], at: match.index }));
+
+const classesIn = (selector) =>
+  [...selector.matchAll(/\.(-?[_a-zA-Z][\w-]*)/g)].map((match) => match[1]);
+
+/**
+ * Why a built stylesheet has its rules in the wrong order, or nothing: the
+ * component library's reset, which lets an element inherit its text color,
+ * must come before every style of the app's own. After one, it takes back
+ * what that style set, such as the black text of a highlighted search match.
+ * web/src/boot.ts imports the base styles for that.
+ */
+export function styleOrderProblem(css, library) {
+  const reset = library.match(/\.([\w-]+)\s*\{\s*color:\s*inherit;\s*font-family:\s*inherit/)?.[1];
+  if (!reset) return "The component library's reset was not found in its stylesheet.";
+  const ofLibrary = new Set(selectorsOf(library).flatMap(({ selector }) => classesIn(selector)));
+  const rules = selectorsOf(css);
+  const resetAt = rules.find(({ selector }) => selector.trim() === `.${reset}`)?.at;
+  if (resetAt === undefined) return "The component library's reset is missing from the styles.";
+  const early = rules.find(
+    ({ selector, at }) => at < resetAt && classesIn(selector).some((name) => !ofLibrary.has(name))
+  );
+  return early
+    ? `The style ${early.selector.trim()} comes before the component library's reset, which ` +
+        'overrides it: web/src/boot.ts must import the base styles.'
+    : undefined;
+}
+
 export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
   const files = existsSync(directory) ? filesBySize(directory) : [];
   if (files.length === 0)
@@ -153,6 +183,18 @@ export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
   if (frameError) throw new Error(frameError);
   const scriptError = scriptPolicyProblem(directory);
   if (scriptError) throw new Error(scriptError);
+  // The page links its entry's styles; a chunk's are added after them.
+  const linked = readFileSync(join(directory, 'index.html'), 'utf8');
+  const styles = files
+    .filter(({ path }) => dirname(path) === 'assets' && path.endsWith('.css'))
+    .map(({ path }) => ({ path, first: linked.includes(`assets/${basename(path)}"`) }))
+    .sort((a, b) => Number(b.first) - Number(a.first));
+  if (styles.length > 0) {
+    const library = readFileSync(join(repoRoot, 'web/folds/dist/style.css'), 'utf8');
+    const css = styles.map(({ path }) => readFileSync(join(directory, path), 'utf8')).join('\n');
+    const orderError = styleOrderProblem(css, library);
+    if (orderError) throw new Error(orderError);
+  }
   return largest(files);
 }
 

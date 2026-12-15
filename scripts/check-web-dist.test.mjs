@@ -13,6 +13,7 @@ import {
   largest,
   MiB,
   sizeProblem,
+  styleOrderProblem,
 } from './check-web-dist.mjs';
 import { withLegacyJwt } from '../web/element-call/inject.mjs';
 
@@ -393,4 +394,17 @@ test("Element Call's frame loads Dirac's script for older call services before i
   const config = readFileSync(new URL('../web/vite.config.js', import.meta.url), 'utf8');
   assert.match(config, /transform: withLegacyJwt/);
   assert.match(config, /'element-call\/legacy-jwt\.js'/);
+});
+
+test("the component library's reset comes before every style of the app's own", () => {
+  const library =
+    ':root {\n  --a: #fff;\n}\n.button {\n  color: red;\n}\n' +
+    '.reset {\n  color: inherit;\n  font-family: inherit;\n}\n';
+  const font = '@font-face{font-family:A;src:url(/a.woff2)}';
+  const reset = '.button{color:red}.reset{color:inherit;font-family:inherit}';
+  const own = '.match{color:#000;background-color:#ff0}';
+  assert.equal(styleOrderProblem(font + reset + own, library), undefined);
+  assert.match(styleOrderProblem(font + own + reset, library), /^The style \.match comes before/);
+  assert.match(styleOrderProblem(own, library), /missing from the styles/);
+  assert.match(styleOrderProblem(reset, ''), /not found in its stylesheet/);
 });
