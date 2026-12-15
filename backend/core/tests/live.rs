@@ -11251,6 +11251,11 @@ struct RoomListRule {
     /// next one once it applied that answer.
     lists: std::sync::atomic::AtomicUsize,
     injected_at: std::sync::atomic::AtomicUsize,
+    /// The newest request sent from each position of the room list (by
+    /// connection and position), numbered by `lists`: the client sends one
+    /// again whenever what it asks for changes, and gives up the one before,
+    /// also while its answer is still on its way.
+    newest: std::sync::Mutex<std::collections::HashMap<String, usize>>,
 }
 
 /// Whether these events include the account's own join.
@@ -11480,7 +11485,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
             {
                 return Verdict::Forward;
             }
-            rule.lists.fetch_add(1, SeqCst);
+            let sent = rule.lists.fetch_add(1, SeqCst);
             // The same request sent again (the same connection, from the
             // same position) while an answer to it is held takes that
             // answer.
@@ -11492,6 +11497,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                     .find(|part| part.starts_with("pos="))
                     .unwrap_or("no position")
             );
+            rule.newest.lock().unwrap().insert(request.clone(), sent);
             if let Some(verdict) = syncs.resent(&request) {
                 return verdict;
             }
@@ -11520,6 +11526,12 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                                 invitations.insert(room_id.clone(), entry.clone());
                             }
                         }
+                    }
+                    // An answer the client gave up (it sent the request again
+                    // before this came) goes nowhere: holding or changing it
+                    // would let the answer to the one sent again past as it is.
+                    if rule.newest.lock().unwrap().get(&request) != Some(&sent) {
+                        return (status, body);
                     }
                     let WatchedRoom { id: room, update } = rule.room.lock().unwrap().clone();
                     if rule.inject_invitation.swap(false, SeqCst) {
