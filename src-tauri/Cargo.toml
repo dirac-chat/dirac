@@ -77,8 +77,11 @@ gtk = "0.18"
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
 # UI_Notifications and the XML for the app's own notifications
-# (src/windows_notifications.rs), whose pictures the PNG encoder writes.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Registry", "Data_Xml_Dom", "Foundation_Collections", "UI_Notifications"] }
+# (src/windows_notifications.rs), whose pictures the PNG encoder writes;
+# Com and Win32_UI_Notifications for the COM class that takes clicks on
+# them, which `windows-core`'s `implement` builds.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Notifications", "Data_Xml_Dom", "Foundation_Collections", "UI_Notifications"] }
+windows-core = "0.62"
 png = "0.18"
 base64 = "0.23"
 tokio = { version = "1", features = ["sync", "time"] }

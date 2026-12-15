@@ -13,9 +13,16 @@
 //! the user's settings for that ID.
 //!
 //! A toast's tag says what it stands for ([`Key`]): a newer one takes the
-//! place of the one before. Windows tells a click to the process that showed
-//! the toast and to no other, so none outlives the app: what stands goes as
-//! the app ends ([`clear`]), and at the next start what a crash left.
+//! place of the one before. None outlives the app: what stands goes as the
+//! app ends ([`clear`]), and at the next start what a crash left.
+//!
+//! Windows tells a click on a toast to the app's own COM class
+//! ([`Activator`]), named beside the ID, as well as to the toast's
+//! `Activated` handler. Only through the class may the app put its window in
+//! front: the click went to the shell, which refuses the foreground to
+//! anyone else, and the window stayed behind the one in front, its taskbar
+//! button flashing. For a click on a toast a crash left, Windows starts the
+//! app.
 
 use std::{
     collections::HashMap,
@@ -31,10 +38,25 @@ use dirac_host_tauri::notifier::{
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
 use windows::{
-    core::{Result as WindowsResult, HSTRING},
+    core::{
+        implement, IUnknown, Interface, Ref, Result as WindowsResult, BOOL, GUID, HSTRING, PCWSTR,
+    },
     Data::Xml::Dom::XmlDocument,
     Foundation::TypedEventHandler,
-    Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ},
+    Win32::{
+        Foundation::CLASS_E_NOAGGREGATION,
+        System::{
+            Com::{
+                CoRegisterClassObject, IClassFactory, IClassFactory_Impl, CLSCTX_LOCAL_SERVER,
+                REGCLS_MULTIPLEUSE,
+            },
+            Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ},
+        },
+        UI::Notifications::{
+            INotificationActivationCallback, INotificationActivationCallback_Impl,
+            NOTIFICATION_USER_INPUT_DATA,
+        },
+    },
     UI::Notifications::{NotificationSetting, ToastNotification, ToastNotificationManager},
 };
 
@@ -93,8 +115,10 @@ fn content(key: &Key, said: &Said, picture: Option<&Path>) -> String {
     } else {
         ""
     };
+    // The tag, for the app's COM class.
+    let launch = tag(key);
     format!(
-        "<toast{duration}><visual><binding template=\"ToastGeneric\">\
+        "<toast launch=\"{launch}\"{duration}><visual><binding template=\"ToastGeneric\">\
          <text>{}</text><text>{}</text>{image}</binding></visual>\
          <audio silent=\"true\"/></toast>",
         escaped(&said.title),
@@ -104,19 +128,29 @@ fn content(key: &Key, said: &Said, picture: Option<&Path>) -> String {
 
 /// Tells Windows the app's name and icon for `app_id`.
 fn register(app_id: &str, name: &str, icon: &Path) -> WindowsResult<()> {
-    let key = HSTRING::from(format!(r"Software\Classes\AppUserModelId\{app_id}"));
-    for (value, data) in [
-        ("DisplayName", HSTRING::from(name)),
-        ("IconUri", HSTRING::from(icon)),
-    ] {
+    let key = format!(r"Software\Classes\AppUserModelId\{app_id}");
+    set_values(
+        &key,
+        &[("DisplayName", name.into()), ("IconUri", icon.into())],
+    )
+}
+
+/// Writes string values under `key` in the user's registry; `""` names
+/// the key's default value.
+fn set_values(key: &str, values: &[(&str, HSTRING)]) -> WindowsResult<()> {
+    let key = HSTRING::from(key);
+    for (value, data) in values {
         // With the zero at the end.
         let bytes = (data.len() as u32 + 1) * 2;
-        // SAFETY: both strings end in a zero, and outlive the call.
+        let value = (!value.is_empty()).then(|| HSTRING::from(*value));
+        // SAFETY: the strings end in a zero, and outlive the call.
         unsafe {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
                 &key,
-                &HSTRING::from(value),
+                value
+                    .as_ref()
+                    .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr())),
                 REG_SZ.0,
                 Some(data.as_ptr().cast()),
                 bytes,
@@ -125,6 +159,101 @@ fn register(app_id: &str, name: &str, icon: &Path) -> WindowsResult<()> {
         .ok()?;
     }
     Ok(())
+}
+
+/// The app's COM class for clicks on its toasts: the same for an ID at
+/// every start.
+fn activator_class(app_id: &str) -> GUID {
+    let fnv = |seed: u64| {
+        app_id.bytes().fold(seed, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        })
+    };
+    let value =
+        (u128::from(fnv(0xcbf2_9ce4_8422_2325)) << 64) | u128::from(fnv(0x8422_2325_cbf2_9ce4));
+    // A GUID of version 8, which is the maker's own.
+    let value = (value & !(0xf << 76) & !(0x3 << 62)) | (0x8 << 76) | (0x2 << 62);
+    GUID::from_u128(value)
+}
+
+/// Names the app's COM class beside `app_id`, which Windows starts the
+/// app by for a click when it does not run.
+fn register_activator(app_id: &str, class: &GUID) -> WindowsResult<()> {
+    let class = format!("{{{class:?}}}");
+    let program = std::env::current_exe().map_err(|error| {
+        windows::core::Error::new(windows::core::HRESULT(-1), error.to_string())
+    })?;
+    set_values(
+        &format!(r"Software\Classes\CLSID\{class}\LocalServer32"),
+        &[("", format!("\"{}\"", program.display()).into())],
+    )?;
+    set_values(
+        &format!(r"Software\Classes\AppUserModelId\{app_id}"),
+        &[("CustomActivator", class.into())],
+    )
+}
+
+/// Takes a click on one of the app's toasts, which Windows names by its
+/// `launch`, the tag. Windows calls it on the thread that registered it,
+/// the main thread, and lets the app take the foreground meanwhile.
+#[implement(INotificationActivationCallback)]
+struct Activator(Arc<dyn Fn(&str) + Send + Sync>);
+
+impl INotificationActivationCallback_Impl for Activator_Impl {
+    fn Activate(
+        &self,
+        _app_id: &PCWSTR,
+        launch: &PCWSTR,
+        _data: *const NOTIFICATION_USER_INPUT_DATA,
+        _count: u32,
+    ) -> WindowsResult<()> {
+        // SAFETY: Windows passes a string that ends in a zero, or none.
+        let launch = (!launch.is_null())
+            .then(|| unsafe { launch.to_string() }.ok())
+            .flatten()
+            .unwrap_or_default();
+        (self.0)(&launch);
+        Ok(())
+    }
+}
+
+#[implement(IClassFactory)]
+struct ActivatorFactory(Arc<dyn Fn(&str) + Send + Sync>);
+
+impl IClassFactory_Impl for ActivatorFactory_Impl {
+    fn CreateInstance(
+        &self,
+        outer: Ref<IUnknown>,
+        iid: *const GUID,
+        object: *mut *mut std::ffi::c_void,
+    ) -> WindowsResult<()> {
+        if object.is_null() {
+            return Err(windows::Win32::Foundation::E_POINTER.into());
+        }
+        // SAFETY: checked above.
+        unsafe { *object = std::ptr::null_mut() };
+        if !outer.is_null() {
+            return Err(CLASS_E_NOAGGREGATION.into());
+        }
+        let activator: INotificationActivationCallback = Activator(self.0.clone()).into();
+        // SAFETY: `iid` and `object` come from COM as they should.
+        unsafe { activator.query(iid, object) }.ok()
+    }
+
+    fn LockServer(&self, _lock: BOOL) -> WindowsResult<()> {
+        Ok(())
+    }
+}
+
+/// Registers the app's COM class for clicks on its toasts, for as long as
+/// the app runs. On the main thread, whose window messages bring the calls.
+fn start_activator(app_id: &str, clicked: Arc<dyn Fn(&str) + Send + Sync>) -> WindowsResult<()> {
+    let class = activator_class(app_id);
+    let factory: IClassFactory = ActivatorFactory(clicked).into();
+    // SAFETY: COM runs on this thread (tao's `OleInitialize`); the
+    // registration lasts until the process ends.
+    unsafe { CoRegisterClassObject(&class, &factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE) }?;
+    register_activator(app_id, &class)
 }
 
 /// Runs `call`, which asks Windows something, off the async runtime.
@@ -183,8 +312,8 @@ fn remove(app_id: &str, gone: Vec<(HSTRING, Toast)>) -> WindowsResult<()> {
     Ok(())
 }
 
-/// Takes away every notification as the app ends: nobody would answer a
-/// click on one.
+/// Takes away every notification as the app ends: a click on one would
+/// start the app again.
 pub fn clear(app: &AppHandle) {
     if let Err(error) = clear_all(&app.config().identifier) {
         eprintln!("notifications were not cleared: {error}");
@@ -256,6 +385,28 @@ pub fn start(app: &AppHandle) {
             }
         }),
     });
+    let (activated, toasts, on_click) =
+        (app.clone(), output.toasts.clone(), output.on_click.clone());
+    let clicked = Arc::new(move |launch: &str| {
+        let toast = {
+            let mut toasts = toasts.lock().unwrap();
+            let key = toasts.keys().find(|key| tag(key) == launch).cloned();
+            key.and_then(|key| toasts.remove_entry(&key))
+        };
+        match toast {
+            Some((key, toast)) => on_click(&key, Some(&toast.said)),
+            // Taken already, or one a crash left: Windows lets the app in
+            // front only now.
+            None => {
+                if let Err(error) = crate::desktop::surface_main_window(&activated) {
+                    eprintln!("failed to show the main window for a notification: {error}");
+                }
+            }
+        }
+    });
+    if let Err(error) = start_activator(&config.identifier, clicked) {
+        eprintln!("clicks on notifications will not bring the window in front: {error}");
+    }
     app.manage(output.clone());
     let notifier = Notifier::new(output, Trigger::Page, None);
     app.manage(notifier.clone());
@@ -439,9 +590,13 @@ impl WindowsNotifications {
                 Ok(())
             }))?;
             let (clicked, standing) = (key.clone(), toasts.clone());
+            // Windows calls the app's COM class too: whichever comes first
+            // takes the toast.
             toast.Activated(&TypedEventHandler::new(move |_, _| {
                 let toast = standing.lock().unwrap().remove(&clicked);
-                on_click(&clicked, toast.as_ref().map(|toast| &toast.said));
+                if let Some(toast) = toast {
+                    on_click(&clicked, Some(&toast.said));
+                }
                 Ok(())
             }))?;
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(&*app_id))?
@@ -508,11 +663,23 @@ mod tests {
         assert!(xml.contains("a%20picture.png"));
         assert!(xml.contains("<audio silent=\"true\"/>"));
         assert!(!xml.contains("duration"));
-        let call = Key::Call {
+        let call_key = Key::Call {
             account: "@ana:example.org".into(),
             call: "!a|@bo:example.org|PHONE".into(),
         };
-        assert!(content(&call, &said, None).starts_with("<toast duration=\"long\">"));
+        let call = content(&call_key, &said, None);
+        assert!(call.starts_with(&format!(
+            "<toast launch=\"{}\" duration=\"long\">",
+            tag(&call_key)
+        )));
+    }
+
+    /// Windows keeps the class in the user's registry, so it stays as it is.
+    #[test]
+    fn the_class_for_clicks_stays_the_same() {
+        let class = activator_class("chat.dirac.dev");
+        assert_eq!(format!("{class:?}"), "1744A531-416D-8623-AC6B-7A956E95ED2A");
+        assert_ne!(activator_class("chat.dirac"), class);
     }
 
     /// Against Windows itself, whose notification center lists what the app
