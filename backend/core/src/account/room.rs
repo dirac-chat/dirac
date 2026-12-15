@@ -510,7 +510,31 @@ fn state_event_of(event: &Value) -> Option<RoomStateEvent> {
     })
 }
 
-async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomDetails {
+/// How long the room's details wait for the place of the fully-read marker.
+const MARKER_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Where the fully-read marker `marker` lies in the room's own timeline
+/// (`unread::jump_target`), or None when that is not known within
+/// `MARKER_WAIT`: the room's event cache can wait behind other rooms' work,
+/// and the rest of the details never waits for it.
+async fn placed_marker(room: &Room, marker: OwnedEventId) -> Option<Option<OwnedEventId>> {
+    let place = async {
+        match crate::util::room_event_cache(room).await {
+            Some((cache, _handles)) => unread::jump_target(room, &cache, Some(marker)).await,
+            None => Some(marker),
+        }
+    };
+    let wait = matrix_sdk::sleep::sleep(MARKER_WAIT);
+    futures_util::pin_mut!(place, wait);
+    match futures_util::future::select(place, wait).await {
+        futures_util::future::Either::Left((placed, _)) => Some(placed),
+        futures_util::future::Either::Right(_) => None,
+    }
+}
+
+/// The room's details, and whether the place of its fully-read marker is
+/// still to be found: until it is, the read receipt stands in for it.
+async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> (RoomDetails, bool) {
     let power_levels = match room
         .get_state_event(StateEventType::RoomPowerLevels, "")
         .await
@@ -530,12 +554,19 @@ async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomDetails {
         _ => None,
     };
     // Without a marker, the read receipt (`unread::jump_target`).
-    let fully_read_event_id = match crate::util::room_event_cache(room).await {
-        Some((cache, _handles)) => unread::jump_target(room, &cache, fully_read).await,
-        None => fully_read.or_else(|| room.read_receipts().latest_active.map(|r| r.event_id)),
-    }
-    .map(|marker| marker.to_string());
-    RoomDetails {
+    let receipt = || room.read_receipts().latest_active.map(|r| r.event_id);
+    let (fully_read_event_id, unplaced) = match fully_read {
+        None => (receipt(), false),
+        Some(marker) => match placed_marker(room, marker).await {
+            Some(placed) => (placed, false),
+            None => {
+                tracing::warn!(room = %room.room_id(), "the fully-read marker's place is not known yet");
+                (receipt(), true)
+            }
+        },
+    };
+    let fully_read_event_id = fully_read_event_id.map(|marker| marker.to_string());
+    let details = RoomDetails {
         summary: summarize(room, rules, book).await,
         alt_aliases: room.alt_aliases().iter().map(|a| a.to_string()).collect(),
         version: room.version().map(|v| v.to_string()),
@@ -565,7 +596,8 @@ async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomDetails {
             .collect(),
         fully_read_event_id,
         members_loaded: room.are_members_synced(),
-    }
+    };
+    (details, unplaced)
 }
 
 impl Active {
@@ -586,10 +618,22 @@ impl Active {
         futures_util::pin_mut!(changes);
         let mut last = None;
         loop {
-            let details = details(&room, &self.rules(), &self.book).await;
+            let (details, unplaced) = details(&room, &self.rules(), &self.book).await;
             if last.as_ref() != Some(&details) {
                 emitter.snap(&details);
                 last = Some(details);
+            }
+            if unplaced {
+                // Look for the marker's place again soon, change or not.
+                let next = changes.next();
+                let soon = matrix_sdk::sleep::sleep(MARKER_WAIT);
+                futures_util::pin_mut!(soon);
+                if let futures_util::future::Either::Left((None, _)) =
+                    futures_util::future::select(next, soon).await
+                {
+                    return Ok(());
+                }
+                continue;
             }
             if changes.next().await.is_none() {
                 return Ok(());

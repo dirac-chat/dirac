@@ -1381,8 +1381,7 @@ impl Active {
         if matches!(focus, Focus::Live) {
             drop(self.client.hold_applied_sync().await);
         }
-        let mut built = self.timelines.built.lock().await;
-        if let Some(timeline) = find(&mut built) {
+        if let Some(timeline) = find(&mut *self.timelines.built.lock().await) {
             return Ok(timeline);
         }
 
@@ -1417,8 +1416,16 @@ impl Active {
         if show_hidden {
             builder = builder.event_filter(|_, _| true);
         }
+        // Built with the timelines unlocked: an event's timeline asks the
+        // homeserver, which can take minutes on a bad connection, and every
+        // other room's timeline would wait for it.
         let timeline = Arc::new(builder.build().await.context("opening the timeline")?);
 
+        let mut built = self.timelines.built.lock().await;
+        // Built meanwhile by another caller: theirs is the one kept.
+        if let Some(timeline) = find(&mut built) {
+            return Ok(timeline);
+        }
         built.push_back((
             Key {
                 room_id,
