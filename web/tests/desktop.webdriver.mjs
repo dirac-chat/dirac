@@ -495,6 +495,28 @@ const run = async () => {
   `);
   assert.equal(workers, 0, 'a service worker is registered');
 
+  // The page's policy leaves inline styles alone. A srcdoc frame takes it
+  // over, as the players of link preview videos do, and libraries add
+  // <style> elements of their own (vaul's drawers): with a style-src nonce,
+  // which Tauri once added for index.html's own <style>, both were refused
+  // (a refused element has no sheet) and the players showed a corner of
+  // their video.
+  const styles = await session.executeAsync(`
+    const done = arguments[arguments.length - 1];
+    const refused = Array.from(document.querySelectorAll('style'))
+      .filter((style) => !style.sheet)
+      .map((style) => (style.textContent || '').slice(0, 80));
+    const frame = document.createElement('iframe');
+    frame.srcdoc = '<!doctype html><style>body { margin: 0; background-color: #000; }</style>';
+    frame.onload = () => {
+      const body = getComputedStyle(frame.contentDocument.body);
+      done({ refused, frame: [body.backgroundColor, body.margin] });
+      frame.remove();
+    };
+    document.body.append(frame);
+  `);
+  assert.deepEqual(styles, { refused: [], frame: ['rgb(0, 0, 0)', '0px'] });
+
   // Login through the native backend.
   // The app opens on the default homeserver's page first; the form must be
   // the one of the homeserver under test before anything is typed.
