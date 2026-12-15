@@ -317,10 +317,13 @@ const run = async (page) => {
     await touch('touchEnd', []);
     await page.getByText('Mark as Read', { exact: true }).first().waitFor(PATIENCE);
     await page.keyboard.press('Escape');
-    await page.getByText('Mark as Read', { exact: true }).first().waitFor({
-      ...PATIENCE,
-      state: 'detached',
-    });
+    await page
+      .getByText('Mark as Read', { exact: true })
+      .first()
+      .waitFor({
+        ...PATIENCE,
+        state: 'detached',
+      });
   }
   console.log("CASE a long press let go on an account's picture opens its menu: pass");
 
