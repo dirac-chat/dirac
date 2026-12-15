@@ -2107,6 +2107,11 @@ async fn a_push_of_a_count_that_hangs_holds_up_no_message() {
         high_priority: false,
     };
     for unread in [0, 2] {
+        // Written before the count comes: the count gives up after its own
+        // time limit, and the message must be told within it to show that it
+        // did not wait for the count, however long the sending took.
+        let body = format!("behind a count of {unread}");
+        let id = send(&mut sender_ui, &kim, &room, text(&body)).await;
         *held.lock().unwrap() = Held {
             armed: true,
             connection: None,
@@ -2120,8 +2125,6 @@ async fn a_push_of_a_count_that_hangs_holds_up_no_message() {
             assert!(asked.elapsed() < std::time::Duration::from_secs(10));
             ui.pump(std::time::Duration::from_millis(20)).await;
         }
-        let body = format!("behind a count of {unread}");
-        let id = send(&mut sender_ui, &kim, &room, text(&body)).await;
         assert_eq!(
             push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, &room, &id)).await,
             PushOutcome::Notified
