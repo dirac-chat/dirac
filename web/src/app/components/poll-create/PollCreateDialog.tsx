@@ -173,6 +173,8 @@ type PollCreateDialogProps = {
   focus: Focus;
   showHidden: boolean;
   onClose: () => void;
+  /** A new poll was sent (not a change of one). */
+  onSent?: () => void;
   /**
    * When set, the dialog changes this poll that was sent, showing what it
    * asks now: the content of its latest edit. The backend refuses the
@@ -189,6 +191,7 @@ export function PollCreateDialog({
   focus,
   showHidden,
   onClose,
+  onSent,
   edit,
 }: PollCreateDialogProps) {
   const command = useCommand();
@@ -328,6 +331,7 @@ export function PollCreateDialog({
         content: event.content as JsonValue,
       });
       onClose();
+      if (!edit) onSent?.();
     } catch (error) {
       // What was written stays, with why it wasn't sent: the poll ended or
       // someone voted while the dialog was open, or sending was refused.

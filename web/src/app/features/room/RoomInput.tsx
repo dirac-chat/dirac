@@ -1569,6 +1569,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             focus={focus}
             showHidden={showHidden}
             onClose={() => setPollDialog(false)}
+            // A poll made in a thread goes to the room, not to what is shown.
+            onSent={focus.t === 'thread' ? undefined : () => onSent?.()}
           />
         )}
         {autocompleteQuery?.prefix === AutocompletePrefix.Command && (

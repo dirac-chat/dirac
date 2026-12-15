@@ -930,6 +930,11 @@ const dismissedUnread = new Map<string, string>();
 
 export type RoomTimelineHandle = {
   restoreAfterResize: () => void;
+  /**
+   * The user sent a message to what this timeline shows: the view goes to
+   * the newest messages, as Jump to Latest takes it there.
+   */
+  showSent: () => void;
 };
 
 export type TimelineLiveHandoff = {
@@ -2031,7 +2036,6 @@ export function RoomTimeline({
     recordAnchor();
     scheduleMarkRead();
   }, [placeLinked, restorePosition, joinLiveAtEnd, recordAnchor, scheduleMarkRead]);
-  useImperativeHandle(ref, () => ({ restoreAfterResize }), [restoreAfterResize]);
 
   // Images, previews and the composer change heights without a render here.
   useEffect(() => {
@@ -2071,19 +2075,25 @@ export function RoomTimeline({
     checkLoadOlder();
   }, [status, rows.length, loadingBack, checkLoadOlder, loadOlder, loadNewer]);
 
-  const handleJumpToLatest = () => {
+  const handleJumpToLatest = useCallback(() => {
     if (!live) {
       onJump(undefined);
       return;
     }
     const scroll = scrollRef.current;
     eventAnchorRef.current = undefined;
+    // A "New Messages" line still to be placed no longer moves the view.
+    lineOwedRef.current = undefined;
     setFollowingState(true);
     setHighlight(undefined);
     if (scroll) pinToBottom(scroll);
     // The event the address named has been left behind.
     if (eventId) onJump(undefined);
-  };
+  }, [live, onJump, setFollowingState, pinToBottom, eventId]);
+  useImperativeHandle(ref, () => ({ restoreAfterResize, showSent: handleJumpToLatest }), [
+    restoreAfterResize,
+    handleJumpToLatest,
+  ]);
 
   // ---- reading
 

@@ -205,6 +205,10 @@ export function RoomView({
         handleOpenThread(targetThreadId);
       } else if (!threadRootId && (aroundEventId || eventId)) {
         handleJump(undefined);
+      } else {
+        // Sent to what is shown, scrolled up or opened at the "New Messages"
+        // line: the view goes to the newest messages, where it is.
+        timelineRef.current?.showSent();
       }
     },
     [threadRootId, aroundEventId, eventId, handleOpenThread, handleJump]

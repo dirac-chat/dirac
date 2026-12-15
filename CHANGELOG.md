@@ -5,6 +5,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - Search matches are readable again: black text on yellow. 2.0.0-alpha.6 showed them in light text on yellow. It also took away the line beside quotes, the font and frame of code, the indentation of lists, the outline of mentions and the size of custom emoji in messages; they are back.
+- Sending a message, a reply, a file, a sticker or a poll takes the room or thread to its newest messages, with what you sent in view, also when the room opened at its "New Messages" line or you had scrolled up. Before, the view stayed where it was, so your message and the answers to it arrived out of sight and the room was not marked as read.
 - The search beside a room stays as it is while you write: your words, the results and your place in them. Before, after you opened a result, sending a message, "Jump to Latest", leaving a thread or opening a pinned message in that room closed the search, and opening a thread took its list back to the top.
 - The emoji and sticker pickers, the emoji suggestions while you type and the quick reactions always show their pictures, also with "Disable Media Auto Load" on. Before, they showed only names there, and nothing could load them.
 - With "Disable Media Auto Load" on, the desktop app shows the custom emoji and stickers in messages and reactions that it already has on your device, also after a restart. Before, it forgot them each time it started.
