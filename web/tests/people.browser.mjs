@@ -37,6 +37,8 @@ const MOVED = `${'We moved next door, where there is more room for everyone. '.r
 
 const errors = [];
 const consoleLines = [];
+/** What the homeserver did with the report of a user: `taken` or `unsupported`. */
+let userReport;
 
 const run = async (page, restore) => {
   const me = await device(homeserver, accounts[0]);
@@ -236,6 +238,25 @@ const run = async (page, restore) => {
     .click();
   const profile = page.getByTestId('user-profile');
   await profile.waitFor(PATIENCE);
+  // Reporting the user first: the report reaches the homeserver, or the
+  // dialog says the homeserver does not take reports of users. Closing the
+  // dialog leaves the profile open.
+  await profile.getByRole('button', { name: 'User options' }).click();
+  await page.getByRole('button', { name: 'Report User' }).click();
+  const reportDialog = page
+    .locator('form')
+    .filter({ has: page.locator('input[name="reasonInput"]') });
+  await reportDialog.locator('input[name="reasonInput"]').fill('Noise over the fence at night');
+  await reportDialog.getByRole('button', { name: 'Report', exact: true }).click();
+  const reported = page.getByText('User has been reported to your homeserver.');
+  const unsupported = page.getByText('Your homeserver does not take reports of users.', {
+    exact: false,
+  });
+  await reported.or(unsupported).waitFor(PATIENCE);
+  userReport = (await reported.isVisible()) ? 'taken' : 'unsupported';
+  await page.keyboard.press('Escape');
+  await reportDialog.waitFor({ state: 'detached', ...PATIENCE });
+  await profile.waitFor(PATIENCE);
   await profile.getByRole('button', { name: 'User options' }).click();
   await page.getByRole('button', { name: 'Block User' }).click();
   await eventually(async () => {
@@ -291,6 +312,7 @@ try {
       convertToDm: true,
       removed: true,
       upgrade: true,
+      userReport,
       block: true,
     })
   );

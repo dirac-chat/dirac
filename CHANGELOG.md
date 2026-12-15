@@ -5,6 +5,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - The choices under Videos in the media pre-fetch settings no longer touch each other, nor does the bar under Network limit.
+- Report User, beside Block User in a person's profile, sends a report about them to your homeserver's moderators, with your reason. A homeserver that does not take reports of users yet says so; you can still report one of their messages.
 
 ## [v2.0.0-alpha.7] - 2026-12-14
 

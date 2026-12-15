@@ -47,6 +47,13 @@ import {
 import { useIsMediaHidden, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { PopOut } from '../popout';
+import { DrawerOrModal } from '../drawer/DrawerOrModal';
+import {
+  drawerAwareAllowOutsideClick,
+  drawerAwareClickOutsideDeactivates,
+} from '../drawer/focusTrap';
+import { ReportViewer } from '../report-viewer/ReportViewer';
+import { userReportFailure } from './userReport';
 
 export function ServerChip({ server }: { server: string }) {
   const myServer = getMxIdServer(useAccount());
@@ -450,9 +457,48 @@ export function IgnoredUserAlert() {
   );
 }
 
+function UserReport({ userId, requestClose }: { userId: string; requestClose: () => void }) {
+  const command = useCommand();
+  const send = useCallback(
+    (reason: string) =>
+      command('raw.request', {
+        method: 'POST',
+        path: `/_matrix/client/v3/users/${encodeURIComponent(userId)}/report`,
+        body: { reason },
+      }),
+    [command, userId]
+  );
+  return (
+    <DrawerOrModal
+      open
+      dialog
+      scope="user-report"
+      label="Report User"
+      requestClose={requestClose}
+      focusTrapOptions={{
+        initialFocus: false,
+        onDeactivate: requestClose,
+        clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+        allowOutsideClick: drawerAwareAllowOutsideClick,
+        escapeDeactivates: stopPropagation,
+      }}
+    >
+      <ReportViewer
+        title="Report User"
+        description="Report this user to your homeserver, which may then notify the appropriate people to take action."
+        send={send}
+        done="User has been reported to your homeserver."
+        failed={userReportFailure}
+        requestClose={requestClose}
+      />
+    </DrawerOrModal>
+  );
+}
+
 export function OptionsChip({ userId }: { userId: string }) {
   const command = useCommand();
   const [cords, setCords] = useState<RectCords>();
+  const [reporting, setReporting] = useState(false);
 
   const open: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setCords(evt.currentTarget.getBoundingClientRect());
@@ -526,6 +572,19 @@ export function OptionsChip({ userId }: { userId: string }) {
               >
                 <Text size="B300">{ignored ? 'Unblock User' : 'Block User'}</Text>
               </MenuItem>
+              <MenuItem
+                variant="Critical"
+                fill="None"
+                size="300"
+                radii="300"
+                onClick={() => {
+                  setReporting(true);
+                  close();
+                }}
+                before={<Icon size="50" src={Icons.Warning} />}
+              >
+                <Text size="B300">Report User</Text>
+              </MenuItem>
             </div>
           </Menu>
         </FocusTrap>
@@ -544,6 +603,7 @@ export function OptionsChip({ userId }: { userId: string }) {
           <Icon size="50" src={Icons.HorizontalDots} />
         )}
       </Chip>
+      {reporting && <UserReport userId={userId} requestClose={() => setReporting(false)} />}
     </PopOut>
   );
 }
