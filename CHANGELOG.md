@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- The choices under Videos in the media pre-fetch settings no longer touch each other, nor does the bar under Network limit.
+
 ## [v2.0.0-alpha.7] - 2026-12-14
 
 - Search matches are readable again: black text on yellow. 2.0.0-alpha.6 showed them in light text on yellow. It also took away the line beside quotes, the font and frame of code, the indentation of lists, the outline of mentions and the size of custom emoji in messages; they are back.

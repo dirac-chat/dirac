@@ -269,7 +269,12 @@ export function PrefetchSettingsSection() {
             />
           </SequenceCard>
 
-          <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+          <SequenceCard
+            className={SequenceCardStyle}
+            variant="SurfaceVariant"
+            direction="Column"
+            gap="400"
+          >
             <SettingTile
               title="Videos"
               description="Fetch videos too, into storage of their own. Their preview pictures are fetched either way."
@@ -309,7 +314,12 @@ export function PrefetchSettingsSection() {
             )}
           </SequenceCard>
 
-          <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+          <SequenceCard
+            className={SequenceCardStyle}
+            variant="SurfaceVariant"
+            direction="Column"
+            gap="400"
+          >
             <SettingTile
               stackActions={phone}
               title="Network limit"
