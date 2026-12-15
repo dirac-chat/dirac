@@ -98,7 +98,8 @@ test('release and staging use the existing repository secrets without environmen
   assert.doesNotMatch(release + web, /^    environment:/m);
   assert.deepEqual(references(releaseJobs.get('check')), [...cloudflare, ...android, tauri, ...signing].sort());
   assert.deepEqual(distinct(releaseJobs.get('desktop')), [tauri, `${tauri}_PASSWORD`, ...signing].sort());
-  assert.deepEqual(references(releaseJobs.get('android')), ['ANDROID_GOOGLE_SERVICES_JSON', ...android]);
+  const upload = ['ANDROID_UPLOAD_KEYSTORE', 'ANDROID_UPLOAD_KEYSTORE_PASSWORD', 'ANDROID_UPLOAD_KEY_ALIAS', 'ANDROID_UPLOAD_KEY_PASSWORD'];
+  assert.deepEqual(references(releaseJobs.get('android')), ['ANDROID_GOOGLE_SERVICES_JSON', ...android, ...upload]);
   assert.deepEqual(references(releaseJobs.get('web')), cloudflare);
   assert.deepEqual(references(webJobs.get('staging')), cloudflare);
   assert.deepEqual(references(webJobs.get('production')), cloudflare);
@@ -384,6 +385,44 @@ test('the release APK carries the versionCode of its version, pre-releases inclu
   assert.ok(check.includes(`grep -Fq " versionCode='$version_code'" <<< "$package_badging"`));
   assert.ok(check.includes(`grep -Fq " versionName='\${RELEASE_TAG#v}'" <<< "$package_badging"`));
   assert.doesNotMatch(android, /1000000/);
+});
+
+test('the app bundle for Google Play comes from the same build and cannot hold up the release', () => {
+  const android = jobs(workflow('release')).get('android');
+  const steps = android.split(/^      - /m);
+  const at = (start) => steps.findIndex((step) => step.startsWith(start));
+  const apk = at('uses: actions/upload-artifact@v7\n        with:\n          name: android\n');
+  const build = at('name: Build the app bundle for Google Play\n');
+  const check = at('name: Check and sign the app bundle\n');
+  const upload = at('uses: actions/upload-artifact@v7\n        if: steps.bundle-check.outcome');
+  assert.ok(apk > 0 && apk < build && build < check && check < upload, 'the bundle comes after the APK is uploaded');
+  for (const index of [build, check, upload]) {
+    assert.match(steps[index], /^        continue-on-error: true$/m);
+  }
+  for (const index of [build, check]) assert.match(steps[index], /^        timeout-minutes: \d+$/m);
+  // Gradle packages the libraries the APK build compiled; nothing is compiled again.
+  assert.match(steps[build], /\.\/gradlew bundleUniversalRelease\n *-x rustBuildUniversalRelease\n/);
+  assert.doesNotMatch(steps[build], /tauri android build/);
+  assert.match(steps[check], /^        if: steps\.bundle\.outcome == 'success'$/m);
+  const script = shellStep(android, 'Check and sign the app bundle');
+  for (const required of [
+    'test "$PACKAGE" = chat.dirac',
+    'node scripts/check-android-apk.mjs "$AAB"',
+    'node scripts/check-android-size.mjs "$AAB"',
+    'node scripts/check-android-page-size.mjs "$RUNNER_TEMP/dirac.apks"',
+    'sha256sum -c --quiet -',
+    '"$(cat scripts/android-upload-cert.sha256)"',
+  ]) {
+    assert.ok(script.includes(required), required);
+  }
+  // Unsigned while none of the upload key's secrets are set; half a set is an error.
+  assert.ok(script.indexOf('if [ "$set_count" = 0 ]; then') < script.indexOf('jarsigner -keystore'));
+  assert.match(steps[upload], /^          name: android-bundle\n          path: out\/Dirac\.aab$/m);
+  assert.match(readFileSync(new URL('./android-upload-cert.sha256', import.meta.url), 'utf8'), /^[0-9a-f]{64}\n$/);
+  // The release itself never waits for or contains the bundle.
+  const assemble = jobs(workflow('release')).get('assemble');
+  assert.ok(assemble.includes("pattern: '{desktop-*,android,notes}'"));
+  assert.ok(!ASSETS.some((asset) => asset.name.endsWith('.aab')));
 });
 
 test('both Android builds cache Gradle and retry only a repository or network failure', () => {

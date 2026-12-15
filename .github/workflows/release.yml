@@ -575,6 +575,115 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
+      # Google Play takes an app bundle, not the APK. Gradle packages it from this same build
+      # (the native libraries, web client, version and versionCode of the APK above), once the
+      # APK is uploaded, without compiling anything again. It is an artifact of the run only,
+      # never a file of the release. Its steps cannot fail the release: a failure leaves a
+      # warning and no bundle, and the time limits bound the delay (the desktop jobs take
+      # longer than this one). Signed with the upload key once its secrets are set
+      # (AGENTS.md, Releasing), unsigned before that.
+      - name: Build the app bundle for Google Play
+        id: bundle
+        continue-on-error: true
+        timeout-minutes: 15
+        working-directory: src-tauri/gen/android
+        run: >-
+          node ../../../scripts/retry-on-network.mjs -- ./gradlew bundleUniversalRelease
+          -x rustBuildUniversalRelease
+          -PabiList=arm64-v8a,armeabi-v7a -ParchList=arm64,arm -PtargetList=aarch64,armv7 --warn
+      - name: Check and sign the app bundle
+        id: bundle-check
+        if: steps.bundle.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        env:
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+          BUNDLETOOL_VERSION: 1.18.3
+          BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+          ANDROID_UPLOAD_KEYSTORE: ${{ secrets.ANDROID_UPLOAD_KEYSTORE }}
+          ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          TOOLS="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          AAB=src-tauri/gen/android/app/build/outputs/bundle/universalRelease/app-universal-release.aab
+          BUNDLETOOL="$RUNNER_TEMP/bundletool.jar"
+          node scripts/retry-on-network.mjs -- curl -fsSL -o "$BUNDLETOOL" \
+            "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
+          printf '%s  %s\n' "$BUNDLETOOL_SHA256" "$BUNDLETOOL" | sha256sum -c --quiet -
+          bundletool() { java -jar "$BUNDLETOOL" "$@"; }
+          bundletool validate --bundle "$AAB" > /dev/null
+          manifest() { bundletool dump manifest --bundle "$AAB" --xpath "$1"; }
+          PACKAGE="$(manifest /manifest/@package)"
+          test "$PACKAGE" = chat.dirac || { echo "::error::the bundle is $PACKAGE, expected chat.dirac"; exit 1; }
+          test "$(manifest /manifest/@android:versionName)" = "${RELEASE_TAG#v}" || {
+            echo "::error::The bundle's versionName does not match the release version"
+            exit 1
+          }
+          test "$(manifest /manifest/@android:versionCode)" = "$(node scripts/version.mjs android-code "$RELEASE_TAG")" || {
+            echo "::error::The bundle's versionCode does not match the release version"
+            exit 1
+          }
+          entries="$(unzip -Z1 "$AAB")"
+          for abi in arm64-v8a armeabi-v7a; do
+            grep -Fxq "base/lib/$abi/libdirac_lib.so" <<< "$entries" || {
+              echo "::error::The bundle lacks its $abi native library"
+              exit 1
+            }
+          done
+          node scripts/check-android-apk.mjs "$AAB" || { echo "::error::the bundle lacks the certificate verifier"; exit 1; }
+          node scripts/check-android-size.mjs "$AAB"
+          # The APKs Google Play makes from the bundle, as bundletool makes them for every device:
+          # each aligned for 16 KB pages, and the largest download within Play's limit.
+          bundletool build-apks --bundle "$AAB" --output "$RUNNER_TEMP/dirac.apks" --overwrite
+          node scripts/check-android-page-size.mjs "$RUNNER_TEMP/dirac.apks" "$TOOLS/zipalign" \
+            "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+          sizes="$(bundletool get-size total --apks "$RUNNER_TEMP/dirac.apks" --dimensions=ABI)"
+          echo "$sizes"
+          largest="$(awk -F, 'NR > 1 && $3 > max { max = $3 } END { print max + 0 }' <<< "$sizes")"
+          test "$largest" -gt 0 && test "$largest" -le 500000000 || {
+            echo "::error::The largest download from the bundle is $largest bytes; Google Play takes at most 500 MB"
+            exit 1
+          }
+          mkdir -p out
+          cp "$AAB" out/Dirac.aab
+          set_count=0
+          for name in ANDROID_UPLOAD_KEYSTORE ANDROID_UPLOAD_KEY_ALIAS ANDROID_UPLOAD_KEYSTORE_PASSWORD ANDROID_UPLOAD_KEY_PASSWORD; do
+            [ -z "${!name:-}" ] || set_count=$((set_count + 1))
+          done
+          if [ "$set_count" = 0 ]; then
+            echo "::warning::The app bundle is unsigned: Google Play takes it once the upload key's secrets are set."
+            exit 0
+          fi
+          test "$set_count" = 4 || { echo "::error::Only some of the upload key's four secrets are set"; exit 1; }
+          KEYSTORE="$(mktemp "$RUNNER_TEMP/upload.XXXXXX")"
+          trap 'rm -f -- "$KEYSTORE"' EXIT
+          printf '%s' "$ANDROID_UPLOAD_KEYSTORE" | base64 -d > "$KEYSTORE"
+          jarsigner -keystore "$KEYSTORE" -storepass:env ANDROID_UPLOAD_KEYSTORE_PASSWORD \
+            -keypass:env ANDROID_UPLOAD_KEY_PASSWORD -sigalg SHA384withRSA -digestalg SHA-256 \
+            out/Dirac.aab "$ANDROID_UPLOAD_KEY_ALIAS" > /dev/null
+          # Not -strict: it refuses any self-signed certificate, which an upload key always is.
+          verified="$(jarsigner -verify out/Dirac.aab)"
+          grep -qx 'jar verified.' <<< "$verified"
+          fingerprint="$(keytool -printcert -jarfile out/Dirac.aab | sed -nE 's/^[[:space:]]*SHA256: //p' | tr -d ':' | tr 'A-F' 'a-f')"
+          test "$fingerprint" = "$(cat scripts/android-upload-cert.sha256)" || {
+            echo "::error::The bundle must be signed with the upload key registered on Google Play"
+            exit 1
+          }
+          echo "The app bundle is signed with the upload key."
+      - uses: actions/upload-artifact@v7
+        if: steps.bundle-check.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: android-bundle
+          path: out/Dirac.aab
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+      - name: Say when this run has no app bundle
+        if: steps.bundle.outcome != 'success' || steps.bundle-check.outcome != 'success'
+        run: echo "::warning::This run has no app bundle for Google Play; the APK and the release are unaffected."
 
   assemble:
     name: Assemble and verify release assets
