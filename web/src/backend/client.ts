@@ -101,7 +101,12 @@ type OpenStream = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   sink: StreamSink<any>;
   nextSeq: number;
+  /** How many of its messages threw as they were taken in. */
+  threw?: number;
 };
+
+/** How many times a stream starts over after its messages threw, before it ends. */
+const THROWS_BEFORE_END = 3;
 
 export type BackendEvent = { account?: string; kind: string; data: unknown };
 
@@ -472,8 +477,12 @@ export class BackendClient {
           break;
         }
         open.nextSeq += 1;
-        if (down.t === 'snap') open.sink.snapshot(down.data, down.partial === true);
-        else open.sink.diff(down.ops);
+        try {
+          if (down.t === 'snap') open.sink.snapshot(down.data, down.partial === true);
+          else open.sink.diff(down.ops);
+        } catch (error) {
+          this.threw(down.sub, open, error);
+        }
         break;
       }
       case 'end': {
@@ -496,6 +505,36 @@ export class BackendClient {
         break;
       default:
     }
+  }
+
+  /**
+   * A message of a stream threw as it was taken in: the stream starts over
+   * with a fresh snapshot, as after a message that went missing, instead of
+   * going on from a state it does not have. One that keeps throwing ends.
+   */
+  private threw(sub: number, open: OpenStream, error: unknown) {
+    // eslint-disable-next-line no-param-reassign
+    open.threw = (open.threw ?? 0) + 1;
+    diagnostics.note('stream-take-in-threw', {
+      stream: open.stream,
+      times: open.threw,
+      error: String(error).slice(0, 120),
+    });
+    // eslint-disable-next-line no-console
+    console.error(error);
+    if (this.streams.get(sub) !== open) return;
+    this.streams.delete(sub);
+    this.transport.send({ t: 'unsub', id: sub });
+    if (open.threw >= THROWS_BEFORE_END || open.stream === 'call') {
+      open.sink.end(
+        new BackendError({ code: 'internal', message: `the stream could not be shown: ${error}` })
+      );
+      return;
+    }
+    open.sink.gap?.();
+    // eslint-disable-next-line no-param-reassign
+    open.nextSeq = 0;
+    this.open(open);
   }
 
   private ask(id: number, req: number, ask: Ask) {

@@ -326,3 +326,53 @@ test('a stream closed while its connection is checked never opens again', async 
   await tick();
   assert.equal(transport.subs().length, 1);
 });
+
+test('a stream whose message throws as it is taken in starts over, and ends if it keeps throwing', () => {
+  const transport = new FakeTransport();
+  const client = new BackendClient(transport);
+  const shown: unknown[] = [];
+  let gaps = 0;
+  let ended = undefined as BackendError | undefined;
+  let throwing = 1;
+  client.subscribe('typing', { roomId: '!room:example.org' } as never, 'acct', {
+    snapshot(data) {
+      if (throwing > 0) {
+        throwing -= 1;
+        throw new Error('could not show it');
+      }
+      shown.push(data);
+    },
+    diff() {},
+    gap() {
+      gaps += 1;
+    },
+    end(error) {
+      ended = error;
+    },
+  });
+  const sub = () => {
+    const subs = transport.sent.filter((up) => up.t === 'sub');
+    return (subs[subs.length - 1] as { id: number }).id;
+  };
+  const first = sub();
+  // Throws, does not stall: the stream asks again for a fresh snapshot.
+  transport.onMessage({ t: 'snap', sub: first, seq: 0, data: ['a'] } as unknown as Down);
+  assert.equal(gaps, 1);
+  assert.ok(transport.sent.some((up) => up.t === 'unsub' && up.id === first));
+  const second = sub();
+  assert.notEqual(second, first);
+  transport.onMessage({ t: 'snap', sub: second, seq: 0, data: ['b'] } as unknown as Down);
+  assert.deepEqual(shown, [['b']]);
+  assert.equal(ended, undefined);
+  // One that keeps throwing ends, saying why.
+  throwing = 10;
+  for (let n = 0; n < 3; n += 1) {
+    transport.onMessage({
+      t: 'snap',
+      sub: sub(),
+      seq: n === 0 ? 1 : 0,
+      data: [],
+    } as unknown as Down);
+  }
+  assert.equal((ended as BackendError | undefined)?.code, 'internal');
+});
