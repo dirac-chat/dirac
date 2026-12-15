@@ -8,7 +8,10 @@
 //
 //   node scripts/retry-on-network.mjs [--attempts N] [--pause SECONDS] -- <command> [args...]
 //
-// The pause grows with each attempt: SECONDS, then twice that, and so on.
+// The pause doubles with each attempt, from SECONDS up to ten minutes. The
+// defaults wait 60, 120, 240, 480 and 600 s between six attempts: Maven
+// Central once answered 429 for more than seven minutes, through all three
+// attempts of a minute and two apart, and a rerun 40 minutes later passed.
 
 import { spawn } from 'node:child_process';
 import { resolve } from 'node:path';
@@ -30,11 +33,17 @@ export const TAIL = 256 * 1024;
 /** Whether `output` (the end of a failed run's output) shows a transient network failure. */
 export const isTransientFailure = (output) => transientFailures.some((pattern) => pattern.test(output));
 
+/** The longest pause between two attempts, in seconds. */
+export const MAX_PAUSE = 600;
+
+/** The seconds to wait after failed attempt `attempt` (from 1), with `pause` the first wait. */
+export const pauseAfter = (attempt, pause) => Math.min(pause * 2 ** (attempt - 1), Math.max(pause, MAX_PAUSE));
+
 /** The options and the command of the command line `args`. */
 export function parseArgs(args) {
   const split = args.indexOf('--');
   if (split < 0 || split === args.length - 1) throw new Error('usage: retry-on-network.mjs [--attempts N] [--pause SECONDS] -- <command> [args...]');
-  const options = { attempts: 3, pause: 60 };
+  const options = { attempts: 6, pause: 60 };
   const own = args.slice(0, split);
   for (let i = 0; i < own.length; i += 2) {
     const name = own[i].replace(/^--/, '');
@@ -76,7 +85,7 @@ export async function run(
     const { code, signal, tail } = await runOnce(command, args, out, err);
     if (code === 0) return 0;
     if (signal || attempt >= attempts || !isTransientFailure(tail)) return code;
-    const wait = pause * attempt;
+    const wait = pauseAfter(attempt, pause);
     log(`::warning::${command} failed on a repository or network error (attempt ${attempt} of ${attempts}); running it again in ${wait} s`);
     await sleep(wait);
   }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { isTransientFailure, parseArgs, run } from './retry-on-network.mjs';
+import { isTransientFailure, parseArgs, pauseAfter, run } from './retry-on-network.mjs';
 
 const script = fileURLToPath(new URL('./retry-on-network.mjs', import.meta.url));
 
@@ -47,7 +47,7 @@ test('only failures of a repository or the network count as transient', () => {
 });
 
 test('the command line takes the attempts, the pause and the command', () => {
-  assert.deepEqual(parseArgs(['--', 'npx', 'tauri', 'build']), { attempts: 3, pause: 60, command: 'npx', args: ['tauri', 'build'] });
+  assert.deepEqual(parseArgs(['--', 'npx', 'tauri', 'build']), { attempts: 6, pause: 60, command: 'npx', args: ['tauri', 'build'] });
   assert.deepEqual(parseArgs(['--attempts', '4', '--pause', '30', '--', 'gradle', '--', 'x']), {
     attempts: 4, pause: 30, command: 'gradle', args: ['--', 'x'],
   });
@@ -87,6 +87,31 @@ test('retries a transient failure after growing pauses, and nothing else', async
   assert.deepEqual(pauses, []);
   assert.equal(warnings.length, 4);
   assert.match(warnings[0], /^::warning::.* \(attempt 1 of 3\); running it again in 60 s$/);
+});
+
+// A limit that outlasts the first minutes: an invented artifact, the same answer.
+const longLimit = `> Could not resolve com.example.widgets:gizmo-gradle-plugin:4.2.0.
+   > Could not GET 'https://repo.maven.apache.org/maven2/com/example/widgets/gizmo-gradle-plugin/4.2.0/gizmo-gradle-plugin-4.2.0.pom'.
+      > Received status code 429 from server: Too Many Requests
+BUILD FAILED in 7s
+`;
+
+test('waits out a repository limit of many minutes with the default schedule', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dirac-retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sink = { write: () => true };
+  const pauses = [];
+  const io = { sleep: async (seconds) => { pauses.push(seconds); }, out: sink, err: sink, log: () => {} };
+  const { attempts, pause } = parseArgs(['--', 'npx', 'tauri', 'android', 'build']);
+  // Limited through five runs, as through the three of the failed release and beyond.
+  assert.equal(await run({ attempts, pause, ...flaky(join(dir, 'limit'), 5, longLimit) }, io), 0);
+  assert.equal(Number(readFileSync(join(dir, 'limit'), 'utf8')), 6);
+  assert.deepEqual(pauses, [60, 120, 240, 480, 600]);
+  // Well past the seven minutes the limit lasted, waits alone.
+  assert.ok(pauses.reduce((a, b) => a + b) >= 20 * 60);
+  // Doubling, never past ten minutes unless the first pause is longer.
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7].map((n) => pauseAfter(n, 60)), [60, 120, 240, 480, 600, 600, 600]);
+  assert.deepEqual([1, 2].map((n) => pauseAfter(n, 900)), [900, 900]);
 });
 
 test('passes the output through and exits with the command\'s code', () => {
