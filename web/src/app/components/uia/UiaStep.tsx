@@ -229,7 +229,11 @@ function PasswordStep({
     evt.preventDefault();
     if (busy) return;
     const input = (evt.target as HTMLFormElement).passwordInput as HTMLInputElement | undefined;
-    if (input?.value) question.answer({ stage: 'm.login.password', password: input.value });
+    if (!input?.value) return;
+    question.answer({ stage: 'm.login.password', password: input.value });
+    // Once sent, the password stays in no field: not while the homeserver
+    // answers, nor when it asks again.
+    input.value = '';
   };
   return (
     <Box as="form" onSubmit={handlePassword} direction="Column" gap="400">

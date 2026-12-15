@@ -221,6 +221,14 @@ pub(super) fn at_once() -> RequestConfig {
     RequestConfig::default().disable_retry()
 }
 
+/// Requests that carry a password or a login token: as `at_once`, and never
+/// sent a second time. A token refresh does not replay them, and in a
+/// browser they follow no redirect, so the secret reaches only the address
+/// it was written for.
+pub(super) fn with_secret() -> RequestConfig {
+    at_once().no_replay()
+}
+
 /// The account was shut down before it could start.
 pub(super) fn shut_down() -> BackendError {
     BackendError::new(ErrorCode::Cancelled, "the account was shut down")
@@ -2912,7 +2920,7 @@ impl Inner {
                 async move {
                     probe
                         .send(request)
-                        .with_request_config(at_once())
+                        .with_request_config(with_secret())
                         .await
                         .map_err(Refusal::from_http)
                 }
@@ -2989,7 +2997,7 @@ impl Inner {
             async move {
                 probe
                     .send(request)
-                    .with_request_config(at_once())
+                    .with_request_config(with_secret())
                     .await
                     .map(|_| ())
                     .map_err(Refusal::from_http)
@@ -3122,7 +3130,7 @@ impl Inner {
                 discovered
                     .probe
                     .send(request)
-                    .with_request_config(at_once())
+                    .with_request_config(with_secret())
                     .await
                     .context("logging in")
             })

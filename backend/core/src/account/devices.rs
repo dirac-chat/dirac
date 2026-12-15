@@ -465,7 +465,7 @@ impl Active {
                     // is the user's to see at once.
                     self.client
                         .send(request)
-                        .with_request_config(super::auth::at_once())
+                        .with_request_config(super::auth::with_secret())
                         .await
                         .map(|_| ())
                         .map_err(Refusal::from_http)

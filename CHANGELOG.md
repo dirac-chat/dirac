@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Dirac sends your password or a login token to your homeserver only once: never again by itself when an answer is lost, and never on to another server it is redirected to. Once sent, your password no longer stays in the field where Dirac asked for it.
 - Logging out or removing an account waits until the account has let go of its files before deleting them. Before, a removal that came while the account was still busy, more often on Windows, could stop with an error and was only finished at the next start.
 - Logging out or removing an account deletes the drafts and the messages still waiting to be sent only once the account is really gone. Before, a logout that failed, or a page closed while it was under way, could lose them while the account stayed.
 - On Windows, installing an update from the desktop app no longer walks you through the setup wizard: after you choose Install, a small window shows the progress, and Dirac starts again by itself when it is done. Before, you had to click through five pages of the installer.
