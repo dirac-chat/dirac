@@ -1,14 +1,17 @@
-import { Channel, invoke } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/core';
 import { isHostFile } from './hostFile';
 import type { Transport } from './client';
 import type { Down, FileRef, Up } from './protocol.gen';
 import { diagnostics } from '../app/utils/diagnostics';
-import { type BridgeFault, setBridgeFault } from './bridgeHealth';
 
 /**
  * The transport of the desktop and mobile apps. The backend runs natively in
- * the app's process (`backend/host-tauri`): messages go to it through one
- * command and come back on one channel, in batches.
+ * the app's process (`backend/host-tauri`). Messages go to it in numbered
+ * batches through one command, and the page takes the backend's numbered
+ * messages under the media scheme (`/link/take`, `backend/host-tauri/src/
+ * link.rs`). Each side keeps what it sent until the other says it has it,
+ * and asks again for what it has not heard of: a lost call, answer or
+ * request is made good, nothing arrives twice, and no command is run twice.
  */
 
 const PLUGIN = 'plugin:dirac-host-tauri';
@@ -116,146 +119,168 @@ export const nativeHostAvailable = (): boolean =>
   typeof window !== 'undefined' &&
   !!(window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 
+/** How long a request for messages may take: the host answers within 8 s. */
+export const TAKE_DEADLINE_MS = 20_000;
+
+/** How long a batch may go unacknowledged before it is sent again, at first. */
+export const RESEND_MS = 4_000;
+
+/** The longest wait between two sendings of the same batch. */
+const RESEND_MAX_MS = 30_000;
+
+/** The longest wait before asking again for messages after a failed request. */
+const RETAKE_MAX_MS = 2_000;
+
+/** What `connect` answers (`Linked` in `backend/host-tauri`). */
+type Link = { connection: number; key: string };
+
+/** An answer to a request for messages (`link.rs`, `Taken::Messages`). */
+type Taken = { first: number; up: number; downs: Down[] };
+
+/** A batch on its way to the backend. */
+type Batch = {
+  number: number;
+  messages: Up[];
+  /** How many times it was sent. */
+  sendings: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
+
 export type TauriTransportOptions = {
   /** Called when the backend could not start or the window could not attach. */
   onFatal?: (error: string) => void;
-  /** Tests: the calls into the app, and the channel its messages come by. */
+  /** Tests: the calls into the app, the page's fetch, the media scheme's base and times. */
   invoke?: Invoke;
-  channel?: () => { onmessage: (batch: Down[]) => void };
-  /** Tests: how long the check waits for each answer. */
-  checkMs?: number;
+  fetch?: typeof fetch;
+  base?: string;
+  resendMs?: number;
+  takeDeadlineMs?: number;
+  retakeMaxMs?: number;
 };
 
-/** How long `check` waits for an answer to its call and for its echo. */
-const CHECK_MS = 10_000;
+/** Where the app serves the media scheme, ending in a slash. */
+const mediaSchemeBase = (): string => {
+  const internals = (
+    window as Window & {
+      __TAURI_INTERNALS__?: { convertFileSrc?: (path: string, protocol: string) => string };
+    }
+  ).__TAURI_INTERNALS__;
+  const base = internals?.convertFileSrc?.('', 'dirac-media') ?? 'dirac-media://localhost/';
+  return base.endsWith('/') ? base : `${base}/`;
+};
 
-/** What `promise` gives, or `undefined` after `ms` or when it fails. */
-const within = <T>(promise: Promise<T>, ms: number): Promise<T | undefined> =>
-  new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(undefined), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      () => {
-        clearTimeout(timer);
-        resolve(undefined);
-      }
-    );
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
   });
+
+/** A fetch that gives up, body included, after `ms`. */
+const takeWithin = async (
+  call: typeof fetch,
+  url: string,
+  ms: number
+): Promise<Response | Taken> => {
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(new Error(`no answer in ${ms} ms`)), ms);
+  try {
+    const response = await call(url, { cache: 'no-store', signal: abort.signal });
+    if (!response.ok) return response;
+    return (await response.json()) as Taken;
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 export class TauriTransport implements Transport {
   onMessage: (down: Down) => void;
 
-  private queue: Up[] = [];
-
-  private flushing = false;
-
-  /** The number the backend gave this page's connection. */
-  private readonly connected: Promise<number>;
+  onReattached?: () => void;
 
   private readonly call: Invoke;
 
-  private readonly checkMs: number;
+  private readonly fetcher: typeof fetch;
 
-  /** When the `send` call under way began, while it has no answer. */
-  private sendingSince: number | undefined;
+  private readonly base: () => string;
 
-  /** The number of the last check's echo; one check runs at a time. */
-  private probes = 0;
+  private readonly resendMs: number;
 
-  private checking = false;
+  private readonly takeDeadlineMs: number;
 
-  private echoed: ((number: number) => void) | undefined;
+  private readonly retakeMaxMs: number;
 
-  /** The connection's number, once `connect` answered. */
-  private connection: number | undefined;
+  private readonly onFatal?: (error: string) => void;
+
+  /** The connection in use, once known. */
+  private link: Link | undefined;
+
+  /** Messages not yet in a batch. */
+  private queue: Up[] = [];
+
+  /** The batch sent and not yet acknowledged; the next waits for it. */
+  private inFlight: Batch | undefined;
+
+  private nextBatch = 1;
+
+  /** The last batch the backend says it has. */
+  private upDone = 0;
+
+  /** The number of the last message from the backend that was taken in. */
+  private received = 0;
+
+  /** When the backend was last heard (any answer to a request for messages). */
+  private heardAt = Date.now();
+
+  /** Failed requests for messages since the last that worked. */
+  private takeFailures = 0;
+
+  private closed = false;
 
   constructor(options: TauriTransportOptions = {}) {
     this.onMessage = () => undefined;
     this.call = options.invoke ?? invoke;
-    this.checkMs = options.checkMs ?? CHECK_MS;
-    const channel = options.channel?.() ?? new Channel<Down[]>();
-    channel.onmessage = (batch) =>
-      batch.forEach((down) => {
-        if (down.t === 'event' && down.kind === 'link.echo') this.echoed?.(Number(down.data));
-        else this.onMessage(down);
-      });
-    // Connecting again, after a reload, closes what the page had open before.
-    this.connected = this.call<number>(`${PLUGIN}|connect`, { channel });
-    this.connected.then(
-      (connection) => {
-        this.connection = connection;
+    this.fetcher = options.fetch ?? ((...args) => fetch(...args));
+    const { base } = options;
+    this.base = base !== undefined ? () => base : mediaSchemeBase;
+    this.resendMs = options.resendMs ?? RESEND_MS;
+    this.takeDeadlineMs = options.takeDeadlineMs ?? TAKE_DEADLINE_MS;
+    this.retakeMaxMs = options.retakeMaxMs ?? RETAKE_MAX_MS;
+    this.onFatal = options.onFatal;
+    this.connect(false);
+  }
+
+  /** Connects; connecting again, after a reload or a loss, closes what was open before. */
+  private connect(again: boolean) {
+    this.call<Link>(`${PLUGIN}|connect`).then(
+      (link) => {
+        if (this.closed) return;
+        this.link = link;
+        this.received = 0;
+        this.nextBatch = 1;
+        this.upDone = 0;
+        this.heardAt = Date.now();
+        this.take(link);
+        if (again) this.onReattached?.();
+        this.flush();
       },
-      (error) => options.onFatal?.(String(error))
+      (error) => {
+        this.onFatal?.(String(error));
+        this.failQueued(String(error));
+      }
     );
-  }
-
-  /**
-   * Looks at the way to the backend when a stream waited long for its first
-   * answer, and only records what it finds: whether a call's answer comes
-   * back, whether the channel still brings messages (an echo of the app's
-   * own, past the backend's work), and how long a `send` has gone
-   * unanswered. One line in the diagnostics names what is dead; the banner
-   * offers a restart when it is the way and not the backend.
-   */
-  check(): void {
-    if (this.checking) return;
-    this.checking = true;
-    this.probe()
-      .then(({ verdict, ...seen }) => {
-        diagnostics.note('link-check', { verdict, ...seen });
-        setBridgeFault(verdict === 'backend' ? undefined : verdict);
-      })
-      .finally(() => {
-        this.checking = false;
-      });
-  }
-
-  private async probe(): Promise<{
-    verdict: BridgeFault | 'backend';
-    answerMs?: number;
-    echoMs?: number;
-    sendWaitingMs?: number;
-  }> {
-    const since = Date.now();
-    this.probes += 1;
-    const number = this.probes;
-    const echo = new Promise<number>((resolve) => {
-      this.echoed = (heard) => {
-        if (heard === number) resolve(Date.now());
-      };
-    });
-    // Before the backend has started the page has no connection yet: the
-    // app refuses the call then, and a refusal is an answer as good as any.
-    const answer = within(
-      this.call<void>(`${PLUGIN}|probe`, { connection: this.connection ?? 0, number }).then(
-        () => Date.now(),
-        () => Date.now()
-      ),
-      this.checkMs
-    );
-    const [answeredAt, echoedAt] = await Promise.all([answer, within(echo, this.checkMs)]);
-    this.echoed = undefined;
-    const sendWaitingMs =
-      this.sendingSince === undefined ? undefined : Date.now() - this.sendingSince;
-    let verdict: BridgeFault | 'backend' = 'backend';
-    if (answeredAt === undefined && echoedAt === undefined) verdict = 'nothing';
-    else if (this.connection === undefined) verdict = 'backend';
-    else if (echoedAt === undefined) verdict = 'channel';
-    else if (sendWaitingMs !== undefined && sendWaitingMs > this.checkMs) verdict = 'send';
-    return {
-      verdict,
-      answerMs: answeredAt === undefined ? undefined : answeredAt - since,
-      echoMs: echoedAt === undefined ? undefined : echoedAt - since,
-      sendWaitingMs,
-    };
   }
 
   send(up: Up): void {
     this.queue.push(up);
     this.flush();
+  }
+
+  /** Stops taking messages and sending. */
+  close(): void {
+    this.closed = true;
+    this.link = undefined;
+    clearTimeout(this.inFlight?.timer);
+    this.inFlight = undefined;
+    this.queue = [];
   }
 
   forget(id: number): void {
@@ -269,34 +294,168 @@ export class TauriTransport implements Transport {
   }
 
   /**
-   * Sends what is queued, one call at a time, so the backend takes the
-   * messages in the order they were sent. Messages sent in the same task go
-   * together.
+   * Says in the diagnostics how the way to the backend is, when a stream
+   * waited long for its first answer: whether the backend's messages still
+   * come and whether a batch waits for word of its arrival. With both
+   * well, what waits is the backend itself.
    */
-  private async flush() {
-    if (this.flushing) return;
-    this.flushing = true;
-    let connection: number;
-    try {
-      connection = await this.connected;
-    } catch (error) {
-      this.flushing = false;
-      this.failQueued(String(error));
-      return;
-    }
-    while (this.queue.length > 0) {
-      const messages = this.queue;
-      this.queue = [];
-      this.sendingSince = Date.now();
+  check(): void {
+    diagnostics.note('link-check', {
+      heardMsAgo: Date.now() - this.heardAt,
+      batchWaiting: this.inFlight?.number,
+      sendings: this.inFlight?.sendings,
+      takeFailures: this.takeFailures,
+      connected: this.link !== undefined,
+    });
+  }
+
+  /**
+   * Takes the backend's messages, one request at a time, for as long as
+   * `link` is the connection. A request that fails or takes too long is
+   * made again, naming the same last message.
+   */
+  private async take(link: Link) {
+    while (this.link === link) {
+      const url = `${this.base()}link/take?connection=${link.connection}&key=${encodeURIComponent(
+        link.key
+      )}&after=${this.received}`;
+      let taken: Response | Taken;
       try {
         // eslint-disable-next-line no-await-in-loop
-        await this.call<void>(`${PLUGIN}|send`, { connection, messages });
+        taken = await takeWithin(this.fetcher, url, this.takeDeadlineMs);
       } catch (error) {
-        messages.forEach((up) => this.fail(up, String(error)));
+        taken = new Response(String(error), { status: 599 });
       }
-      this.sendingSince = undefined;
+      if (this.link !== link) return;
+      if (taken instanceof Response) {
+        if (taken.status === 410) {
+          this.lost();
+          return;
+        }
+        this.takeFailures += 1;
+        // eslint-disable-next-line no-await-in-loop
+        const why = await taken.text().catch(() => '');
+        diagnostics.note('link-take-failed', {
+          status: taken.status,
+          why: why.slice(0, 120),
+          failures: this.takeFailures,
+        });
+        // eslint-disable-next-line no-await-in-loop
+        await sleep(Math.min(250 * 2 ** (this.takeFailures - 1), this.retakeMaxMs));
+      } else {
+        this.takeFailures = 0;
+        this.heardAt = Date.now();
+        this.acknowledged(taken.up);
+        this.takeIn(taken);
+      }
     }
-    this.flushing = false;
+  }
+
+  /** Hands on the messages not taken in before, in order. */
+  private takeIn(taken: Taken) {
+    taken.downs.forEach((down, index) => {
+      const number = taken.first + index;
+      if (number <= this.received) return;
+      this.received = number;
+      try {
+        this.onMessage(down);
+      } catch (error) {
+        // One message that could not be taken in holds up none after it.
+        diagnostics.note('link-delivery-threw', {
+          t: (down as { t?: string }).t,
+          error: String(error).slice(0, 120),
+        });
+        // eslint-disable-next-line no-console
+        console.error(error);
+      }
+    });
+  }
+
+  /**
+   * The connection is gone, or its messages were dropped for a page that
+   * did not take them: connect again. Every stream starts over with a
+   * fresh snapshot (`onReattached`), what is on screen stays meanwhile.
+   * What was never sent goes on the new connection; a command of a batch
+   * that was sent and not acknowledged may or may not have run, and says
+   * so.
+   */
+  private lost() {
+    diagnostics.note('link-lost');
+    this.link = undefined;
+    const batch = this.inFlight;
+    this.inFlight = undefined;
+    if (batch) {
+      clearTimeout(batch.timer);
+      batch.messages.forEach((up) => {
+        if (up.t === 'req') this.fail(up, 'unknown');
+      });
+    }
+    // Streams open again on the new connection, under new IDs.
+    this.queue = this.queue.filter((up) => up.t === 'req');
+    this.connect(true);
+  }
+
+  /** The backend has every batch up to `number`. */
+  private acknowledged(number: number) {
+    if (number > this.upDone) this.upDone = number;
+    const batch = this.inFlight;
+    if (batch && batch.number <= this.upDone) {
+      clearTimeout(batch.timer);
+      this.inFlight = undefined;
+      this.flush();
+    }
+  }
+
+  /**
+   * Sends what is queued as one batch, once the batch before is
+   * acknowledged, so the backend takes the messages in the order they were
+   * sent. Messages sent in the same task go together.
+   */
+  private flush() {
+    const { link } = this;
+    if (!link || this.inFlight || this.queue.length === 0) return;
+    const batch: Batch = { number: this.nextBatch, messages: this.queue, sendings: 0 };
+    this.nextBatch += 1;
+    this.queue = [];
+    this.inFlight = batch;
+    this.transmit(link, batch);
+  }
+
+  /**
+   * Sends a batch, and again, with the same number, until the backend says
+   * it has it: in the call's answer or in an answer to a request for
+   * messages. The backend handles each number once.
+   */
+  private transmit(link: Link, batch: Batch) {
+    // eslint-disable-next-line no-param-reassign
+    batch.sendings += 1;
+    const { sendings } = batch;
+    this.call<void>(`${PLUGIN}|send`, {
+      connection: link.connection,
+      batch: batch.number,
+      messages: batch.messages,
+    }).then(
+      () => {
+        if (this.link === link) this.acknowledged(batch.number);
+      },
+      (error) => {
+        if (this.inFlight !== batch || this.link !== link) return;
+        // The host refused the call before handling it (no backend, or
+        // another page connected). The first sending surely did not run;
+        // after a lost one, nobody can say.
+        clearTimeout(batch.timer);
+        this.inFlight = undefined;
+        batch.messages.forEach((up) => this.fail(up, sendings === 1 ? String(error) : 'unknown'));
+        this.flush();
+      }
+    );
+    clearTimeout(batch.timer);
+    // eslint-disable-next-line no-param-reassign
+    batch.timer = setTimeout(() => {
+      if (this.inFlight !== batch || this.link !== link) return;
+      diagnostics.note('link-send-again', { batch: batch.number, sendings: batch.sendings });
+      this.transmit(link, batch);
+    }, Math.min(this.resendMs * 2 ** (sendings - 1), RESEND_MAX_MS));
   }
 
   private failQueued(message: string) {
@@ -305,8 +464,19 @@ export class TauriTransport implements Transport {
     queue.forEach((up) => this.fail(up, message));
   }
 
+  /**
+   * Answers what the backend will not: a command fails (`timeout` when it
+   * may have run), a stream ends.
+   */
   private fail(up: Up, message: string) {
-    const error = { code: 'internal' as const, message };
+    const unknown = message === 'unknown';
+    const error = unknown
+      ? {
+          code: 'timeout' as const,
+          message:
+            'Dirac lost touch with its backend while this was on its way. It may or may not have been done.',
+        }
+      : { code: 'internal' as const, message };
     if (up.t === 'req') this.onMessage({ t: 'res', id: up.id, ok: false, error });
     else if (up.t === 'sub') this.onMessage({ t: 'end', sub: up.id, error });
   }

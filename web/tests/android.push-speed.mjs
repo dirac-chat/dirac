@@ -38,6 +38,7 @@ import { _android as android } from 'playwright-core';
 import { device } from './support/homeserver.mjs';
 import { startSlowProxy } from './support/slowProxy.mjs';
 import { androidDevices } from './support/androidDevice.mjs';
+import { installRawLink } from './support/rawLink.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -104,21 +105,18 @@ const attach = async () => {
   return page;
 };
 
-const signIn = (page, server, { user, password }) =>
-  page.evaluate(
-    ({ address, name, secret }) => {
-      const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-      return new Promise((resolve, reject) => {
-        let connection;
+const signIn = async (page, server, { user, password }) => {
+  await page.evaluate(installRawLink);
+  return page.evaluate(
+    ({ address, name, secret }) =>
+      new Promise((resolve, reject) => {
         let account;
+        let send;
         const ask = (id, method, params) =>
-          invoke('plugin:dirac-host-tauri|send', {
-            connection,
-            messages: [{ t: 'req', id, ...(account ? { account } : {}), method, params }],
-          });
-        const channel = transformCallback((batch) => {
-          const list = Array.isArray(batch) ? batch : batch?.message ?? [];
-          [].concat(list).forEach((down) => {
+          send({ t: 'req', id, ...(account ? { account } : {}), method, params });
+        setTimeout(() => reject(new Error('sign-in: no answer in 60 s')), 60_000);
+        /** @type {any} */ (window)
+          .__diracRawLink((down) => {
             if (down?.t !== 'res') return;
             if (!down.ok) reject(new Error(`sign-in step ${down.id} failed`));
             else if (down.id === 1) {
@@ -127,19 +125,16 @@ const signIn = (page, server, { user, password }) =>
             } else if (down.id === 2) {
               ask(3, 'auth.loginPassword', { server: address, user: name, password: secret });
             } else if (down.id === 3) resolve(undefined);
-          });
-        });
-        setTimeout(() => reject(new Error('sign-in: no answer in 60 s')), 60_000);
-        invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${channel}` })
-          .then((id) => {
-            connection = id;
+          })
+          .then((link) => {
+            send = link.send;
             return ask(1, 'accounts.beginLogin', {});
           })
           .catch(reject);
-      });
-    },
+      }),
     { address: server, name: user, secret: password }
   );
+};
 
 const startSender = async ({ user, password }) => {
   const child = spawn(process.env.ANDROID_TEST_SENDER, [], {

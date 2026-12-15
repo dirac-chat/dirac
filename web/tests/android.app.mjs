@@ -35,6 +35,7 @@ import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.m
 import { scrubber } from './support/scrub.mjs';
 import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './support/secrets.mjs';
 import { within } from './support/bounded.mjs';
+import { installRawLink } from './support/rawLink.mjs';
 import { checkAndroidStarts } from './support/androidStart.mjs';
 import {
   androidDevices,
@@ -1022,44 +1023,42 @@ const readOnDevice = async (path) => (await phone.shell(`cat '${path}'`)).toStri
  * connection of the suite's own, as the login screen does. That connection
  * takes the place of the page's: reload the page after it.
  */
-const discoverInApp = (address) =>
-  page.evaluate(async (server) => {
-    const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-    return new Promise((resolve) => {
-      let connection;
-      const send = (message) =>
-        invoke('plugin:dirac-host-tauri|send', { connection, messages: [message] });
-      const id = transformCallback((batch) => {
-        const list = Array.isArray(batch) ? batch : batch?.message ?? [];
-        [].concat(list).forEach((down) => {
-          if (down?.t !== 'res') return;
-          if (down.id === 1 && !down.ok) resolve({ ok: false, error: down.error });
-          if (down.id === 1 && down.ok) {
-            send({
-              t: 'req',
-              id: 2,
-              account: down.result.account,
-              method: 'auth.discover',
-              params: { server },
-            });
-          }
-          if (down.id === 2)
-            resolve(
-              down.ok
-                ? { ok: true, baseUrl: down.result.baseUrl }
-                : { ok: false, error: down.error }
-            );
-        });
-      });
-      setTimeout(() => resolve({ ok: false, error: 'no answer in 60 s' }), 60_000);
-      invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${id}` })
-        .then((number) => {
-          connection = number;
-          return send({ t: 'req', id: 1, method: 'accounts.beginLogin', params: {} });
-        })
-        .catch((error) => resolve({ ok: false, error: String(error) }));
-    });
-  }, address);
+const discoverInApp = async (address) => {
+  await page.evaluate(installRawLink);
+  return page.evaluate(
+    (server) =>
+      new Promise((resolve) => {
+        let send;
+        /** @type {any} */ (window)
+          .__diracRawLink((down) => {
+            if (down?.t !== 'res') return;
+            if (down.id === 1 && !down.ok) resolve({ ok: false, error: down.error });
+            if (down.id === 1 && down.ok) {
+              send({
+                t: 'req',
+                id: 2,
+                account: down.result.account,
+                method: 'auth.discover',
+                params: { server },
+              });
+            }
+            if (down.id === 2)
+              resolve(
+                down.ok
+                  ? { ok: true, baseUrl: down.result.baseUrl }
+                  : { ok: false, error: down.error }
+              );
+          })
+          .then((link) => {
+            send = link.send;
+            return send({ t: 'req', id: 1, method: 'accounts.beginLogin', params: {} });
+          })
+          .catch((error) => resolve({ ok: false, error: String(error) }));
+        setTimeout(() => resolve({ ok: false, error: 'no answer in 60 s' }), 60_000);
+      }),
+    address
+  );
+};
 
 /** The login screen of the homeserver at `address`. */
 const openLogin = (address) =>
@@ -1071,42 +1070,35 @@ const openLogin = (address) =>
  * Switches the Android debug build to a throwaway token and the rig gateway.
  * This replaces the page's connection, so call it after the UI checks.
  */
-const setTestPushToken = (webPage, token, gateway) =>
-  webPage.evaluate(
-    async ({ appId, pushToken, url }) => {
-      const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-      return new Promise((resolve, reject) => {
+const setTestPushToken = async (webPage, token, gateway) => {
+  await webPage.evaluate(installRawLink);
+  return webPage.evaluate(
+    ({ appId, pushToken, url }) =>
+      new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error('push.setToken timed out')), 30_000);
-        const id = transformCallback((batch) => {
-          const responses = Array.isArray(batch) ? batch : batch?.message ?? [];
-          const response = responses.find((message) => message.t === 'res' && message.id === 1);
-          if (!response) return;
-          clearTimeout(timer);
-          if (response.ok) resolve(undefined);
-          else reject(new Error('push.setToken failed in the Android backend'));
-        });
-        invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${id}` })
-          .then((connection) =>
-            invoke('plugin:dirac-host-tauri|send', {
-              connection,
-              messages: [
-                {
-                  t: 'req',
-                  id: 1,
-                  method: 'push.setToken',
-                  params: { platform: 'fcm', appId, token: pushToken, gateway: url },
-                },
-              ],
+        /** @type {any} */ (window)
+          .__diracRawLink((response) => {
+            if (response.t !== 'res' || response.id !== 1) return;
+            clearTimeout(timer);
+            if (response.ok) resolve(undefined);
+            else reject(new Error('push.setToken failed in the Android backend'));
+          })
+          .then((link) =>
+            link.send({
+              t: 'req',
+              id: 1,
+              method: 'push.setToken',
+              params: { platform: 'fcm', appId, token: pushToken, gateway: url },
             })
           )
           .catch((error) => {
             clearTimeout(timer);
             reject(error);
           });
-      });
-    },
+      }),
     { appId: pkg, pushToken: token, url: gateway }
   );
+};
 
 const shellArg = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 

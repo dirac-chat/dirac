@@ -1,0 +1,300 @@
+//! The way between a window's page and the backend.
+//!
+//! Every message the backend sends a window gets a number and is kept until
+//! the page says it has it. The page takes them with requests of its own,
+//! under the media scheme (`/link/take`), each naming the last number it
+//! has: a request or an answer that is lost is asked again with the same
+//! number, and nothing goes missing or comes twice. That way needs neither
+//! Tauri's channels nor the webview's script evaluation, which delivers in
+//! order and stops for good at the first message it loses (on Android, all
+//! of them together, when its looper lets go of its pipe).
+//!
+//! What the page sends goes in numbered batches. The page sends a batch
+//! again, with the same number, until it hears that it arrived; a batch
+//! whose number arrived before is not handled again, so no command is
+//! ever run twice.
+
+use std::{
+    collections::VecDeque,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use tokio::sync::Notify;
+
+/// How long a request for messages waits for one when none is there. Well
+/// within the 30 s after which Android's webview gives up on a custom
+/// scheme's answer (`media::ANSWER_WITHIN`).
+pub(crate) const WAIT: Duration = Duration::from_secs(8);
+
+/// How many messages at most go to the page in one answer.
+const BATCH: usize = 512;
+
+/// How many bytes of messages one answer carries at most, unless a single
+/// message is larger.
+const BATCH_BYTES: usize = 4 << 20;
+
+/// How many bytes of messages are kept for a page that does not take them.
+/// Past that, they are dropped and the page has to connect again (its
+/// streams then start over); a page that takes its messages never gets
+/// near it.
+const KEPT_BYTES: usize = 64 << 20;
+
+/// What a request for messages gets.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Taken {
+    /// The messages after the one the page named, in order, as JSON:
+    /// `{"first": <number of the first>, "up": <the last batch from the
+    /// page that arrived>, "downs": [...]}`. `downs` may be empty.
+    Messages(String),
+    /// Messages after the one named were dropped (`KEPT_BYTES`), or the
+    /// page names one it cannot have: it has to connect again.
+    Lost,
+}
+
+#[derive(Default)]
+struct Down {
+    /// The number the next message gets. The first is 1; the page starts by
+    /// naming 0.
+    next: u64,
+    /// Messages not known to be at the page, oldest first, with their
+    /// numbers.
+    kept: VecDeque<(u64, String)>,
+    kept_bytes: usize,
+    /// Messages were dropped: the page has to connect again.
+    lost: bool,
+}
+
+/// One window connection's way to its page.
+pub(crate) struct Link {
+    down: Mutex<Down>,
+    /// Wakes the request that waits for messages.
+    arrived: Notify,
+    /// The number of the last batch from the page that was handled.
+    up: Mutex<u64>,
+    /// The same, for answers, which must not wait on a batch being handled.
+    up_done: AtomicU64,
+}
+
+impl Link {
+    pub(crate) fn new() -> Self {
+        Self {
+            down: Mutex::new(Down {
+                next: 1,
+                ..Down::default()
+            }),
+            arrived: Notify::new(),
+            up: Mutex::new(0),
+            up_done: AtomicU64::new(0),
+        }
+    }
+
+    /// Keeps a message for the page.
+    pub(crate) fn push(&self, message: String) {
+        {
+            let mut down = self.down.lock().unwrap();
+            if down.lost {
+                return;
+            }
+            let number = down.next;
+            down.next += 1;
+            down.kept_bytes += message.len();
+            down.kept.push_back((number, message));
+            if down.kept_bytes > KEPT_BYTES {
+                tracing::warn!(
+                    kept = down.kept.len(),
+                    "the page did not take its messages; it has to connect again"
+                );
+                down.kept.clear();
+                down.kept_bytes = 0;
+                down.lost = true;
+            }
+        }
+        self.arrived.notify_waiters();
+    }
+
+    /// The messages after number `after`, which the page has: those up to
+    /// it are let go. Waits up to `wait` when there are none.
+    pub(crate) async fn take(&self, after: u64, wait: Duration) -> Taken {
+        // Registered before looking, so that a message pushed in between
+        // still wakes the wait.
+        let arrived = self.arrived.notified();
+        tokio::pin!(arrived);
+        arrived.as_mut().enable();
+        if let Some(taken) = self.ready(after, false) {
+            return taken;
+        }
+        let _ = tokio::time::timeout(wait, arrived).await;
+        self.ready(after, true).unwrap_or(Taken::Lost)
+    }
+
+    /// What `take` answers now, if it has something, or `always`.
+    fn ready(&self, after: u64, always: bool) -> Option<Taken> {
+        let mut down = self.down.lock().unwrap();
+        if down.lost || after >= down.next {
+            return Some(Taken::Lost);
+        }
+        while down
+            .kept
+            .front()
+            .is_some_and(|(number, _)| *number <= after)
+        {
+            let (_, message) = down.kept.pop_front().unwrap();
+            down.kept_bytes -= message.len();
+        }
+        // The page names a message that was let go after an earlier
+        // request named a later one: it cannot be given again.
+        if after + 1 < down.next && down.kept.front().map(|(number, _)| *number) != Some(after + 1)
+        {
+            return Some(Taken::Lost);
+        }
+        if down.kept.is_empty() && !always {
+            return None;
+        }
+        let up = self.up_done.load(Ordering::SeqCst);
+        let mut json = format!("{{\"first\":{},\"up\":{up},\"downs\":[", after + 1);
+        let mut bytes = 0;
+        for (index, (_, message)) in down.kept.iter().enumerate() {
+            if index == BATCH || (index > 0 && bytes + message.len() > BATCH_BYTES) {
+                break;
+            }
+            if index > 0 {
+                json.push(',');
+            }
+            json.push_str(message);
+            bytes += message.len();
+        }
+        json.push_str("]}");
+        Some(Taken::Messages(json))
+    }
+
+    /// Handles batch `batch` from the page with `handle`, unless a batch of
+    /// that number or a later one was handled already: one sent again
+    /// because word of it did not come back. Answers whether it handled it.
+    pub(crate) fn arrived_up(&self, batch: u64, handle: impl FnOnce()) -> bool {
+        let mut up = self.up.lock().unwrap();
+        if batch <= *up {
+            return false;
+        }
+        handle();
+        *up = batch;
+        self.up_done.store(batch, Ordering::SeqCst);
+        drop(up);
+        // A page that waits for word of the batch hears it at once.
+        self.arrived.notify_waiters();
+        true
+    }
+
+    /// The number of the last batch from the page that was handled.
+    pub(crate) fn up_done(&self) -> u64 {
+        self.up_done.load(Ordering::SeqCst)
+    }
+}
+
+/// Reads the `name=value` pairs of a query.
+pub(crate) fn query_number(query: Option<&str>, name: &str) -> Option<u64> {
+    query?
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .and_then(|(_, value)| value.parse().ok())
+}
+
+/// Reads a text value of a query.
+pub(crate) fn query_text<'a>(query: Option<&'a str>, name: &str) -> Option<&'a str> {
+    query?
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn messages(taken: Taken) -> serde_json::Value {
+        match taken {
+            Taken::Messages(json) => serde_json::from_str(&json).unwrap(),
+            Taken::Lost => panic!("lost"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_answer_is_given_again_and_nothing_comes_twice() {
+        let link = Link::new();
+        link.push("\"a\"".into());
+        link.push("\"b\"".into());
+        let first = messages(link.take(0, WAIT).await);
+        assert_eq!(first["first"], 1);
+        assert_eq!(first["downs"], serde_json::json!(["a", "b"]));
+        // That answer never reached the page: it names 0 again.
+        let again = messages(link.take(0, WAIT).await);
+        assert_eq!(again["downs"], serde_json::json!(["a", "b"]));
+        link.push("\"c\"".into());
+        let next = messages(link.take(2, WAIT).await);
+        assert_eq!(next["first"], 3);
+        assert_eq!(next["downs"], serde_json::json!(["c"]));
+    }
+
+    #[tokio::test]
+    async fn a_request_waits_for_a_message_and_answers_empty_after_a_while() {
+        let link = std::sync::Arc::new(Link::new());
+        let empty = messages(link.take(0, Duration::from_millis(10)).await);
+        assert_eq!(empty["downs"], serde_json::json!([]));
+        let waiting = tokio::spawn({
+            let link = link.clone();
+            async move { link.take(0, WAIT).await }
+        });
+        tokio::task::yield_now().await;
+        link.push("\"late\"".into());
+        let late = messages(waiting.await.unwrap());
+        assert_eq!(late["downs"], serde_json::json!(["late"]));
+    }
+
+    #[tokio::test]
+    async fn a_batch_sent_again_is_handled_once() {
+        let link = Link::new();
+        let mut handled = 0;
+        assert!(link.arrived_up(1, || handled += 1));
+        // Word of batch 1 was lost; the page sends it again.
+        assert!(!link.arrived_up(1, || handled += 1));
+        assert!(link.arrived_up(2, || handled += 1));
+        assert_eq!(handled, 2);
+        assert_eq!(link.up_done(), 2);
+        let answer = messages(link.take(0, Duration::ZERO).await);
+        assert_eq!(answer["up"], 2);
+    }
+
+    #[tokio::test]
+    async fn a_page_that_does_not_take_its_messages_has_to_connect_again() {
+        let link = Link::new();
+        let big = format!("\"{}\"", "x".repeat(1 << 20));
+        for _ in 0..70 {
+            link.push(big.clone());
+        }
+        assert_eq!(link.take(0, Duration::ZERO).await, Taken::Lost);
+    }
+
+    #[tokio::test]
+    async fn a_number_already_let_go_cannot_be_named_again() {
+        let link = Link::new();
+        link.push("\"a\"".into());
+        link.push("\"b\"".into());
+        messages(link.take(2, Duration::ZERO).await);
+        assert_eq!(link.take(0, Duration::ZERO).await, Taken::Lost);
+        assert_eq!(link.take(9, Duration::ZERO).await, Taken::Lost);
+    }
+
+    #[test]
+    fn queries_are_read() {
+        let query = Some("connection=7&after=12&key=k-1");
+        assert_eq!(query_number(query, "after"), Some(12));
+        assert_eq!(query_number(query, "connection"), Some(7));
+        assert_eq!(query_text(query, "key"), Some("k-1"));
+        assert_eq!(query_number(query, "missing"), None);
+    }
+}

@@ -38,6 +38,7 @@ mod conditions;
 mod documents;
 #[cfg(desktop)]
 mod keeper;
+mod link;
 mod media;
 pub mod notifier;
 mod process;
@@ -66,7 +67,6 @@ use tauri::{
     ipc::{Channel, InvokeBody, Request},
     plugin::{Builder, TauriPlugin},
 };
-use tokio::sync::mpsc;
 
 /// The plugin's name: commands are `plugin:dirac-host-tauri|<command>`.
 pub const NAME: &str = "dirac-host-tauri";
@@ -133,9 +133,6 @@ async fn connect_to(
     })
 }
 
-/// How many messages at most go to a window in one channel message.
-const BATCH: usize = 512;
-
 /// The headers of a `page_journal_put_part` call: the file's key, and the
 /// part's number.
 const JOURNAL_FILE: &str = "dirac-journal-file";
@@ -161,6 +158,11 @@ pub struct Options {
 struct Attached {
     number: u64,
     connection: Arc<Connection>,
+    /// The way of its messages ([`link`]).
+    link: Arc<link::Link>,
+    /// What the page names to take its messages: only the page that
+    /// connected knows it.
+    key: String,
 }
 
 /// A file a window is still sending in parts.
@@ -202,22 +204,33 @@ impl HostState {
     }
 
     /// The window's connection, if it is still the one numbered `number`.
-    fn connection(&self, label: &str, number: u64) -> Result<Arc<Connection>, String> {
+    fn connection(
+        &self,
+        label: &str,
+        number: u64,
+    ) -> Result<(Arc<Connection>, Arc<link::Link>), String> {
         match self.connections.lock().unwrap().get(label) {
-            Some(attached) if attached.number == number => Ok(attached.connection.clone()),
+            Some(attached) if attached.number == number => {
+                Ok((attached.connection.clone(), attached.link.clone()))
+            }
             Some(_) => Err("the page that sent this has been replaced".to_owned()),
             None => Err("this window has not connected".to_owned()),
         }
     }
 
     /// Attaches a window's new connection and closes the one before.
-    fn attach(&self, label: &str, connection: Arc<Connection>) -> u64 {
+    fn attach(&self, label: &str, connection: Arc<Connection>, link: Arc<link::Link>) -> Linked {
         let number = self.next_connection.fetch_add(1, Ordering::Relaxed);
-        let old = self
-            .connections
-            .lock()
-            .unwrap()
-            .insert(label.to_owned(), Attached { number, connection });
+        let key = matrix_sdk::ruma::TransactionId::new().to_string();
+        let old = self.connections.lock().unwrap().insert(
+            label.to_owned(),
+            Attached {
+                number,
+                connection,
+                link,
+                key: key.clone(),
+            },
+        );
         self.developer_tools.lock().unwrap().remove(label);
         self.drop_partial(label);
         self.drop_staged(label);
@@ -226,7 +239,21 @@ impl HostState {
         if let Some(old) = old {
             old.connection.close();
         }
-        number
+        Linked {
+            connection: number,
+            key,
+        }
+    }
+
+    /// The way of the window's connection numbered `number`, if `key` is
+    /// its key.
+    fn link(&self, label: &str, number: u64, key: &str) -> Option<Arc<link::Link>> {
+        match self.connections.lock().unwrap().get(label) {
+            Some(attached) if attached.number == number && attached.key == key => {
+                Some(attached.link.clone())
+            }
+            _ => None,
+        }
     }
 
     fn disconnect(&self, label: &str) {
@@ -431,54 +458,51 @@ impl HostState {
     }
 }
 
-/// Attaches the calling window. Messages for it arrive on `channel`, in
-/// batches, in the order the backend sent them. Answers with the number
-/// `send` names the connection by.
+/// What `connect` answers: the number `send` names the connection by, and
+/// the key the page takes its messages with.
+#[derive(serde::Serialize)]
+struct Linked {
+    connection: u64,
+    key: String,
+}
+
+/// Attaches the calling window. The page takes the backend's messages under
+/// the media scheme, at `/link/take` ([`link`]).
 #[tauri::command]
 async fn connect<R: Runtime>(
     webview: tauri::Webview<R>,
     state: State<'_, HostState>,
-    channel: Channel<Vec<Down>>,
-) -> Result<u64, String> {
+) -> Result<Linked, String> {
     let backend = state.backend().await?;
-    let (tx, mut rx) = mpsc::unbounded_channel::<Down>();
-    let conn = backend.connect(Arc::new(move |down| {
-        // The receiver is gone once the window is; nothing to tell anyone.
-        let _ = tx.send(down);
-    }));
-    // A message the backend sends while a batch is on its way waits for the
-    // next one; whatever piled up meanwhile goes out together.
-    tauri::async_runtime::spawn(async move {
-        while let Some(first) = rx.recv().await {
-            let mut batch = vec![first];
-            while batch.len() < BATCH {
-                match rx.try_recv() {
-                    Ok(down) => batch.push(down),
-                    Err(_) => break,
-                }
-            }
-            if channel.send(batch).is_err() {
-                break;
-            }
+    let link = Arc::new(link::Link::new());
+    let conn = backend.connect(Arc::new({
+        let link = link.clone();
+        move |down: Down| match serde_json::to_string(&down) {
+            Ok(json) => link.push(json),
+            Err(error) => tracing::error!(%error, "a message for the page could not be written"),
         }
-    });
-    Ok(state.attach(webview.label(), conn))
+    }));
+    Ok(state.attach(webview.label(), conn, link))
 }
 
 /// Takes in protocol messages from the calling window, in order, if they
-/// come from the page that holds `connection`.
+/// come from the page that holds `connection`. `batch` numbers them: a
+/// batch that arrived before is not handled again ([`link`]).
 #[tauri::command]
 async fn send<R: Runtime>(
     webview: tauri::Webview<R>,
     state: State<'_, HostState>,
     connection: u64,
+    batch: u64,
     messages: Vec<Up>,
 ) -> Result<(), String> {
     let backend = state.backend().await?;
-    let conn = state.connection(webview.label(), connection)?;
-    for up in messages {
-        backend.handle(&conn, up);
-    }
+    let (conn, link) = state.connection(webview.label(), connection)?;
+    link.arrived_up(batch, || {
+        for up in messages {
+            backend.handle(&conn, up);
+        }
+    });
     Ok(())
 }
 
@@ -494,6 +518,7 @@ fn probe<R: Runtime>(
 ) -> Result<(), String> {
     state
         .connection(webview.label(), connection)?
+        .0
         .send(Down::Event {
             account: None,
             kind: "link.echo".to_owned(),
@@ -550,6 +575,71 @@ fn take_carry<R: Runtime>(app: tauri::AppHandle<R>) -> Option<String> {
     let carry = std::fs::read_to_string(&file).ok();
     let _ = std::fs::remove_file(&file);
     carry
+}
+
+/// Answers the page's request for its messages: `/link/take?connection=
+/// <number>&key=<key>&after=<the last message it has>`.
+fn take_link<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    label: &str,
+    request: &tauri::http::Request<Vec<u8>>,
+    responder: tauri::UriSchemeResponder,
+) {
+    let query = request.uri().query();
+    // Only the app's own page may read its messages: a request from any
+    // other origin (a frame, another page) is refused here, whatever key
+    // it names, and its answer would not be readable there either.
+    let origins = app.try_state::<media::AppOrigins>();
+    let origins = origins.as_ref().map_or(&[][..], |origins| &origins.0[..]);
+    let origin = request
+        .headers()
+        .get(tauri::http::header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .filter(|origin| origins.iter().any(|own| own == origin))
+        .map(ToOwned::to_owned);
+    let own_page = origin.is_some();
+    let answer = move |status: u16, body: String| {
+        let mut response = tauri::http::Response::builder()
+            .status(status)
+            .header(tauri::http::header::CONTENT_TYPE, "application/json")
+            .header(tauri::http::header::CACHE_CONTROL, "no-store")
+            .body(body.into_bytes())
+            .unwrap();
+        if let Some(origin) = &origin {
+            response = media::for_origin(response, origin);
+        }
+        response
+    };
+    if !own_page {
+        responder.respond(answer(
+            403,
+            "\"only the app's own page takes its messages\"".into(),
+        ));
+        return;
+    }
+    let (Some(number), Some(key), Some(after)) = (
+        link::query_number(query, "connection"),
+        link::query_text(query, "key"),
+        link::query_number(query, "after"),
+    ) else {
+        responder.respond(answer(
+            400,
+            "\"a request for messages names its connection\"".into(),
+        ));
+        return;
+    };
+    let Some(link) = app.state::<HostState>().link(label, number, key) else {
+        // Another page connected since, or none did with that key.
+        responder.respond(answer(410, "\"the connection is gone\"".into()));
+        return;
+    };
+    tauri::async_runtime::spawn(async move {
+        let response = match link.take(after, link::WAIT).await {
+            link::Taken::Messages(json) => answer(200, json),
+            link::Taken::Lost => answer(410, "\"messages were lost\"".into()),
+        };
+        responder.respond(response);
+    });
 }
 
 /// The bytes a `stage` call carries: its raw body, or, where the webview
@@ -1099,6 +1189,13 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             let label = ctx.webview_label();
+            // The page's own messages: the key it was given proves the page,
+            // and the answer must not wait on the webview (`window.url()`
+            // asks Android's looper, the way that may be what failed).
+            if request.uri().path() == "/link/take" {
+                take_link(&app, label, &request, responder);
+                return;
+            }
             let page = app
                 .get_webview_window(label)
                 .and_then(|window| window.url().ok());
@@ -1668,15 +1765,23 @@ mod tests {
     async fn messages_from_a_page_that_reloaded_go_nowhere() {
         let (state, dir) = state();
         let backend = Backend::start(state.host.clone()).await.unwrap();
-        let first = state.attach("main", backend.connect(Arc::new(|_| {})));
-        assert!(state.connection("main", first).is_ok());
-        let second = state.attach("main", backend.connect(Arc::new(|_| {})));
-        assert_ne!(first, second);
-        assert!(state.connection("main", first).is_err());
-        assert!(state.connection("main", second).is_ok());
-        assert!(state.connection("other", second).is_err());
+        let link = || Arc::new(link::Link::new());
+        let first = state.attach("main", backend.connect(Arc::new(|_| {})), link());
+        assert!(state.connection("main", first.connection).is_ok());
+        assert!(state.link("main", first.connection, &first.key).is_some());
+        let second = state.attach("main", backend.connect(Arc::new(|_| {})), link());
+        assert_ne!(first.connection, second.connection);
+        assert_ne!(first.key, second.key);
+        assert!(state.connection("main", first.connection).is_err());
+        assert!(state.link("main", first.connection, &first.key).is_none());
+        assert!(state.connection("main", second.connection).is_ok());
+        // Only the page that connected knows the key its messages are taken with.
+        assert!(state.link("main", second.connection, &first.key).is_none());
+        assert!(state.link("main", second.connection, &second.key).is_some());
+        assert!(state.connection("other", second.connection).is_err());
         state.disconnect("main");
-        assert!(state.connection("main", second).is_err());
+        assert!(state.connection("main", second.connection).is_err());
+        assert!(state.link("main", second.connection, &second.key).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1692,7 +1797,11 @@ mod tests {
                 .show_developer_tools("main", Some(alice.into()))
                 .is_err()
         );
-        state.attach("main", backend.connect(Arc::new(|_| {})));
+        state.attach(
+            "main",
+            backend.connect(Arc::new(|_| {})),
+            Arc::new(link::Link::new()),
+        );
         assert!(state.may_copy_access_token("main", alice).is_err());
         // The page shows Alice's Developer Tools with the switch on.
         state
@@ -1702,7 +1811,11 @@ mod tests {
         // Another account, or another window, gets nothing.
         assert!(state.may_copy_access_token("main", bob).is_err());
         assert!(state.may_copy_access_token("other", alice).is_err());
-        state.attach("other", backend.connect(Arc::new(|_| {})));
+        state.attach(
+            "other",
+            backend.connect(Arc::new(|_| {})),
+            Arc::new(link::Link::new()),
+        );
         assert!(state.may_copy_access_token("other", alice).is_err());
         // The page closes, or the switch turns off.
         state.show_developer_tools("main", None).unwrap();
@@ -1711,7 +1824,11 @@ mod tests {
         state
             .show_developer_tools("main", Some(alice.into()))
             .unwrap();
-        state.attach("main", backend.connect(Arc::new(|_| {})));
+        state.attach(
+            "main",
+            backend.connect(Arc::new(|_| {})),
+            Arc::new(link::Link::new()),
+        );
         assert!(state.may_copy_access_token("main", alice).is_err());
         state
             .show_developer_tools("main", Some(alice.into()))

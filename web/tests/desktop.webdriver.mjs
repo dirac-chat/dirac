@@ -45,6 +45,7 @@ import { startNotificationServer } from './support/notificationServer.mjs';
 import { askWindowToClose } from './support/x11.mjs';
 import { checkStarts } from './support/desktopStart.mjs';
 import { checkListedAsHere, readMemberSections } from './support/memberSections.mjs';
+import { installRawLink } from './support/rawLink.mjs';
 
 const app = process.env.DIRAC_APP;
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -2369,9 +2370,9 @@ const run = async () => {
     // other account before opening its invitations.
     const accountCommand = (steps) =>
       session.executeAsync(
-        `const [steps, done] = arguments;
-         const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-         let connection;
+        `(${installRawLink})();
+         const [steps, done] = arguments;
+         let send;
          let account;
          let index = 0;
          // A removal names the sign-in the account list shows, as the
@@ -2384,14 +2385,11 @@ const run = async () => {
            const params = method === 'accounts.remove'
              ? { ...given, reason: 'user', signIn: signIns[given.account] }
              : given;
-           invoke('plugin:dirac-host-tauri|send', {
-             connection,
-             messages: [{ t: 'req', id: index + 1, method, params,
-                          account: scoped ? account : undefined }],
-           }).catch(() => done(false));
+           send({ t: 'req', id: index + 1, method, params,
+                  account: scoped ? account : undefined }).catch(() => done(false));
          }
-         const id = transformCallback((batch) => {
-           const list = Array.isArray(batch) ? batch : batch?.message ?? [];
+         window.__diracRawLink((received) => {
+           const list = [received];
            for (const down of list) {
              if (down.t !== 'snap' || down.sub !== 999) continue;
              for (const summary of down.data ?? []) signIns[summary.account] = summary.signIn;
@@ -2404,14 +2402,10 @@ const run = async () => {
              index += 1;
              next();
            }
-         });
-         invoke('plugin:dirac-host-tauri|connect', { channel: '__CHANNEL__:' + id })
-           .then((n) => {
-             connection = n;
-             return invoke('plugin:dirac-host-tauri|send', {
-               connection,
-               messages: [{ t: 'sub', id: 999, stream: 'accounts', params: {} }],
-             });
+         })
+           .then((link) => {
+             send = link.send;
+             return send({ t: 'sub', id: 999, stream: 'accounts', params: {} });
            }).catch(() => done(false));`,
         steps
       );
