@@ -28,7 +28,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _android as android, chromium } from 'playwright-core';
-import { pictureDrawn } from './support/drawnNotification.mjs';
+import { pictureDrawn, readScreen } from './support/drawnNotification.mjs';
 import { allowCalls, device, eventually, png } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.mjs';
@@ -74,6 +74,8 @@ const pushWithoutNotifier = process.env.ANDROID_TEST_PUSH_NO_NOTIFIER === '1';
 // Sign in, then only the closed-app push steps (with ANDROID_TEST_PUSH_WAKE,
 // the wake queue's): the rest of the suite is left out.
 const pushOnly = process.env.ANDROID_TEST_PUSH_ONLY === '1';
+// Sign in, then only the videos of link previews (checkPreviewVideos).
+const previewVideosOnly = process.env.ANDROID_TEST_PREVIEW_VIDEOS_ONLY === '1';
 if ((pushWake || pushWithoutNotifier || pushOnly) && !pushGateway) {
   throw new Error('The Android push wake tests require the gateway and capture URLs');
 }
@@ -259,10 +261,12 @@ const removeSaved = () => {
 // cannot be answered, which the reuse of the suite's own authority covers).
 let cleaned = false;
 let stopLinkedPicture = () => {};
+let stopPreviewVideos = () => {};
 const cleanDevice = async () => {
   if (cleaned) return;
   cleaned = true;
   stopLinkedPicture();
+  stopPreviewVideos();
   try {
     removeSaved();
   } catch (error) {
@@ -280,7 +284,9 @@ const cleanDevice = async () => {
 });
 // The first frames of a start in each theme (support/androidStart.mjs). The
 // app goes on running with no theme chosen and the system's light.
-if (!callPermissionsOnly) await checkAndroidStarts({ adb, android, serial, pkg, shots });
+if (!callPermissionsOnly && !previewVideosOnly) {
+  await checkAndroidStarts({ adb, android, serial, pkg, shots });
+}
 const { phone, page } = await (async () => {
   try {
     if (tlsStep) {
@@ -500,6 +506,314 @@ const clickDownload = async (name) => {
 };
 /** Waits for the download bar to say `text`. */
 const downloadSays = (text, options = PATIENCE) => page.getByText(text).first().waitFor(options);
+
+/**
+ * An eight-second H.264 clip as X serves its videos (MP4; with AAC sound
+ * unless it stands for a GIF), made with ffmpeg.
+ */
+const xClip = (width, height, sound) => {
+  const path = join(mkdtempSync(join(tmpdir(), 'dirac-android-')), 'clip.mp4');
+  execFileSync('ffmpeg', [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-f',
+    'lavfi',
+    '-i',
+    `testsrc2=duration=8:size=${width}x${height}:rate=24`,
+    ...(sound ? ['-f', 'lavfi', '-i', 'sine=frequency=440:duration=8'] : []),
+    '-c:v',
+    'libx264',
+    '-pix_fmt',
+    'yuv420p',
+    '-profile:v',
+    'main',
+    ...(sound ? ['-c:a', 'aac', '-shortest'] : []),
+    '-movflags',
+    '+faststart',
+    '-y',
+    path,
+  ]);
+  return readFileSync(path);
+};
+
+/**
+ * What the player of a link preview's video shows, read inside its frame:
+ * the frame's page and the video's box in it, and how far the video is.
+ */
+const playerState = async (player) => {
+  const frame = await (await player.elementHandle(PATIENCE))?.contentFrame();
+  assert.ok(frame, 'the player has no frame');
+  return frame.evaluate(() => {
+    const video = document.querySelector('video');
+    const box = video?.getBoundingClientRect();
+    const scroller = document.scrollingElement;
+    return {
+      background: getComputedStyle(document.body).backgroundColor,
+      view: [window.innerWidth, window.innerHeight],
+      box: box && [box.left, box.top, box.right, box.bottom].map((n) => Math.round(n)),
+      scrolled: scroller ? [scroller.scrollLeft, scroller.scrollTop] : [0, 0],
+      wide: scroller ? scroller.scrollWidth > scroller.clientWidth : false,
+      readyState: video?.readyState,
+      networkState: video?.networkState,
+      error: video?.error?.code ?? null,
+      paused: video?.paused,
+      currentTime: video?.currentTime,
+      size: video ? [video.videoWidth, video.videoHeight] : null,
+      fullscreen: document.fullscreenElement === video,
+      fullscreenEnabled: document.fullscreenEnabled,
+    };
+  });
+};
+
+/** Waits until `check` holds for the player's state, which a failure shows. */
+const untilPlayer = async (player, what, check, timeout = 30_000) => {
+  const deadline = Date.now() + timeout;
+  let state;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    state = await playerState(player);
+    if (check(state)) return state;
+    if (Date.now() > deadline) break;
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 250);
+    });
+  }
+  return assert.fail(`${what}: ${JSON.stringify(state)}`);
+};
+
+/**
+ * The videos of X link previews play in the app (reported: on Android the
+ * player's frame stayed white, its controls out of sight, and nothing
+ * played). A portrait and a landscape video, a GIF and the video of a quoted
+ * post, served over HTTP by the suite, with fxTwitter's answers given to the
+ * page's fetch. Each player's page is black, with the video's box filling it
+ * inside its frame, which lies inside the screen and does not scroll; a tap
+ * plays a video (its time advances), a GIF plays by itself, and a video
+ * plays on in full screen. The players are srcdoc frames, which inherit the
+ * app's CSP: Tauri once added a style-src to it that refused their style.
+ */
+const checkPreviewVideos = async () => {
+  // The same policy refused the <style> elements libraries add to the page
+  // (vaul's drawers among them): a refused one has no style sheet.
+  const refused = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('style'))
+      .filter((style) => !style.sheet)
+      .map((style) => (style.textContent ?? '').slice(0, 80))
+  );
+  const media = new Map([
+    ['/portrait.mp4', xClip(288, 512, true)],
+    ['/landscape.mp4', xClip(512, 288, true)],
+    ['/gif.mp4', xClip(320, 320, false)],
+  ]);
+  const server = createServer((request, response) => {
+    const body = media.get(request.url ?? '');
+    if (request.method !== 'GET' || !body) {
+      response.writeHead(404).end();
+      return;
+    }
+    const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '');
+    if (!range) {
+      response.writeHead(200, {
+        'Content-Type': 'video/mp4',
+        'Content-Length': body.length,
+        'Accept-Ranges': 'bytes',
+      });
+      response.end(body);
+      return;
+    }
+    const start = Number(range[1]);
+    const end = Math.min(range[2] ? Number(range[2]) : body.length - 1, body.length - 1);
+    response.writeHead(206, {
+      'Content-Type': 'video/mp4',
+      'Content-Length': end - start + 1,
+      'Content-Range': `bytes ${start}-${end}/${body.length}`,
+      'Accept-Ranges': 'bytes',
+    });
+    response.end(body.subarray(start, end + 1));
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve(undefined));
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const port = `tcp:${address.port}`;
+  stopPreviewVideos = () => {
+    stopPreviewVideos = () => {};
+    server.close();
+    server.closeAllConnections();
+    spawnSync('adb', ['-s', phone.serial(), 'reverse', '--remove', port], { timeout: 5000 });
+  };
+  execFileSync('adb', ['-s', phone.serial(), 'reverse', port, port]);
+  const base = `http://127.0.0.1:${address.port}`;
+  const video = (path, [width, height], type = 'video') => ({
+    url: `${base}${path}`,
+    format: 'video/mp4',
+    type,
+    width,
+    height,
+  });
+  const posts = {
+    991230061: { text: 'portrait-video', media: { videos: [video('/portrait.mp4', [288, 512])] } },
+    991230062: {
+      text: 'landscape-video',
+      media: { videos: [video('/landscape.mp4', [512, 288])] },
+    },
+    991230063: { text: 'gif-video', media: { videos: [video('/gif.mp4', [320, 320], 'gif')] } },
+    991230064: {
+      text: 'quoting-video',
+      quote: {
+        text: 'quoted-video',
+        author: { name: 'Quoted Fixture', screen_name: 'quotedfixture' },
+        media: { videos: [video('/landscape.mp4', [512, 288])] },
+      },
+    },
+  };
+  await page.evaluate((answers) => {
+    const pageFetch = window.fetch;
+    window.fetch = function fixture(input, ...rest) {
+      const url = new URL(input instanceof Request ? input.url : input, window.location.href);
+      const id = url.pathname.match(/\/status\/(\d+)/)?.[1];
+      if (url.hostname === 'api.fxtwitter.com' && id && answers[id]) {
+        return Promise.resolve(Response.json({ tweet: answers[id] }));
+      }
+      return pageFetch.call(this, input, ...rest);
+    };
+  }, posts);
+  const ratio = await page.evaluate(() => window.devicePixelRatio);
+  const screen = await page.evaluate(() => [window.innerWidth, window.innerHeight]);
+  /** The player of the post's preview, in sight. */
+  const playerOf = async (id) => {
+    const event = await friend.send(talk, `https://x.com/diracfixture/status/${id}`);
+    const item = page.getByTestId('timeline').locator(`[data-message-id="${event}"]`);
+    const player = item.locator('iframe[title="Video player"]');
+    const reveal = item.getByRole('button', { name: 'View video' });
+    await player.or(reveal).first().waitFor(PATIENCE);
+    if (await reveal.count()) await reveal.first().click(PATIENCE);
+    await player.waitFor(PATIENCE);
+    await player.scrollIntoViewIfNeeded(PATIENCE);
+    return player;
+  };
+  /** The player's page is black and its video fills it, inside the screen. */
+  const checkLayout = async (player, name) => {
+    const frame = await player.boundingBox();
+    assert.ok(frame, `${name}: the player has no box`);
+    assert.ok(
+      frame.x >= 0 && frame.x + frame.width <= screen[0] + 1,
+      `${name}: the player lies outside the screen: ${JSON.stringify(frame)} in ${screen}`
+    );
+    const state = await untilPlayer(
+      player,
+      `${name}: its video never loaded`,
+      (s) => s.readyState >= 1
+    );
+    assert.equal(state.background, 'rgb(0, 0, 0)', `${name}: the player is not black`);
+    assert.deepEqual(state.scrolled, [0, 0], `${name}: the player is scrolled`);
+    assert.equal(state.wide, false, `${name}: the player is wider than its frame`);
+    // The view's size is whole pixels, the video's box need not be.
+    assert.ok(
+      state.box?.every((edge, i) => Math.abs(edge - [0, 0, ...state.view][i]) <= 1),
+      `${name}: the video does not fill its player: ${JSON.stringify(state)}`
+    );
+    return state;
+  };
+  /** A tap in the middle of the player, through Android's input. */
+  const tap = async (player) => {
+    const box = await player.boundingBox();
+    assert.ok(box);
+    const x = Math.round((box.x + box.width / 2) * ratio);
+    const y = Math.round((box.y + box.height / 2) * ratio);
+    await phone.shell(`input tap ${x} ${y}`);
+  };
+  const plays = (from) => (s) => !s.paused && s.currentTime > from + 0.5 && s.error === null;
+  /**
+   * The share of the player's place on the screen that is not black, as
+   * Android draws it (the page's own screenshots leave the video out).
+   */
+  const drawn = async (player) => {
+    const box = await player.boundingBox();
+    assert.ok(box);
+    const [x1, y1, x2, y2] = [box.x, box.y, box.x + box.width, box.y + box.height].map((n) =>
+      Math.round(n * ratio)
+    );
+    const { width, pixels } = readScreen(
+      execFileSync('adb', ['-s', phone.serial(), 'exec-out', 'screencap'], {
+        maxBuffer: 256 * 1024 * 1024,
+      })
+    );
+    let lit = 0;
+    let all = 0;
+    for (let y = y1 + 2; y < y2 - 2; y += 3) {
+      for (let x = x1 + 2; x < x2 - 2; x += 3) {
+        const at = (y * width + x) * 4;
+        all += 1;
+        if (Math.max(pixels[at], pixels[at + 1], pixels[at + 2]) > 48) lit += 1;
+      }
+    }
+    return all ? lit / all : 0;
+  };
+  /** What the screen shows, as Android draws it. */
+  const screenShot = async (name) => {
+    if (shots) writeFileSync(join(shots, `${name}.png`), await phone.screenshot());
+  };
+
+  /** A video waits for a tap, and a tap plays it. */
+  const playsOnTap = async (id, name) => {
+    const player = await playerOf(id);
+    const before = await checkLayout(player, name);
+    assert.equal(before.paused, true, `${name}: the video plays before a tap`);
+    const still = await drawn(player);
+    await screenShot(`preview-video-${name}`);
+    await tap(player);
+    const playing = await untilPlayer(player, `${name}: a tap did not play it`, plays(0));
+    // The picture is on the screen: the test pattern fills the video's box.
+    const shown = await drawn(player);
+    await screenShot(`preview-video-${name}-playing`);
+    const share = (portion) => `${Math.round(portion * 100)}%`;
+    console.log(
+      `preview video ${name}: plays on a tap (${JSON.stringify(playing.size)}), ` +
+        `${share(still)} of its place drawn before, ${share(shown)} while playing`
+    );
+    assert.ok(shown > 0.1, `${name}: ${share(shown)} of the player is drawn while it plays`);
+  };
+  await playsOnTap(991230061, 'portrait');
+  await playsOnTap(991230062, 'landscape');
+
+  const gif = await playerOf(991230063);
+  await checkLayout(gif, 'GIF');
+  await untilPlayer(gif, 'GIF: it does not play by itself', plays(0));
+  console.log('preview video GIF: plays by itself');
+
+  const quoted = await playerOf(991230064);
+  await checkLayout(quoted, 'quoted');
+  await tap(quoted);
+  const quotedPlaying = await untilPlayer(quoted, 'quoted: a tap did not play it', plays(0));
+
+  // Full screen, as the player's own button asks for it; the video goes on.
+  const frame = await (await quoted.elementHandle(PATIENCE))?.contentFrame();
+  assert.ok(frame);
+  await frame.evaluate(() => document.querySelector('video')?.requestFullscreen());
+  const full = await untilPlayer(
+    quoted,
+    'quoted: no full screen',
+    (s) => s.fullscreen && plays(quotedPlaying.currentTime)(s)
+  );
+  const fullBox = await quoted.boundingBox();
+  assert.ok(
+    fullBox && fullBox.width >= screen[0] - 1,
+    `quoted: the full screen player is ${JSON.stringify(fullBox)} on ${screen}`
+  );
+  const fullDrawn = await drawn(quoted);
+  await screenShot('preview-video-fullscreen');
+  assert.ok(fullDrawn > 0.1, `quoted: ${Math.round(fullDrawn * 100)}% drawn in full screen`);
+  await frame.evaluate(() => document.exitFullscreen());
+  await untilPlayer(quoted, 'quoted: full screen did not end', (s) => !s.fullscreen);
+  console.log(`preview video quoted: plays on a tap and in full screen (${full.view})`);
+  stopPreviewVideos();
+  assert.deepEqual(refused, [], 'the page refused these styles');
+};
 
 /** The files in shared storage whose names start with `prefix`. */
 const onDevice = async (prefix) =>
@@ -941,6 +1255,12 @@ const run = async () => {
   await page.getByRole('button', { name: 'Always', exact: true }).click();
   await prompt.waitFor({ ...PATIENCE, state: 'hidden' });
 
+  if (previewVideosOnly) {
+    await row.click(PATIENCE);
+    await page.getByTestId('timeline').getByText('morning from the other side').waitFor(PATIENCE);
+    await checkPreviewVideos();
+    return;
+  }
   if (callPermissionsOnly) {
     await row.click(PATIENCE);
     await checkCallPermissions(page.getByTestId('room-call'));
@@ -2619,6 +2939,7 @@ const run = async () => {
   const linkedSaved = await savedOnDevice(linkedName, linkedBytes.length, linkedBefore, PATIENCE);
   assert.equal(linkedSaved.hash, sha256(linkedBytes), linkedSaved.path);
   await page.getByRole('button', { name: 'Close image viewer' }).first().click(PATIENCE);
+  await checkPreviewVideos();
 
   // A file far larger than the Java heap (ANDROID_TEST_LARGE: "<mxc> <sha256>
   // <size>", a WebM video put on the homeserver beforehand: the test
@@ -2997,6 +3318,7 @@ const run = async () => {
 try {
   await run();
   if (pushWithoutNotifier || pushOnly) console.log('android push steps: ok');
+  else if (previewVideosOnly) console.log('android preview video steps: ok');
   else if (callPermissionsOnly) console.log('android call permission steps: ok');
   else if (tlsStep) console.log('android app: ok');
   else

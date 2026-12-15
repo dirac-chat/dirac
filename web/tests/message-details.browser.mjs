@@ -291,6 +291,26 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
     await video.waitFor(PATIENCE);
     assert.equal(await video.evaluate(() => window.origin), 'null');
     assert.equal(await player.locator('source').getAttribute('src'), url);
+    // The player's own style applies: a black page that its video fills,
+    // nothing to scroll. The page's policy refused it in the desktop and
+    // Android apps once, and the video sat at its own size in a corner.
+    const layout = await video.evaluate((element) => {
+      const box = element.getBoundingClientRect();
+      const scroller = document.scrollingElement;
+      return {
+        background: getComputedStyle(document.body).backgroundColor,
+        box: [box.left, box.top, box.right, box.bottom].map((n) => Math.round(n)),
+        view: [window.innerWidth, window.innerHeight],
+        wide: scroller ? scroller.scrollWidth > scroller.clientWidth : false,
+      };
+    });
+    assert.equal(layout.background, 'rgb(0, 0, 0)', JSON.stringify(layout));
+    // The view's size is whole pixels, the video's box need not be.
+    assert.ok(
+      layout.box.every((edge, i) => Math.abs(edge - [0, 0, ...layout.view][i]) <= 1),
+      JSON.stringify(layout)
+    );
+    assert.equal(layout.wide, false, JSON.stringify(layout));
     return video;
   };
   const checkPlayback = async (video) => {
