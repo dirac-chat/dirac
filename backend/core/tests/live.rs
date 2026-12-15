@@ -3,8 +3,8 @@
 //! They run only when `DIRAC_TEST_HOMESERVER` and `DIRAC_TEST_ACCOUNTS` are
 //! set (see `backend/README.md`), with accounts made for the purpose: most
 //! tests create rooms and devices and never clean them up. The presence
-//! tests and the test of a removed account reserve `PRESENCE_ACCOUNTS` and
-//! leave them as they found them; the pre-fetch and gap tests keep to
+//! tests reserve `PRESENCE_ACCOUNTS`, and the tests of a kick or a ban
+//! `REMOVED_ACCOUNTS`, and leave them as they found them; the pre-fetch and gap tests keep to
 //! `PREFETCH_ACCOUNTS` and `GAP_ACCOUNTS`. The key export and backup restore tests each use a
 //! dedicated account, including when both run together.
 
@@ -10251,16 +10251,14 @@ async fn a_removed_account_loses_the_room_it_has_open() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    // The first two presence accounts, which no test but the first presence
-    // test uses: one at a time, each leaving nothing behind.
     assert!(
-        accounts.len() >= PRESENCE_ACCOUNTS.end,
-        "this test needs the presence tests' accounts"
+        accounts.len() >= REMOVED_ACCOUNTS.end,
+        "this test needs seventy-four accounts"
     );
-    let _turn = FIRST_PRESENCE_ACCOUNTS.lock().await;
+    let _turn = REMOVED_TURN.lock().await;
     let (boss_account, me_account) = (
-        &accounts[PRESENCE_ACCOUNTS.start],
-        &accounts[PRESENCE_ACCOUNTS.start + 1],
+        &accounts[REMOVED_ACCOUNTS.start],
+        &accounts[REMOVED_ACCOUNTS.start + 1],
     );
     let mut clean = CleanUp::new(&homeserver, &[boss_account, me_account]);
     let dir = clean.dir("removed");
@@ -10464,13 +10462,13 @@ async fn a_kick_or_a_ban_closes_the_room_at_once() {
         return;
     };
     assert!(
-        accounts.len() >= PRESENCE_ACCOUNTS.end,
-        "this test needs the presence tests' accounts"
+        accounts.len() >= REMOVED_ACCOUNTS.end,
+        "this test needs seventy-four accounts"
     );
-    let _turn = FIRST_PRESENCE_ACCOUNTS.lock().await;
+    let _turn = REMOVED_TURN.lock().await;
     let (boss_account, me_account) = (
-        &accounts[PRESENCE_ACCOUNTS.start],
-        &accounts[PRESENCE_ACCOUNTS.start + 1],
+        &accounts[REMOVED_ACCOUNTS.start],
+        &accounts[REMOVED_ACCOUNTS.start + 1],
     );
     let mut clean = CleanUp::new(&homeserver, &[boss_account, me_account]);
     let (boss_dir, me_dir) = (clean.dir("closes-boss"), clean.dir("closes-me"));
@@ -27110,16 +27108,19 @@ fn not_tuwunel() -> Verdict {
     )
 }
 
-/// The accounts only the presence tests use, one test each, and the test
-/// of a removed account, which takes
-/// turns with the first: another test's sessions and rooms would change
-/// what they count, and theirs what the others see.
+/// The accounts only the presence tests use, one test each: another test's
+/// sessions and rooms would change what they count, and theirs what the
+/// others see. No other test signs them in to Dirac either: Tuwunel keeps
+/// what each device of an account last told of its presence for half an
+/// hour, deleted or not, and the account shows the highest, so a device
+/// that said idle keeps another client's "offline" from showing.
 const PRESENCE_ACCOUNTS: std::ops::Range<usize> = 26..31;
 
-/// Held by each test that uses the first two presence accounts: the first
-/// presence test, and the test of a removed account. Each leaves nothing
-/// behind for the other.
-static FIRST_PRESENCE_ACCOUNTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The accounts of the tests of a kick or a ban, which take turns
+/// (`REMOVED_TURN`), each leaving nothing behind for the other.
+const REMOVED_ACCOUNTS: std::ops::Range<usize> = 72..74;
+
+static REMOVED_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Held by each test that uses the presence account of a test of the
 /// account's own presence (`PRESENCE_ACCOUNTS.start + 4`).
@@ -27406,7 +27407,6 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
         accounts.len() >= PRESENCE_ACCOUNTS.end,
         "the presence tests need thirty-one accounts"
     );
-    let _turn = FIRST_PRESENCE_ACCOUNTS.lock().await;
     let viewer_account = &accounts[PRESENCE_ACCOUNTS.start];
     let other_account = &accounts[PRESENCE_ACCOUNTS.start + 1];
     let mut clean = CleanUp::new(&homeserver, &[viewer_account, other_account]);
