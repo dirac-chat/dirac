@@ -13,6 +13,8 @@ use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
+#[cfg(windows)]
+use crate::update_window;
 use crate::{
     desktop,
     message_box::{self, Manner, Question},
@@ -105,7 +107,16 @@ fn told_to_test(name: &str) -> Option<String> {
 /// Begins looking for updates, now and from time to time. Once the menus
 /// are there.
 pub(crate) fn start(app: &AppHandle) {
+    #[cfg(windows)]
+    let failed = {
+        update_window::tidy();
+        std::env::args_os().any(|arg| arg == update_window::UPDATE_FAILED)
+    };
     if !supported(app) {
+        #[cfg(windows)]
+        if failed {
+            tell_update_failed(app);
+        }
         return;
     }
     let every = told_to_test("DIRAC_TEST_UPDATE_EVERY_SECS")
@@ -118,6 +129,12 @@ pub(crate) fn start(app: &AppHandle) {
     });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        // Said before the first look, which would offer the update again
+        // at once.
+        #[cfg(windows)]
+        if failed {
+            update_failed(&app).await;
+        }
         let updates = app.state::<Updates>();
         loop {
             let wait = updates.checks().wait(SystemTime::now());
@@ -140,6 +157,30 @@ pub(crate) fn start(app: &AppHandle) {
             }
         }
     });
+}
+
+/// Says that the update the update window ran could not be installed: this
+/// is still the version that was there.
+#[cfg(windows)]
+pub(crate) fn tell_update_failed(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { update_failed(&app).await });
+}
+
+#[cfg(windows)]
+async fn update_failed(app: &AppHandle) {
+    let question = Question {
+        title: "Could not install the update".to_owned(),
+        message: format!(
+            "The update could not be installed, so this is still Dirac {}, as it was \
+             before. Dirac offers the update again when it next looks for one.",
+            app.package_info().version
+        ),
+        warning: true,
+        buttons: Vec::new(),
+        update: false,
+    };
+    message_box::ask_user(app, question).await;
 }
 
 /// The window is in use again: a look that came due while the computer
@@ -374,6 +415,8 @@ async fn offer(app: &AppHandle, manner: Manner) {
     let mut steps = AppUpdate {
         app: app.clone(),
         update,
+        #[cfg(windows)]
+        window: None,
     };
     match update::install(&mut steps, cfg!(target_os = "windows")).await {
         Ok(update::Outcome::InstalledForNextStart) => change(app, Checks::installed),
@@ -421,6 +464,9 @@ fn reason(error: &Error) -> String {
     let proxied = desktop::launch_proxy_for_native().is_some();
     match error {
         Error::Reqwest(error) if error.is_timeout() => "The server took too long to answer.",
+        Error::Reqwest(error) if error.is_body() || error.is_decode() => {
+            "The download broke off before it was complete."
+        }
         Error::Reqwest(error) if error.is_connect() && proxied => {
             "The server could not be reached through the proxy."
         }
@@ -442,6 +488,10 @@ fn reason(error: &Error) -> String {
             "The download is not what Dirac's publisher signed, so it was not installed."
         }
         Error::AuthenticationFailed => "The system did not allow the installation.",
+        // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
+        Error::Io(error) if matches!(error.raw_os_error(), Some(112 | 39)) => {
+            "There is not enough free space on the disk for the update."
+        }
         other => return other.to_string(),
     }
     .to_owned()
@@ -450,12 +500,40 @@ fn reason(error: &Error) -> String {
 struct AppUpdate {
     app: AppHandle,
     update: Update,
+    /// What the user sees of the update from Install on (Windows).
+    #[cfg(windows)]
+    window: Option<update_window::Window>,
 }
 
 impl update::Steps for AppUpdate {
     type Error = Error;
 
     async fn download(&mut self) -> Result<Vec<u8>, Self::Error> {
+        #[cfg(windows)]
+        {
+            self.window = update_window::Window::open(&self.app, &self.update.version);
+            let window = &mut self.window;
+            let mut done = 0u64;
+            // Checks the signature too.
+            let bytes = self
+                .update
+                .download(
+                    |chunk, total| {
+                        done += chunk as u64;
+                        if let Some(window) = window.as_mut() {
+                            window.got(done, total);
+                        }
+                    },
+                    || {},
+                )
+                .await;
+            if bytes.is_err() {
+                // The answer comes over the main window.
+                self.window = None;
+            }
+            bytes
+        }
+        #[cfg(not(windows))]
         // Checks the signature too.
         self.update.download(|_, _| {}, || {}).await
     }
@@ -465,6 +543,11 @@ impl update::Steps for AppUpdate {
     }
 
     fn release_submissions(&mut self) {
+        // Not installed now: the main window is back.
+        #[cfg(windows)]
+        {
+            self.window = None;
+        }
         desktop::release_submissions(&self.app);
     }
 
@@ -477,7 +560,19 @@ impl update::Steps for AppUpdate {
 
     async fn confirm(&mut self) -> bool {
         let _held = desktop::keep_holding(&self.app);
-        desktop::confirm_losing_sends(&self.app, desktop::Leave::Restart).await
+        // Asked over the main window, which comes back for it.
+        #[cfg(windows)]
+        if let Some(window) = self.window.as_mut() {
+            window.hide();
+        }
+        let go_on = desktop::confirm_losing_sends(&self.app, desktop::Leave::Restart).await;
+        #[cfg(windows)]
+        if go_on {
+            if let Some(window) = self.window.as_mut() {
+                window.show();
+            }
+        }
+        go_on
     }
 
     async fn end(&mut self) {
@@ -487,6 +582,28 @@ impl update::Steps for AppUpdate {
     }
 
     fn install(&mut self, bytes: Vec<u8>) -> Result<(), Self::Error> {
+        #[cfg(windows)]
+        if let Some(window) = self.window.as_mut() {
+            // A program, which the window runs; anything else (an archive)
+            // goes the updater's own way.
+            if bytes.starts_with(b"MZ") {
+                use update_window::InstallError;
+                return match window.install(&self.update.version, &bytes) {
+                    // As the updater's own run of the installer does.
+                    Ok(()) => std::process::exit(0),
+                    Err(InstallError::Write(error)) => Err(Error::Io(error)),
+                    Err(InstallError::Refused) => Err(Error::AuthenticationFailed),
+                    Err(InstallError::WindowGone) => Err(Error::Io(std::io::Error::other(
+                        "The update window closed before the installation, so nothing was \
+                         installed.",
+                    ))),
+                    Err(InstallError::NotStarted(code)) => Err(Error::Io(std::io::Error::other(
+                        format!("The installer could not be started (Windows error {code})."),
+                    ))),
+                };
+            }
+            self.window = None;
+        }
         self.update.install(bytes)
     }
 

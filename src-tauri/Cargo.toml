@@ -24,6 +24,14 @@ name = "dirac-thumbnails"
 path = "src/bin/dirac-thumbnails.rs"
 required-features = ["thumbnail-program"]
 
+# What the user sees of an update on Windows, from the download to the new
+# version's start, while the installer replaces the app. Built and bundled as
+# the thumbnail worker is.
+[[bin]]
+name = "dirac-update"
+path = "src/bin/dirac-update.rs"
+required-features = ["update-program"]
+
 [build-dependencies]
 # The minor versions of tauri, tauri-build and @tauri-apps/api move in
 # lockstep: `tauri build` refuses to run when tauri and the api package differ.
@@ -82,8 +90,10 @@ webview2-com = "0.39.1"
 # them, which `windows-core`'s `implement` builds.
 # Controls, Threading and WindowsAndMessaging for the update boxes
 # (src/message_box.rs).
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Notifications", "Win32_UI_WindowsAndMessaging", "Data_Xml_Dom", "Foundation_Collections", "UI_Notifications"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_System_Threading", "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Shutdown", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Notifications", "Win32_UI_WindowsAndMessaging", "Data_Xml_Dom", "Foundation_Collections", "UI_Notifications"] }
 windows-core = "0.62"
+# The points of the update window's drawing (src/bin/dirac-update.rs).
+windows-numerics = "0.3"
 png = "0.18"
 base64 = "0.23"
 tokio = { version = "1", features = ["sync", "time"] }
@@ -144,6 +154,8 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 # The thumbnail worker as a program of its own: Windows only.
 thumbnail-program = []
+# The update window as a program of its own: Windows only.
+update-program = []
 # The macOS test build's screen capture probe (src/capture_probe.rs). Never in
 # a release: only `tauri.macos-test.conf.json` builds turn it on.
 capture-probe = []

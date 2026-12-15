@@ -18,6 +18,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac now loads a room's member list again if someone joins or leaves while it is loading. Before, the list could stay out of date, so a new member might be unable to read encrypted messages, or someone who had left might still receive encryption keys.
 - With the media pre-fetch on, stickers and the picture viewer's thumbnail strip now use the thumbnails already kept on your device instead of fetching them again from the homeserver.
 - The rail has no buttons at its bottom any more: Settings sits alone at its top, above your accounts, with the update button under it when the web client has a new version. Find a room is a bar over the room list (Ctrl K, or Cmd K on a Mac, still opens it), and Message Search is in the Home list after Invites, as it is in every space.
+- On Windows, an update of the desktop app no longer shows any window of the installer. After you choose Install, one small Dirac window shows the download with its progress, then the installation, and Dirac starts again by itself, in front, with your chats as they were. When the update cannot be installed, Dirac starts again as it was and says so. You see this from the update that follows this version on.
 
 ## [v2.0.0-alpha.8] - 2026-12-15
 

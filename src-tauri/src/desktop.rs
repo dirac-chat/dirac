@@ -1257,6 +1257,14 @@ fn hide_main_window(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> 
     maybe_show_close_to_tray_notification(app, state)
 }
 
+/// Takes the main window off the screen while the update window stands for
+/// the app, without the note that the app goes on in the tray.
+#[cfg(windows)]
+pub fn step_aside_for_update(app: &AppHandle) -> tauri::Result<()> {
+    main_window(app)?.hide()?;
+    update_tray_toggle_visibility_label(app, false)
+}
+
 fn update_tray_toggle_visibility_label(app: &AppHandle, visible: bool) -> tauri::Result<()> {
     let state = app.state::<DesktopState>();
     let Some(tray) = &state.tray else {

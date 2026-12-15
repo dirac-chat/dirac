@@ -24,6 +24,8 @@ mod shell_notifications;
 mod update;
 #[cfg(desktop)]
 mod update_checks;
+#[cfg(windows)]
+mod update_window;
 #[cfg(desktop)]
 mod updates;
 #[cfg(windows)]
@@ -91,7 +93,15 @@ fn main() {
     // instead of spawning a duplicate process/tray. One that is ending does
     // not take the launch, which then waits its turn and starts the app.
     #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        // The update window starts the app with this after an installation
+        // that failed, when the installer had started it already.
+        #[cfg(windows)]
+        if argv.iter().any(|arg| arg == update_window::UPDATE_FAILED) {
+            updates::tell_update_failed(app);
+        }
+        #[cfg(not(windows))]
+        let _ = argv;
         desktop::take_second_start(app)
     }));
 

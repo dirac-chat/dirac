@@ -336,7 +336,7 @@ jobs:
           node scripts/os-signing.mjs windows-config apply "$RUNNER_TEMP/signed-app" "$RUNNER_TEMP/signing.conf.json"
           # Unlike "build", "bundle" leaves the features of tauri.windows.conf.json out, and with
           # them the thumbnail worker.
-          npm run tauri -- bundle --bundles nsis --features thumbnail-program --config "$(cygpath -m "$RUNNER_TEMP")/signing.conf.json"
+          npm run tauri -- bundle --bundles nsis --features thumbnail-program,update-program --config "$(cygpath -m "$RUNNER_TEMP")/signing.conf.json"
           node scripts/os-signing.mjs windows-done apply "$RUNNER_TEMP/signed-app"
           mkdir -p "$RUNNER_TEMP/unsigned-setup"
           # The updater's signature of this one is worthless: the next signature changes the file.
@@ -373,6 +373,7 @@ jobs:
           -Trusted:($env:GITHUB_EVENT_NAME -eq 'push')
           "$env:RUNNER_TEMP/signed-app/Dirac.exe"
           "$env:RUNNER_TEMP/signed-app/dirac-thumbnails.exe"
+          "$env:RUNNER_TEMP/signed-app/dirac-update.exe"
           "$env:RUNNER_TEMP/signed-app/uninstall.exe"
           "$env:RUNNER_TEMP/signed-setup/Dirac_x64-setup.exe"
       - name: Everything the installer installs is signed

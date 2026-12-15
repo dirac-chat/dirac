@@ -15,7 +15,7 @@ if ($install.ExitCode -ne 0) {
   exit 1
 }
 # Without one of these, what was checked was not the app.
-foreach ($name in 'Dirac.exe', 'dirac-thumbnails.exe', 'uninstall.exe') {
+foreach ($name in 'Dirac.exe', 'dirac-thumbnails.exe', 'dirac-update.exe', 'uninstall.exe') {
   if (-not (Test-Path -LiteralPath (Join-Path $folder $name))) {
     Write-Output "::error::The installer did not install $name"
     exit 1

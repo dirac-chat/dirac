@@ -8,6 +8,7 @@
     <pe-file-set product-name="Dirac" product-version="${version}">
       <include path="Dirac.exe" />
       <include path="dirac-thumbnails.exe" />
+      <include path="dirac-update.exe" />
       <include path="uninstall.exe" />
       <for-each>
         <authenticode-sign hash-algorithm="sha256" description="Dirac" description-url="https://dirac.chat" />

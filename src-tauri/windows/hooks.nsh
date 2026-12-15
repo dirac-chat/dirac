@@ -23,3 +23,18 @@
     System::Call 'userenv::DeleteAppContainerProfile(w "chat.dirac.thumbnails") i .r0'
   ${EndIf}
 !macroend
+
+; The update window (dirac-update.exe) runs from here while it installs this,
+; and a running program cannot be replaced: it is moved aside first, which
+; Windows allows, and the next start of the app or the next installer
+; removes it.
+!macro NSIS_HOOK_PREINSTALL
+  Delete "$INSTDIR\dirac-update.exe.old"
+  ${If} ${FileExists} "$INSTDIR\dirac-update.exe"
+    Rename "$INSTDIR\dirac-update.exe" "$INSTDIR\dirac-update.exe.old"
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  Delete "$INSTDIR\dirac-update.exe.old"
+!macroend

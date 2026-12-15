@@ -18,7 +18,7 @@ import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // What the installer puts on the computer: the app, its thumbnail worker, the uninstaller.
-export const WINDOWS_FILES = ['Dirac.exe', 'dirac-thumbnails.exe', 'uninstall.exe'];
+export const WINDOWS_FILES = ['Dirac.exe', 'dirac-thumbnails.exe', 'dirac-update.exe', 'uninstall.exe'];
 
 // What each system's signature needs: all of it, or none of it.
 export const CREDENTIALS = {

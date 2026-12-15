@@ -117,30 +117,34 @@ test('both passes over the installer: copy the files out, then put the signed on
   const [unsigned, returned] = ['unsigned', 'returned'].map((name) => join(dir, name));
   const app = join(dir, 'Dirac.exe');
   const worker = join(dir, 'dirac-thumbnails.exe');
+  const updater = join(dir, 'dirac-update.exe');
   const uninstaller = join(dir, 'nst1.tmp');
   const plugin = join(dir, 'System.dll');
   const reset = () => {
     writeFileSync(app, program('the app'));
     writeFileSync(worker, program('the worker'));
+    writeFileSync(updater, program('the update window'));
     writeFileSync(uninstaller, program('the uninstaller', { wide: false }));
     writeFileSync(plugin, 'plugin');
   };
   reset();
-  for (const path of [app, worker, plugin]) windowsHook('collect', unsigned, path);
+  for (const path of [app, worker, updater, plugin]) windowsHook('collect', unsigned, path);
   assert.throws(() => windowsDone('collect', unsigned), /uninstall\.exe not handed over for signing/);
   windowsHook('collect', unsigned, uninstaller);
   windowsDone('collect', unsigned);
-  assert.deepEqual(readdirSync(unsigned).sort(), ['Dirac.exe', 'dirac-thumbnails.exe', 'uninstall.exe']);
+  assert.deepEqual(readdirSync(unsigned).sort(), ['Dirac.exe', 'dirac-thumbnails.exe', 'dirac-update.exe', 'uninstall.exe']);
   assert.deepEqual(readFileSync(app), program('the app'));
 
   mkdirSync(returned);
   writeFileSync(join(returned, 'Dirac.exe'), signed(program('the app')));
   writeFileSync(join(returned, 'dirac-thumbnails.exe'), signed(program('the worker')));
+  writeFileSync(join(returned, 'dirac-update.exe'), signed(program('the update window')));
   writeFileSync(join(returned, 'uninstall.exe'), signed(program('another uninstaller', { wide: false }), { wide: false }));
   reset();
-  for (const path of [app, worker, plugin]) windowsHook('apply', returned, path);
+  for (const path of [app, worker, updater, plugin]) windowsHook('apply', returned, path);
   assert.deepEqual(readFileSync(app), signed(program('the app')));
   assert.deepEqual(readFileSync(worker), signed(program('the worker')));
+  assert.deepEqual(readFileSync(updater), signed(program('the update window')));
   assert.equal(readFileSync(plugin, 'utf8'), 'plugin');
   assert.throws(() => windowsHook('apply', returned, uninstaller), /the signed uninstall\.exe is not the file that was built/);
   assert.throws(() => windowsDone('apply', returned), /uninstall\.exe went into the installer unsigned/);

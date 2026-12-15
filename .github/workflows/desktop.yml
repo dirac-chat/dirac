@@ -70,6 +70,10 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: src-tauri
         run: cargo build --locked --bin dirac-thumbnails --features thumbnail-program
+      - name: Compile the update window's own program
+        if: runner.os == 'Windows'
+        working-directory: src-tauri
+        run: cargo build --locked --bin dirac-update --features update-program
       - name: Unit tests
         working-directory: src-tauri
         run: |
