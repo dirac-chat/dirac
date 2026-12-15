@@ -1553,6 +1553,9 @@ const run = async () => {
       timeout: idleAfter + 30_000,
       what: 'the account idle with its window in view',
     });
+    // The homeserver tells the friend before its answer reaches the app,
+    // which takes a click for a new start only once it knows it is idle.
+    await sleep(3000);
     await clickText('button', 'Devices');
     await eventually(async () => (await myPresence()) === 'online', {
       ...PATIENCE,
