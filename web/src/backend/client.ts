@@ -299,6 +299,11 @@ export class BackendClient {
     this.frozenListeners.forEach((listener) => listener(error));
   }
 
+  /** Whether nothing reaches the backend any more (`freeze`). */
+  isFrozen(): boolean {
+    return this.frozen !== undefined;
+  }
+
   /** Hears once nothing reaches the backend any more (`freeze`). */
   onFrozen(listener: (error: BackendError) => void): () => void {
     if (this.frozen) listener(this.frozen);

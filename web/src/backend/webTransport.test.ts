@@ -107,6 +107,23 @@ test('a request given up before the accounts are known is never sent', () => {
   assert.deepEqual(heard, []);
 });
 
+test('a stream closed before the accounts are known is never opened', () => {
+  FakeSharedWorker.made.clear();
+  const transport = new WebTransport();
+  const sub = (id: number): Up => ({ t: 'sub', id, account: ME, stream: 'room', params: {} });
+  transport.send(sub(40));
+  transport.send({ t: 'unsub', id: 40 });
+  transport.send(sub(41));
+  hubSays({ t: 'snap', sub: 0, data: [retained] } as Down);
+  const subs = (FakeSharedWorker.made.get('dirac-account-one')?.port.sent ?? []).filter(
+    (m) => (m as { t?: string }).t === 'sub'
+  );
+  assert.deepEqual(
+    subs.map((m) => (m as { id: number }).id),
+    [41]
+  );
+});
+
 test('a tab that lets go settles what waited for the accounts to be known', () => {
   FakeSharedWorker.made.clear();
   const transport = new WebTransport();

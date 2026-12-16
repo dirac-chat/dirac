@@ -1,8 +1,9 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { BackendClient, BackendError, Transport } from './client';
 import type { Down, RoomSummary, TimelineItem, Up } from './protocol.gen';
 import { Replica, applyListOp, stableKey, withNextFrame } from './replica';
+import { diagnosticsReport, resetDiagnostics } from '../app/utils/diagnostics';
 
 /** A transport that records what the UI sends and lets a test answer. */
 class FakeTransport implements Transport {
@@ -713,8 +714,10 @@ test('a silent stream is asked again a few times, then waits for Try Again', (t)
   assert.deepEqual(replica.silent(), [store], 'still said until it answers');
   t.mock.timers.tick(15_000);
   assert.equal(subs(), 5, 'the first wait again only checks');
+  assert.deepEqual(replica.silent(), [store], 'and it is still said meanwhile');
   t.mock.timers.tick(30_000);
   assert.equal(subs(), 6, 'and the waits start over');
+  assert.deepEqual(replica.silent(), [store]);
 });
 
 test('a silent stream nobody uses any more is not said to be silent', (t) => {
@@ -727,4 +730,231 @@ test('a silent stream nobody uses any more is not said to be silent', (t) => {
   assert.deepEqual(replica.silent(), [store]);
   replica.release(store);
   assert.deepEqual(replica.silent(), []);
+});
+
+/** Runs the first `n` waits for a snapshot, one after the other (`SILENCE_WAITS`). */
+const waitsRunOut = (t: TestContext, n: number) =>
+  [15_000, 30_000, 60_000, 120_000].slice(0, n).forEach((ms) => t.mock.timers.tick(ms));
+
+const lastOf = <T>(items: T[]): T => {
+  assert.ok(items.length > 0);
+  return items[items.length - 1];
+};
+
+const subsOf = (transport: FakeTransport) =>
+  transport.sent.filter((up): up is Extract<Up, { t: 'sub' }> => up.t === 'sub');
+
+test('a stream that keeps failing before its first snapshot is said not to have loaded, with its errors', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  resetDiagnostics();
+  const { transport, replica } = setup();
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  // Each attempt fails at once; the retries wait up to 30 s.
+  let failed = 0;
+  const failLast = () => {
+    const { id } = lastOf(subsOf(transport));
+    transport.onMessage({ t: 'end', sub: id, error: { code: 'internal', message: 'no room' } });
+    failed += 1;
+  };
+  failLast();
+  for (let ms = 0; ms < 45_000; ms += 250) {
+    t.mock.timers.tick(250);
+    if (store.close) failLast();
+  }
+  assert.ok(failed >= 5, `failed ${failed} times`);
+  assert.deepEqual(replica.silent(), [store], 'said once it waited long enough');
+  const lines = diagnosticsReport().entries.filter((entry) => entry.kind === 'stream-silent');
+  assert.equal(lastOf(lines).error, 'internal');
+  assert.ok(Number(lastOf(lines).ended) >= 5, 'with how often it ended');
+  // Its retries go on, and the first snapshot ends it.
+  t.mock.timers.tick(30_000);
+  const { id } = lastOf(subsOf(transport));
+  assert.ok(store.close, 'retried');
+  transport.onMessage({ t: 'snap', sub: id, seq: 0, data: { name: 'Room' } } as Down);
+  assert.deepEqual(replica.silent(), []);
+  replica.release(store);
+});
+
+test('a stream the backend ended for good before any snapshot is said not to have loaded, and Try Again opens it', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { transport, replica } = setup();
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  transport.onMessage({
+    t: 'end',
+    sub: transport.last('sub').id,
+    error: { code: 'bad_request', message: 'no such room' },
+  });
+  waitsRunOut(t, 2);
+  assert.equal(subsOf(transport).length, 1, 'not asked again on its own');
+  assert.deepEqual(replica.silent(), [store]);
+  replica.askAgain();
+  assert.equal(subsOf(transport).length, 2);
+  replica.release(store);
+});
+
+test('a stream of a sign-in ended when its account starts again is opened once more, and waits for it', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { transport, client, replica } = setup();
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', 'sign-in-1');
+  replica.retain(store);
+  const cancel = () =>
+    transport.onMessage({
+      t: 'end',
+      sub: transport.last('sub').id,
+      error: { code: 'cancelled', message: 'logged out' },
+    });
+  transport.onMessage({
+    t: 'snap',
+    sub: transport.last('sub').id,
+    seq: 0,
+    data: { name: 'Room' },
+  } as Down);
+  replica.flush();
+  // The account restarts (a clear of its cache) and no page saw it stop.
+  cancel();
+  t.mock.timers.tick(500);
+  assert.equal(subsOf(transport).length, 2, 'opened once more');
+  assert.equal(transport.last('sub').signIn, 'sign-in-1', 'for the same sign-in');
+  // Refused again: that sign-in is over. Never again before a snapshot.
+  cancel();
+  waitsRunOut(t, 4);
+  assert.equal(subsOf(transport).length, 2);
+  // A snapshot allows another time.
+  replica.reopen('@a:b', 'sign-in-1');
+  transport.onMessage({
+    t: 'snap',
+    sub: transport.last('sub').id,
+    seq: 0,
+    data: { name: 'Room' },
+  } as Down);
+  replica.flush();
+  cancel();
+  t.mock.timers.tick(500);
+  assert.equal(subsOf(transport).length, 4);
+  // Never once nothing reaches the backend.
+  client.freeze('Dirac was updated.');
+  transport.onMessage({
+    t: 'snap',
+    sub: transport.last('sub').id,
+    seq: 0,
+    data: { name: 'Room' },
+  } as Down);
+  cancel();
+  waitsRunOut(t, 4);
+  assert.equal(subsOf(transport).length, 4);
+  replica.release(store);
+});
+
+test('a stream bound to no sign-in that was cancelled is not opened again on its own', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { transport, replica } = setup();
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  transport.onMessage({
+    t: 'end',
+    sub: transport.last('sub').id,
+    error: { code: 'cancelled', message: 'logged out' },
+  });
+  t.mock.timers.tick(10_000);
+  assert.equal(subsOf(transport).length, 1);
+  replica.release(store);
+});
+
+test('a stream opened again after a lost message waits for its new snapshot', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { transport, replica } = setup();
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  const first = transport.last('sub').id;
+  transport.onMessage({ t: 'snap', sub: first, seq: 0, data: { name: 'Room' } } as Down);
+  replica.flush();
+  // Message 1 went missing: the client opens it again, whose snapshot is lost too.
+  transport.onMessage({ t: 'snap', sub: first, seq: 2, data: { name: 'Room' } } as Down);
+  const second = transport.last('sub').id;
+  assert.notEqual(second, first);
+  waitsRunOut(t, 2);
+  assert.deepEqual(replica.silent(), [store], 'said, though what it held stays');
+  assert.notEqual(transport.last('sub').id, second, 'and asked again');
+  assert.deepEqual(store.get(), { name: 'Room' });
+  replica.release(store);
+});
+
+test('a snapshot applied late never ends the wait of a newer subscription', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { transport, replica } = setup();
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  const first = transport.last('sub').id;
+  transport.onMessage({ t: 'snap', sub: first, seq: 0, data: { name: 'Room' } } as Down);
+  transport.onMessage({ t: 'end', sub: first, error: { code: 'internal', message: 'lost' } });
+  // The retry opens before the frame applied what came.
+  t.mock.timers.tick(500);
+  const second = transport.last('sub').id;
+  assert.notEqual(second, first);
+  replica.flush();
+  waitsRunOut(t, 2);
+  assert.deepEqual(replica.silent(), [store]);
+  replica.release(store);
+});
+
+test('a stream that lingers after its last user is not said to be silent, nor asked again', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const transport = new FakeTransport();
+  const replica = new Replica(new BackendClient(transport), {
+    schedule: () => undefined,
+    linger: 3000,
+  });
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  t.mock.timers.tick(15_000);
+  t.mock.timers.tick(29_000);
+  replica.release(store);
+  t.mock.timers.tick(1_000);
+  assert.deepEqual(replica.silent(), []);
+  assert.equal(subsOf(transport).length, 1);
+  // Used again while it lingers: it is said again.
+  replica.retain(store);
+  assert.deepEqual(replica.silent(), [store]);
+  replica.release(store);
+  assert.deepEqual(replica.silent(), []);
+});
+
+test('a silent stream of a sign-in that is forgotten is no longer said to be silent', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { replica } = setup();
+  let told = 0;
+  replica.onSilent(() => {
+    told += 1;
+  });
+  const store = replica.store('room', { roomId: '!r:b' }, '@a:b', 'sign-in-1');
+  replica.retain(store);
+  waitsRunOut(t, 2);
+  assert.deepEqual(replica.silent(), [store]);
+  replica.forgetSignIn('@a:b', 'sign-in-1');
+  assert.deepEqual(replica.silent(), []);
+  assert.equal(told, 2);
+});
+
+test('streams that answer late by design are never said to be silent, nor asked again', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { transport, replica } = setup();
+  const late = [
+    replica.store('accountData', { type: 'm.direct', afterSync: true }, '@a:b', undefined),
+    replica.store('searchIndex', {}, '@a:b', undefined),
+    replica.store('recentEmoji', {}, '@a:b', undefined),
+    replica.store('presence', { roomId: '!r:b' }, '@a:b', undefined),
+    replica.store('userRooms', { userId: '@c:d' }, '@a:b', undefined),
+    replica.store('userVerification', { userId: '@c:d' }, '@a:b', undefined),
+  ];
+  late.forEach((store) => replica.retain(store as never));
+  waitsRunOut(t, 4);
+  assert.equal(subsOf(transport).length, late.length);
+  assert.deepEqual(replica.silent(), []);
+  // The same stream without the wait by design is watched.
+  const now = replica.store('accountData', { type: 'm.direct' }, '@a:b', undefined);
+  replica.retain(now);
+  waitsRunOut(t, 2);
+  assert.deepEqual(replica.silent(), [now]);
 });

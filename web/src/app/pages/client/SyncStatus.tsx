@@ -84,8 +84,12 @@ export function SyncStatus() {
   );
   // Streams on screen that never answered, though asked again (`Replica`):
   // what they show stays as it is, and this says why it does not fill in.
+  // Only this account's and the app's: other accounts kept open in the
+  // background are not on this screen.
   const replica = useReplica();
-  const silent = useSyncExternalStore(replica.onSilent, replica.silent);
+  const silent = useSyncExternalStore(replica.onSilent, replica.silent).filter(
+    (store) => store.account === undefined || store.account === account
+  );
   // The app's check found its way to the backend dead (`TauriTransport.check`):
   // asking again cannot help, a restart does.
   const fault = useSyncExternalStore(onBridgeFault, bridgeFault, () => undefined);

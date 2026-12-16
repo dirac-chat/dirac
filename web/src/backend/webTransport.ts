@@ -231,7 +231,11 @@ export class WebTransport implements Transport {
     }
     if (up.t === 'unsub') {
       const worker = this.subWorkers.get(up.id);
-      if (!worker) return;
+      if (!worker) {
+        // Still waiting for the accounts to be known: it never goes out.
+        this.waiting = this.waiting.filter((queued) => queued.t !== 'sub' || queued.id !== up.id);
+        return;
+      }
       this.subWorkers.delete(up.id);
       this.port(worker).postMessage(up);
       return;
