@@ -944,6 +944,25 @@ function PreviewVideoFrame({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [videoKey, chosen?.poster]
   );
+  // A tweet's video on a page of a Dirac server comes from the page's own
+  // server, which the sandboxed player's opaque origin may not ask: the page
+  // plays it itself, as the player would.
+  if (chosen && isAppMediaUrl(video.url)) {
+    const autoplay = video.playback !== 'controls';
+    return (
+      // eslint-disable-next-line jsx-a11y/media-has-caption
+      <video
+        src={video.url}
+        poster={chosen.poster ?? undefined}
+        controls={!autoplay}
+        autoPlay={autoplay}
+        muted={autoplay}
+        loop={autoplay}
+        playsInline
+        style={previewVideoFrameStyle(maxHeight)}
+      />
+    );
+  }
   // The player's place, black as the player is, while its picture comes.
   if (!player) return <div aria-hidden style={previewVideoFrameStyle(maxHeight)} />;
   return (

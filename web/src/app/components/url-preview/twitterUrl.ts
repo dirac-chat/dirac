@@ -144,7 +144,10 @@ export function tweetMediaUrl(url: string): string {
   try {
     const u = new URL(url);
     if (u.protocol === 'https:' && !u.port && TWEET_MEDIA_HOSTS.has(u.hostname)) {
-      return `${SERVER_BASE}/tweets/media?url=${encodeURIComponent(u.href)}`;
+      // Whole, as the page's other web addresses are: the video player takes
+      // only those.
+      const origin = globalThis.location?.origin ?? '';
+      return `${origin}${SERVER_BASE}/tweets/media?url=${encodeURIComponent(u.href)}`;
     }
   } catch {
     // not an address

@@ -194,7 +194,29 @@ const standInPort = /** @type {import('node:net').AddressInfo} */ (standIn.addre
 // The server's proxy: the three hosts go to the stand-in, nothing else passes.
 /** @type {string[]} */
 const proxied = [];
-const proxy = http.createServer((_, outgoing) => outgoing.writeHead(502).end());
+// The homeserver, on loopback over plain http, is passed on as asked.
+const proxy = http.createServer((incoming, outgoing) => {
+  let target;
+  try {
+    target = new URL(incoming.url ?? '');
+  } catch {
+    outgoing.writeHead(400).end();
+    return;
+  }
+  if (target.hostname !== '127.0.0.1' || target.protocol !== 'http:') {
+    proxied.push(target.host);
+    outgoing.writeHead(502).end();
+    return;
+  }
+  const headers = { ...incoming.headers };
+  delete headers['proxy-connection'];
+  const passed = http.request(target, { method: incoming.method, headers }, (reply) => {
+    outgoing.writeHead(reply.statusCode ?? 502, reply.headers);
+    reply.pipe(outgoing);
+  });
+  passed.on('error', () => outgoing.destroy());
+  incoming.pipe(passed);
+});
 proxy.on('connect', (request, socket, head) => {
   const target = request.url ?? '';
   proxied.push(target);
@@ -279,35 +301,17 @@ try {
   );
 
   // The video: the player's source is the server's copy, which answers parts.
-  const videoSrc = await eventually(
+  const videoUrl = await eventually(
     () =>
-      page.evaluate(() => {
-        const sources = [
-          ...document.querySelectorAll(
-            '[data-testid="timeline"] video, [data-testid="timeline"] video source'
-          ),
-        ]
-          .map((el) => el.getAttribute('src') ?? '')
-          .concat(
-            [
-              ...document.querySelectorAll(
-                '[data-testid="timeline"] [style*="tweets/media"], [data-testid="timeline"] img'
-              ),
-            ].map((el) => el.getAttribute('src') ?? '')
-          );
-        return (
-          sources.find(
-            (src) => src.includes('/_dirac/tweets/media') && src.includes('kettle.mp4')
-          ) ?? null
-        );
-      }),
+      page.evaluate(
+        () =>
+          [...document.querySelectorAll('[data-testid="timeline"] video')]
+            .map((video) => video.getAttribute('src') ?? '')
+            .find((src) => src.includes('/_dirac/tweets/media') && src.includes('kettle.mp4')) ??
+          null
+      ),
     PATIENCE
-  ).catch(() => null);
-  const videoUrl =
-    videoSrc ??
-    `/_dirac/tweets/media?url=${encodeURIComponent(
-      'https://video.twimg.com/ext_tw_video/1/pu/vid/kettle.mp4'
-    )}`;
+  );
   const part = await page.evaluate(async (url) => {
     const reply = await fetch(url, { headers: { range: 'bytes=16-31' } });
     return {

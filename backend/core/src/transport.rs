@@ -535,7 +535,10 @@ pub(crate) fn linked_client(proxy: Option<String>, asked: LinkedAsk) -> Result<r
     linked_client_where(proxy, asked == LinkedAsk::ByTheApp)
 }
 
-pub(crate) fn linked_client_where(proxy: Option<String>, public_only: bool) -> Result<reqwest::Client> {
+pub(crate) fn linked_client_where(
+    proxy: Option<String>,
+    public_only: bool,
+) -> Result<reqwest::Client> {
     let mut client = reqwest::Client::builder()
         .user_agent("Dirac")
         .min_tls_version(reqwest::tls::Version::TLS_1_2)

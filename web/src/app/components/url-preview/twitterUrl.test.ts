@@ -140,8 +140,10 @@ test('unrelated hosts, lookalike domains, invalid URLs, and non-web schemes stay
 
 // A page marked as served by a Dirac server, for the length of `run`.
 function onServedPage(run: () => void) {
-  const page = globalThis as { document?: unknown };
+  const page = globalThis as { document?: unknown; location?: unknown };
   const before = page.document;
+  const beforeLocation = page.location;
+  page.location = { origin: 'https://dirac.example.org' };
   page.document = {
     querySelector: (selector: string) =>
       selector === 'meta[name="dirac-host"]' ? { getAttribute: () => 'server' } : null,
@@ -150,6 +152,7 @@ function onServedPage(run: () => void) {
     run();
   } finally {
     page.document = before;
+    page.location = beforeLocation;
   }
 }
 
@@ -163,20 +166,23 @@ test('a page of a Dirac server asks its own server for tweets and their media', 
       getTwitterStatusApiUrl('https://x.com/someone/status/20', 'en'),
       '/_dirac/tweets/api/someone/status/20/en'
     );
-    assert.equal(tweetMediaUrl(photo), `/_dirac/tweets/media?url=${encodeURIComponent(photo)}`);
+    assert.equal(
+      tweetMediaUrl(photo),
+      `https://dirac.example.org/_dirac/tweets/media?url=${encodeURIComponent(photo)}`
+    );
     assert.equal(
       tweetMediaUrl('https://video.twimg.com/a/b.mp4'),
-      `/_dirac/tweets/media?url=${encodeURIComponent('https://video.twimg.com/a/b.mp4')}`
+      `https://dirac.example.org/_dirac/tweets/media?url=${encodeURIComponent(
+        'https://video.twimg.com/a/b.mp4'
+      )}`
     );
     // Anywhere else, nothing: the server does not fetch it and the page may not.
-    for (const elsewhere of [
+    [
       'https://example.org/a.jpg',
       'http://pbs.twimg.com/media/a.jpg',
       'https://pbs.twimg.com:8443/media/a.jpg',
       'https://www.youtube.com/watch?v=x',
       'not an address',
-    ]) {
-      assert.equal(tweetMediaUrl(elsewhere), '', elsewhere);
-    }
+    ].forEach((elsewhere) => assert.equal(tweetMediaUrl(elsewhere), '', elsewhere));
   });
 });
