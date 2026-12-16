@@ -148,10 +148,10 @@ const IN_FLIGHT: usize = 4;
 /// How long one check may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long after its last answer the person of a profile or a direct
-/// message (a look at no more than [`PROFILE_USERS`]) is due again; one the
-/// homeserver keeps no presence for, or will not tell about, less often.
+/// message (a look at no more than [`PROFILE_USERS`]) is due again, also one
+/// nothing is known of: someone Continuwuity never had presence of may come
+/// online at any moment.
 const DUE_PROFILE: Duration = Duration::from_secs(20);
-const DUE_PROFILE_UNKNOWN: Duration = Duration::from_secs(2 * 60);
 /// The same for a row in view: online or idle, offline, unknown.
 const DUE_SHOWN: Duration = Duration::from_secs(60);
 const DUE_SHOWN_OFFLINE: Duration = Duration::from_secs(2 * 60);
@@ -383,8 +383,7 @@ impl Entry {
             );
         let offline = state == Some(PresenceState::Offline);
         Some(match look {
-            Look::Profile if there || offline => DUE_PROFILE,
-            Look::Profile => DUE_PROFILE_UNKNOWN,
+            Look::Profile => DUE_PROFILE,
             Look::Shown if there => DUE_SHOWN,
             Look::Shown if offline => DUE_SHOWN_OFFLINE,
             Look::Shown => DUE_SHOWN_UNKNOWN,
@@ -4053,7 +4052,7 @@ mod tests {
             now - again
         );
         match schedule.next(now, OwnView::default()) {
-            Next::Until(at) => assert_eq!(at, now + DUE_PROFILE_UNKNOWN),
+            Next::Until(at) => assert_eq!(at, now + DUE_PROFILE),
             other => panic!("{other:?}"),
         }
     }
@@ -4069,17 +4068,17 @@ mod tests {
         });
         // A 404 for someone who never had presence is Continuwuity's answer
         // for someone who never set any: nothing known at once, and asked
-        // about again only every two minutes in a profile, every ten
-        // minutes while only listed.
+        // about again every 20 s in a profile, every ten minutes while
+        // only listed.
         assert_eq!(
             sent.iter().filter(|s| s.1 == user(2)).count(),
             2,
             "{sent:?}"
         );
         let asked: Vec<_> = sent.iter().filter(|s| s.1 == alice).map(|s| s.0).collect();
-        assert_eq!(asked.len(), 6, "{asked:?}");
+        assert!((32..=34).contains(&asked.len()), "{asked:?}");
         assert!(
-            asked.windows(2).all(|w| w[1] - w[0] >= DUE_PROFILE_UNKNOWN),
+            asked.windows(2).all(|w| w[1] - w[0] >= DUE_PROFILE),
             "{asked:?}"
         );
         let shown = schedule.entries[&alice].known.clone().unwrap();
