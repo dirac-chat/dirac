@@ -258,6 +258,8 @@ try {
   const page = await browser.newPage();
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
+  // The account's own server, which the server may also ask through its proxy.
+  const serverName = (await me.get('/account/whoami')).user_id.split(':')[1];
   await signInToServer(page, server.base);
   await page.goto(`${server.base}/#/login/${encodeURIComponent(homeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
@@ -352,10 +354,10 @@ try {
   );
   assert.deepEqual(
     [...new Set(proxied.map((target) => target.split(':')[0]))].filter(
-      (host) => !HOSTS.includes(host)
+      (host) => !HOSTS.includes(host) && host !== serverName
     ),
     [],
-    'the server went through its proxy to the three hosts only'
+    'the server went through its proxy to the three hosts and the homeserver only'
   );
 
   // Signed out, nothing.
