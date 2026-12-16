@@ -3866,7 +3866,7 @@ impl Inner {
             preparations: Arc::new(tokio::sync::RwLock::new(true)),
             background_now: self.background.subscribe(),
             foreground: Default::default(),
-            media_waiting: tokio::sync::watch::channel(0).0,
+            media_waiting: tokio::sync::watch::channel(Default::default()).0,
             #[cfg(not(target_family = "wasm"))]
             prefetch: self.host.prefetch(),
             #[cfg(not(target_family = "wasm"))]

@@ -141,20 +141,51 @@ impl Active {
     }
 }
 
+/// The requests for media the user waits on that are under way, by when
+/// each began (`Active::media_waiting`).
+#[derive(Debug, Default)]
+pub(crate) struct PageWaits {
+    open: std::collections::BTreeMap<u64, matrix_sdk::ruma::time::Instant>,
+    next: u64,
+}
+
+impl PageWaits {
+    /// How long the newest request open now has been under way: `None`
+    /// when none is.
+    pub(crate) fn youngest(&self) -> Option<std::time::Duration> {
+        self.open.values().map(|began| began.elapsed()).min()
+    }
+}
+
 /// A request for media the user waits on, under way (`Active::media_waiting`).
-pub(super) struct WaitingForMedia<'a>(&'a tokio::sync::watch::Sender<usize>);
+pub(super) struct WaitingForMedia<'a> {
+    waits: &'a tokio::sync::watch::Sender<PageWaits>,
+    id: u64,
+}
 
 impl Drop for WaitingForMedia<'_> {
     fn drop(&mut self) {
-        self.0.send_modify(|n| *n = n.saturating_sub(1));
+        self.waits.send_modify(|waits| {
+            waits.open.remove(&self.id);
+        });
     }
 }
 
 impl Active {
-    /// Counts a request for media the user waits on until the guard goes.
+    /// Notes a request for media the user waits on until the guard goes.
     pub(super) fn waiting_for_media(&self) -> WaitingForMedia<'_> {
-        self.media_waiting.send_modify(|n| *n += 1);
-        WaitingForMedia(&self.media_waiting)
+        let mut id = 0;
+        self.media_waiting.send_modify(|waits| {
+            id = waits.next;
+            waits.next += 1;
+            waits
+                .open
+                .insert(id, matrix_sdk::ruma::time::Instant::now());
+        });
+        WaitingForMedia {
+            waits: &self.media_waiting,
+            id,
+        }
     }
 }
 

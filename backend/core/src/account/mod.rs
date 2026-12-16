@@ -433,9 +433,9 @@ pub(crate) struct Active {
     /// When the user last wrote or sent, in milliseconds since the epoch,
     /// see `Active::note_foreground`.
     pub foreground: Mutex<u64>,
-    /// How many requests for media the user waits on are under way: the
-    /// media pre-fetch starts nothing while there are any.
-    pub media_waiting: tokio::sync::watch::Sender<usize>,
+    /// The requests for media the user waits on that are under way: the
+    /// media pre-fetch starts no whole file while one of them is young.
+    pub media_waiting: tokio::sync::watch::Sender<media::PageWaits>,
     /// The host's media pre-fetch, where it has one: media requests answer
     /// from it first.
     #[cfg(not(target_family = "wasm"))]

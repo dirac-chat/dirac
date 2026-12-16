@@ -1463,3 +1463,263 @@ async fn clear_cache_does_not_wait_for_a_key_the_prefetch_waits_for() {
     drop(ui);
     backend.shutdown().await;
 }
+
+/// What the pre-fetch takes of pictures sent without a thumbnail, as a
+/// table: for each whether the homeserver's thumbnail and the file were
+/// stored within `within`, and how long after it was sent. Answers how many
+/// files were stored.
+async fn measured(
+    service: &Service,
+    me: &str,
+    what: &str,
+    sent: &[(String, Instant)],
+    within: Duration,
+) -> usize {
+    let deadline = Instant::now() + within;
+    let mut found: Vec<(Option<Duration>, Option<Duration>)> = vec![(None, None); sent.len()];
+    while Instant::now() < deadline {
+        for (n, (url, at)) in sent.iter().enumerate() {
+            if found[n].0.is_none() && stored(service, me, url, &TIMELINE) {
+                found[n].0 = Some(at.elapsed());
+            }
+            if found[n].1.is_none() && stored(service, me, url, &Format::File) {
+                found[n].1 = Some(at.elapsed());
+            }
+        }
+        if found
+            .iter()
+            .all(|(thumb, file)| thumb.is_some() && file.is_some())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    eprintln!("MEASURE {what}");
+    for (n, (thumb, file)) in found.iter().enumerate() {
+        eprintln!("MEASURE   picture {n}: thumbnail {thumb:?}, file {file:?}");
+    }
+    found.iter().filter(|(_, file)| file.is_some()).count()
+}
+
+/// The page's media requests must not hold the pre-fetch still: an avatar
+/// whose homeserver never answers is asked again and again while pictures
+/// arrive, and their thumbnails come all the same, their files once the
+/// avatar has waited a short while. Also measures (without judging) what a
+/// sync's timeline of one event leaves out: a picture with text right
+/// behind it, and a burst of pictures.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pages_slow_requests_do_not_hold_the_prefetch() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= PREFETCH_ACCOUNTS.end,
+        "this test needs accounts {PREFETCH_ACCOUNTS:?}"
+    );
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if seen.path.contains("never-answers") {
+            return Verdict::Hang;
+        }
+        Verdict::Forward
+    })
+    .await;
+    let sender_dir = data_dir("prefetch-page-sender");
+    let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender = login(
+        &mut sender_ui,
+        &homeserver,
+        &accounts[PREFETCH_ACCOUNTS.start + 1],
+    )
+    .await;
+    let dir = data_dir("prefetch-page");
+    let (backend, _host, service) = start_prefetching(&dir).await;
+    let backend = Arc::new(backend);
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[PREFETCH_ACCOUNTS.start + 2]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({ "name": "Busy" }),
+    )
+    .await;
+    let server = me.split_once(':').unwrap().1.to_owned();
+
+    // Phase B, first: nothing of the page waits. Text right behind a
+    // picture, and a burst of four pictures.
+    let mut close = Vec::new();
+    for n in 0..4u8 {
+        let url = upload(
+            &mut sender_ui,
+            &sender_host,
+            &sender,
+            &format!("b{n}"),
+            png(320, 240, 50 + n),
+        )
+        .await;
+        sender_ui
+            .request::<p::TimelineSend>(
+                Some(&sender),
+                send(
+                    &room_id,
+                    json!({ "msgtype": "m.image", "body": format!("b{n}.png"), "url": url }),
+                ),
+            )
+            .await;
+        sender_ui
+            .request::<p::TimelineSend>(
+                Some(&sender),
+                send(
+                    &room_id,
+                    json!({ "msgtype": "m.text", "body": "look at this" }),
+                ),
+            )
+            .await;
+        close.push((url, Instant::now()));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let close_files = measured(
+        &service,
+        &me,
+        "B1: text right behind",
+        &close,
+        Duration::from_secs(15),
+    )
+    .await;
+    let mut burst_urls = Vec::new();
+    for n in 0..4u8 {
+        burst_urls.push(
+            upload(
+                &mut sender_ui,
+                &sender_host,
+                &sender,
+                &format!("c{n}"),
+                png(320, 240, 70 + n),
+            )
+            .await,
+        );
+    }
+    let mut burst = Vec::new();
+    for (n, url) in burst_urls.into_iter().enumerate() {
+        sender_ui
+            .request::<p::TimelineSend>(
+                Some(&sender),
+                send(
+                    &room_id,
+                    json!({ "msgtype": "m.image", "body": format!("c{n}.png"), "url": url }),
+                ),
+            )
+            .await;
+        burst.push((url, Instant::now()));
+    }
+    let burst_files = measured(
+        &service,
+        &me,
+        "B2: burst of four",
+        &burst,
+        Duration::from_secs(15),
+    )
+    .await;
+    eprintln!("MEASURE B: text behind {close_files} of 4, burst {burst_files} of 4 (not judged)");
+    // Phase A: the room list shows an avatar from a homeserver that never
+    // answers, asked again every second, so one such request is always open.
+    let first_took = Arc::new(std::sync::Mutex::new(None));
+    let first_began = Instant::now();
+    let asking = {
+        let (backend, me, server) = (backend.clone(), me.clone(), server.clone());
+        let first_took = first_took.clone();
+        tokio::spawn(async move {
+            for n in 0..600u32 {
+                let (backend, me) = (backend.clone(), me.clone());
+                let avatar = MediaRequestParameters {
+                    source: MediaSource::Plain(
+                        format!("mxc://{server}/never-answers-{n}").as_str().into(),
+                    ),
+                    format: MediaFormat::Thumbnail(matrix_sdk::media::MediaThumbnailSettings::new(
+                        96u32.into(),
+                        96u32.into(),
+                    )),
+                };
+                let first_took = (n == 0).then(|| first_took.clone());
+                tokio::spawn(async move {
+                    let began = Instant::now();
+                    let _ = backend.media_content(&me, &avatar).await;
+                    if let Some(first_took) = first_took {
+                        *first_took.lock().unwrap() = Some(began.elapsed());
+                    }
+                });
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        })
+    };
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let mut sent = Vec::new();
+    for n in 0..6u8 {
+        let url = upload(
+            &mut sender_ui,
+            &sender_host,
+            &sender,
+            &format!("a{n}"),
+            png(320, 240, n),
+        )
+        .await;
+        sender_ui
+            .request::<p::TimelineSend>(
+                Some(&sender),
+                send(
+                    &room_id,
+                    json!({ "msgtype": "m.image", "body": format!("a{n}.png"), "url": url,
+                            "info": { "mimetype": "image/png", "w": 320, "h": 240 } }),
+                ),
+            )
+            .await;
+        sent.push((url, Instant::now()));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    let mut thumbs = 0;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(20) {
+        thumbs = sent
+            .iter()
+            .filter(|(url, _)| stored(&service, &me, url, &TIMELINE))
+            .count();
+        if thumbs == sent.len() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let files = measured(
+        &service,
+        &me,
+        "A: while an avatar never answers",
+        &sent,
+        Duration::from_secs(15),
+    )
+    .await;
+    eprintln!("MEASURE A: thumbnails {thumbs} of 6, files {files} of 6");
+    asking.abort();
+    if let Some(took) = *first_took.lock().unwrap() {
+        eprintln!("MEASURE one avatar request that is never answered ended after {took:?}");
+    } else {
+        eprintln!(
+            "MEASURE one avatar request that is never answered was still open after {:?}",
+            first_began.elapsed()
+        );
+    }
+
+    assert_eq!(
+        thumbs,
+        sent.len(),
+        "thumbnails held still by a request of the page"
+    );
+    assert_eq!(
+        files,
+        sent.len(),
+        "files held still by a request of the page"
+    );
+    drop(proxy);
+}

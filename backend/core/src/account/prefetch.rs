@@ -5,8 +5,10 @@
 //! sync left out (a `limited` timeline) is fetched once something reads it:
 //! the event cache as it fills the gap, or the search index.
 //!
-//! It always yields: to media the user is waiting for, to a homeserver that
-//! shows strain, to a sync that is not live, and to the network limit.
+//! It always yields to a homeserver that shows strain, to a sync that is
+//! not live, and to the network limit. Whole files also yield to media the
+//! user has just asked for, for a short while (`YIELD_TO_PAGE`);
+//! thumbnails never do: they are small, and what the user waits for next.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -46,7 +48,7 @@ use crate::util::in_own_task;
 use crate::{
     prefetch::{
         Format, Meta, Pool, Put,
-        gate::Outcome,
+        gate::{FULL_AT_ONCE, Outcome},
         service::{Flight, Homeserver, RoomChoice, Service, Settings, flight_key, now_ms},
     },
     store_key::StoreKey,
@@ -65,6 +67,13 @@ const QUEUE_KEPT: usize = 500;
 const ATTEMPTS: u8 = 3;
 /// The largest thumbnail fetched, whatever the pool allows.
 const THUMBNAIL_LIMIT: u64 = 2 * 1024 * 1024;
+/// How long whole files keep to one at a time while a request of the page
+/// is under way: one
+/// that takes longer is not quick to come (an avatar of a homeserver that
+/// does not answer, a long video), and holding back for it would hold the
+/// pre-fetch still for as long as one is open, in an app with many rooms
+/// nearly always.
+const YIELD_TO_PAGE: Duration = Duration::from_secs(2);
 
 /// One fetch to make.
 #[derive(Clone, Debug)]
@@ -190,7 +199,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
             full.clear();
         }
         let pause = (|| {
-            if !enabled || !live || held.borrow().is_some() || *waiting.borrow() > 0 {
+            if !enabled || !live || held.borrow().is_some() {
                 return Some(None);
             }
             if let Some(wait) = service.over_limit() {
@@ -198,6 +207,13 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
             }
             homeserver.gate.lock().unwrap().wait(now_ms()).map(Some)
         })();
+        // Whole files give way to what the page has just asked for, all but
+        // one.
+        let files_wait = waiting
+            .borrow()
+            .youngest()
+            .and_then(|age| YIELD_TO_PAGE.checked_sub(age))
+            .filter(|wait| !wait.is_zero());
         if pause.is_none() {
             start(
                 &active,
@@ -205,13 +221,21 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
                 &homeserver,
                 &mut thumbs,
                 &mut full,
+                // At least one file always goes on.
+                if files_wait.is_some() {
+                    1
+                } else {
+                    FULL_AT_ONCE
+                },
                 &mut running,
             );
         }
-        let timer = match pause {
-            Some(Some(wait)) => wait,
+        let timer = match (pause, files_wait) {
+            (Some(Some(wait)), _) => wait,
             // Woken by what it waits for.
-            _ => Duration::from_secs(3600),
+            (Some(None), _) => Duration::from_secs(3600),
+            (None, Some(wait)) if !full.is_empty() => wait,
+            (None, _) => Duration::from_secs(3600),
         };
         tokio::select! {
             heard = hearing.recv() => match heard {
@@ -412,13 +436,15 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Starts the fetches there is room for: thumbnails first; a full file only
-/// while no thumbnail waits for a free place.
+/// while no thumbnail waits for a free place, and while fewer than
+/// `files_at_once` are under way at the homeserver.
 fn start(
     active: &Arc<Active>,
     service: &Arc<Service>,
     homeserver: &Arc<Homeserver>,
     thumbs: &mut Vec<Job>,
     full: &mut Vec<Job>,
+    files_at_once: usize,
     running: &mut FuturesUnordered<BoxFuture<'static, (Job, Fetched, Flight)>>,
 ) {
     while !thumbs.is_empty() {
@@ -432,7 +458,7 @@ fn start(
         }
         running.push(fetch(active.clone(), service.clone(), job, permit));
     }
-    while !full.is_empty() {
+    while !full.is_empty() && FULL_AT_ONCE - homeserver.full.available_permits() < files_at_once {
         let Ok(permit) = homeserver.full.clone().try_acquire_owned() else {
             break;
         };
