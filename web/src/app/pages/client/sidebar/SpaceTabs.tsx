@@ -916,7 +916,7 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
   });
 
   const selectedSpaceId = useSelectedSpace();
-  const { kept } = useRailGroup();
+  const { standIns } = useRailGroup();
 
   const handleSpaceClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
     const target = evt.currentTarget;
@@ -997,7 +997,7 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
               <Fragment key={item.id}>
                 <RailSlot>{folder}</RailSlot>
                 {item.content
-                  .filter((sId) => kept.has(sId))
+                  .filter((sId) => standIns.has(sId))
                   .map((sId) => (
                     <RailSlot key={sId} pin={sId} standIn>
                       <SpaceTab

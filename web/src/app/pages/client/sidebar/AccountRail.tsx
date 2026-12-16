@@ -175,6 +175,19 @@ type GroupProps = {
   children: ReactNode;
 };
 
+/**
+ * The spaces that have been kept since the group was mounted: a folder's
+ * spaces among them have a stand-in tile, hidden while not kept, so they
+ * slide out as they slid in rather than vanish.
+ */
+const useStandIns = (kept: readonly string[]): ReadonlySet<string> => {
+  const ever = useRef<ReadonlySet<string>>(new Set());
+  if (kept.some((spaceId) => !ever.current.has(spaceId))) {
+    ever.current = new Set([...ever.current, ...kept]);
+  }
+  return ever.current;
+};
+
 /** The spaces of an account pinned to its group on this device. */
 const useRailPins = (account: string) => {
   const [pins, setPins] = useState(() => readRailPins(account));
@@ -213,9 +226,15 @@ function AccountGroup({
   // slides shut, each item in its own slot (`RailSlot`).
   const closed = collapsed && kept.length === 0;
   const keptSet = useMemo(() => new Set(kept), [kept]);
+  // Once on the screen, what changes by itself (a mention that comes or is
+  // read) slides as the user's own toggle does; the first render does not.
+  const [settled, setSettled] = useState(false);
+  useEffect(() => setSettled(true), []);
+  const sliding = animate || settled;
+  const standIns = useStandIns(kept);
   const railGroup = useMemo(
-    () => ({ collapsed, animate, pinned: pins, kept: keptSet, togglePin }),
-    [collapsed, animate, pins, keptSet, togglePin]
+    () => ({ collapsed, animate: sliding, pinned: pins, kept: keptSet, standIns, togglePin }),
+    [collapsed, sliding, pins, keptSet, standIns, togglePin]
   );
   const handle = useRef<HTMLButtonElement>(null);
   const touch = useTouchDrag(TOUCH_SCOPE, summary.account);
@@ -250,7 +269,7 @@ function AccountGroup({
       <div
         className={css.Collapsible}
         data-collapsed={closed}
-        data-animate={animate}
+        data-animate={sliding}
         inert={closed}
       >
         <div className={css.CollapsibleInner}>
@@ -354,7 +373,7 @@ function OpenAccountGroup({ scrollRef, onReorderAccounts, ...props }: OpenGroupP
             unread={collapsed ? counts.allBut(kept) : counts.home}
             current={!!selectedSpace}
             onReorderAccounts={onReorderAccounts}
-            everything={{ rooms: counts.allRooms, unread: !!counts.all }}
+            everything={{ rooms: counts.allRooms, unread: counts.anyRoomUnread }}
           />
           {accountOpening(summary) === 'sessionEnded' ? (
             <AccountShieldMark
@@ -410,6 +429,7 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
   const byId = useMemo(() => new Map(rooms.map((room) => [room.roomId, room])), [rooms]);
   const { pins, togglePin } = useRailPins(account);
   const kept = useKeptSpaces(overview, pins);
+  const standIns = useStandIns(kept);
   const name = nameOf(summary);
   const picture = hasOwnMedia(summary);
   const open = useCallback(
@@ -474,7 +494,7 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
     <OtherTileMenu
       rooms={overview.homeRooms}
       unread={!!overview.home}
-      everything={{ rooms: overview.allRooms, unread: !!overview.all }}
+      everything={{ rooms: overview.allRooms, unread: overview.anyRoomUnread }}
       close={close}
       mobile={mobile}
       onReorderAccounts={onReorderAccounts}
@@ -559,7 +579,7 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
                   </OtherFolder>
                 </RailSlot>
                 {item.content
-                  .filter((spaceId) => kept.includes(spaceId))
+                  .filter((spaceId) => standIns.has(spaceId))
                   .map((spaceId) => (
                     <RailSlot key={spaceId} pin={spaceId} standIn>
                       {spaceTile(spaceId, `pinned:${spaceId}`)}

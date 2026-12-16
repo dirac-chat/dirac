@@ -1,4 +1,4 @@
-import React, { ReactNode, createContext, useContext } from 'react';
+import React, { ReactNode, createContext, useContext, useEffect, useState } from 'react';
 import * as css from './AccountRail.css';
 
 /**
@@ -16,6 +16,11 @@ export type RailGroupState = {
    * those with a mention and the one open (`keptSpacesOf`).
    */
   kept: ReadonlySet<string>;
+  /**
+   * The folder spaces that have a stand-in tile: kept now or before, so
+   * a stand-in slides out when its space is no longer kept.
+   */
+  standIns: ReadonlySet<string>;
   /** Pins or unpins a space; absent outside an account's group. */
   togglePin?: (spaceId: string) => void;
 };
@@ -25,6 +30,7 @@ const RailGroupContext = createContext<RailGroupState>({
   animate: false,
   pinned: new Set(),
   kept: new Set(),
+  standIns: new Set(),
 });
 
 export const RailGroupProvider = RailGroupContext.Provider;
@@ -52,7 +58,15 @@ type RailSlotProps = {
 export function RailSlot({ pin, standIn, flush, children }: RailSlotProps) {
   const { collapsed, animate, kept: keptSpaces } = useRailGroup();
   const kept = pin !== undefined && keptSpaces.has(pin);
-  const shown = standIn ? collapsed && kept : !collapsed || kept;
+  // A slot that comes once the group is on the screen (a stand-in for a
+  // space with a new mention) is first drawn shut, then slides open.
+  const [entered, setEntered] = useState(!animate);
+  useEffect(() => {
+    if (entered) return undefined;
+    const frame = requestAnimationFrame(() => setEntered(true));
+    return () => cancelAnimationFrame(frame);
+  }, [entered]);
+  const shown = entered && (standIn ? collapsed && kept : !collapsed || kept);
   return (
     <div
       className={css.Slot}

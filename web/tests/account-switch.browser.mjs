@@ -821,17 +821,44 @@ const run = async (context, page) => {
     const spaceBadge = spaceTile.getByTestId('unread-badge');
     await spaceBadge.waitFor(PATIENCE);
     await until(async () => assert.equal(await spaceBadge.getAttribute('data-highlight'), 'true'));
-    // With a mention, the space stays on its collapsed account.
+    // With a mention, the space stays on its collapsed account. Read, it
+    // slides out and does not come back while the read is on its way; a new
+    // mention brings it back, while the account stays collapsed.
     const otherToggle = page.locator(`${other} [data-testid="account-toggle"]`);
+    const spaceShown = () =>
+      spaceTile.evaluate((element) => !element.closest('[inert]') && element.offsetHeight > 0);
     await otherToggle.click();
     await page.locator(`${other} [aria-expanded="false"]`).waitFor(PATIENCE);
     await page.waitForTimeout(400);
+    assert.ok(await spaceShown(), 'the space with a mention went with the collapsed group');
+    await picture.click({ button: 'right' });
+    await page.getByTestId('mark-everything-read').click();
+    await spaceBadge.waitFor({ state: 'detached', ...PATIENCE });
+    const samples = await spaceTile.evaluate(async (element) => {
+      const shown = () => !element.closest('[inert]') && element.offsetHeight > 0;
+      const seen = [];
+      for (let i = 0; i < 60; i += 1) {
+        seen.push(shown());
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return {
+        seen,
+        sliding: element.closest('[data-shown]')?.getAttribute('data-animate'),
+      };
+    });
+    const gone = samples.seen.indexOf(false);
+    assert.ok(gone >= 0, 'the read space stayed on the collapsed group');
     assert.ok(
-      await spaceTile.evaluate(
-        (element) => !element.closest('[inert]') && element.offsetHeight > 0
-      ),
-      'the space with a mention went with the collapsed group'
+      !samples.seen.slice(gone).includes(true),
+      `the read space came back: ${samples.seen}`
     );
+    assert.equal(samples.sliding, 'true', 'the read space did not slide out');
+    await outsider.sendEvent(workbench, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `${b.me.userId}: and one more`,
+      'm.mentions': { user_ids: [b.me.userId] },
+    });
+    await until(async () => assert.ok(await spaceShown(), 'a new mention did not bring it back'));
     await otherToggle.click();
     await page.locator(`${other} [aria-expanded="true"]`).waitFor(PATIENCE);
     await picture.click({ button: 'right' });
@@ -841,7 +868,7 @@ const run = async (context, page) => {
     await b.me.setState(b.space, 'm.space.child', workbench, {});
     await b.me.post(`/rooms/${encodeURIComponent(workbench)}/leave`, {}).catch(() => undefined);
     console.log(
-      "a space with a mention stays collapsed; Mark Everything as Read reads another account's space rooms"
+      "a space with a mention stays collapsed, slides out once read and back with a new one; Mark Everything as Read reads another account's space rooms"
     );
   }
 

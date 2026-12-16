@@ -138,4 +138,10 @@ test('Mark Everything as Read takes every joined room, those in spaces too', asy
     [...overview.allRooms].sort(),
     [chat, routes, shared, dm, lobby, quiet].map((r) => r.roomId).sort()
   );
+  assert.equal(overview.anyRoomUnread, true);
+  // An invite alone leaves nothing to mark.
+  const invited = accountOverview([club, invite], [], undefined);
+  assert.deepEqual(invited.allRooms, []);
+  assert.equal(invited.anyRoomUnread, false);
+  assert.equal(invited.all?.total, 1);
 });

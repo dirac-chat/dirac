@@ -40,6 +40,8 @@ export type AccountOverview = {
   homeRooms: string[];
   /** Every room of the account, those in spaces too, for marking them read. */
   allRooms: string[];
+  /** Whether any of `allRooms` is unread (invites aside). */
+  anyRoomUnread: boolean;
   /** The rooms in a space and its subspaces, for marking them read. */
   roomsIn: (spaceId: string) => string[];
   /** The unread of several spaces together (a closed folder). */
@@ -89,10 +91,12 @@ export const accountOverview = (
 
   const chatIds = new Set(chatRooms);
   const orphans = new Set(orphanSpaces);
-  const all = withInvites(aggregateNotificationUnread(chatRooms, roomToUnread), invites);
+  const roomsUnread = aggregateNotificationUnread(chatRooms, roomToUnread);
+  const all = withInvites(roomsUnread, invites);
   return {
     homeRooms,
     allRooms: chatRooms,
+    anyRoomUnread: !!roomsUnread,
     roomsIn: (spaceId) =>
       [...allParentsOfEach(roomToParents, chatRooms, spaceId)].filter((id) => chatIds.has(id)),
     unreadOfAll: (spaceIds) => {
