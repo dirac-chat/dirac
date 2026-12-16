@@ -13,11 +13,21 @@ import {
   replaceWithElement,
 } from '../src/app/components/editor/utils';
 import { AutocompleteMenu } from '../src/app/components/editor/autocomplete/AutocompleteMenu';
+import { FullScreenView } from '../src/app/components/FullScreenView';
+import { installTouchFocusGuard } from '../src/app/utils/touchFocusGuard';
+
+installTouchFocusGuard();
+
+// A picture as the timeline shows one: focusable, a tap opens its viewer.
+const PICTURE = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120"><rect width="160" height="120" fill="#2878c8"/></svg>'
+)}`;
 
 function Harness() {
   const editor = useEditor();
   const [autocomplete, setAutocomplete] = useState(false);
   const [inlineEmojiOpen, setInlineEmojiOpen] = useState(false);
+  const [viewer, setViewer] = useState(false);
   const handleCloseAutocomplete = () => {
     setAutocomplete(false);
     ReactEditor.focus(editor);
@@ -74,6 +84,9 @@ function Harness() {
         setInlineEmojiOpen(true);
       },
       closeInlineEmoji: () => setInlineEmojiOpen(false),
+      openViewer: () => setViewer(true),
+      // As a reply does: the composer is focused a moment later.
+      focusLater: () => setTimeout(() => ReactEditor.focus(editor), 100),
     };
     Object.assign(window, { editorTests: api });
   }, [editor]);
@@ -107,6 +120,18 @@ function Harness() {
         }}
       />
       {inlineEmojiOpen && <input aria-label="Search emoji" />}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/click-events-have-key-events, jsx-a11y/no-noninteractive-tabindex */}
+      <img alt="Harbor at dusk" src={PICTURE} tabIndex={0} onClick={() => setViewer(true)} />
+      {viewer && (
+        <FullScreenView
+          scope="editor-harness-viewer"
+          label="Picture"
+          requestClose={() => setViewer(false)}
+        >
+          <img alt="Harbor at dusk, full size" src={PICTURE} />
+          <input aria-label="Caption" />
+        </FullScreenView>
+      )}
     </div>
   );
 }

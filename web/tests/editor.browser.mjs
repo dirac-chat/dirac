@@ -293,6 +293,70 @@ try {
       await assertCaret('안녕 ');
       await cdp.detach();
     }
+    // A picture's viewer over the composer. On touch it holds the focus:
+    // a text field behind it would bring up the keyboard over it.
+    const viewer = page.getByRole('dialog');
+    const picture = page.getByRole('img', { name: 'Harbor at dusk', exact: true });
+    const holder = () =>
+      page.evaluate(() => {
+        const active = document.activeElement;
+        if (active?.closest('[data-slate-editor]')) return 'composer';
+        if (active?.closest('[role="dialog"]')) {
+          return active.getAttribute('aria-label') === 'Caption' ? 'caption' : 'viewer';
+        }
+        return active?.getAttribute('alt') ?? active?.tagName ?? 'none';
+      });
+    const closeViewer = async () => {
+      await page.keyboard.press('Escape');
+      await viewer.waitFor({ state: 'detached' });
+    };
+    if (android) {
+      await reset('Hello');
+      assert.equal(await holder(), 'composer');
+      await page.evaluate(() => window.editorTests.openViewer());
+      await viewer.waitFor();
+      assert.equal(await holder(), 'viewer', 'the composer kept the focus under the viewer');
+      await page.evaluate(() => window.editorTests.focusLater());
+      await page.waitForTimeout(400);
+      assert.equal(await holder(), 'viewer', 'a late focus call reached the composer');
+      await page.getByRole('textbox', { name: 'Caption' }).tap();
+      assert.equal(await holder(), 'caption', 'a field in the viewer did not take the focus');
+      await closeViewer();
+      await page.waitForTimeout(300);
+      assert.notEqual(await holder(), 'composer', 'closing the viewer focused the composer');
+      await reset('Hi');
+      assert.equal(await holder(), 'composer', 'the composer no longer takes the focus');
+
+      // A word still being composed when the picture is tapped: the input
+      // method commits it as the composer loses the focus, and nothing may
+      // take the focus back.
+      const cdp = await context.newCDPSession(page);
+      await reset('');
+      await cdp.send('Input.imeSetComposition', {
+        text: 'harb',
+        selectionStart: 4,
+        selectionEnd: 4,
+      });
+      await picture.tap();
+      await viewer.waitFor();
+      await page.waitForTimeout(500);
+      assert.notEqual(await holder(), 'composer', 'the composer took the focus back');
+      await cdp.detach();
+      await closeViewer();
+    } else {
+      // Elsewhere the focus stays where it was and comes back to the picture.
+      await reset('Hello');
+      await page.evaluate(() => window.editorTests.openViewer());
+      await viewer.waitFor();
+      assert.equal(await holder(), 'composer');
+      await closeViewer();
+      await picture.click();
+      await viewer.waitFor();
+      assert.equal(await holder(), 'Harbor at dusk');
+      await closeViewer();
+      assert.equal(await holder(), 'Harbor at dusk');
+    }
+    console.log(`Viewer focus checks passed (${android ? 'touch' : 'desktop'}).`);
     console.log(`Composer checks passed (${android ? 'Android input path' : 'desktop'}).`);
     await context.close();
   }

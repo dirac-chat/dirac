@@ -7,6 +7,7 @@ import { Page, PageHeader } from './page';
 import { ModalFullScreen } from '../styles/Modal.css';
 import { useModalHistoryClose } from '../hooks/useModalHistoryClose';
 import * as css from './FullScreenView.css';
+import { FOCUS_HOLDER_ATTRIBUTE, holdFocus, touchFocusUi } from '../utils/touchFocusGuard';
 
 type FullScreenViewProps = {
   /** Omit when the content provides its own header. */
@@ -45,7 +46,16 @@ export function FullScreenView({
         <Dialog.Content
           asChild
           aria-describedby={undefined}
-          onOpenAutoFocus={(event) => event.preventDefault()}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            // On touch the view takes the focus, so that a text field behind
+            // it neither keeps a keyboard up nor raises one on the next tap.
+            // Elsewhere the focus stays where it was (on the picture that
+            // opened a viewer) and comes back there.
+            if (touchFocusUi() && event.currentTarget instanceof HTMLElement) {
+              holdFocus(event.currentTarget);
+            }
+          }}
           onCloseAutoFocus={(event) => event.preventDefault()}
           onPointerDownOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
@@ -56,6 +66,7 @@ export function FullScreenView({
         >
           <Modal
             data-mobile-fullscreen
+            {...{ [FOCUS_HOLDER_ATTRIBUTE]: '' }}
             onContextMenu={(event: React.MouseEvent<HTMLDivElement>) => event.stopPropagation()}
             className={classNames(ModalFullScreen, css.Frame)}
             size="500"

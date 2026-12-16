@@ -1,0 +1,41 @@
+diff --git a/node_modules/slate-react/dist/index.es.js b/node_modules/slate-react/dist/index.es.js
+index a847c87..fa542d5 100644
+--- a/node_modules/slate-react/dist/index.es.js
++++ b/node_modules/slate-react/dist/index.es.js
+@@ -3223,7 +3223,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+     previousSelection.current = selection;
+     const root = ReactEditor.findDocumentOrShadowRoot(editor);
+     const domSelection = getSelection(root);
+-    if (!domSelection || !ReactEditor.isFocused(editor) || (_androidInputManagerR = androidInputManagerRef.current) !== null && _androidInputManagerR !== void 0 && _androidInputManagerR.hasPendingAction()) {
++    // Dirac patch: never put the selection (which focuses the field) into an
++    // editor that no longer holds the focus; its blur may have been skipped.
++    const holdsFocus = !!ref.current && !!root.activeElement && (root.activeElement === ref.current || ref.current.contains(root.activeElement));
++    if (!domSelection || !ReactEditor.isFocused(editor) || !holdsFocus || (_androidInputManagerR = androidInputManagerRef.current) !== null && _androidInputManagerR !== void 0 && _androidInputManagerR.hasPendingAction()) {
+       return;
+     }
+     const setDomSelection = forceChange => {
+@@ -3327,6 +3330,12 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+           if (!el) {
+             return;
+           }
++          // Dirac patch: the focus left the editor (a tap elsewhere) since the
++          // flush; taking it back would raise the keyboard over what was tapped.
++          const active = el.getRootNode().activeElement;
++          if (!active || active !== el && !el.contains(active)) {
++            return;
++          }
+           el.focus();
+           setDomSelection(forceChange);
+         };
+@@ -3948,7 +3957,10 @@ const Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+         isEventHandled(event, attributes.onBlur);
+         return;
+       }
+-      if (state.isUpdatingSelection || !ReactEditor.hasSelectableTarget(editor, event.target) || isEventHandled(event, attributes.onBlur)) {
++      // Dirac patch: a blur to another element is the user's, even while the
++      // selection is being updated; skipping it left the editor "focused".
++      const blurredToOther = isDOMElement(event.relatedTarget) && !ReactEditor.toDOMNode(editor, editor).contains(event.relatedTarget);
++      if (state.isUpdatingSelection && !blurredToOther || !ReactEditor.hasSelectableTarget(editor, event.target) || isEventHandled(event, attributes.onBlur)) {
+         return;
+       }
+       // COMPAT: If the current `activeElement` is still the previous

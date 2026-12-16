@@ -6,6 +6,7 @@ import React, {
   ReactNode,
   forwardRef,
   useCallback,
+  useEffect,
   useState,
 } from 'react';
 import { Box, Scroll, Text } from 'folds';
@@ -34,6 +35,7 @@ import { RenderElement, RenderLeaf } from './Elements';
 import { CustomElement } from './slate';
 import * as css from './Editor.css';
 import { toggleKeyboardShortcut } from './keyboard';
+import { guardElementFocus } from '../../utils/touchFocusGuard';
 
 // Each editor needs its own node objects: Slate maps a node to one parent
 // editor, so a shared empty paragraph makes findPath throw in the other one.
@@ -160,6 +162,11 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
 
     const renderLeaf = useCallback((props: RenderLeafProps) => <RenderLeaf {...props} />, []);
 
+    // A focus call on this field, ours or Slate's, does nothing while a
+    // full-screen view lies over it on a touch device.
+    const [editable, setEditable] = useState<HTMLDivElement | null>(null);
+    useEffect(() => (editable ? guardElementFocus(editable) : undefined), [editable]);
+
     const handleKeydown: KeyboardEventHandler = useCallback(
       (evt) => {
         // IMEs can send key events while replacing text. Let Slate's input
@@ -206,6 +213,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
               hideTrack
             >
               <Editable
+                ref={setEditable}
                 readOnly={readOnly}
                 data-editable-name={editableName}
                 className={css.EditorTextarea}

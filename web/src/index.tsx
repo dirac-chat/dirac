@@ -20,6 +20,7 @@ import './app/i18n';
 import { AppErrorBoundary } from './app/components/error-boundary';
 import { setUpdateReload, startWebUpdateChecks } from './app/state/webUpdate';
 import { carryOverAndReload, restoreCarriedOver } from './app/state/updateCarry';
+import { installTouchFocusGuard } from './app/utils/touchFocusGuard';
 
 document.body.classList.add(configClass, varsClass);
 if (/Android/i.test(window.navigator.userAgent)) {
@@ -67,6 +68,7 @@ const mountApp = () => {
     return;
   }
 
+  installTouchFocusGuard();
   const root = createRoot(rootContainer);
   root.render(
     <AppErrorBoundary>

@@ -50,6 +50,7 @@ import { TimeZone, timeLocaleClock } from '../../../utils/time';
 import * as css from './styles.css';
 import { useMessageViewerAtom } from './messageViewer';
 import { readEventSource } from './eventSource';
+import { doubleClickReplies } from './doubleClickReply';
 import { EncryptionHeld } from './EncryptionHeld';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { MessageEditor } from './MessageEditor';
@@ -1001,9 +1002,8 @@ export const Message = as<'div', MessageProps>(
 
     const handleDoubleClick: MouseEventHandler = useCallback(
       (evt) => {
-        // Don't trigger reply when double-clicking buttons, links, or interactive elements
-        const target = evt.target as HTMLElement;
-        if (target.closest('button, a, [role="button"]')) return;
+        // Not from buttons, links, media, or a viewer opened from here.
+        if (!doubleClickReplies(evt.currentTarget, evt.target as HTMLElement)) return;
         if (edit || !canReply) return;
         // Clear text selection caused by double-click
         window.getSelection()?.removeAllRanges();
