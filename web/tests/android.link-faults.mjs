@@ -320,8 +320,13 @@ const start = async (fresh) => {
     shell(`am force-stop ${pkg}`);
     await sleep(1_000);
   }
+  // On screen: an app started behind a dark or locked screen is not resumed.
+  shell('input keyevent KEYCODE_WAKEUP');
+  shell('wm dismiss-keyguard');
   shell(`am start -n ${pkg}/.MainActivity`);
-  return attach();
+  const found = await attach();
+  log('resumed:', shell('dumpsys activity activities | grep topResumedActivity || true').trim());
+  return found;
 };
 let page = await start(true);
 await page.evaluate(() => {
