@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.8] - 2026-12-15
+
 - In the Android and desktop apps, when a screen stays unloaded because the window stopped hearing from the rest of Dirac, a banner says "Dirac stopped responding to this screen." with a Restart button, after about 25 seconds. Restart keeps your drafts and the open room. Copy Diagnostics now works in that state and names what stopped.
 - On Android, tapping a picture to open it no longer brings up the keyboard. It happened when a word you were typing was not finished yet (as a swipe keyboard leaves the last word until the next one), and could also happen when the message box still had the focus behind the picture, or when a double tap on a picture answered its message. While a picture, or any other full-screen view, is open on a phone or tablet, nothing behind it can take the keyboard, and closing it does not bring the keyboard up either.
 - A room or list that gets an update it cannot take in loads again from the start by itself, instead of stopping where it was until a restart. What is on screen stays meanwhile.
