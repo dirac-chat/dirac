@@ -1209,8 +1209,26 @@ const run = async (context, page) => {
     assert.ok(await shownTile());
     console.log('pinned space: stays collapsed, after a reload and a switch; unpinned, goes');
 
-    // The space that is open stays on its collapsed account, the same tile,
-    // and goes with the rest once another page of the account is open.
+    // The space that is open stays on its collapsed account, the same tile
+    // with its selected mark, also after a reload; it goes once Home is
+    // open, comes back when a link opens it, and pinned as well it is there
+    // once.
+    const selectedMark = () =>
+      tile.evaluate(
+        (element) =>
+          !!(
+            element.closest('[data-selected="true"]') ||
+            element.querySelector('[data-selected="true"]')
+          )
+      );
+    const visibleTiles = () =>
+      page
+        .locator(`${group(b)} button[data-id="${b.space}"]`)
+        .evaluateAll(
+          (elements) =>
+            elements.filter((element) => !element.closest('[inert]') && element.offsetHeight > 0)
+              .length
+        );
     await until(() => open(b, { kind: 'space', spaceId: b.space }));
     await tile.evaluate((element) => {
       element.dataset.sameTile = 'open';
@@ -1220,12 +1238,36 @@ const run = async (context, page) => {
     await page.waitForTimeout(400);
     assert.ok(await shownTile(), 'the open space went with the collapsed group');
     assert.equal(await tile.getAttribute('data-same-tile'), 'open', 'the open tile was remounted');
+    assert.ok(await selectedMark(), 'the open space lost its selected mark');
+    await page.reload();
+    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await tile.waitFor(PATIENCE);
+    await until(async () => assert.ok(await shownTile(), 'the open space went after a reload'));
+    assert.ok(await selectedMark(), 'the open space lost its selected mark after a reload');
+    await until(() => open(b, { kind: 'home' }));
+    await until(async () => assert.equal(await shownTile(), false, 'the space stayed, not open'));
+    await page.evaluate((spaceId) => {
+      window.location.hash = `#/${encodeURIComponent(spaceId)}/`;
+    }, b.space);
+    await until(async () => assert.ok(await shownTile(), 'a link to the space did not show it'));
+    assert.equal(await page.locator(`${group(b)} [aria-expanded="false"]`).count(), 1);
+    await tile.click({ button: 'right' });
+    await pinEntry('Pin').click(PATIENCE);
+    await pinEntry('Pin').waitFor({ state: 'detached', ...PATIENCE });
+    await page.waitForTimeout(400);
+    assert.equal(await visibleTiles(), 1, 'the pinned open space shows more than once');
+    await tile.click({ button: 'right' });
+    await pinEntry('Unpin').click(PATIENCE);
+    await pinEntry('Unpin').waitFor({ state: 'detached', ...PATIENCE });
+    assert.ok(await shownTile(), 'the open space went when it was unpinned');
     await until(() => open(b, { kind: 'home' }));
     await until(async () => assert.equal(await shownTile(), false, 'the space stayed, not open'));
     await toggle.click();
     await tile.waitFor(PATIENCE);
     await until(() => open(a, { kind: 'home' }));
-    console.log('open space: stays on its collapsed account, goes once it is not open');
+    console.log(
+      'open space: stays collapsed with its mark and after a reload, goes at Home, a link brings it back, pinned it shows once'
+    );
 
     // A space the account is not in opens its Home; an account not on this
     // device is refused and nothing changes.
