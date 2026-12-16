@@ -1,6 +1,6 @@
 ## Default Permission
 
-Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.
+Lets the window run the backend: talk to it, check that its answers still come, restart the app when they do not, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending.
 
 #### This default permission set includes the following:
 
@@ -22,6 +22,9 @@ Lets the window run the backend: talk to it, hand it files, among them the files
 - `allow-page-journal-part`
 - `allow-page-journal-apply`
 - `allow-page-journal-moved`
+- `allow-probe`
+- `allow-restart`
+- `allow-take-carry`
 
 ## Permission Table
 
@@ -347,6 +350,32 @@ Denies the page_storage_write command without any pre-configured scope.
 <tr>
 <td>
 
+`dirac-host-tauri:allow-probe`
+
+</td>
+<td>
+
+Enables the probe command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-probe`
+
+</td>
+<td>
+
+Denies the probe command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `dirac-host-tauri:allow-reserve-file`
 
 </td>
@@ -366,6 +395,32 @@ Enables the reserve_file command without any pre-configured scope.
 <td>
 
 Denies the reserve_file command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-restart`
+
+</td>
+<td>
+
+Enables the restart command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-restart`
+
+</td>
+<td>
+
+Denies the restart command without any pre-configured scope.
 
 </td>
 </tr>
@@ -548,6 +603,32 @@ Enables the store_encryption command without any pre-configured scope.
 <td>
 
 Denies the store_encryption command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-take-carry`
+
+</td>
+<td>
+
+Enables the take_carry command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-take-carry`
+
+</td>
+<td>
+
+Denies the take_carry command without any pre-configured scope.
 
 </td>
 </tr>

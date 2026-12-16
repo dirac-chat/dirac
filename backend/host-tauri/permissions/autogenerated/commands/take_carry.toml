@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-take-carry"
+description = "Enables the take_carry command without any pre-configured scope."
+commands.allow = ["take_carry"]
+
+[[permission]]
+identifier = "deny-take-carry"
+description = "Denies the take_carry command without any pre-configured scope."
+commands.deny = ["take_carry"]

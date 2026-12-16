@@ -492,11 +492,13 @@ fn probe<R: Runtime>(
     connection: u64,
     number: u64,
 ) -> Result<(), String> {
-    state.connection(webview.label(), connection)?.send(Down::Event {
-        account: None,
-        kind: "link.echo".to_owned(),
-        data: number.into(),
-    });
+    state
+        .connection(webview.label(), connection)?
+        .send(Down::Event {
+            account: None,
+            kind: "link.echo".to_owned(),
+            data: number.into(),
+        });
     Ok(())
 }
 
@@ -515,7 +517,10 @@ fn carry_file<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
 /// nothing reaches the page any more, and the restart goes to Android
 /// directly, not through the looper the page's answers stopped on.
 #[tauri::command]
-async fn restart<R: Runtime>(app: tauri::AppHandle<R>, carry: Option<String>) -> Result<(), String> {
+async fn restart<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    carry: Option<String>,
+) -> Result<(), String> {
     if let (Some(carry), Some(file)) = (carry, carry_file(&app)) {
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
