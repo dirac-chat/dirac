@@ -169,6 +169,9 @@ export class TauriTransport implements Transport {
 
   private echoed: ((number: number) => void) | undefined;
 
+  /** The connection's number, once `connect` answered. */
+  private connection: number | undefined;
+
   constructor(options: TauriTransportOptions = {}) {
     this.onMessage = () => undefined;
     this.call = options.invoke ?? invoke;
@@ -181,7 +184,12 @@ export class TauriTransport implements Transport {
       });
     // Connecting again, after a reload, closes what the page had open before.
     this.connected = this.call<number>(`${PLUGIN}|connect`, { channel });
-    this.connected.catch((error) => options.onFatal?.(String(error)));
+    this.connected.then(
+      (connection) => {
+        this.connection = connection;
+      },
+      (error) => options.onFatal?.(String(error))
+    );
   }
 
   /**
@@ -219,20 +227,22 @@ export class TauriTransport implements Transport {
         if (heard === number) resolve(Date.now());
       };
     });
-    const connection = await within(this.connected, this.checkMs);
-    const answer =
-      connection === undefined
-        ? Promise.resolve(undefined)
-        : within(
-            this.call<void>(`${PLUGIN}|probe`, { connection, number }).then(() => Date.now()),
-            this.checkMs
-          );
+    // Before the backend has started the page has no connection yet: the
+    // app refuses the call then, and a refusal is an answer as good as any.
+    const answer = within(
+      this.call<void>(`${PLUGIN}|probe`, { connection: this.connection ?? 0, number }).then(
+        () => Date.now(),
+        () => Date.now()
+      ),
+      this.checkMs
+    );
     const [answeredAt, echoedAt] = await Promise.all([answer, within(echo, this.checkMs)]);
     this.echoed = undefined;
     const sendWaitingMs =
       this.sendingSince === undefined ? undefined : Date.now() - this.sendingSince;
     let verdict: BridgeFault | 'backend' = 'backend';
     if (answeredAt === undefined && echoedAt === undefined) verdict = 'nothing';
+    else if (this.connection === undefined) verdict = 'backend';
     else if (echoedAt === undefined) verdict = 'channel';
     else if (sendWaitingMs !== undefined && sendWaitingMs > this.checkMs) verdict = 'send';
     return {

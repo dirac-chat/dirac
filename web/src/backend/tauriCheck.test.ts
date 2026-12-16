@@ -10,12 +10,18 @@ import { diagnosticsReport, resetDiagnostics } from '../app/utils/diagnostics';
  * the echo or not, a `send` is answered or never. Each is one way the
  * window's link to the backend fails on a phone.
  */
-const app = (how: { answers?: boolean; channel?: boolean; sends?: boolean }) => {
-  const { answers = true, channel = true, sends = true } = how;
+const app = (how: {
+  answers?: boolean;
+  channel?: boolean;
+  sends?: boolean;
+  starting?: boolean;
+}) => {
+  const { answers = true, channel = true, sends = true, starting = false } = how;
   let deliver: ((batch: Down[]) => void) | undefined;
   const never = new Promise<never>(() => {});
   const invoke = (async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd.endsWith('|connect')) return 1;
+    if (cmd.endsWith('|connect')) return starting ? never : 1;
+    if (cmd.endsWith('|probe') && starting) throw new Error('this window has not connected');
     if (cmd.endsWith('|probe')) {
       if (channel) {
         setTimeout(() =>
@@ -97,4 +103,10 @@ test('a later check that finds the way fine takes the restart back', async () =>
   setBridgeFault('channel');
   const { fault } = await checked(transport);
   assert.equal(fault, undefined);
+});
+
+test('a backend still starting is not taken for a dead way', async () => {
+  const { fault, note } = await checked(app({ starting: true }));
+  assert.equal(fault, undefined);
+  assert.match(JSON.stringify(note), /"verdict":"backend"/);
 });
