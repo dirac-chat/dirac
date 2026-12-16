@@ -472,9 +472,9 @@ try {
     // Another site, with the cookie the browser sends it: nothing, from
     // either route, by fetch or by a picture.
     const before = asked.length;
-    const otherPage = await page.context().newPage();
-    await otherPage.goto(otherBase);
-    const fromOther = await otherPage.evaluate(async (base) => {
+    // In the same browser, which holds the server's cookie.
+    await page.goto(otherBase);
+    const fromOther = await page.evaluate(async (base) => {
       const api = `${base}/_dirac/tweets/api/gardenkettle/status/4747`;
       const media = `${base}/_dirac/tweets/media?url=${encodeURIComponent(
         'https://pbs.twimg.com/media/other.png'
@@ -495,7 +495,6 @@ try {
       );
       return { statuses, loaded };
     }, server.base);
-    await otherPage.close();
     assert.equal(fromOther.loaded, false, 'another site cannot show the server picture');
     assert.ok(
       !asked.slice(before).some((a) => a.path.includes('4747') || a.path.includes('other.png')),
