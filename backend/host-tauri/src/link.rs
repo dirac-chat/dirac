@@ -293,7 +293,10 @@ mod tests {
     #[tokio::test]
     async fn a_request_waits_for_a_message_and_answers_empty_after_a_while() {
         let link = std::sync::Arc::new(Link::new());
-        let empty = messages(link.take(0, Duration::from_millis(10), || false, &Screen::new()).await);
+        let empty = messages(
+            link.take(0, Duration::from_millis(10), || false, &Screen::new())
+                .await,
+        );
         assert_eq!(empty["downs"], serde_json::json!([]));
         let waiting = tokio::spawn({
             let link = link.clone();
@@ -356,7 +359,10 @@ mod tests {
         for _ in 0..70 {
             link.push(big.clone());
         }
-        assert_eq!(link.take(0, Duration::ZERO, || false, &Screen::new()).await, Taken::Lost);
+        assert_eq!(
+            link.take(0, Duration::ZERO, || false, &Screen::new()).await,
+            Taken::Lost
+        );
     }
 
     #[tokio::test]
@@ -365,8 +371,14 @@ mod tests {
         link.push("\"a\"".into());
         link.push("\"b\"".into());
         messages(link.take(2, Duration::ZERO, || false, &Screen::new()).await);
-        assert_eq!(link.take(0, Duration::ZERO, || false, &Screen::new()).await, Taken::Lost);
-        assert_eq!(link.take(9, Duration::ZERO, || false, &Screen::new()).await, Taken::Lost);
+        assert_eq!(
+            link.take(0, Duration::ZERO, || false, &Screen::new()).await,
+            Taken::Lost
+        );
+        assert_eq!(
+            link.take(9, Duration::ZERO, || false, &Screen::new()).await,
+            Taken::Lost
+        );
     }
 
     #[test]
