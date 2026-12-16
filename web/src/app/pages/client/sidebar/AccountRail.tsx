@@ -50,7 +50,6 @@ import {
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import {
   InCinnySpacesContent,
-  SidebarItems,
   sidebarContent,
   sidebarItemWithout,
 } from '../../../hooks/useSidebarItems';
@@ -61,7 +60,7 @@ import { HomeTab } from './HomeTab';
 import { SpaceTabs } from './SpaceTabs';
 import { CreateTab } from './CreateTab';
 import { AccountShieldMark, UnverifiedTab } from './UnverifiedTab';
-import { accountOverview, spacesOf } from './accountOverview';
+import { AccountOverview, accountOverview, keptSpacesOf } from './accountOverview';
 import { RailGroupProvider, RailSlot } from './RailSlot';
 import { readRailPins, writeRailPins } from '../../../state/railPins';
 import {
@@ -167,8 +166,11 @@ type GroupProps = {
   head: (ref: RefObject<HTMLButtonElement | null>) => ReactNode;
   /** The spaces pinned to stay while collapsed (`useRailPins`). */
   pins: ReadonlySet<string>;
-  /** The pinned spaces that are on the rail: what stays while collapsed. */
-  shownPins: readonly string[];
+  /**
+   * The spaces on the rail that stay while collapsed: pinned, with a
+   * mention, or open (`keptSpacesOf`).
+   */
+  kept: readonly string[];
   togglePin: (spaceId: string) => void;
   children: ReactNode;
 };
@@ -202,17 +204,18 @@ function AccountGroup({
   onToggle,
   head,
   pins,
-  shownPins,
+  kept,
   togglePin,
   children,
 }: GroupProps) {
   const name = nameOf(summary);
-  // Collapsed, the group still holds its pinned spaces: only the rest of it
+  // Collapsed, the group still holds its kept spaces: only the rest of it
   // slides shut, each item in its own slot (`RailSlot`).
-  const closed = collapsed && shownPins.length === 0;
+  const closed = collapsed && kept.length === 0;
+  const keptSet = useMemo(() => new Set(kept), [kept]);
   const railGroup = useMemo(
-    () => ({ collapsed, animate, pinned: pins, togglePin }),
-    [collapsed, animate, pins, togglePin]
+    () => ({ collapsed, animate, pinned: pins, kept: keptSet, togglePin }),
+    [collapsed, animate, pins, keptSet, togglePin]
   );
   const handle = useRef<HTMLButtonElement>(null);
   const touch = useTouchDrag(TOUCH_SCOPE, summary.account);
@@ -292,13 +295,21 @@ const useAccountCounts = (account: string) => {
   );
 };
 
-/** The pinned spaces of `pins` among those on the rail, in its order. */
-const shownPinsOf = (items: SidebarItems, pins: ReadonlySet<string>): string[] =>
-  pins.size === 0 ? [] : spacesOf(items).filter((spaceId) => pins.has(spaceId));
+/** Kept while equal, so the group's slots do not change for a new list. */
+const useKeptSpaces = (
+  overview: AccountOverview,
+  pins: ReadonlySet<string>,
+  open?: string
+): readonly string[] => {
+  const next = keptSpacesOf(overview.items, pins, overview.unreadOf, open);
+  const last = useRef(next);
+  if (last.current.join('\n') !== next.join('\n')) last.current = next;
+  return last.current;
+};
 
 type ListedGroupProps = Omit<
   GroupProps,
-  'head' | 'children' | 'active' | 'pins' | 'shownPins' | 'togglePin'
+  'head' | 'children' | 'active' | 'pins' | 'kept' | 'togglePin'
 > & {
   /** Opens the Reorder Accounts sheet; absent with one account. */
   onReorderAccounts?: () => void;
@@ -325,12 +336,12 @@ function OpenAccountGroup({ scrollRef, onReorderAccounts, ...props }: OpenGroupP
   const counts = useAccountCounts(summary.account);
   const switchTo = useSwitchAccount();
   const { pins, togglePin } = useRailPins(summary.account);
-  const shownPins = useMemo(() => shownPinsOf(counts.items, pins), [counts.items, pins]);
+  const kept = useKeptSpaces(counts, pins, selectedSpace);
   return (
     <AccountGroup
       {...props}
       pins={pins}
-      shownPins={shownPins}
+      kept={kept}
       togglePin={togglePin}
       active
       head={(ref) => (
@@ -340,9 +351,10 @@ function OpenAccountGroup({ scrollRef, onReorderAccounts, ...props }: OpenGroupP
             avatar={<AccountPicture summary={summary} />}
             avatarClassName={css.AccountAvatar}
             label={nameOf(summary)}
-            unread={collapsed ? counts.allBut(shownPins) : counts.home}
+            unread={collapsed ? counts.allBut(kept) : counts.home}
             current={!!selectedSpace}
             onReorderAccounts={onReorderAccounts}
+            everything={{ rooms: counts.allRooms, unread: !!counts.all }}
           />
           {accountOpening(summary) === 'sessionEnded' ? (
             <AccountShieldMark
@@ -397,7 +409,7 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
   );
   const byId = useMemo(() => new Map(rooms.map((room) => [room.roomId, room])), [rooms]);
   const { pins, togglePin } = useRailPins(account);
-  const shownPins = useMemo(() => shownPinsOf(overview.items, pins), [overview.items, pins]);
+  const kept = useKeptSpaces(overview, pins);
   const name = nameOf(summary);
   const picture = hasOwnMedia(summary);
   const open = useCallback(
@@ -462,6 +474,7 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
     <OtherTileMenu
       rooms={overview.homeRooms}
       unread={!!overview.home}
+      everything={{ rooms: overview.allRooms, unread: !!overview.all }}
       close={close}
       mobile={mobile}
       onReorderAccounts={onReorderAccounts}
@@ -487,7 +500,7 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
     <AccountGroup
       {...props}
       pins={pins}
-      shownPins={shownPins}
+      kept={kept}
       togglePin={togglePin}
       active={false}
       head={(ref) => (
@@ -509,7 +522,7 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
                 </SidebarAvatar>
               )}
             </SidebarItemTooltip>
-            <UnreadMark unread={collapsed ? overview.allBut(shownPins) : overview.home} />
+            <UnreadMark unread={collapsed ? overview.allBut(kept) : overview.home} />
           </SidebarItem>
           {/* Beside the avatar, not in it: a click in the menu must not open
               the account. */}
@@ -546,7 +559,7 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
                   </OtherFolder>
                 </RailSlot>
                 {item.content
-                  .filter((spaceId) => pins.has(spaceId))
+                  .filter((spaceId) => kept.includes(spaceId))
                   .map((spaceId) => (
                     <RailSlot key={spaceId} pin={spaceId} standIn>
                       {spaceTile(spaceId, `pinned:${spaceId}`)}

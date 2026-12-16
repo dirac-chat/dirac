@@ -170,6 +170,32 @@ export function RemoveFromSidebarMenuItem({ size, onClick }: MenuEntryProps) {
   );
 }
 
+/** Every room of an account, for "Mark Everything as Read". */
+export type AccountEverything = { rooms: string[]; unread: boolean };
+
+/** Marks every room of the account read, those in its spaces too. */
+export function MarkEverythingReadMenuItem({
+  everything,
+  close,
+  mobile,
+}: {
+  everything: AccountEverything;
+  close: () => void;
+  mobile: boolean;
+}) {
+  return (
+    <MarkAsReadMenuItem
+      roomIds={everything.rooms}
+      requestClose={close}
+      label="Mark Everything as Read"
+      size={mobile ? '400' : '300'}
+      radii="300"
+      aria-disabled={!everything.unread}
+      data-testid="mark-everything-read"
+    />
+  );
+}
+
 type TileMenuProps = {
   /** The rooms "Mark as Read" marks. */
   rooms: string[];
@@ -187,9 +213,10 @@ export function OtherTileMenu({
   mobile,
   ref,
   onReorderAccounts,
-}: TileMenuProps & { onReorderAccounts?: () => void }) {
+  everything,
+}: TileMenuProps & { onReorderAccounts?: () => void; everything: AccountEverything }) {
   return (
-    <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}>
+    <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(208), width: '100vw' }}>
       <Box
         direction="Column"
         gap="100"
@@ -202,6 +229,7 @@ export function OtherTileMenu({
           radii="300"
           aria-disabled={!unread}
         />
+        <MarkEverythingReadMenuItem everything={everything} close={close} mobile={mobile} />
         {mobile && onReorderAccounts && (
           <ReorderAccountsMenuItem onReorder={onReorderAccounts} close={close} />
         )}

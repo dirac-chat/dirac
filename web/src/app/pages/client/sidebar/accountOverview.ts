@@ -38,6 +38,8 @@ export type AccountOverview = {
   allBut: (shown: readonly string[]) => Unread | undefined;
   /** The rooms Home holds, for marking them read. */
   homeRooms: string[];
+  /** Every room of the account, those in spaces too, for marking them read. */
+  allRooms: string[];
   /** The rooms in a space and its subspaces, for marking them read. */
   roomsIn: (spaceId: string) => string[];
   /** The unread of several spaces together (a closed folder). */
@@ -90,6 +92,7 @@ export const accountOverview = (
   const all = withInvites(aggregateNotificationUnread(chatRooms, roomToUnread), invites);
   return {
     homeRooms,
+    allRooms: chatRooms,
     roomsIn: (spaceId) =>
       [...allParentsOfEach(roomToParents, chatRooms, spaceId)].filter((id) => chatIds.has(id)),
     unreadOfAll: (spaceIds) => {
@@ -122,3 +125,17 @@ export const accountOverview = (
 /** The spaces of the items, folders opened in place, in order. */
 export const spacesOf = (items: SidebarItems): string[] =>
   items.flatMap((item) => (typeof item === 'string' ? [item] : item.content));
+
+/**
+ * The spaces on the rail that stay while their account is collapsed, in its
+ * order: those pinned, those with a mention (a red badge), and the one open.
+ */
+export const keptSpacesOf = (
+  items: SidebarItems,
+  pins: ReadonlySet<string>,
+  unreadOf: (roomId: string) => Unread | undefined,
+  open?: string
+): string[] =>
+  spacesOf(items).filter(
+    (spaceId) => pins.has(spaceId) || spaceId === open || (unreadOf(spaceId)?.highlight ?? 0) > 0
+  );

@@ -28,20 +28,25 @@ import type { Unread } from '../../../../types/matrix/room';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
-import { ReorderAccountsMenuItem } from './OtherAccountTiles';
+import {
+  AccountEverything,
+  MarkEverythingReadMenuItem,
+  ReorderAccountsMenuItem,
+} from './OtherAccountTiles';
 
 type HomeMenuProps = {
   requestClose: () => void;
   mobile?: boolean;
   onReorderAccounts?: () => void;
+  everything?: AccountEverything;
 };
 const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(
-  ({ requestClose, mobile, onReorderAccounts }, ref) => {
+  ({ requestClose, mobile, onReorderAccounts, everything }, ref) => {
     const orphanRooms = useHomeRooms();
     const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
 
     return (
-      <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}>
+      <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(208), width: '100vw' }}>
         <Box
           direction="Column"
           gap="100"
@@ -54,6 +59,13 @@ const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(
             radii="300"
             aria-disabled={!unread}
           />
+          {everything && (
+            <MarkEverythingReadMenuItem
+              everything={everything}
+              close={requestClose}
+              mobile={!!mobile}
+            />
+          )}
           {mobile && onReorderAccounts && (
             <ReorderAccountsMenuItem onReorder={onReorderAccounts} close={requestClose} />
           )}
@@ -77,6 +89,8 @@ type HomeTabProps = {
   current?: boolean;
   /** Opens the Reorder Accounts sheet (from the drawer of a long press). */
   onReorderAccounts?: () => void;
+  /** Every room of the account, for "Mark Everything as Read". */
+  everything?: AccountEverything;
 };
 
 export function HomeTab({
@@ -87,6 +101,7 @@ export function HomeTab({
   current,
   buttonRef,
   onReorderAccounts,
+  everything,
 }: HomeTabProps = {}) {
   const navigate = useNavigate();
   const screenSize = useScreenSizeContext();
@@ -158,6 +173,7 @@ export function HomeTab({
             mobile
             requestClose={() => setMenuAnchor(undefined)}
             onReorderAccounts={onReorderAccounts}
+            everything={everything}
           />
         </MobileActionMenu>
       )}
@@ -179,7 +195,7 @@ export function HomeTab({
                 escapeDeactivates: stopPropagation,
               }}
             >
-              <HomeMenu requestClose={() => setMenuAnchor(undefined)} />
+              <HomeMenu requestClose={() => setMenuAnchor(undefined)} everything={everything} />
             </FocusTrap>
           }
         />

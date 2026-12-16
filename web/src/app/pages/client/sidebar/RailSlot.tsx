@@ -9,8 +9,13 @@ export type RailGroupState = {
   collapsed: boolean;
   /** The user toggled the group in this session: its items slide. */
   animate: boolean;
-  /** The spaces kept on the rail while the group is collapsed. */
+  /** The spaces the user pinned to stay while the group is collapsed. */
   pinned: ReadonlySet<string>;
+  /**
+   * The spaces that stay while the group is collapsed: the pinned ones,
+   * those with a mention and the one open (`keptSpacesOf`).
+   */
+  kept: ReadonlySet<string>;
   /** Pins or unpins a space; absent outside an account's group. */
   togglePin?: (spaceId: string) => void;
 };
@@ -19,16 +24,17 @@ const RailGroupContext = createContext<RailGroupState>({
   collapsed: false,
   animate: false,
   pinned: new Set(),
+  kept: new Set(),
 });
 
 export const RailGroupProvider = RailGroupContext.Provider;
 export const useRailGroup = () => useContext(RailGroupContext);
 
 type RailSlotProps = {
-  /** The space the slot holds: shown while collapsed if it is pinned. */
+  /** The space the slot holds: shown while collapsed if it is kept. */
   pin?: string;
   /**
-   * A pinned space of a folder, standing in for it while the group is
+   * A kept space of a folder, standing in for it while the group is
    * collapsed: shown only then.
    */
   standIn?: boolean;
@@ -39,13 +45,13 @@ type RailSlotProps = {
 
 /**
  * One item of an account's group on the rail, which slides shut when the
- * group is collapsed, unless it holds a pinned space. Every item is always
+ * group is collapsed, unless it holds a kept space. Every item is always
  * there, shown or not, so collapsing and expanding never mount anything:
- * pinned spaces stay put while the rest slides.
+ * kept spaces stay put while the rest slides.
  */
 export function RailSlot({ pin, standIn, flush, children }: RailSlotProps) {
-  const { collapsed, animate, pinned } = useRailGroup();
-  const kept = pin !== undefined && pinned.has(pin);
+  const { collapsed, animate, kept: keptSpaces } = useRailGroup();
+  const kept = pin !== undefined && keptSpaces.has(pin);
   const shown = standIn ? collapsed && kept : !collapsed || kept;
   return (
     <div

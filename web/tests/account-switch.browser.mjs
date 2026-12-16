@@ -806,6 +806,43 @@ const run = async (context, page) => {
     await until(async () => assert.equal(await count(), 1));
     assert.equal(await shownAccount(page), a.me.userId);
     await outsider.post(`/rooms/${encodeURIComponent(invite)}/leave`, {}).catch(() => undefined);
+
+    // Mark Everything as Read reads the rooms of its spaces too, as that
+    // account, and the first account stays open.
+    const workbench = await outsider.createRoom({ name: 'Workbench', invite: [b.me.userId] });
+    await b.me.join(workbench);
+    await b.me.setState(b.space, 'm.space.child', workbench, { via: [b.me.server] });
+    await outsider.sendEvent(workbench, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `${b.me.userId}: one in a space of the second account`,
+      'm.mentions': { user_ids: [b.me.userId] },
+    });
+    const spaceTile = page.locator(`${other} button[data-id="${b.space}"]`);
+    const spaceBadge = spaceTile.getByTestId('unread-badge');
+    await spaceBadge.waitFor(PATIENCE);
+    await until(async () => assert.equal(await spaceBadge.getAttribute('data-highlight'), 'true'));
+    // With a mention, the space stays on its collapsed account.
+    const otherToggle = page.locator(`${other} [data-testid="account-toggle"]`);
+    await otherToggle.click();
+    await page.locator(`${other} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await page.waitForTimeout(400);
+    assert.ok(
+      await spaceTile.evaluate(
+        (element) => !element.closest('[inert]') && element.offsetHeight > 0
+      ),
+      'the space with a mention went with the collapsed group'
+    );
+    await otherToggle.click();
+    await page.locator(`${other} [aria-expanded="true"]`).waitFor(PATIENCE);
+    await picture.click({ button: 'right' });
+    await page.getByTestId('mark-everything-read').click();
+    await spaceBadge.waitFor({ state: 'detached', ...PATIENCE });
+    assert.equal(await shownAccount(page), a.me.userId);
+    await b.me.setState(b.space, 'm.space.child', workbench, {});
+    await b.me.post(`/rooms/${encodeURIComponent(workbench)}/leave`, {}).catch(() => undefined);
+    console.log(
+      "a space with a mention stays collapsed; Mark Everything as Read reads another account's space rooms"
+    );
   }
 
   for (const width of widths) {
@@ -1144,6 +1181,24 @@ const run = async (context, page) => {
     await tile.waitFor(PATIENCE);
     assert.ok(await shownTile());
     console.log('pinned space: stays collapsed, after a reload and a switch; unpinned, goes');
+
+    // The space that is open stays on its collapsed account, the same tile,
+    // and goes with the rest once another page of the account is open.
+    await until(() => open(b, { kind: 'space', spaceId: b.space }));
+    await tile.evaluate((element) => {
+      element.dataset.sameTile = 'open';
+    });
+    await toggle.click();
+    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await page.waitForTimeout(400);
+    assert.ok(await shownTile(), 'the open space went with the collapsed group');
+    assert.equal(await tile.getAttribute('data-same-tile'), 'open', 'the open tile was remounted');
+    await until(() => open(b, { kind: 'home' }));
+    await until(async () => assert.equal(await shownTile(), false, 'the space stayed, not open'));
+    await toggle.click();
+    await tile.waitFor(PATIENCE);
+    await until(() => open(a, { kind: 'home' }));
+    console.log('open space: stays on its collapsed account, goes once it is not open');
 
     // A space the account is not in opens its Home; an account not on this
     // device is refused and nothing changes.

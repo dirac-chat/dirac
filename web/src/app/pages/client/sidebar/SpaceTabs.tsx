@@ -440,7 +440,7 @@ type SpaceTabProps = {
   onDragging: (dragItem?: SidebarDraggable) => void;
   disabled?: boolean;
   onUnpin?: (roomId: string) => void;
-  /** A pinned space of a folder, shown in its place while collapsed. */
+  /** A kept space of a folder, shown in its place while collapsed. */
   standIn?: boolean;
 };
 function SpaceTabView({
@@ -453,7 +453,7 @@ function SpaceTabView({
   onUnpin,
   standIn,
 }: Omit<SpaceTabProps, 'spaceId'> & { space: RoomSummary }) {
-  // Collapsed, the group shows only its pinned spaces: none is dragged.
+  // Collapsed, the group shows only its kept spaces: none is dragged.
   const still = useRailGroup().collapsed || !!standIn;
   const rooms = useRooms();
   const targetRef = useRef<HTMLButtonElement | null>(null);
@@ -916,7 +916,7 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
   });
 
   const selectedSpaceId = useSelectedSpace();
-  const { pinned } = useRailGroup();
+  const { kept } = useRailGroup();
 
   const handleSpaceClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
     const target = evt.currentTarget;
@@ -992,12 +992,12 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
                 }
               />
             );
-            // Its pinned spaces stand in for it while the group is collapsed.
+            // Its kept spaces stand in for it while the group is collapsed.
             return (
               <Fragment key={item.id}>
                 <RailSlot>{folder}</RailSlot>
                 {item.content
-                  .filter((sId) => pinned.has(sId))
+                  .filter((sId) => kept.has(sId))
                   .map((sId) => (
                     <RailSlot key={sId} pin={sId} standIn>
                       <SpaceTab

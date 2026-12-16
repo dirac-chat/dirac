@@ -106,3 +106,36 @@ test('a collapsed picture counts all but its pinned spaces, a room in two spaces
   // A pinned space that is gone counts nothing away.
   assert.equal(overview.allBut(['!left:example.org'])?.total, 16);
 });
+
+test('a collapsed account keeps its pinned spaces, those with a mention and the open one', async () => {
+  const { accountOverview, keptSpacesOf } = await load();
+  const overview = accountOverview(rooms, spaces, {
+    sidebar: [club.roomId, { id: 'f', name: 'Folder', content: [gym.roomId] }],
+  });
+  const none = new Set<string>();
+  // The gym has a mention in its routes; the club has unread, but no mention.
+  assert.deepEqual(keptSpacesOf(overview.items, none, overview.unreadOf), [gym.roomId]);
+  // In the rail's order, each once.
+  assert.deepEqual(keptSpacesOf(overview.items, new Set([club.roomId]), overview.unreadOf), [
+    club.roomId,
+    gym.roomId,
+  ]);
+  assert.deepEqual(keptSpacesOf(overview.items, none, overview.unreadOf, club.roomId), [
+    club.roomId,
+    gym.roomId,
+  ]);
+  // A pin or an open space that is not on the rail keeps nothing.
+  assert.deepEqual(
+    keptSpacesOf(overview.items, new Set(['!left:example.org']), overview.unreadOf, sub.roomId),
+    [gym.roomId]
+  );
+});
+
+test('Mark Everything as Read takes every joined room, those in spaces too', async () => {
+  const { accountOverview } = await load();
+  const overview = accountOverview(rooms, spaces, undefined);
+  assert.deepEqual(
+    [...overview.allRooms].sort(),
+    [chat, routes, shared, dm, lobby, quiet].map((r) => r.roomId).sort()
+  );
+});
