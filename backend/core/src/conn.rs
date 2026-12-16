@@ -36,6 +36,7 @@ pub type Sink = Arc<dyn Fn(Down)>;
 /// The tasks that feed this connection's subscriptions.
 #[derive(Default)]
 struct Subs {
+    closed: bool,
     open: HashMap<u32, JoinHandle<()>>,
     /// Subscriptions whose task was over before it was registered.
     finished_early: HashSet<u32>,
@@ -90,6 +91,11 @@ impl Connection {
     /// is still open is replaced.
     pub fn add_sub(&self, id: u32, task: JoinHandle<()>) {
         let mut subs = self.subs.lock().unwrap();
+        // An accepted send can finish registering after close drained the tasks.
+        if subs.closed {
+            task.abort();
+            return;
+        }
         // Already over (`sub_finished`): nothing to keep.
         if subs.finished_early.remove(&id) {
             return;
@@ -111,7 +117,7 @@ impl Connection {
     /// may be before it is registered.
     pub fn sub_finished(&self, id: u32) {
         let mut subs = self.subs.lock().unwrap();
-        if subs.open.remove(&id).is_none() {
+        if !subs.closed && subs.open.remove(&id).is_none() {
             subs.finished_early.insert(id);
         }
     }
@@ -127,6 +133,7 @@ impl Connection {
     /// waiting on them fail `cancelled` and let go of what they hold.
     pub fn close(&self) {
         let mut subs = self.subs.lock().unwrap();
+        subs.closed = true;
         for (_, task) in subs.open.drain() {
             task.abort();
         }
@@ -444,6 +451,20 @@ mod tests {
             let _ = sent.send(down);
         }));
         (conn, received)
+    }
+
+    #[tokio::test]
+    async fn a_subscription_registered_after_close_is_aborted() {
+        let (conn, _received) = connection();
+        let task = tokio::spawn(std::future::pending());
+        let abort = task.abort_handle();
+        conn.close();
+        conn.add_sub(1, task);
+        assert_eq!(conn.subs_held(), 0);
+        tokio::task::yield_now().await;
+        assert!(abort.is_finished());
+        conn.sub_finished(1);
+        assert!(conn.subs.lock().unwrap().finished_early.is_empty());
     }
 
     #[tokio::test]
