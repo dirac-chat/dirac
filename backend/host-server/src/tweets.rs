@@ -16,18 +16,51 @@ use axum::{
     http::{Method, Response, header},
 };
 
-use crate::{Reached, Server, media};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, Weak},
+    time::Duration,
+};
+
+use tokio::sync::Semaphore;
+
+use crate::{Reached, Server, Session, auth::Auth, media};
+
+/// How many pictures and videos one browser's session may have on their way
+/// at once: fewer than the server's own bound, so that one tab cannot take
+/// them all.
+const PER_SESSION: usize = 8;
+
+/// How long a request waits for a place of its browser's.
+const PLACE_WAIT: Duration = Duration::from_secs(30);
+
+/// The places of a session, by its key: shared while any of them is held.
+fn session_places(session: &str) -> Arc<Semaphore> {
+    static PLACES: Mutex<Option<HashMap<String, Weak<Semaphore>>>> = Mutex::new(None);
+    let key = Auth::session_key(session);
+    let mut places = PLACES.lock().unwrap_or_else(|e| e.into_inner());
+    let places = places.get_or_insert_with(HashMap::new);
+    places.retain(|_, held| held.strong_count() > 0);
+    if let Some(held) = places.get(&key).and_then(Weak::upgrade) {
+        return held;
+    }
+    let made = Arc::new(Semaphore::new(PER_SESSION));
+    places.insert(key, Arc::downgrade(&made));
+    made
+}
 
 /// Whether a request comes from a page of this server itself, as the
 /// browser tells: never from another site, another port of this machine
 /// (the same site to a browser, which sends the cookie there) or the address
-/// bar. A browser sends `Sec-Fetch-Site` with every request; one that does
+/// bar. With `by_the_user`, also what the user alone starts (`none`: Save
+/// Image As, a picture opened in a tab of its own), which no page can. A
+/// browser sends `Sec-Fetch-Site` with every request; one that does
 /// not is held to `Origin` where it sends one.
-fn from_own_page(server: &Server, request: &Request) -> bool {
+fn from_own_page(server: &Server, request: &Request, by_the_user: bool) -> bool {
     let headers = request.headers();
     let site_ok = match headers.get("sec-fetch-site").map(|v| v.to_str()) {
         None => true,
-        Some(Ok(site)) => site == "same-origin",
+        Some(Ok(site)) => site == "same-origin" || (by_the_user && site == "none"),
         Some(Err(_)) => false,
     };
     let origin_ok = !headers.contains_key(header::ORIGIN)
@@ -59,7 +92,7 @@ fn query_url(query: Option<&str>) -> Option<String> {
 
 /// FxTwitter's answer for the tweet or profile the path names.
 pub async fn api(State(server): State<Arc<Server>>, request: Request) -> Response<Body> {
-    if !from_own_page(&server, &request) {
+    if !from_own_page(&server, &request, false) {
         return not_from_own_page();
     }
     let path = request
@@ -83,7 +116,7 @@ pub async fn api(State(server): State<Arc<Server>>, request: Request) -> Respons
 
 /// A picture or a video of a tweet, as it comes.
 pub async fn media(State(server): State<Arc<Server>>, request: Request) -> Response<Body> {
-    if !from_own_page(&server, &request) {
+    if !from_own_page(&server, &request, true) {
         return not_from_own_page();
     }
     let Some(url) = query_url(request.uri().query()) else {
@@ -98,6 +131,20 @@ pub async fn media(State(server): State<Arc<Server>>, request: Request) -> Respo
             Err(_) => return media::failure(400, "not a range of bytes"),
         },
         (Some(_), Some(_)) => return media::failure(400, "more than one range"),
+    };
+    // A place of this browser's own, so that one tab cannot take every
+    // place of the server.
+    let Some(Session(session)) = request.extensions().get::<Session>().cloned() else {
+        return media::failure(401, "sign in to the Dirac server first");
+    };
+    let place = match tokio::time::timeout(
+        PLACE_WAIT,
+        session_places(&session).acquire_owned(),
+    )
+    .await
+    {
+        Ok(Ok(place)) => place,
+        _ => return media::failure(503, "too many pictures and videos at once in this browser"),
     };
     let fetched = match server.backend.tweet_media(&url, range).await {
         Ok(fetched) => fetched,
@@ -123,24 +170,28 @@ pub async fn media(State(server): State<Arc<Server>>, request: Request) -> Respo
     if request.method() == Method::HEAD {
         return response.body(Body::empty()).unwrap();
     }
-    // A part at a time, as it comes: a video is never held whole.
-    let parts = futures_util::stream::unfold(Some(fetched), |fetched| async move {
-        let mut fetched = fetched?;
-        match fetched.next_part().await {
-            Ok(Some(part)) => Some((Ok(part), Some(fetched))),
-            Ok(None) => None,
-            Err(error) => {
-                tracing::debug!(message = %error.message, "a tweet's media stopped");
-                Some((Err(std::io::Error::other(error.message)), None))
-            }
-        }
-    });
-    response.body(Body::from_stream(parts)).unwrap()
+    // A part at a time, as it comes: a video is never held whole, and a
+    // browser that stops reading gives its places back.
+    response
+        .body(Body::from_stream(fetched.into_parts(Some(place))))
+        .unwrap()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_session_cannot_take_every_place() {
+        let one = session_places("session one");
+        let held: Vec<_> = (0..PER_SESSION)
+            .map(|_| one.clone().try_acquire_owned().unwrap())
+            .collect();
+        assert!(session_places("session one").try_acquire_owned().is_err());
+        assert!(session_places("session two").try_acquire_owned().is_ok());
+        drop(held);
+        assert!(session_places("session one").try_acquire_owned().is_ok());
+    }
 
     #[test]
     fn the_address_is_read_from_the_query() {

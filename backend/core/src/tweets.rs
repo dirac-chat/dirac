@@ -270,6 +270,58 @@ impl TweetFetch {
         Ok(Some(chunk))
     }
 
+    /// The body as the server hands it to the browser, a part at a time,
+    /// holding `place` (a place of the browser's own) until it ends. The
+    /// parts are read on a task of their own, one ahead of the browser: the
+    /// browser has the idle time to take each one and the whole time for all
+    /// of them, whether it reads or not, so a browser that stops reading (a
+    /// paused video with its buffer full) gives back its place and the
+    /// connection upstream. It asks again, by a range, once it plays on. A
+    /// body that is given up ends in an error, never as if it were whole.
+    pub fn into_parts(
+        self,
+        place: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> impl futures_util::Stream<Item = std::io::Result<Bytes>> + Send + 'static {
+        enum Part {
+            Data(Bytes),
+            Done,
+            Failed(String),
+        }
+        let (send, receive) = tokio::sync::mpsc::channel::<Part>(1);
+        let idle = self.limits.idle;
+        let deadline = self.deadline;
+        let mut fetch = self;
+        tokio::spawn(async move {
+            let _place = place;
+            loop {
+                let (part, last) = match fetch.next_part().await {
+                    Ok(Some(data)) => (Part::Data(data), false),
+                    Ok(None) => (Part::Done, true),
+                    Err(error) => (Part::Failed(error.message), true),
+                };
+                let by = deadline.min(tokio::time::Instant::now() + idle);
+                let taken = tokio::time::timeout_at(by, send.send(part)).await;
+                if last || !matches!(taken, Ok(Ok(()))) {
+                    // Done, failed, or given up: `fetch` goes, with its place
+                    // and its connection.
+                    return;
+                }
+            }
+        });
+        futures_util::stream::unfold(Some(receive), |receive| async move {
+            let mut receive = receive?;
+            match receive.recv().await {
+                Some(Part::Data(data)) => Some((Ok(data), Some(receive))),
+                Some(Part::Done) => None,
+                Some(Part::Failed(message)) => Some((Err(std::io::Error::other(message)), None)),
+                None => Some((
+                    Err(std::io::Error::other("the browser stopped taking the file")),
+                    None,
+                )),
+            }
+        })
+    }
+
     /// The whole body.
     pub async fn whole(mut self) -> Result<Vec<u8>, BackendError> {
         let mut body = Vec::new();
@@ -446,6 +498,22 @@ fn client_for(proxy: Option<String>) -> Result<reqwest::Client, BackendError> {
     Ok(client)
 }
 
+/// Whether the first address of a fetch, and every one a redirect names,
+/// may be fetched: on `hosts`, over https, with no user, password or other
+/// port ([`on_hosts`]), and, as for any linked picture the app fetches, not
+/// this device or a non-public address ([`crate::transport::linked_destination`]).
+pub(crate) fn tweet_hop_allowed<'a>(
+    hosts: &'a [&'a str],
+) -> impl Fn(&Url) -> Result<(), LinkedRefused> + 'a {
+    move |url: &Url| {
+        if on_hosts(url, hosts) {
+            crate::transport::linked_destination(url, crate::transport::LinkedAsk::ByTheApp)
+        } else {
+            Err(LinkedRefused)
+        }
+    }
+}
+
 impl crate::Backend {
     /// FxTwitter's answer for a tweet or a profile the page names by `path`
     /// (see [`api_url`]), as JSON.
@@ -479,19 +547,11 @@ impl crate::Backend {
         range: Option<&str>,
         json: bool,
     ) -> Result<TweetFetch, BackendError> {
-        use crate::transport::{LinkedAsk, linked_destination};
         let proxy = self.inner.host.proxy();
         let proxied = proxy.is_some();
         let client = client_for(proxy)?;
         let ask = Ask { url, range, json };
-        let allowed = |url: &Url| {
-            if on_hosts(url, hosts) {
-                linked_destination(url, LinkedAsk::ByTheApp)
-            } else {
-                Err(LinkedRefused)
-            }
-        };
-        fetch(&client, ask, allowed, proxied).await
+        fetch(&client, ask, tweet_hop_allowed(hosts), proxied).await
     }
 }
 
@@ -661,6 +721,79 @@ mod tests {
             }
         };
         fetch(client, ask, allowed, false).await
+    }
+
+    #[test]
+    fn every_hop_of_a_fetch_is_held_to_the_hosts() {
+        let media = tweet_hop_allowed(&MEDIA_HOSTS);
+        let api = tweet_hop_allowed(&[API_HOST]);
+        let at = |url: &str| Url::parse(url).unwrap();
+        assert!(media(&at("https://pbs.twimg.com/x")).is_ok());
+        assert!(media(&at("https://video.twimg.com/x.mp4")).is_ok());
+        assert!(api(&at("https://api.fxtwitter.com/someone")).is_ok());
+        for refused in [
+            "https://evil.example/x",
+            "http://pbs.twimg.com/x",
+            "https://pbs.twimg.com:8443/x",
+            "https://u@pbs.twimg.com/x",
+            "https://u:p@pbs.twimg.com/x",
+            "https://pbs.twimg.com.evil.example/x",
+            "https://127.0.0.1/x",
+            "https://localhost/x",
+            "https://api.fxtwitter.com/someone",
+        ] {
+            assert!(media(&at(refused)).is_err(), "{refused}");
+        }
+        assert!(api(&at("https://pbs.twimg.com/x")).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_stops_reading_gives_its_place_back() {
+        // A file far larger than what the sockets hold, sent as fast as it
+        // is taken; the stand-in learns when the server lets go of it.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (gone, let_go) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let size = 512 * 1024 * 1024u64;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {size}\r\n\r\n"
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let chunk = vec![b'v'; 64 * 1024];
+            while socket.write_all(&chunk).await.is_ok() {}
+            let _ = gone.send(());
+        });
+        let client = crate::transport::linked_client_where(None, false).unwrap();
+        let mut fetched = fetch_from(&client, &format!("http://{address}/long.mp4"), None, false)
+            .await
+            .unwrap();
+        fetched.limits.idle = Duration::from_millis(300);
+        let place = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+        let held = place.clone().try_acquire_owned().unwrap();
+        let parts = fetched.into_parts(Some(held));
+        futures_util::pin_mut!(parts);
+        use futures_util::StreamExt;
+        assert!(parts.next().await.unwrap().is_ok());
+        // The browser reads no more: within its idle time the server lets go
+        // of the file upstream and of the browser's place.
+        tokio::time::timeout(Duration::from_secs(10), let_go)
+            .await
+            .expect("the server kept the file upstream")
+            .unwrap();
+        assert_eq!(place.available_permits(), 1);
+        // What was read ahead comes, then an error: never a whole file.
+        let mut ended_in_error = false;
+        while let Some(part) = parts.next().await {
+            if part.is_err() {
+                ended_in_error = true;
+                break;
+            }
+        }
+        assert!(ended_in_error);
     }
 
     #[test]

@@ -72,6 +72,12 @@ ugAcU7trkbuPs4EAt4r3gQHxggFh8IED`,
 const PHOTO = png(120, [220, 140, 60]);
 const AVATAR = png(64, [60, 140, 220]);
 const STILL = png(96, [140, 220, 60]);
+// A long video, made by the run (TWEETS_LONG_VIDEO, a WebM of many
+// megabytes): paused past the server's limit for a reader that stops, then
+// played. Without it, that step is left out and said so.
+const LONG_VIDEO = process.env.TWEETS_LONG_VIDEO
+  ? await readFile(process.env.TWEETS_LONG_VIDEO)
+  : null;
 
 /** Everything made for the run, removed at its end whatever happened. */
 const folder = await mkdtemp(join(tmpdir(), 'dirac-tweets-suite-'));
@@ -203,10 +209,25 @@ try {
       },
     }),
     '/gardenkettle/status/4646': tweet('4646', { text: 'Held back until asked' }),
+    '/gardenkettle/status/4848': tweet('4848', {
+      text: 'The long boil',
+      media: {
+        videos: [
+          {
+            type: 'video',
+            format: 'video/webm',
+            url: 'https://video.twimg.com/ext_tw_video/2/pu/vid/long.webm',
+            thumbnail_url: 'https://pbs.twimg.com/ext_tw_video_thumb/2/pu/img/still.png',
+          },
+        ],
+      },
+    }),
   };
 
   /** @type {{ host: string, path: string, range?: string }[]} */
   const asked = [];
+  /** @type {{ start: number, cut: boolean }[]} */
+  const longAnswers = [];
   const askedFor = (host, part) => asked.some((a) => a.host === host && a.path.includes(part));
   const standIn = https.createServer(
     { key: await readFile(at('host.key')), cert: await readFile(at('host.pem')) },
@@ -228,6 +249,26 @@ try {
         if (path.includes('profile_images')) body = AVATAR;
         outgoing.writeHead(200, { 'content-type': 'image/png', 'content-length': body.length });
         outgoing.end(body);
+        return;
+      }
+      if (host === 'video.twimg.com' && path.endsWith('/long.webm') && LONG_VIDEO) {
+        const range = /^bytes=(\d+)-(\d*)$/.exec(incoming.headers.range ?? '');
+        const start = range ? Number(range[1]) : 0;
+        const end = Math.min(
+          range?.[2] ? Number(range[2]) : LONG_VIDEO.length - 1,
+          LONG_VIDEO.length - 1
+        );
+        const entry = { start, cut: false };
+        longAnswers.push(entry);
+        outgoing.on('close', () => {
+          if (!outgoing.writableFinished) entry.cut = true;
+        });
+        outgoing.writeHead(range ? 206 : 200, {
+          'content-type': 'video/webm',
+          'content-length': end - start + 1,
+          ...(range ? { 'content-range': `bytes ${start}-${end}/${LONG_VIDEO.length}` } : {}),
+        });
+        outgoing.end(LONG_VIDEO.subarray(start, end + 1));
         return;
       }
       if (host === 'video.twimg.com') {
@@ -426,6 +467,53 @@ try {
     await eventually(() => askedFor('video.twimg.com', '/tweet_video/steam.webm'), PATIENCE);
     assert.ok(!previews.some((u) => u.includes('4444')), 'a quote is enough for a card');
 
+    // A long video, paused past the server's limit for a reader that stops:
+    // played again, it goes on by itself, by a new range, in the same player.
+    if (LONG_VIDEO) {
+      await friend.send(room, 'long: https://x.com/gardenkettle/status/4848');
+      const long = message('long:').locator('video').first();
+      await long.waitFor(PATIENCE);
+      await long.evaluate((/** @type {any} */ element) => {
+        element.setAttribute('data-kept', 'yes');
+        Object.assign(element, { muted: true });
+        return element.play().then(() => element.pause());
+      });
+      await eventually(() => longAnswers.length > 0, PATIENCE);
+      await new Promise((done) => {
+        setTimeout(done, 80_000);
+      });
+      const before = longAnswers.length;
+      const stoppedAt = await long.evaluate((/** @type {any} */ element) => element.currentTime);
+      await long.evaluate((/** @type {any} */ element) => element.play());
+      await eventually(
+        () =>
+          long.evaluate(
+            (/** @type {any} */ element, from) => element.currentTime > from + 1,
+            stoppedAt
+          ),
+        PATIENCE
+      );
+      assert.equal(
+        await long.evaluate((/** @type {any} */ element) => element.dataset.kept),
+        'yes'
+      );
+      const cut = longAnswers.some((entry) => entry.cut);
+      console.log(
+        `long video: ${
+          longAnswers.length
+        } answers (${before} before playing on), cut short: ${cut}, starts ${longAnswers
+          .map((e) => e.start)
+          .join(',')}`
+      );
+      assert.ok(cut, 'the paused read was let go');
+      assert.ok(
+        longAnswers.slice(1).some((entry) => entry.start > 0),
+        'it went on by a new range'
+      );
+    } else {
+      console.log('long video: TWEETS_LONG_VIDEO not set, the paused-video step is left out');
+    }
+
     // The profile.
     await message('who:').getByText(PROFILE_TEXT).waitFor(PATIENCE);
 
@@ -508,6 +596,16 @@ try {
       [],
       'the server went through its proxy to the three hosts and the homeserver only'
     );
+
+    // Opened by the user alone (as Save Image As or Open Image in New Tab
+    // ask, with no page behind them): the picture.
+    const opened = await page.goto(
+      `${server.base}/_dirac/tweets/media?url=${encodeURIComponent(
+        'https://pbs.twimg.com/media/garden.png'
+      )}`
+    );
+    assert.equal(opened?.status(), 200);
+    assert.equal(opened?.headers()['content-type'], 'image/png');
 
     // Signed out, nothing.
     const anonymous = await fetch(`${server.base}/_dirac/tweets/api/gardenkettle/status/4242`);

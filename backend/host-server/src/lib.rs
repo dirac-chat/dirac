@@ -836,7 +836,10 @@ mod tests {
                 if header == "origin" {
                     headers.push(("sec-fetch-site", "same-origin".to_owned()));
                 }
-                assert_eq!(status(url, headers).await, 403, "{header}: {value}");
+                // What the user alone starts (Save Image As) may have a
+                // picture: here one no tab may ask for, refused as such.
+                let expected = if value == "none" && url == elsewhere { 400 } else { 403 };
+                assert_eq!(status(url, headers).await, expected, "{header}: {value}");
             }
         }
         // Its own page: what no tab may ask for is refused before any
