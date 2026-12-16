@@ -152,6 +152,7 @@ pub(crate) struct PageWaits {
 impl PageWaits {
     /// How long the newest request open now has been under way: `None`
     /// when none is.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn youngest(&self) -> Option<std::time::Duration> {
         self.open.values().map(|began| began.elapsed()).min()
     }
