@@ -454,6 +454,151 @@ const run = async (page) => {
   await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
   await inOrder(accountOrder, [me, other]);
   console.log('CASE Reorder Accounts: a move during a save is saved after it: pass');
+
+  // A phone's rail has one "+" at its end for every account, in place of a
+  // "+" under each and Add Account; a tablet's rail keeps those. What
+  // counts is the screen: turning the phone, opening the foldable or the
+  // keyboard (a shorter window) changes nothing.
+  const phoneAgent =
+    'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  const tabletAgent =
+    'Mozilla/5.0 (Linux; Android 15; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+  const layouts = [
+    {
+      name: 'phone upright',
+      agent: phoneAgent,
+      screen: [412, 915],
+      size: [412, 915],
+      shared: true,
+    },
+    {
+      name: 'phone on its side',
+      agent: phoneAgent,
+      screen: [915, 412],
+      size: [915, 412],
+      shared: true,
+    },
+    {
+      name: 'phone, keyboard open',
+      agent: phoneAgent,
+      screen: [412, 915],
+      size: [412, 520],
+      shared: true,
+    },
+    {
+      name: 'foldable folded',
+      agent: phoneAgent,
+      screen: [411, 923],
+      size: [411, 923],
+      shared: true,
+    },
+    {
+      name: 'foldable open',
+      agent: phoneAgent,
+      screen: [674, 841],
+      size: [674, 841],
+      shared: true,
+    },
+    {
+      name: 'foldable open on its side',
+      agent: phoneAgent,
+      screen: [841, 674],
+      size: [841, 674],
+      shared: true,
+    },
+    {
+      name: '8 inch tablet upright',
+      agent: tabletAgent,
+      screen: [601, 962],
+      size: [601, 962],
+      shared: false,
+    },
+    {
+      name: '8 inch tablet on its side',
+      agent: tabletAgent,
+      screen: [962, 601],
+      size: [962, 601],
+      shared: false,
+    },
+    {
+      name: '11 inch tablet upright',
+      agent: tabletAgent,
+      screen: [834, 1194],
+      size: [834, 1194],
+      shared: false,
+    },
+    {
+      name: '11 inch tablet on its side',
+      agent: tabletAgent,
+      screen: [1194, 834],
+      size: [1194, 834],
+      shared: false,
+    },
+  ];
+  const addButtons = () =>
+    page.evaluate(() => ({
+      underAccounts: document.querySelectorAll(
+        '[data-testid="account-group"] [data-testid="create-tab"]'
+      ).length,
+      all: document.querySelectorAll('[data-testid="create-tab"]').length,
+      addAccount: document.querySelectorAll('[data-testid="add-account-tab"]').length,
+    }));
+  /** @param {string} agent @param {number[]} screen @param {number[]} size */
+  const lay = async (agent, [screenWidth, screenHeight], [width, height]) => {
+    await page.evaluate(
+      ([userAgent, screen]) => {
+        localStorage.setItem('test:userAgent', userAgent);
+        localStorage.setItem('test:screen', screen);
+      },
+      [agent, `${screenWidth}x${screenHeight}`]
+    );
+    await page.setViewportSize({ width, height });
+    await page.reload();
+    await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
+    await group(me).waitFor(PATIENCE);
+    await page
+      .locator('[data-testid="create-tab"]')
+      .first()
+      .waitFor({ state: 'attached', ...PATIENCE });
+  };
+  for (const { name, agent, screen, size, shared } of layouts) {
+    await lay(agent, screen, size);
+    assert.deepEqual(
+      await addButtons(),
+      shared
+        ? { underAccounts: 0, all: 1, addAccount: 0 }
+        : { underAccounts: 2, all: 2, addAccount: 1 },
+      name
+    );
+  }
+  console.log('CASE one "+" at the end of a phone rail, one under each account on a tablet: pass');
+
+  // Its drawer starts on the open account and acts on the one picked.
+  await lay(phoneAgent, [412, 915], [412, 915]);
+  await page.locator('[data-testid="create-tab"]').evaluate((element) => element.click());
+  const choice = page.getByRole('radio');
+  await choice.first().waitFor(PATIENCE);
+  assert.equal(await choice.count(), 2);
+  const openName = await page.getByRole('radio', { checked: true }).getAttribute('aria-label');
+  assert.ok(openName, 'an account picture has no name');
+  await page.getByText(`Add to ${openName}`).waitFor(PATIENCE);
+  const otherChoice = page.getByRole('radio', { checked: false });
+  const otherName = await otherChoice.getAttribute('aria-label');
+  assert.ok(otherName && otherName !== openName, 'the account pictures have no names of their own');
+  await otherChoice.click();
+  await page.getByText(`Add to ${otherName}`).waitFor(PATIENCE);
+  const shownBefore = await page.evaluate(() => document.documentElement.dataset.account);
+  await page.getByText('Explore Community', { exact: true }).click();
+  await page.waitForFunction(
+    (userId) => document.documentElement.dataset.account !== userId,
+    shownBefore,
+    PATIENCE
+  );
+  await page.evaluate(() => {
+    localStorage.removeItem('test:userAgent');
+    localStorage.removeItem('test:screen');
+  });
+  console.log('CASE the "+" drawer starts on the open account and acts on the one picked: pass');
 };
 
 const browser = await launchBackendBrowser(browserName);
@@ -489,6 +634,18 @@ await context.addInitScript(() => {
       }
       send.call(this, message, ...rest);
     };
+  }
+});
+// A phone's or tablet's user agent and screen, while `test:userAgent` and
+// `test:screen` ("WxH") are kept in the page's storage.
+await context.addInitScript(() => {
+  const agent = localStorage.getItem('test:userAgent');
+  if (agent) Object.defineProperty(Navigator.prototype, 'userAgent', { get: () => agent });
+  const screen = localStorage.getItem('test:screen');
+  if (screen) {
+    const [width, height] = screen.split('x').map(Number);
+    Object.defineProperty(Screen.prototype, 'width', { get: () => width });
+    Object.defineProperty(Screen.prototype, 'height', { get: () => height });
   }
 });
 const page = await context.newPage();

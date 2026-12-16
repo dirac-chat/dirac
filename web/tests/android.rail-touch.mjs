@@ -235,6 +235,22 @@ const run = async () => {
   await page.getByText('Mark as Read', { exact: true }).first().waitFor(PATIENCE);
   await capture('android-account-menu');
   console.log('CASE a held account picture let go opens its drawer: pass');
+
+  // A phone's rail has one "+" at its end, for every account, and no Add
+  // Account beside it.
+  await shell('input keyevent KEYCODE_BACK');
+  await page.locator('[data-vaul-drawer]').waitFor({ state: 'detached', ...PATIENCE });
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      underAccounts: document.querySelectorAll(
+        '[data-testid="account-group"] [data-testid="create-tab"]'
+      ).length,
+      all: document.querySelectorAll('[data-testid="create-tab"]').length,
+      addAccount: document.querySelectorAll('[data-testid="add-account-tab"]').length,
+    })),
+    { underAccounts: 0, all: 1, addAccount: 0 }
+  );
+  console.log('CASE a phone rail has one "+" at its end: pass');
 };
 
 let failed = false;

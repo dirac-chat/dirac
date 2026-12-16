@@ -1,7 +1,8 @@
-import React, { MouseEventHandler, useState } from 'react';
-import { Box, config, Icon, Icons, Menu, RectCords, Text } from 'folds';
+import React, { MouseEventHandler, ReactNode, useState } from 'react';
+import { Avatar, Box, color, config, Icon, Icons, Menu, RectCords, Text, toRem } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { getAddAccountPath } from '../../auth/addAccountPath';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -35,15 +36,29 @@ import { useClientConfig } from '../../../hooks/useClientConfig';
 import { readNavToActivePath } from '../../../state/navToActivePath';
 import { getMxIdServer } from '../../../utils/matrix';
 
+export type AddChoice = { account: string; name: string; picture: ReactNode };
+
 type CreateTabProps = {
   /**
    * The account the button adds to, when it is not the open one: each of
    * its actions opens that account first, at the page it asks for.
    */
   account?: string;
+  /**
+   * The one "+" at the end of a phone's rail: its drawer starts with the
+   * accounts' pictures (with two or more), the open one chosen, and ends
+   * with Add Account.
+   */
+  choices?: AddChoice[];
 };
 
-export function CreateTab({ account }: CreateTabProps = {}) {
+export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
+  const open = useAccount();
+  const [chosen, setChosen] = useState<string>();
+  // The drawer of a phone's "+" acts on the account picked in it.
+  const picked = chosen && chosen !== open ? chosen : undefined;
+  const account = choices ? picked : fixed;
+  const location = useLocation();
   const switchTo = useSwitchAccount();
   const foreign = account !== undefined;
   const createSelected = useCreateSelected() && !foreign;
@@ -55,6 +70,7 @@ export function CreateTab({ account }: CreateTabProps = {}) {
   const [joinAddress, setJoinAddress] = useState(false);
 
   const handleMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setChosen(undefined);
     setMenuCords(menuCords ? undefined : evt.currentTarget.getBoundingClientRect());
   };
 
@@ -72,7 +88,6 @@ export function CreateTab({ account }: CreateTabProps = {}) {
     setMenuCords(undefined);
   };
 
-  const open = useAccount();
   const clientConfig = useClientConfig();
   /** Where Explore opens in the account: where it was left, else its server. */
   const explorePath = (target: string): string => {
@@ -94,9 +109,57 @@ export function CreateTab({ account }: CreateTabProps = {}) {
     setTimeout(() => setJoinAddress(true), 100);
   };
 
+  const shownChoice = chosen ?? open;
   const menu = (
     <Menu style={mobileMenu ? { width: '100%' } : undefined}>
       <Box direction="Column">
+        {choices && choices.length > 1 && (
+          <Box
+            direction="Column"
+            gap="200"
+            style={{ padding: `${config.space.S200} ${config.space.S300}` }}
+          >
+            <Text size="L400">
+              Add to {choices.find((choice) => choice.account === shownChoice)?.name}
+            </Text>
+            <Box gap="300" wrap="Wrap" role="radiogroup" aria-label="Account">
+              {choices.map((choice) => (
+                <button
+                  key={choice.account}
+                  type="button"
+                  role="radio"
+                  aria-checked={choice.account === shownChoice}
+                  aria-label={choice.name}
+                  onClick={() => setChosen(choice.account)}
+                  style={{
+                    position: 'relative',
+                    flexShrink: 0,
+                    width: toRem(44),
+                    height: toRem(44),
+                    padding: 0,
+                    border: 'none',
+                    borderRadius: config.radii.R400,
+                    overflow: 'hidden',
+                    background: 'none',
+                    outline:
+                      choice.account === shownChoice
+                        ? `${config.borderWidth.B600} solid ${color.Primary.Main}`
+                        : 'none',
+                    outlineOffset: toRem(2),
+                    opacity: choice.account === shownChoice ? 1 : 0.6,
+                  }}
+                >
+                  <Avatar
+                    radii="400"
+                    style={{ position: 'relative', width: '100%', height: '100%' }}
+                  >
+                    {choice.picture}
+                  </Avatar>
+                </button>
+              ))}
+            </Box>
+          </Box>
+        )}
         <SequenceCard
           style={{ padding: config.space.S300 }}
           variant="Surface"
@@ -149,6 +212,26 @@ export function CreateTab({ account }: CreateTabProps = {}) {
             </Text>
           </SettingTile>
         </SequenceCard>
+        {choices && (
+          <SequenceCard
+            style={{ padding: config.space.S300 }}
+            variant="Surface"
+            direction="Column"
+            gap="100"
+            radii="0"
+            as={Link}
+            to={getAddAccountPath(location)}
+            onClick={() => setMenuCords(undefined)}
+            data-testid="add-account-tab"
+          >
+            <SettingTile before={<Icon size="400" src={Icons.UserPlus} />}>
+              <Text size="H6">Add Account</Text>
+              <Text size="T300" priority="300">
+                Sign in to another account.
+              </Text>
+            </SettingTile>
+          </SequenceCard>
+        )}
       </Box>
     </Menu>
   );

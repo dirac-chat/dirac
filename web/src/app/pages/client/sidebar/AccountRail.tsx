@@ -85,6 +85,7 @@ import {
 } from './touchReorder';
 import { useAccountOrder } from './accountOrder';
 import { ReorderAccounts } from './ReorderAccounts';
+import { isPhoneTouchScreen } from '../../../hooks/useScreenSize';
 import * as css from './AccountRail.css';
 
 const COLLAPSED_KEY = 'dirac-rail-collapsed';
@@ -326,13 +327,13 @@ const useKeptSpaces = (
   return last.current;
 };
 
-type ListedGroupProps = Omit<
-  GroupProps,
-  'head' | 'children' | 'active' | 'pins' | 'kept' | 'togglePin'
-> & {
-  /** Opens the Reorder Accounts sheet; absent with one account. */
-  onReorderAccounts?: () => void;
-};
+type ListedGroupProps = {
+  /** Its own "+" below its spaces; a phone's rail has one for all at its end. */
+  withAdd: boolean;
+} & Omit<GroupProps, 'head' | 'children' | 'active' | 'pins' | 'kept' | 'togglePin'> & {
+    /** Opens the Reorder Accounts sheet; absent with one account. */
+    onReorderAccounts?: () => void;
+  };
 
 type OpenGroupProps = ListedGroupProps & {
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -349,7 +350,7 @@ function PendingSpaceInvite() {
 }
 
 /** The open account: today's tiles, ordering, folders, drag and menus. */
-function OpenAccountGroup({ scrollRef, onReorderAccounts, ...props }: OpenGroupProps) {
+function OpenAccountGroup({ scrollRef, onReorderAccounts, withAdd, ...props }: OpenGroupProps) {
   const { summary, collapsed } = props;
   const selectedSpace = useSelectedSpace();
   const counts = useAccountCounts(summary.account);
@@ -387,11 +388,13 @@ function OpenAccountGroup({ scrollRef, onReorderAccounts, ...props }: OpenGroupP
       )}
     >
       <SpaceTabs scrollRef={scrollRef} embedded />
-      <RailSlot flush>
-        <SidebarStack className={css.AddStack}>
-          <CreateTab />
-        </SidebarStack>
-      </RailSlot>
+      {withAdd && (
+        <RailSlot flush>
+          <SidebarStack className={css.AddStack}>
+            <CreateTab />
+          </SidebarStack>
+        </RailSlot>
+      )}
       <PendingSpaceInvite />
     </AccountGroup>
   );
@@ -402,7 +405,7 @@ function OpenAccountGroup({ scrollRef, onReorderAccounts, ...props }: OpenGroupP
  * Home, its spaces in its own order, and its add button, each opening the
  * account where it was left.
  */
-function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
+function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroupProps) {
   const { summary, collapsed } = props;
   const { account } = summary;
   const switchTo = useSwitchAccount();
@@ -590,11 +593,13 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
           })}
         </SidebarStack>
       )}
-      <RailSlot flush>
-        <SidebarStack className={css.AddStack}>
-          <CreateTab account={account} />
-        </SidebarStack>
-      </RailSlot>
+      {withAdd && (
+        <RailSlot flush>
+          <SidebarStack className={css.AddStack}>
+            <CreateTab account={account} />
+          </SidebarStack>
+        </RailSlot>
+      )}
     </AccountGroup>
   );
 }
@@ -734,6 +739,17 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
     },
   });
   const open = useAccount();
+  // On a phone one "+" at the end serves every account; tablets and
+  // computers keep one under each account, and Add Account.
+  const sharedAdd = isPhoneTouchScreen();
+  const picture = (summary: AccountSummary) =>
+    summary.account === open ? (
+      <AccountPicture summary={summary} />
+    ) : (
+      <OtherAccount summary={summary}>
+        <AccountPicture summary={summary} own={false} />
+      </OtherAccount>
+    );
   const [collapsed, setCollapsed] = useState(readCollapsed);
   // Groups the user toggled in this session slide; the first render and the
   // saved state do not.
@@ -762,6 +778,7 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
           animate: animated.has(summary.account),
           onToggle,
           onReorderAccounts: accounts.length > 1 ? openReorder : undefined,
+          withAdd: !sharedAdd,
         };
         return (
           <Fragment key={summary.account}>
@@ -779,7 +796,17 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
       <AccountDropGap />
       <div className={css.Separator} />
       <SidebarStack className={css.AddStack}>
-        <AddAccountTab />
+        {sharedAdd ? (
+          <CreateTab
+            choices={accounts.map((summary) => ({
+              account: summary.account,
+              name: nameOf(summary),
+              picture: picture(summary),
+            }))}
+          />
+        ) : (
+          <AddAccountTab />
+        )}
       </SidebarStack>
       <SwitchFailure />
       {reordering && (
@@ -787,15 +814,7 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
           accounts={accounts}
           onMove={moveAccount}
           failed={failed}
-          picture={(summary) =>
-            summary.account === open ? (
-              <AccountPicture summary={summary} />
-            ) : (
-              <OtherAccount summary={summary}>
-                <AccountPicture summary={summary} own={false} />
-              </OtherAccount>
-            )
-          }
+          picture={picture}
           requestClose={() => setReordering(false)}
         />
       )}
