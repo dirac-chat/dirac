@@ -137,11 +137,8 @@ pub async fn media(State(server): State<Arc<Server>>, request: Request) -> Respo
     let Some(Session(session)) = request.extensions().get::<Session>().cloned() else {
         return media::failure(401, "sign in to the Dirac server first");
     };
-    let place = match tokio::time::timeout(
-        PLACE_WAIT,
-        session_places(&session).acquire_owned(),
-    )
-    .await
+    let place = match tokio::time::timeout(PLACE_WAIT, session_places(&session).acquire_owned())
+        .await
     {
         Ok(Ok(place)) => place,
         _ => return media::failure(503, "too many pictures and videos at once in this browser"),

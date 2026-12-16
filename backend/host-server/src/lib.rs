@@ -838,7 +838,11 @@ mod tests {
                 }
                 // What the user alone starts (Save Image As) may have a
                 // picture: here one no tab may ask for, refused as such.
-                let expected = if value == "none" && url == elsewhere { 400 } else { 403 };
+                let expected = if value == "none" && url == elsewhere {
+                    400
+                } else {
+                    403
+                };
                 assert_eq!(status(url, headers).await, expected, "{header}: {value}");
             }
         }
