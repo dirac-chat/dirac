@@ -16,7 +16,31 @@ use axum::{
     http::{Method, Response, header},
 };
 
-use crate::{Server, media};
+use crate::{Reached, Server, media};
+
+/// Whether a request comes from a page of this server itself, as the
+/// browser tells: never from another site, another port of this machine
+/// (the same site to a browser, which sends the cookie there) or the address
+/// bar. A browser sends `Sec-Fetch-Site` with every request; one that does
+/// not is held to `Origin` where it sends one.
+fn from_own_page(server: &Server, request: &Request) -> bool {
+    let headers = request.headers();
+    let site_ok = match headers.get("sec-fetch-site").map(|v| v.to_str()) {
+        None => true,
+        Some(Ok(site)) => site == "same-origin",
+        Some(Err(_)) => false,
+    };
+    let origin_ok = !headers.contains_key(header::ORIGIN)
+        || request
+            .extensions()
+            .get::<Reached>()
+            .is_some_and(|reached| server.same_origin(reached, headers));
+    site_ok && origin_ok
+}
+
+fn not_from_own_page() -> Response<Body> {
+    media::failure(403, "this request does not come from this server's page")
+}
 
 fn failure(error: &dirac_core::protocol::BackendError) -> Response<Body> {
     use dirac_core::protocol::ErrorCode;
@@ -35,6 +59,9 @@ fn query_url(query: Option<&str>) -> Option<String> {
 
 /// FxTwitter's answer for the tweet or profile the path names.
 pub async fn api(State(server): State<Arc<Server>>, request: Request) -> Response<Body> {
+    if !from_own_page(&server, &request) {
+        return not_from_own_page();
+    }
     let path = request
         .uri()
         .path()
@@ -56,17 +83,33 @@ pub async fn api(State(server): State<Arc<Server>>, request: Request) -> Respons
 
 /// A picture or a video of a tweet, as it comes.
 pub async fn media(State(server): State<Arc<Server>>, request: Request) -> Response<Body> {
+    if !from_own_page(&server, &request) {
+        return not_from_own_page();
+    }
     let Some(url) = query_url(request.uri().query()) else {
         return media::failure(400, "no address");
     };
-    let range = request
-        .headers()
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok());
+    // One range, said once: a repeated header is refused, not half read.
+    let mut ranges = request.headers().get_all(header::RANGE).iter();
+    let range = match (ranges.next(), ranges.next()) {
+        (None, _) => None,
+        (Some(range), None) => match range.to_str() {
+            Ok(range) => Some(range),
+            Err(_) => return media::failure(400, "not a range of bytes"),
+        },
+        (Some(_), Some(_)) => return media::failure(400, "more than one range"),
+    };
     let fetched = match server.backend.tweet_media(&url, range).await {
         Ok(fetched) => fetched,
         Err(error) => return failure(&error),
     };
+    if fetched.status == 416 {
+        let mut response = media::base(416).header(header::CACHE_CONTROL, "no-store");
+        if let Some(range) = &fetched.content_range {
+            response = response.header(header::CONTENT_RANGE, range.as_str());
+        }
+        return response.body(Body::empty()).unwrap();
+    }
     let mut response = media::base(fetched.status)
         .header(header::CONTENT_TYPE, fetched.content_type)
         .header(header::ACCEPT_RANGES, "bytes")

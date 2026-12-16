@@ -67,7 +67,7 @@ import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer
 import { AttachmentViewerOverlay } from '../attachment-viewer';
 import * as mediaCss from '../media/media.css';
 import i18n from '../../i18n';
-import { loopsByRestart } from '../../utils/media/videoLoop';
+import { loopsByRestart, notePause, notePlay, restartVideo } from '../../utils/media/videoLoop';
 import { settingsAtom } from '../../state/settings';
 import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { timeDateAndTime } from '../../utils/time';
@@ -78,6 +78,7 @@ import {
   getTwitterProfileHandle,
   getTwitterStatusApiUrl,
   isTwitterUrl,
+  sharedTwitterLookup,
   tweetMediaUrl,
 } from './twitterUrl';
 
@@ -595,7 +596,9 @@ function getFxTwitterPhotoUrl(media: Record<string, unknown> | null): string {
   const mosaicUrl = mosaicFormats
     ? getSafeText(mosaicFormats.webp) || getSafeText(mosaicFormats.jpeg)
     : '';
-  return tweetMediaUrl(mosaicUrl || firstPhotoUrl);
+  // The first one this page may show: on a page of a Dirac server, a mosaic
+  // elsewhere than the hosts its server fetches from is not.
+  return tweetMediaUrl(mosaicUrl) || tweetMediaUrl(firstPhotoUrl);
 }
 
 // Every individual photo URL of a tweet (each on pbs.twimg.com — CORS-fetchable,
@@ -700,7 +703,7 @@ function parseFxTwitterQuote(tweet: Record<string, unknown>): TwitterQuote | und
   const video = parseFxTwitterVideo(media);
   // A quoted tweet is itself a full tweet object, so it carries its own translation.
   const translation = parseFxTwitterTranslation(quoteTweet, normalizedText);
-  if (!normalizedText && !author && !photoUrl && !video) return undefined;
+  if (!normalizedText && !photoUrl && !video) return undefined;
   return {
     text: normalizedText || undefined,
     author,
@@ -722,6 +725,18 @@ function parseFxTwitterCreatedAt(tweet: Record<string, unknown>): number | undef
     if (Number.isFinite(parsed)) return parsed;
   }
   return undefined;
+}
+
+/** Whether a post has anything a card shows: else the homeserver's preview stands in. */
+function statusShowable(status: TwitterStatus | null): boolean {
+  return Boolean(status && (status.text || status.video?.url || status.photoUrl || status.quote));
+}
+
+/** Whether a profile has anything a card shows. */
+function profileShowable(profile: TwitterProfile | null): boolean {
+  return Boolean(
+    profile && (profile.avatarUrl || profile.description || profile.name || profile.screenName)
+  );
 }
 
 function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
@@ -758,8 +773,7 @@ function parseFxTwitterStatus(payload: unknown): TwitterStatus | null {
   if (translation) status.translation = translation;
   if (createdAt !== undefined) status.createdAt = createdAt;
 
-  if (Object.keys(status).length === 0) return null;
-  return status;
+  return statusShowable(status) ? status : null;
 }
 
 function getTwitterStatItems(status: TwitterStatus | null): TwitterStatItem[] {
@@ -908,12 +922,16 @@ function PreviewVideoFrame({
   useAuthentication,
   accessToken,
   maxHeight = 400,
+  servedTweet = false,
 }: {
   video: PreviewVideo;
   posterSrc: PosterSource | null;
   useAuthentication: boolean;
   accessToken: string | null;
   maxHeight?: number;
+  // A post's own video from fxTwitter, which on a page of a Dirac server
+  // comes from that server.
+  servedTweet?: boolean;
 }) {
   const poster = usePreviewPoster(
     posterSrc?.url ?? null,
@@ -947,8 +965,9 @@ function PreviewVideoFrame({
   // A tweet's video on a page of a Dirac server comes from the page's own
   // server, which the sandboxed player's opaque origin may not ask: the page
   // plays it itself, as the player would.
-  if (chosen && isAppMediaUrl(video.url)) {
+  if (chosen && servedTweet && serverHostAvailable() && isAppMediaUrl(video.url)) {
     const autoplay = video.playback !== 'controls';
+    const restart = video.playback === 'restart';
     return (
       // eslint-disable-next-line jsx-a11y/media-has-caption
       <video
@@ -957,8 +976,11 @@ function PreviewVideoFrame({
         controls={!autoplay}
         autoPlay={autoplay}
         muted={autoplay}
-        loop={autoplay}
+        loop={autoplay && !restart}
         playsInline
+        onPause={restart ? (e) => notePause(e.currentTarget) : undefined}
+        onPlay={restart ? (e) => notePlay(e.currentTarget) : undefined}
+        onEnded={restart ? (e) => restartVideo(e.currentTarget) : undefined}
         style={previewVideoFrameStyle(maxHeight)}
       />
     );
@@ -1049,23 +1071,26 @@ function TwitterEmbed({
     (typeof prev['og:video'] === 'string' && prev['og:video'].trim()) ||
     (typeof prev['og:video:url'] === 'string' && prev['og:video:url'].trim()) ||
     '';
-  const videoUrl = ogVideoUrl || status?.video?.url || '';
+  // The post's own video, fresh from fxTwitter, before what a homeserver's
+  // older preview of the page named.
+  const postVideoUrl = status?.video?.url || '';
+  const videoUrl = postVideoUrl || ogVideoUrl;
   const videoType =
-    (typeof prev['og:video:type'] === 'string' && prev['og:video:type'].trim()) ||
-    status?.video?.format ||
-    'video/mp4';
+    (postVideoUrl
+      ? status?.video?.format
+      : typeof prev['og:video:type'] === 'string' && prev['og:video:type'].trim()) || 'video/mp4';
   const videoDocument = parsePreviewVideo(
     videoUrl,
     videoType,
-    getTwitterVideoPlayback(status?.video?.type === 'gif')
+    getTwitterVideoPlayback(Boolean(postVideoUrl) && status?.video?.type === 'gif')
   );
-  // Its still image: the homeserver's copy of the page's picture, which
-  // belongs to the page's video, else the one fxTwitter names for the post's.
+  // Its still image: the one fxTwitter names for the post's video, else the
+  // homeserver's copy of the page's picture, which belongs to the page's.
   let videoPosterSrc: PosterSource | null = null;
-  if (ogVideoUrl && ogImage) {
-    videoPosterSrc = previewPosterUrl(mx, ogImage, useAuthentication);
-  } else if (!ogVideoUrl) {
+  if (postVideoUrl) {
     videoPosterSrc = webPoster(status?.video?.thumbnailUrl);
+  } else if (ogVideoUrl && ogImage) {
+    videoPosterSrc = previewPosterUrl(mx, ogImage, useAuthentication);
   }
   const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
   const profileName = profile?.name?.trim();
@@ -1164,6 +1189,7 @@ function TwitterEmbed({
         posterSrc={videoPosterSrc}
         useAuthentication={useAuthentication}
         accessToken={mx.getAccessToken()}
+        servedTweet={Boolean(postVideoUrl)}
       />
     );
   } else if (imgSrc && !imgErrored) {
@@ -1544,6 +1570,7 @@ function TwitterEmbed({
           useAuthentication={useAuthentication}
           accessToken={mx.getAccessToken()}
           maxHeight={300}
+          servedTweet
         />
       )}
       {!mediaGated && !quoteVideo && quote.photoUrl && (
@@ -1763,7 +1790,7 @@ export const UrlPreviewCard = as<
   // the homeserver's link previewer can't reach the network.
   const isTwitter = isTwitterUrl(url);
   const twitterSettled = profileSettled && statusSettled;
-  const twitterHasData = Boolean(profile || status);
+  const twitterHasData = profileShowable(profile) || statusShowable(status);
   const needsSynapsePreview = !isTwitter || (twitterSettled && !twitterHasData);
 
   useEffect(() => {
@@ -1777,7 +1804,9 @@ export const UrlPreviewCard = as<
   }, [collapsed, spoilerGated, autoLoadFetchGated, needsSynapsePreview, loadPreview]);
 
   useEffect(() => {
-    if (collapsed || spoilerGated) return undefined;
+    // Nothing is asked behind the card's whole View gate (a link that looks
+    // like a picture, with media held back): revealing it asks.
+    if (collapsed || spoilerGated || autoLoadFetchGated) return undefined;
     if (!profileHandle) {
       setProfile(null);
       setProfileSettled(true);
@@ -1793,8 +1822,11 @@ export const UrlPreviewCard = as<
     setProfile(null);
     setProfileSettled(false);
 
-    fetch(fxTwitterApiUrl(`/${encodeURIComponent(profileHandle)}`))
-      .then((response) => (response.ok ? response.json() : null))
+    const lookup = sharedTwitterLookup(
+      profileKey,
+      fxTwitterApiUrl(`/${encodeURIComponent(profileHandle)}`)
+    );
+    lookup.answer
       .then((data) => {
         const parsed = parseFxTwitterProfile(data, profileHandle);
         keepTwitter(twitterProfileCache, profileKey, parsed);
@@ -1810,11 +1842,14 @@ export const UrlPreviewCard = as<
 
     return () => {
       disposed = true;
+      lookup.release();
     };
-  }, [collapsed, spoilerGated, profileHandle, profileKey]);
+  }, [collapsed, spoilerGated, autoLoadFetchGated, profileHandle, profileKey]);
 
   useEffect(() => {
-    if (collapsed || spoilerGated) return undefined;
+    // Nothing is asked behind the card's whole View gate (a link that looks
+    // like a picture, with media held back): revealing it asks.
+    if (collapsed || spoilerGated || autoLoadFetchGated) return undefined;
     if (!twitterStatusApiUrl) {
       setStatus(null);
       setStatusSettled(true);
@@ -1830,8 +1865,8 @@ export const UrlPreviewCard = as<
     setStatus(null);
     setStatusSettled(false);
 
-    fetch(twitterStatusApiUrl)
-      .then((response) => (response.ok ? response.json() : null))
+    const lookup = sharedTwitterLookup(statusKey, twitterStatusApiUrl);
+    lookup.answer
       .then((data) => {
         const parsed = parseFxTwitterStatus(data);
         keepTwitter(twitterStatusCache, statusKey, parsed);
@@ -1847,8 +1882,9 @@ export const UrlPreviewCard = as<
 
     return () => {
       disposed = true;
+      lookup.release();
     };
-  }, [collapsed, spoilerGated, twitterStatusApiUrl, statusKey]);
+  }, [collapsed, spoilerGated, autoLoadFetchGated, twitterStatusApiUrl, statusKey]);
 
   const getGalleryImageInfo = useCallback(
     (prev: UrlPreviewResponse): { src: string; alt: string } | null => {
@@ -1971,10 +2007,8 @@ export const UrlPreviewCard = as<
 
     // Twitter/X embed
     if (isTwitterUrl(url)) {
-      const hasProfileContent = Boolean(
-        profile?.avatarUrl || profile?.description || profile?.name || profile?.screenName
-      );
-      const hasStatusContent = Boolean(status?.text || status?.video?.url || status?.photoUrl);
+      const hasProfileContent = profileShowable(profile);
+      const hasStatusContent = statusShowable(status);
       if (
         !videoDocument &&
         !hasStatusContent &&
@@ -2320,7 +2354,12 @@ export const UrlPreviewCard = as<
 
   let loading: boolean;
   let previewContent: UrlPreviewRenderContent | null;
-  if (isTwitter && !twitterSettled) {
+  if (isTwitter && !twitterSettled && previewData) {
+    // The card already shown (the homeserver's, kept) stays while fxTwitter is
+    // asked, and the answer is applied to it in place.
+    loading = false;
+    previewContent = renderContent(previewData);
+  } else if (isTwitter && !twitterSettled) {
     // Still fetching fxTwitter data — its result (not Synapse) drives the embed.
     loading = true;
     previewContent = null;

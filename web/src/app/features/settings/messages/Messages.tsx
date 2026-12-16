@@ -17,6 +17,7 @@ import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
+import { fxTwitterAskerNote } from '../../../components/url-preview/twitterUrl';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -519,12 +520,14 @@ function MediaAndPreviews() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Url Preview"
+          description={fxTwitterAskerNote() ?? undefined}
           after={<Switch variant="Primary" value={urlPreview} onChange={setUrlPreview} />}
         />
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Url Preview in Encrypted Room"
+          description={fxTwitterAskerNote() ?? undefined}
           after={<Switch variant="Primary" value={encUrlPreview} onChange={chooseEncUrlPreview} />}
         />
       </SequenceCard>

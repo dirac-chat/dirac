@@ -146,16 +146,71 @@ pub(crate) fn media_kind(content_type: &str) -> Option<(Limits, &'static str)> {
     })
 }
 
-/// A `Range` header the browser may pass on: one range of bytes.
+/// The one range of bytes a `Range` header asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// From a byte on, to another (inclusive) or to the end.
+    From(u64, Option<u64>),
+    /// The last bytes, this many.
+    Last(u64),
+}
+
+/// The range a `Range` header the browser may pass on asks for: one range
+/// of bytes, in order, and not empty.
+pub fn parse_range(range: &str) -> Option<Asked> {
+    let (start, end) = range.strip_prefix("bytes=")?.split_once('-')?;
+    let number = |s: &str| {
+        (!s.is_empty() && s.len() <= 19 && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    };
+    match (start.is_empty(), end.is_empty()) {
+        (true, false) => number(end).filter(|&n| n > 0).map(Asked::Last),
+        (false, true) => number(start).map(|start| Asked::From(start, None)),
+        (false, false) => {
+            let (start, end) = (number(start)?, number(end)?);
+            (start <= end).then_some(Asked::From(start, Some(end)))
+        }
+        (true, true) => None,
+    }
+}
+
+/// Whether `range` is one [`parse_range`] takes.
 pub fn range_ok(range: &str) -> bool {
-    let Some(spec) = range.strip_prefix("bytes=") else {
+    parse_range(range).is_some()
+}
+
+/// Whether a `Content-Range` of a 206 answers `asked`, and `length` (the
+/// part's `Content-Length`, where given) fits it.
+fn part_matches(content_range: &str, asked: Asked, length: Option<u64>) -> bool {
+    let Some((span, total)) = content_range
+        .strip_prefix("bytes ")
+        .and_then(|rest| rest.split_once('/'))
+    else {
         return false;
     };
-    let Some((start, end)) = spec.split_once('-') else {
+    let Some((first, last)) = span.split_once('-') else {
         return false;
     };
-    let digits = |s: &str| s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
-    digits(start) && digits(end) && !(start.is_empty() && end.is_empty())
+    let (Ok(first), Ok(last)) = (first.parse::<u64>(), last.parse::<u64>()) else {
+        return false;
+    };
+    let total = match total {
+        "*" => None,
+        total => match total.parse::<u64>() {
+            Ok(total) => Some(total),
+            Err(_) => return false,
+        },
+    };
+    let fits = first <= last
+        && total.is_none_or(|total| last < total)
+        && length.is_none_or(|length| length == last - first + 1);
+    fits && match asked {
+        Asked::From(start, end) => first == start && end.is_none_or(|end| last <= end),
+        Asked::Last(n) => {
+            last - first < n && total.is_none_or(|total| last + 1 == total)
+        }
+    }
 }
 
 /// An answer on its way: its status (200, or 206 for a part), what it is,
@@ -169,7 +224,15 @@ pub struct TweetFetch {
     received: u64,
     limits: Limits,
     deadline: tokio::time::Instant,
+    /// Its place among the requests that may be on their way at once.
+    _permit: tokio::sync::SemaphorePermit<'static>,
 }
+
+/// How many answers, and how many pictures or videos, may be asked for at
+/// once, whatever the number of tabs: more wait their turn, within their
+/// time to answer.
+pub(crate) static ANSWERS_AT_ONCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
+pub(crate) static MEDIA_AT_ONCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(24);
 
 impl TweetFetch {
     /// The next part of the body, or `None` once it is all there. Fails past
@@ -252,6 +315,22 @@ pub(crate) async fn fetch(
 ) -> Result<TweetFetch, BackendError> {
     let first = if ask.json { ANSWER } else { PICTURE };
     let started = tokio::time::Instant::now();
+    let asked = match ask.range {
+        Some(range) => {
+            Some(parse_range(range).ok_or_else(|| BackendError::bad_request("not a range of bytes"))?)
+        }
+        None => None,
+    };
+    let gate = if ask.json { &ANSWERS_AT_ONCE } else { &MEDIA_AT_ONCE };
+    let permit = match tokio::time::timeout(first.answer, gate.acquire()).await {
+        Ok(Ok(permit)) => permit,
+        _ => {
+            return Err(BackendError::new(
+                ErrorCode::Network,
+                "too many requests to FxTwitter at once",
+            ));
+        }
+    };
     let get = crate::transport::linked_get_with(client, ask.url, allowed, check_names, ask.range);
     let response = match tokio::time::timeout(first.answer, get).await {
         Err(_) => {
@@ -268,7 +347,30 @@ pub(crate) async fn fetch(
         Ok(Ok(response)) => response,
     };
     let status = response.status().as_u16();
-    let partial = status == 206 && ask.range.is_some();
+    let partial = status == 206 && asked.is_some();
+    if status == 416 && asked.is_some() {
+        // Past the end: the browser learns the length, where it is told.
+        let content_range = response
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| {
+                v.strip_prefix("bytes */")
+                    .is_some_and(|n| !n.is_empty() && n.len() <= 19 && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .map(str::to_owned);
+        return Ok(TweetFetch {
+            status,
+            content_type: "text/plain; charset=utf-8",
+            length: Some(0),
+            content_range,
+            response,
+            received: 0,
+            limits: PICTURE,
+            deadline: started + PICTURE.whole,
+            _permit: permit,
+        });
+    }
     if status != 200 && !partial {
         return Err(BackendError::new(
             ErrorCode::Network,
@@ -302,10 +404,14 @@ pub(crate) async fn fetch(
         .flatten()
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    if partial && content_range.is_none() {
+    if let Some(asked) = asked.filter(|_| partial)
+        && !content_range
+            .as_deref()
+            .is_some_and(|range| part_matches(range, asked, length))
+    {
         return Err(BackendError::new(
             ErrorCode::Network,
-            "a part came without its range",
+            "a part came that is not the one asked for",
         ));
     }
     Ok(TweetFetch {
@@ -317,7 +423,23 @@ pub(crate) async fn fetch(
         received: 0,
         limits,
         deadline: started + limits.whole,
+        _permit: permit,
     })
+}
+
+/// The client for these requests, made once for each proxy setting.
+fn client_for(proxy: Option<String>) -> Result<reqwest::Client, BackendError> {
+    static CLIENT: std::sync::Mutex<Option<(Option<String>, reqwest::Client)>> =
+        std::sync::Mutex::new(None);
+    let mut kept = CLIENT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((for_proxy, client)) = kept.as_ref()
+        && *for_proxy == proxy
+    {
+        return Ok(client.clone());
+    }
+    let client = crate::transport::linked_client(proxy.clone(), crate::transport::LinkedAsk::ByTheApp)?;
+    *kept = Some((proxy, client.clone()));
+    Ok(client)
 }
 
 impl crate::Backend {
@@ -353,10 +475,10 @@ impl crate::Backend {
         range: Option<&str>,
         json: bool,
     ) -> Result<TweetFetch, BackendError> {
-        use crate::transport::{LinkedAsk, linked_client, linked_destination};
+        use crate::transport::{LinkedAsk, linked_destination};
         let proxy = self.inner.host.proxy();
         let proxied = proxy.is_some();
-        let client = linked_client(proxy, LinkedAsk::ByTheApp)?;
+        let client = client_for(proxy)?;
         let ask = Ask { url, range, json };
         let allowed = |url: &Url| {
             if on_hosts(url, hosts) {
@@ -453,6 +575,10 @@ mod tests {
         assert!(range_ok("bytes=0-"));
         assert!(range_ok("bytes=100-199"));
         assert!(range_ok("bytes=-500"));
+        assert_eq!(parse_range("bytes=5-5"), Some(Asked::From(5, Some(5))));
+        for bad in ["bytes=9-2", "bytes=-0", "bytes=99999999999999999999-"] {
+            assert!(!range_ok(bad), "{bad}");
+        }
         for bad in [
             "bytes=-",
             "bytes=0-1,5-9",
@@ -531,6 +657,60 @@ mod tests {
             }
         };
         fetch(client, ask, allowed, false).await
+    }
+
+    #[test]
+    fn a_part_must_be_the_one_asked_for() {
+        let from = |start, end| Asked::From(start, end);
+        assert!(part_matches("bytes 2-5/10", from(2, Some(5)), Some(4)));
+        assert!(part_matches("bytes 2-3/10", from(2, Some(5)), None));
+        assert!(part_matches("bytes 2-9/*", from(2, None), Some(8)));
+        assert!(part_matches("bytes 6-9/10", Asked::Last(4), Some(4)));
+        for (range, asked, length) in [
+            ("bytes 3-5/10", from(2, Some(5)), None),
+            ("bytes 2-6/10", from(2, Some(5)), None),
+            ("bytes 2-5/10", from(2, Some(5)), Some(9)),
+            ("bytes 5-2/10", from(5, None), None),
+            ("bytes 2-10/10", from(2, None), None),
+            ("bytes 5-9/10", Asked::Last(4), None),
+            ("bytes 5-8/10", Asked::Last(4), None),
+            ("bits 2-5/10", from(2, Some(5)), None),
+            ("bytes */10", from(2, Some(5)), None),
+        ] {
+            assert!(!part_matches(range, asked, length), "{range} {asked:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn past_the_end_the_length_is_passed_on() {
+        let (address, _requests) = stand_in(|_| {
+            reply("416 Range Not Satisfiable", "Content-Range: bytes */10\r\n", b"")
+        })
+        .await;
+        let client = crate::transport::linked_client_where(None, false).unwrap();
+        let fetched = fetch_from(&client, &format!("http://{address}/v.mp4"), Some("bytes=20-"), false)
+            .await
+            .unwrap();
+        assert_eq!(fetched.status, 416);
+        assert_eq!(fetched.content_range.as_deref(), Some("bytes */10"));
+    }
+
+    #[tokio::test]
+    async fn a_part_other_than_the_one_asked_for_is_refused() {
+        let (address, _requests) = stand_in(|_| {
+            reply(
+                "206 Partial Content",
+                "Content-Type: video/mp4\r\nContent-Range: bytes 0-3/10\r\n",
+                b"0123",
+            )
+        })
+        .await;
+        let client = crate::transport::linked_client_where(None, false).unwrap();
+        let failure = fetch_from(&client, &format!("http://{address}/v.mp4"), Some("bytes=2-5"), false)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(failure.code, ErrorCode::Network);
     }
 
     #[tokio::test]

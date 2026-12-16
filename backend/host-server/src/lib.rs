@@ -757,4 +757,100 @@ mod tests {
         backend.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// The desktop app's tab server answers its tweet routes to a signed-in
+    /// page of its own only: not without a session, and not to another
+    /// site or another port of this machine, which a browser would send the
+    /// cookie to. Nothing here reaches FxTwitter: every request is refused
+    /// before it would be sent, or names something no tab may ask for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_tabs_tweet_routes_answer_their_own_signed_in_page_only() {
+        let dir = std::env::temp_dir().join(format!("dirac-{}", dirac_core::util::random_id()));
+        let host = Arc::new(DirHost::new(dir.join("data"), "Dirac test"));
+        let backend = Backend::start(host.clone()).await.unwrap();
+        let assets: web::Assets =
+            Arc::new(|path| (path == "index.html").then(|| b"<html><head></head></html>".to_vec()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = Server::for_tabs(
+            backend.clone(),
+            host.clone(),
+            &dir.join("tabs"),
+            address.port(),
+            assets,
+        )
+        .unwrap();
+        let tabs = server.tabs().unwrap();
+        tabs.set_port(address.port());
+        let origin = tabs.origin();
+        let name = tabs.name().to_owned();
+        let cookie = format!("{}={}", tabs.cookie_name(false), server.auth.new_session());
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(serve_tabs(server.clone(), listener, async move {
+            let _ = stopped.await;
+        }));
+        let client = reqwest::Client::builder()
+            .resolve(&name, address)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let bad_api = format!("{origin}/_dirac/tweets/api/someone/likes");
+        let elsewhere = format!(
+            "{origin}/_dirac/tweets/media?url={}",
+            url::form_urlencoded::byte_serialize(b"https://example.org/a.png").collect::<String>()
+        );
+        let good_api = format!("{origin}/_dirac/tweets/api/someone/status/1");
+        let status = |url: String, headers: Vec<(&'static str, String)>| {
+            let client = client.clone();
+            async move {
+                let mut request = client.get(url);
+                for (name, value) in headers {
+                    request = request.header(name, value);
+                }
+                request.send().await.unwrap().status().as_u16()
+            }
+        };
+        let own = || vec![("cookie", cookie.clone()), ("sec-fetch-site", "same-origin".to_owned())];
+        // No session.
+        for url in [good_api.clone(), elsewhere.clone()] {
+            assert_eq!(status(url, vec![("sec-fetch-site", "same-origin".to_owned())]).await, 401);
+        }
+        // Another site, another port of this machine, the address bar, a
+        // foreign Origin: refused with the cookie.
+        for (header, value) in [
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-site", "same-site"),
+            ("sec-fetch-site", "none"),
+            ("origin", "http://127.0.0.1:9"),
+        ] {
+            for url in [good_api.clone(), elsewhere.clone()] {
+                let mut headers = vec![("cookie", cookie.clone()), (header, value.to_owned())];
+                if header == "origin" {
+                    headers.push(("sec-fetch-site", "same-origin".to_owned()));
+                }
+                assert_eq!(status(url, headers).await, 403, "{header}: {value}");
+            }
+        }
+        // Its own page: what no tab may ask for is refused before any
+        // request leaves.
+        assert_eq!(status(bad_api, own()).await, 400);
+        assert_eq!(status(elsewhere, own()).await, 400);
+        let mut twice = client.get(format!(
+            "{origin}/_dirac/tweets/media?url={}",
+            url::form_urlencoded::byte_serialize(b"https://video.twimg.com/a.mp4").collect::<String>()
+        ));
+        for (name, value) in own() {
+            twice = twice.header(name, value);
+        }
+        let twice = twice
+            .header("range", "bytes=0-1")
+            .header("range", "bytes=2-3")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(twice.status().as_u16(), 400);
+        let _ = stop.send(());
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

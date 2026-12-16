@@ -1,4 +1,4 @@
-import { SERVER_BASE, serverHostAvailable } from '../../../backend/serverHost';
+import { SERVER_BASE, desktopTabHost, serverHostAvailable } from '../../../backend/serverHost';
 // Keep API fetching, fallback previews, and rich-card rendering on the same host list.
 const TWITTER_HOSTS = new Set([
   'x.com',
@@ -187,4 +187,62 @@ export function getPreviewUrl(url: string): string {
     // invalid URL, return as-is
   }
   return url;
+}
+
+/**
+ * What a page of a Dirac server, or a browser tab of the desktop app, says of
+ * where a link to an X post goes, beside what the homeserver does: null
+ * anywhere else.
+ */
+export function fxTwitterAskerNote(): string | null {
+  if (!serverHostAvailable()) return null;
+  const asker = desktopTabHost() ? 'the Dirac app' : 'your Dirac server';
+  return `For links to X (Twitter), ${asker} asks FxTwitter for the post and its pictures and video instead, and tells it your language for translations.`;
+}
+
+/** Copies of one lookup at fxTwitter, shared by every card that shows it. */
+const pendingTwitter = new Map<
+  string,
+  { answer: Promise<unknown>; users: number; abort: AbortController }
+>();
+
+/**
+ * fxTwitter's answer at `url`, one lookup per `key` (an account's post or
+ * profile) however many cards show it at once: `release` once a card no
+ * longer waits for it, and the lookup is called off when no card does.
+ */
+export function sharedTwitterLookup(
+  key: string,
+  url: string
+): { answer: Promise<unknown>; release: () => void } {
+  let entry = pendingTwitter.get(key);
+  if (!entry) {
+    const abort = new AbortController();
+    const answer = fetch(url, { signal: abort.signal }).then((response) =>
+      response.ok ? response.json() : null
+    );
+    const made = { answer, users: 0, abort };
+    entry = made;
+    pendingTwitter.set(key, made);
+    answer
+      .finally(() => {
+        if (pendingTwitter.get(key) === made) pendingTwitter.delete(key);
+      })
+      .catch(() => undefined);
+  }
+  const shared = entry;
+  shared.users += 1;
+  let released = false;
+  return {
+    answer: shared.answer,
+    release: () => {
+      if (released) return;
+      released = true;
+      shared.users -= 1;
+      if (shared.users === 0 && pendingTwitter.get(key) === shared) {
+        pendingTwitter.delete(key);
+        shared.abort.abort();
+      }
+    },
+  };
 }

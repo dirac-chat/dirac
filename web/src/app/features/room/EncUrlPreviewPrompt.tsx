@@ -7,6 +7,7 @@ import { useEncUrlPreview, useEncUrlPreviewPromptDismissed } from '../../state/h
 import { mediaAutoLoadPromptOpenAtom } from '../../state/firstRunPrompts';
 import { syncJoinPromptOpenAtom } from '../../state/syncAcrossDevices';
 import { usePromptTurn } from '../../state/surfacesAbove';
+import { fxTwitterAskerNote } from '../../components/url-preview/twitterUrl';
 
 type EncUrlPreviewPromptProps = {
   /** Whether the room that is open is encrypted. */
@@ -43,6 +44,7 @@ export function EncUrlPreviewPrompt({ encrypted }: EncUrlPreviewPromptProps) {
 
   if (!open) return null;
 
+  const fxTwitterNote = fxTwitterAskerNote();
   return (
     <DrawerOrModal
       open
@@ -61,6 +63,11 @@ export function EncUrlPreviewPrompt({ encrypted }: EncUrlPreviewPromptProps) {
           the link, which reveals that URL to the server. Previews stay off unless you turn them on.
           You can change this anytime in Settings → Messages.
         </Text>
+        {fxTwitterNote && (
+          <Text size="T300" priority="300">
+            {fxTwitterNote}
+          </Text>
+        )}
         <Box gap="200" justifyContent="End">
           <Button variant="Secondary" fill="Soft" radii="300" onClick={() => choose(false)}>
             <Text size="B400">Keep off</Text>
