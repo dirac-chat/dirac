@@ -3413,40 +3413,38 @@ const run = async () => {
   assert.equal(await page.locator(`[data-room-id="${secondOnly}"]`).count(), 0);
   // The steps after this one expect the one account they had: the second
   // goes again, over a connection of the suite's own (the page reloads).
-  const removed = await page.evaluate(async (account) => {
-    const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-    return new Promise((resolve) => {
-      let connection;
-      let asked = false;
-      const id = transformCallback((batch) => {
-        const list = Array.isArray(batch) ? batch : batch?.message ?? [];
-        [].concat(list).forEach((down) => {
-          if (down?.t === 'res' && down.id === 1) resolve(down.ok ? true : down.error);
-          // Removed as the user's press does: for the sign-in the account
-          // list shows.
-          if (down?.t === 'snap' && down.sub === 999 && !asked) {
-            asked = true;
-            const signIn = (down.data ?? []).find((each) => each.account === account)?.signIn;
-            const params = { account, reason: 'user', signIn };
-            invoke('plugin:dirac-host-tauri|send', {
-              connection,
-              messages: [{ t: 'req', id: 1, method: 'accounts.remove', params }],
-            }).catch((error) => resolve(String(error)));
-          }
-        });
-      });
-      setTimeout(() => resolve('no answer in 60 s'), 60_000);
-      invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${id}` })
-        .then((number) => {
-          connection = number;
-          return invoke('plugin:dirac-host-tauri|send', {
-            connection,
-            messages: [{ t: 'sub', id: 999, stream: 'accounts', params: {} }],
-          });
-        })
-        .catch((error) => resolve(String(error)));
-    });
-  }, friend.userId);
+  await page.evaluate(installRawLink);
+  const removed = await page.evaluate(
+    (account) =>
+      new Promise((resolve) => {
+        let asked = false;
+        /** @type {any} */
+        let link;
+        /** @type {any} */ (window)
+          .__diracRawLink((/** @type {any} */ down) => {
+            if (down?.t === 'res' && down.id === 1) resolve(down.ok ? true : down.error);
+            // Removed as the user's press does: for the sign-in the account
+            // list shows.
+            if (down?.t === 'snap' && down.sub === 999 && !asked) {
+              asked = true;
+              const signIn = (down.data ?? []).find(
+                (/** @type {any} */ each) => each.account === account
+              )?.signIn;
+              const params = { account, reason: 'user', signIn };
+              link
+                .send([{ t: 'req', id: 1, method: 'accounts.remove', params }])
+                .catch((/** @type {any} */ error) => resolve(String(error)));
+            }
+          })
+          .then((/** @type {any} */ made) => {
+            link = made;
+            return link.send([{ t: 'sub', id: 999, stream: 'accounts', params: {} }]);
+          })
+          .catch((/** @type {any} */ error) => resolve(String(error)));
+        setTimeout(() => resolve('no answer in 60 s'), 60_000);
+      }),
+    friend.userId
+  );
   assert.equal(removed, true, JSON.stringify(removed));
   await page.reload();
   await row.waitFor(PATIENCE);
