@@ -102,7 +102,10 @@ mod tests {
     #[test]
     fn the_address_is_read_from_the_query() {
         assert_eq!(
-            query_url(Some("url=https%3A%2F%2Fpbs.twimg.com%2Fmedia%2Fa.jpg%3Fname%3Dsmall")).as_deref(),
+            query_url(Some(
+                "url=https%3A%2F%2Fpbs.twimg.com%2Fmedia%2Fa.jpg%3Fname%3Dsmall"
+            ))
+            .as_deref(),
             Some("https://pbs.twimg.com/media/a.jpg?name=small")
         );
         assert_eq!(query_url(Some("x=1")), None);

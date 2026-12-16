@@ -71,10 +71,7 @@ pub(crate) const VIDEO: Limits = Limits {
 
 /// A name of a profile or of a tweet's author, as the page may give it.
 fn name_ok(name: &str) -> bool {
-    (1..=50).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    (1..=50).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// A language a translation is asked in (`en`, `pt-br`, `zh-hant`).
@@ -85,9 +82,9 @@ fn language_ok(code: &str) -> bool {
     (2..=3).contains(&first.len())
         && first.bytes().all(|b| b.is_ascii_alphabetic())
         && rest.len() <= 1
-        && rest
-            .iter()
-            .all(|part| (2..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+        && rest.iter().all(|part| {
+            (2..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
 }
 
 /// FxTwitter's address for `path`, the page's name of a profile
@@ -186,14 +183,20 @@ impl TweetFetch {
         .await;
         let chunk = match chunk {
             Err(_) | Ok(Err(_)) => {
-                return Err(BackendError::new(ErrorCode::Network, "FxTwitter took too long"));
+                return Err(BackendError::new(
+                    ErrorCode::Network,
+                    "FxTwitter took too long",
+                ));
             }
             Ok(Ok(Err(error))) => return Err(crate::error::from_reqwest(&error)),
             Ok(Ok(Ok(chunk))) => chunk,
         };
         let Some(chunk) = chunk else {
             if self.length.is_some_and(|length| length != self.received) {
-                return Err(BackendError::new(ErrorCode::Network, "the answer was cut short"));
+                return Err(BackendError::new(
+                    ErrorCode::Network,
+                    "the answer was cut short",
+                ));
             }
             return Ok(None);
         };
@@ -217,11 +220,17 @@ impl TweetFetch {
 }
 
 fn too_large() -> BackendError {
-    BackendError::new(ErrorCode::BadRequest, "the answer is larger than Dirac takes")
+    BackendError::new(
+        ErrorCode::BadRequest,
+        "the answer is larger than Dirac takes",
+    )
 }
 
 fn refused() -> BackendError {
-    BackendError::new(ErrorCode::Insecure, "Dirac fetches only a tweet's own pictures and video")
+    BackendError::new(
+        ErrorCode::Insecure,
+        "Dirac fetches only a tweet's own pictures and video",
+    )
 }
 
 /// What a fetch asks for.
@@ -245,7 +254,12 @@ pub(crate) async fn fetch(
     let started = tokio::time::Instant::now();
     let get = crate::transport::linked_get_with(client, ask.url, allowed, check_names, ask.range);
     let response = match tokio::time::timeout(first.answer, get).await {
-        Err(_) => return Err(BackendError::new(ErrorCode::Network, "FxTwitter did not answer in time")),
+        Err(_) => {
+            return Err(BackendError::new(
+                ErrorCode::Network,
+                "FxTwitter did not answer in time",
+            ));
+        }
         Ok(Err(LinkedFailure::Refused)) => return Err(refused()),
         Ok(Err(LinkedFailure::TooManyRedirects)) => {
             return Err(BackendError::new(ErrorCode::Network, "too many redirects"));
@@ -270,7 +284,10 @@ pub(crate) async fn fetch(
     let (limits, content_type) = if ask.json {
         let essence = given.split(';').next().unwrap_or_default().trim();
         if !essence.eq_ignore_ascii_case("application/json") {
-            return Err(BackendError::new(ErrorCode::Network, "FxTwitter's answer is not JSON"));
+            return Err(BackendError::new(
+                ErrorCode::Network,
+                "FxTwitter's answer is not JSON",
+            ));
         }
         (ANSWER, "application/json")
     } else {
@@ -286,7 +303,10 @@ pub(crate) async fn fetch(
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     if partial && content_range.is_none() {
-        return Err(BackendError::new(ErrorCode::Network, "a part came without its range"));
+        return Err(BackendError::new(
+            ErrorCode::Network,
+            "a part came without its range",
+        ));
     }
     Ok(TweetFetch {
         status,
@@ -304,8 +324,12 @@ impl crate::Backend {
     /// FxTwitter's answer for a tweet or a profile the page names by `path`
     /// (see [`api_url`]), as JSON.
     pub async fn tweet_answer(&self, path: &str) -> Result<Vec<u8>, BackendError> {
-        let url = api_url(path).ok_or_else(|| BackendError::bad_request("not a tweet or a profile"))?;
-        self.tweet_fetch(url, &[API_HOST], None, true).await?.whole().await
+        let url =
+            api_url(path).ok_or_else(|| BackendError::bad_request("not a tweet or a profile"))?;
+        self.tweet_fetch(url, &[API_HOST], None, true)
+            .await?
+            .whole()
+            .await
     }
 
     /// A tweet's picture or video at `url` (see [`media_url`]), or the part
@@ -391,7 +415,10 @@ mod tests {
     fn media_comes_only_from_the_hosts_fxtwitter_names() {
         for (url, ok) in [
             ("https://pbs.twimg.com/media/abc.jpg?name=orig", true),
-            ("https://video.twimg.com/ext_tw_video/1/pu/vid/720x1280/a.mp4", true),
+            (
+                "https://video.twimg.com/ext_tw_video/1/pu/vid/720x1280/a.mp4",
+                true,
+            ),
             ("https://mosaic.fxtwitter.com/jpeg/1/a/b", true),
             ("http://pbs.twimg.com/media/abc.jpg", false),
             ("https://pbs.twimg.com:8443/media/abc.jpg", false),
@@ -414,13 +441,26 @@ mod tests {
         assert!(media_kind("image/jpeg").is_some());
         assert!(media_kind("Image/PNG; charset=x").is_some());
         assert!(media_kind("video/mp4").is_some());
-        for refused in ["image/svg+xml", "text/html", "application/javascript", "", "video/mp2t"] {
+        for refused in [
+            "image/svg+xml",
+            "text/html",
+            "application/javascript",
+            "",
+            "video/mp2t",
+        ] {
             assert!(media_kind(refused).is_none(), "{refused}");
         }
         assert!(range_ok("bytes=0-"));
         assert!(range_ok("bytes=100-199"));
         assert!(range_ok("bytes=-500"));
-        for bad in ["bytes=-", "bytes=0-1,5-9", "items=0-1", "bytes=a-b", "0-1", "bytes=0-1\r\nX: y"] {
+        for bad in [
+            "bytes=-",
+            "bytes=0-1,5-9",
+            "items=0-1",
+            "bytes=a-b",
+            "0-1",
+            "bytes=0-1\r\nX: y",
+        ] {
             assert!(!range_ok(bad), "{bad}");
         }
     }
@@ -429,7 +469,10 @@ mod tests {
     /// `answer` gives for its first line, and passes the requests on.
     async fn stand_in(
         answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static,
-    ) -> (std::net::SocketAddr, tokio::sync::mpsc::UnboundedReceiver<String>) {
+    ) -> (
+        std::net::SocketAddr,
+        tokio::sync::mpsc::UnboundedReceiver<String>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (seen, requests) = tokio::sync::mpsc::unbounded_channel();
@@ -442,7 +485,9 @@ mod tests {
                     let mut request = Vec::new();
                     let mut buf = [0u8; 4096];
                     while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                        let Ok(n) = socket.read(&mut buf).await else { return };
+                        let Ok(n) = socket.read(&mut buf).await else {
+                            return;
+                        };
                         if n == 0 {
                             return;
                         }
@@ -523,9 +568,14 @@ mod tests {
         })
         .await;
         let client = crate::transport::linked_client_where(None, false).unwrap();
-        let fetched = fetch_from(&client, &format!("http://{address}/start"), Some("bytes=2-5"), false)
-            .await
-            .unwrap();
+        let fetched = fetch_from(
+            &client,
+            &format!("http://{address}/start"),
+            Some("bytes=2-5"),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(fetched.status, 206);
         assert_eq!(fetched.content_type, "video/mp4");
         assert_eq!(fetched.content_range.as_deref(), Some("bytes 2-5/10"));
@@ -569,7 +619,9 @@ mod tests {
                 reply("200 OK", "Content-Type: image/png\r\n", &body)
             } else {
                 // No length said: the body runs past the size.
-                let mut r = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n".to_vec();
+                let mut r =
+                    b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n"
+                        .to_vec();
                 r.extend_from_slice(&body);
                 r
             }
@@ -593,7 +645,9 @@ mod tests {
             let mut buf = [0u8; 4096];
             let _ = socket.read(&mut buf).await;
             let _ = socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 10\r\n\r\nab")
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 10\r\n\r\nab",
+                )
                 .await;
             tokio::time::sleep(Duration::from_secs(3600)).await;
         });
@@ -611,13 +665,21 @@ mod tests {
         // The proxy stands in for FxTwitter's hosts too: a plain http proxy
         // gets the whole address in its request line.
         let (proxy, mut requests) = stand_in(|_| {
-            reply("200 OK", "Content-Type: application/json\r\n", br#"{"code":200}"#)
+            reply(
+                "200 OK",
+                "Content-Type: application/json\r\n",
+                br#"{"code":200}"#,
+            )
         })
         .await;
         let client =
             crate::transport::linked_client_where(Some(format!("http://{proxy}")), true).unwrap();
         let url = Url::parse("http://api.fxtwitter.invalid/someone").unwrap();
-        let ask = Ask { url, range: None, json: true };
+        let ask = Ask {
+            url,
+            range: None,
+            json: true,
+        };
         let allowed = |u: &Url| {
             if u.host_str() == Some("api.fxtwitter.invalid") {
                 Ok(())
@@ -641,7 +703,11 @@ mod tests {
         let client =
             crate::transport::linked_client_where(Some(format!("http://{proxy}")), true).unwrap();
         let url = Url::parse("https://localhost/a.jpg").unwrap();
-        let ask = Ask { url, range: None, json: false };
+        let ask = Ask {
+            url,
+            range: None,
+            json: false,
+        };
         // `fetch` with `check_names`, as the backend does through a proxy:
         // the name resolves to this device, so nothing is sent.
         let failure = fetch(&client, ask, |_| Ok(()), true).await.err().unwrap();

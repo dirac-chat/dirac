@@ -15,7 +15,7 @@ Live browser suites open the real app and its WebAssembly backend against a home
 `read-position`, `recovery`, `reply-fetch`, `reply-keys`, `reply-lines`, `room`, `room-settings`,
 `search`, `search-back`, `search-beside`, `search-encrypted`, `search-portraits`, `search-reload`,
 `search-results-stable`, `search-send`, `send-newest`, `senders`, `server`, `server-call-relay`,
-`server-traffic`, `server-upgrade`, `session-ended`, `settings`, `spaces`, `swipe-reply`,
+`server-traffic`, `server-tweets`, `server-upgrade`, `session-ended`, `settings`, `spaces`, `swipe-reply`,
 `switch-details`, `switch-no-flash`, `thread-gap`, `thread-list`, `time-zone`, `timeline-details`,
 `timeline-gap`, `timeline-portraits`, `unread`, `uploads`, `verification`, `verification-routes`,
 `web-update`, and `web-update-tile`
@@ -206,6 +206,7 @@ With `DIRAC_SERVER_BIN` and `DIRAC_SERVER_WEB` as for the `server` suite, both c
 | call-latency | `node tests/call-latency.browser.mjs` | 8621, 8622 (the servers it starts) and UDP 34791, 34792 (their relays) | | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (two), `DIRAC_TEST_RTC_FOCUS`, `DIRAC_SERVER_BIN`, `DIRAC_SERVER_WEB`, `CALL_LATENCY_RUNS`, `CALL_LATENCY_SECONDS`, `CALL_LATENCY_PORT`, `CALL_LATENCY_TURN_PORT`, `LATENCY_REPORT` |
 | server-call-relay | `node tests/server-call-relay.browser.mjs` | 8099 (the server it starts) | | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (one), `DIRAC_TEST_RTC_FOCUS`, `DIRAC_SERVER_BIN`, `DIRAC_SERVER_WEB`, `SERVER_TEST_PORT` |
 | server-traffic | `node tests/server-traffic.browser.mjs` | 8097 and 8098 (the servers it starts) | | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (three), `DIRAC_TEST_RTC_FOCUS`, `DIRAC_SERVER_BIN`, `DIRAC_SERVER_WEB`, `SERVER_TEST_PORT`, `TRAFFIC_REPORT`; `DIRAC_SERVER_CALLS` (`relay` by default, `direct`, `off`) |
+| server-tweets | `node tests/server-tweets.browser.mjs` | 8099 (the server it starts) | | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (two), `DIRAC_SERVER_BIN`, `DIRAC_SERVER_WEB`, `SERVER_TEST_PORT`; needs `openssl` |
 | settings | `node tests/settings.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
 | settings-navigation | `node tests/settings-navigation.browser.mjs` | 8086 | `SETTINGS_NAV_TEST_URL` | `SETTINGS_NAV_TEST_BROWSER` |
 | spaces | `node tests/spaces.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
