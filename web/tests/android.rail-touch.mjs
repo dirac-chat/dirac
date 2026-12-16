@@ -4,7 +4,10 @@
 // - a tap opens a space, and a quick swipe moves nothing;
 // - a long press lifts a space, felt as one vibration (the webview's own), a
 //   drag puts it above another, and the order is saved in the account data;
-// - a long press let go without moving opens the space's menu.
+// - a long press let go without moving opens the space's menu;
+// - the account's picture held long opens no drawer while the finger is
+//   down (the webview's own long press), and the finger then carries it;
+//   let go where it was, it opens its drawer.
 //
 // It needs the test app (`chat.dirac.dev`, WebView debugging on) installed
 // and started with fresh data on the device adb sees (ANDROID_SERIAL picks
@@ -195,6 +198,43 @@ const run = async () => {
   await capture('android-menu');
   assert.deepEqual(await named(), moved);
   console.log('CASE a long press let go opens the menu: pass');
+
+  // The account's picture, held: the drawer waits for the finger to lift,
+  // and the finger carries the picture meanwhile.
+  await shell('input keyevent 4');
+  const drawers = () => page.locator('[data-vaul-drawer]').count();
+  await eventually(async () => (await drawers()) === 0, PATIENCE);
+  await page.evaluate(() => {
+    document.querySelector('[data-testid="account-group"]')?.scrollIntoView();
+  });
+  await sleep(300);
+  const picture = await centerOf(group.locator('[data-touch-reorder="accounts"]'));
+  await shell(`input motionevent DOWN ${picture[0]} ${picture[1]}`);
+  const lifted = page.locator('[data-touch-lifted]');
+  await lifted.waitFor(PATIENCE);
+  await sleep(1500);
+  const drawersWhileHeld = await drawers();
+  const liftedAt = await lifted.boundingBox();
+  for (let i = 1; i <= 6; i += 1) {
+    await shell(`input motionevent MOVE ${picture[0]} ${picture[1] + i * 40}`);
+  }
+  const carriedAt = await lifted.boundingBox();
+  await shell(`input motionevent UP ${picture[0]} ${picture[1] + 240}`);
+  await capture('android-account-held');
+  assert.equal(drawersWhileHeld, 0, 'the drawer opened while the finger was down');
+  assert.ok(liftedAt && carriedAt && carriedAt.y > liftedAt.y + 30, 'the picture did not follow');
+  await sleep(800);
+  assert.equal(await drawers(), 0, 'a carried picture opened its drawer');
+  console.log('CASE a held account picture waits for the finger and follows it: pass');
+
+  // Held and let go where it was: its drawer.
+  await shell(`input motionevent DOWN ${picture[0]} ${picture[1]}`);
+  await lifted.waitFor(PATIENCE);
+  await sleep(1000);
+  await shell(`input motionevent UP ${picture[0]} ${picture[1]}`);
+  await page.getByText('Mark as Read', { exact: true }).first().waitFor(PATIENCE);
+  await capture('android-account-menu');
+  console.log('CASE a held account picture let go opens its drawer: pass');
 };
 
 let failed = false;

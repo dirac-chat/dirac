@@ -23,7 +23,6 @@ import type { AccountSummary } from '../../../../backend/protocol.gen';
 import {
   AccountProvider,
   useAccount,
-  useBackend,
   useCommand,
   useStreamItems,
   useStreamValue,
@@ -82,6 +81,8 @@ import {
   useTouchDrag,
   useTouchReorder,
 } from './touchReorder';
+import { useAccountOrder } from './accountOrder';
+import { ReorderAccounts } from './ReorderAccounts';
 import * as css from './AccountRail.css';
 
 const COLLAPSED_KEY = 'dirac-rail-collapsed';
@@ -186,7 +187,10 @@ function AccountGroup({
     if (!element) return undefined;
     return draggable({
       element,
-      getInitialData: () => ({ type: 'account-group', account: summary.account }),
+      getInitialData: () => ({
+        type: 'account-group',
+        account: summary.account,
+      }),
       onGenerateDragPreview: liftedDragPreview,
       onDragStart: () => setDragging(true),
       onDrop: () => setDragging(false),
@@ -249,7 +253,12 @@ const useAccountCounts = (account: string) => {
   return useMemo(() => accountOverview(rooms, spaces, undefined), [rooms, spaces]);
 };
 
-type OpenGroupProps = Omit<GroupProps, 'head' | 'children' | 'active'> & {
+type ListedGroupProps = Omit<GroupProps, 'head' | 'children' | 'active'> & {
+  /** Opens the Reorder Accounts sheet; absent with one account. */
+  onReorderAccounts?: () => void;
+};
+
+type OpenGroupProps = ListedGroupProps & {
   scrollRef: RefObject<HTMLDivElement | null>;
 };
 
@@ -264,7 +273,7 @@ function PendingSpaceInvite() {
 }
 
 /** The open account: today's tiles, ordering, folders, drag and menus. */
-function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
+function OpenAccountGroup({ scrollRef, onReorderAccounts, ...props }: OpenGroupProps) {
   const { summary, collapsed } = props;
   const selectedSpace = useSelectedSpace();
   const counts = useAccountCounts(summary.account);
@@ -282,6 +291,7 @@ function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
             label={nameOf(summary)}
             unread={collapsed ? counts.all : counts.home}
             current={!!selectedSpace}
+            onReorderAccounts={onReorderAccounts}
           />
           {accountOpening(summary) === 'sessionEnded' ? (
             <AccountShieldMark
@@ -308,7 +318,7 @@ function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
  * Home, its spaces in its own order, and its add button, each opening the
  * account where it was left.
  */
-function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active'>) {
+function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
   const { summary, collapsed } = props;
   const { account } = summary;
   const switchTo = useSwitchAccount();
@@ -381,7 +391,10 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
           // two saves on their way at once can reach the homeserver in the
           // other order, and the earlier order would bring a space back.
           writeChain.current = writeChain.current.then(() =>
-            command('account.setData', { type: AccountDataEvent.CinnySpaces, content: next })
+            command('account.setData', {
+              type: AccountDataEvent.CinnySpaces,
+              content: next,
+            })
               .catch(() => setWritten(undefined))
               .finally(() => {
                 writes.current -= 1;
@@ -397,6 +410,7 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
       unread={!!overview.home}
       close={close}
       mobile={mobile}
+      onReorderAccounts={onReorderAccounts}
     />
   ));
   const spaceTile = (spaceId: string) => {
@@ -545,63 +559,21 @@ function AddAccountTab() {
 export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement | null> }) {
   const streamed = useStreamItems('accounts', {}, undefined);
   const saved = useMemo(() => loggedInAccounts(streamed), [streamed]);
-  const backend = useBackend();
-  const [pending, setPending] = useState<string[]>();
-  const saving = useRef(false);
-  const accounts = useMemo(() => {
-    if (!pending) return saved;
-    const rank = new Map(pending.map((account, index) => [account, index]));
-    return [...saved].sort(
-      (a, b) => (rank.get(a.account) ?? pending.length) - (rank.get(b.account) ?? pending.length)
-    );
-  }, [pending, saved]);
+  const { accounts, moveAccount, failed } = useAccountOrder(saved);
   const accountsRef = useRef(accounts);
   useEffect(() => {
     accountsRef.current = accounts;
   }, [accounts]);
-  /** Moves `account` to just above `before` (the end without it), and saves the order. */
-  const moveAccount = useCallback(
-    (account: unknown, before: unknown) => {
-      if (saving.current) return;
-      const current = accountsRef.current.map((entry) => entry.account);
-      if (typeof account !== 'string' || !current.includes(account) || account === before) {
-        return;
-      }
-      const next = current.filter((entry) => entry !== account);
-      const index = typeof before === 'string' ? next.indexOf(before) : next.length;
-      if (index < 0) return;
-      next.splice(index, 0, account);
-      if (next.every((entry, i) => entry === current[i])) return;
-      saving.current = true;
-      setPending(next);
-      backend
-        .request('accounts.reorder', { accounts: next })
-        .then(() => {
-          // Give the accounts stream time to acknowledge the save. Another
-          // window may already have superseded it.
-          window.setTimeout(
-            () => setPending((value) => (value === next ? undefined : value)),
-            2000
-          );
-        })
-        .catch(() => setPending(undefined))
-        .finally(() => {
-          saving.current = false;
-        });
-    },
-    [backend]
-  );
-  const order = JSON.stringify(saved.map(({ account }) => account));
-  useEffect(() => {
-    if (pending && order === JSON.stringify(accounts.map(({ account }) => account))) {
-      setPending(undefined);
-    }
-  }, [accounts, order, pending]);
+  const [reordering, setReordering] = useState(false);
+  const openReorder = useCallback(() => setReordering(true), []);
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return undefined;
     return combine(
-      autoScrollForElements({ element, canScroll: ({ source }) => isAccountDrag(source.data) }),
+      autoScrollForElements({
+        element,
+        canScroll: ({ source }) => isAccountDrag(source.data),
+      }),
       monitorForElements({
         canMonitor: ({ source }) => isAccountDrag(source.data),
         onDrop: ({ source, location }) => {
@@ -684,6 +656,7 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
           collapsed: collapsed.has(summary.account),
           animate: animated.has(summary.account),
           onToggle,
+          onReorderAccounts: accounts.length > 1 ? openReorder : undefined,
         };
         return (
           <Fragment key={summary.account}>
@@ -704,6 +677,23 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
         <AddAccountTab />
       </SidebarStack>
       <SwitchFailure />
+      {reordering && (
+        <ReorderAccounts
+          accounts={accounts}
+          onMove={moveAccount}
+          failed={failed}
+          picture={(summary) =>
+            summary.account === open ? (
+              <AccountPicture summary={summary} />
+            ) : (
+              <OtherAccount summary={summary}>
+                <AccountPicture summary={summary} own={false} />
+              </OtherAccount>
+            )
+          }
+          requestClose={() => setReordering(false)}
+        />
+      )}
     </>
   );
 }

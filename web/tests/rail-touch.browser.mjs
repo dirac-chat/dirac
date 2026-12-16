@@ -14,7 +14,13 @@
 // - an account group, picked up by its picture and let go over the upper
 //   half of the other one, moves above it,
 //   and stays there after a reload;
-// - Alt+ArrowDown moves a focused space one place down.
+// - Alt+ArrowDown moves a focused space one place down;
+// - on a phone, a picture held long opens no drawer while the finger is
+//   down; let go, its drawer offers Reorder Accounts, whose sheet lists the
+//   accounts in order: a row's handle drags at once, the rail behind
+//   follows, arrow keys on a handle move it, a move made while a save is on
+//   its way is saved after it (still so after a reload), and a failed save
+//   says so beside the list and shows the saved order again.
 //
 // `ROOM_TEST_SCREENSHOT` names a directory for captures of a lifted space,
 // light and dark. It needs what the `app` suite needs, and two accounts.
@@ -362,6 +368,92 @@ const run = async (page) => {
     PATIENCE
   );
   console.log('CASE an account group moves by touch and stays after a reload: pass');
+
+  // On a phone, the drawer of a picture held long.
+  await page.setViewportSize({ width: 412, height: 915 });
+  await page.evaluate(() => {
+    window.location.hash = '#/home/';
+  });
+  await page.reload();
+  await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
+  const meHead = group(me).locator('[data-touch-reorder="accounts"]');
+  await meHead.waitFor(PATIENCE);
+  await meHead.scrollIntoViewIfNeeded();
+  const drawerOpen = () => page.locator('[data-vaul-drawer]').count();
+  await pickUp(meHead, 1500);
+  await page.locator('[data-touch-lifted]').waitFor(PATIENCE);
+  assert.equal(await drawerOpen(), 0, 'the drawer opened while the finger was down');
+  await touch('touchEnd', []);
+  const reorderEntry = page.getByRole('button', { name: 'Reorder Accounts' });
+  await reorderEntry.waitFor(PATIENCE);
+  console.log('CASE a held picture opens its drawer only when let go: pass');
+  await reorderEntry.tap();
+  const sheet = page.getByTestId('reorder-accounts');
+  const rows = () =>
+    sheet
+      .locator('[data-reorder-row]')
+      .evaluateAll((elements) => elements.map((element) => element.dataset.account));
+  const inOrder = async (read, entries) =>
+    eventually(
+      async () =>
+        JSON.stringify(await read()) === JSON.stringify(entries.map((entry) => entry.userId)),
+      PATIENCE
+    );
+  await inOrder(rows, [me, other]);
+  const handleOf = (entry) =>
+    sheet.locator(`[data-account="${entry.userId}"] [data-testid="reorder-handle"]`);
+  // Dragged by its handle at once, without a long press, once the sheet
+  // has slid up.
+  await eventually(async () => {
+    const before = await handleOf(other).boundingBox();
+    await sleep(200);
+    const after = await handleOf(other).boundingBox();
+    return before?.y === after?.y;
+  }, PATIENCE);
+  const grabbed = await centerOf(handleOf(other));
+  const firstRow = await sheet.locator(`[data-account="${me.userId}"]`).boundingBox();
+  await touch('touchStart', [grabbed]);
+  await moveFinger(grabbed, [grabbed[0], firstRow.y + 6], 10);
+  await touch('touchEnd', []);
+  await inOrder(rows, [other, me]);
+  await inOrder(accountOrder, [other, me]);
+  console.log('CASE Reorder Accounts: a handle drags at once, the rail follows: pass');
+
+  await handleOf(other).focus();
+  await page.keyboard.press('ArrowDown');
+  await inOrder(rows, [me, other]);
+  await eventually(
+    async () =>
+      (await page.evaluate(
+        () => document.activeElement?.closest('[data-reorder-row]')?.dataset.account
+      )) === other.userId,
+    PATIENCE
+  );
+  assert.match(await handleOf(other).getAttribute('aria-label'), /position 2 of 2/);
+  console.log('CASE Reorder Accounts: arrow keys move a focused handle: pass');
+
+  // A move while the save before it is on its way.
+  await page.evaluate(() => Reflect.set(window, 'holdReorder', true));
+  await page.keyboard.press('ArrowUp');
+  await inOrder(rows, [other, me]);
+  await page.keyboard.press('ArrowDown');
+  await inOrder(rows, [me, other]);
+  await page.evaluate(() => Reflect.get(window, 'releaseReorder')());
+  await sleep(1000);
+
+  // A failed save.
+  await page.evaluate(() => Reflect.set(window, 'failReorder', true));
+  await handleOf(me).focus();
+  await page.keyboard.press('ArrowDown');
+  await sheet.getByTestId('reorder-failure').waitFor(PATIENCE);
+  await inOrder(rows, [me, other]);
+  await inOrder(accountOrder, [me, other]);
+  console.log('CASE Reorder Accounts: a failed save says so and shows the saved order: pass');
+  await page.evaluate(() => Reflect.set(window, 'failReorder', false));
+  await page.reload();
+  await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
+  await inOrder(accountOrder, [me, other]);
+  console.log('CASE Reorder Accounts: a move during a save is saved after it: pass');
 };
 
 const browser = await launchBackendBrowser(browserName);
@@ -369,6 +461,35 @@ let failed = false;
 const context = await browser.newContext({
   viewport: { width: 1024, height: 900 },
   hasTouch: true,
+});
+// While `window.holdReorder` is set, saves of the account order wait for
+// `window.releaseReorder()`; while `window.failReorder` is set, they fail.
+await context.addInitScript(() => {
+  const held = [];
+  Object.assign(window, {
+    holdReorder: false,
+    failReorder: false,
+    releaseReorder: () => {
+      Reflect.set(window, 'holdReorder', false);
+      held.splice(0).forEach((send) => send());
+    },
+  });
+  for (const transport of [Worker, MessagePort]) {
+    const send = transport.prototype.postMessage;
+    transport.prototype.postMessage = function postMessage(message, ...rest) {
+      if (message?.t === 'req' && message.method === 'accounts.reorder') {
+        if (Reflect.get(window, 'failReorder')) {
+          send.call(this, { ...message, method: 'accounts.reorderRefused' }, ...rest);
+          return;
+        }
+        if (Reflect.get(window, 'holdReorder')) {
+          held.push(() => send.call(this, message, ...rest));
+          return;
+        }
+      }
+      send.call(this, message, ...rest);
+    };
+  }
 });
 const page = await context.newPage();
 page.on('pageerror', (error) => errors.push(error.message));

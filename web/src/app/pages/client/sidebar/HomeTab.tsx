@@ -28,33 +28,40 @@ import type { Unread } from '../../../../types/matrix/room';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
+import { ReorderAccountsMenuItem } from './OtherAccountTiles';
 
 type HomeMenuProps = {
   requestClose: () => void;
   mobile?: boolean;
+  onReorderAccounts?: () => void;
 };
-const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(({ requestClose, mobile }, ref) => {
-  const orphanRooms = useHomeRooms();
-  const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
+const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(
+  ({ requestClose, mobile, onReorderAccounts }, ref) => {
+    const orphanRooms = useHomeRooms();
+    const unread = useRoomsUnread(orphanRooms, roomToUnreadAtom);
 
-  return (
-    <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}>
-      <Box
-        direction="Column"
-        gap="100"
-        style={{ padding: mobile ? config.space.S200 : config.space.S100 }}
-      >
-        <MarkAsReadMenuItem
-          roomIds={orphanRooms}
-          requestClose={requestClose}
-          size={mobile ? '400' : '300'}
-          radii="300"
-          aria-disabled={!unread}
-        />
-      </Box>
-    </Menu>
-  );
-});
+    return (
+      <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}>
+        <Box
+          direction="Column"
+          gap="100"
+          style={{ padding: mobile ? config.space.S200 : config.space.S100 }}
+        >
+          <MarkAsReadMenuItem
+            roomIds={orphanRooms}
+            requestClose={requestClose}
+            size={mobile ? '400' : '300'}
+            radii="300"
+            aria-disabled={!unread}
+          />
+          {mobile && onReorderAccounts && (
+            <ReorderAccountsMenuItem onReorder={onReorderAccounts} close={requestClose} />
+          )}
+        </Box>
+      </Menu>
+    );
+  }
+);
 
 type HomeTabProps = {
   buttonRef?: RefObject<HTMLButtonElement | null>;
@@ -68,6 +75,8 @@ type HomeTabProps = {
   unread?: Unread;
   /** The account is open on one of its spaces: the dim mark beside it. */
   current?: boolean;
+  /** Opens the Reorder Accounts sheet (from the drawer of a long press). */
+  onReorderAccounts?: () => void;
 };
 
 export function HomeTab({
@@ -77,6 +86,7 @@ export function HomeTab({
   unread,
   current,
   buttonRef,
+  onReorderAccounts,
 }: HomeTabProps = {}) {
   const navigate = useNavigate();
   const screenSize = useScreenSizeContext();
@@ -118,6 +128,9 @@ export function HomeTab({
       as="button"
       type="button"
       onClick={handleHomeClick}
+      // On the tile, not its picture: a touch lands on the tile's touch
+      // target, above the picture, and a long press's menu with it.
+      onContextMenu={handleContextMenu}
       data-testid="home-tab"
       data-account-current={current ? 'true' : undefined}
       aria-label={label ? `${label}: Home` : undefined}
@@ -128,7 +141,6 @@ export function HomeTab({
             ref={triggerRef}
             className={avatarClassName}
             outlined={!avatar}
-            onContextMenu={handleContextMenu}
             data-touch-menu
           >
             {avatar ?? <Icon src={Icons.Home} filled={homeSelected} />}
@@ -142,7 +154,11 @@ export function HomeTab({
       )}
       {menuAnchor && mobileMenu && (
         <MobileActionMenu open requestClose={() => setMenuAnchor(undefined)}>
-          <HomeMenu mobile requestClose={() => setMenuAnchor(undefined)} />
+          <HomeMenu
+            mobile
+            requestClose={() => setMenuAnchor(undefined)}
+            onReorderAccounts={onReorderAccounts}
+          />
         </MobileActionMenu>
       )}
       {menuAnchor && !mobileMenu && (

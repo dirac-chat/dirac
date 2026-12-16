@@ -101,6 +101,34 @@ export function useTileMenu(render: (close: () => void, mobile: boolean) => Reac
   return { onContextMenu, menu };
 }
 
+/**
+ * Opens the Reorder Accounts sheet, from the drawer of an account's picture
+ * (touch only: a mouse drags the pictures on the rail).
+ */
+export function ReorderAccountsMenuItem({
+  onReorder,
+  close,
+}: {
+  onReorder: () => void;
+  close: () => void;
+}) {
+  return (
+    <MenuItem
+      size="400"
+      radii="300"
+      onClick={() => {
+        close();
+        onReorder();
+      }}
+      after={<Icon size="100" src={Icons.ArrowUpDown} />}
+    >
+      <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+        Reorder Accounts
+      </Text>
+    </MenuItem>
+  );
+}
+
 type TileMenuProps = {
   /** The rooms "Mark as Read" marks. */
   rooms: string[];
@@ -111,7 +139,14 @@ type TileMenuProps = {
 };
 
 /** The menu of another account's Home: as that account. */
-export function OtherTileMenu({ rooms, unread, close, mobile, ref }: TileMenuProps) {
+export function OtherTileMenu({
+  rooms,
+  unread,
+  close,
+  mobile,
+  ref,
+  onReorderAccounts,
+}: TileMenuProps & { onReorderAccounts?: () => void }) {
   return (
     <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}>
       <Box
@@ -126,6 +161,9 @@ export function OtherTileMenu({ rooms, unread, close, mobile, ref }: TileMenuPro
           radii="300"
           aria-disabled={!unread}
         />
+        {mobile && onReorderAccounts && (
+          <ReorderAccountsMenuItem onReorder={onReorderAccounts} close={close} />
+        )}
       </Box>
     </Menu>
   );
