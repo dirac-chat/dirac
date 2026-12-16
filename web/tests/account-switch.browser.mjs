@@ -1091,6 +1091,60 @@ const run = async (context, page) => {
     await toggle.click();
     await page.locator(`${group(b)} button[data-id="${b.space}"]`).waitFor(PATIENCE);
 
+    // Pinned, the space stays on the collapsed group, the same tile, while
+    // the rest of it (its "+") slides shut; so after a reload and with the
+    // account open; unpinned, it goes with the rest.
+    const tile = page.locator(`${group(b)} button[data-id="${b.space}"]`);
+    const pinEntry = (name) => page.getByRole('button', { name, exact: true });
+    const shownTile = () =>
+      tile.evaluate((element) => !element.closest('[inert]') && element.offsetHeight > 0);
+    await tile.click({ button: 'right' });
+    await pinEntry('Pin').click(PATIENCE);
+    await pinEntry('Pin').waitFor({ state: 'detached', ...PATIENCE });
+    await tile.evaluate((element) => {
+      element.dataset.sameTile = 'yes';
+    });
+    await toggle.click();
+    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await page.waitForTimeout(400);
+    assert.ok(await shownTile(), 'the pinned space went with the collapsed group');
+    assert.equal(await tile.getAttribute('data-same-tile'), 'yes', 'the pinned tile was remounted');
+    assert.equal(
+      await page
+        .locator(`${group(b)} [data-testid="create-tab"], ${group(b)} [aria-label="Add"]`)
+        .evaluateAll(
+          (elements) => elements.filter((element) => !element.closest('[inert]')).length
+        ),
+      0,
+      'the add button stayed on the collapsed group'
+    );
+    await page.reload();
+    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await tile.waitFor(PATIENCE);
+    assert.ok(await shownTile(), 'the pin was lost on reload');
+    await until(() => open(b, { kind: 'home' }));
+    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    await tile.waitFor(PATIENCE);
+    assert.ok(await shownTile(), 'the pin was lost with the account open');
+    await until(() => open(a, { kind: 'home' }));
+    await tile.waitFor(PATIENCE);
+    assert.ok(await shownTile(), 'the pin was lost switching back');
+    await tile.click({ button: 'right' });
+    await pinEntry('Unpin').click(PATIENCE);
+    await page.waitForFunction(
+      (selector) => {
+        const shut = document.querySelector(`${selector} [inert]`);
+        return !!shut && shut.getBoundingClientRect().height < 1;
+      },
+      group(b),
+      PATIENCE
+    );
+    assert.equal(await shownTile(), false, 'the unpinned space stayed on the collapsed group');
+    await toggle.click();
+    await tile.waitFor(PATIENCE);
+    assert.ok(await shownTile());
+    console.log('pinned space: stays collapsed, after a reload and a switch; unpinned, goes');
+
     // A space the account is not in opens its Home; an account not on this
     // device is refused and nothing changes.
     const before = await shownAccount(page);

@@ -1,0 +1,62 @@
+import React, { ReactNode, createContext, useContext } from 'react';
+import * as css from './AccountRail.css';
+
+/**
+ * What the items of an account's group on the rail need to know of it:
+ * whether it is collapsed, and which of its spaces stay while it is.
+ */
+export type RailGroupState = {
+  collapsed: boolean;
+  /** The user toggled the group in this session: its items slide. */
+  animate: boolean;
+  /** The spaces kept on the rail while the group is collapsed. */
+  pinned: ReadonlySet<string>;
+  /** Pins or unpins a space; absent outside an account's group. */
+  togglePin?: (spaceId: string) => void;
+};
+
+const RailGroupContext = createContext<RailGroupState>({
+  collapsed: false,
+  animate: false,
+  pinned: new Set(),
+});
+
+export const RailGroupProvider = RailGroupContext.Provider;
+export const useRailGroup = () => useContext(RailGroupContext);
+
+type RailSlotProps = {
+  /** The space the slot holds: shown while collapsed if it is pinned. */
+  pin?: string;
+  /**
+   * A pinned space of a folder, standing in for it while the group is
+   * collapsed: shown only then.
+   */
+  standIn?: boolean;
+  /** No room above it: the first item of a stack, or one with its own. */
+  flush?: boolean;
+  children: ReactNode;
+};
+
+/**
+ * One item of an account's group on the rail, which slides shut when the
+ * group is collapsed, unless it holds a pinned space. Every item is always
+ * there, shown or not, so collapsing and expanding never mount anything:
+ * pinned spaces stay put while the rest slides.
+ */
+export function RailSlot({ pin, standIn, flush, children }: RailSlotProps) {
+  const { collapsed, animate, pinned } = useRailGroup();
+  const kept = pin !== undefined && pinned.has(pin);
+  const shown = standIn ? collapsed && kept : !collapsed || kept;
+  return (
+    <div
+      className={css.Slot}
+      data-shown={shown}
+      data-animate={animate}
+      data-flush={flush}
+      inert={!shown}
+      aria-hidden={!shown || undefined}
+    >
+      <div className={css.SlotInner}>{children}</div>
+    </div>
+  );
+}

@@ -50,6 +50,7 @@ import {
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import {
   InCinnySpacesContent,
+  SidebarItems,
   sidebarContent,
   sidebarItemWithout,
 } from '../../../hooks/useSidebarItems';
@@ -60,7 +61,9 @@ import { HomeTab } from './HomeTab';
 import { SpaceTabs } from './SpaceTabs';
 import { CreateTab } from './CreateTab';
 import { AccountShieldMark, UnverifiedTab } from './UnverifiedTab';
-import { accountOverview } from './accountOverview';
+import { accountOverview, spacesOf } from './accountOverview';
+import { RailGroupProvider, RailSlot } from './RailSlot';
+import { readRailPins, writeRailPins } from '../../../state/railPins';
 import {
   OtherFolder,
   OtherSpaceTile,
@@ -162,7 +165,29 @@ type GroupProps = {
   animate: boolean;
   onToggle: (account: string) => void;
   head: (ref: RefObject<HTMLButtonElement | null>) => ReactNode;
+  /** The spaces pinned to stay while collapsed (`useRailPins`). */
+  pins: ReadonlySet<string>;
+  /** The pinned spaces that are on the rail: what stays while collapsed. */
+  shownPins: readonly string[];
+  togglePin: (spaceId: string) => void;
   children: ReactNode;
+};
+
+/** The spaces of an account pinned to its group on this device. */
+const useRailPins = (account: string) => {
+  const [pins, setPins] = useState(() => readRailPins(account));
+  const togglePin = useCallback(
+    (spaceId: string) =>
+      setPins((current) => {
+        const next = new Set(current);
+        if (next.has(spaceId)) next.delete(spaceId);
+        else next.add(spaceId);
+        writeRailPins(account, next);
+        return next;
+      }),
+    [account]
+  );
+  return { pins, togglePin };
 };
 
 /**
@@ -176,9 +201,19 @@ function AccountGroup({
   animate,
   onToggle,
   head,
+  pins,
+  shownPins,
+  togglePin,
   children,
 }: GroupProps) {
   const name = nameOf(summary);
+  // Collapsed, the group still holds its pinned spaces: only the rest of it
+  // slides shut, each item in its own slot (`RailSlot`).
+  const closed = collapsed && shownPins.length === 0;
+  const railGroup = useMemo(
+    () => ({ collapsed, animate, pinned: pins, togglePin }),
+    [collapsed, animate, pins, togglePin]
+  );
   const handle = useRef<HTMLButtonElement>(null);
   const touch = useTouchDrag(TOUCH_SCOPE, summary.account);
   const [dragging, setDragging] = useState(false);
@@ -187,10 +222,7 @@ function AccountGroup({
     if (!element) return undefined;
     return draggable({
       element,
-      getInitialData: () => ({
-        type: 'account-group',
-        account: summary.account,
-      }),
+      getInitialData: () => ({ type: 'account-group', account: summary.account }),
       onGenerateDragPreview: liftedDragPreview,
       onDragStart: () => setDragging(true),
       onDrop: () => setDragging(false),
@@ -206,7 +238,7 @@ function AccountGroup({
       <div
         className={css.Head}
         data-active-group={active}
-        data-collapsed={collapsed}
+        data-collapsed={closed}
         data-drag-source={dragging || touch.lifted}
         {...touchItem(TOUCH_SCOPE, summary.account)}
       >
@@ -214,18 +246,18 @@ function AccountGroup({
       </div>
       <div
         className={css.Collapsible}
-        data-collapsed={collapsed}
+        data-collapsed={closed}
         data-animate={animate}
-        inert={collapsed}
+        inert={closed}
       >
         <div className={css.CollapsibleInner}>
           <div className={css.Body} data-active-group={active}>
             <div className={css.Divider} />
-            {children}
+            <RailGroupProvider value={railGroup}>{children}</RailGroupProvider>
           </div>
         </div>
       </div>
-      <div className={css.Foot} data-active-group={active && !collapsed}>
+      <div className={css.Foot} data-active-group={active && !closed}>
         <button
           type="button"
           className={css.Toggle}
@@ -250,10 +282,24 @@ function AccountGroup({
 const useAccountCounts = (account: string) => {
   const rooms = useStreamItems('rooms', {}, account);
   const spaces = useStreamItems('spaces', {}, account);
-  return useMemo(() => accountOverview(rooms, spaces, undefined), [rooms, spaces]);
+  const content = useStreamValue('accountData', { type: AccountDataEvent.CinnySpaces }, account) as
+    | InCinnySpacesContent
+    | null
+    | undefined;
+  return useMemo(
+    () => accountOverview(rooms, spaces, content ?? undefined),
+    [rooms, spaces, content]
+  );
 };
 
-type ListedGroupProps = Omit<GroupProps, 'head' | 'children' | 'active'> & {
+/** The pinned spaces of `pins` among those on the rail, in its order. */
+const shownPinsOf = (items: SidebarItems, pins: ReadonlySet<string>): string[] =>
+  pins.size === 0 ? [] : spacesOf(items).filter((spaceId) => pins.has(spaceId));
+
+type ListedGroupProps = Omit<
+  GroupProps,
+  'head' | 'children' | 'active' | 'pins' | 'shownPins' | 'togglePin'
+> & {
   /** Opens the Reorder Accounts sheet; absent with one account. */
   onReorderAccounts?: () => void;
 };
@@ -278,9 +324,14 @@ function OpenAccountGroup({ scrollRef, onReorderAccounts, ...props }: OpenGroupP
   const selectedSpace = useSelectedSpace();
   const counts = useAccountCounts(summary.account);
   const switchTo = useSwitchAccount();
+  const { pins, togglePin } = useRailPins(summary.account);
+  const shownPins = useMemo(() => shownPinsOf(counts.items, pins), [counts.items, pins]);
   return (
     <AccountGroup
       {...props}
+      pins={pins}
+      shownPins={shownPins}
+      togglePin={togglePin}
       active
       head={(ref) => (
         <>
@@ -289,7 +340,7 @@ function OpenAccountGroup({ scrollRef, onReorderAccounts, ...props }: OpenGroupP
             avatar={<AccountPicture summary={summary} />}
             avatarClassName={css.AccountAvatar}
             label={nameOf(summary)}
-            unread={collapsed ? counts.all : counts.home}
+            unread={collapsed ? counts.allBut(shownPins) : counts.home}
             current={!!selectedSpace}
             onReorderAccounts={onReorderAccounts}
           />
@@ -305,9 +356,11 @@ function OpenAccountGroup({ scrollRef, onReorderAccounts, ...props }: OpenGroupP
       )}
     >
       <SpaceTabs scrollRef={scrollRef} embedded />
-      <SidebarStack className={css.AddStack}>
-        <CreateTab />
-      </SidebarStack>
+      <RailSlot flush>
+        <SidebarStack className={css.AddStack}>
+          <CreateTab />
+        </SidebarStack>
+      </RailSlot>
       <PendingSpaceInvite />
     </AccountGroup>
   );
@@ -343,6 +396,8 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
     [rooms, spaces, content]
   );
   const byId = useMemo(() => new Map(rooms.map((room) => [room.roomId, room])), [rooms]);
+  const { pins, togglePin } = useRailPins(account);
+  const shownPins = useMemo(() => shownPinsOf(overview.items, pins), [overview.items, pins]);
   const name = nameOf(summary);
   const picture = hasOwnMedia(summary);
   const open = useCallback(
@@ -391,16 +446,15 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
           // two saves on their way at once can reach the homeserver in the
           // other order, and the earlier order would bring a space back.
           writeChain.current = writeChain.current.then(() =>
-            command('account.setData', {
-              type: AccountDataEvent.CinnySpaces,
-              content: next,
-            })
+            command('account.setData', { type: AccountDataEvent.CinnySpaces, content: next })
               .catch(() => setWritten(undefined))
               .finally(() => {
                 writes.current -= 1;
               })
           );
         },
+    pinned: pins.has(spaceId),
+    togglePin: () => togglePin(spaceId),
     invite: () => openThen(spaceId, () => requestInvite({ roomId: spaceId })),
     settings: () => openThen(spaceId, () => openSpaceSettings(spaceId)),
   });
@@ -413,12 +467,12 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
       onReorderAccounts={onReorderAccounts}
     />
   ));
-  const spaceTile = (spaceId: string) => {
+  const spaceTile = (spaceId: string, key = spaceId) => {
     const space = byId.get(spaceId);
     if (!space) return null;
     return (
       <OtherSpaceTile
-        key={spaceId}
+        key={key}
         space={space}
         picture={picture}
         unread={overview.unreadOf(spaceId)}
@@ -432,6 +486,9 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
   return (
     <AccountGroup
       {...props}
+      pins={pins}
+      shownPins={shownPins}
+      togglePin={togglePin}
       active={false}
       head={(ref) => (
         <>
@@ -452,7 +509,7 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
                 </SidebarAvatar>
               )}
             </SidebarItemTooltip>
-            <UnreadMark unread={collapsed ? overview.all : overview.home} />
+            <UnreadMark unread={collapsed ? overview.allBut(shownPins) : overview.home} />
           </SidebarItem>
           {/* Beside the avatar, not in it: a click in the menu must not open
               the account. */}
@@ -464,29 +521,47 @@ function OtherAccountGroup({ onReorderAccounts, ...props }: ListedGroupProps) {
       {overview.items.length > 0 && (
         <SidebarStack className={css.SpacesStack}>
           {overview.items.map((item) => {
-            if (typeof item === 'string') return spaceTile(item);
+            if (typeof item === 'string') {
+              return (
+                <RailSlot key={item} pin={item}>
+                  {spaceTile(item)}
+                </RailSlot>
+              );
+            }
             const folderSpaces = item.content
               .map((spaceId) => byId.get(spaceId))
               .filter((space): space is NonNullable<typeof space> => !!space);
             return (
-              <OtherFolder
-                key={item.id}
-                folder={item}
-                spaces={folderSpaces}
-                picture={picture}
-                unread={overview.unreadOfAll(item.content)}
-                opened={openedFolders.has(item.id)}
-                onToggle={toggleFolder}
-              >
-                {item.content.map(spaceTile)}
-              </OtherFolder>
+              <Fragment key={item.id}>
+                <RailSlot>
+                  <OtherFolder
+                    folder={item}
+                    spaces={folderSpaces}
+                    picture={picture}
+                    unread={overview.unreadOfAll(item.content)}
+                    opened={openedFolders.has(item.id)}
+                    onToggle={toggleFolder}
+                  >
+                    {item.content.map((spaceId) => spaceTile(spaceId))}
+                  </OtherFolder>
+                </RailSlot>
+                {item.content
+                  .filter((spaceId) => pins.has(spaceId))
+                  .map((spaceId) => (
+                    <RailSlot key={spaceId} pin={spaceId} standIn>
+                      {spaceTile(spaceId, `pinned:${spaceId}`)}
+                    </RailSlot>
+                  ))}
+              </Fragment>
             );
           })}
         </SidebarStack>
       )}
-      <SidebarStack className={css.AddStack}>
-        <CreateTab account={account} />
-      </SidebarStack>
+      <RailSlot flush>
+        <SidebarStack className={css.AddStack}>
+          <CreateTab account={account} />
+        </SidebarStack>
+      </RailSlot>
     </AccountGroup>
   );
 }
@@ -570,10 +645,7 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
     const element = scrollRef.current;
     if (!element) return undefined;
     return combine(
-      autoScrollForElements({
-        element,
-        canScroll: ({ source }) => isAccountDrag(source.data),
-      }),
+      autoScrollForElements({ element, canScroll: ({ source }) => isAccountDrag(source.data) }),
       monitorForElements({
         canMonitor: ({ source }) => isAccountDrag(source.data),
         onDrop: ({ source, location }) => {

@@ -114,7 +114,7 @@ const run = async (context, page) => {
   const shed = await b.createRoom({ name: 'Morgan Shed', preset: 'public_chat' });
   await b.setState(yard, 'm.space.child', shed, { via: [b.server] });
   // A space inside it that the second account keeps on its rail, so its
-  // menu offers Unpin.
+  // menu offers Remove from Sidebar.
   const porch = await b.createRoom({
     name: 'Morgan Porch',
     preset: 'public_chat',
@@ -249,7 +249,14 @@ const run = async (context, page) => {
     // The menu of another account's space has the entries of the open
     // account's own space menu, in the same order; those that need the
     // account on the screen open the space there first, then do what they say.
-    const names = ['Mark as Read', 'Unpin', 'Invite', 'Copy Link', 'Space Settings'];
+    const names = [
+      'Mark as Read',
+      'Pin',
+      'Remove from Sidebar',
+      'Invite',
+      'Copy Link',
+      'Space Settings',
+    ];
     const entries = async () => {
       await page.getByRole('button', { name: 'Copy Link', exact: true }).waitFor(PATIENCE);
       const found = (
@@ -311,18 +318,18 @@ const run = async (context, page) => {
     await prompt.getByRole('button').click(PATIENCE);
     await prompt.waitFor({ state: 'detached', ...PATIENCE });
 
-    // Unpin: taken off that account's rail at once, as that account, without
-    // leaving the one on the screen; a second Unpin while the first is on
+    // Remove from Sidebar: taken off that account's rail at once, as that
+    // account, without leaving the one on the screen; a second one while the first is on
     // its way builds on it, and both stay off. The second save is not even
     // sent while the first is on its way: two saves at once could reach the
     // homeserver in the other order, and the first would bring a space back.
     await openAs(a.userId);
     await page.evaluate(() => Reflect.get(window, 'switchHold')('account.setData'));
     await tileOf(b, porch).click({ button: 'right', ...PATIENCE });
-    await page.getByRole('button', { name: 'Unpin', exact: true }).click(PATIENCE);
+    await page.getByRole('button', { name: 'Remove from Sidebar', exact: true }).click(PATIENCE);
     await tileOf(b, porch).waitFor({ state: 'detached', ...PATIENCE });
     await tileOf(b, deck).click({ button: 'right', ...PATIENCE });
-    await page.getByRole('button', { name: 'Unpin', exact: true }).click(PATIENCE);
+    await page.getByRole('button', { name: 'Remove from Sidebar', exact: true }).click(PATIENCE);
     await tileOf(b, deck).waitFor({ state: 'detached', ...PATIENCE });
     await page.waitForTimeout(1500);
     assert.equal(

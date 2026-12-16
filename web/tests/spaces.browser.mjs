@@ -236,7 +236,7 @@ const run = async (page) => {
   // A space below it is pinned to the sidebar from its row.
   const enginesCard = lobby.locator(`[data-testid="lobby-space"][data-lobby-id="${enginesSpace}"]`);
   await button('More options', enginesCard).click();
-  await menuItem('Pin to Sidebar').click();
+  await menuItem('Add to Sidebar').click();
   await page.locator(`button[data-id="${enginesSpace}"]`).waitFor(PATIENCE);
   await eventually(async () => {
     const content = await me.getAccountData('in.cinny.spaces').catch(() => undefined);

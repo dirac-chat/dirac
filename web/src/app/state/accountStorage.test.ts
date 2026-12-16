@@ -40,3 +40,24 @@ test('a removed account leaves none of its closed sections, nor the mark that th
   putBack();
   assert.equal(store.getItem(`closedNavCategoriesMerged${account}`), 'true');
 });
+
+test("a removed account leaves no spaces pinned on the rail, and the others' stay", async () => {
+  const { takeAccountStorage, readAccountStorage, dropAccountStorage } = await import(
+    './accountStorage'
+  );
+  const account = '@gone:example.org';
+  const other = '@stays:example.org';
+  const store = storage({
+    [`railPinnedSpaces${account}`]: '["!garden:example.org"]',
+    [`railPinnedSpaces${other}`]: '["!harbor:example.org"]',
+  });
+  const putBack = takeAccountStorage(account, store);
+  assert.equal(store.getItem(`railPinnedSpaces${account}`), null);
+  assert.equal(store.getItem(`railPinnedSpaces${other}`), '["!harbor:example.org"]');
+  putBack();
+  assert.equal(store.getItem(`railPinnedSpaces${account}`), '["!garden:example.org"]');
+  // The removal the backend finishes later drops it too.
+  dropAccountStorage(account, readAccountStorage(account, store), store);
+  assert.equal(store.getItem(`railPinnedSpaces${account}`), null);
+  assert.equal(store.getItem(`railPinnedSpaces${other}`), '["!harbor:example.org"]');
+});

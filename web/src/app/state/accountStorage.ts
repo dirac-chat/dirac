@@ -28,6 +28,8 @@ export const accountStorageKeys = (account: string): string[] =>
     'closedLobbyCategories',
     'navToActivePath',
     'openedSidebarFolder',
+    // The spaces it keeps on the rail while collapsed (`railPins`).
+    'railPinnedSpaces',
     'callPreferences',
     'hiddenMedia',
     'roomNotificationOverrides',

@@ -30,6 +30,12 @@ export type AccountOverview = {
   home: Unread | undefined;
   /** Everything of the account: what a collapsed group shows. */
   all: Unread | undefined;
+  /**
+   * Everything of the account but what is in the spaces `shown` (and their
+   * subspaces), each room once: what the picture of a collapsed group shows
+   * beside its pinned spaces, which show their own.
+   */
+  allBut: (shown: readonly string[]) => Unread | undefined;
   /** The rooms Home holds, for marking them read. */
   homeRooms: string[];
   /** The rooms in a space and its subspaces, for marking them read. */
@@ -81,6 +87,7 @@ export const accountOverview = (
 
   const chatIds = new Set(chatRooms);
   const orphans = new Set(orphanSpaces);
+  const all = withInvites(aggregateNotificationUnread(chatRooms, roomToUnread), invites);
   return {
     homeRooms,
     roomsIn: (spaceId) =>
@@ -100,7 +107,15 @@ export const accountOverview = (
     unreadOf: (roomId) => roomToUnread.get(roomId),
     isOrphan: (spaceId) => orphans.has(spaceId),
     home: withInvites(aggregateNotificationUnread(homeRooms, roomToUnread), invites),
-    all: withInvites(aggregateNotificationUnread(chatRooms, roomToUnread), invites),
+    all,
+    allBut: (shown) => {
+      if (shown.length === 0) return all;
+      const hidden = new Set(shown);
+      const rest = chatRooms.filter(
+        (id) => ![...allParents(roomToParents, id)].some((parent) => hidden.has(parent))
+      );
+      return withInvites(aggregateNotificationUnread(rest, roomToUnread), invites);
+    },
   };
 };
 

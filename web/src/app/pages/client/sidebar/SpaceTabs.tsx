@@ -1,4 +1,5 @@
 import React, {
+  Fragment,
   MouseEventHandler,
   ReactNode,
   RefObject,
@@ -103,6 +104,8 @@ import { PopOut } from '../../../components/popout';
 import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
 import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
 import { InviteUserPrompt } from '../../../components/invite-user-prompt';
+import { PinMenuItem, RemoveFromSidebarMenuItem } from './OtherAccountTiles';
+import { RailSlot, useRailGroup } from './RailSlot';
 import * as railCss from './AccountRail.css';
 
 type SpaceMenuProps = {
@@ -119,6 +122,7 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
     const permissions = useOwnPermissions(useRoomDetails(room.roomId));
     const canInvite = permissions.action('invite');
     const openSpaceSettings = useOpenSpaceSettings();
+    const { pinned, togglePin } = useRailGroup();
 
     const [invitePrompt, setInvitePrompt] = useState(false);
 
@@ -182,17 +186,18 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(
             radii="300"
             disabled={!unread}
           />
-          {onUnpin && (
-            <MenuItem
+          {togglePin && (
+            <PinMenuItem
+              pinned={pinned.has(room.roomId)}
               size={mobile ? '400' : '300'}
-              radii="300"
-              onClick={handleUnpin}
-              after={<Icon size="100" src={Icons.Pin} />}
-            >
-              <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-                Unpin
-              </Text>
-            </MenuItem>
+              onClick={() => {
+                requestClose();
+                togglePin(room.roomId);
+              }}
+            />
+          )}
+          {onUnpin && (
+            <RemoveFromSidebarMenuItem size={mobile ? '400' : '300'} onClick={handleUnpin} />
           )}
         </Box>
         <Line variant="Surface" size="300" />
@@ -275,7 +280,8 @@ const useDraggableItem = (
   item: SidebarDraggable,
   targetRef: RefObject<HTMLElement | null>,
   onDragging: (item?: SidebarDraggable) => void,
-  dragHandleRef?: RefObject<HTMLElement | null>
+  dragHandleRef?: RefObject<HTMLElement | null>,
+  off = false
 ): boolean => {
   const [dragging, setDragging] = useState(false);
 
@@ -283,7 +289,7 @@ const useDraggableItem = (
     const target = targetRef.current;
     const dragHandle = dragHandleRef?.current ?? undefined;
 
-    return !target
+    return !target || off
       ? undefined
       : draggable({
           element: target,
@@ -299,7 +305,7 @@ const useDraggableItem = (
             onDragging?.(undefined);
           },
         });
-  }, [targetRef, dragHandleRef, item, onDragging]);
+  }, [targetRef, dragHandleRef, item, onDragging, off]);
 
   return dragging;
 };
@@ -434,6 +440,8 @@ type SpaceTabProps = {
   onDragging: (dragItem?: SidebarDraggable) => void;
   disabled?: boolean;
   onUnpin?: (roomId: string) => void;
+  /** A pinned space of a folder, shown in its place while collapsed. */
+  standIn?: boolean;
 };
 function SpaceTabView({
   space,
@@ -443,7 +451,10 @@ function SpaceTabView({
   onDragging,
   disabled,
   onUnpin,
+  standIn,
 }: Omit<SpaceTabProps, 'spaceId'> & { space: RoomSummary }) {
+  // Collapsed, the group shows only its pinned spaces: none is dragged.
+  const still = useRailGroup().collapsed || !!standIn;
   const rooms = useRooms();
   const targetRef = useRef<HTMLButtonElement | null>(null);
   const roomToParents = useAtomValue(roomToParentsAtom);
@@ -468,11 +479,11 @@ function SpaceTabView({
     [folder, space]
   );
 
-  const dragging = useDraggableItem(spaceDraggable, targetRef, onDragging);
+  const dragging = useDraggableItem(spaceDraggable, targetRef, onDragging, undefined, still);
   const dropState = useDropTarget(spaceDraggable, targetRef);
   const touchKey = touchKeyOf(spaceDraggable);
   const touch = useTouchDrag(TOUCH_SCOPE, touchKey);
-  const dropType = dropState?.type ?? touch.drop;
+  const dropType = still ? undefined : dropState?.type ?? touch.drop;
 
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
@@ -500,11 +511,12 @@ function SpaceTabView({
       aria-label={space.name}
       aria-disabled={disabled || touch.lifted}
       data-drag-source={dragging || touch.lifted}
-      {...touchItem(TOUCH_SCOPE, touchKey)}
+      {...(still ? {} : touchItem(TOUCH_SCOPE, touchKey))}
       data-drop-child={dropType === 'make-child'}
       data-drop-above={dropType === 'reorder-above'}
       data-drop-below={dropType === 'reorder-below'}
       data-inside-folder={!!folder}
+      data-pinned-stand-in={standIn || undefined}
       onClick={disabled ? undefined : onClick}
       onContextMenu={handleContextMenu}
     >
@@ -904,6 +916,7 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
   });
 
   const selectedSpaceId = useSelectedSpace();
+  const { pinned } = useRailGroup();
 
   const handleSpaceClick: MouseEventHandler<HTMLButtonElement> = (evt) => {
     const target = evt.currentTarget;
@@ -951,30 +964,25 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
       <SidebarStack className={embedded ? railCss.SpacesStack : undefined}>
         {sidebarItems.map((item) => {
           if (typeof item === 'object') {
-            if (openedFolder.has(item.id)) {
-              return (
-                <OpenedSpaceFolder key={item.id} folder={item} onClose={handleFolderToggle}>
-                  {item.content.map((sId) => (
-                    <SpaceTab
-                      key={sId}
-                      spaceId={sId}
-                      selected={sId === selectedSpaceId}
-                      onClick={handleSpaceClick}
-                      folder={item}
-                      onDragging={setDraggingItem}
-                      disabled={
-                        typeof draggingItem === 'object' ? draggingItem.spaceId === sId : false
-                      }
-                      onUnpin={orphanSpaces.includes(sId) ? undefined : handleUnpin}
-                    />
-                  ))}
-                </OpenedSpaceFolder>
-              );
-            }
-
-            return (
+            const folder = openedFolder.has(item.id) ? (
+              <OpenedSpaceFolder folder={item} onClose={handleFolderToggle}>
+                {item.content.map((sId) => (
+                  <SpaceTab
+                    key={sId}
+                    spaceId={sId}
+                    selected={sId === selectedSpaceId}
+                    onClick={handleSpaceClick}
+                    folder={item}
+                    onDragging={setDraggingItem}
+                    disabled={
+                      typeof draggingItem === 'object' ? draggingItem.spaceId === sId : false
+                    }
+                    onUnpin={orphanSpaces.includes(sId) ? undefined : handleUnpin}
+                  />
+                ))}
+              </OpenedSpaceFolder>
+            ) : (
               <ClosedSpaceFolder
-                key={item.id}
                 folder={item}
                 selected={!!selectedSpaceId && item.content.includes(selectedSpaceId)}
                 onOpen={handleFolderToggle}
@@ -984,18 +992,39 @@ export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
                 }
               />
             );
+            // Its pinned spaces stand in for it while the group is collapsed.
+            return (
+              <Fragment key={item.id}>
+                <RailSlot>{folder}</RailSlot>
+                {item.content
+                  .filter((sId) => pinned.has(sId))
+                  .map((sId) => (
+                    <RailSlot key={sId} pin={sId} standIn>
+                      <SpaceTab
+                        spaceId={sId}
+                        selected={sId === selectedSpaceId}
+                        onClick={handleSpaceClick}
+                        onDragging={setDraggingItem}
+                        onUnpin={orphanSpaces.includes(sId) ? undefined : handleUnpin}
+                        standIn
+                      />
+                    </RailSlot>
+                  ))}
+              </Fragment>
+            );
           }
 
           return (
-            <SpaceTab
-              key={item}
-              spaceId={item}
-              selected={item === selectedSpaceId}
-              onClick={handleSpaceClick}
-              onDragging={setDraggingItem}
-              disabled={typeof draggingItem === 'string' ? draggingItem === item : false}
-              onUnpin={orphanSpaces.includes(item) ? undefined : handleUnpin}
-            />
+            <RailSlot key={item} pin={item}>
+              <SpaceTab
+                spaceId={item}
+                selected={item === selectedSpaceId}
+                onClick={handleSpaceClick}
+                onDragging={setDraggingItem}
+                disabled={typeof draggingItem === 'string' ? draggingItem === item : false}
+                onUnpin={orphanSpaces.includes(item) ? undefined : handleUnpin}
+              />
+            </RailSlot>
           );
         })}
       </SidebarStack>

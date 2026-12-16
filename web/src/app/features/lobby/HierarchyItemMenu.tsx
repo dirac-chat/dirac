@@ -287,7 +287,7 @@ export function HierarchyItemMenu({
                         }}
                       >
                         <Text as="span" size="T300" truncate>
-                          {pinned ? 'Unpin from Sidebar' : 'Pin to Sidebar'}
+                          {pinned ? 'Remove from Sidebar' : 'Add to Sidebar'}
                         </Text>
                       </MenuItem>
                     )}

@@ -129,6 +129,47 @@ export function ReorderAccountsMenuItem({
   );
 }
 
+type MenuEntryProps = {
+  size: '300' | '400';
+  onClick: () => void;
+};
+
+/**
+ * Pin keeps a space on the rail while its account is collapsed, on this
+ * device; Unpin lets it collapse with the rest.
+ */
+export function PinMenuItem({ pinned, size, onClick }: MenuEntryProps & { pinned: boolean }) {
+  return (
+    <MenuItem
+      size={size}
+      radii="300"
+      onClick={onClick}
+      aria-pressed={pinned}
+      after={<Icon size="100" src={Icons.Pin} filled={pinned} />}
+    >
+      <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+        {pinned ? 'Unpin' : 'Pin'}
+      </Text>
+    </MenuItem>
+  );
+}
+
+/** Takes a subspace off the rail; it stays in its space. */
+export function RemoveFromSidebarMenuItem({ size, onClick }: MenuEntryProps) {
+  return (
+    <MenuItem
+      size={size}
+      radii="300"
+      onClick={onClick}
+      after={<Icon size="100" src={Icons.Minus} />}
+    >
+      <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+        Remove from Sidebar
+      </Text>
+    </MenuItem>
+  );
+}
+
 type TileMenuProps = {
   /** The rooms "Mark as Read" marks. */
   rooms: string[];
@@ -177,6 +218,9 @@ export function OtherTileMenu({
 export type SpaceMenuActions = {
   /** Takes the space out of the rail, as that account; absent where it cannot be. */
   unpin?: () => void;
+  /** Whether the space stays on the rail while its account is collapsed. */
+  pinned: boolean;
+  togglePin: () => void;
   invite: () => void;
   settings: () => void;
 };
@@ -228,18 +272,8 @@ export function OtherSpaceMenu({
           radii="300"
           aria-disabled={!unread}
         />
-        {actions.unpin && (
-          <MenuItem
-            size={size}
-            radii="300"
-            onClick={then(actions.unpin)}
-            after={<Icon size="100" src={Icons.Pin} />}
-          >
-            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-              Unpin
-            </Text>
-          </MenuItem>
-        )}
+        <PinMenuItem pinned={actions.pinned} size={size} onClick={then(actions.togglePin)} />
+        {actions.unpin && <RemoveFromSidebarMenuItem size={size} onClick={then(actions.unpin)} />}
       </Box>
       <Line variant="Surface" size="300" />
       <Box direction="Column" gap="100" style={{ padding }}>

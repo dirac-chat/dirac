@@ -102,8 +102,69 @@ export const Divider = style({
 });
 
 export const SpacesStack = style({
+  // The items' own slots keep them apart (`Slot`), so that one slid shut
+  // leaves no gap.
+  gap: 0,
   paddingTop: toRem(4),
   paddingBottom: 0,
+});
+
+// One item of a group, which slides shut when the group is collapsed unless
+// it holds a pinned space (`RailSlot`).
+export const Slot = style({
+  display: 'grid',
+  gridTemplateRows: '0fr',
+  width: '100%',
+  selectors: {
+    '&[data-shown=true]': {
+      gridTemplateRows: '1fr',
+    },
+    '&[data-animate=true]': {
+      transition: `grid-template-rows ${slide}`,
+    },
+  },
+  '@media': {
+    [reducedMotion]: {
+      transition: 'none',
+    },
+  },
+});
+
+export const SlotInner = style({
+  minHeight: 0,
+  overflow: 'hidden',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  // Wider than the group, so that what stands out of a tile (its badge, the
+  // mark of the open space) is not cut off.
+  margin: `0 ${toRem(-16)}`,
+  padding: `${config.space.S300} ${toRem(16)} 0`,
+  // Its margins reach over its neighbors: only its tiles take touches.
+  pointerEvents: 'none',
+  selectors: {
+    [`${Slot}:first-child > &, ${Slot}[data-flush=true] > &`]: {
+      paddingTop: toRem(6),
+      marginTop: toRem(-6),
+    },
+    // Shut, it takes no room at all, its room above included.
+    [`${Slot}[data-shown=false] > &`]: {
+      paddingTop: 0,
+      marginTop: 0,
+    },
+    [`${Slot}[data-animate=true] > &`]: {
+      transition: `padding-top ${slide}, margin-top ${slide}`,
+    },
+  },
+  '@media': {
+    [reducedMotion]: {
+      transition: 'none',
+    },
+  },
+});
+
+globalStyle(`${SlotInner} > *`, {
+  pointerEvents: 'auto',
 });
 
 export const AddStack = style({

@@ -90,3 +90,19 @@ test('a space whose own space is in another space is not on the rail', async () 
   const overview = accountOverview(rooms, spaces, undefined);
   assert.ok(!spacesOf(overview.items).includes(sub.roomId));
 });
+
+test('a collapsed picture counts all but its pinned spaces, a room in two spaces once', async () => {
+  const { accountOverview } = await load();
+  const overview = accountOverview(rooms, spaces, undefined);
+  assert.equal(overview.all?.total, 16);
+  assert.deepEqual(overview.allBut([]), overview.all);
+  // The gym shows its routes and the room it shares with the club.
+  assert.equal(overview.allBut([gym.roomId])?.total, 12);
+  assert.equal(overview.allBut([club.roomId])?.total, 13);
+  // Both pinned: direct chats, rooms in no space and the invite are left.
+  const rest = overview.allBut([club.roomId, gym.roomId]);
+  assert.equal(rest?.total, 10);
+  assert.equal(rest?.highlight, 5);
+  // A pinned space that is gone counts nothing away.
+  assert.equal(overview.allBut(['!left:example.org'])?.total, 16);
+});
