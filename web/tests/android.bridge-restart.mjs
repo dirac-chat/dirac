@@ -261,6 +261,10 @@ const look = (page) =>
       timeline: !!document.querySelector('[data-testid="timeline"]'),
       canSend: text.includes('Send a message'),
       draftOnly: text.includes('Write a draft'),
+      // The room's own messages, which show also with a draft in the composer.
+      messages:
+        document.querySelector('[data-testid="timeline"]')?.textContent?.includes(' line ') ??
+        false,
       banner: document.body.innerText.includes('has not loaded yet'),
       roomRows: document.querySelectorAll('[data-room-id]').length,
       faultDone: /** @type {any} */ (window).__linkFault?.done ?? false,
@@ -399,7 +403,10 @@ for (const fault of FAULTS) {
   const text = await copyDiagnostics(page);
   writeFileSync(`${shots}/${fault}-diagnostics.json`, text);
   const verdicts = [...String(text).matchAll(/"verdict":\s*"([a-z]+)"/g)].map((m) => m[1]);
-  // The banner stays on Home too; Restart from there.
+  // Back from the settings to the stuck room, where the banner is.
+  await page.keyboard.press('Escape').catch(() => undefined);
+  await open(stuck);
+  await banner().waitFor({ timeout: 20_000 });
   const before = pid();
   await banner().getByRole('button', { name: 'Restart' }).click();
   await until('a new process', () => (pid() && pid() !== before ? true : undefined), 30_000);
@@ -407,7 +414,14 @@ for (const fault of FAULTS) {
   await page.locator('[data-room-id]').first().waitFor({ timeout: PATIENCE });
   const restarted = Date.now();
   await open(stuck);
-  const opened = await loaded(stuck, 30_000).then(
+  const opened = await until(
+    'the room after the restart',
+    async () => {
+      const seen = await look(page);
+      return seen.hash.includes(stuck) && seen.messages && !seen.draftOnly ? seen : undefined;
+    },
+    30_000
+  ).then(
     () => Date.now() - restarted,
     () => undefined
   );
@@ -416,6 +430,7 @@ for (const fault of FAULTS) {
     .innerText()
     .then((shown) => shown.includes(draft))
     .catch(() => false);
+  await page.screenshot({ path: `${shots}/${fault}-after.png` }).catch(() => undefined);
   const result = { bannerMs, verdict: verdicts.at(-1), opened, kept };
   results[fault] = result;
   log(`fault ${fault}:`, JSON.stringify(result));
