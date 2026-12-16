@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.9] - 2026-12-16
+
 - In browser tabs of the desktop app and of a Dirac server, links to X (Twitter) posts and profiles show the same card as in the desktop app, with the post's text, pictures and video, instead of the homeserver's preview, which could garble emoji and quotation marks. The tab still connects only to the app or the server, which asks FxTwitter for the post and fetches its pictures and video for it.
 
 ## [v2.0.0-alpha.8] - 2026-12-15
