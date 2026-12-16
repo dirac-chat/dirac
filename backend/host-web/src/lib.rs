@@ -1150,6 +1150,7 @@ impl Worker {
                             if let Err(error) = app.accounts_stream(&emitter).await {
                                 emitter.end(error);
                             }
+                            emitter.connection().sub_finished(id);
                         });
                         conn.add_sub(id, task);
                     }

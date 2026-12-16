@@ -3,7 +3,7 @@
 //! request IDs and its own open streams over the shared backend.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     pin::Pin,
     sync::{
@@ -33,9 +33,17 @@ pub type Sink = Arc<dyn Fn(Down) + Send + Sync>;
 #[cfg(target_family = "wasm")]
 pub type Sink = Arc<dyn Fn(Down)>;
 
+/// The tasks that feed this connection's subscriptions.
+#[derive(Default)]
+struct Subs {
+    open: HashMap<u32, JoinHandle<()>>,
+    /// Subscriptions whose task was over before it was registered.
+    finished_early: HashSet<u32>,
+}
+
 pub struct Connection {
     sink: Sink,
-    subs: Mutex<HashMap<u32, JoinHandle<()>>>,
+    subs: Mutex<Subs>,
     /// The questions put to this UI that wait for an answer, by ID. None
     /// once the connection is closed: nobody can answer any more, and a
     /// question asked then fails at once.
@@ -47,7 +55,7 @@ impl Connection {
     pub fn new(sink: Sink) -> Arc<Self> {
         Arc::new(Self {
             sink,
-            subs: Mutex::new(HashMap::new()),
+            subs: Mutex::new(Subs::default()),
             asks: Mutex::new(Some(HashMap::new())),
             next_ask: AtomicU32::new(1),
         })
@@ -81,24 +89,49 @@ impl Connection {
     /// Registers the task that feeds a subscription. A subscription ID that
     /// is still open is replaced.
     pub fn add_sub(&self, id: u32, task: JoinHandle<()>) {
-        if let Some(old) = self.subs.lock().unwrap().insert(id, task) {
+        let mut subs = self.subs.lock().unwrap();
+        // Already over (`sub_finished`): nothing to keep.
+        if subs.finished_early.remove(&id) {
+            return;
+        }
+        if let Some(old) = subs.open.insert(id, task) {
             old.abort();
         }
     }
 
     pub fn remove_sub(&self, id: u32) {
-        if let Some(task) = self.subs.lock().unwrap().remove(&id) {
+        if let Some(task) = self.subs.lock().unwrap().open.remove(&id) {
             task.abort();
         }
+    }
+
+    /// The task of a subscription is over, after it ended the stream or
+    /// when it had nothing more to send: the connection lets go of it. Each
+    /// task registered with [`Self::add_sub`] says so as it returns, which
+    /// may be before it is registered.
+    pub fn sub_finished(&self, id: u32) {
+        let mut subs = self.subs.lock().unwrap();
+        if subs.open.remove(&id).is_none() {
+            subs.finished_early.insert(id);
+        }
+    }
+
+    /// How many subscriptions have a task the connection holds.
+    #[cfg(test)]
+    fn subs_held(&self) -> usize {
+        self.subs.lock().unwrap().open.len()
     }
 
     /// Closes every stream, when the UI went away. Questions still open are
     /// given up, and so is any a command asks from now on: the commands
     /// waiting on them fail `cancelled` and let go of what they hold.
     pub fn close(&self) {
-        for (_, task) in self.subs.lock().unwrap().drain() {
+        let mut subs = self.subs.lock().unwrap();
+        for (_, task) in subs.open.drain() {
             task.abort();
         }
+        subs.finished_early.clear();
+        drop(subs);
         // Dropping the senders wakes every command waiting for an answer.
         self.asks.lock().unwrap().take();
     }
@@ -411,6 +444,42 @@ mod tests {
             let _ = sent.send(down);
         }));
         (conn, received)
+    }
+
+    #[tokio::test]
+    async fn a_subscription_whose_task_is_over_is_let_go_of() {
+        let (conn, _received) = connection();
+        // Registered, then over.
+        let (go, wait) = oneshot::channel::<()>();
+        let task = {
+            let conn = conn.clone();
+            tokio::spawn(async move {
+                let _ = wait.await;
+                conn.sub_finished(1);
+            })
+        };
+        conn.add_sub(1, task);
+        assert_eq!(conn.subs_held(), 1);
+        go.send(()).unwrap();
+        while conn.subs_held() != 0 {
+            tokio::task::yield_now().await;
+        }
+        // Over before it was registered.
+        let task = {
+            let conn = conn.clone();
+            tokio::spawn(async move { conn.sub_finished(2) })
+        };
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        conn.add_sub(2, task);
+        assert_eq!(conn.subs_held(), 0);
+        // One still running stays until it is closed.
+        conn.add_sub(3, tokio::spawn(std::future::pending()));
+        assert_eq!(conn.subs_held(), 1);
+        conn.remove_sub(3);
+        assert_eq!(conn.subs_held(), 0);
+        assert!(conn.subs.lock().unwrap().finished_early.is_empty());
     }
 
     #[tokio::test]

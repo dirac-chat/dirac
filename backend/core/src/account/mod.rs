@@ -1362,6 +1362,8 @@ impl AccountBackend {
             if let Err(error) = inner.stream(subscribe, &emitter, &bound).await {
                 emitter.end(error);
             }
+            // Ended or done: the connection holds nothing more for it.
+            emitter.connection().sub_finished(id);
         });
         conn.add_sub(id, task);
     }
