@@ -568,6 +568,20 @@ object DiracNotifications {
     synchronized(tapLock) { tapListener = listener }
   }
 
+  /**
+   * Starts the app anew: its launch activity in a new task, and this process
+   * ends, backend included. For a window whose way to the backend stopped
+   * answering (the webview's looper let go of it, which only a new process
+   * mends); the user asked for it.
+   */
+  @JvmStatic
+  fun restartApp(context: Context) {
+    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return
+    val component = launch.component ?: return
+    context.startActivity(Intent.makeRestartActivityTask(component))
+    Runtime.getRuntime().exit(0)
+  }
+
   /** Whether one of the app's activities is on screen now. */
   @JvmStatic
   fun foreground(): Boolean {

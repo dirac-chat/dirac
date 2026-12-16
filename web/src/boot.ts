@@ -30,7 +30,25 @@ const reloadedOnce = (): boolean => {
 
 const waited = showStartWaitNotice();
 
+/**
+ * In the app, what the page kept across a restart it asked for
+ * (`carryOverAndRestart`) goes where the reload's carry is read
+ * (`restoreCarriedOver`). Waits a moment at most.
+ */
+const takeRestartCarry = async (): Promise<void> => {
+  if (!(window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  const carry = await Promise.race([
+    invoke<string | null>('plugin:dirac-host-tauri|take_carry').catch(() => null),
+    new Promise<null>((resolve) => {
+      setTimeout(() => resolve(null), 1_000);
+    }),
+  ]);
+  if (carry) sessionStorage.setItem('dirac.updateCarry', carry);
+};
+
 installPageStorage()
+  .then(takeRestartCarry)
   .catch((error: unknown) => {
     // eslint-disable-next-line no-console
     console.warn('Dirac keeps what the page saves in the webview this time', error);

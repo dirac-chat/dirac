@@ -7,6 +7,9 @@ import { useReturnsFromAway } from '../../hooks/useReturnsFromAway';
 import { useServerLost } from '../../state/serverConnection';
 import { desktopTabHost } from '../../../backend/serverHost';
 import { onPageStorageWriteProblem, pageStorageWriteProblem } from '../../../backend/pageStorage';
+import { bridgeFault, onBridgeFault } from '../../../backend/bridgeHealth';
+import { carryOverAndRestart } from '../../state/updateCarry';
+import { isAndroid } from '../../utils/user-agent';
 
 /**
  * How long the sync must have been stopped before the banner says so. A
@@ -83,6 +86,23 @@ export function SyncStatus() {
   // what they show stays as it is, and this says why it does not fill in.
   const replica = useReplica();
   const silent = useSyncExternalStore(replica.onSilent, replica.silent);
+  // The app's check found its way to the backend dead (`TauriTransport.check`):
+  // asking again cannot help, a restart does.
+  const fault = useSyncExternalStore(onBridgeFault, bridgeFault, () => undefined);
+  const stopped = (
+    <TopBanner
+      variant="Critical"
+      data-testid="bridge-stopped"
+      action={{
+        label: 'Restart',
+        onClick: () => {
+          carryOverAndRestart(isAndroid() || fault === 'nothing');
+        },
+      }}
+    >
+      Dirac stopped responding to this screen.
+    </TopBanner>
+  );
   const notLoaded = (
     <TopBanner
       variant="Warning"
@@ -100,6 +120,8 @@ export function SyncStatus() {
       </TopBanner>
     );
   }
+
+  if (fault) return stopped;
 
   if (serverLost) {
     return (

@@ -174,6 +174,21 @@ impl Output for Android {
     }
 }
 
+/// Starts the app anew (`DiracNotifications.restartApp`): the window's way
+/// to the backend stopped answering. Called on a thread of its own, not on
+/// the looper that stopped.
+pub fn restart_app() -> Result<(), String> {
+    call(|env, class, context| {
+        env.call_static_method(
+            class,
+            jni_str!("restartApp"),
+            jni_sig!("(Landroid/content/Context;)V"),
+            &[JValue::Object(context)],
+        )?;
+        Ok(())
+    })
+}
+
 /// Puts pictures that came after the post into it. The message is listed
 /// already and its acknowledgement does not wait for this; a change Android
 /// did not take is made again on what it lists then.

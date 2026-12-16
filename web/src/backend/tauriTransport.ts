@@ -2,6 +2,8 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { isHostFile } from './hostFile';
 import type { Transport } from './client';
 import type { Down, FileRef, Up } from './protocol.gen';
+import { diagnostics } from '../app/utils/diagnostics';
+import { type BridgeFault, setBridgeFault } from './bridgeHealth';
 
 /**
  * The transport of the desktop and mobile apps. The backend runs natively in
@@ -117,7 +119,31 @@ export const nativeHostAvailable = (): boolean =>
 export type TauriTransportOptions = {
   /** Called when the backend could not start or the window could not attach. */
   onFatal?: (error: string) => void;
+  /** Tests: the calls into the app, and the channel its messages come by. */
+  invoke?: Invoke;
+  channel?: () => { onmessage: (batch: Down[]) => void };
+  /** Tests: how long the check waits for each answer. */
+  checkMs?: number;
 };
+
+/** How long `check` waits for an answer to its call and for its echo. */
+const CHECK_MS = 10_000;
+
+/** What `promise` gives, or `undefined` after `ms` or when it fails. */
+const within = <T>(promise: Promise<T>, ms: number): Promise<T | undefined> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      }
+    );
+  });
 
 export class TauriTransport implements Transport {
   onMessage: (down: Down) => void;
@@ -129,13 +155,92 @@ export class TauriTransport implements Transport {
   /** The number the backend gave this page's connection. */
   private readonly connected: Promise<number>;
 
+  private readonly call: Invoke;
+
+  private readonly checkMs: number;
+
+  /** When the `send` call under way began, while it has no answer. */
+  private sendingSince: number | undefined;
+
+  /** The number of the last check's echo; one check runs at a time. */
+  private probes = 0;
+
+  private checking = false;
+
+  private echoed: ((number: number) => void) | undefined;
+
   constructor(options: TauriTransportOptions = {}) {
     this.onMessage = () => undefined;
-    const channel = new Channel<Down[]>();
-    channel.onmessage = (batch) => batch.forEach((down) => this.onMessage(down));
+    this.call = options.invoke ?? invoke;
+    this.checkMs = options.checkMs ?? CHECK_MS;
+    const channel = options.channel?.() ?? new Channel<Down[]>();
+    channel.onmessage = (batch) =>
+      batch.forEach((down) => {
+        if (down.t === 'event' && down.kind === 'link.echo') this.echoed?.(Number(down.data));
+        else this.onMessage(down);
+      });
     // Connecting again, after a reload, closes what the page had open before.
-    this.connected = invoke<number>(`${PLUGIN}|connect`, { channel });
+    this.connected = this.call<number>(`${PLUGIN}|connect`, { channel });
     this.connected.catch((error) => options.onFatal?.(String(error)));
+  }
+
+  /**
+   * Looks at the way to the backend when a stream waited long for its first
+   * answer, and only records what it finds: whether a call's answer comes
+   * back, whether the channel still brings messages (an echo of the app's
+   * own, past the backend's work), and how long a `send` has gone
+   * unanswered. One line in the diagnostics names what is dead; the banner
+   * offers a restart when it is the way and not the backend.
+   */
+  check(): void {
+    if (this.checking) return;
+    this.checking = true;
+    this.probe()
+      .then(({ verdict, ...seen }) => {
+        diagnostics.note('link-check', { verdict, ...seen });
+        setBridgeFault(verdict === 'backend' ? undefined : verdict);
+      })
+      .finally(() => {
+        this.checking = false;
+      });
+  }
+
+  private async probe(): Promise<{
+    verdict: BridgeFault | 'backend';
+    answerMs?: number;
+    echoMs?: number;
+    sendWaitingMs?: number;
+  }> {
+    const since = Date.now();
+    this.probes += 1;
+    const number = this.probes;
+    const echo = new Promise<number>((resolve) => {
+      this.echoed = (heard) => {
+        if (heard === number) resolve(Date.now());
+      };
+    });
+    const connection = await within(this.connected, this.checkMs);
+    const answer =
+      connection === undefined
+        ? Promise.resolve(undefined)
+        : within(
+            this.call<void>(`${PLUGIN}|probe`, { connection, number }).then(() => Date.now()),
+            this.checkMs
+          );
+    const [answeredAt, echoedAt] = await Promise.all([answer, within(echo, this.checkMs)]);
+    this.echoed = undefined;
+    const sendWaitingMs =
+      this.sendingSince === undefined ? undefined : Date.now() - this.sendingSince;
+    let verdict: BridgeFault | 'backend' = 'backend';
+    if (answeredAt === undefined && echoedAt === undefined) verdict = 'nothing';
+    else if (echoedAt === undefined) verdict = 'channel';
+    else if (sendWaitingMs !== undefined && sendWaitingMs > this.checkMs) verdict = 'send';
+    return {
+      verdict,
+      answerMs: answeredAt === undefined ? undefined : answeredAt - since,
+      echoMs: echoedAt === undefined ? undefined : echoedAt - since,
+      sendWaitingMs,
+    };
   }
 
   send(up: Up): void {
@@ -172,12 +277,14 @@ export class TauriTransport implements Transport {
     while (this.queue.length > 0) {
       const messages = this.queue;
       this.queue = [];
+      this.sendingSince = Date.now();
       try {
         // eslint-disable-next-line no-await-in-loop
-        await invoke<void>(`${PLUGIN}|send`, { connection, messages });
+        await this.call<void>(`${PLUGIN}|send`, { connection, messages });
       } catch (error) {
         messages.forEach((up) => this.fail(up, String(error)));
       }
+      this.sendingSince = undefined;
     }
     this.flushing = false;
   }

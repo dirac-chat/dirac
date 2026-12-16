@@ -1,5 +1,5 @@
 [default]
-description = "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending."
+description = "Lets the window run the backend: talk to it, check that its answers still come, restart the app when they do not, hand it files, among them the files shared to the app, save files where the user picks or in the download folder, tell how the data on the device is kept, set aside data no key opens, and keep the page's storage and what it is sending."
 permissions = [
   "allow-connect",
   "allow-send",
@@ -19,4 +19,7 @@ permissions = [
   "allow-page-journal-part",
   "allow-page-journal-apply",
   "allow-page-journal-moved",
+  "allow-probe",
+  "allow-restart",
+  "allow-take-carry",
 ]

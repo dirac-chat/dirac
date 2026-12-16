@@ -116,8 +116,15 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
   const stalls = useSyncStalls(developerTools);
   const copyDiagnostics = async () => {
     // Copied without a wait elsewhere: a browser allows it only in the click.
+    // At most a moment: with the app's way to the page dead, the answer
+    // never comes, and the diagnostics are wanted most then.
     const lowered = androidNotifications()
-      ? await downgradedPushes().catch(() => undefined)
+      ? await Promise.race([
+          downgradedPushes().catch(() => undefined),
+          new Promise<undefined>((resolve) => {
+            setTimeout(() => resolve(undefined), 1_000);
+          }),
+        ])
       : undefined;
     setDiagnosticsCopied(await copyToClipboard(diagnosticsText(stalls.current, lowered)));
   };

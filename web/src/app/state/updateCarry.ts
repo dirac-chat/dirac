@@ -10,6 +10,7 @@
  * itself, and the reload waits until it has.
  */
 import { getDefaultStore } from 'jotai';
+import { invoke } from '@tauri-apps/api/core';
 import type { Descendant } from 'slate';
 import {
   roomIdToMsgDraftAtomFamily,
@@ -363,4 +364,36 @@ export async function carryOverAndReload() {
     // Without session storage the reload still happens; the drafts stay behind.
   }
   window.location.reload();
+}
+
+/** How long a restart waits for messages being sent: the way to the backend may be dead. */
+const RESTART_SENDS_MS = 1_500;
+
+/**
+ * Starts the window again when its way to the backend stopped answering
+ * (`bridgeHealth`), keeping what the user had open and typed as an update's
+ * reload does: the whole app (`wholeApp`; the app keeps the carry for its
+ * next start), or only the page. Messages being sent get a moment, not an
+ * answer the dead way may never bring; nothing is sent again.
+ */
+export async function carryOverAndRestart(wholeApp: boolean) {
+  if (reloading) return;
+  setStage('reloading');
+  await Promise.race([
+    waitForSends().catch(() => undefined),
+    new Promise((resolve) => {
+      setTimeout(resolve, RESTART_SENDS_MS);
+    }),
+  ]);
+  const carry = JSON.stringify(collectCarry(getDefaultStore()));
+  try {
+    window.sessionStorage.setItem(CARRY_KEY, carry);
+  } catch {
+    // The app's own copy below still keeps it.
+  }
+  if (!wholeApp) {
+    window.location.reload();
+    return;
+  }
+  invoke('plugin:dirac-host-tauri|restart', { carry }).catch(() => window.location.reload());
 }

@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- In the Android and desktop apps, when a screen stays unloaded because the window stopped hearing from the rest of Dirac, a banner says "Dirac stopped responding to this screen." with a Restart button, after about 25 seconds. Restart keeps your drafts and the open room. Copy Diagnostics now works in that state and names what stopped.
 - A room or list that gets an update it cannot take in loads again from the start by itself, instead of stopping where it was until a restart. What is on screen stays meanwhile.
 - The media pre-fetch no longer stands still while a picture is loading somewhere in the app. Before, it waited for every picture, avatar or emoji the app was loading, and a single avatar from a homeserver that does not answer could stop it for a minute or more, in an app with many rooms nearly all the time, so pictures were seldom fetched ahead. Thumbnails are now fetched at once, whatever else loads, and whole files go on one at a time while something you just opened loads.
 - On a touch screen, holding an account's picture on the rail and letting go without moving it opens its menu, with Mark as Read, again. Since 2.0.0-alpha.5 nothing happened.

@@ -19,6 +19,9 @@ const COMMANDS: &[&str] = &[
     "page_journal_part",
     "page_journal_apply",
     "page_journal_moved",
+    "probe",
+    "restart",
+    "take_carry",
 ];
 
 fn main() {

@@ -482,6 +482,71 @@ async fn send<R: Runtime>(
     Ok(())
 }
 
+/// Answers at once, and sends `number` back over the window's channel as an
+/// event (`link.echo`): the page learns whether answers to its calls and the
+/// channel each still reach it, without the backend's own work in the way.
+#[tauri::command]
+fn probe<R: Runtime>(
+    webview: tauri::Webview<R>,
+    state: State<'_, HostState>,
+    connection: u64,
+    number: u64,
+) -> Result<(), String> {
+    state.connection(webview.label(), connection)?.send(Down::Event {
+        account: None,
+        kind: "link.echo".to_owned(),
+        data: number.into(),
+    });
+    Ok(())
+}
+
+/// Where what the page keeps across a restart waits for the next start.
+fn carry_file<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
+    use tauri::Manager;
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("restart-carry.json"))
+}
+
+/// Restarts the app for a window whose way to the backend stopped
+/// answering, keeping `carry` (the page's drafts and open views) for the
+/// next start. Asked of the app only: on Android the call reaches it while
+/// nothing reaches the page any more, and the restart goes to Android
+/// directly, not through the looper the page's answers stopped on.
+#[tauri::command]
+async fn restart<R: Runtime>(app: tauri::AppHandle<R>, carry: Option<String>) -> Result<(), String> {
+    if let (Some(carry), Some(file)) = (carry, carry_file(&app)) {
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(error) = std::fs::write(&file, carry) {
+            tracing::warn!(%error, "the page's drafts could not be kept across the restart");
+        }
+    }
+    tracing::warn!("the window stopped hearing from the backend; the app restarts");
+    #[cfg(target_os = "android")]
+    {
+        tauri::async_runtime::spawn_blocking(notifier::android::restart_app)
+            .await
+            .map_err(|error| error.to_string())?
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        app.request_restart();
+        Ok(())
+    }
+}
+
+/// What the page kept across a restart (`restart`), once.
+#[tauri::command]
+fn take_carry<R: Runtime>(app: tauri::AppHandle<R>) -> Option<String> {
+    let file = carry_file(&app)?;
+    let carry = std::fs::read_to_string(&file).ok();
+    let _ = std::fs::remove_file(&file);
+    carry
+}
+
 /// The bytes a `stage` call carries: its raw body, or, where the webview
 /// sends calls as JSON (Android), `{"base64": "..."}`.
 fn part_of(body: &InvokeBody) -> Result<std::borrow::Cow<'_, [u8]>, String> {
@@ -1021,7 +1086,10 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             page_journal_put_part,
             page_journal_part,
             page_journal_apply,
-            page_journal_moved
+            page_journal_moved,
+            probe,
+            restart,
+            take_carry
         ])
         .register_asynchronous_uri_scheme_protocol(MEDIA_SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
