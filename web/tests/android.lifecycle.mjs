@@ -35,6 +35,7 @@
 // clears the app's data first. ANDROID_TEST_SCREENSHOTS keeps the frame
 // strips.
 
+import { installRawLink, rawSignIn } from './support/rawLink.mjs';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { _android as android } from 'playwright-core';
@@ -180,79 +181,19 @@ const attach = async () => {
   return page;
 };
 
-/**
- * Runs protocol requests on a connection of the suite's own, which takes
- * the place of the page's: reload the page after it. `steps` is called with
- * each answer and returns the next request, or nothing to end.
- */
-const requests = (page, first, steps) =>
-  page.evaluate(
-    async ({ request: opening, body }) => {
-      // eslint-disable-next-line no-new-func
-      const next = new Function('answer', 'n', body);
-      const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-      return new Promise((resolve) => {
-        let connection;
-        let n = 0;
-        const send = (request) => {
-          n += 1;
-          return invoke('plugin:dirac-host-tauri|send', {
-            connection,
-            messages: [{ t: 'req', id: n, ...request }],
-          });
-        };
-        const channel = transformCallback((batch) => {
-          const list = Array.isArray(batch) ? batch : batch?.message ?? [];
-          [].concat(list).forEach((down) => {
-            if (down?.t !== 'res' || down.id !== n) return;
-            if (!down.ok) {
-              resolve({ error: down.error });
-              return;
-            }
-            const request = next(down.result, n);
-            if (request) send(request);
-            else resolve({ result: down.result });
-          });
-        });
-        setTimeout(() => resolve({ error: 'no answer in 60 s' }), 60_000);
-        invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${channel}` })
-          .then((number) => {
-            connection = number;
-            return send(opening);
-          })
-          .catch((error) => resolve({ error: String(error) }));
-      });
-    },
-    { request: first, body: steps }
-  );
-
-/** Signs `account` in through the backend, as the login screen does. */
-const signIn = async (page, { user, password }) => {
-  const steps = `
-    if (n === 1) { globalThis.__pending = answer.account;
-      return { account: answer.account, method: 'auth.discover', params: { server: ${JSON.stringify(
-        homeserver
-      )} } }; }
-    if (n === 2) return { account: globalThis.__pending, method: 'auth.loginPassword',
-      params: { server: ${JSON.stringify(homeserver)}, user: ${JSON.stringify(
-    user
-  )}, password: ${JSON.stringify(password)} } };
-    return undefined;`;
-  const answer = await requests(page, { method: 'accounts.beginLogin', params: {} }, steps);
-  assert.ok(answer.result?.account, `signed in: ${JSON.stringify(answer.error)}`);
-  return answer.result.account;
-};
+const signIn = (page, account) => rawSignIn(page, homeserver, account);
 
 /** The accounts the page shows signed in, by the backend's registry. */
-const signedIn = (page) =>
-  page.evaluate(async () => {
-    const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-    return new Promise((resolve) => {
-      const channel = transformCallback((batch) => {
-        const list = Array.isArray(batch) ? batch : batch?.message ?? [];
-        [].concat(list).forEach((down) => {
-          if (down?.t === 'snap' && down.sub === 1) {
-            // A keyed stream: its items as a list, or by their keys.
+const signedIn = async (page) => {
+  await page.evaluate(installRawLink);
+  return page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(null), 30000);
+        /** @type {any} */ (window)
+          .__diracRawLink((down) => {
+            if (down.t !== 'snap' || down.sub !== 1) return;
+            clearTimeout(timer);
             const data = down.data?.items ?? down.data;
             const items = Array.isArray(data) ? data : Object.values(data ?? {});
             resolve(
@@ -261,19 +202,12 @@ const signedIn = (page) =>
                 .filter((item) => item?.phase === 'ready')
                 .map((item) => item.userId)
             );
-          }
-        });
-      });
-      setTimeout(() => resolve(null), 30_000);
-      invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${channel}` }).then(
-        (connection) =>
-          invoke('plugin:dirac-host-tauri|send', {
-            connection,
-            messages: [{ t: 'sub', id: 1, stream: 'accounts', params: {} }],
           })
-      );
-    });
-  });
+          .then((link) => link.send({ t: 'sub', id: 1, stream: 'accounts', params: {} }))
+          .catch(reject);
+      })
+  );
+};
 
 /** The page shows the client of signed-in accounts, not the login screen. */
 const showsClient = (page) =>

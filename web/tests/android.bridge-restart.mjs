@@ -1,17 +1,10 @@
 /* eslint-disable no-console, no-await-in-loop, no-restricted-syntax, no-loop-func */
-// The Android app's way between its page and its backend (Tauri's channel),
-// under the faults a phone can have on it: (a) one batch of the backend's
-// messages lost, (b) one large batch whose separate fetch fails, (d) one call
-// that sends the page's messages never answered, (e) nothing the app sends
-// the page arriving any more (wry's looper let go of its pipe). Each is made
-// right before a switch to another room, which then stays on gray rows. A
-// draft is typed there. The app's check names the fault in Copy Diagnostics
-// (which works without the backend) and the banner "Dirac stopped
-// responding to this screen." offers Restart; after it the room opens and
-// the draft is there.
+// Permanent loss of replies, sends, or both. The automatic recovery suite
+// covers transient losses. Here the restart fallback must keep the draft.
 //
 //   DIRAC_TEST_HOMESERVER, DIRAC_TEST_ACCOUNTS (two), ANDROID_SERIAL,
 //   ANDROID_TEST_SCREENSHOTS (pictures), LINK_ONLY=a,b (some).
+import { rawSignIn } from './support/rawLink.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -24,7 +17,7 @@ const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
 assert.ok(homeserver && accounts.length >= 2, 'DIRAC_TEST_HOMESERVER and two accounts');
 const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
 const serial = process.env.ANDROID_SERIAL;
-const OLD = true;
+
 const shots = process.env.ANDROID_TEST_SCREENSHOTS ?? 'tmp/android-link-faults';
 mkdirSync(shots, { recursive: true });
 const PATIENCE = 90_000;
@@ -74,183 +67,31 @@ const attach = async () => {
 };
 
 /** Signs `account` in through the backend, on a connection of its own. */
-const signIn = async (page, { user, password }) =>
-  page.evaluate(
-    ({ server, name, secret, old }) =>
-      new Promise((resolve, reject) => {
-        const internals = /** @type {any} */ (window).__TAURI_INTERNALS__;
-        let account;
-        let send;
-        const onDown = (/** @type {any} */ down) => {
-          if (down?.t !== 'res') return;
-          if (!down.ok) reject(new Error(`sign-in step ${down.id} failed`));
-          else if (down.id === 1) {
-            account = down.result.account;
-            send({ t: 'req', id: 2, account, method: 'auth.discover', params: { server } });
-          } else if (down.id === 2) {
-            send({
-              t: 'req',
-              id: 3,
-              account,
-              method: 'auth.loginPassword',
-              params: { server, user: name, password: secret },
-            });
-          } else resolve(undefined);
-        };
-        setTimeout(() => reject(new Error('sign-in: no answer in 60 s')), 60_000);
-        const first = { t: 'req', id: 1, method: 'accounts.beginLogin', params: {} };
-        if (old) {
-          const channel = internals.transformCallback((/** @type {any} */ batch) =>
-            [].concat(Array.isArray(batch) ? batch : batch?.message ?? []).forEach(onDown)
-          );
-          internals
-            .invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${channel}` })
-            .then((/** @type {number} */ connection) => {
-              send = (/** @type {any} */ message) =>
-                internals.invoke('plugin:dirac-host-tauri|send', {
-                  connection,
-                  messages: [message],
-                });
-              return send(first);
-            })
-            .catch(reject);
-        } else {
-          /** @type {any} */ (window)
-            .__diracRawLink(onDown)
-            .then((/** @type {any} */ link) => {
-              send = link.send;
-              return send(first);
-            })
-            .catch(reject);
-        }
-      }),
-    { server: homeserver, name: user, secret: password, old: OLD }
-  );
+const signIn = (page, account) => rawSignIn(page, homeserver, account);
 
-/**
- * Makes fault `fault` once in the page. Old app: Tauri's channel (its
- * callback in `__TAURI_INTERNALS__.callbacks`, its fetch of a large batch)
- * and the `send` call's answer. Fixed app: its requests for messages under
- * the media scheme and the `send` call itself.
- */
+/** Keep dropping every retry until the process restarts. */
 const arm = (page, fault) =>
-  page.evaluate(
-    ({ which, old }) => {
-      const w = /** @type {any} */ (window);
-      const internals = w.__TAURI_INTERNALS__;
-      w.__linkFault = { which, done: false };
-      const made = w.__linkFault;
-      const realFetch = w.__realFetch ?? window.fetch.bind(window);
-      w.__realFetch = realFetch;
-      // (d): the page's postMessage to the app; the old app needs its
-      // answer, the fixed one does not get the call at all.
-      if (which === 'd' && !w.__realIpc) {
-        w.__realIpc = w.ipc;
-        const real = w.__realIpc;
-        w.ipc = {
-          postMessage(/** @type {string} */ data) {
-            const f = w.__linkFault;
-            if (f?.which === 'd' && !f.done && data.includes('plugin:dirac-host-tauri|send')) {
-              f.done = true;
-              if (old) {
-                // Handled by the backend, never answered.
-                const { callback, error } = JSON.parse(data);
-                internals.callbacks.set(callback, () => undefined);
-                internals.callbacks.set(error, () => undefined);
-              } else {
-                return undefined;
-              }
-            }
-            return real.postMessage(data);
-          },
-        };
-        if (w.ipc === real) throw new Error('window.ipc cannot be replaced');
-      }
-      if (which === 'e') {
-        // As if the webview ran no script the app sends it any more (wry's
-        // looper let go of its pipe): no call is answered, no channel batch
-        // arrives. What the page fetches itself still works.
-        made.done = true;
-        const { callbacks } = internals;
-        for (const [id] of callbacks) callbacks.set(id, () => undefined);
-        callbacks.set = function dropping(/** @type {number} */ id) {
-          return Map.prototype.set.call(this, id, () => undefined);
-        };
-      }
-      if (old && (which === 'a' || which === 'c')) {
-        // The channel's callback: every registered callback gets a wrapper
-        // that acts on the first channel batch only.
-        for (const [id, callback] of internals.callbacks) {
-          internals.callbacks.set(id, (/** @type {any} */ data) => {
-            const f = w.__linkFault;
-            const batch = data && 'index' in data && Array.isArray(data.message) && data.message;
-            if (f && !f.done && batch) {
-              if (f.which === 'a') {
-                f.done = true;
-                return undefined;
-              }
-              // A batch with a snapshot in it: taking in its first message throws.
-              if (batch.some((/** @type {any} */ down) => down.t === 'snap')) {
-                f.done = true;
-                batch.forEach = () => {
-                  throw new Error('a message could not be taken in');
-                };
-              }
-            }
-            return callback(data);
-          });
-        }
-      }
-      if (old && which === 'b') {
-        window.fetch = async (input, init) => {
-          const url = String(input instanceof Request ? input.url : input);
-          const f = w.__linkFault;
-          if (f && !f.done && url.includes('__TAURI_CHANNEL__')) {
-            f.done = true;
-            // The body is taken from the app; it never reaches the page.
-            await realFetch(input, init).then((r) => r.arrayBuffer());
-            throw new TypeError('Failed to fetch');
-          }
-          return realFetch(input, init);
-        };
-      }
-      if (!old && which !== 'd') {
-        window.fetch = async (input, init) => {
-          const url = String(input instanceof Request ? input.url : input);
-          const f = w.__linkFault;
-          if (!f || f.done || !url.includes('/link/take')) return realFetch(input, init);
-          const response = await realFetch(input, init);
-          const body = await response.text();
-          const taken = JSON.parse(body);
-          if (taken.downs?.length === 0) return new Response(body, response);
-          if (f.which === 'b' && body.length < 8192) return new Response(body, response);
-          f.done = true;
-          if (f.which === 'c') {
-            // Taking in the first snapshot throws.
-            const at = taken.downs.findIndex((/** @type {any} */ down) => down.t === 'snap');
-            if (at < 0) {
-              f.done = false;
-              return new Response(body, response);
-            }
-            taken.downs[at] = new Proxy(taken.downs[at], {
-              get(target, key) {
-                if (key === 'data' || key === 'ops')
-                  throw new Error('a message could not be taken in');
-                return target[key];
-              },
-            });
-            const fake = new Response('{}', response);
-            fake.json = async () => taken;
-            return fake;
-          }
-          // Lost on its way, after the app made it.
-          throw new TypeError('Failed to fetch');
-        };
-      }
-      return true;
-    },
-    { which: fault, old: OLD }
-  );
+  page.evaluate((which) => {
+    const w = /** @type {any} */ (window);
+    const real = w.ipc;
+    if (which === 'd' || which === 'e') {
+      w.ipc = {
+        postMessage(data) {
+          if (data.includes('plugin:dirac-host-tauri|send')) return undefined;
+          return real.postMessage(data);
+        },
+      };
+    }
+    if (which !== 'd') {
+      const plain = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        if (!String(input instanceof Request ? input.url : input).includes('/link/take'))
+          return plain(input, init);
+        if (which === 'b') return new Response(null, { status: 503 });
+        throw new TypeError('Failed to fetch');
+      };
+    }
+  }, fault);
 
 const look = (page) =>
   page.evaluate(() => {

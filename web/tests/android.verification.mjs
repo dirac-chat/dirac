@@ -24,6 +24,7 @@
 // device) it goes through the real gateway and Firebase instead.
 // ANDROID_TEST_SCREENSHOTS names a directory for captures.
 
+import { rawRequests as ask, rawSignIn } from './support/rawLink.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -111,68 +112,7 @@ const attach = async () => {
   return page;
 };
 
-/**
- * Sends the backend of the phone requests of its own, one after another:
- * each is `[account, method, params]`, the account `begun` the one that the
- * first began to sign in. Resolves with the answers.
- */
-const ask = (page, steps) =>
-  page.evaluate(async (requests) => {
-    const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-    return new Promise((resolve, reject) => {
-      const answers = [];
-      let connection;
-      const next = () => {
-        const request = requests[answers.length];
-        if (!request) {
-          resolve(answers);
-          return undefined;
-        }
-        const [account, method, params] = request;
-        return invoke('plugin:dirac-host-tauri|send', {
-          connection,
-          messages: [
-            {
-              t: 'req',
-              id: answers.length + 1,
-              ...(account ? { account: account === 'begun' ? answers[0].account : account } : {}),
-              method,
-              params,
-            },
-          ],
-        });
-      };
-      const channel = transformCallback((batch) => {
-        const list = Array.isArray(batch) ? batch : batch?.message ?? [];
-        [].concat(list).forEach((down) => {
-          if (down?.t !== 'res' || down.id !== answers.length + 1) return;
-          if (!down.ok) {
-            reject(new Error(`${requests[answers.length][1]}: ${down.error?.code}`));
-            return;
-          }
-          answers.push(down.result ?? {});
-          next();
-        });
-      });
-      setTimeout(() => reject(new Error('the phone gave no answer in 90 s')), 90_000);
-      invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${channel}` })
-        .then((number) => {
-          connection = number;
-          return next();
-        })
-        .catch(reject);
-    });
-  }, steps);
-
-/** Signs `account` in on the phone, as its login screen does. */
-const signIn = async (page, { user, password }) => {
-  const answers = await ask(page, [
-    [null, 'accounts.beginLogin', {}],
-    ['begun', 'auth.discover', { server: homeserver }],
-    ['begun', 'auth.loginPassword', { server: homeserver, user, password }],
-  ]);
-  return answers[2].account ?? answers[0].account;
-};
+const signIn = (page, account) => rawSignIn(page, homeserver, account);
 
 /** Ends the app's process the way Android does for an app in the background. */
 const close = async () => {

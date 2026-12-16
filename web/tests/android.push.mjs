@@ -37,6 +37,7 @@
 // that writes to them. It clears the app's data first and reboots the
 // device once.
 
+import { rawSignIn } from './support/rawLink.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -132,51 +133,7 @@ const attach = async () => {
 };
 
 /** Signs `account` in through the backend, as the login screen does. */
-const signIn = (page, { user, password }) =>
-  page.evaluate(
-    async ({ server, name, secret }) => {
-      const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-      return new Promise((resolve, reject) => {
-        let connection;
-        let pending;
-        const send = (message) =>
-          invoke('plugin:dirac-host-tauri|send', { connection, messages: [message] });
-        const channel = transformCallback((batch) => {
-          const list = Array.isArray(batch) ? batch : batch?.message ?? [];
-          [].concat(list).forEach((down) => {
-            if (down?.t !== 'res') return;
-            if (!down.ok) reject(new Error(`sign-in step ${down.id} failed`));
-            else if (down.id === 1) {
-              pending = down.result.account;
-              send({
-                t: 'req',
-                id: 2,
-                account: pending,
-                method: 'auth.discover',
-                params: { server },
-              });
-            } else if (down.id === 2) {
-              send({
-                t: 'req',
-                id: 3,
-                account: pending,
-                method: 'auth.loginPassword',
-                params: { server, user: name, password: secret },
-              });
-            } else if (down.id === 3) resolve(down.result?.account ?? pending);
-          });
-        });
-        setTimeout(() => reject(new Error('sign-in: no answer in 60 s')), 60_000);
-        invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${channel}` })
-          .then((number) => {
-            connection = number;
-            return send({ t: 'req', id: 1, method: 'accounts.beginLogin', params: {} });
-          })
-          .catch(reject);
-      });
-    },
-    { server: homeserver, name: user, secret: password }
-  );
+const signIn = (page, account) => rawSignIn(page, homeserver, account);
 
 /** Dirac's notifications Android lists now, one record each. */
 const records = () =>

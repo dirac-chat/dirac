@@ -22,6 +22,7 @@
 // is done; with DIRAC_TEST_COUNT=1 it goes on after a loss and prints how
 // many there were, to measure an earlier build.
 
+import { rawSignIn } from './support/rawLink.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { _android as android } from 'playwright-core';
@@ -98,42 +99,7 @@ const attach = async () => {
 };
 
 /** Signs `account` in through the backend, as the login screen does. */
-const signIn = (page, { user, password }) =>
-  page.evaluate(
-    async ({ server, name, secret }) => {
-      const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
-      return new Promise((resolve, reject) => {
-        let connection;
-        let account;
-        const ask = (id, method, params) =>
-          invoke('plugin:dirac-host-tauri|send', {
-            connection,
-            messages: [{ t: 'req', id, account, method, params }],
-          });
-        const channel = transformCallback((batch) => {
-          const list = Array.isArray(batch) ? batch : batch?.message ?? [];
-          [].concat(list).forEach((down) => {
-            if (down?.t !== 'res') return;
-            if (!down.ok) reject(new Error(`sign-in step ${down.id} failed`));
-            else if (down.id === 1) {
-              account = down.result.account;
-              ask(2, 'auth.discover', { server });
-            } else if (down.id === 2) {
-              ask(3, 'auth.loginPassword', { server, user: name, password: secret });
-            } else resolve(down.result?.account);
-          });
-        });
-        setTimeout(() => reject(new Error('sign-in: no answer in 60 s')), 60_000);
-        invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${channel}` })
-          .then((number) => {
-            connection = number;
-            return ask(1, 'accounts.beginLogin', {});
-          })
-          .catch(reject);
-      });
-    },
-    { server: homeserver, name: user, secret: password }
-  );
+const signIn = (page, account) => rawSignIn(page, homeserver, account);
 
 /** Answers what a start may ask before the app is free to use. */
 const clearPrompts = async (page) => {

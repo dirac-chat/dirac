@@ -296,7 +296,7 @@ const copyDiagnostics = async (page) => {
 // Rooms: one to start in, one per fault. Room (b) has long messages, so the
 // first page of its timeline goes as one batch well over 8 KB.
 const [mine, other] = await Promise.all(accounts.slice(0, 2).map((one) => device(homeserver, one)));
-const FAULTS = (process.env.LINK_ONLY ?? 'a,b,c,d').split(',');
+const FAULTS = (process.env.LINK_ONLY ?? 'a,b,c,d,e').split(',');
 const names = ['Start', ...FAULTS.flatMap((f) => [`Fault ${f}`, `Then ${f}`])];
 const rooms = {};
 for (const name of names) {
@@ -585,7 +585,7 @@ if (FAULTS.includes('idle')) {
   for (let run = 0; run < runs; run += 1) {
     const askedBefore = await asked();
     let before = sample();
-    await sleep(minutes * 60_000);
+    await sleep(Number(process.env.LINK_IDLE_FRONT_MIN ?? minutes) * 60_000);
     const front = spent(before, sample());
     shell('input keyevent KEYCODE_HOME');
     await sleep(2_000);
@@ -696,7 +696,7 @@ const faulted = Object.entries(results).filter(
 );
 const failed = OLD
   ? faulted.filter(([, r]) => r.opened !== undefined || !r.faultMade)
-  : faulted.filter(([, r]) => r.opened === undefined || r.opened > 35_000);
+  : faulted.filter(([, r]) => !r.faultMade || r.opened === undefined || r.opened > 35_000);
 console.log(
   failed.length === 0
     ? 'LINK-FAULTS: as expected'
