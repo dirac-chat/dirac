@@ -207,9 +207,7 @@ fn part_matches(content_range: &str, asked: Asked, length: Option<u64>) -> bool 
         && length.is_none_or(|length| length == last - first + 1);
     fits && match asked {
         Asked::From(start, end) => first == start && end.is_none_or(|end| last <= end),
-        Asked::Last(n) => {
-            last - first < n && total.is_none_or(|total| last + 1 == total)
-        }
+        Asked::Last(n) => last - first < n && total.is_none_or(|total| last + 1 == total),
     }
 }
 
@@ -316,12 +314,16 @@ pub(crate) async fn fetch(
     let first = if ask.json { ANSWER } else { PICTURE };
     let started = tokio::time::Instant::now();
     let asked = match ask.range {
-        Some(range) => {
-            Some(parse_range(range).ok_or_else(|| BackendError::bad_request("not a range of bytes"))?)
-        }
+        Some(range) => Some(
+            parse_range(range).ok_or_else(|| BackendError::bad_request("not a range of bytes"))?,
+        ),
         None => None,
     };
-    let gate = if ask.json { &ANSWERS_AT_ONCE } else { &MEDIA_AT_ONCE };
+    let gate = if ask.json {
+        &ANSWERS_AT_ONCE
+    } else {
+        &MEDIA_AT_ONCE
+    };
     let permit = match tokio::time::timeout(first.answer, gate.acquire()).await {
         Ok(Ok(permit)) => permit,
         _ => {
@@ -355,8 +357,9 @@ pub(crate) async fn fetch(
             .get(reqwest::header::CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
             .filter(|v| {
-                v.strip_prefix("bytes */")
-                    .is_some_and(|n| !n.is_empty() && n.len() <= 19 && n.bytes().all(|b| b.is_ascii_digit()))
+                v.strip_prefix("bytes */").is_some_and(|n| {
+                    !n.is_empty() && n.len() <= 19 && n.bytes().all(|b| b.is_ascii_digit())
+                })
             })
             .map(str::to_owned);
         return Ok(TweetFetch {
@@ -437,7 +440,8 @@ fn client_for(proxy: Option<String>) -> Result<reqwest::Client, BackendError> {
     {
         return Ok(client.clone());
     }
-    let client = crate::transport::linked_client(proxy.clone(), crate::transport::LinkedAsk::ByTheApp)?;
+    let client =
+        crate::transport::linked_client(proxy.clone(), crate::transport::LinkedAsk::ByTheApp)?;
     *kept = Some((proxy, client.clone()));
     Ok(client)
 }
@@ -684,13 +688,22 @@ mod tests {
     #[tokio::test]
     async fn past_the_end_the_length_is_passed_on() {
         let (address, _requests) = stand_in(|_| {
-            reply("416 Range Not Satisfiable", "Content-Range: bytes */10\r\n", b"")
+            reply(
+                "416 Range Not Satisfiable",
+                "Content-Range: bytes */10\r\n",
+                b"",
+            )
         })
         .await;
         let client = crate::transport::linked_client_where(None, false).unwrap();
-        let fetched = fetch_from(&client, &format!("http://{address}/v.mp4"), Some("bytes=20-"), false)
-            .await
-            .unwrap();
+        let fetched = fetch_from(
+            &client,
+            &format!("http://{address}/v.mp4"),
+            Some("bytes=20-"),
+            false,
+        )
+        .await
+        .unwrap();
         assert_eq!(fetched.status, 416);
         assert_eq!(fetched.content_range.as_deref(), Some("bytes */10"));
     }
@@ -706,10 +719,15 @@ mod tests {
         })
         .await;
         let client = crate::transport::linked_client_where(None, false).unwrap();
-        let failure = fetch_from(&client, &format!("http://{address}/v.mp4"), Some("bytes=2-5"), false)
-            .await
-            .err()
-            .unwrap();
+        let failure = fetch_from(
+            &client,
+            &format!("http://{address}/v.mp4"),
+            Some("bytes=2-5"),
+            false,
+        )
+        .await
+        .err()
+        .unwrap();
         assert_eq!(failure.code, ErrorCode::Network);
     }
 

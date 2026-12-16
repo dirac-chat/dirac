@@ -810,10 +810,18 @@ mod tests {
                 request.send().await.unwrap().status().as_u16()
             }
         };
-        let own = || vec![("cookie", cookie.clone()), ("sec-fetch-site", "same-origin".to_owned())];
+        let own = || {
+            vec![
+                ("cookie", cookie.clone()),
+                ("sec-fetch-site", "same-origin".to_owned()),
+            ]
+        };
         // No session.
         for url in [good_api.clone(), elsewhere.clone()] {
-            assert_eq!(status(url, vec![("sec-fetch-site", "same-origin".to_owned())]).await, 401);
+            assert_eq!(
+                status(url, vec![("sec-fetch-site", "same-origin".to_owned())]).await,
+                401
+            );
         }
         // Another site, another port of this machine, the address bar, a
         // foreign Origin: refused with the cookie.
@@ -837,7 +845,8 @@ mod tests {
         assert_eq!(status(elsewhere, own()).await, 400);
         let mut twice = client.get(format!(
             "{origin}/_dirac/tweets/media?url={}",
-            url::form_urlencoded::byte_serialize(b"https://video.twimg.com/a.mp4").collect::<String>()
+            url::form_urlencoded::byte_serialize(b"https://video.twimg.com/a.mp4")
+                .collect::<String>()
         ));
         for (name, value) in own() {
             twice = twice.header(name, value);
