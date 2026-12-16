@@ -132,6 +132,9 @@ pub(crate) fn on_screen() -> bool {
 #[cfg(target_os = "android")]
 pub(crate) fn set_on_screen(on: bool) {
     ON_SCREEN.store(on, std::sync::atomic::Ordering::SeqCst);
+    if on {
+        crate::link::screen().came_back();
+    }
     match current() {
         Some(process) => {
             match process.started() {

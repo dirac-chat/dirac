@@ -56,7 +56,6 @@ class Host {
     if (batch > this.up) {
       this.up = batch;
       (args?.messages as Up[]).forEach((up) => this.handle(up));
-      this.wake?.();
     }
     if (how === 'unanswered') return new Promise(() => {});
     return undefined;
@@ -69,10 +68,25 @@ class Host {
   /** Requests for messages made so far. */
   taken = 0;
 
+  /** The app is off screen: requests that do not say `prompt` are held. */
+  offScreen = false;
+
+  /** The requests for messages that said `prompt`. */
+  prompts = 0;
+
   fetch = (async (url: string, init?: RequestInit) => {
     this.taken += 1;
     const after = Number(new URL(url).searchParams.get('after'));
     const how = this.takes.shift() ?? 'ok';
+    const prompt = new URL(url).searchParams.get('prompt') === '1';
+    if (prompt) this.prompts += 1;
+    if (this.offScreen && !prompt) {
+      return new Promise((_, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(init.signal?.reason);
+        });
+      });
+    }
     if (how === 'gone') return new Response('"gone"', { status: 410 });
     if (how === 'hangs') {
       return new Promise((_, reject) => {
@@ -263,5 +277,22 @@ test('a page in the background asks for nothing until it is shown or waits for a
   // Shown again: what was kept arrives.
   hidden = false;
   shown?.();
+  await until(() => received.length === 2);
+});
+
+test('off screen, a call that opens has its messages at once', async () => {
+  const host = new Host();
+  host.offScreen = true;
+  const { transport, received } = open(host);
+  await until(() => host.taken === 1);
+  host.push({ t: 'event', kind: 'quiet', data: null } as Down);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 30);
+  });
+  assert.equal(received.length, 0, 'a held request was answered');
+  transport.send({ t: 'sub', id: 7, stream: 'call', params: {} } as unknown as Up);
+  await until(() => received.length === 1);
+  assert.equal(host.prompts > 0, true);
+  host.push({ t: 'snap', sub: 7, seq: 1, data: {} } as Down);
   await until(() => received.length === 2);
 });

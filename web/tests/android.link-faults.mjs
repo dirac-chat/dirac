@@ -457,6 +457,73 @@ if (FAULTS.includes('n')) {
   results.n = { roomOpenMs: times, messageDelayMs: delays, ...front, ...back };
   log('normal:', JSON.stringify(results.n));
 }
+if (FAULTS.includes('probe')) {
+  // What the page takes at rest, in front and in the background, and which
+  // of the app's processes spends the CPU.
+  const minutes = Number(process.env.LINK_PROBE_MIN ?? 3);
+  await open(rooms['Fault probe']);
+  await loaded(rooms['Fault probe'], PATIENCE);
+  await page.evaluate(() => {
+    const w = /** @type {any} */ (window);
+    w.__probe = { takes: [], shown: [] };
+    document.addEventListener('visibilitychange', () =>
+      w.__probe.shown.push([Math.round(performance.now()), document.visibilityState])
+    );
+    const plain = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      const answer = await plain(input, init);
+      if (url.includes('link/take')) {
+        const one = [Math.round(performance.now()), document.visibilityState, answer.status];
+        w.__probe.takes.push(one);
+        answer
+          .clone()
+          .json()
+          .then(
+            (/** @type {any} */ taken) => {
+              one.push(
+                taken.downs.map((/** @type {any} */ d) =>
+                  [d.t, d.kind ?? d.sub ?? d.id, d.ops?.length]
+                    .filter((x) => x !== undefined)
+                    .join(':')
+                )
+              );
+            },
+            () => undefined
+          );
+      }
+      return answer;
+    };
+  });
+  const perProcess = () =>
+    shell(
+      `for p in $(pidof ${pkg}) $(ps -A -o PID,NAME | grep sandboxed_process | awk '{print $1}'); do ` +
+        `t=$(cut -d')' -f2 /proc/$p/stat | awk '{print $12+$13}'); echo "$p $(cat /proc/$p/comm) $t"; done`
+    );
+  const at = (label) => log(`${label}:`, perProcess().replace(/\n/g, ' | '));
+  at('front start');
+  await sleep(minutes * 60_000);
+  at('front end');
+  shell('input keyevent KEYCODE_HOME');
+  await sleep(2_000);
+  shell('input keyevent KEYCODE_SLEEP');
+  await sleep(5_000);
+  at('back start');
+  await other.send(rooms['Fault probe'], `probe while away ${Date.now()}`);
+  await sleep(minutes * 60_000);
+  at('back end');
+  shell('input keyevent KEYCODE_WAKEUP');
+  shell('wm dismiss-keyguard');
+  shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+  await sleep(10_000);
+  const probed = await page.evaluate(() => /** @type {any} */ (window).__probe);
+  writeFileSync(`${shots}/probe.json`, JSON.stringify(probed, null, 1));
+  log('probe: takes', probed.takes.length, 'visibility', JSON.stringify(probed.shown));
+  const kinds = {};
+  for (const take of probed.takes) for (const k of take[3] ?? []) kinds[k] = (kinds[k] ?? 0) + 1;
+  log('probe: kinds', JSON.stringify(kinds));
+  results.probe = { takes: probed.takes.length, shown: probed.shown, kinds };
+}
 if (FAULTS.includes('idle')) {
   // At rest: CPU ticks and context switches of the app's process and its
   // webview's renderer, in front and in the background with the screen off.
@@ -489,9 +556,29 @@ if (FAULTS.includes('idle')) {
   };
   await open(rooms['Fault idle']);
   await loaded(rooms['Fault idle'], PATIENCE);
+  // How often the page asks for messages, and whether it was hidden then.
+  const asked = () =>
+    page
+      .evaluate(() => {
+        const w = /** @type {any} */ (window);
+        if (!w.__takes) {
+          w.__takes = { shown: 0, hidden: 0 };
+          const plain = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            if (String(input instanceof Request ? input.url : input).includes('link/take')) {
+              w.__takes[document.visibilityState === 'hidden' ? 'hidden' : 'shown'] += 1;
+            }
+            return plain(input, init);
+          };
+        }
+        return { ...w.__takes };
+      })
+      .catch(() => undefined);
+  await asked();
   await sleep(30_000);
   const idle = [];
   for (let run = 0; run < runs; run += 1) {
+    const askedBefore = await asked();
     let before = sample();
     await sleep(minutes * 60_000);
     const front = spent(before, sample());
@@ -521,12 +608,22 @@ if (FAULTS.includes('idle')) {
         () => true,
         () => false
       );
-    idle.push({ run, front, back, backAgain: fine });
+    const askedAfter = await asked();
+    const takes =
+      askedBefore && askedAfter
+        ? {
+            shown: askedAfter.shown - askedBefore.shown,
+            hidden: askedAfter.hidden - askedBefore.hidden,
+          }
+        : undefined;
+    idle.push({ run, front, back, backAgain: fine, takes });
     log(`idle run ${run}:`, JSON.stringify(idle.at(-1)));
   }
   results.idle = idle;
 }
-for (const fault of FAULTS.filter((f) => f !== 'freeze' && f !== 'n' && f !== 'idle')) {
+for (const fault of FAULTS.filter(
+  (f) => f !== 'freeze' && f !== 'n' && f !== 'idle' && f !== 'probe'
+)) {
   const roomId = rooms[`Fault ${fault}`];
   // Start from a room that shows; the fault comes with the switch.
   const fine = await look(page).catch(() => undefined);
@@ -589,7 +686,9 @@ for (const fault of FAULTS.filter((f) => f !== 'freeze' && f !== 'n' && f !== 'i
 }
 console.log(JSON.stringify(results, null, 2));
 writeFileSync(`${shots}/results.json`, JSON.stringify(results, null, 2));
-const faulted = Object.entries(results).filter(([f]) => !['freeze', 'n', 'idle'].includes(f));
+const faulted = Object.entries(results).filter(
+  ([f]) => !['freeze', 'n', 'idle', 'probe'].includes(f)
+);
 const failed = OLD
   ? faulted.filter(([, r]) => r.opened !== undefined || !r.faultMade)
   : faulted.filter(([, r]) => r.opened === undefined || r.opened > 35_000);

@@ -579,6 +579,19 @@ fn take_carry<R: Runtime>(app: tauri::AppHandle<R>) -> Option<String> {
 
 /// Answers the page's request for its messages: `/link/take?connection=
 /// <number>&key=<key>&after=<the last message it has>`.
+/// Whether the app is off screen, as the activity's resume and pause say
+/// (Android; elsewhere a window's page says it itself).
+fn off_screen() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        !process::on_screen()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        false
+    }
+}
+
 fn take_link<R: Runtime>(
     app: &tauri::AppHandle<R>,
     label: &str,
@@ -633,8 +646,12 @@ fn take_link<R: Runtime>(
         responder.respond(answer(410, "\"the connection is gone\"".into()));
         return;
     };
+    // A page with a call open says so (`prompt=1`): its messages go to it
+    // at once also while the app is off screen.
+    let prompt = link::query_number(query, "prompt") == Some(1);
+    let held = move || !prompt && off_screen();
     tauri::async_runtime::spawn(async move {
-        let response = match link.take(after, link::WAIT).await {
+        let response = match link.take(after, link::WAIT, held, link::screen()).await {
             link::Taken::Messages(json) => answer(200, json),
             link::Taken::Lost => answer(410, "\"messages were lost\"".into()),
         };

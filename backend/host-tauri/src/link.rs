@@ -13,11 +13,16 @@
 //! again, with the same number, until it hears that it arrived; a batch
 //! whose number arrived before is not handled again, so no command is
 //! ever run twice.
+//!
+//! While the app is off screen (Android), a request for messages from a
+//! page that needs none at once is held until the app is back, or for as
+//! long as a request may wait: Android's webview goes on running a page in
+//! the background and never says it is hidden, and every answer costs.
 
 use std::{
     collections::VecDeque,
     sync::{
-        Mutex,
+        Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -73,6 +78,30 @@ struct Down {
     lost: bool,
 }
 
+/// Wakes the requests held while the app was off screen, once it is back.
+pub(crate) struct Screen {
+    back: Notify,
+}
+
+impl Screen {
+    pub(crate) fn new() -> Self {
+        Self {
+            back: Notify::new(),
+        }
+    }
+
+    /// The app is on screen again; said after whatever tells it is set.
+    pub(crate) fn came_back(&self) {
+        self.back.notify_waiters();
+    }
+}
+
+/// The app's one [`Screen`].
+pub(crate) fn screen() -> &'static Screen {
+    static SCREEN: OnceLock<Screen> = OnceLock::new();
+    SCREEN.get_or_init(Screen::new)
+}
+
 /// One window connection's way to its page.
 pub(crate) struct Link {
     down: Mutex<Down>,
@@ -122,13 +151,29 @@ impl Link {
     }
 
     /// The messages after number `after`, which the page has: those up to
-    /// it are let go. Waits up to `wait` when there are none.
-    pub(crate) async fn take(&self, after: u64, wait: Duration) -> Taken {
-        // Registered before looking, so that a message pushed in between
-        // still wakes the wait.
+    /// it are let go. Waits up to `wait` when there are none. While `held`
+    /// says so (the app is off screen and the page needs nothing at once),
+    /// waits until `screen` says the app is back, or for `wait`, and then
+    /// answers with all that came meanwhile.
+    pub(crate) async fn take(
+        &self,
+        after: u64,
+        wait: Duration,
+        held: impl Fn() -> bool,
+        screen: &Screen,
+    ) -> Taken {
+        // Registered before looking, so that a message pushed or a return
+        // in between still wakes the wait.
         let arrived = self.arrived.notified();
         tokio::pin!(arrived);
         arrived.as_mut().enable();
+        let back = screen.back.notified();
+        tokio::pin!(back);
+        back.as_mut().enable();
+        if held() {
+            let _ = tokio::time::timeout(wait, back).await;
+            return self.ready(after, true).unwrap_or(Taken::Lost);
+        }
         if let Some(taken) = self.ready(after, false) {
             return taken;
         }
@@ -187,9 +232,9 @@ impl Link {
         handle();
         *up = batch;
         self.up_done.store(batch, Ordering::SeqCst);
-        drop(up);
-        // A page that waits for word of the batch hears it at once.
-        self.arrived.notify_waiters();
+        // The page hears of it from the answer to its send, or with the
+        // next messages: waking the request that waits would cost an
+        // answer for every batch.
         true
     }
 
@@ -233,14 +278,14 @@ mod tests {
         let link = Link::new();
         link.push("\"a\"".into());
         link.push("\"b\"".into());
-        let first = messages(link.take(0, WAIT).await);
+        let first = messages(link.take(0, WAIT, || false, &Screen::new()).await);
         assert_eq!(first["first"], 1);
         assert_eq!(first["downs"], serde_json::json!(["a", "b"]));
         // That answer never reached the page: it names 0 again.
-        let again = messages(link.take(0, WAIT).await);
+        let again = messages(link.take(0, WAIT, || false, &Screen::new()).await);
         assert_eq!(again["downs"], serde_json::json!(["a", "b"]));
         link.push("\"c\"".into());
-        let next = messages(link.take(2, WAIT).await);
+        let next = messages(link.take(2, WAIT, || false, &Screen::new()).await);
         assert_eq!(next["first"], 3);
         assert_eq!(next["downs"], serde_json::json!(["c"]));
     }
@@ -248,16 +293,46 @@ mod tests {
     #[tokio::test]
     async fn a_request_waits_for_a_message_and_answers_empty_after_a_while() {
         let link = std::sync::Arc::new(Link::new());
-        let empty = messages(link.take(0, Duration::from_millis(10)).await);
+        let empty = messages(link.take(0, Duration::from_millis(10), || false, &Screen::new()).await);
         assert_eq!(empty["downs"], serde_json::json!([]));
         let waiting = tokio::spawn({
             let link = link.clone();
-            async move { link.take(0, WAIT).await }
+            async move { link.take(0, WAIT, || false, &Screen::new()).await }
         });
         tokio::task::yield_now().await;
         link.push("\"late\"".into());
         let late = messages(waiting.await.unwrap());
         assert_eq!(late["downs"], serde_json::json!(["late"]));
+    }
+
+    #[tokio::test]
+    async fn off_screen_a_request_waits_for_the_app_to_come_back() {
+        let link = std::sync::Arc::new(Link::new());
+        let screen = std::sync::Arc::new(Screen::new());
+        let off = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let waiting = tokio::spawn({
+            let (link, screen, off) = (link.clone(), screen.clone(), off.clone());
+            async move {
+                link.take(0, WAIT, move || off.load(Ordering::SeqCst), &screen)
+                    .await
+            }
+        });
+        tokio::task::yield_now().await;
+        link.push("\"a\"".into());
+        link.push("\"b\"".into());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!waiting.is_finished(), "answered off screen");
+        off.store(false, Ordering::SeqCst);
+        screen.came_back();
+        let both = messages(waiting.await.unwrap());
+        assert_eq!(both["downs"], serde_json::json!(["a", "b"]));
+        // Off screen still, it answers after `wait` with what came.
+        link.push("\"c\"".into());
+        let wait = Duration::from_millis(100);
+        let since = std::time::Instant::now();
+        let later = messages(link.take(2, wait, || true, &screen).await);
+        assert_eq!(later["downs"], serde_json::json!(["c"]));
+        assert!(since.elapsed() >= wait);
     }
 
     #[tokio::test]
@@ -270,7 +345,7 @@ mod tests {
         assert!(link.arrived_up(2, || handled += 1));
         assert_eq!(handled, 2);
         assert_eq!(link.up_done(), 2);
-        let answer = messages(link.take(0, Duration::ZERO).await);
+        let answer = messages(link.take(0, Duration::ZERO, || false, &Screen::new()).await);
         assert_eq!(answer["up"], 2);
     }
 
@@ -281,7 +356,7 @@ mod tests {
         for _ in 0..70 {
             link.push(big.clone());
         }
-        assert_eq!(link.take(0, Duration::ZERO).await, Taken::Lost);
+        assert_eq!(link.take(0, Duration::ZERO, || false, &Screen::new()).await, Taken::Lost);
     }
 
     #[tokio::test]
@@ -289,9 +364,9 @@ mod tests {
         let link = Link::new();
         link.push("\"a\"".into());
         link.push("\"b\"".into());
-        messages(link.take(2, Duration::ZERO).await);
-        assert_eq!(link.take(0, Duration::ZERO).await, Taken::Lost);
-        assert_eq!(link.take(9, Duration::ZERO).await, Taken::Lost);
+        messages(link.take(2, Duration::ZERO, || false, &Screen::new()).await);
+        assert_eq!(link.take(0, Duration::ZERO, || false, &Screen::new()).await, Taken::Lost);
+        assert_eq!(link.take(9, Duration::ZERO, || false, &Screen::new()).await, Taken::Lost);
     }
 
     #[test]

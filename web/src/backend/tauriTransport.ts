@@ -194,9 +194,9 @@ const sleep = (ms: number) =>
 const takeWithin = async (
   call: typeof fetch,
   url: string,
-  ms: number
+  ms: number,
+  abort: AbortController
 ): Promise<Response | Taken> => {
-  const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(new Error(`no answer in ${ms} ms`)), ms);
   try {
     const response = await call(url, { cache: 'no-store', signal: abort.signal });
@@ -234,6 +234,9 @@ export class TauriTransport implements Transport {
 
   /** The batch sent and not yet acknowledged; the next waits for it. */
   private inFlight: Batch | undefined;
+
+  /** The request for messages under way: whether it said `prompt`, and its stop. */
+  private taking: { prompt: boolean; abort: AbortController } | undefined;
 
   private nextBatch = 1;
 
@@ -311,8 +314,12 @@ export class TauriTransport implements Transport {
 
   send(up: Up): void {
     if (up.t === 'req') this.waiting.add(up.id);
-    else if (up.t === 'sub' && up.stream === 'call') this.calls.add(up.id);
-    else if (up.t === 'unsub') this.calls.delete(up.id);
+    else if (up.t === 'sub' && up.stream === 'call') {
+      this.calls.add(up.id);
+      // A request that may be held while the app is off screen is made
+      // again as one that is not.
+      if (this.taking && !this.taking.prompt) this.taking.abort.abort();
+    } else if (up.t === 'unsub') this.calls.delete(up.id);
     this.queue.push(up);
     this.flush();
     if (this.waiting.size > 0 || this.calls.size > 0) this.wake?.();
@@ -381,17 +388,23 @@ export class TauriTransport implements Transport {
       // eslint-disable-next-line no-await-in-loop
       await this.untilNeeded();
       if (this.link !== link) return;
+      const prompt = this.calls.size > 0;
       const url = `${this.base()}link/take?connection=${link.connection}&key=${encodeURIComponent(
         link.key
-      )}&after=${this.received}`;
+      )}&after=${this.received}${prompt ? '&prompt=1' : ''}`;
+      const taking = { prompt, abort: new AbortController() };
+      this.taking = taking;
       let taken: Response | Taken;
       try {
         // eslint-disable-next-line no-await-in-loop
-        taken = await takeWithin(this.fetcher, url, this.takeDeadlineMs);
+        taken = await takeWithin(this.fetcher, url, this.takeDeadlineMs, taking.abort);
       } catch (error) {
         taken = new Response(String(error), { status: 599 });
       }
+      this.taking = undefined;
       if (this.link !== link) return;
+      // eslint-disable-next-line no-continue
+      if (taken instanceof Response && !prompt && this.calls.size > 0) continue;
       if (taken instanceof Response) {
         if (taken.status === 410) {
           this.lost();
