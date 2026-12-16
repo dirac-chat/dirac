@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- In browser tabs of the desktop app and of a Dirac server, links to X (Twitter) posts and profiles show the same card as in the desktop app, with the post's text, pictures and video, instead of the homeserver's preview, which could garble emoji and quotation marks. The tab still connects only to the app or the server, which asks FxTwitter for the post and fetches its pictures and video for it.
+
 ## [v2.0.0-alpha.8] - 2026-12-15
 
 - In the Android and desktop apps, when a screen stays unloaded because the window stopped hearing from the rest of Dirac, a banner says "Dirac stopped responding to this screen." with a Restart button, after about 25 seconds. Restart keeps your drafts and the open room. Copy Diagnostics now works in that state and names what stopped.

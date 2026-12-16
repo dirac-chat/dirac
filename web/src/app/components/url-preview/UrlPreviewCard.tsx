@@ -73,10 +73,12 @@ import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { timeDateAndTime } from '../../utils/time';
 import { parsePreviewVideo, PreviewVideo, previewVideoDocument } from './previewVideoDocument';
 import {
+  fxTwitterApiUrl,
   getPreviewUrl,
   getTwitterProfileHandle,
   getTwitterStatusApiUrl,
   isTwitterUrl,
+  tweetMediaUrl,
 } from './twitterUrl';
 
 // Open Graph and other metadata returned by the homeserver for a URL.
@@ -242,7 +244,7 @@ function parseFxTwitterProfile(payload: unknown, fallbackHandle: string): Twitte
   const screenName = getSafeText(user.screen_name) || fallbackHandle;
   const description = getSafeText(user.description);
   const avatarUrlRaw = getSafeText(user.avatar_url);
-  const avatarUrl = avatarUrlRaw ? getHighResTwitterAvatarUrl(avatarUrlRaw) : '';
+  const avatarUrl = avatarUrlRaw ? tweetMediaUrl(getHighResTwitterAvatarUrl(avatarUrlRaw)) : '';
 
   if (!name && !description && !avatarUrl && !screenName) return null;
 
@@ -593,7 +595,7 @@ function getFxTwitterPhotoUrl(media: Record<string, unknown> | null): string {
   const mosaicUrl = mosaicFormats
     ? getSafeText(mosaicFormats.webp) || getSafeText(mosaicFormats.jpeg)
     : '';
-  return mosaicUrl || firstPhotoUrl;
+  return tweetMediaUrl(mosaicUrl || firstPhotoUrl);
 }
 
 // Every individual photo URL of a tweet (each on pbs.twimg.com — CORS-fetchable,
@@ -605,7 +607,7 @@ function getFxTwitterPhotoUrls(media: Record<string, unknown> | null): string[] 
   return photos
     .map((item) => {
       const obj = asObject(item);
-      return obj ? getSafeText(obj.url) : '';
+      return obj ? tweetMediaUrl(getSafeText(obj.url)) : '';
     })
     .filter((u): u is string => u.length > 0);
 }
@@ -615,7 +617,7 @@ function parseFxTwitterAuthor(tweet: Record<string, unknown>): TwitterAuthor | u
   const name = author ? getSafeText(author.name) : '';
   const screenName = author ? getSafeText(author.screen_name) : '';
   const avatarRaw = author ? getSafeText(author.avatar_url) : '';
-  const avatarUrl = avatarRaw ? getHighResTwitterAvatarUrl(avatarRaw) : '';
+  const avatarUrl = avatarRaw ? tweetMediaUrl(getHighResTwitterAvatarUrl(avatarRaw)) : '';
   if (!name && !screenName && !avatarUrl) return undefined;
   return {
     name: name || undefined,
@@ -643,10 +645,10 @@ function parseFxTwitterVideo(media: Record<string, unknown> | null): TwitterVide
   const externalType = external ? getSafeText(external.type).toLowerCase() : '';
   const externalVideoUrl = external ? getSafeText(external.url) : '';
   const fallbackVideoUrl = !videoUrl && externalType === 'video' ? externalVideoUrl : '';
-  const resolvedUrl = videoUrl || fallbackVideoUrl;
+  const resolvedUrl = tweetMediaUrl(videoUrl || fallbackVideoUrl);
   if (!resolvedUrl) return undefined;
   // Only a posted video's: it comes from where the post's pictures come from.
-  const thumbnailUrl = videoUrl ? getSafeText(firstVideo?.thumbnail_url) : '';
+  const thumbnailUrl = videoUrl ? tweetMediaUrl(getSafeText(firstVideo?.thumbnail_url)) : '';
   return {
     url: resolvedUrl,
     format: videoFormat || undefined,
@@ -1632,14 +1634,10 @@ export const UrlPreviewCard = as<
   const owner = previewOwner(useAccount(), useSignIn());
   const useAuthentication = useMediaAuthentication();
   const gallery = useContext(UrlPreviewGalleryContext);
-  // fxTwitter is asked from the page itself: never by a page of a Dirac
-  // server, which contacts nothing but the server. The homeserver's preview
-  // stands in.
-  const pageMayAskOthers = !serverHostAvailable();
-  const profileHandle = pageMayAskOthers ? getTwitterProfileHandle(url) : null;
-  const twitterStatusApiUrl = pageMayAskOthers
-    ? getTwitterStatusApiUrl(url, getPreviewTargetLang())
-    : null;
+  // fxTwitter is asked from the page itself, or by a page of a Dirac server
+  // (which contacts nothing but the server) through its server.
+  const profileHandle = getTwitterProfileHandle(url);
+  const twitterStatusApiUrl = getTwitterStatusApiUrl(url, getPreviewTargetLang());
   const profileKey = profileHandle ? twitterKey(owner, profileHandle) : '';
   const statusKey = twitterStatusApiUrl ? twitterKey(owner, twitterStatusApiUrl) : '';
   const [profile, setProfile] = useState<TwitterProfile | null>(() =>
@@ -1776,7 +1774,7 @@ export const UrlPreviewCard = as<
     setProfile(null);
     setProfileSettled(false);
 
-    fetch(`https://api.fxtwitter.com/${encodeURIComponent(profileHandle)}`)
+    fetch(fxTwitterApiUrl(`/${encodeURIComponent(profileHandle)}`))
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
         const parsed = parseFxTwitterProfile(data, profileHandle);

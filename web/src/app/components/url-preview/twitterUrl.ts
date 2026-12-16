@@ -1,3 +1,4 @@
+import { SERVER_BASE, serverHostAvailable } from '../../../backend/serverHost';
 // Keep API fetching, fallback previews, and rich-card rendering on the same host list.
 const TWITTER_HOSTS = new Set([
   'x.com',
@@ -118,6 +119,39 @@ export function getTwitterProfileHandle(url: string): string | null {
   }
 }
 
+// The hosts fxTwitter's answers name for a tweet's pictures, avatars, posters
+// and videos: the only ones a Dirac server fetches them from.
+const TWEET_MEDIA_HOSTS = new Set(['pbs.twimg.com', 'video.twimg.com', 'mosaic.fxtwitter.com']);
+
+/**
+ * fxTwitter's address for a tweet or a profile (`path`). A page of a Dirac
+ * server, or a browser tab of the desktop app, connects to its own server
+ * only: it asks its server, which asks fxTwitter.
+ */
+export function fxTwitterApiUrl(path: string): string {
+  return serverHostAvailable()
+    ? `${SERVER_BASE}/tweets/api${path}`
+    : `https://api.fxtwitter.com${path}`;
+}
+
+/**
+ * Where the page loads a tweet's picture or video from: the address itself,
+ * or on a page of a Dirac server its server's copy of it, and nothing for an
+ * address its server does not fetch.
+ */
+export function tweetMediaUrl(url: string): string {
+  if (!url || !serverHostAvailable()) return url;
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'https:' && !u.port && TWEET_MEDIA_HOSTS.has(u.hostname)) {
+      return `${SERVER_BASE}/tweets/media?url=${encodeURIComponent(u.href)}`;
+    }
+  } catch {
+    // not an address
+  }
+  return '';
+}
+
 export function getTwitterStatusApiUrl(url: string, targetLang?: string): string | null {
   try {
     const u = parseTwitterUrl(url);
@@ -127,7 +161,7 @@ export function getTwitterStatusApiUrl(url: string, targetLang?: string): string
 
     // Appending a language code asks fxTwitter for a translation alongside the original.
     const path = targetLang ? `${statusPath}/${targetLang}` : statusPath;
-    return `https://api.fxtwitter.com${path}`;
+    return fxTwitterApiUrl(path);
   } catch {
     return null;
   }

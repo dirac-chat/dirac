@@ -36,6 +36,8 @@ pub mod test_hooks;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod transport;
 #[cfg(not(target_family = "wasm"))]
+pub mod tweets;
+#[cfg(not(target_family = "wasm"))]
 pub use transport::LinkedAsk;
 pub mod util;
 

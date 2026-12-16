@@ -535,7 +535,7 @@ pub(crate) fn linked_client(proxy: Option<String>, asked: LinkedAsk) -> Result<r
     linked_client_where(proxy, asked == LinkedAsk::ByTheApp)
 }
 
-fn linked_client_where(proxy: Option<String>, public_only: bool) -> Result<reqwest::Client> {
+pub(crate) fn linked_client_where(proxy: Option<String>, public_only: bool) -> Result<reqwest::Client> {
     let mut client = reqwest::Client::builder()
         .user_agent("Dirac")
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
@@ -592,9 +592,21 @@ pub(crate) async fn linked_get(
 
 async fn linked_get_where(
     client: &reqwest::Client,
+    url: Url,
+    allowed: impl Fn(&Url) -> std::result::Result<(), LinkedRefused>,
+    check_names: bool,
+) -> std::result::Result<reqwest::Response, LinkedFailure> {
+    linked_get_with(client, url, allowed, check_names, None).await
+}
+
+/// [`linked_get_where`], asking for the part `range` (a `Range` header's
+/// value) of the file where there is one, at every address on the way.
+pub(crate) async fn linked_get_with(
+    client: &reqwest::Client,
     mut url: Url,
     allowed: impl Fn(&Url) -> std::result::Result<(), LinkedRefused>,
     check_names: bool,
+    range: Option<&str>,
 ) -> std::result::Result<reqwest::Response, LinkedFailure> {
     for _ in 0..=10 {
         allowed(&url).map_err(|_| LinkedFailure::Refused)?;
@@ -603,10 +615,11 @@ async fn linked_get_where(
                 .await
                 .map_err(|_| LinkedFailure::Refused)?;
         }
-        let mut request = client
-            .get(url.clone())
-            .build()
-            .map_err(LinkedFailure::Http)?;
+        let mut request = client.get(url.clone());
+        if let Some(range) = range {
+            request = request.header(reqwest::header::RANGE, range);
+        }
+        let mut request = request.build().map_err(LinkedFailure::Http)?;
         *request.timeout_mut() = Some(std::time::Duration::MAX);
         let response = client.execute(request).await.map_err(|error| {
             if refused_linked(&error) {

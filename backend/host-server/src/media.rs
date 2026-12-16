@@ -382,7 +382,7 @@ pub fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String> {
     })
 }
 
-fn base(status: u16) -> http::response::Builder {
+pub(crate) fn base(status: u16) -> http::response::Builder {
     Response::builder()
         .status(status)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")

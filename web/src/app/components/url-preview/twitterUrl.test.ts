@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  fxTwitterApiUrl,
   getPreviewUrl,
   getTwitterProfileHandle,
   getTwitterStatusApiUrl,
   isTwitterUrl,
+  tweetMediaUrl,
 } from './twitterUrl';
 
 test('redirect links use the same API, fallback, and rich-card routing as X links', () => {
@@ -133,5 +135,48 @@ test('unrelated hosts, lookalike domains, invalid URLs, and non-web schemes stay
     assert.equal(getTwitterStatusApiUrl(url), null, url);
     assert.equal(getTwitterProfileHandle(url), null, url);
     assert.equal(getPreviewUrl(url), url);
+  });
+});
+
+// A page marked as served by a Dirac server, for the length of `run`.
+function onServedPage(run: () => void) {
+  const page = globalThis as { document?: unknown };
+  const before = page.document;
+  page.document = {
+    querySelector: (selector: string) =>
+      selector === 'meta[name="dirac-host"]' ? { getAttribute: () => 'server' } : null,
+  };
+  try {
+    run();
+  } finally {
+    page.document = before;
+  }
+}
+
+test('a page of a Dirac server asks its own server for tweets and their media', () => {
+  const photo = 'https://pbs.twimg.com/media/sample.jpg?name=orig';
+  assert.equal(fxTwitterApiUrl('/someone'), 'https://api.fxtwitter.com/someone');
+  assert.equal(tweetMediaUrl(photo), photo);
+  onServedPage(() => {
+    assert.equal(fxTwitterApiUrl('/someone'), '/_dirac/tweets/api/someone');
+    assert.equal(
+      getTwitterStatusApiUrl('https://x.com/someone/status/20', 'en'),
+      '/_dirac/tweets/api/someone/status/20/en'
+    );
+    assert.equal(tweetMediaUrl(photo), `/_dirac/tweets/media?url=${encodeURIComponent(photo)}`);
+    assert.equal(
+      tweetMediaUrl('https://video.twimg.com/a/b.mp4'),
+      `/_dirac/tweets/media?url=${encodeURIComponent('https://video.twimg.com/a/b.mp4')}`
+    );
+    // Anywhere else, nothing: the server does not fetch it and the page may not.
+    for (const elsewhere of [
+      'https://example.org/a.jpg',
+      'http://pbs.twimg.com/media/a.jpg',
+      'https://pbs.twimg.com:8443/media/a.jpg',
+      'https://www.youtube.com/watch?v=x',
+      'not an address',
+    ]) {
+      assert.equal(tweetMediaUrl(elsewhere), '', elsewhere);
+    }
   });
 });

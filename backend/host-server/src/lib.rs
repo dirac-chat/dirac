@@ -9,6 +9,8 @@
 //!   desktop app is.
 //! - `/_dirac/media/...`: media by URL ([`media`]).
 //! - `/_dirac/stage`: files handed to the backend ([`stage`]).
+//! - `/_dirac/tweets/...`: what a link preview shows of a tweet, from
+//!   FxTwitter through the server ([`tweets`]).
 //! - `/_dirac/signin`, `/_dirac/signout`: signing in to the server itself
 //!   ([`auth`]); `/_dirac/health`, for a container's health check.
 //! - `/_dirac/relay`, `/_dirac/relay/socket`, `/_dirac/call-relay.js`:
@@ -33,6 +35,7 @@ pub mod stage;
 pub mod store_key;
 pub mod tabs;
 pub mod turn;
+mod tweets;
 pub mod web;
 
 use std::{
@@ -358,6 +361,8 @@ impl Server {
             .route("/_dirac/ws", any(socket::upgrade))
             .route("/_dirac/media/{*path}", any(media_route))
             .route("/_dirac/stage", post(stage::route))
+            .route("/_dirac/tweets/api/{*path}", get(tweets::api))
+            .route("/_dirac/tweets/media", get(tweets::media))
             .route("/_dirac/signout", post(page::sign_out))
             .route("/_dirac/relay", any(relay::route))
             .route("/_dirac/relay/socket", any(relay::socket))
