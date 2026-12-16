@@ -26,12 +26,10 @@ export function installRawLink() {
         while (!closed) {
           try {
             const response = await fetch(
-              `${base}link/take?connection=${link.connection}&key=${encodeURIComponent(
-                link.key
-              )}&after=${after}`,
-              { cache: 'no-store' }
+              `${base}link/take?connection=${link.connection}&key=${encodeURIComponent(link.key)}`,
+              { cache: 'no-store', headers: { Accept: `application/json; after=${after}` } }
             );
-            if (response.status === 410) return;
+            if (response.status === 409 || response.status === 410) return;
             if (response.ok) {
               const { first, downs } = await response.json();
               downs.forEach((/** @type {any} */ down, /** @type {number} */ index) => {
@@ -63,4 +61,56 @@ export function installRawLink() {
       };
     });
   };
+}
+
+/** Sends one command at a time through the suite's connection. */
+export async function rawRequests(page, steps) {
+  await page.evaluate(installRawLink);
+  return page.evaluate(async (requests) => {
+    const answers = [];
+    let deliver;
+    const link = await /** @type {any} */ (window).__diracRawLink((down) => {
+      if (down.t === 'res' && down.id === answers.length + 1) deliver(down);
+    });
+    try {
+      // eslint-disable-next-line no-restricted-syntax
+      for (const [account, method, params] of requests) {
+        let timer;
+        const answer = new Promise((resolve, reject) => {
+          deliver = resolve;
+          timer = setTimeout(() => reject(new Error(`${method} timed out`)), 90_000);
+        });
+        try {
+          const down = await Promise.race([
+            answer,
+            link
+              .send({
+                t: 'req',
+                id: answers.length + 1,
+                ...(account ? { account: account === 'begun' ? answers[0].account : account } : {}),
+                method,
+                params,
+              })
+              .then(() => answer),
+          ]);
+          if (!down.ok) throw new Error(`${method}: ${down.error?.code}`);
+          answers.push(down.result ?? {});
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      return answers;
+    } finally {
+      link.close();
+    }
+  }, steps);
+}
+
+export async function rawSignIn(page, server, { user, password }) {
+  const answers = await rawRequests(page, [
+    [null, 'accounts.beginLogin', {}],
+    ['begun', 'auth.discover', { server }],
+    ['begun', 'auth.loginPassword', { server, user, password }],
+  ]);
+  return answers[2].account ?? answers[0].account;
 }

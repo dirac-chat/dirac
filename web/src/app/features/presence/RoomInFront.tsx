@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useMatches } from 'react-router-dom';
+import { nativeAway } from '../../../backend/bridgeHealth';
 import { useCommand } from '../../../backend/hooks';
 import { isRoomAlias } from '../../utils/matrix';
 import { onUserReturn, windowInFront } from '../../utils/userAtWindow';
@@ -44,7 +45,7 @@ export function RoomInFront() {
       });
     };
     const look = () => {
-      const inFront = windowInFront();
+      const inFront = !nativeAway() && windowInFront();
       if (inFront !== said || (inFront && performance.now() - saidAt >= AGAIN_MS)) say(inFront);
     };
     // After the event itself: focus counts as input once it is handled.

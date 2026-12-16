@@ -49,6 +49,8 @@ export interface Transport {
    * streams the old one had open.
    */
   onReattached?: () => void;
+  /** Cancel questions immediately, before the next connection can reuse their IDs. */
+  onDetached?: () => void;
   /**
    * Makes sure the backend's answers still reach the page, and connects
    * again if they do not: a stream waited long for its first answer.
@@ -231,6 +233,10 @@ export class BackendClient {
     this.transport = transport;
     this.transport.onMessage = (down) => this.receive(down);
     this.transport.onReattached = () => this.reattached();
+    this.transport.onDetached = () => {
+      this.reattachments += 1;
+      Array.from(this.asks.keys()).forEach((id) => this.dropAsk(id));
+    };
   }
 
   /**

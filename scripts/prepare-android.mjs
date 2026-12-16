@@ -436,6 +436,13 @@ class MainActivity : TauriActivity() {
     return true
   }
 
+  // WebView may stay visible to JavaScript even with the screen off.
+  // Wake the page directly when it is back, independent of Tauri's IPC.
+  override fun onResume() {
+    super.onResume()
+    webView?.evaluateJavascript("window.dispatchEvent(new Event('dirac-resume'))", null)
+  }
+
   // The app decides a capture request before Android's own prompt, whose
   // answer may come after the call or the scanner it was for has ended. The
   // webview's client is set right after this; it is wrapped once it is.

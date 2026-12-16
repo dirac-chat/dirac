@@ -26,6 +26,8 @@ const made: Array<{ name: string; closed: boolean; port: FakePort }> = [];
  */
 class FakeSharedWorker {
   /** Greetings held back, as a worker that waits for an older one does. */
+  static failState = false;
+
   static held: Array<() => void> | undefined;
 
   readonly name: string;
@@ -54,7 +56,14 @@ class FakeSharedWorker {
           if (FakeSharedWorker.held) FakeSharedWorker.held.push(greet);
           else greet();
         } else if (up.t === 'req' && up.method === 'app.state') {
-          answer({ t: 'res', id: up.id, ok: true, result: {} });
+          if (FakeSharedWorker.failState) {
+            answer({
+              t: 'res',
+              id: up.id,
+              ok: false,
+              error: { code: 'internal', message: 'state failed' },
+            });
+          } else answer({ t: 'res', id: up.id, ok: true, result: {} });
         } else if (up.t === 'sub') {
           answer({ t: 'snap', sub: up.id, seq: 0, data: [] });
         }
@@ -226,4 +235,35 @@ test('the backend forgets a removal it noted only once it was shown, each once',
   listed = [];
   listeners.forEach((listener) => listener());
   assert.deepEqual(events.slice(2), ['shown @gone:example.org', 'dismissed @gone:example.org']);
+});
+
+test('a rejected start closes the previous transport before retry', async () => {
+  hubs()[hubs().length - 1]?.port.onmessage?.({ data: { t: 'fatal', error: 'done' } });
+  FakeSharedWorker.failState = true;
+  await assert.rejects(startBackend(), /state failed/);
+  FakeSharedWorker.failState = false;
+  assert.ok(hubs()[hubs().length - 1]?.closed);
+});
+
+test('startup surfaces a silent accounts stream even when the state command answered', async (t) => {
+  const { BackendClient } = await import('../../backend/client');
+  const { Replica } = await import('../../backend/replica');
+  const { waitForStore } = await import('./backend');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const replica = new Replica(
+    new BackendClient({
+      onMessage() {},
+      send() {},
+      async stage() {
+        return { id: 'file' };
+      },
+    })
+  );
+  const accounts = replica.store('accounts', {}, undefined, undefined);
+  replica.retain(accounts);
+  const started = waitForStore(replica, accounts);
+  t.mock.timers.tick(15000);
+  t.mock.timers.tick(30000);
+  await assert.rejects(started, /account list/);
+  replica.close();
 });

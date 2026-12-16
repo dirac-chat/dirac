@@ -177,18 +177,22 @@ export const sessionsLeftTeller = (
   };
 };
 
-const waitForStore = (replica: Replica, store: KeyedStore<AccountSummary>): Promise<void> =>
+export const waitForStore = (replica: Replica, store: KeyedStore<AccountSummary>): Promise<void> =>
   new Promise((resolve, reject) => {
+    let stop = () => {};
+    let stopSilent = () => {};
     const check = () => {
       if (store.status === 'ready') resolve();
       else if (store.status === 'ended') reject(store.error);
-      else return false;
-      return true;
+      else if (replica.silent().includes(store)) {
+        reject(new BackendStartError('failed', 'Dirac did not receive the account list in time.'));
+      } else return;
+      stop();
+      stopSilent();
     };
-    if (check()) return;
-    const stop = store.subscribe(() => {
-      if (check()) stop();
-    });
+    stop = store.subscribe(check);
+    stopSilent = replica.onSilent(check);
+    check();
   });
 
 let starting: Promise<AppBackend> | undefined;
@@ -198,7 +202,10 @@ let starting: Promise<AppBackend> | undefined;
  * lost, so that the next start makes a new one instead of handing out the
  * lost one.
  */
-const start = async (forget: () => void): Promise<AppBackend> => {
+const start = async (
+  forget: () => void,
+  onFailure: (close: () => void) => void
+): Promise<AppBackend> => {
   // The desktop and mobile apps run the backend natively, in their own
   // process; a Dirac server runs it for every tab it serves; the web app
   // runs it in workers that every tab shares.
@@ -226,6 +233,14 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   let running = false;
   let transport: Transport | undefined;
   let replica: Replica | undefined;
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    replica?.close();
+    transport?.close?.();
+  };
+  onFailure(close);
   const stop = (error: BackendStartError) => {
     if (lost && lost.reason !== 'blocked') return;
     lost = error;
@@ -234,10 +249,7 @@ const start = async (forget: () => void): Promise<AppBackend> => {
     if (error.reason !== 'blocked') {
       forget();
       // Closed once whatever reported the loss has finished with it.
-      queueMicrotask(() => {
-        replica?.close();
-        transport?.close?.();
-      });
+      queueMicrotask(close);
     }
   };
   let freeze: ((message: string) => void) | undefined;
@@ -416,11 +428,20 @@ const start = async (forget: () => void): Promise<AppBackend> => {
 /** Starts the backend once; every caller gets the same one. */
 export const startBackend = (): Promise<AppBackend> => {
   if (!starting) {
-    const attempt: Promise<AppBackend> = start(() => {
-      if (starting === attempt) starting = undefined;
-    }).catch((error) => {
-      if (starting === attempt) starting = undefined;
-      setStartWait(undefined);
+    let dispose: (() => void) | undefined;
+    const attempt: Promise<AppBackend> = start(
+      () => {
+        if (starting === attempt) starting = undefined;
+      },
+      (close) => {
+        dispose = close;
+      }
+    ).catch((error) => {
+      dispose?.();
+      if (starting === attempt) {
+        starting = undefined;
+        setStartWait(undefined);
+      }
       throw error;
     });
     starting = attempt;

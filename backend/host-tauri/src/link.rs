@@ -91,6 +91,7 @@ impl Screen {
     }
 
     /// The app is on screen again; said after whatever tells it is set.
+    #[cfg(any(target_os = "android", test))]
     pub(crate) fn came_back(&self) {
         self.back.notify_waiters();
     }
@@ -128,6 +129,34 @@ impl Link {
 
     /// Keeps a message for the page.
     pub(crate) fn push(&self, message: String) {
+        // A snapshot larger than the entire budget will never fit, even on
+        // a fresh connection. Only its stream ends. Read just the envelope
+        // and skip the payload without allocating another copy of it.
+        let message = if message.len() > KEPT_BYTES {
+            #[derive(serde::Deserialize)]
+            struct Envelope {
+                sub: Option<u32>,
+                id: Option<u32>,
+                req: Option<u32>,
+            }
+            let Ok(envelope) = serde_json::from_str::<Envelope>(&message) else {
+                return;
+            };
+            let error = dirac_protocol::BackendError::bad_request(
+                "This reply is too large to display in the app.",
+            );
+            let replacement = if let Some(sub) = envelope.sub {
+                dirac_protocol::Down::End { sub, error }
+            } else if let Some(id) = envelope.req.or(envelope.id) {
+                dirac_protocol::Down::err(id, error)
+            } else {
+                tracing::warn!("one event was too large for the window");
+                return;
+            };
+            serde_json::to_string(&replacement).expect("a fixed error is serializable")
+        } else {
+            message
+        };
         {
             let mut down = self.down.lock().unwrap();
             if down.lost {
@@ -204,7 +233,7 @@ impl Link {
         if down.kept.is_empty() && !always {
             return None;
         }
-        let up = self.up_done.load(Ordering::SeqCst);
+        let up = self.up_done();
         let mut json = format!("{{\"first\":{},\"up\":{up},\"downs\":[", after + 1);
         let mut bytes = 0;
         for (index, (_, message)) in down.kept.iter().enumerate() {
@@ -379,6 +408,22 @@ mod tests {
             link.take(9, Duration::ZERO, || false, &Screen::new()).await,
             Taken::Lost
         );
+    }
+
+    #[tokio::test]
+    async fn one_oversized_snapshot_does_not_lose_other_answers() {
+        let link = Link::new();
+        link.push("1".into());
+        link.push(format!(
+            r#"{{"t":"snap","sub":7,"seq":0,"data":"{}"}}"#,
+            "x".repeat(KEPT_BYTES)
+        ));
+        link.push("3".into());
+        let reply = messages(link.take(0, Duration::ZERO, || false, &Screen::new()).await);
+        assert_eq!(reply["downs"][0], 1);
+        assert_eq!(reply["downs"][1]["t"], "end");
+        assert_eq!(reply["downs"][1]["sub"], 7);
+        assert_eq!(reply["downs"][2], 3);
     }
 
     #[test]

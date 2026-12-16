@@ -396,6 +396,13 @@ test('MainActivity: Back at the root moves the app to the background', (t) => {
   assert.ok(!back.includes('finish'));
 });
 
+test('MainActivity wakes the page directly on resume', (t) => {
+  const f = fixture(t);
+  prepareAndroid(f.root, 'activity');
+  const activity = readFileSync(f.activity, 'utf8');
+  assert.match(activity, /override fun onResume\(\) \{\s+super.onResume\(\)\s+webView\?\.evaluateJavascript\("window.dispatchEvent\(new Event\('dirac-resume'\)/);
+});
+
 test('MainActivity: resolves Back when pressed, ahead of the system default', (t) => {
   const f = fixture(t);
   prepareAndroid(f.root, 'activity');

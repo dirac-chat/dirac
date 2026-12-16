@@ -1,12 +1,10 @@
 //! The Dirac backend in the desktop and mobile apps: a Tauri plugin that
 //! runs [`dirac_core::Backend`] in the app's own process.
 //!
-//! The UI talks to it through three commands and one channel per window:
+//! The UI attaches with `connect` and takes numbered replies under the
+//! media scheme (`/link/take`). A reload closes the previous attachment.
+//! The connection number and key identify the recipient of the replies.
 //!
-//! - `connect` attaches the window. Everything the backend has for it
-//!   arrives in batches on the channel the window passes along. A window
-//!   that reloads connects again, which closes what it had open before.
-//!   The answer is the connection's number, which `send` names.
 //! - `send` takes the window's protocol messages, in order. Messages a page
 //!   sent before it reloaded are refused rather than handed to the page that
 //!   replaced it.
@@ -218,11 +216,30 @@ impl HostState {
         }
     }
 
-    /// Attaches a window's new connection and closes the one before.
+    #[cfg(test)]
     fn attach(&self, label: &str, connection: Arc<Connection>, link: Arc<link::Link>) -> Linked {
         let number = self.next_connection.fetch_add(1, Ordering::Relaxed);
+        self.attach_at(label, connection, link, number).unwrap()
+    }
+
+    /// Take a ticket before waiting for startup. A late start must never
+    /// replace a newer connection, even if its page gave up on the answer.
+    fn attach_at(
+        &self,
+        label: &str,
+        connection: Arc<Connection>,
+        link: Arc<link::Link>,
+        number: u64,
+    ) -> Result<Linked, String> {
         let key = matrix_sdk::ruma::TransactionId::new().to_string();
-        let old = self.connections.lock().unwrap().insert(
+        let mut connections = self.connections.lock().unwrap();
+        if connections
+            .get(label)
+            .is_some_and(|current| current.number >= number)
+        {
+            return Err("the page that sent this has been replaced".to_owned());
+        }
+        let old = connections.insert(
             label.to_owned(),
             Attached {
                 number,
@@ -231,6 +248,7 @@ impl HostState {
                 key: key.clone(),
             },
         );
+        drop(connections);
         self.developer_tools.lock().unwrap().remove(label);
         self.drop_partial(label);
         self.drop_staged(label);
@@ -239,10 +257,10 @@ impl HostState {
         if let Some(old) = old {
             old.connection.close();
         }
-        Linked {
+        Ok(Linked {
             connection: number,
             key,
-        }
+        })
     }
 
     /// The way of the window's connection numbered `number`, if `key` is
@@ -473,6 +491,7 @@ async fn connect<R: Runtime>(
     webview: tauri::Webview<R>,
     state: State<'_, HostState>,
 ) -> Result<Linked, String> {
+    let number = state.next_connection.fetch_add(1, Ordering::Relaxed);
     let backend = state.backend().await?;
     let link = Arc::new(link::Link::new());
     let conn = backend.connect(Arc::new({
@@ -482,7 +501,7 @@ async fn connect<R: Runtime>(
             Err(error) => tracing::error!(%error, "a message for the page could not be written"),
         }
     }));
-    Ok(state.attach(webview.label(), conn, link))
+    state.attach_at(webview.label(), conn, link, number)
 }
 
 /// Takes in protocol messages from the calling window, in order, if they
@@ -499,6 +518,11 @@ async fn send<R: Runtime>(
     let backend = state.backend().await?;
     let (conn, link) = state.connection(webview.label(), connection)?;
     link.arrived_up(batch, || {
+        // Commit the batch here, under its delivery lock. A close after
+        // this check can still abort a subscription as it registers.
+        if conn.is_closed() {
+            return;
+        }
         for up in messages {
             backend.handle(&conn, up);
         }
@@ -506,7 +530,7 @@ async fn send<R: Runtime>(
     Ok(())
 }
 
-/// Answers at once, and sends `number` back over the window's channel as an
+/// Answers at once and sends `number` back over the numbered link as an
 /// event (`link.echo`): the page learns whether answers to its calls and the
 /// channel each still reach it, without the backend's own work in the way.
 #[tauri::command]
@@ -577,8 +601,6 @@ fn take_carry<R: Runtime>(app: tauri::AppHandle<R>) -> Option<String> {
     carry
 }
 
-/// Answers the page's request for its messages: `/link/take?connection=
-/// <number>&key=<key>&after=<the last message it has>`.
 /// Whether the app is off screen, as the activity's resume and pause say
 /// (Android; elsewhere a window's page says it itself).
 fn off_screen() -> bool {
@@ -633,7 +655,14 @@ fn take_link<R: Runtime>(
     let (Some(number), Some(key), Some(after)) = (
         link::query_number(query, "connection"),
         link::query_text(query, "key"),
-        link::query_number(query, "after"),
+        // A CORS-safelisted header keeps the cursor out of Android's
+        // per-URL interception table without a preflight per request.
+        request
+            .headers()
+            .get(tauri::http::header::ACCEPT)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("application/json; after="))
+            .and_then(|value| value.parse::<u64>().ok()),
     ) else {
         responder.respond(answer(
             400,
@@ -643,16 +672,21 @@ fn take_link<R: Runtime>(
     };
     let Some(link) = app.state::<HostState>().link(label, number, key) else {
         // Another page connected since, or none did with that key.
-        responder.respond(answer(410, "\"the connection is gone\"".into()));
+        responder.respond(answer(409, "\"the connection is gone\"".into()));
         return;
     };
-    // A page with a call open says so (`prompt=1`): its messages go to it
-    // at once also while the app is off screen.
+    // Calls and pending commands need replies even while off screen.
     let prompt = link::query_number(query, "prompt") == Some(1);
     let held = move || !prompt && off_screen();
     tauri::async_runtime::spawn(async move {
         let response = match link.take(after, link::WAIT, held, link::screen()).await {
-            link::Taken::Messages(json) => answer(200, json),
+            link::Taken::Messages(mut json) => {
+                if off_screen() {
+                    json.pop();
+                    json.push_str(r#","away":true}"#);
+                }
+                answer(200, json)
+            }
             link::Taken::Lost => answer(410, "\"messages were lost\"".into()),
         };
         responder.respond(response);
@@ -1789,6 +1823,16 @@ mod tests {
         let second = state.attach("main", backend.connect(Arc::new(|_| {})), link());
         assert_ne!(first.connection, second.connection);
         assert_ne!(first.key, second.key);
+        assert!(
+            state
+                .attach_at(
+                    "main",
+                    backend.connect(Arc::new(|_| {})),
+                    link(),
+                    first.connection
+                )
+                .is_err()
+        );
         assert!(state.connection("main", first.connection).is_err());
         assert!(state.link("main", first.connection, &first.key).is_none());
         assert!(state.connection("main", second.connection).is_ok());

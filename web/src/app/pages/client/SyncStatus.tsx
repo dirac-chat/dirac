@@ -63,6 +63,26 @@ export function useDownForAWhile(down: boolean, waited = false): boolean {
   return shown;
 }
 
+/** Also available while startup is waiting for the first accounts snapshot. */
+export function BridgeStatus() {
+  const fault = useSyncExternalStore(onBridgeFault, bridgeFault, () => undefined);
+  if (!fault) return null;
+  return (
+    <TopBanner
+      variant="Critical"
+      data-testid="bridge-stopped"
+      action={{
+        label: 'Restart',
+        onClick: () => {
+          carryOverAndRestart(isAndroid() || fault === 'nothing');
+        },
+      }}
+    >
+      Dirac is waiting for a reply. Retrying automatically…
+    </TopBanner>
+  );
+}
+
 /** A banner while the account's sync has not been running for a while. */
 export function SyncStatus() {
   const account = useAccount();
@@ -90,23 +110,6 @@ export function SyncStatus() {
   const silent = useSyncExternalStore(replica.onSilent, replica.silent).filter(
     (store) => store.account === undefined || store.account === account
   );
-  // The app's check found its way to the backend dead (`TauriTransport.check`):
-  // asking again cannot help, a restart does.
-  const fault = useSyncExternalStore(onBridgeFault, bridgeFault, () => undefined);
-  const stopped = (
-    <TopBanner
-      variant="Critical"
-      data-testid="bridge-stopped"
-      action={{
-        label: 'Restart',
-        onClick: () => {
-          carryOverAndRestart(isAndroid() || fault === 'nothing');
-        },
-      }}
-    >
-      Dirac stopped responding to this screen.
-    </TopBanner>
-  );
   const notLoaded = (
     <TopBanner
       variant="Warning"
@@ -117,6 +120,8 @@ export function SyncStatus() {
     </TopBanner>
   );
 
+  const fault = useSyncExternalStore(onBridgeFault, bridgeFault, () => undefined);
+  if (fault) return null;
   if (notKept) {
     return (
       <TopBanner variant="Critical" data-testid="page-storage-not-kept">
@@ -124,8 +129,6 @@ export function SyncStatus() {
       </TopBanner>
     );
   }
-
-  if (fault) return stopped;
 
   if (serverLost) {
     return (

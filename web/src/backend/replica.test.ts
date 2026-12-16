@@ -958,3 +958,26 @@ test('streams that answer late by design are never said to be silent, nor asked 
   waitsRunOut(t, 2);
   assert.deepEqual(replica.silent(), [now]);
 });
+
+test('a replacement connection waits for its own snapshot and keeps the previous one', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { transport, replica } = setup();
+  const store = replica.store('rooms', {}, '@a:b', undefined);
+  replica.retain(store);
+  transport.onMessage({
+    t: 'snap',
+    sub: transport.last('sub').id,
+    seq: 0,
+    data: [room('!r:b', 'Kept')],
+  });
+  replica.flush();
+  transport.onReattached?.();
+  transport.onMessage({ t: 'res', id: transport.last('req').id, ok: true, result: {} });
+  await Promise.resolve();
+  const reopened = transport.last('sub').id;
+  waitsRunOut(t, 2);
+  assert.deepEqual(replica.silent(), [store]);
+  assert.notEqual(transport.last('sub').id, reopened);
+  assert.equal(store.all()[0].name, 'Kept');
+  replica.release(store);
+});

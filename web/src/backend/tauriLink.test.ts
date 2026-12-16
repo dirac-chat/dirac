@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { BackendClient } from './client';
 import { TauriTransport } from './tauriTransport';
 import type { Down, Up } from './protocol.gen';
 
@@ -76,7 +77,7 @@ class Host {
 
   fetch = (async (url: string, init?: RequestInit) => {
     this.taken += 1;
-    const after = Number(new URL(url).searchParams.get('after'));
+    const after = Number(new Headers(init?.headers).get('Accept')?.split('after=')[1]);
     const how = this.takes.shift() ?? 'ok';
     const prompt = new URL(url).searchParams.get('prompt') === '1';
     if (prompt) this.prompts += 1;
@@ -295,4 +296,256 @@ test('off screen, a call that opens has its messages at once', async () => {
   assert.equal(host.prompts > 0, true);
   host.push({ t: 'snap', sub: 7, seq: 1, data: {} } as Down);
   await until(() => received.length === 2);
+});
+
+const turn = () =>
+  new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+
+test('a timed out write cannot first arrive after retry, even in a mixed batch', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const host = new Host();
+  host.sends = Array(5).fill('lost');
+  const transport = new TauriTransport({
+    invoke: host.invoke,
+    fetch: host.fetch,
+    base: 'http://test/',
+  });
+  opened.push(transport);
+  const client = new BackendClient(transport);
+  const remove = () => client.request('room.leave', { roomId: '!a:b' });
+  const first = assert.rejects(remove(), { code: 'timeout' });
+  transport.send(req(100));
+  await turn();
+  [4000, 8000, 16000, 30000, 2000].forEach((ms) => t.mock.timers.tick(ms));
+  await first;
+  assert.equal(host.sends.length, 0);
+  const retry = remove();
+  t.mock.timers.tick(30000);
+  await turn();
+  assert.deepEqual(
+    host.handled.map((up) => up.id),
+    [100, 2]
+  );
+  await retry;
+});
+
+test('closing a transport releases its listener and aborts its pending take', async () => {
+  let signal: AbortSignal | undefined;
+  let listening = false;
+  const host = new Host();
+  const transport = new TauriTransport({
+    invoke: host.invoke,
+    base: 'http://test/',
+    onShown: () => {
+      listening = true;
+      return () => {
+        listening = false;
+      };
+    },
+    fetch: async (_, init) => {
+      signal = init?.signal ?? undefined;
+      return new Promise(() => {});
+    },
+  });
+  await turn();
+  transport.close();
+  assert.equal(signal?.aborted, true);
+  assert.equal(listening, false);
+});
+
+test('a replaced page never reclaims its window', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const host = new Host();
+  host.fetch = async () => {
+    host.taken += 1;
+    return new Response(null, { status: 409 });
+  };
+  open(host);
+  await turn();
+  t.mock.timers.tick(60000);
+  await turn();
+  assert.equal(host.taken, 1);
+  assert.equal(host.connections, 1);
+});
+
+test('a held take is replaced before the command expires', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const host = new Host();
+  host.takes = ['hangs'];
+  const transport = new TauriTransport({
+    invoke: host.invoke,
+    fetch: host.fetch,
+    base: 'http://test/',
+  });
+  opened.push(transport);
+  const received: Down[] = [];
+  transport.onMessage = (down) => received.push(down);
+  transport.send(req(1));
+  await turn();
+  t.mock.timers.tick(31000);
+  await turn();
+  t.mock.timers.tick(2000);
+  await turn();
+  assert.deepEqual(answered(received), [1]);
+});
+
+test('a lost connect answer is retried and a late answer cannot start another loop', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const host = new Host();
+  let resolve!: (value: unknown) => void;
+  let attempts = 0;
+  const real = host.invoke;
+  host.invoke = (async (...args: Parameters<typeof real>) => {
+    attempts += 1;
+    if (attempts === 1)
+      return new Promise<unknown>((done) => {
+        resolve = done;
+      });
+    return real(...args);
+  }) as typeof real;
+  open(host);
+  await turn();
+  t.mock.timers.tick(10000);
+  await turn();
+  t.mock.timers.tick(1000);
+  await turn();
+  assert.equal(attempts, 2);
+  resolve({ connection: 42, key: 'late' });
+  await turn();
+  assert.equal(host.taken, 1);
+});
+
+test('a stalled error body cannot block later takes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const host = new Host();
+  const real = host.fetch;
+  let failed = false;
+  host.fetch = async (url, init) => {
+    if (failed) return real(url, init);
+    failed = true;
+    const response = new Response(null, { status: 503 });
+    response.text = () =>
+      new Promise((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('abort')));
+      });
+    return response;
+  };
+  open(host);
+  await turn();
+  t.mock.timers.tick(1000);
+  await turn();
+  t.mock.timers.tick(1000);
+  await turn();
+  assert.equal(host.taken, 1);
+});
+
+test('a command can wake a held off-screen take', async () => {
+  const host = new Host();
+  host.offScreen = true;
+  const { transport, received } = open(host);
+  await turn();
+  transport.send(req(1));
+  await turn();
+  assert.deepEqual(answered(received), [1]);
+  assert.ok(host.prompts);
+});
+
+test('an unsent subscription closed while the link waits never goes out', async () => {
+  const host = new Host();
+  const { transport } = open(host);
+  transport.send({ t: 'sub', id: 5, stream: 'accounts', params: {} });
+  transport.send({ t: 'unsub', id: 5 });
+  await turn();
+  assert.deepEqual(host.handled, []);
+});
+
+test('loss cancels questions immediately and streams opened meanwhile have one owner', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const host = new Host();
+  host.quietFirst = true;
+  host.takes = ['ok', 'gone'];
+  const { transport } = open(host);
+  const client = new BackendClient(transport);
+  let signal: AbortSignal | undefined;
+  const pending = client
+    .request('app.state', {}, undefined, {
+      onAsk: async (_, abort) => {
+        signal = abort;
+        return new Promise(() => {});
+      },
+    })
+    .catch(() => undefined);
+  await turn();
+  host.push({ t: 'ask', req: 1, id: 1, kind: 'uia', data: {} });
+  await turn();
+  assert.equal(signal?.aborted, true);
+  assert.equal(host.connections, 1);
+  const close = client.subscribe('accounts', {}, undefined, { snapshot() {}, diff() {}, end() {} });
+  transport.send({ t: 'answer', id: 1, result: null });
+  t.mock.timers.tick(1000);
+  await turn();
+  close();
+  assert.deepEqual(
+    host.handled.map((up) => up.t),
+    ['req', 'req', 'sub', 'unsub']
+  );
+  client.freeze('done');
+  await pending;
+});
+
+test('a refused call releases the off-screen hold override', async () => {
+  const host = new Host();
+  const { transport } = open(host);
+  transport.send({ t: 'sub', id: 3, stream: 'call', params: {} });
+  await turn();
+  host.push({ t: 'res', id: 3, ok: false, error: { code: 'bad_request', message: 'no' } });
+  await turn();
+  assert.equal(host.prompts, 1);
+});
+
+test('repeated backlog losses back off even when each connect answers', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const host = new Host();
+  host.takes = Array(8).fill('gone');
+  open(host);
+  await turn();
+  const delays = [1000, 2000, 5000, 10000, 30000, 30000];
+  for (let index = 0; index < delays.length; index += 1) {
+    const delay = delays[index];
+    t.mock.timers.tick(delay - 1);
+    // eslint-disable-next-line no-await-in-loop
+    await turn();
+    assert.equal(host.connections, index + 1);
+    t.mock.timers.tick(1);
+    // eslint-disable-next-line no-await-in-loop
+    await turn();
+    assert.equal(host.connections, index + 2);
+  }
+});
+
+test('native away pauses the next take until resume, even without visibilitychange', async () => {
+  const host = new Host();
+  let resume: (() => void) | undefined;
+  const transport = new TauriTransport({
+    invoke: host.invoke,
+    base: 'http://test/',
+    quietWhenHidden: true,
+    hidden: () => false,
+    onShown: (listener) => {
+      resume = listener;
+    },
+    fetch: async () => {
+      host.taken += 1;
+      if (host.taken === 1) return new Response('{"up":0,"first":1,"downs":[],"away":true}');
+      return new Promise(() => {});
+    },
+  });
+  opened.push(transport);
+  await turn();
+  assert.equal(host.taken, 1);
+  resume?.();
+  await turn();
+  assert.equal(host.taken, 2);
 });

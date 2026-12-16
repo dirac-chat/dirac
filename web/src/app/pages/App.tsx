@@ -8,6 +8,8 @@ import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 import { ClientConfigLoader } from '../components/ClientConfigLoader';
 import { ClientConfig, ClientConfigProvider, clientDisplayName } from '../hooks/useClientConfig';
 import { BackendLoadError, ConfigConfigError, ConfigConfigLoading } from './ConfigConfig';
+import { BridgeStatus } from './client/SyncStatus';
+import { BelowTopBanner } from '../components/TopBanner';
 import { BackendLoader } from '../components/BackendLoader';
 import { AppBackend } from '../state/backend';
 import { FeatureCheck } from './FeatureCheck';
@@ -96,18 +98,21 @@ function App() {
                             app-wide managers and seeds the atom once. */}
                         <MeteredConnectionBinder />
                         <PWAInstallRenderer />
-                        <BackendLoader
-                          fallback={(wait) => <ConfigConfigLoading wait={wait} />}
-                          error={(err, retry) => <BackendLoadError error={err} retry={retry} />}
-                        >
-                          {(backend) => (
-                            <AppRouter
-                              clientConfig={clientConfig}
-                              screenSize={screenSize}
-                              backend={backend}
-                            />
-                          )}
-                        </BackendLoader>
+                        <BridgeStatus />
+                        <BelowTopBanner>
+                          <BackendLoader
+                            fallback={(wait) => <ConfigConfigLoading wait={wait} />}
+                            error={(err, retry) => <BackendLoadError error={err} retry={retry} />}
+                          >
+                            {(backend) => (
+                              <AppRouter
+                                clientConfig={clientConfig}
+                                screenSize={screenSize}
+                                backend={backend}
+                              />
+                            )}
+                          </BackendLoader>
+                        </BelowTopBanner>
                       </JotaiProvider>
                       {/* Devtools self-disable in prod; also hide the floating
                           panel on phones/tablets where it just covers the UI. */}

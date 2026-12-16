@@ -1,112 +1,127 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TauriTransport } from './tauriTransport';
-import type { Down, Up } from './protocol.gen';
-import { bridgeFault, setBridgeFault } from './bridgeHealth';
+import { bridgeFault } from './bridgeHealth';
 import { diagnosticsReport, resetDiagnostics } from '../app/utils/diagnostics';
 
-/**
- * The app as the check meets it: calls answer or not, the channel brings
- * the echo or not, a `send` is answered or never. Each is one way the
- * window's link to the backend fails on a phone.
- */
-const app = (how: {
-  answers?: boolean;
-  channel?: boolean;
-  sends?: boolean;
-  starting?: boolean;
-}) => {
-  const { answers = true, channel = true, sends = true, starting = false } = how;
-  let deliver: ((batch: Down[]) => void) | undefined;
-  const never = new Promise<never>(() => {});
-  const invoke = (async (cmd: string, args?: Record<string, unknown>) => {
-    if (cmd.endsWith('|connect')) return starting ? never : 1;
-    if (cmd.endsWith('|probe') && starting) throw new Error('this window has not connected');
-    if (cmd.endsWith('|probe')) {
-      if (channel) {
-        setTimeout(() =>
-          deliver?.([{ t: 'event', kind: 'link.echo', data: args?.number } as Down])
-        );
-      }
-      return answers ? undefined : never;
-    }
-    if (cmd.endsWith('|send')) return sends ? undefined : never;
-    return undefined;
-  }) as unknown as NonNullable<ConstructorParameters<typeof TauriTransport>[0]>['invoke'];
-  const transport = new TauriTransport({
-    invoke,
-    channel: () => {
-      const made = {
-        onmessage: (() => undefined) as (batch: Down[]) => void,
-      };
-      // What the transport sets is what delivers.
-      queueMicrotask(() => {
-        deliver = (batch) => made.onmessage(batch);
-      });
-      return made;
-    },
-    checkMs: 50,
+const turn = () =>
+  new Promise<void>((resolve) => {
+    setImmediate(resolve);
   });
+const never = new Promise<never>(() => {});
+const opened: TauriTransport[] = [];
+test.afterEach(() => opened.splice(0).forEach((transport) => transport.close()));
+
+const app = (fetcher: typeof fetch, sending = true, connecting = true) => {
+  const invoke = async (command: string) => {
+    if (command.endsWith('|connect')) return connecting ? { connection: 1, key: 'test' } : never;
+    return sending ? undefined : never;
+  };
+  const transport = new TauriTransport({
+    invoke: invoke as typeof import('@tauri-apps/api/core').invoke,
+    fetch: fetcher,
+    base: 'http://test/',
+  });
+  opened.push(transport);
   return transport;
 };
 
-const checked = async (transport: TauriTransport) => {
-  transport.check();
-  await new Promise((resolve) => {
-    setTimeout(resolve, 120);
-  });
-  const checks = diagnosticsReport().entries.filter((entry) => entry.kind === 'link-check');
-  const last = checks[checks.length - 1] as Record<string, unknown> | undefined;
-  return { fault: bridgeFault(), note: last };
-};
-
-test.beforeEach(() => {
+test('a quiet stream alone does not trigger a restart notice', async () => {
   resetDiagnostics();
-  setBridgeFault(undefined);
+  const transport = app(async () => never);
+  await turn();
+  transport.check();
+  assert.equal(bridgeFault(), undefined);
+  assert.ok(diagnosticsReport().entries.some((entry) => entry.kind === 'link-check'));
 });
 
-test('answers and channel fine: the backend itself is silent, and no restart is offered', async () => {
-  const { fault, note } = await checked(app({}));
-  assert.equal(fault, undefined);
-  assert.match(JSON.stringify(note), /"verdict":"backend"/);
-});
-
-test('the channel dead, answers fine', async () => {
-  const { fault, note } = await checked(app({ channel: false }));
-  assert.equal(fault, 'channel');
-  assert.match(JSON.stringify(note), /"verdict":"channel"/);
-});
-
-test('a send unanswered', async () => {
-  const transport = app({ sends: false });
-  transport.send({ t: 'req', id: 1, method: 'app.state', params: {} } as Up);
-  await new Promise((resolve) => {
-    setTimeout(resolve, 80);
+test('a stream that never opened is not needed to show or clear a link failure', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  let failed = true;
+  let takes = 0;
+  app(async () => {
+    takes += 1;
+    if (failed) throw new Error('unavailable');
+    if (takes === 3) return new Response('{"up":0,"first":1,"downs":[]}');
+    return never;
   });
-  const { fault, note } = await checked(transport);
-  assert.equal(fault, 'send');
-  assert.match(JSON.stringify(note), /"verdict":"send"/);
+  await turn();
+  assert.equal(bridgeFault(), undefined);
+  t.mock.timers.tick(10000);
+  await turn();
+  assert.equal(bridgeFault(), 'channel');
+  failed = false;
+  t.mock.timers.tick(2000);
+  await turn();
+  assert.equal(bridgeFault(), undefined);
 });
 
-test('nothing answered: a dead pipe', async () => {
-  const { fault, note } = await checked(app({ answers: false, channel: false }));
-  assert.equal(fault, 'nothing');
-  assert.match(JSON.stringify(note), /"verdict":"nothing"/);
-  // No IDs and no text: the verdict, and times.
-  Object.entries(note ?? {})
-    .filter(([key]) => key !== 'kind' && key !== 'verdict')
-    .forEach(([, value]) => assert.equal(typeof value === 'number' || value === undefined, true));
+test('a send that reaches neither acknowledgment path is reported', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const transport = app(async () => never, false);
+  transport.send({ t: 'req', id: 1, method: 'app.state', params: {} });
+  await turn();
+  t.mock.timers.tick(4000);
+  t.mock.timers.tick(8000);
+  await turn();
+  assert.equal(bridgeFault(), 'send');
 });
 
-test('a later check that finds the way fine takes the restart back', async () => {
-  const transport = app({});
-  setBridgeFault('channel');
-  const { fault } = await checked(transport);
-  assert.equal(fault, undefined);
+test('a connect that never answers shows the problem during startup', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  app(async () => never, false, false);
+  t.mock.timers.tick(10000);
+  await turn();
+  assert.equal(bridgeFault(), 'nothing');
 });
 
-test('a backend still starting is not taken for a dead way', async () => {
-  const { fault, note } = await checked(app({ starting: true }));
-  assert.equal(fault, undefined);
-  assert.match(JSON.stringify(note), /"verdict":"backend"/);
+test('acknowledgments by take release unanswered send callbacks and reuse the URL', async (t) => {
+  const callbacks = new Map<number, (value: unknown) => void>();
+  const urls = new Set<string>();
+  let next = 0;
+  let up = 0;
+  let answer: (() => void) | undefined;
+  const api = {
+    transformCallback(fn: (value: unknown) => void) {
+      next += 1;
+      callbacks.set(next, fn);
+      return next;
+    },
+    unregisterCallback(id: number) {
+      callbacks.delete(id);
+    },
+    ipc({ cmd, callback, payload }: { cmd: string; callback: number; payload: { batch: number } }) {
+      if (cmd.endsWith('|connect')) callbacks.get(callback)?.({ connection: 1, key: 'test' });
+      else {
+        up = payload.batch;
+        answer?.();
+      }
+    },
+  };
+  Object.assign(globalThis, { window: { __TAURI_INTERNALS__: api } });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  const transport = new TauriTransport({
+    base: 'http://test/',
+    fetch: async (url, init) => {
+      urls.add(String(url));
+      const after = Number(new Headers(init?.headers).get('Accept')?.split('after=')[1]);
+      if (up === after)
+        await new Promise<void>((resolve) => {
+          answer = resolve;
+        });
+      return new Response(
+        JSON.stringify({ up, first: up, downs: [{ t: 'res', id: up, ok: true, result: {} }] })
+      );
+    },
+  });
+  opened.push(transport);
+  for (let id = 1; id <= 100; id += 1) {
+    transport.send({ t: 'req', id, method: 'app.state', params: {} });
+    // eslint-disable-next-line no-await-in-loop
+    await turn();
+    assert.equal(callbacks.size, 0);
+  }
+  assert.ok(urls.size <= 2);
 });
