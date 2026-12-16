@@ -8,6 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - In browser tabs of the desktop app and of a Dirac server, links to X (Twitter) posts and profiles show the same card as in the desktop app, with the post's text, pictures and video, instead of the homeserver's preview, which could garble emoji and quotation marks. The tab still connects only to the app or the server, which asks FxTwitter for the post and fetches its pictures and video for it.
 - A slow jump to a message or a slow page of history no longer holds up other rooms. A jump stays on the message even in a busy room, and a late answer cannot bring back deleted messages or messages from someone you ignored.
+- A verification request that becomes readable while new rooms are arriving can no longer keep those rooms from opening.
 
 ## [v2.0.0-alpha.8] - 2026-12-15
 
