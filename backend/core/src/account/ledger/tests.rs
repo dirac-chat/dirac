@@ -5836,3 +5836,25 @@ async fn an_answer_leaves_the_floor_of_the_messages_standing() {
     assert_eq!(counting.attributed_blocked, 1, "{counting:?}");
     assert_eq!(shown(&lab, &counting), (5, 1), "{counting:?}");
 }
+
+/// Finding 10, the hold: read elsewhere at a message this device never
+/// got, the room asks the list again; the allowed mention it showed stays
+/// shown meanwhile, where no floor holds it up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_elsewhere_keeps_the_allowed_mention_shown_while_asked_again() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(false);
+    blocking_friend(&mut lab);
+    lab.sync(vec![], (2, 2)).await;
+    list_highlights(&lab, &[("$b", FRIEND, 9, true), ("$a", OTHER, 5, true)]).await;
+    lab.count().await;
+    lab.book.highlights.fetch_now(&lab.client).await;
+    assert_eq!(mentions_shown(&lab, &lab.count().await), 1, "OTHER's");
+
+    let receipt = lab.receipt("$elsewhere", None);
+    lab.sync_with(vec![], (2, 2), None, Some(receipt)).await;
+    let counted = lab.count().await;
+    assert_eq!(lab.book.highlights.wanted(), [lab.room_id.clone()]);
+    assert_eq!(counted.floor, None, "{counted:?}");
+    assert_eq!(mentions_shown(&lab, &counted), 1, "stays while asked");
+}

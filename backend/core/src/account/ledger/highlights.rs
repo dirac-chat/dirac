@@ -552,10 +552,12 @@ mod tests {
         let room = owned_room_id!("!r:example.org");
         let highlights = Highlights::default();
         assert_eq!(highlights.attribution(&room, 1), Attribution::Awaited);
-        for _ in 0..TRIES {
+        for tried in 1..=TRIES {
             assert_eq!(highlights.wanted(), std::slice::from_ref(&room));
             let batch = highlights.state.lock().unwrap().wanted.clone();
             highlights.take(batch, FetchOutcome::Failed);
+            // Asked again after the backoff, until the last try.
+            assert_eq!(highlights.wanted().is_empty(), tried == TRIES, "{tried}");
             assert_eq!(highlights.attribution(&room, 1), Attribution::Unknown);
         }
         assert!(highlights.wanted().is_empty(), "given up for this state");
