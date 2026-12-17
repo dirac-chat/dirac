@@ -1191,7 +1191,7 @@ impl Active {
                 readable = active.readable_kept().await;
             }
             for kept in readable {
-                reread(&active, &kept).await;
+                reread(&active, &kept, None).await;
             }
         });
         let patience = deadline
@@ -1264,7 +1264,7 @@ impl Active {
             if !place.turn(Some(deadline)).await {
                 return failed(ErrorCode::Timeout, "the push did not get its turn in time");
             }
-            reread(self, &kept).await;
+            reread(self, &kept, Some(deadline)).await;
             if let Some(outcome) = self
                 .told_already(&event_id, &room_id, &place, deadline)
                 .await
@@ -2451,7 +2451,7 @@ impl Active {
                 session_id: session_of(event.raw()),
             };
             self.pushes.keep_unread(kept.clone()).await;
-            reread(self, &kept).await;
+            reread(self, &kept, Some(deadline)).await;
             let told = self.told.lock().unwrap().was_told(event_id);
             return fetched_of(telling, told);
         }
@@ -2530,7 +2530,7 @@ impl Active {
         // A key that came meanwhile woke nothing for it.
         let mut readable = self.readable_kept().await.into_iter();
         if readable.any(|k| k.event_id == kept.event_id) {
-            reread(self, &kept).await;
+            reread(self, &kept, None).await;
         }
     }
 
@@ -2983,16 +2983,20 @@ fn room_of(active: &Active, client: &NotificationClient, room_id: &OwnedRoomId) 
 /// what was told of it. `Later` also while its room is not known here yet.
 /// Fetched as a push fetches (`fetch_fresh`): the receipts and push rules are those
 /// the homeserver has now, also while the normal sync is stopped.
-async fn read_again(active: &Arc<Active>, kept: &Kept) -> Reread {
+async fn read_again(active: &Arc<Active>, kept: &Kept, by: Option<Instant>) -> Reread {
     if active.client.get_room(&kept.room_id).is_none() {
         return Reread::Later;
     }
     // Fetched again, never decrypted from what was kept: what the event is
     // now (redacted, say) decides.
-    // The lookup of a blocked sender's setting ends within the same time.
-    let fetched_by = Instant::now() + REFETCH_PATIENCE;
+    // The lookup of a blocked sender's setting ends within the same time,
+    // and never past the deadline of the push that reads it.
+    let patient = Instant::now() + REFETCH_PATIENCE;
+    let fetched_by = by.map_or(patient, |by| by.min(patient));
     let fetch = active.fetch_fresh(&kept.room_id, &kept.event_id);
-    let fetched = matrix_sdk::timeout::timeout(fetch, REFETCH_PATIENCE).await;
+    let fetched =
+        matrix_sdk::timeout::timeout(fetch, fetched_by.saturating_duration_since(Instant::now()))
+            .await;
     let take_down = || {
         if settle(active, &kept.event_id) || kept.shown {
             active.take_down(
@@ -3099,7 +3103,8 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> Reread {
                     if acked || !pushes.acknowledged_by_anyone() {
                         return Reread::Settled;
                     }
-                    let by = Instant::now() + REFETCH_PATIENCE;
+                    let patient = Instant::now() + REFETCH_PATIENCE;
+                    let by = by.map_or(patient, |by| by.min(patient));
                     match active.replay(&kept.event_id, &kept.room_id, by).await {
                         Ok(Replayed::Told) => Reread::Told,
                         Ok(Replayed::Nothing) => Reread::Settled,
@@ -3118,7 +3123,8 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> Reread {
 /// Reads a kept event again, one reading of it at a time, and keeps it no
 /// more once nothing is owed for it: what it says told and acknowledged
 /// (where a notifier acknowledges), or nothing left to tell.
-async fn reread(active: &Arc<Active>, kept: &Kept) {
+/// Within `by` too, the deadline of the push that reads it, if one does.
+async fn reread(active: &Arc<Active>, kept: &Kept, by: Option<Instant>) {
     /// The event's place among those being read.
     struct Reading<'a>(&'a Pushes, &'a OwnedEventId);
     impl Drop for Reading<'_> {
@@ -3142,7 +3148,7 @@ async fn reread(active: &Arc<Active>, kept: &Kept) {
     let Some(kept) = pushes.kept(id) else {
         return;
     };
-    let settled = match read_again(active, &kept).await {
+    let settled = match read_again(active, &kept, by).await {
         Reread::Settled => true,
         Reread::Told => {
             !pushes.acknowledged_by_anyone()
@@ -3484,7 +3490,7 @@ pub(super) async fn unread_task(active: Arc<Active>) {
 async fn retry(active: &Arc<Active>, pending: Vec<Kept>) {
     for kept in pending {
         active.pushes.order.quiet(RETRY_YIELD).await;
-        reread(active, &kept).await;
+        reread(active, &kept, None).await;
     }
 }
 

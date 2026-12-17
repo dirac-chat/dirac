@@ -229,7 +229,7 @@ async fn look_up(client: &Client, own: &UserId, event_type: &str, patience: Dura
     );
     let sent = client
         .send(request)
-        .with_request_config(RequestConfig::new().disable_retry().timeout(patience));
+        .with_request_config(RequestConfig::new().no_replay().timeout(patience));
     match matrix_sdk::timeout::timeout(sent.into_future(), patience).await {
         Ok(Ok(response)) => match parse_raw(event_type, &response.account_data) {
             Some(entry) => Looked::Entry(entry),
