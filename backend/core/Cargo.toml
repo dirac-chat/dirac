@@ -69,6 +69,9 @@ rusqlite = { version = "0.41", default-features = false }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 # Thumbnails made here, in a worker process (`prefetch`).
 dirac-thumbnails = { workspace = true, features = ["start"] }
+# Shared Matrix media URL parsing and MIME sniffing for native hosts (`media_http`).
+base64 = "0.23"
+infer = { version = "0.22", default-features = false }
 
 # Where a thread's stack is (`runtime.rs`, Linux and Android), and how much
 # room a disk has (`store_conversion`).

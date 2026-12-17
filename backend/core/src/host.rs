@@ -620,6 +620,18 @@ pub mod native {
                 .insert(id.into(), Staged::Copy(path.into(), Instant::now()));
         }
 
+        /// Drops the file staged under `id` without reading it; deletes a copy
+        /// on disk that belongs to the host.
+        pub fn discard_file(&self, id: &str) {
+            self.reserved.lock().unwrap().remove(id);
+            if let Some(Staged::Copy(path, _)) = self.files.lock().unwrap().remove(id)
+                && let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %path.display(), %error, "could not delete a staged copy");
+            }
+        }
+
         /// Deletes the copies handed over at least `age` ago that no command
         /// took, as those of a page closed before it sent the command.
         pub fn forget_copies(&self, age: Duration) {
@@ -642,6 +654,20 @@ pub mod native {
         fn value_path(&self, key: &str) -> PathBuf {
             let name = crate::store_conversion::value_name(key);
             self.root.join("values").join(format!("{name}.json"))
+        }
+    }
+
+    impl Drop for DirHost {
+        fn drop(&mut self) {
+            let files = self
+                .files
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (_, file) in files.drain() {
+                if let Staged::Copy(path, _) = file {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
         }
     }
 
@@ -1262,6 +1288,22 @@ pub mod native {
             assert!(!copy.exists(), "a copy nobody takes stays on the disk");
             assert_eq!(host.take_file("copy").await, None);
             assert_eq!(host.take_file("own").await, Some(b"own".to_vec()));
+            assert!(own.exists());
+
+            // Discarding deletes a copy without reading it; dropping the host
+            // cleans up any remaining copies while leaving caller-owned paths.
+            let discarded = root.join("discarded");
+            let on_drop = root.join("on-drop");
+            std::fs::write(&discarded, b"discarded").unwrap();
+            std::fs::write(&on_drop, b"on-drop").unwrap();
+            host.put_copy("discarded", &discarded);
+            host.discard_file("discarded");
+            assert!(!discarded.exists());
+            assert_eq!(host.take_file("discarded").await, None);
+            host.put_copy("on-drop", &on_drop);
+            host.put_path("own-kept", &own);
+            drop(host);
+            assert!(!on_drop.exists());
             assert!(own.exists());
             std::fs::remove_dir_all(&root).unwrap();
         }

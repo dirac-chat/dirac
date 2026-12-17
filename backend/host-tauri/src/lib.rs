@@ -164,11 +164,61 @@ struct Attached {
     key: String,
 }
 
+/// A staged file still being written, deleted when dropped before it is
+/// handed over to the host.
+struct UnfinishedStage {
+    file: Option<std::fs::File>,
+    path: PathBuf,
+}
+
+impl UnfinishedStage {
+    fn create(dir: &std::path::Path, id: &str) -> Result<Self, String> {
+        save::private_dir(dir).map_err(|error| format!("could not stage a file: {error}"))?;
+        let path = dir.join(id);
+        let file = save::private_file(&path)
+            .map_err(|error| format!("could not stage a file: {error}"))?;
+        Ok(Self {
+            file: Some(file),
+            path,
+        })
+    }
+
+    fn write_all(&mut self, part: &[u8]) -> Result<(), String> {
+        use std::io::Write as _;
+        self.file
+            .as_mut()
+            .expect("staged file stays open while unfinished")
+            .write_all(part)
+            .map_err(|error| format!("could not stage a file: {error}"))
+    }
+
+    /// Flushes and closes the file, disarming deletion on drop.
+    fn finish(mut self) -> Result<PathBuf, String> {
+        use std::io::Write as _;
+        if let Some(mut file) = self.file.take() {
+            file.flush()
+                .map_err(|error| format!("could not stage a file: {error}"))?;
+        }
+        Ok(std::mem::take(&mut self.path))
+    }
+}
+
+impl Drop for UnfinishedStage {
+    fn drop(&mut self) {
+        // Close the handle before removing so Windows lets the file go.
+        self.file.take();
+        if !self.path.as_os_str().is_empty() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// A file a window is still sending in parts.
 struct Partial {
     /// The webview it comes from; a reload drops what it had not finished.
     label: String,
-    data: Vec<u8>,
+    file: UnfinishedStage,
+    size: u64,
 }
 
 struct HostState {
@@ -183,6 +233,8 @@ struct HostState {
     /// with the switch on, by the label of its webview: the one account and
     /// connection whose access token the window may copy.
     developer_tools: Mutex<HashMap<String, (u64, String)>>,
+    /// Where files staged in parts wait until taken by a command.
+    staging: PathBuf,
     /// Files that are still arriving, by the ID they will have.
     partial: Mutex<HashMap<String, Partial>>,
     /// The window connection that staged each file the host holds, which
@@ -338,13 +390,8 @@ impl HostState {
             });
             ids
         };
-        let host = self.host.clone();
-        if !ids.is_empty() {
-            tauri::async_runtime::spawn(async move {
-                for id in ids {
-                    let _ = dirac_core::host::Host::take_file(host.as_ref(), &id).await;
-                }
-            });
+        for id in ids {
+            self.host.discard_file(&id);
         }
     }
 
@@ -371,6 +418,11 @@ impl HostState {
         FileRef { id }
     }
 
+    /// Removes whatever an earlier run left in the staging folder.
+    fn clean_staging(&self) {
+        let _ = std::fs::remove_dir_all(&self.staging);
+    }
+
     /// Forgets the files a window had not finished sending.
     fn drop_partial(&self, label: &str) {
         self.partial
@@ -380,7 +432,8 @@ impl HostState {
     }
 
     /// Takes in one part of a file: the first when `id` is absent, the last
-    /// unless `more`. A finished file goes to the host.
+    /// unless `more`. Parts stream directly to a private temporary file on
+    /// disk; a finished file goes to the host as a copy it deletes once read.
     fn stage_part(
         &self,
         label: &str,
@@ -388,8 +441,12 @@ impl HostState {
         more: bool,
         part: &[u8],
     ) -> Result<FileRef, String> {
-        let (id, data) = match id {
-            None => (self.file_id(), part.to_vec()),
+        let (id, mut file, size) = match id {
+            None => {
+                let id = self.file_id();
+                let file = UnfinishedStage::create(&self.staging, &id)?;
+                (id, file, 0u64)
+            }
             Some(id) => {
                 let partial = {
                     let mut partials = self.partial.lock().unwrap();
@@ -399,25 +456,29 @@ impl HostState {
                     }
                 }
                 .ok_or_else(|| format!("no file {id} is being sent"))?;
-                let mut data = partial.data;
-                data.extend_from_slice(part);
-                (id.to_owned(), data)
+                (id.to_owned(), partial.file, partial.size)
             }
         };
+        let size = size
+            .checked_add(part.len() as u64)
+            .ok_or_else(|| "the staged file is too large".to_owned())?;
+        file.write_all(part)?;
         if more {
             self.partial.lock().unwrap().insert(
                 id.clone(),
                 Partial {
                     label: label.to_owned(),
-                    data,
+                    file,
+                    size,
                 },
             );
         } else {
-            tracing::debug!(%id, size = data.len(), "staged a file");
+            let path = file.finish()?;
+            tracing::debug!(%id, size, "staged a file");
             if let Ok(owner) = self.owner(label) {
                 self.staged.lock().unwrap().insert(id.clone(), owner);
             }
-            self.host.put_file(id.clone(), data);
+            self.host.put_copy(id.clone(), path);
         }
         Ok(FileRef { id })
     }
@@ -452,7 +513,12 @@ impl HostState {
         Ok(FileRef { id })
     }
 
-    fn new(process: Arc<process::Process>, downloads: PathBuf, shares: Option<PathBuf>) -> Self {
+    fn new(
+        process: Arc<process::Process>,
+        downloads: PathBuf,
+        staging: PathBuf,
+        shares: Option<PathBuf>,
+    ) -> Self {
         let media = process.media.clone();
         Self {
             host: process.host.clone(),
@@ -460,6 +526,7 @@ impl HostState {
             connections: Mutex::new(HashMap::new()),
             next_connection: AtomicU64::new(1),
             developer_tools: Mutex::new(HashMap::new()),
+            staging,
             partial: Mutex::new(HashMap::new()),
             staged: Mutex::new(HashMap::new()),
             media,
@@ -741,22 +808,26 @@ fn part_of(body: &InvokeBody) -> Result<std::borrow::Cow<'_, [u8]>, String> {
 #[tauri::command]
 async fn stage<R: Runtime>(
     webview: tauri::Webview<R>,
-    state: State<'_, HostState>,
     request: Request<'_>,
 ) -> Result<FileRef, String> {
-    let data = part_of(request.body())?;
+    let data = part_of(request.body())?.into_owned();
     let header = |name: &str| {
         request
             .headers()
             .get(name)
             .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
     };
-    state.stage_part(
-        webview.label(),
-        header(STAGE_ID),
-        header(STAGE_MORE).is_some_and(|more| more == "1"),
-        &data,
-    )
+    let label = webview.label().to_owned();
+    let id = header(STAGE_ID);
+    let more = header(STAGE_MORE).is_some_and(|more| more == "1");
+    let app = webview.app_handle().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<HostState>()
+            .stage_part(&label, id.as_deref(), more, &data)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 /// How the data on this device is kept, for the settings: encrypted with a
@@ -1452,21 +1523,22 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     .open_url(url, None::<&str>)
                     .map_err(|error| error.to_string())
             }));
-            // Downloads wait in the cache until they are saved.
-            let downloads = app.path().app_cache_dir()?.join("downloads");
+            // Downloads and staged uploads wait in the cache until used.
+            let cache = app.path().app_cache_dir()?;
+            let downloads = cache.join("downloads");
+            let staging = cache.join("staging");
             // Android's share target copies what is shared to the app here
             // (`Context.getCacheDir()`, which is the app's cache directory).
-            let shares = cfg!(target_os = "android")
-                .then(|| app.path().app_cache_dir().map(|dir| dir.join("shares")))
-                .transpose()?;
+            let shares = cfg!(target_os = "android").then(|| cache.join("shares"));
             app.manage(RestartCarry(
                 app.path()
                     .app_data_dir()
                     .ok()
                     .map(|dir| dir.join("restart-carry.json")),
             ));
-            let state = HostState::new(process, downloads, shares);
+            let state = HostState::new(process, downloads, staging, shares);
             state.saves.clean();
+            state.clean_staging();
             app.manage(state);
             // The app in browser tabs: listening again only if it was used
             // and not turned off (`browser.rs`).
@@ -1607,6 +1679,7 @@ mod tests {
         HostState::new(
             Arc::new(process),
             dir.join("downloads"),
+            dir.join("staging"),
             Some(dir.join("shares")),
         )
     }
@@ -1859,6 +1932,7 @@ mod tests {
                 dir.clone(),
             )),
             dir.join("downloads"),
+            dir.join("staging"),
             None,
         );
         assert!(none.stage_share("4f0c-shared").is_err());
@@ -1870,7 +1944,14 @@ mod tests {
         let (state, dir) = state();
         let started = state.stage_part("main", None, true, b"half").unwrap();
         let elsewhere = state.stage_part("second", None, true, b"half").unwrap();
+        assert!(state.staging.join(&started.id).exists());
+        assert!(state.staging.join(&elsewhere.id).exists());
         state.drop_partial("main");
+        assert!(
+            !state.staging.join(&started.id).exists(),
+            "unfinished file stays on disk after reload"
+        );
+        assert!(state.staging.join(&elsewhere.id).exists());
         assert!(
             state
                 .stage_part("main", Some(&started.id), false, b"rest")
@@ -1882,6 +1963,73 @@ mod tests {
                 .stage_part("second", Some(&elsewhere.id), false, b"rest")
                 .is_ok()
         );
+        assert_eq!(
+            state.host.take_file(&elsewhere.id).await.as_deref(),
+            Some(&b"halfrest"[..])
+        );
+        assert!(!state.staging.join(&elsewhere.id).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn staged_parts_stream_to_private_temp_files_and_clean_up() {
+        let (state, dir) = state();
+        let backend = Backend::start(state.host.clone()).await.unwrap();
+        state.attach(
+            "main",
+            backend.connect(Arc::new(|_| {})),
+            Arc::new(link::Link::new()),
+        );
+
+        // Multi-part upload streams to a private file on disk as parts arrive.
+        let first = state.stage_part("main", None, true, b"part1-").unwrap();
+        let path = state.staging.join(&first.id);
+        assert!(path.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode =
+                |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&state.staging), 0o700);
+            assert_eq!(mode(&path), 0o600);
+        }
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 6);
+        state
+            .stage_part("main", Some(&first.id), true, b"part2-")
+            .unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 12);
+        state
+            .stage_part("main", Some(&first.id), false, b"part3")
+            .unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 17);
+        assert_eq!(
+            state.host.take_file(&first.id).await.as_deref(),
+            Some(&b"part1-part2-part3"[..])
+        );
+        assert!(!path.exists(), "taken staged file stays on disk");
+
+        // A finished file whose window disconnects is discarded from disk.
+        let finished = state.stage_part("main", None, false, b"untaken").unwrap();
+        let finished_path = state.staging.join(&finished.id);
+        assert!(finished_path.is_file());
+        state.disconnect("main");
+        assert!(!finished_path.exists());
+        assert!(state.host.take_file(&finished.id).await.is_none());
+
+        // Startup cleanup removes anything a crashed run left behind.
+        let leftover = state.staging.join("leftover-from-crash");
+        save::private_dir(&state.staging).unwrap();
+        std::fs::write(&leftover, b"stale").unwrap();
+        state.clean_staging();
+        assert!(!leftover.exists());
+
+        // Dropping HostState removes any unfinished partial files.
+        let dangling = state.stage_part("main", None, true, b"dangling").unwrap();
+        let dangling_path = state.staging.join(&dangling.id);
+        assert!(dangling_path.is_file());
+        drop(state);
+        assert!(!dangling_path.exists());
+
         let _ = std::fs::remove_dir_all(dir);
     }
 

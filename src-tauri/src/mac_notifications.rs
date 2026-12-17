@@ -381,6 +381,36 @@ impl Output for MacNotifications {
 }
 
 impl MacNotifications {
+    /// Shows a plain informational notice (such as the close-to-tray note).
+    pub async fn show_notice(&self, title: &str, body: &str) -> Result<(), String> {
+        match permission().await? {
+            Permission::Granted => {}
+            Permission::Denied | Permission::Prompt => return Ok(()),
+        }
+        let receiver = {
+            let center = center().ok_or("the app does not run from its bundle")?;
+            let id = NSString::from_str("close-to-tray");
+            let content = UNMutableNotificationContent::new();
+            content.setTitle(&NSString::from_str(title));
+            content.setBody(&NSString::from_str(body));
+            let request =
+                UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
+            let (answer, receiver) = Answer::new();
+            center.addNotificationRequest_withCompletionHandler(
+                &request,
+                Some(&RcBlock::new(move |error: *mut NSError| {
+                    // SAFETY: null, or an error macOS hands over for the call.
+                    answer.give(match unsafe { error.as_ref() } {
+                        None => Ok(()),
+                        Some(error) => Err(error.localizedDescription().to_string()),
+                    });
+                })),
+            );
+            receiver
+        };
+        answer(receiver).await.and_then(|taken| taken)
+    }
+
     /// Lays `picture` by for the notification of `event_id`, until what
     /// this returns is dropped.
     pub fn lay_by(&self, event_id: &str, picture: Option<Picture>) -> Option<LaidBy> {

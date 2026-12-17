@@ -452,6 +452,30 @@ impl LinuxNotifications {
         }
     }
 
+    /// Shows a plain informational notice (such as the close-to-tray note)
+    /// over the shared session bus connection.
+    pub async fn show_notice(&self, title: &str, body: &str) -> Result<(), String> {
+        let bus = self.bus().await?;
+        let hints: HashMap<&str, zbus::Variant> = HashMap::new();
+        let actions: [&str; 0] = [];
+        self.call(
+            &bus,
+            "Notify",
+            &(
+                self.app.package_info().name.as_str(),
+                0u32,
+                self.app.package_info().crate_name,
+                title,
+                body_text(body, bus.markup).as_str(),
+                &actions[..],
+                hints,
+                -1i32,
+            ),
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Lays `picture` by for the notification of `event_id`, until what
     /// this returns is dropped.
     pub fn lay_by(&self, event_id: &str, picture: Option<Picture>) -> Option<LaidBy> {

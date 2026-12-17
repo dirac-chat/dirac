@@ -30,21 +30,14 @@ use axum::{
     body::Body,
     http::{HeaderValue, Method, Response, header},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+pub use dirac_core::media_http::{MediaUrl, parse};
 use dirac_core::{
-    Backend, MediaOwner, Within,
-    protocol::{BackendError, ErrorCode},
+    Backend, Within,
+    media_http::{self, content_type, failure_status, is_queued as queued, mxc_of},
 };
 use futures_util::{FutureExt, future::BoxFuture};
-use matrix_sdk::{
-    media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
-    ruma::{
-        MxcUri, OwnedMxcUri, UInt,
-        events::room::{EncryptedFile, MediaSource},
-        media::Method as ResizeMethod,
-    },
-};
-use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use matrix_sdk::ruma::{MxcUri, events::room::MediaSource};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use tokio::sync::watch;
 
 /// Bodies kept in memory for the requests that come in a row for one file,
@@ -62,9 +55,6 @@ const ABANDONED_AFTER: Duration = if cfg!(test) {
 const TOO_LARGE: u16 = 413;
 /// The status of the media of a message deleted while the server ran.
 const GONE: u16 = 410;
-/// The server name the send queue gives the files of attachments it has not
-/// uploaded yet.
-const QUEUED_MEDIA_SERVER: &str = "send-queue.localhost";
 
 type Fetched = Result<Arc<Vec<u8>>, (u16, String)>;
 
@@ -233,155 +223,6 @@ impl Cache {
     }
 }
 
-/// What a media address asks for.
-#[derive(Debug)]
-pub struct MediaUrl {
-    pub account: String,
-    pub request: MediaRequestParameters,
-    pub within: Option<u64>,
-    /// The name of a download, which streams the whole file as an attachment.
-    pub download: Option<String>,
-    /// What the page shows the media for (`room`, `event`), noted once they
-    /// are served so that the media cache drops them when that event is
-    /// deleted or the room left.
-    pub owner: Option<MediaOwner>,
-    /// A picture an emoji or sticker pack offers (`pack`): it is the pack's
-    /// as well, so it is served also after a message that held it, a sticker
-    /// sent from that pack, was deleted.
-    pub pack: bool,
-    /// Only what this device keeps is wanted (`kept`): the
-    /// homeserver is not asked, and a file that is not kept is a 404.
-    pub kept: bool,
-}
-
-/// The `mxc://` address of a media source.
-fn mxc_of(source: &MediaSource) -> &MxcUri {
-    match source {
-        MediaSource::Plain(uri) => uri,
-        MediaSource::Encrypted(file) => &file.url,
-    }
-}
-
-fn query_pairs(query: &str) -> impl Iterator<Item = (String, String)> + '_ {
-    query.split('&').filter(|p| !p.is_empty()).map(|pair| {
-        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        let decode = |s: &str| {
-            percent_decode_str(&s.replace('+', " "))
-                .decode_utf8_lossy()
-                .into_owned()
-        };
-        (decode(key), decode(value))
-    })
-}
-
-fn dimension(value: Option<&String>) -> Result<UInt, String> {
-    let value = value.ok_or("a thumbnail needs a width and a height")?;
-    let number: f64 = value
-        .parse()
-        .map_err(|_| format!("not a dimension: {value}"))?;
-    UInt::new(number.round().clamp(1.0, 10_000.0) as u64)
-        .ok_or_else(|| format!("not a dimension: {value}"))
-}
-
-/// Reads a media address: the path after `/_dirac/media`, and the query.
-pub fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String> {
-    let segments: Vec<String> = path
-        .trim_start_matches('/')
-        .split('/')
-        .map(|s| percent_decode_str(s).decode_utf8_lossy().into_owned())
-        .collect();
-    let [account, kind, server, media_id] = segments.as_slice() else {
-        return Err(format!("not a media address: {path}"));
-    };
-    if account.is_empty() || server.is_empty() || media_id.is_empty() {
-        return Err(format!("not a media address: {path}"));
-    }
-    let mxc = OwnedMxcUri::from(format!("mxc://{server}/{media_id}"));
-    if !mxc.is_valid() {
-        return Err(format!("not a valid mxc address: {mxc}"));
-    }
-    let params: HashMap<String, String> = query_pairs(query.unwrap_or_default()).collect();
-    let request = match kind.as_str() {
-        "download" => MediaRequestParameters {
-            source: MediaSource::Plain(mxc),
-            format: MediaFormat::File,
-        },
-        "thumbnail" => {
-            let method = match params.get("method").map(String::as_str) {
-                Some("crop") => ResizeMethod::Crop,
-                None | Some("scale") => ResizeMethod::Scale,
-                Some(other) => return Err(format!("unknown resize method {other}")),
-            };
-            let mut settings = MediaThumbnailSettings::with_method(
-                method,
-                dimension(params.get("width"))?,
-                dimension(params.get("height"))?,
-            );
-            settings.animated = params.get("animated").is_some_and(|v| v == "true");
-            MediaRequestParameters {
-                source: MediaSource::Plain(mxc),
-                format: MediaFormat::Thumbnail(settings),
-            }
-        }
-        "encrypted" => {
-            let file = params.get("file").ok_or("encrypted media needs its file")?;
-            let json = URL_SAFE_NO_PAD
-                .decode(file.trim_end_matches('='))
-                .map_err(|e| format!("the file is not base64url: {e}"))?;
-            let file: EncryptedFile = serde_json::from_slice(&json)
-                .map_err(|e| format!("the file is not an encrypted file: {e}"))?;
-            // The address in the path is what the cache knows the file by;
-            // it has to be the one the key belongs to.
-            if file.url != mxc {
-                return Err("the file belongs to another address".to_owned());
-            }
-            // With a size, a thumbnail: the one the pre-fetch made of the
-            // picture, else the whole picture (no homeserver can make one).
-            let format = if params.contains_key("width") || params.contains_key("height") {
-                MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
-                    ResizeMethod::Scale,
-                    dimension(params.get("width"))?,
-                    dimension(params.get("height"))?,
-                ))
-            } else {
-                MediaFormat::File
-            };
-            MediaRequestParameters {
-                source: MediaSource::Encrypted(Box::new(file)),
-                format,
-            }
-        }
-        other => return Err(format!("unknown kind of media {other}")),
-    };
-    let within = params
-        .get("within")
-        .map(|value| {
-            value
-                .parse::<u64>()
-                .map_err(|_| format!("not a number of bytes: {value}"))
-        })
-        .transpose()?;
-    let download = params.get("download").cloned();
-    if download.is_some() && !matches!(request.format, MediaFormat::File) {
-        return Err("only a whole file downloads".to_owned());
-    }
-    let owner = MediaOwner::from_query(
-        params.get("room").map(String::as_str),
-        params.get("event").map(String::as_str),
-    );
-    let set = |name: &str| params.get(name).is_some_and(|v| v == "true");
-    let (pack, kept) = (set("pack"), set("kept"));
-    Ok(MediaUrl {
-        account: account.clone(),
-        request,
-        within,
-        download,
-        owner,
-        pack,
-        kept,
-    })
-}
-
 pub(crate) fn base(status: u16) -> http::response::Builder {
     Response::builder()
         .status(status)
@@ -401,66 +242,8 @@ pub fn failure(status: u16, message: &str) -> Response<Body> {
         .unwrap()
 }
 
-/// The status a failed fetch is answered with.
-fn failure_status(error: &BackendError) -> u16 {
-    match error.matrix.as_ref().map(|m| m.status) {
-        Some(401 | 403) => 403,
-        Some(429) => 429,
-        // The homeserver has no such media, or none it will give.
-        Some(400..500) => 404,
-        _ if error.code == ErrorCode::NotFound => 404,
-        _ => 502,
-    }
-}
-
-/// The media type of a picture, a sound or a video, read from its first
-/// bytes; anything else is plain bytes, never a page or a script.
-fn content_type(body: &[u8]) -> &'static str {
-    infer::get(body)
-        .filter(|kind| {
-            matches!(
-                kind.matcher_type(),
-                infer::MatcherType::Image | infer::MatcherType::Video | infer::MatcherType::Audio
-            )
-        })
-        .map(|kind| kind.mime_type())
-        .unwrap_or("application/octet-stream")
-}
-
-/// The first range of a `Range` header, clamped to the body; `Err` when it
-/// cannot be satisfied, `None` when it is not one this answers.
 fn byte_range(header: &str, len: usize) -> Option<Result<(usize, usize), ()>> {
-    let spec = header.trim().strip_prefix("bytes=")?;
-    let first = spec.split(',').next()?.trim();
-    let (start, end) = first.split_once('-')?;
-    if len == 0 {
-        return Some(Err(()));
-    }
-    let total = len as u64;
-    let last = total - 1;
-    let (start, end) = match (start.trim(), end.trim()) {
-        ("", "") => return Some(Err(())),
-        ("", suffix) => {
-            let n: u64 = suffix.parse().ok()?;
-            if n == 0 {
-                return Some(Err(()));
-            }
-            (total.saturating_sub(n), last)
-        }
-        (start, end) => {
-            let start: u64 = start.parse().ok()?;
-            let end: u64 = if end.is_empty() {
-                last
-            } else {
-                end.parse::<u64>().ok()?.min(last)
-            };
-            if start > end || start >= total {
-                return Some(Err(()));
-            }
-            (start, end)
-        }
-    };
-    Some(Ok((start as usize, end as usize)))
+    media_http::byte_range(header, len, None, false)
 }
 
 /// The answer to a body that was found, honoring `Range`. A decrypted body
@@ -530,14 +313,6 @@ fn attachment(name: &str) -> String {
     format!(
         "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
         utf8_percent_encode(&name, NON_ALPHANUMERIC)
-    )
-}
-
-fn queued(source: &MediaSource) -> bool {
-    matches!(
-        source,
-        MediaSource::Plain(mxc)
-            if mxc.server_name().is_ok_and(|server| server.as_str() == QUEUED_MEDIA_SERVER)
     )
 }
 
@@ -723,6 +498,8 @@ where
 mod tests {
     use super::*;
     use axum::http::StatusCode;
+    use dirac_core::MediaOwner;
+    use matrix_sdk::{media::MediaFormat, ruma::OwnedMxcUri};
 
     async fn sent(parts: Vec<Result<&str, &str>>) -> (String, Option<String>) {
         use futures_util::StreamExt;

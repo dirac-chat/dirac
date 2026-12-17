@@ -493,6 +493,29 @@ impl Output for WindowsNotifications {
 }
 
 impl WindowsNotifications {
+    /// Shows a plain informational toast (such as the close-to-tray note)
+    /// under the app's own ID.
+    pub async fn show_notice(&self, title: &str, body: &str) -> Result<(), String> {
+        let app_id = self.app_id.clone();
+        let xml_body = format!(
+            "<toast><visual><binding template=\"ToastGeneric\">\
+             <text>{}</text><text>{}</text></binding></visual></toast>",
+            escaped(title),
+            escaped(body),
+        );
+        blocking(move || {
+            if !allowed(&app_id) {
+                return Ok(());
+            }
+            let xml = XmlDocument::new()?;
+            xml.LoadXml(&HSTRING::from(xml_body))?;
+            let toast = ToastNotification::CreateToastNotification(&xml)?;
+            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(&*app_id))?
+                .Show(&toast)
+        })
+        .await
+    }
+
     /// Lays `picture` by for the notification of `event_id`, until what
     /// this returns is dropped.
     pub fn lay_by(&self, event_id: &str, picture: Option<Picture>) -> Option<LaidBy> {

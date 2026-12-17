@@ -1500,6 +1500,7 @@ name = "dirac-core"
 version = "0.0.0"
 dependencies = [
  "aes 0.9.4",
+ "base64 0.23.1",
  "chacha20poly1305",
  "chrono",
  "ctr",
@@ -1514,6 +1515,7 @@ dependencies = [
  "getrandom 0.4.3",
  "h2",
  "hmac 0.13.0",
+ "infer",
  "js-sys",
  "libc",
  "matrix-sdk",
@@ -1560,7 +1562,6 @@ dependencies = [
  "getrandom 0.4.3",
  "http",
  "image",
- "infer",
  "libc",
  "matrix-sdk",
  "percent-encoding",

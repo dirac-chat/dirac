@@ -20,6 +20,8 @@ pub mod error;
 pub mod host;
 pub mod log_redact;
 #[cfg(not(target_family = "wasm"))]
+pub mod media_http;
+#[cfg(not(target_family = "wasm"))]
 pub mod page_journal;
 #[cfg(not(target_family = "wasm"))]
 pub mod page_storage;

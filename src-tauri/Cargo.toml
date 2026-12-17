@@ -56,7 +56,6 @@ dirac-thumbnails = { path = "../backend/thumbnails" }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-notify-rust = "4.6.0"
 tauri = { version = "~2.12.7", features = ["tray-icon"] }
 tauri-plugin-clipboard-manager = "2.5"
 # Vendored: a start beside a copy that is ending waits for it (see
@@ -73,8 +72,8 @@ dirs = "7"
 webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
 
 # The app's own notifications (src/linux_notifications.rs): one connection to
-# the session bus, the zbus that notify-rust already brings. gtk hands the
-# window the activation token a notification click comes with.
+# the session bus via zbus. gtk hands the window the activation token a
+# notification click comes with.
 zbus = { version = "6", default-features = false, features = ["default-rt", "proxy"] }
 base64 = "0.23"
 tokio = { version = "1", features = ["sync", "time"] }

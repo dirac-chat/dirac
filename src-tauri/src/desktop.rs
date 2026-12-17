@@ -1,5 +1,4 @@
 use crate::message_box::{self, Question};
-use notify_rust::Notification;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -1349,20 +1348,16 @@ fn maybe_show_close_to_tray_notification(
         settings.close_to_tray_toast_seen = true;
     })?;
 
-    #[cfg(target_os = "macos")]
-    {
-        let _ = notify_rust::set_application(&app.config().identifier);
-    }
-
-    let mut notice = Notification::new();
-    notice
-        .summary("Dirac")
-        .body("Dirac is still running in the tray.");
-    // Told by its ID, Windows shows the app's own name and icon.
-    #[cfg(windows)]
-    notice.app_id(&app.config().identifier);
-    if let Err(err) = notice.show() {
-        eprintln!("failed to show close-to-tray notification: {err}");
+    if let Some(notifications) = app.try_state::<std::sync::Arc<ShellNotifications>>() {
+        let notifications = notifications.inner().clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = notifications
+                .show_notice("Dirac", "Dirac is still running in the tray.")
+                .await
+            {
+                eprintln!("failed to show close-to-tray notification: {err}");
+            }
+        });
     }
 
     Ok(())
