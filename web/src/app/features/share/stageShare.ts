@@ -1,11 +1,9 @@
 import { Descendant, Element, Node } from 'slate';
 import { createStore } from 'jotai';
-import { safeFile } from '../../utils/mimeTypes';
 import {
   draftKey,
+  roomIdToHandedFilesAtomFamily,
   roomIdToMsgDraftAtomFamily,
-  roomIdToUploadItemsAtomFamily,
-  TUploadItem,
 } from '../../state/room/roomInputDrafts';
 import { BlockType } from '../../components/editor/types';
 
@@ -17,19 +15,6 @@ export type PendingShare = {
   /** Native enqueue time (epoch ms); used to expire abandoned shares. */
   receivedAt?: number;
 };
-
-// Mirrors RoomInput.handleFiles: wrap each File in a TUploadItem so it lands
-// in the room's normal upload board. In an encrypted room the backend
-// encrypts the file when it uploads it.
-const buildUploadItems = (files: File[]): TUploadItem[] =>
-  files.map(safeFile).map((f) => ({
-    id: window.crypto.randomUUID(),
-    file: f,
-    originalFile: f,
-    encInfo: undefined,
-    metadata: { markedAsSpoiler: false },
-    animatedThumbnail: { status: 'idle' },
-  }));
 
 export const textToDraft = (text: string): Descendant[] =>
   text.split('\n').map((line) => ({
@@ -64,10 +49,12 @@ export const appendTextToDraft = (draft: Descendant[], text: string): Descendant
 };
 
 /**
- * Drop a received share into a target room's composer: shared files become
- * pending uploads on the room's upload board, shared text becomes the message
- * draft. Nothing is sent — the user reviews and hits send. Works on any room's
- * atoms for the account and room, even before navigating there.
+ * Drop a received share into a target room's composer: shared files are
+ * handed to the composer, which takes them in as it does files picked there
+ * (a HEIC becomes a JPEG, a picture loses its location) onto the room's
+ * upload board; shared text becomes the message draft. Nothing is sent: the
+ * user reviews and hits send. Works on any account's and room's atoms, even
+ * before the room is open.
  */
 export const stageShareToRoom = (
   store: JotaiStore,
@@ -78,8 +65,8 @@ export const stageShareToRoom = (
 ): void => {
   const key = draftKey(account, roomId, undefined, signIn);
   if (share.files.length > 0) {
-    const items = buildUploadItems(share.files);
-    store.set(roomIdToUploadItemsAtomFamily(key), { type: 'PUT', item: items });
+    const handed = roomIdToHandedFilesAtomFamily(key);
+    store.set(handed, [...store.get(handed), ...share.files]);
   }
   if (share.text) {
     // Append, don't replace: a draft already sitting in the atom is either the

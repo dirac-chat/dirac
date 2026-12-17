@@ -1,4 +1,4 @@
-import { atom, createStore, getDefaultStore } from 'jotai';
+import { atom, createStore, getDefaultStore, PrimitiveAtom } from 'jotai';
 import { atomWithStorage, createJSONStorage } from 'jotai/utils';
 import { atomFamily } from 'jotai-family';
 import { Descendant } from 'slate';
@@ -109,6 +109,15 @@ const signInOfDraft = (key: string): string | undefined => {
 };
 
 export const roomIdToUploadItemsAtomFamily = atomFamily<string, TUploadListAtom>(createListAtom);
+
+/**
+ * Files handed to a draft from outside its composer (a share), waiting for
+ * the composer to take them in as if they were picked there: a HEIC becomes
+ * a JPEG, a picture loses its location, a large one may be compressed.
+ */
+export const roomIdToHandedFilesAtomFamily = atomFamily<string, PrimitiveAtom<File[]>>(() =>
+  atom<File[]>([])
+);
 
 export const roomUploadAtomFamily = createUploadAtomFamily();
 
@@ -222,6 +231,10 @@ export const clearRoomInputDrafts = (store: ReturnType<typeof createStore>, acco
     store.set(itemsAtom, { type: 'DELETE', item: items });
     roomIdToUploadItemsAtomFamily.remove(key);
   });
+  owned(roomIdToHandedFilesAtomFamily.getParams()).forEach((key) => {
+    store.set(roomIdToHandedFilesAtomFamily(key), []);
+    roomIdToHandedFilesAtomFamily.remove(key);
+  });
   owned(roomIdToMsgDraftAtomFamily.getParams()).forEach((key) => {
     store.set(roomIdToMsgDraftAtomFamily(key), []);
     roomIdToMsgDraftAtomFamily.remove(key);
@@ -242,6 +255,7 @@ export const forgetDrafts = (signIn: string | undefined): void => {
     roomIdToMsgDraftAtomFamily,
     roomIdToReplyDraftAtomFamily,
     roomIdToUploadItemsAtomFamily,
+    roomIdToHandedFilesAtomFamily,
   ] as const;
   families.forEach((family) => {
     Array.from(family.getParams())
@@ -293,6 +307,15 @@ onSignInRecovered(({ account, signIn, previous }) => {
     const items = store.get(roomIdToUploadItemsAtomFamily(key));
     const target = roomIdToUploadItemsAtomFamily(next);
     if (items.length && !store.get(target).length) store.set(target, { type: 'PUT', item: items });
+  });
+  Array.from(roomIdToHandedFilesAtomFamily.getParams()).forEach((key) => {
+    const next = targetKey(key);
+    if (!next) return;
+    const files = store.get(roomIdToHandedFilesAtomFamily(key));
+    if (!files.length) return;
+    const target = roomIdToHandedFilesAtomFamily(next);
+    store.set(target, [...store.get(target), ...files]);
+    store.set(roomIdToHandedFilesAtomFamily(key), []);
   });
 });
 

@@ -95,6 +95,22 @@ export const decodeHeicToDisplayBlob = async (file: Blob): Promise<Blob> => {
   return canvasToBlob(canvas, 'image/jpeg', 0.92);
 };
 
+/**
+ * A small JPEG of a HEIC for a preview: shrunk to fit a `maxSize` square in
+ * the worker, so the page never holds the full-size pixels.
+ */
+export const decodeHeicPreview = async (file: Blob, maxSize: number): Promise<Blob> => {
+  const buffer = await file.arrayBuffer();
+  const { width, height, rgba } = await getHeicDecoderClient().decode(buffer, maxSize);
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Failed to acquire 2D canvas context');
+  ctx.putImageData(new ImageData(rgba, width, height), 0, 0);
+  return canvasToBlob(canvas, 'image/jpeg', 0.85);
+};
+
 // Receive-side pass-through: given the raw bytes of an inbound media blob (and
 // its declared mime), return a displayable JPEG blob if it is HEIC/HEIF, or the
 // original blob untouched otherwise. Sniffs the bytes when the mime is missing

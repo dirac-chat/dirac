@@ -55,6 +55,8 @@ declare global {
      * the account-switch suite.
      */
     diracSwitchAccount: import('../src/app/hooks/useSwitchAccount').SwitchAccount;
+    /** Hands a development build a share, as the Android app takes one. */
+    diracTestShare: (files: File[], text?: string, receivedAt?: number) => void;
     /** The bundles suite's handle on the `accounts` stream. */
     accountsHandle?: number;
     answerTakeover: any;

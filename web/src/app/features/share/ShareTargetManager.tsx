@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useLayoutEffect, useReducer } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useReducer, useState } from 'react';
 import { useStore } from 'jotai';
 import { useAccount, useSignIn } from '../../../backend/hooks';
 import { useRooms } from '../../hooks/useRooms';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
+import { useSwitchAccount } from '../../hooks/useSwitchAccount';
 import {
   isShareTargetAvailable,
   listenShareAvailable,
@@ -13,17 +14,20 @@ import {
   SharePayload,
 } from '../../utils/shareTarget';
 import { PendingShare, stageShareToRoom } from './stageShare';
-import { SharePicker } from './SharePicker';
+import { SharePicker, ShareTarget } from './SharePicker';
 import { ShareRefused } from './ShareRefused';
 
 /**
  * Android share-target handler. Drains the native share queue (cold-start +
  * warm intents), has the shared files copied, names every file that was not
  * taken, with the reason, and shows the room picker so the user can drop the
- * content into a chat's composer. No-op outside the Android shell.
+ * content into a chat's composer, in any account signed in. No-op outside
+ * the Android shell (development builds take shares from the browser suites).
  */
-// A drained share belongs to the mounted account. The buffer shares pending
-// data between the native listener, file reads and the picker.
+// A drained share belongs to the device, not to the account on the screen:
+// it stays pending when another account is opened, and the picker shows it
+// again there. The buffer shares pending data between the native listener,
+// file reads and the picker.
 // Delivery policy: NEWEST WINS. A share is a "right now" gesture — when a new
 // one arrives, anything still unhandled (a picker abandoned via Home, a
 // backlog drained from a session where the UI never consumed it) is stale, and
@@ -75,6 +79,46 @@ const dismissRefused = () => {
   refusedNotice = [];
   notifyShareListeners();
 };
+
+/**
+ * A share picked for a room of another account, while that account is being
+ * opened. The picker stays up (saying so) until the account is on the
+ * screen, then the share is staged in that room's composer; a newer share
+ * waits behind it. Kept outside the component: the client of the account
+ * the pick was made in goes when the other one opens.
+ */
+type Placing = {
+  share: PendingShare;
+  name: string;
+  /**
+   * Set once the picker's history entry is gone: only then may the picker
+   * show it (and stop holding an entry of its own, which it would otherwise
+   * give back a second time).
+   */
+  started: boolean;
+};
+let placing: Placing | undefined;
+/** Why the last pick could not be placed, for the share it was made for. */
+let placeError: { share: PendingShare; message: string } | undefined;
+
+// Each share's picker is its own: a newer share gets a fresh one.
+const shareKeys = new WeakMap<PendingShare, number>();
+let lastShareKey = 0;
+const keyOf = (share: PendingShare): number => {
+  let key = shareKeys.get(share);
+  if (key === undefined) {
+    lastShareKey += 1;
+    key = lastShareKey;
+    shareKeys.set(share, key);
+  }
+  return key;
+};
+
+/** How long the picker's history entry may take to go before a pick gives up. */
+const START_WAIT_MS = 3000;
+
+/** Shares the browser suites hand a development build. */
+const shareTargetActive = (): boolean => isShareTargetAvailable() || import.meta.env.DEV;
 
 let draining = false;
 let drainAgain = false;
@@ -133,7 +177,6 @@ const stagePayloads = async (payloads: SharePayload[], generation: number) => {
  */
 const drainShares = async (account: string) => {
   if (account !== shareAccount) return;
-  const mount = shareMount;
   sweepStalePending();
   if (draining) {
     drainAgain = true;
@@ -153,35 +196,50 @@ const drainShares = async (account: string) => {
       if (shareAccount) drainShares(shareAccount);
     }
   }
-  if (payloads.length > 0 && shareAccount === account && mount === shareMount) {
+  // Popped is gone from the native queue: it is staged whichever account is
+  // on the screen by then.
+  if (payloads.length > 0) {
     drainGeneration += 1;
     await stagePayloads(payloads, drainGeneration);
   }
+};
+
+const installTestShare = () => {
+  if (!import.meta.env.DEV) return;
+  const target = window as unknown as {
+    diracTestShare?: (files: File[], text?: string, receivedAt?: number) => void;
+  };
+  target.diracTestShare = (files, text, receivedAt) => {
+    drainGeneration += 1;
+    replacePending([{ files, text, receivedAt: receivedAt ?? Date.now() }]);
+  };
 };
 
 const LISTEN_MAX_ATTEMPTS = 5;
 
 export function ShareTargetManager() {
   const account = useAccount();
+  const [, forceRender] = useReducer((c: number) => c + 1, 0);
   useLayoutEffect(() => {
-    if (!isShareTargetAvailable()) return undefined;
+    if (!shareTargetActive()) return undefined;
     shareAccount = account;
+    // A share still pending from the account shown before is shown again
+    // in this one, before the first paint.
+    if (pendingShares.length > 0 || placing) forceRender();
     return () => {
       shareAccount = undefined;
       shareMount += 1;
-      drainGeneration += 1;
-      pendingShares.length = 0;
-      refusedNotice = [];
     };
   }, [account]);
   const rooms = useRooms();
   const store = useStore();
   const signIn = useSignIn();
   const { navigateRoom } = useRoomNavigate();
-  const [, forceRender] = useReducer((c: number) => c + 1, 0);
+  const switchTo = useSwitchAccount();
 
   useEffect(() => {
-    if (!isShareTargetAvailable()) return undefined;
+    if (!shareTargetActive()) return undefined;
+    installTestShare();
 
     let disposed = false;
     let unlisten = () => undefined as void;
@@ -230,17 +288,80 @@ export function ShareTargetManager() {
   }, [account]);
 
   const current = shareAccount === account ? pendingShares[0] : undefined;
+  // The account chosen on the picker, for the share it was chosen for.
+  const [choice, setChoice] = useState<{ share: PendingShare; account: string }>();
+  const shown = placing?.share ?? current;
+  const chosen = choice && choice.share === shown ? choice.account : undefined;
   const dropCurrent = useCallback(() => {
-    if (current) removePending(current);
+    // A pick on its way to another account is not dismissed: the picker
+    // closes once it is placed, or shows why it could not be.
+    if (!current || placing?.share === current) return;
+    if (placeError?.share === current) placeError = undefined;
+    removePending(current);
   }, [current]);
 
+  /** Opens `target`'s room and stages the share there, once it is open. */
+  const placeInAccount = useCallback(
+    (share: PendingShare, target: ShareTarget, roomId: string) => {
+      const mine: Placing = { share, name: target.name, started: false };
+      placing = mine;
+      placeError = undefined;
+      const fail = (message?: string) => {
+        if (placing === mine) placing = undefined;
+        if (message) placeError = { share, message };
+        notifyShareListeners();
+      };
+      // A navigation of another surface still on its way can keep this one
+      // from starting: the pick is then given back, not left hanging.
+      const timer = window.setTimeout(() => {
+        if (!mine.started) fail();
+      }, START_WAIT_MS);
+      // The picker's own history entry goes first, so that the switch adds
+      // the room's entry where the picker opened. Its close on the way is
+      // ignored while `placing` names its share.
+      navigateAfterModalHistory(() => {
+        window.clearTimeout(timer);
+        if (placing !== mine) return;
+        mine.started = true;
+        notifyShareListeners();
+        switchTo(target.account, { kind: 'room', roomId }).then(
+          (outcome) => {
+            if (outcome.status === 'opened' && outcome.account === target.account) {
+              stageShareToRoom(store, target.account, roomId, share, target.signIn);
+              if (placing === mine) placing = undefined;
+              removePending(share);
+              notifyShareListeners();
+              return;
+            }
+            if (outcome.status === 'failed') fail(outcome.message);
+            else if (outcome.status === 'attention') fail(`${target.name} needs attention first.`);
+            else fail();
+          },
+          (error: unknown) =>
+            fail(
+              `${target.name} could not be opened: ${
+                error instanceof Error ? error.message : error
+              }`
+            )
+        );
+      });
+    },
+    [store, switchTo]
+  );
+
   const handleSelectRoom = useCallback(
-    (roomId: string, isSpace: boolean) => {
+    (roomId: string, isSpace: boolean, target: ShareTarget) => {
       if (isSpace) return; // can't post into a space — keep the picker open
-      if (!rooms.get(roomId) || !current) {
+      if (!current || placing) return;
+      if (target.account !== account) {
+        placeInAccount(current, target, roomId);
+        return;
+      }
+      if (!rooms.get(roomId)) {
         dropCurrent();
         return;
       }
+      if (placeError?.share === current) placeError = undefined;
       const mount = shareMount;
       stageShareToRoom(store, account, roomId, current, signIn);
       navigateAfterModalHistory(() => {
@@ -249,13 +370,31 @@ export function ShareTargetManager() {
         dropCurrent();
       });
     },
-    [account, rooms, store, current, signIn, navigateRoom, dropCurrent]
+    [account, rooms, store, current, signIn, navigateRoom, dropCurrent, placeInAccount]
   );
 
-  if (shareAccount === account && refusedNotice.length > 0) {
+  const handleChoose = useCallback(
+    (chosenAccount: string) => {
+      if (shown) setChoice({ share: shown, account: chosenAccount });
+    },
+    [shown]
+  );
+
+  if (shareAccount === account && refusedNotice.length > 0 && !placing) {
     return <ShareRefused items={refusedNotice} onClose={dismissRefused} />;
   }
-  if (!current) return null;
+  if (!shown || shareAccount !== account) return null;
 
-  return <SharePicker share={current} requestClose={dropCurrent} onSelectRoom={handleSelectRoom} />;
+  return (
+    <SharePicker
+      key={keyOf(shown)}
+      share={shown}
+      requestClose={dropCurrent}
+      onSelectRoom={handleSelectRoom}
+      chosen={chosen}
+      onChoose={handleChoose}
+      placing={placing?.share === shown && placing.started ? placing.name : undefined}
+      error={placeError?.share === shown ? placeError.message : undefined}
+    />
+  );
 }

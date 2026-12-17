@@ -34,6 +34,7 @@ import {
 } from '../../state/room/roomInputDrafts';
 import { useObjectURL } from '../../hooks/useObjectURL';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
+import { useFilePreview } from '../../hooks/useFilePreview';
 
 // Six-dot grip in folds' own icon idiom (the 4x4 squares of Icons.VerticalDots,
 // doubled up): the universal "drag me" affordance, which the vertical-dots
@@ -51,58 +52,15 @@ function GripIcon() {
   );
 }
 
-type PreviewImageProps = {
-  fileItem: TUploadItem;
-};
-function PreviewImage({ fileItem }: PreviewImageProps) {
-  const { originalFile, metadata } = fileItem;
-  const fileUrl = useObjectURL(originalFile);
-
-  return (
-    <img
-      style={{
-        objectFit: 'contain',
-        width: '100%',
-        height: toRem(152),
-        filter: metadata.markedAsSpoiler ? 'blur(44px)' : undefined,
-      }}
-      alt={getFileName(originalFile)}
-      src={fileUrl}
-    />
-  );
-}
-
-type PreviewVideoProps = {
-  fileItem: TUploadItem;
-};
-function PreviewVideo({ fileItem }: PreviewVideoProps) {
-  const { originalFile, metadata } = fileItem;
-  const fileUrl = useObjectURL(originalFile);
-
-  return (
-    // eslint-disable-next-line jsx-a11y/media-has-caption
-    <video
-      style={{
-        objectFit: 'contain',
-        width: '100%',
-        height: toRem(152),
-        filter: metadata.markedAsSpoiler ? 'blur(44px)' : undefined,
-      }}
-      src={fileUrl}
-    />
-  );
-}
-
 type MediaPreviewProps = {
   fileItem: TUploadItem;
   onSpoiler: (marked: boolean) => void;
   children: ReactNode;
 };
 function MediaPreview({ fileItem, onSpoiler, children }: MediaPreviewProps) {
-  const { originalFile, metadata } = fileItem;
-  const fileUrl = useObjectURL(originalFile);
+  const { metadata } = fileItem;
 
-  return fileUrl ? (
+  return (
     <Box
       style={{
         borderRadius: config.radii.R300,
@@ -133,7 +91,74 @@ function MediaPreview({ fileItem, onSpoiler, children }: MediaPreviewProps) {
         </Chip>
       </Box>
     </Box>
-  ) : null;
+  );
+}
+
+type PreviewImageProps = {
+  fileItem: TUploadItem;
+  onSpoiler: (marked: boolean) => void;
+};
+/**
+ * The picture of a staged image: drawn from the file, or for a HEIC (which
+ * the webview can't draw) decoded small first, with a quiet placeholder
+ * meanwhile. A picture that can't be drawn shows none, never a broken one:
+ * the card names the file above it.
+ */
+function PreviewImage({ fileItem, onSpoiler }: PreviewImageProps) {
+  const { originalFile, metadata } = fileItem;
+  const { preview, onError } = useFilePreview(originalFile, 640);
+  if (preview.state === 'none') return null;
+
+  return (
+    <MediaPreview fileItem={fileItem} onSpoiler={onSpoiler}>
+      {preview.state === 'image' ? (
+        <img
+          style={{
+            objectFit: 'contain',
+            width: '100%',
+            height: toRem(152),
+            display: 'block',
+            filter: metadata.markedAsSpoiler ? 'blur(44px)' : undefined,
+          }}
+          alt={getFileName(originalFile)}
+          src={preview.url}
+          onError={onError}
+          data-testid="upload-card-preview"
+        />
+      ) : (
+        <Box
+          alignItems="Center"
+          justifyContent="Center"
+          style={{ width: '100%', height: toRem(152) }}
+          aria-busy
+          data-testid="upload-card-preview-loading"
+        >
+          <Spinner size="200" variant="Secondary" />
+        </Box>
+      )}
+    </MediaPreview>
+  );
+}
+
+type PreviewVideoProps = {
+  fileItem: TUploadItem;
+};
+function PreviewVideo({ fileItem }: PreviewVideoProps) {
+  const { originalFile, metadata } = fileItem;
+  const fileUrl = useObjectURL(originalFile);
+
+  return (
+    // eslint-disable-next-line jsx-a11y/media-has-caption
+    <video
+      style={{
+        objectFit: 'contain',
+        width: '100%',
+        height: toRem(152),
+        filter: metadata.markedAsSpoiler ? 'blur(44px)' : undefined,
+      }}
+      src={fileUrl}
+    />
+  );
 }
 
 type UploadCardRendererProps = {
@@ -356,10 +381,9 @@ export function UploadCardRenderer({
         }
         bottom={
           <>
-            {fileItem.originalFile.type.startsWith('image') && (
-              <MediaPreview fileItem={fileItem} onSpoiler={handleSpoiler}>
-                <PreviewImage fileItem={fileItem} />
-              </MediaPreview>
+            {(fileItem.originalFile.type.startsWith('image') ||
+              compression?.classification.format === 'heic') && (
+              <PreviewImage fileItem={fileItem} onSpoiler={handleSpoiler} />
             )}
             {fileItem.originalFile.type.startsWith('video') && (
               <MediaPreview fileItem={fileItem} onSpoiler={handleSpoiler}>

@@ -11,6 +11,7 @@ import {
   Modal,
   Overlay,
   Scroll,
+  Spinner,
   Text,
   toRem,
 } from 'folds';
@@ -30,11 +31,25 @@ import { useAtom, useAtomValue } from 'jotai';
 import { OverlayCenter } from '../../components/OverlayCenter';
 import { normalize } from '../../utils/AsyncSearch';
 import { guessBestParent } from '../../utils/bestParent';
-import { useAccount, useReplica, useSignIn, useStreamItems } from '../../../backend/hooks';
+import {
+  useAccount,
+  useReplica,
+  useSignIn,
+  useStreamItems,
+  useStreamStatus,
+} from '../../../backend/hooks';
 import { ValueStore } from '../../../backend/replica';
-import { RoomDetails } from '../../../backend/protocol.gen';
+import { RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useMediaUrl } from '../../hooks/useMediaClient';
-import { Rooms as RoomSummaries, allParents, byActivity, roomAvatarMxc } from '../../state/rooms';
+import {
+  Rooms as RoomSummaries,
+  allParents,
+  byActivity,
+  roomAvatarMxc,
+  roomToParentsOf,
+  roomToUnreadOf,
+} from '../../state/rooms';
+import { atomsOwnerKey, boundAtomsOwnerAtom } from '../../state/hooks/useBindAtoms';
 import { mDirectAtom } from '../../state/mDirectList';
 import { allRoomsAtom } from '../../state/room-list/roomList';
 import {
@@ -180,6 +195,41 @@ const useSearchTargetRooms = (
 const useFilteredRoomIds = (roomIds: string[], filterRoom?: (roomId: string) => boolean) =>
   useMemo(() => (filterRoom ? roomIds.filter(filterRoom) : roomIds), [roomIds, filterRoom]);
 
+const NO_ROOMS: string[] = [];
+
+/**
+ * The lists a search reads, for the account it shows: the client's own
+ * (bound to the open account), or for another signed-in account the same
+ * lists made from what it keeps for the rail (its rooms and spaces).
+ */
+const useRoomLists = (summaries: readonly RoomSummary[]) => {
+  const account = useAccount();
+  const signIn = useSignIn();
+  const own = useAtomValue(boundAtomsOwnerAtom) === atomsOwnerKey(account, signIn);
+  const boundParents = useAtomValue(roomToParentsAtom);
+  const boundDirects = useAtomValue(mDirectAtom);
+  const boundJoined = useAtomValue(allRoomsAtom);
+  const boundUnread = useAtomValue(roomToUnreadAtom);
+  const spaces = useStreamItems('spaces', {}, account);
+  const other = useMemo(() => {
+    if (own) return undefined;
+    const roomToParents = roomToParentsOf(spaces);
+    return {
+      roomToParents,
+      mDirects: new Set(summaries.filter((room) => room.isDirect).map((room) => room.roomId)),
+      joined: summaries.filter((room) => room.membership === 'joined').map((room) => room.roomId),
+      roomToUnread: roomToUnreadOf(summaries, roomToParents),
+    };
+  }, [own, spaces, summaries]);
+  return {
+    own,
+    roomToParents: other?.roomToParents ?? boundParents,
+    mDirects: other?.mDirects ?? boundDirects,
+    joined: other?.joined ?? boundJoined,
+    roomToUnread: other?.roomToUnread ?? boundUnread,
+  };
+};
+
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   matchOptions: {
     contain: true,
@@ -221,6 +271,10 @@ export function SearchContent({
 }: SearchContentProps) {
   const account = useAccount();
   const roomSummaries = useStreamItems('rooms', {}, account);
+  // Nothing yet of an account whose rooms are still on their way: a
+  // placeholder, not "no rooms".
+  const roomsLoading =
+    useStreamStatus('rooms', {}, account) === 'loading' && roomSummaries.length === 0;
   const summaries = useMemo<RoomSummaries>(() => {
     const byId = new Map(roomSummaries.map((room) => [room.roomId, room]));
     return { get: (roomId) => byId.get(roomId), all: () => roomSummaries };
@@ -228,7 +282,6 @@ export function SearchContent({
   const mediaUrl = useMediaUrl();
   const scrollRef = useRef<HTMLDivElement>(null);
   const { navigateRoom, navigateSpace } = useRoomNavigate();
-  const roomToUnread = useAtomValue(roomToUnreadAtom);
 
   const [input, setInput] = useState('');
   const searchRoomType = getSearchPrefixToRoomType(input[0]);
@@ -236,9 +289,7 @@ export function SearchContent({
 
   const getRoom = useCallback((roomId: string) => summaries.get(roomId), [summaries]);
 
-  const roomToParents = useAtomValue(roomToParentsAtom);
-  const mDirects = useAtomValue(mDirectAtom);
-  const joined = useAtomValue(allRoomsAtom);
+  const { roomToParents, mDirects, joined, roomToUnread, own } = useRoomLists(roomSummaries);
   // The joined rooms sorted into spaces, direct chats and the other rooms.
   const [allRooms, allSpaces, allDirects] = useMemo(() => {
     const roomIds: string[] = [];
@@ -309,7 +360,9 @@ export function SearchContent({
     });
     return Array.from(ids).sort();
   }, [roomsToRender, roomToParents, orphanSpaces]);
-  const parentDetails = useRoomDetailsOf(guessed);
+  // Another account's rooms are listed from what it keeps for the rail:
+  // nothing more is opened for it.
+  const parentDetails = useRoomDetailsOf(own ? guessed : NO_ROOMS);
 
   const queryHighlighRegex = result?.query
     ? makeHighlightRegex(result.query.split(' '))
@@ -395,7 +448,18 @@ export function SearchContent({
         />
       </Box>
       <Box grow="Yes">
-        {roomsToRender.length === 0 && (
+        {roomsToRender.length === 0 && roomsLoading && (
+          <Box
+            style={{ paddingTop: config.space.S700 }}
+            grow="Yes"
+            justifyContent="Center"
+            aria-busy
+            data-testid="search-rooms-loading"
+          >
+            <Spinner size="400" variant="Secondary" />
+          </Box>
+        )}
+        {roomsToRender.length === 0 && !roomsLoading && (
           <Box
             style={{ paddingTop: config.space.S700 }}
             grow="Yes"
@@ -527,6 +591,10 @@ type SearchProps = {
   filterRoom?: (roomId: string) => boolean;
   /** Replaces the desktop footer hint about search prefixes and the hotkey. */
   footer?: React.ReactNode;
+  /** The tallest the dialog grows, for a header that takes room of its own. */
+  maxHeight?: number;
+  /** False while Back must not close it (its caller is busy on its behalf). */
+  history?: boolean;
 };
 export function Search({
   requestClose,
@@ -535,10 +603,12 @@ export function Search({
   placeholder,
   filterRoom,
   footer,
+  maxHeight = 400,
+  history = true,
 }: SearchProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const mobile = useScreenSizeContext() === ScreenSize.Mobile;
-  useModalHistoryClose('find-rooms', requestClose, !mobile);
+  useModalHistoryClose('find-rooms', requestClose, !mobile && history);
 
   if (mobile) {
     return (
@@ -571,7 +641,10 @@ export function Search({
             },
           }}
         >
-          <Modal size="400" style={{ maxHeight: toRem(400), borderRadius: config.radii.R500 }}>
+          <Modal
+            size="400"
+            style={{ maxHeight: `min(${toRem(maxHeight)}, 90vh)`, borderRadius: config.radii.R500 }}
+          >
             <SearchContent
               requestClose={requestClose}
               onSelectRoom={onSelectRoom}

@@ -4,6 +4,11 @@ export type HeicDecodeRequest = {
   id: string;
   // Raw HEIC/HEIF file bytes (transferred to the worker).
   bytes: ArrayBuffer;
+  /**
+   * For a preview: the longest side the answer may have. The picture is
+   * shrunk in the worker, so only the small one comes back.
+   */
+  maxSize?: number;
 };
 
 export type HeicDecodeResponse =

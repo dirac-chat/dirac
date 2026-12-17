@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useAtom, useSetAtom, useStore } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai';
 import { isKeyHotkey } from 'is-hotkey';
 import { ReactEditor } from 'slate-react';
 import { Transforms, Editor, Descendant, Node, Range } from 'slate';
@@ -77,6 +77,7 @@ import {
   draftKey,
   keepLiveMsgDraft,
   restoreRoomInputDraftAtom,
+  roomIdToHandedFilesAtomFamily,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
@@ -448,6 +449,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       },
       [canSend, draftId, setSelectedFiles, buildUploadItems]
     );
+    // Files handed to this draft from outside (a share) are taken in as if
+    // they were picked here, once the room lets the account send.
+    const handedAtom = roomIdToHandedFilesAtomFamily(draftId);
+    const handedFiles = useAtomValue(handedAtom);
+    useEffect(() => {
+      // Read from the store, not the render: each file is taken once.
+      const files = jotaiStore.get(handedAtom);
+      if (!canSend || files.length === 0) return;
+      jotaiStore.set(handedAtom, []);
+      handleFiles(files);
+    }, [canSend, handedAtom, handedFiles, jotaiStore, handleFiles]);
     // Files attached here before an update's reload are attached again.
     useEffect(() => {
       let cancelled = false;

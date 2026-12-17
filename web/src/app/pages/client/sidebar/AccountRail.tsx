@@ -99,7 +99,7 @@ const readCollapsed = (): Set<string> => {
   }
 };
 
-const nameOf = (summary: AccountSummary): string =>
+export const nameOf = (summary: AccountSummary): string =>
   summary.displayName ?? getMxIdLocalPart(summary.account) ?? summary.account;
 
 /**
@@ -108,7 +108,13 @@ const nameOf = (summary: AccountSummary): string =>
  */
 const hasOwnMedia = (summary: AccountSummary): boolean => !!(summary.homeserver && summary.slot);
 
-function AccountPicture({ summary, own = true }: { summary: AccountSummary; own?: boolean }) {
+export function AccountPicture({
+  summary,
+  own = true,
+}: {
+  summary: AccountSummary;
+  own?: boolean;
+}) {
   const name = nameOf(summary);
   return (
     <UserAvatar
@@ -609,7 +615,13 @@ function OtherAccountGroup({ onReorderAccounts, withAdd, ...props }: ListedGroup
  * and streams go to its own sign-in, its pictures through its own media
  * client.
  */
-function OtherAccount({ summary, children }: { summary: AccountSummary; children: ReactNode }) {
+export function OtherAccount({
+  summary,
+  children,
+}: {
+  summary: AccountSummary;
+  children: ReactNode;
+}) {
   const { account, signIn, homeserver, slot } = summary;
   const mediaClient = useMemo(
     () => (homeserver && slot ? makeMediaClient(homeserver, account, slot, signIn) : undefined),

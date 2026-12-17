@@ -52,13 +52,14 @@ export class HeicDecoderWorkerClient {
     return this.worker;
   }
 
-  async decode(bytes: ArrayBuffer): Promise<DecodedHeic> {
+  /** `maxSize` shrinks the picture in the worker to fit that square. */
+  async decode(bytes: ArrayBuffer, maxSize?: number): Promise<DecodedHeic> {
     const worker = this.getWorker();
     this.seq += 1;
     const id = `heic-${this.seq}`;
     return new Promise<DecodedHeic>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      const request: HeicDecodeRequest = { id, bytes };
+      const request: HeicDecodeRequest = { id, bytes, maxSize };
       // Transfer the input bytes into the worker to avoid a copy.
       worker.postMessage(request, [bytes]);
     });

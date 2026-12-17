@@ -14,6 +14,7 @@ import type {
   HeicDecodeResponse,
 } from './heicDecoder.types';
 import { reportWorkerAssetLoadFailure } from '../state/webUpdateChannel';
+import { downscaleRgba } from '../utils/media/codecs/downscaleRgba';
 
 // libheif-js ships no usable types for its high-level HeifDecoder API (the
 // bundled .d.ts only covers the low-level embind module), so type the slice we
@@ -83,9 +84,18 @@ const decode = async (bytes: Uint8Array): Promise<{ width: number; height: numbe
 const worker = self as DedicatedWorkerGlobalScope;
 
 worker.onmessage = async (event: MessageEvent<HeicDecodeRequest>) => {
-  const { id, bytes } = event.data;
+  const { id, bytes, maxSize } = event.data;
   try {
-    const { width, height, rgba } = await decode(new Uint8Array(bytes));
+    const full = await decode(new Uint8Array(bytes));
+    const small =
+      maxSize && maxSize > 0
+        ? downscaleRgba(
+            { width: full.width, height: full.height, data: full.rgba as Uint8ClampedArray<ArrayBuffer> },
+            maxSize
+          )
+        : { width: full.width, height: full.height, data: full.rgba };
+    const { width, height } = small;
+    const rgba = small.data;
     const response: HeicDecodeResponse = {
       id,
       ok: true,
