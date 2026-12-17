@@ -60,8 +60,8 @@ pub(crate) struct Rules {
     /// Stable FNV-1a hash of `blocked_mentions`.
     blocked_hash: u64,
     /// Whether `blocked_mentions` is the account's list: false on a fresh
-    /// sign-in until the account's data of its first sync is taken in. No
-    /// mention shows until it is, so none shows only to go again.
+    /// sign-in until the account's data of its first sync is taken in.
+    /// Counts meanwhile are as if nobody were blocked.
     blocked_known: bool,
 }
 
@@ -126,11 +126,6 @@ impl Rules {
     /// yet (see `blocked_known`).
     pub fn blocked_known(&self) -> bool {
         self.blocked_known
-    }
-
-    /// No mention shows while the list is not known to be the account's.
-    pub fn mentions_held_back(&self) -> bool {
-        !self.blocked_known
     }
 
     pub fn room(&self, room_id: &str) -> Option<&RoomUnreadRule> {

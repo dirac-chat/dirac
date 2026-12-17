@@ -5237,10 +5237,10 @@ async fn an_unread_mark_does_not_wait_for_a_count() {
 
 /// On a fresh sign-in the list of people blocked from mentioning comes with
 /// the account's data of the first sync, which is taken in after its rooms.
-/// Until the list is known, neither a room's first showing nor its count
-/// shows a mention: a red count never shows to go again once the list is in.
+/// Until the list is known, rooms count as if nobody were blocked: a
+/// mention shows at once, in the room's first showing and in its count.
 #[tokio::test]
-async fn no_mention_shows_before_the_blocked_list_is_known() {
+async fn a_mention_shows_before_the_blocked_list_is_known() {
     let mut lab = Lab::new().await;
     let me = lab.me();
     let ping = lab.message_from(
@@ -5252,12 +5252,12 @@ async fn no_mention_shows_before_the_blocked_list_is_known() {
     let unknown = Arc::new(Rules::new(UnreadRules::default()).with_blocked_known(false));
     let room = lab.room();
     let shown = lab.book.shown(&room, &unknown).await;
-    assert_eq!(super::as_unread(&unknown, &room, &shown).mentions, 0);
+    assert_eq!(super::as_unread(&unknown, &room, &shown).mentions, 1);
     lab.rules = unknown.clone();
     let counted = lab.count().await;
     let unread = super::as_unread(&unknown, &room, &counted);
-    assert_eq!((unread.mentions, unread.messages), (0, 1));
-    assert!(counted.provisional, "nothing reads the room on its say");
+    assert_eq!((unread.mentions, unread.messages), (1, 1));
+    assert!(!counted.provisional);
 
     // Known, with nobody blocked: the mention shows.
     lab.rules = Arc::new(unknown.with_blocked_mentions(Arc::default()));
@@ -5367,15 +5367,14 @@ async fn unloaded_mentions_use_notification_list_and_keep_badge_when_unsupported
     let blocked: Arc<BTreeSet<String>> = Arc::new([FRIEND.to_owned()].into());
     lab.rules = Arc::new(lab.rules.with_blocked_mentions(blocked.clone()));
 
-    // Before the first answer, unexplained highlights are held back: none
-    // shows only to go once the answer says whose they are.
+    // Before the first answer, the unexplained highlights show as the
+    // homeserver counts them: nothing waits for it.
     let before = lab.count().await;
-    assert_eq!(before.unknown.highlight, 0);
+    assert_eq!(before.unknown.highlight, 2);
     assert_eq!(
         super::as_unread(&lab.rules, &lab.room(), &before).mentions,
-        0
+        2
     );
-    assert!(before.provisional, "nothing reads the room on its say");
 
     // Mock /notifications?only=highlight returning one from OTHER and one from FRIEND.
     Mock::given(matchers::method("GET"))
@@ -5449,10 +5448,10 @@ async fn unloaded_mentions_use_notification_list_and_keep_badge_when_unsupported
     assert_eq!(kept.unknown.highlight, 1, "unsupported server keeps badge");
 }
 
-/// Where the homeserver has no notification list, the highlights held back
-/// for its first answer show as soon as that answer is in.
+/// Unexplained highlights show while the list is looked up, and stay where
+/// the homeserver has no list; the run of the lookups goes on.
 #[tokio::test(flavor = "multi_thread")]
-async fn held_back_highlights_show_once_the_homeserver_has_no_list() {
+async fn highlights_show_where_the_homeserver_has_no_list() {
     use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
     use std::collections::BTreeSet;
 
@@ -5476,24 +5475,15 @@ async fn held_back_highlights_show_once_the_homeserver_has_no_list() {
         .mount(lab.server.server())
         .await;
 
-    let held = lab.count().await;
-    assert_eq!(held.unknown.highlight, 0, "held back for the first answer");
-    assert!(held.provisional);
+    let shown = lab.count().await;
+    assert_eq!(shown.unknown.highlight, 1, "shown meanwhile");
+    assert!(!shown.provisional);
 
-    let mut arrived = lab.book.highlights.arrived();
     // The ledger's run of the lookups never ends, not even where the
     // homeserver has no list: counting stops with it.
-    let woken = tokio::time::timeout(Duration::from_secs(10), async {
-        tokio::select! {
-            () = lab.book.highlights.run(&lab.client) => {
-                panic!("the run of the lookups ended")
-            }
-            room = arrived.recv() => room.ok(),
-        }
-    })
-    .await
-    .expect("the room is counted again once the answer is in");
-    assert_eq!(woken.as_deref(), Some(&*lab.room_id));
+    let ran = tokio::time::timeout(Duration::from_secs(2), lab.book.highlights.run(&lab.client));
+    assert!(ran.await.is_err(), "the run of the lookups ended");
+    assert_eq!(list_requests(&lab).await, 1);
     let again = tokio::time::timeout(
         Duration::from_millis(300),
         lab.book.highlights.run(&lab.client),
@@ -5775,7 +5765,12 @@ async fn an_ordinary_message_never_takes_an_allowed_mention_off() {
     let mut lab = Lab::with_join(false).await;
     lab.split(false);
     blocking_friend(&mut lab);
-    lab.sync(vec![], (2, 2)).await;
+    let first = lab.message_from(
+        OTHER,
+        "$first",
+        json!({ "msgtype": "m.text", "body": "plain" }),
+    );
+    lab.sync(vec![first], (3, 2)).await;
     list_highlights(&lab, &[("$b", FRIEND, 9, true), ("$a", OTHER, 5, true)]).await;
     lab.count().await;
     lab.book.highlights.fetch_now(&lab.client).await;
@@ -5787,16 +5782,21 @@ async fn an_ordinary_message_never_takes_an_allowed_mention_off() {
         "$plain",
         json!({ "msgtype": "m.text", "body": "plain" }),
     );
-    lab.sync(vec![plain], (3, 2)).await;
+    lab.sync(vec![plain], (4, 2)).await;
     let counted = lab.count().await;
     assert_eq!(mentions_shown(&lab, &counted), 1, "stays");
     assert!(lab.book.highlights.wanted().is_empty(), "nothing to ask");
 
-    // A third mention nothing held explains: the one shown stays meanwhile.
-    lab.sync(vec![], (4, 3)).await;
+    // A third mention nothing held explains: the homeserver's count shows
+    // until an answer accounts for it.
+    lab.sync(vec![], (5, 3)).await;
     let counted = lab.count().await;
-    assert_eq!(mentions_shown(&lab, &counted), 1, "stays while asked");
-    assert!(counted.provisional);
+    assert_eq!(
+        mentions_shown(&lab, &counted),
+        3,
+        "as the homeserver counts"
+    );
+    assert!(!counted.provisional);
     assert_eq!(list_requests(&lab).await, asked);
 }
 
@@ -5837,11 +5837,10 @@ async fn an_answer_leaves_the_floor_of_the_messages_standing() {
     assert_eq!(shown(&lab, &counting), (5, 1), "{counting:?}");
 }
 
-/// Finding 10, the hold: read elsewhere at a message this device never
-/// got, the room asks the list again; the allowed mention it showed stays
-/// shown meanwhile, where no floor holds it up.
+/// A read elsewhere at a message this device never got: the room asks the
+/// list again, and shows the homeserver's count meanwhile.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_read_elsewhere_keeps_the_allowed_mention_shown_while_asked_again() {
+async fn a_read_elsewhere_shows_the_homeservers_count_until_answered() {
     let mut lab = Lab::with_join(false).await;
     lab.split(false);
     blocking_friend(&mut lab);
@@ -5855,6 +5854,128 @@ async fn a_read_elsewhere_keeps_the_allowed_mention_shown_while_asked_again() {
     lab.sync_with(vec![], (2, 2), None, Some(receipt)).await;
     let counted = lab.count().await;
     assert_eq!(lab.book.highlights.wanted(), [lab.room_id.clone()]);
-    assert_eq!(counted.floor, None, "{counted:?}");
-    assert_eq!(mentions_shown(&lab, &counted), 1, "stays while asked");
+    assert_eq!(
+        mentions_shown(&lab, &counted),
+        2,
+        "as the homeserver counts"
+    );
+    lab.book.highlights.fetch_now(&lab.client).await;
+    assert_eq!(mentions_shown(&lab, &lab.count().await), 1, "OTHER's");
+}
+
+// The second review of blocked mentions' counting: a count is lowered only
+// on proof, and nothing waits for it.
+
+/// A list that does not account for exactly the unexplained highlights
+/// proves nothing: one that names more rows than there are, or whose only
+/// row this device knows was read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_does_not_account_for_the_count_lowers_nothing() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(false);
+    blocking_friend(&mut lab);
+    lab.sync(vec![], (1, 1)).await;
+    // FRIEND's came after the room was counted: one highlight, two rows.
+    list_highlights(&lab, &[("$b", FRIEND, 9, true), ("$a", OTHER, 5, true)]).await;
+    lab.count().await;
+    lab.book.highlights.fetch_now(&lab.client).await;
+    assert_eq!(mentions_shown(&lab, &lab.count().await), 1);
+
+    // The only row is FRIEND's, which a receipt here names.
+    let mut lab = Lab::with_join(false).await;
+    lab.split(false);
+    blocking_friend(&mut lab);
+    let receipt = lab.receipt("$b", None);
+    lab.sync_with(vec![], (1, 1), None, Some(receipt)).await;
+    list_highlights(&lab, &[("$b", FRIEND, 9, true)]).await;
+    lab.count().await;
+    lab.book.highlights.fetch_now(&lab.client).await;
+    assert_eq!(mentions_shown(&lab, &lab.count().await), 1);
+}
+
+/// What the sample counted read is a read: a sample naming FRIEND's
+/// mention read asks the list again, and the old answer is not used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_the_sample_counted_is_not_answered_from_before_it() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    blocking_friend(&mut lab);
+    let newest = lab.message_from(
+        OTHER,
+        "$newest",
+        json!({ "msgtype": "m.text", "body": "plain" }),
+    );
+    lab.sync(vec![newest], (2, 1)).await;
+    lab.sample("$newest", Some((2, 1)), json!({}), vec![]).await;
+    list_highlights(&lab, &[("$b", FRIEND, 9, true)]).await;
+    lab.count().await;
+    lab.book.highlights.fetch_now(&lab.client).await;
+    assert_eq!(mentions_shown(&lab, &lab.count().await), 0, "FRIEND's");
+
+    // Read through FRIEND's on another device, and OTHER's came: the
+    // running sync says nothing of it, two samples do.
+    let receipt = lab.receipt("$b", None);
+    lab.sample("$newest", Some((2, 1)), json!({}), vec![receipt.clone()])
+        .await;
+    lab.sample("$newest", Some((2, 1)), json!({}), vec![receipt])
+        .await;
+    let counted = lab.count().await;
+    assert_eq!(mentions_shown(&lab, &counted), 1, "{counted:?}");
+    lab.book.highlights.fetch_now(&lab.client).await;
+    assert_eq!(
+        mentions_shown(&lab, &lab.count().await),
+        1,
+        "read, not taken"
+    );
+}
+
+/// A gap starts a new generation: an answer from before it is not used,
+/// even where the counts are the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_from_before_a_gap_is_not_used() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(false);
+    blocking_friend(&mut lab);
+    let one = lab.message_from(
+        OTHER,
+        "$one",
+        json!({ "msgtype": "m.text", "body": "plain" }),
+    );
+    lab.sync(vec![one], (2, 1)).await;
+    list_highlights(&lab, &[("$b", FRIEND, 9, true)]).await;
+    lab.count().await;
+    lab.book.highlights.fetch_now(&lab.client).await;
+    assert_eq!(mentions_shown(&lab, &lab.count().await), 0, "FRIEND's");
+
+    let two = lab.message_from(
+        OTHER,
+        "$two",
+        json!({ "msgtype": "m.text", "body": "plain" }),
+    );
+    lab.sync_with(vec![two], (2, 1), Some("gap"), None).await;
+    let counted = lab.count().await;
+    assert_eq!(mentions_shown(&lab, &counted), 1, "{counted:?}");
+    lab.book.highlights.fetch_now(&lab.client).await;
+    assert_eq!(
+        mentions_shown(&lab, &lab.count().await),
+        0,
+        "answered again"
+    );
+}
+
+/// A busy room never waits: each count shows the homeserver's highlights
+/// at once, also while lookups run and are overtaken.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_room_shows_its_highlights_at_once() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(false);
+    blocking_friend(&mut lab);
+    list_highlights(&lab, &[("$a", OTHER, 5, true)]).await;
+    for n in 1..=3u64 {
+        lab.sync(vec![], (n, n)).await;
+        let counted = lab.count().await;
+        assert_eq!(mentions_shown(&lab, &counted), u32::try_from(n).unwrap());
+        assert!(!counted.provisional);
+        lab.book.highlights.fetch_now(&lab.client).await;
+    }
 }

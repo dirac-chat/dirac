@@ -1,17 +1,16 @@
-//! Attributed highlight lookup for mentions in messages not loaded.
+//! Who sent the highlights of messages this device does not hold.
 //!
-//! When the account has a nonempty blocked-mentions list and a room has
-//! unexplained highlights (from messages older than what this device holds, or
-//! still sealed), the homeserver's notification list
-//! (`GET /_matrix/client/v3/notifications?only=highlight`) can tell who sent
-//! those highlights.
+//! Where the account blocks someone from mentioning it and a room has
+//! highlights nothing held explains (messages older than what this device
+//! holds, or still sealed), the homeserver's list of notifications
+//! (`GET /_matrix/client/v3/notifications?only=highlight`) can tell whose
+//! they are.
 //!
-//! Only called when both conditions hold: nonempty blocked list AND
-//! unexplained highlights > 0. Never called when the block list is empty.
-//! If the homeserver does not support `/notifications` (404 / M_UNRECOGNIZED,
-//! e.g. Continuwuity) or cannot attribute an event (e.g. encrypted/older than
-//! the page cap), the badge is kept unchanged so a real mention by someone
-//! else is never hidden.
+//! A count is only ever lowered on proof, and never waits: the highlights
+//! show as the homeserver counts them until an answer for the room as it
+//! is accounts for every one of them (`proven_blocked`). An answer that
+//! cannot, a failed lookup, or a homeserver without the list (404 or
+//! M_UNRECOGNIZED, as on Continuwuity) leaves the count as it is.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -32,13 +31,14 @@ use tokio::sync::{Notify, broadcast};
 
 use crate::account::unread::{Rules, listed_redacted};
 
-/// How many pages of `/notifications?only=highlight` one refresh reads at most.
+/// How many pages of `/notifications?only=highlight` one lookup reads at
+/// most: a list longer than that proves nothing.
 const MAX_PAGES: usize = 5;
 /// How many items each page asks for.
 const PAGE_LIMIT: u32 = 100;
 /// Short coalescing window so multiple rooms waking together share one lookup.
 const GATHER: Duration = Duration::from_millis(250);
-/// Minimum interval between refreshes when no room has a new unexplained count.
+/// Minimum interval between lookups.
 const BETWEEN: Duration = Duration::from_secs(5);
 /// Maximum backoff after failed lookups.
 const BACKOFF_AT_MOST: Duration = Duration::from_secs(60);
@@ -58,109 +58,81 @@ pub(crate) struct HighlightEntry {
     pub root: Option<OwnedEventId>,
 }
 
-/// Inputs to `count_blocked_unexplained` for one room scope.
+/// Inputs to `proven_blocked` for one scope of a room.
 pub(crate) struct AttributionContext<'a> {
     pub rules: &'a Rules,
+    /// The thread, or the main timeline (`None`).
     pub scope: Option<&'a OwnedEventId>,
+    /// Whether the room's threads are counted apart from its main timeline.
     pub split: bool,
-    pub server_read: &'a HashSet<OwnedEventId>,
+    /// Rows read as far as this device knows: on the homeserver's list of
+    /// what was read, or named by a receipt here or of the sample counted.
+    pub read: &'a HashSet<OwnedEventId>,
+    /// Every event the counts take in, and those of them still sealed.
     pub held_all: &'a HashSet<OwnedEventId>,
     pub held_sealed: &'a HashSet<OwnedEventId>,
-    pub receipt_ts: Option<u64>,
 }
 
-/// Counts how many of the `unexplained` newest unheld unread highlights in
-/// `ctx.scope` are positively attributed to blocked senders in `ctx.rules`.
+/// How many of a scope's `unexplained` highlights are a blocked person's,
+/// where the homeserver's list accounts for exactly them: its rows in the
+/// scope that are not held here (or held still sealed) and not read number
+/// `unexplained`, neither fewer nor more. Anything else proves nothing.
 ///
-/// - `entries`: newest-first unread, unredacted highlight entries for the room.
-/// - `unexplained`: server highlight count not accounted for by held decrypted events.
-pub(crate) fn count_blocked_unexplained(
+/// `entries` are the room's unread rows with a highlight action, redacted
+/// ones left out, from a list read to its end.
+pub(crate) fn proven_blocked(
     entries: &[HighlightEntry],
     unexplained: u32,
     ctx: &AttributionContext<'_>,
-) -> u32 {
-    if unexplained == 0 || !ctx.rules.has_blocked_mentions() {
-        return 0;
-    }
+) -> Option<u32> {
     let mut seen = HashSet::new();
-    let mut taken = 0u32;
+    let mut rows = 0u32;
     let mut blocked = 0u32;
     for entry in entries {
-        if taken >= unexplained {
-            break;
-        }
-        if ctx.split && entry.root.as_ref() != ctx.scope {
+        let in_scope = if ctx.split {
+            entry.root.as_ref() == ctx.scope
+        } else {
+            ctx.scope.is_none()
+        };
+        if !in_scope || !seen.insert(&entry.event_id) || ctx.read.contains(&entry.event_id) {
             continue;
         }
-        if !ctx.split && ctx.scope.is_some() {
-            continue;
-        }
-        if !seen.insert(&entry.event_id) {
-            continue;
-        }
-        if ctx.server_read.contains(&entry.event_id) {
-            continue;
-        }
-        // If held in memory and NOT an unread sealed event, it is either
-        // already read/redacted or already accounted for in known_main/threads.
         if ctx.held_all.contains(&entry.event_id) && !ctx.held_sealed.contains(&entry.event_id) {
             continue;
         }
-        if let Some(ts) = ctx.receipt_ts
-            && entry.ts <= ts
-        {
-            continue;
-        }
-        taken += 1;
+        rows += 1;
         if ctx.rules.is_mention_blocked(&entry.sender) {
             blocked += 1;
         }
     }
-    blocked
+    (rows == unexplained).then_some(blocked)
 }
 
+/// A room's question, for one generation of its state.
+struct Ask {
+    /// New for every state asked about, and after a cancellation: an
+    /// answer to an older one is dropped.
+    generation: u64,
+    key: u64,
+    /// The answer: the room's rows, or `None` where the list was cut off.
+    answer: Option<Option<Vec<HighlightEntry>>>,
+    /// Still to be looked up.
+    wanted: bool,
+    /// Lookups that failed for it.
+    tries: u32,
+}
+
+#[derive(Default)]
 struct State {
     /// Homeserver returned 404 / M_UNRECOGNIZED for `/notifications`: never ask again.
     unsupported: bool,
-    /// Rooms currently asking for attribution, with the key of their state
-    /// (`Highlights::attribution`).
-    wanted: HashMap<OwnedRoomId, u64>,
-    /// The last answer for each room, with the key of the state it answered.
-    /// It holds for that state only.
-    answers: HashMap<OwnedRoomId, (u64, Vec<HighlightEntry>)>,
-    /// Lookups that failed for a room's state: the key and how often.
-    failed: HashMap<OwnedRoomId, (u64, u32)>,
+    rooms: HashMap<OwnedRoomId, Ask>,
+    generations: u64,
     /// When the last lookup completed.
     last_fetch: Option<Instant>,
     /// Backoff after a failed lookup.
     backoff: Duration,
     next_try: Option<Instant>,
-}
-
-impl Default for State {
-    fn default() -> Self {
-        Self {
-            unsupported: false,
-            wanted: HashMap::new(),
-            answers: HashMap::new(),
-            failed: HashMap::new(),
-            last_fetch: None,
-            backoff: Duration::ZERO,
-            next_try: None,
-        }
-    }
-}
-
-/// What a count may make of a room's unexplained highlights.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Attribution {
-    /// The homeserver's list for the room as it is now.
-    Answered(Vec<HighlightEntry>),
-    /// Asked for, and no lookup has failed since: the first answer is on
-    /// its way, within `LOOKUP_AT_MOST` of being asked for and `BETWEEN`.
-    Awaited,
-    /// Nothing says whose they are: unsupported, failed, or given up.
-    Unknown,
 }
 
 /// Account-wide highlight lookup, shared by `Book` and driven by `drive`.
@@ -185,51 +157,43 @@ impl Highlights {
         self.arrived.subscribe()
     }
 
-    /// What the room's unexplained highlights are, for the state `key`
-    /// stands for (what reads the room and how many highlights nothing
-    /// held explains), and asks for them where nothing says yet. Called
-    /// only where the account blocks someone and the room has unexplained
-    /// highlights; `cancel` where a count needs nothing.
-    pub(crate) fn attribution(&self, room_id: &RoomId, key: u64) -> Attribution {
+    /// The homeserver's rows for the room in the state `key` stands for
+    /// (what reads the room, how many highlights nothing held explains, the
+    /// last gap), where it gave them for that state; asks for them where
+    /// it did not yet. Called only where the account blocks someone and
+    /// the room has unexplained highlights; `cancel` where a count needs
+    /// nothing.
+    pub(crate) fn attribution(&self, room_id: &RoomId, key: u64) -> Option<Vec<HighlightEntry>> {
         let mut state = self.state.lock().unwrap();
         if state.unsupported {
-            return Attribution::Unknown;
+            return None;
         }
-        if let Some((answered, entries)) = state.answers.get(room_id)
-            && *answered == key
+        if let Some(ask) = state.rooms.get(room_id)
+            && ask.key == key
         {
-            return Attribution::Answered(entries.clone());
+            return ask.answer.clone().flatten();
         }
-        let tries = match state.failed.get(room_id) {
-            Some((failed, tries)) if *failed == key => *tries,
-            _ => 0,
-        };
-        if tries >= TRIES {
-            // Given up for this state: a change in the room asks again.
-            state.wanted.remove(room_id);
-            return Attribution::Unknown;
-        }
-        let changed = state.wanted.insert(room_id.to_owned(), key) != Some(key);
-        // During a backoff an answer may be a minute away: nothing waits.
-        let awaited = tries == 0 && state.next_try.is_none();
+        state.generations += 1;
+        let generation = state.generations;
+        state.rooms.insert(
+            room_id.to_owned(),
+            Ask {
+                generation,
+                key,
+                answer: None,
+                wanted: true,
+                tries: 0,
+            },
+        );
         drop(state);
-        if changed {
-            self.wake.notify_one();
-        }
-        if awaited {
-            Attribution::Awaited
-        } else {
-            Attribution::Unknown
-        }
+        self.wake.notify_one();
+        None
     }
 
     /// The room's count needs no lookup (nothing unexplained, or nobody
-    /// blocked): what it asked for is no longer wanted.
+    /// blocked): what it asked, and any answer, go.
     pub(crate) fn cancel(&self, room_id: &RoomId) {
-        let mut state = self.state.lock().unwrap();
-        state.wanted.remove(room_id);
-        state.answers.remove(room_id);
-        state.failed.remove(room_id);
+        self.state.lock().unwrap().rooms.remove(room_id);
     }
 
     /// Forgets a left room.
@@ -237,10 +201,21 @@ impl Highlights {
         self.cancel(room_id);
     }
 
+    /// The rooms to look up now, with the generation each asks for.
+    fn batch(&self) -> Vec<(OwnedRoomId, u64)> {
+        let state = self.state.lock().unwrap();
+        state
+            .rooms
+            .iter()
+            .filter(|(_, ask)| ask.wanted)
+            .map(|(room_id, ask)| (room_id.clone(), ask.generation))
+            .collect()
+    }
+
     /// Tests: runs one highlight lookup immediately and stores its results.
     #[cfg(test)]
     pub(crate) async fn fetch_now(&self, client: &Client) {
-        let batch = self.state.lock().unwrap().wanted.clone();
+        let batch = self.batch();
         let outcome = fetch_highlights(client).await;
         drop(self.take(batch, outcome));
     }
@@ -248,7 +223,10 @@ impl Highlights {
     /// Tests: the rooms asking for a lookup.
     #[cfg(test)]
     pub(crate) fn wanted(&self) -> Vec<OwnedRoomId> {
-        self.state.lock().unwrap().wanted.keys().cloned().collect()
+        self.batch()
+            .into_iter()
+            .map(|(room_id, _)| room_id)
+            .collect()
     }
 
     /// Background runner driven alongside `Samples::run` in `ledger::drive`.
@@ -268,9 +246,7 @@ impl Highlights {
                 if state.unsupported {
                     return;
                 }
-                if state.wanted.is_empty() {
-                    None
-                } else {
+                if state.rooms.values().any(|ask| ask.wanted) {
                     let now = Instant::now();
                     let until_try = state
                         .next_try
@@ -281,6 +257,8 @@ impl Highlights {
                         .map(|t| (t + BETWEEN).saturating_duration_since(now))
                         .unwrap_or(Duration::ZERO);
                     Some(until_try.max(until_between))
+                } else {
+                    None
                 }
             };
             match wait {
@@ -298,7 +276,7 @@ impl Highlights {
                 Some(_) => {}
             }
             sleep(GATHER).await;
-            let batch = self.state.lock().unwrap().wanted.clone();
+            let batch = self.batch();
             if batch.is_empty() {
                 continue;
             }
@@ -319,32 +297,37 @@ impl Highlights {
         }
     }
 
-    /// Takes in a lookup's outcome: an answer for the rooms of `batch`,
-    /// asked for before it started (one asked for since, or for another
-    /// state since, is looked up again); a failure or no list for every
-    /// room asking now. Gives the rooms to count again.
-    fn take(&self, batch: HashMap<OwnedRoomId, u64>, outcome: FetchOutcome) -> Vec<OwnedRoomId> {
+    /// Takes in a lookup's outcome for the rooms of `batch`, each for the
+    /// generation it asked about: a room asking about another since, or
+    /// no longer asking, takes nothing of it. Gives the rooms answered, to
+    /// count again; nothing else changes a count.
+    fn take(&self, batch: Vec<(OwnedRoomId, u64)>, outcome: FetchOutcome) -> Vec<OwnedRoomId> {
         let mut state = self.state.lock().unwrap();
-        let mut woken: Vec<OwnedRoomId> = batch.keys().cloned().collect();
+        let mut answered = Vec::new();
         match outcome {
-            FetchOutcome::Ok(mut by_room) => {
+            FetchOutcome::Ok {
+                mut by_room,
+                complete,
+            } => {
                 state.last_fetch = Some(Instant::now());
                 state.backoff = Duration::ZERO;
                 state.next_try = None;
-                for (room_id, key) in batch {
-                    if state.wanted.get(&room_id) == Some(&key) {
-                        state.wanted.remove(&room_id);
+                for (room_id, generation) in batch {
+                    let Some(ask) = state.rooms.get_mut(&room_id) else {
+                        continue;
+                    };
+                    if ask.generation != generation {
+                        continue;
                     }
-                    let entries = by_room.remove(&room_id).unwrap_or_default();
-                    state.failed.remove(&room_id);
-                    state.answers.insert(room_id, (key, entries));
+                    let rows = by_room.remove(&room_id).unwrap_or_default();
+                    ask.answer = Some(complete.then_some(rows));
+                    ask.wanted = false;
+                    answered.push(room_id);
                 }
             }
             FetchOutcome::Unsupported => {
                 state.unsupported = true;
-                woken.extend(state.wanted.drain().map(|(room_id, _)| room_id));
-                state.answers.clear();
-                state.failed.clear();
+                state.rooms.clear();
             }
             FetchOutcome::Failed => {
                 state.last_fetch = Some(Instant::now());
@@ -354,31 +337,27 @@ impl Highlights {
                     (state.backoff * 2).min(BACKOFF_AT_MOST)
                 };
                 state.next_try = Some(Instant::now() + state.backoff);
-                // Every room waiting now shows what it has: also one that
-                // asked while the lookup ran.
-                let asking: Vec<(OwnedRoomId, u64)> = state.wanted.drain().collect();
-                for (room_id, key) in asking {
-                    let tries = match state.failed.get(&room_id) {
-                        Some((failed, tries)) if *failed == key => tries + 1,
-                        _ => 1,
-                    };
-                    state.failed.insert(room_id.clone(), (key, tries));
-                    // Tried again after the backoff, a few times at most.
-                    if tries < TRIES {
-                        state.wanted.insert(room_id.clone(), key);
+                for (room_id, generation) in batch {
+                    if let Some(ask) = state.rooms.get_mut(&room_id)
+                        && ask.generation == generation
+                    {
+                        // Tried again after the backoff, a few times at most.
+                        ask.tries += 1;
+                        ask.wanted = ask.tries < TRIES;
                     }
-                    woken.push(room_id);
                 }
             }
         }
-        woken.sort();
-        woken.dedup();
-        woken
+        answered
     }
 }
 
 enum FetchOutcome {
-    Ok(HashMap<OwnedRoomId, Vec<HighlightEntry>>),
+    /// The rows of each room; `complete` where the list was read to its end.
+    Ok {
+        by_room: HashMap<OwnedRoomId, Vec<HighlightEntry>>,
+        complete: bool,
+    },
     Unsupported,
     Failed,
 }
@@ -417,12 +396,10 @@ async fn fetch_highlights(client: &Client) -> FetchOutcome {
             }
         };
 
-        let mut any_unread = false;
         for item in response.notifications {
             if item.read {
                 continue;
             }
-            any_unread = true;
             // Only a row the push rules made a highlight: a homeserver that
             // ignores `only=highlight` lists ordinary messages too.
             if !item.actions.iter().any(|action| action.is_highlight()) {
@@ -465,14 +442,23 @@ async fn fetch_highlights(client: &Client) -> FetchOutcome {
                 });
         }
 
-        let next = response.next_token.filter(|t| !t.is_empty());
-        if next.is_none() || next == from || !any_unread {
-            break;
+        match response.next_token.filter(|t| !t.is_empty()) {
+            None => {
+                return FetchOutcome::Ok {
+                    by_room,
+                    complete: true,
+                };
+            }
+            Some(next) if Some(&next) == from.as_ref() => break,
+            next => from = next,
         }
-        from = next;
     }
 
-    FetchOutcome::Ok(by_room)
+    // Cut off: what it lists proves nothing.
+    FetchOutcome::Ok {
+        by_room,
+        complete: false,
+    }
 }
 
 #[cfg(test)]
@@ -480,93 +466,91 @@ mod tests {
     use std::{collections::BTreeSet, sync::Arc};
 
     use dirac_protocol::notifications::UnreadRules;
-    use matrix_sdk::ruma::owned_event_id;
+    use matrix_sdk::ruma::{owned_event_id, owned_room_id};
 
     use super::*;
 
-    /// Unexplained highlights wait for the first answer only: not after a
-    /// failed lookup, not once answered for that state, not where the
-    /// homeserver has no list; and an answer holds for the state it
-    /// answered only.
-    #[test]
-    fn highlights_wait_only_for_a_first_answer() {
-        use matrix_sdk::ruma::owned_room_id;
-        let room = owned_room_id!("!r:example.org");
-        let highlights = Highlights::default();
-        assert_eq!(highlights.attribution(&room, 1), Attribution::Awaited);
-        let batch = highlights.state.lock().unwrap().wanted.clone();
-        let entries = vec![entry("$x", "@noisy:example.org", 1, None)];
-        let woken = highlights.take(
-            batch,
-            FetchOutcome::Ok([(room.clone(), entries.clone())].into()),
-        );
-        assert_eq!(woken, std::slice::from_ref(&room));
-        assert_eq!(
-            highlights.attribution(&room, 1),
-            Attribution::Answered(entries),
-            "answered"
-        );
-        assert_eq!(
-            highlights.attribution(&room, 2),
-            Attribution::Awaited,
-            "another state: the answer is not for it"
-        );
-        let batch = highlights.state.lock().unwrap().wanted.clone();
-        highlights.take(batch, FetchOutcome::Unsupported);
-        assert_eq!(
-            highlights.attribution(&room, 2),
-            Attribution::Unknown,
-            "no list on this homeserver"
-        );
-    }
-
-    /// Finding 3: a room that asks while a lookup runs is not in what the
-    /// lookup asked for; a 404 or a failure releases it all the same, and
-    /// it is counted again.
-    #[test]
-    fn a_room_asking_while_a_lookup_runs_is_released_when_it_fails() {
-        use matrix_sdk::ruma::owned_room_id;
-        let (a, b) = (
-            owned_room_id!("!a:example.org"),
-            owned_room_id!("!b:example.org"),
-        );
-        for outcome in [FetchOutcome::Unsupported, FetchOutcome::Failed] {
-            let highlights = Highlights::default();
-            assert_eq!(highlights.attribution(&a, 1), Attribution::Awaited);
-            // The lookup starts with A's question; B asks while it runs.
-            let batch = highlights.state.lock().unwrap().wanted.clone();
-            assert_eq!(highlights.attribution(&b, 7), Attribution::Awaited);
-            let woken = highlights.take(batch, outcome);
-            assert_eq!(woken, [a.clone(), b.clone()], "both are counted again");
-            assert_eq!(highlights.attribution(&b, 7), Attribution::Unknown);
+    fn ok(rows: Vec<HighlightEntry>, room: &RoomId, complete: bool) -> FetchOutcome {
+        FetchOutcome::Ok {
+            by_room: [(room.to_owned(), rows)].into(),
+            complete,
         }
     }
 
-    /// Finding 4: a failing lookup releases what waits at once, is tried
-    /// again a few times for the same state of a room and then given up
-    /// until the room changes, and a room whose count needs none no longer
-    /// asks.
+    /// Nothing waits for an answer; one is taken only for the generation it
+    /// was asked for, and holds for that state only.
     #[test]
-    fn a_failing_lookup_releases_counts_and_gives_up() {
-        use matrix_sdk::ruma::owned_room_id;
+    fn an_answer_holds_for_the_generation_it_was_asked_for() {
         let room = owned_room_id!("!r:example.org");
         let highlights = Highlights::default();
-        assert_eq!(highlights.attribution(&room, 1), Attribution::Awaited);
+        let rows = vec![entry("$x", "@noisy:example.org", 1, None)];
+        assert_eq!(highlights.attribution(&room, 1), None, "shown meanwhile");
+        let batch = highlights.batch();
+        let woken = highlights.take(batch, ok(rows.clone(), &room, true));
+        assert_eq!(woken, std::slice::from_ref(&room));
+        assert_eq!(highlights.attribution(&room, 1), Some(rows.clone()));
+        assert!(highlights.wanted().is_empty());
+        // Another state: the answer goes, and it is asked again.
+        assert_eq!(highlights.attribution(&room, 2), None);
+        assert_eq!(highlights.wanted(), std::slice::from_ref(&room));
+        // Back to the first state: a new generation, not the old answer.
+        assert_eq!(highlights.attribution(&room, 1), None);
+
+        // An answer arriving after a cancellation, or after the room asked
+        // about another state, even the same one again, is dropped.
+        let batch = highlights.batch();
+        highlights.cancel(&room);
+        assert_eq!(highlights.attribution(&room, 1), None);
+        assert!(
+            highlights
+                .take(batch, ok(rows.clone(), &room, true))
+                .is_empty()
+        );
+        assert_eq!(highlights.attribution(&room, 1), None);
+        assert_eq!(highlights.wanted(), std::slice::from_ref(&room));
+        let batch = highlights.batch();
+        assert_eq!(highlights.attribution(&room, 3), None);
+        assert!(highlights.take(batch, ok(rows, &room, true)).is_empty());
+        assert_eq!(highlights.attribution(&room, 3), None);
+    }
+
+    /// A list cut off proves nothing, and is not asked again for that
+    /// state; a homeserver without one is never asked again.
+    #[test]
+    fn a_cut_off_list_or_none_proves_nothing() {
+        let room = owned_room_id!("!r:example.org");
+        let highlights = Highlights::default();
+        highlights.attribution(&room, 1);
+        let batch = highlights.batch();
+        let rows = vec![entry("$x", "@noisy:example.org", 1, None)];
+        highlights.take(batch, ok(rows, &room, false));
+        assert_eq!(highlights.attribution(&room, 1), None);
+        assert!(highlights.wanted().is_empty());
+
+        highlights.attribution(&room, 2);
+        let batch = highlights.batch();
+        assert!(highlights.take(batch, FetchOutcome::Unsupported).is_empty());
+        assert_eq!(highlights.attribution(&room, 3), None);
+        assert!(highlights.wanted().is_empty());
+    }
+
+    /// A failing lookup is tried again for the same state a few times, then
+    /// no more until the room changes; nothing waits meanwhile.
+    #[test]
+    fn a_failing_lookup_gives_up() {
+        let room = owned_room_id!("!r:example.org");
+        let highlights = Highlights::default();
+        assert_eq!(highlights.attribution(&room, 1), None);
         for tried in 1..=TRIES {
             assert_eq!(highlights.wanted(), std::slice::from_ref(&room));
-            let batch = highlights.state.lock().unwrap().wanted.clone();
-            highlights.take(batch, FetchOutcome::Failed);
-            // Asked again after the backoff, until the last try.
+            let batch = highlights.batch();
+            assert!(highlights.take(batch, FetchOutcome::Failed).is_empty());
             assert_eq!(highlights.wanted().is_empty(), tried == TRIES, "{tried}");
-            assert_eq!(highlights.attribution(&room, 1), Attribution::Unknown);
+            assert_eq!(highlights.attribution(&room, 1), None);
         }
         assert!(highlights.wanted().is_empty(), "given up for this state");
-        assert_eq!(highlights.attribution(&room, 1), Attribution::Unknown);
-        assert!(highlights.wanted().is_empty(), "and not asked again");
-        // The room changed: asked again, and shown while the backoff runs.
-        assert_eq!(highlights.attribution(&room, 2), Attribution::Unknown);
+        assert_eq!(highlights.attribution(&room, 2), None);
         assert_eq!(highlights.wanted(), std::slice::from_ref(&room));
-        // Read, or nobody blocked any more: no longer asked.
         highlights.cancel(&room);
         assert!(highlights.wanted().is_empty());
     }
@@ -589,147 +573,86 @@ mod tests {
         rules: &'a Rules,
         scope: Option<&'a OwnedEventId>,
         split: bool,
-        server_read: &'a HashSet<OwnedEventId>,
+        read: &'a HashSet<OwnedEventId>,
         held_all: &'a HashSet<OwnedEventId>,
         held_sealed: &'a HashSet<OwnedEventId>,
-        receipt_ts: Option<u64>,
     ) -> AttributionContext<'a> {
         AttributionContext {
             rules,
             scope,
             split,
-            server_read,
+            read,
             held_all,
             held_sealed,
-            receipt_ts,
         }
     }
 
+    /// Only a list that accounts for exactly the unexplained highlights
+    /// lowers them: too few or too many rows prove nothing.
     #[test]
-    fn attributes_blocked_unloaded_highlights_and_keeps_others() {
+    fn only_an_exact_account_proves_anything() {
         let rules = rules_blocking(&["@noisy:example.org"]);
-        let entries = vec![
-            entry("$y_new", "@friend:example.org", 300, None),
-            entry("$x_gap", "@noisy:example.org", 200, None),
-            entry("$x_old_stale", "@noisy:example.org", 100, None),
+        let empty = HashSet::new();
+        let plain = ctx(&rules, None, true, &empty, &empty, &empty);
+        let rows = vec![
+            entry("$b", "@noisy:example.org", 300, None),
+            entry("$a", "@friend:example.org", 200, None),
         ];
-        let empty = HashSet::new();
-
-        // Only 1 unexplained highlight (newest is Y): stale X below it must NOT hide Y's badge!
-        assert_eq!(
-            count_blocked_unexplained(
-                &entries,
-                1,
-                &ctx(&rules, None, true, &empty, &empty, &empty, None)
-            ),
-            0
-        );
-
-        // 2 unexplained highlights (Y + X in the gap): subtracts 1 (X), keeps 1 (Y).
-        assert_eq!(
-            count_blocked_unexplained(
-                &entries,
-                2,
-                &ctx(&rules, None, true, &empty, &empty, &empty, None)
-            ),
-            1
-        );
-
-        // If only X is in the gap, subtracts 1 (badge becomes 0).
-        let x_only = vec![entry("$x_gap", "@noisy:example.org", 200, None)];
-        assert_eq!(
-            count_blocked_unexplained(
-                &x_only,
-                1,
-                &ctx(&rules, None, true, &empty, &empty, &empty, None)
-            ),
-            1
-        );
-
-        // Already held and decrypted event is never double-subtracted.
-        let held_all: HashSet<OwnedEventId> = [owned_event_id!("$x_gap")].into();
-        assert_eq!(
-            count_blocked_unexplained(
-                &x_only,
-                1,
-                &ctx(&rules, None, true, &empty, &held_all, &empty, None)
-            ),
-            0
-        );
-
-        // Held but still sealed (encrypted) event IS subtracted because its
-        // server highlight was not subtracted by known_main.
-        let held_sealed: HashSet<OwnedEventId> = [owned_event_id!("$x_gap")].into();
-        assert_eq!(
-            count_blocked_unexplained(
-                &x_only,
-                1,
-                &ctx(&rules, None, true, &empty, &held_all, &held_sealed, None),
-            ),
-            1
-        );
-
-        // Event at or before known receipt_ts is ignored.
-        assert_eq!(
-            count_blocked_unexplained(
-                &x_only,
-                1,
-                &ctx(&rules, None, true, &empty, &empty, &empty, Some(200)),
-            ),
-            0
-        );
-
-        // Thread scoping: thread highlight only counts for its root when split=true.
-        let root = owned_event_id!("$root");
-        let thread_entries = vec![entry("$x_thread", "@noisy:example.org", 250, Some("$root"))];
-        assert_eq!(
-            count_blocked_unexplained(
-                &thread_entries,
-                1,
-                &ctx(&rules, None, true, &empty, &empty, &empty, None),
-            ),
-            0
-        );
-        assert_eq!(
-            count_blocked_unexplained(
-                &thread_entries,
-                1,
-                &ctx(&rules, Some(&root), true, &empty, &empty, &empty, None),
-            ),
-            1
-        );
-        // When split=false (combined counts), thread entry counts in main scope.
-        assert_eq!(
-            count_blocked_unexplained(
-                &thread_entries,
-                1,
-                &ctx(&rules, None, false, &empty, &empty, &empty, None),
-            ),
-            1
-        );
-    }
-
-    #[test]
-    fn empty_entries_or_empty_block_list_keeps_badge() {
-        let rules = rules_blocking(&["@noisy:example.org"]);
-        let empty = HashSet::new();
-        assert_eq!(
-            count_blocked_unexplained(
-                &[],
-                2,
-                &ctx(&rules, None, true, &empty, &empty, &empty, None)
-            ),
-            0
-        );
+        // One unexplained, two rows: which one it is, nothing says.
+        assert_eq!(proven_blocked(&rows, 1, &plain), None);
+        assert_eq!(proven_blocked(&rows, 2, &plain), Some(1));
+        assert_eq!(proven_blocked(&rows, 3, &plain), None, "too few");
+        assert_eq!(proven_blocked(&[], 1, &plain), None);
         let no_blocks = rules_blocking(&[]);
-        let x_only = vec![entry("$x_gap", "@noisy:example.org", 200, None)];
         assert_eq!(
-            count_blocked_unexplained(
-                &x_only,
-                1,
-                &ctx(&no_blocks, None, true, &empty, &empty, &empty, None)
+            proven_blocked(
+                &rows,
+                2,
+                &ctx(&no_blocks, None, true, &empty, &empty, &empty)
             ),
-            0
+            Some(0)
+        );
+
+        // A row held here, or read as far as this device knows, is not one
+        // of the unexplained; a held one still sealed is.
+        let b: HashSet<OwnedEventId> = [owned_event_id!("$b")].into();
+        assert_eq!(
+            proven_blocked(&rows, 1, &ctx(&rules, None, true, &empty, &b, &empty)),
+            Some(0)
+        );
+        assert_eq!(
+            proven_blocked(&rows, 2, &ctx(&rules, None, true, &empty, &b, &b)),
+            Some(1)
+        );
+        assert_eq!(
+            proven_blocked(&rows, 1, &ctx(&rules, None, true, &b, &empty, &empty)),
+            Some(0)
+        );
+        assert_eq!(
+            proven_blocked(&rows, 2, &ctx(&rules, None, true, &b, &empty, &empty)),
+            None
+        );
+
+        // Scopes: a thread's rows count for that thread where threads are
+        // counted apart, and for the room where they are not.
+        let root = owned_event_id!("$root");
+        let thread = vec![entry("$t", "@noisy:example.org", 250, Some("$root"))];
+        assert_eq!(proven_blocked(&thread, 1, &plain), None);
+        assert_eq!(
+            proven_blocked(
+                &thread,
+                1,
+                &ctx(&rules, Some(&root), true, &empty, &empty, &empty)
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            proven_blocked(
+                &thread,
+                1,
+                &ctx(&rules, None, false, &empty, &empty, &empty)
+            ),
+            Some(1)
         );
     }
 }
