@@ -1,7 +1,6 @@
 import { Box, Button, Dialog, Icon, Icons, Spinner, Text, color, config } from 'folds';
 import React, { useCallback, useEffect, useState } from 'react';
-import { SplashScreen } from '../components/splash-screen';
-import { DiracMark } from '../components/dirac-mark';
+import { SplashLoading, SplashScreen } from '../components/splash-screen';
 import { BackendStartError, StartWait } from '../state/backend';
 import { carryOverAndReload } from '../state/updateCarry';
 import { askOtherTabsToUpdate } from '../state/webUpdate';
@@ -23,30 +22,25 @@ type ConfigConfigLoadingProps = {
 };
 export function ConfigConfigLoading({ wait }: ConfigConfigLoadingProps) {
   return (
-    <SplashScreen>
-      <Box grow="Yes" direction="Column" gap="400" alignItems="Center" justifyContent="Center">
-        <DiracMark size={56} label="Dirac" />
-        <Spinner variant="Secondary" size="600" />
-        <Text>Loading</Text>
-        {wait && (
-          <Text size="T300" align="Center" data-testid="backend-start-wait">
-            {WAITING[wait]}
-          </Text>
-        )}
-        {wait === 'olderVersion' && (
-          <Button
-            size="300"
-            variant="Primary"
-            fill="Soft"
-            radii="300"
-            onClick={askOtherTabsToUpdate}
-            before={<Icon size="100" src={Icons.Download} />}
-          >
-            <Text size="B300">Update the Other Tab</Text>
-          </Button>
-        )}
-      </Box>
-    </SplashScreen>
+    <SplashLoading>
+      {wait && (
+        <Text size="T300" align="Center" data-testid="backend-start-wait">
+          {WAITING[wait]}
+        </Text>
+      )}
+      {wait === 'olderVersion' && (
+        <Button
+          size="300"
+          variant="Primary"
+          fill="Soft"
+          radii="300"
+          onClick={askOtherTabsToUpdate}
+          before={<Icon size="100" src={Icons.Download} />}
+        >
+          <Text size="B300">Update the Other Tab</Text>
+        </Button>
+      )}
+    </SplashLoading>
   );
 }
 
@@ -97,81 +91,79 @@ export function BackendLoadError({ error, retry }: BackendLoadErrorProps) {
   const setAside = startActions(problem).find((action) => action.action === 'setAside');
   return (
     <SplashScreen>
-      <Box grow="Yes" direction="Column" gap="400" alignItems="Center" justifyContent="Center">
-        <Dialog>
-          <Box
-            style={{ padding: config.space.S400 }}
-            direction="Column"
-            gap="400"
-            data-testid="backend-load-error"
-          >
-            {update && (
-              <Icon
-                size="600"
-                src={Icons.Download}
-                style={{ color: color.Success.Main }}
-                aria-hidden
-              />
-            )}
-            <Box direction="Column" gap="100">
-              {problem.title && <Text size="H4">{problem.title}</Text>}
-              <Text>{problem.text}</Text>
-              {problem.more && <Text>{problem.more}</Text>}
-              {problem.detail && (
-                <Text size="T300" style={{ color: color.Critical.Main, overflowWrap: 'anywhere' }}>
-                  {problem.detail}
-                </Text>
-              )}
-            </Box>
-            {confirming && setAside ? (
-              <Box direction="Column" gap="200" data-testid="store-key-confirm">
-                <Text>{setAside.confirm}</Text>
-                <Button
-                  variant="Critical"
-                  onClick={signInAgain}
-                  disabled={settingAside}
-                  data-testid="store-key-sign-in-again"
-                  before={settingAside ? <Spinner size="100" variant="Critical" /> : undefined}
-                >
-                  <Text as="span" size="B400">
-                    Move the Data and Sign In Again
-                  </Text>
-                </Button>
-                <Button
-                  variant="Secondary"
-                  fill="Soft"
-                  onClick={() => setConfirming(false)}
-                  disabled={settingAside}
-                >
-                  <Text as="span" size="B400">
-                    Cancel
-                  </Text>
-                </Button>
-              </Box>
-            ) : (
-              startActions(problem).map((action) => (
-                <Button
-                  key={action.action}
-                  // eslint-disable-next-line no-nested-ternary
-                  variant={!action.primary ? 'Secondary' : problem.reload ? 'Primary' : 'Critical'}
-                  fill={action.primary ? undefined : 'Soft'}
-                  onClick={() => run(action)}
-                  data-testid={action.action === 'setAside' ? 'store-key-set-aside' : undefined}
-                >
-                  <Text as="span" size="B400">
-                    {action.label}
-                  </Text>
-                </Button>
-              ))
-            )}
-            {setAsideError && (
-              <Text size="T300" style={{ color: color.Critical.Main }}>
-                {`The data could not be moved: ${setAsideError}`}
+      <Dialog>
+        <Box
+          style={{ padding: config.space.S400 }}
+          direction="Column"
+          gap="400"
+          data-testid="backend-load-error"
+        >
+          {update && (
+            <Icon
+              size="600"
+              src={Icons.Download}
+              style={{ color: color.Success.Main }}
+              aria-hidden
+            />
+          )}
+          <Box direction="Column" gap="100">
+            {problem.title && <Text size="H4">{problem.title}</Text>}
+            <Text>{problem.text}</Text>
+            {problem.more && <Text>{problem.more}</Text>}
+            {problem.detail && (
+              <Text size="T300" style={{ color: color.Critical.Main, overflowWrap: 'anywhere' }}>
+                {problem.detail}
               </Text>
             )}
           </Box>
-        </Dialog>
-      </Box>
+          {confirming && setAside ? (
+            <Box direction="Column" gap="200" data-testid="store-key-confirm">
+              <Text>{setAside.confirm}</Text>
+              <Button
+                variant="Critical"
+                onClick={signInAgain}
+                disabled={settingAside}
+                data-testid="store-key-sign-in-again"
+                before={settingAside ? <Spinner size="100" variant="Critical" /> : undefined}
+              >
+                <Text as="span" size="B400">
+                  Move the Data and Sign In Again
+                </Text>
+              </Button>
+              <Button
+                variant="Secondary"
+                fill="Soft"
+                onClick={() => setConfirming(false)}
+                disabled={settingAside}
+              >
+                <Text as="span" size="B400">
+                  Cancel
+                </Text>
+              </Button>
+            </Box>
+          ) : (
+            startActions(problem).map((action) => (
+              <Button
+                key={action.action}
+                // eslint-disable-next-line no-nested-ternary
+                variant={!action.primary ? 'Secondary' : problem.reload ? 'Primary' : 'Critical'}
+                fill={action.primary ? undefined : 'Soft'}
+                onClick={() => run(action)}
+                data-testid={action.action === 'setAside' ? 'store-key-set-aside' : undefined}
+              >
+                <Text as="span" size="B400">
+                  {action.label}
+                </Text>
+              </Button>
+            ))
+          )}
+          {setAsideError && (
+            <Text size="T300" style={{ color: color.Critical.Main }}>
+              {`The data could not be moved: ${setAsideError}`}
+            </Text>
+          )}
+        </Box>
+      </Dialog>
     </SplashScreen>
   );
 }
@@ -184,33 +176,31 @@ type ConfigConfigErrorProps = {
 export function ConfigConfigError({ error, retry, ignore }: ConfigConfigErrorProps) {
   return (
     <SplashScreen>
-      <Box grow="Yes" direction="Column" gap="400" alignItems="Center" justifyContent="Center">
-        <Dialog>
-          <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
-            <Box direction="Column" gap="100">
-              <Text>Failed to load client configuration file.</Text>
-              {typeof error === 'object' &&
-                error &&
-                'message' in error &&
-                typeof error.message === 'string' && (
-                  <Text size="T300" style={{ color: color.Critical.Main }}>
-                    {error.message}
-                  </Text>
-                )}
-            </Box>
-            <Button variant="Critical" onClick={retry}>
-              <Text as="span" size="B400">
-                Retry
-              </Text>
-            </Button>
-            <Button variant="Critical" onClick={ignore} fill="Soft">
-              <Text as="span" size="B400">
-                Continue
-              </Text>
-            </Button>
+      <Dialog>
+        <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
+          <Box direction="Column" gap="100">
+            <Text>Failed to load client configuration file.</Text>
+            {typeof error === 'object' &&
+              error &&
+              'message' in error &&
+              typeof error.message === 'string' && (
+                <Text size="T300" style={{ color: color.Critical.Main }}>
+                  {error.message}
+                </Text>
+              )}
           </Box>
-        </Dialog>
-      </Box>
+          <Button variant="Critical" onClick={retry}>
+            <Text as="span" size="B400">
+              Retry
+            </Text>
+          </Button>
+          <Button variant="Critical" onClick={ignore} fill="Soft">
+            <Text as="span" size="B400">
+              Continue
+            </Text>
+          </Button>
+        </Box>
+      </Dialog>
     </SplashScreen>
   );
 }

@@ -33,8 +33,7 @@ import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
-import { SplashScreen } from '../../components/splash-screen';
-import { DiracMark } from '../../components/dirac-mark';
+import { SplashLoading, SplashScreen } from '../../components/splash-screen';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../utils/keyboard';
 import { sessionEndedReason } from '../../utils/sessionEndedReason';
@@ -112,18 +111,6 @@ import {
 } from '../auth/addAccountPath';
 import { setOverlayBackHandler } from './androidBack';
 import { getMxIdLocalPart } from '../../utils/matrix';
-
-function ClientRootLoading() {
-  return (
-    <SplashScreen>
-      <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="400">
-        <DiracMark size={56} label="Dirac" />
-        <Spinner variant="Secondary" size="600" />
-        <Text>Loading</Text>
-      </Box>
-    </SplashScreen>
-  );
-}
 
 function ClientRootOptions() {
   const backend = useAppBackend();
@@ -608,9 +595,7 @@ function AccountProblem({ summary, dismiss }: { summary: AccountSummary; dismiss
   }
   return (
     <SplashScreen>
-      <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="400">
-        <Dialog>{content}</Dialog>
-      </Box>
+      <Dialog>{content}</Dialog>
     </SplashScreen>
   );
 }
@@ -703,7 +688,7 @@ function ClientSession({ children }: { children: ReactNode }) {
     return (
       <>
         <ClientRootOptions />
-        <ClientRootLoading />
+        <SplashLoading />
       </>
     );
   }
@@ -719,7 +704,7 @@ function ClientSession({ children }: { children: ReactNode }) {
           direction="Column"
           data-testid="client-restarting"
         >
-          <ClientRootLoading />
+          <SplashLoading />
         </Box>
       )}
     </MediaClientProvider>
@@ -948,7 +933,7 @@ function LeaveForLogin() {
       window.clearTimeout(timeout);
     };
   }, [navigate]);
-  return <ClientRootLoading />;
+  return <SplashLoading />;
 }
 
 /**
