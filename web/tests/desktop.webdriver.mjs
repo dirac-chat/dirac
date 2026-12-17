@@ -281,7 +281,8 @@ const attach = async (path) => {
       HTMLInputElement.prototype.click = function () {
         if (this.type === 'file' && !this.isConnected) {
           this.setAttribute('data-test-picker', '');
-          this.style.cssText = 'position:fixed;left:0;top:0;width:4px;height:4px;opacity:0.01';
+          this.style.cssText =
+            'position:fixed;left:0;bottom:0;width:4px;height:4px;opacity:0.01;overflow:hidden';
           document.body.appendChild(this);
         }
         return click.call(this);
@@ -298,6 +299,12 @@ const attach = async (path) => {
     { ...PATIENCE, what: "the composer's file input" }
   );
   await session.type(input, path);
+  // WebKit's own button in it is wider than the input and takes the clicks
+  // meant for what lies under it. It stays in the page, as the files are read
+  // from it, but takes no more clicks.
+  await js(`document.querySelectorAll('input[data-test-picker]').forEach((one) => {
+    one.style.pointerEvents = 'none';
+  });`);
 };
 
 /** Waits for the upload board to list a file, and returns how long it took. */
