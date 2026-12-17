@@ -576,6 +576,11 @@ impl Active {
         if current.blocked_known() {
             return;
         }
+        if **current.blocked_mentions() == *self.blocked_mentions.current() {
+            // The same list: the rules, and the counts made by them, stay.
+            current.confirm_blocked_known();
+            return;
+        }
         self.unread_rules.send_replace(Arc::new(
             current.with_blocked_mentions(self.blocked_mentions.current()),
         ));

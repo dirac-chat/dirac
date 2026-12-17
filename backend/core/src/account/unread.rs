@@ -61,8 +61,9 @@ pub(crate) struct Rules {
     blocked_hash: u64,
     /// Whether `blocked_mentions` is the account's list: false on a fresh
     /// sign-in until the account's data of its first sync is taken in.
-    /// Counts meanwhile are as if nobody were blocked.
-    blocked_known: bool,
+    /// Counts meanwhile are as if nobody were blocked. Shared by the
+    /// rules' clones: an unchanged list confirmed keeps the rules as they are.
+    blocked_known: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn hash_blocked(blocked: &BTreeSet<String>) -> u64 {
@@ -99,7 +100,7 @@ impl Rules {
             generation: hasher.finish(),
             blocked_mentions,
             blocked_hash,
-            blocked_known: true,
+            blocked_known: Arc::new(true.into()),
         }
     }
 
@@ -112,20 +113,27 @@ impl Rules {
             generation: self.generation,
             blocked_mentions,
             blocked_hash,
-            blocked_known: true,
+            blocked_known: Arc::new(true.into()),
         }
     }
 
     /// The same rules, with the list known to be the account's or not.
     pub fn with_blocked_known(mut self, known: bool) -> Self {
-        self.blocked_known = known;
+        self.blocked_known = Arc::new(known.into());
         self
+    }
+
+    /// The list is the account's, and the same as these rules have: they
+    /// stay, and say so.
+    pub fn confirm_blocked_known(&self) {
+        self.blocked_known
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Whether the list of people blocked from mentioning is the account's
     /// yet (see `blocked_known`).
     pub fn blocked_known(&self) -> bool {
-        self.blocked_known
+        self.blocked_known.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn room(&self, room_id: &str) -> Option<&RoomUnreadRule> {
