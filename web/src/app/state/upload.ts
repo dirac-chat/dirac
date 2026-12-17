@@ -1,5 +1,4 @@
 import { atom, useAtom } from 'jotai';
-import { atomFamily } from 'jotai-family';
 import { useCallback } from 'react';
 import { TUploadContent } from '../utils/matrix';
 import { UploadTask, uploadContent, useUploader } from '../utils/upload';
@@ -142,9 +141,29 @@ export const useBindUploadAtom = (uploadAtom: TUploadAtom, encrypted?: boolean) 
   };
 };
 
-export const createUploadAtomFamily = () =>
-  atomFamily<TUploadContent, TUploadAtom>(createUploadAtom);
-export type TUploadAtomFamily = ReturnType<typeof createUploadAtomFamily>;
+export type TUploadAtomFamily = ((file: TUploadContent) => TUploadAtom) & {
+  remove: (file: TUploadContent) => void;
+};
+
+/**
+ * WeakMap-backed atom family keyed by File/Blob identity so finished or
+ * discarded uploads can never be permanently retained in module state.
+ */
+export const createUploadAtomFamily = (): TUploadAtomFamily => {
+  const atoms = new WeakMap<TUploadContent, TUploadAtom>();
+  const family = ((file: TUploadContent) => {
+    let existing = atoms.get(file);
+    if (!existing) {
+      existing = createUploadAtom(file);
+      atoms.set(file, existing);
+    }
+    return existing;
+  }) as TUploadAtomFamily;
+  family.remove = (file: TUploadContent) => {
+    atoms.delete(file);
+  };
+  return family;
+};
 
 export const createUploadFamilyObserverAtom = (
   uploadFamily: TUploadAtomFamily,

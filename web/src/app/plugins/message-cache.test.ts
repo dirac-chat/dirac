@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 type MessageCacheModule = typeof import('./message-cache');
 
 const CACHE_KEY = 'dirac_message_cache';
-const MAX_CACHE_SIZE = 5000;
+const MAX_CACHE_SIZE = 2000;
 const ME = '@me:example.org';
 
 let stored: string | null = null;
@@ -700,6 +700,16 @@ test('clearMessageCache also cancels a pending timer flush', async () => {
   } finally {
     timers.restore();
   }
+});
+
+test('cacheMessage truncates oversized bodies to 2048 characters', async () => {
+  const { cacheMessage, getCachedMessage, flushMessageCache } = await loadFresh();
+  const longBody = 'a'.repeat(5000);
+  cacheMessage(ME, '$long', longBody, '@me:example.org', 10);
+  assert.equal(getCachedMessage(ME, '$long')?.body.length, 2048);
+  flushMessageCache();
+  const persisted = JSON.parse(stored ?? '{}') as Record<string, { body: string }>;
+  assert.equal(persisted[`${ME}|$long`]?.body.length, 2048);
 });
 
 // Sanity check on the harness itself: cancelIdleCallback must really remove

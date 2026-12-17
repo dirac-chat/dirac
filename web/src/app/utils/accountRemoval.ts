@@ -10,6 +10,7 @@ import {
 import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
+import { clearSanitizedHtmlCache } from './sanitizedHtmlCache';
 import { purgeJournal, purgeSignIn } from '../state/outbox/journal';
 import { forgetMentionScans } from '../hooks/useRoomMentions';
 import { queryClient } from '../state/queryClient';
@@ -46,6 +47,8 @@ const forgetPageData = (retired: Retired, accountGone: boolean) => {
   forgetMentionScans(account, signIn);
   // The hues it read from profile pictures.
   if (signIn !== undefined) forgetNameHues(signIn);
+  // Sanitized message HTML bodies cached across renders.
+  clearSanitizedHtmlCache();
   if (!accountGone) return;
   // Whether its sign-in is still to be asked to verify the device; while a
   // later sign-in of the same user is listed, the mark is that one's.

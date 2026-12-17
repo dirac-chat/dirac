@@ -141,18 +141,88 @@ export const loadUrlPreview = (
  * own (`useObjectUrl`), so that an image dropped from here stays shown
  * wherever it is shown.
  */
-const IMAGE_CACHE_LIMIT = 100;
+const IMAGE_CACHE_MAX_ENTRIES = 60;
+const IMAGE_CACHE_MAX_ENTRY_BYTES = 2 * 1024 * 1024;
+const IMAGE_CACHE_MAX_BYTES_DESKTOP = 8 * 1024 * 1024;
+const IMAGE_CACHE_MAX_BYTES_ANDROID = 4 * 1024 * 1024;
+
+type ImageCacheLimits = {
+  maxEntries: number;
+  maxEntryBytes: number;
+  maxBytes: number;
+};
+
+const defaultImageCacheLimits = (): ImageCacheLimits => ({
+  maxEntries: IMAGE_CACHE_MAX_ENTRIES,
+  maxEntryBytes: IMAGE_CACHE_MAX_ENTRY_BYTES,
+  maxBytes: /Android/i.test(globalThis.navigator?.userAgent ?? '')
+    ? IMAGE_CACHE_MAX_BYTES_ANDROID
+    : IMAGE_CACHE_MAX_BYTES_DESKTOP,
+});
+
+let imageCacheLimitsOverride: Partial<ImageCacheLimits> | undefined;
+const currentImageCacheLimits = (): ImageCacheLimits => ({
+  ...defaultImageCacheLimits(),
+  ...imageCacheLimitsOverride,
+});
+
 const imageCache = new Map<string, Blob>();
+let imageCacheBytes = 0;
 const imageDropped = new Map<string, Set<() => void>>();
 export const imageKey = (owner: string, httpUrl: string, token: string | null | undefined) =>
   `${owner}\n${JSON.stringify([token ?? '', httpUrl])}`;
-export const cachedPreviewImage = (key: string): Blob | undefined => imageCache.get(key);
+export const cachedPreviewImage = (key: string): Blob | undefined => {
+  const cached = imageCache.get(key);
+  if (!cached) return undefined;
+  // Touch LRU order.
+  imageCache.delete(key);
+  imageCache.set(key, cached);
+  return cached;
+};
+
+const evictPreviewImagesIfNeeded = (): void => {
+  const { maxEntries, maxBytes } = currentImageCacheLimits();
+  while (imageCache.size > maxEntries || imageCacheBytes > maxBytes) {
+    const oldest = imageCache.keys().next();
+    if (oldest.done) break;
+    const dropped = imageCache.get(oldest.value);
+    imageCache.delete(oldest.value);
+    if (dropped) imageCacheBytes -= dropped.size;
+  }
+};
+
 /**
- * Keeps the bytes of an image; whether they were kept (not when the sign-in
- * that fetched them ended).
+ * Keeps the bytes of an image; returns `false` only when the sign-in that
+ * fetched them ended (meaning the caller must neither keep nor show them).
+ * An oversized image is skipped from the cache while still returning `true`
+ * so the caller can display it.
  */
-export const keepPreviewImage = (key: string, image: Blob): boolean =>
-  keepOwned(imageCache, key, image, IMAGE_CACHE_LIMIT);
+export const keepPreviewImage = (key: string, image: Blob): boolean => {
+  if (ownerRetired(key)) return false;
+  const { maxEntryBytes } = currentImageCacheLimits();
+  const previous = imageCache.get(key);
+  if (previous) {
+    imageCache.delete(key);
+    imageCacheBytes -= previous.size;
+  }
+  if (image.size > maxEntryBytes) return true;
+  imageCache.set(key, image);
+  imageCacheBytes += image.size;
+  evictPreviewImagesIfNeeded();
+  return true;
+};
+
+export const getPreviewImageCacheStats = (): { entries: number; bytes: number } => ({
+  entries: imageCache.size,
+  bytes: imageCacheBytes,
+});
+
+export const __setPreviewImageCacheLimitsForTesting = (
+  limits?: Partial<ImageCacheLimits>
+): void => {
+  imageCacheLimitsOverride = limits;
+  evictPreviewImagesIfNeeded();
+};
 
 /** Hears when the image kept under `key` could not be shown and was dropped. */
 export const onPreviewImageDropped = (key: string, listener: () => void): (() => void) => {
@@ -172,8 +242,9 @@ export const onPreviewImageDropped = (key: string, listener: () => void): (() =>
 export const dropPreviewImage = (image: Blob): void => {
   [...imageCache.entries()]
     .filter(([, kept]) => kept === image)
-    .forEach(([key]) => {
+    .forEach(([key, kept]) => {
       imageCache.delete(key);
+      imageCacheBytes -= kept.size;
       imageDropped.get(key)?.forEach((listener) => listener());
     });
 };
@@ -198,7 +269,9 @@ export const forgetPreviews = (account: string, signIn?: string): void => {
   drop(previewAnswers);
   drop(twitterStatusCache);
   drop(twitterProfileCache);
-  drop(imageCache);
+  drop(imageCache, (blob) => {
+    imageCacheBytes -= blob.size;
+  });
 };
 
 // What a sign-in that ended fetched goes, in every tab.

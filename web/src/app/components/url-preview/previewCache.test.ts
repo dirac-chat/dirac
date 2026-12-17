@@ -2,9 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AccountSummary } from '../../../backend/protocol.gen';
 import {
+  __setPreviewImageCacheLimitsForTesting,
   cachedPreviewImage,
   cachedUrlPreview,
   dropPreviewImage,
+  forgetPreviews,
+  getPreviewImageCacheStats,
   imageKey,
   keepPreviewImage,
   keepTwitter,
@@ -154,4 +157,37 @@ test('an image that could not be shown is dropped, and the cards showing it hear
   assert.equal(heard, 1);
   assert.equal(cachedPreviewImage(key), undefined);
   stop();
+});
+
+test('imageCache enforces total byte cap, per-entry cap, and LRU order', () => {
+  const owner = previewOwner(USER, 'sign-in-bytes');
+  __setPreviewImageCacheLimitsForTesting({ maxEntries: 60, maxEntryBytes: 15, maxBytes: 25 });
+  try {
+    const k1 = imageKey(owner, 'https://one.example.org/1', null);
+    const k2 = imageKey(owner, 'https://one.example.org/2', null);
+    const k3 = imageKey(owner, 'https://one.example.org/3', null);
+    const kBig = imageKey(owner, 'https://one.example.org/big', null);
+
+    // Oversized single entry is not cached, but returns true (sign-in is still active).
+    assert.equal(keepPreviewImage(kBig, new Blob(['x'.repeat(20)])), true);
+    assert.equal(cachedPreviewImage(kBig), undefined);
+
+    assert.equal(keepPreviewImage(k1, new Blob(['a'.repeat(10)])), true);
+    assert.equal(keepPreviewImage(k2, new Blob(['b'.repeat(10)])), true);
+    // Touch k1 so k2 becomes the oldest entry.
+    assert.notEqual(cachedPreviewImage(k1), undefined);
+
+    // Adding 10 more bytes exceeds maxBytes (25), evicting k2 while keeping k1 and k3.
+    assert.equal(keepPreviewImage(k3, new Blob(['c'.repeat(10)])), true);
+    assert.equal(cachedPreviewImage(k2), undefined);
+    assert.notEqual(cachedPreviewImage(k1), undefined);
+    assert.notEqual(cachedPreviewImage(k3), undefined);
+    assert.ok(getPreviewImageCacheStats().bytes <= 25);
+
+    forgetPreviews(USER, 'sign-in-bytes');
+    assert.equal(cachedPreviewImage(k1), undefined);
+    assert.equal(cachedPreviewImage(k3), undefined);
+  } finally {
+    __setPreviewImageCacheLimitsForTesting(undefined);
+  }
 });

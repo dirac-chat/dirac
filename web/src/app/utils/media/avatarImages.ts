@@ -7,7 +7,7 @@ import {
   avatarSessionActive,
   subscribeAvatarSession,
 } from './avatarSession';
-import type { MediaClient } from './mediaClient';
+import { nativeMediaBase, type MediaClient } from './mediaClient';
 import { receivedImage } from './receivedMedia';
 
 type AvatarImage = {
@@ -20,7 +20,15 @@ type AvatarImage = {
 
 // Keep recently shown pictures ready across view remounts. The idle budget
 // includes decoded pixels, and pictures on screen cannot be evicted.
-const IDLE_BYTES = 16 * 1024 * 1024;
+const WEB_IDLE_BYTES = 16 * 1024 * 1024;
+const NATIVE_DESKTOP_IDLE_BYTES = 6 * 1024 * 1024;
+const NATIVE_ANDROID_IDLE_BYTES = 3 * 1024 * 1024;
+const idleBytesLimit = (): number => {
+  if (!nativeMediaBase()) return WEB_IDLE_BYTES;
+  return /Android/i.test(globalThis.navigator?.userAgent ?? '')
+    ? NATIVE_ANDROID_IDLE_BYTES
+    : NATIVE_DESKTOP_IDLE_BYTES;
+};
 const images = new Map<string, AvatarImage>();
 const loading = new Map<string, { client: MediaClient; promise: Promise<void> }>();
 const listeners = new Map<string, Set<() => void>>();
@@ -93,7 +101,9 @@ const revokeWhenUnused = (key: string, entry: AvatarImage) => {
     if (entry.users || entry.revoked || images.get(key) === entry) return;
     // eslint-disable-next-line no-param-reassign
     entry.revoked = true;
-    URL.revokeObjectURL(entry.image.src);
+    const { src } = entry.image;
+    entry.image.removeAttribute?.('src');
+    URL.revokeObjectURL(src);
   });
 };
 
@@ -110,8 +120,9 @@ const scheduleTrim = () => {
     trimTimer = undefined;
     const idle = [...images].filter(([, entry]) => !entry.users);
     let bytes = idle.reduce((total, [, entry]) => total + entry.bytes, 0);
+    const idleLimit = idleBytesLimit();
     idle.forEach(([key, entry]) => {
-      if (bytes <= IDLE_BYTES) return;
+      if (bytes <= idleLimit) return;
       forget(key, entry);
       bytes -= entry.bytes;
     });
@@ -162,7 +173,10 @@ export const prepareAvatarImage = (
         notify(key);
         scheduleTrim();
       } finally {
-        if (!published) URL.revokeObjectURL(src);
+        if (!published) {
+          image.removeAttribute?.('src');
+          URL.revokeObjectURL(src);
+        }
       }
     })
     .finally(() => {

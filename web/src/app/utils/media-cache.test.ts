@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as mediaCache from './media-cache';
+import { holdObjectUrl, objectUrlFor } from './media/objectUrls';
 
 type MediaCacheModule = typeof mediaCache;
 type MediaPool = mediaCache.MediaPool;
@@ -447,4 +448,82 @@ test('clearMediaCache clears every pool', async () => {
   assert.deepEqual(getMediaCacheStats('pack'), { entries: 0, bytes: 0 });
   assert.deepEqual(getMediaCacheStats('thumbnail'), { entries: 0, bytes: 0 });
   assert.deepEqual(getMediaCacheStats('full'), { entries: 0, bytes: 0 });
+});
+
+test('platform-aware defaults tighten cache budgets on native desktop and Android', async () => {
+  const globals = globalThis as Record<string, unknown>;
+  const prevWindow = globals.window;
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globals, 'navigator');
+  const setUserAgent = (ua: string) => {
+    Object.defineProperty(globals, 'navigator', {
+      configurable: true,
+      value: { userAgent: ua },
+    });
+  };
+  try {
+    // Web browser (no nativeMediaBase) keeps original limits.
+    globals.window = undefined;
+    setUserAgent('Mozilla/5.0 (X11; Linux x86_64)');
+    mediaCache.__resetMediaCacheForTesting();
+    assert.equal(mediaCache.getMediaCacheLimits('full').maxCacheBytes, 96 * 1024 * 1024);
+
+    // Native desktop (Tauri).
+    globals.window = {
+      __TAURI_INTERNALS__: {
+        convertFileSrc: (p: string, proto: string) => `${proto}://localhost/${p}`,
+      },
+    };
+    mediaCache.__resetMediaCacheForTesting();
+    assert.equal(mediaCache.getMediaCacheLimits('avatar').maxCacheBytes, 4 * 1024 * 1024);
+    assert.equal(mediaCache.getMediaCacheLimits('pack').maxCacheBytes, 8 * 1024 * 1024);
+    assert.equal(mediaCache.getMediaCacheLimits('thumbnail').maxCacheBytes, 16 * 1024 * 1024);
+    assert.equal(mediaCache.getMediaCacheLimits('full').maxCacheBytes, 24 * 1024 * 1024);
+
+    // Native Android.
+    setUserAgent('Mozilla/5.0 (Linux; Android 14; Pixel 8)');
+    mediaCache.__resetMediaCacheForTesting();
+    assert.equal(mediaCache.getMediaCacheLimits('avatar').maxCacheBytes, 2 * 1024 * 1024);
+    assert.equal(mediaCache.getMediaCacheLimits('pack').maxCacheBytes, 4 * 1024 * 1024);
+    assert.equal(mediaCache.getMediaCacheLimits('thumbnail').maxCacheBytes, 8 * 1024 * 1024);
+    assert.equal(mediaCache.getMediaCacheLimits('full').maxCacheBytes, 12 * 1024 * 1024);
+  } finally {
+    globals.window = prevWindow;
+    if (prevNavigatorDesc) Object.defineProperty(globals, 'navigator', prevNavigatorDesc);
+    else delete globals.navigator;
+    mediaCache.__resetMediaCacheForTesting();
+  }
+});
+
+test('trimUnheldMediaCache drops unheld blobs while keeping blobs held by mounted views', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const prevCreate = URL.createObjectURL;
+  const prevRevoke = URL.revokeObjectURL;
+  let seq = 0;
+  URL.createObjectURL = () => {
+    seq += 1;
+    return `blob:trim-test/${seq}`;
+  };
+  URL.revokeObjectURL = () => undefined;
+  try {
+    const { loadCachedMedia, getCachedMedia, getMediaCacheStats, trimUnheldMediaCache } =
+      await loadFresh();
+    const heldBlob = makeBlob(12);
+    const unheldBlob = makeBlob(18);
+    await loadCachedMedia('full', 'held', async () => heldBlob);
+    await loadCachedMedia('full', 'unheld', async () => unheldBlob);
+
+    const url = objectUrlFor(heldBlob);
+    const release = holdObjectUrl(url);
+    try {
+      trimUnheldMediaCache();
+      assert.equal(getCachedMedia('full', 'held'), heldBlob);
+      assert.equal(getCachedMedia('full', 'unheld'), undefined);
+      assert.deepEqual(getMediaCacheStats('full'), { entries: 1, bytes: 12 });
+    } finally {
+      release();
+    }
+  } finally {
+    URL.createObjectURL = prevCreate;
+    URL.revokeObjectURL = prevRevoke;
+  }
 });

@@ -1,9 +1,10 @@
 /* eslint-disable jsx-a11y/media-has-caption */
-import React, { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Badge, Chip, Icon, IconButton, Icons, ProgressBar, Spinner, Text, toRem } from 'folds';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { Range } from 'react-range';
 import { nativePlayableSrc } from '../../../utils/media/mediaClient';
+import { holdObjectUrl, objectUrlFor } from '../../../utils/media/objectUrls';
 import { receivedBlob } from '../../../utils/media/receivedMedia';
 import { useMediaShownFor, useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
@@ -78,11 +79,25 @@ export function AudioContent({
             mx.getAccessToken()
           )
         : await downloadMedia(mediaUrl, mx.getAccessToken());
-      return URL.createObjectURL(receivedBlob(fileContent, 'playback'));
+      return objectUrlFor(receivedBlob(fileContent, 'playback'));
     }, [mx, shownUrls, shownFor, url, useAuthentication, mimeType, encInfo])
   );
 
+  const audioSrc = srcState.status === AsyncStatus.Success ? srcState.data : undefined;
+  useLayoutEffect(() => (audioSrc ? holdObjectUrl(audioSrc) : undefined), [audioSrc]);
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  useEffect(
+    () => () => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.querySelectorAll('source').forEach((source) => source.removeAttribute('src'));
+      audio.load();
+    },
+    []
+  );
 
   const [currentTime, setCurrentTime] = useState(0);
   // duration in seconds. (NOTE: info.duration is in milliseconds)

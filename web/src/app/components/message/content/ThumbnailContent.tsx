@@ -1,4 +1,4 @@
-import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { IThumbnailContent } from '../../../../types/matrix/common';
 import { isAppMediaUrl, receivedImage } from '../../../utils/media/receivedMedia';
 import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
@@ -6,6 +6,7 @@ import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
+import { useNearViewport } from '../../../hooks/useNearViewport';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { imageDecodes, useObjectUrl } from '../../../utils/media/objectUrls';
 
@@ -29,6 +30,8 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
   // The thumbnail's bytes (the component holds their object URL while it
   // shows them), or a plain address.
   const [resolved, setResolved] = useState<{ key: string; src: Blob | string }>();
+  const [sentinel, setSentinel] = useState<HTMLSpanElement | null>(null);
+  const nearViewport = useNearViewport(sentinel);
 
   const [thumbSrcState, loadThumbSrc] = useAsyncCallback(
     useCallback(async () => {
@@ -61,10 +64,10 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
   );
 
   useEffect(() => {
-    if (!thumbMxcUrl) return;
+    if (!thumbMxcUrl || !nearViewport) return;
     if (resolved?.key === requestKey) return;
     loadThumbSrc().catch(() => undefined);
-  }, [thumbMxcUrl, loadThumbSrc, requestKey, resolved?.key]);
+  }, [thumbMxcUrl, nearViewport, loadThumbSrc, requestKey, resolved?.key]);
 
   useEffect(() => {
     if (thumbSrcState.status !== AsyncStatus.Success) return;
@@ -80,6 +83,16 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
   const objectUrl = useObjectUrl(resolved?.src instanceof Blob ? resolved.src : undefined);
   const shown = resolved?.src instanceof Blob ? objectUrl : resolved?.src;
   if (shown && resolved?.key === requestKey) return renderImage(shown);
+
+  if (!nearViewport && thumbMxcUrl) {
+    return (
+      <span
+        ref={setSentinel}
+        aria-hidden
+        style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+      />
+    );
+  }
 
   const hasPrevious = !!resolved && resolved.key !== requestKey;
   const inProgress =

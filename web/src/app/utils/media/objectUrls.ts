@@ -98,6 +98,9 @@ export const objectUrlAlive = (url: string): boolean => byUrl.has(url);
 /** The Blob behind an object URL of this module, while it lives. */
 export const blobOfObjectUrl = (url: string): Blob | undefined => byUrl.get(url)?.blob;
 
+/** Whether any mounted view currently holds an object URL for `blob`. */
+export const isBlobHeld = (blob: Blob): boolean => (byBlob.get(blob)?.holders ?? 0) > 0;
+
 /** How many object URLs live, and how many of them are held. */
 export const objectUrlStats = () => {
   let held = 0;

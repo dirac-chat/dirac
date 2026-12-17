@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type * as PdfJsDist from 'pdfjs-dist';
 import type { GetViewportParameters } from 'pdfjs-dist/types/src/display/api';
 import { useAsyncCallback } from '../hooks/useAsyncCallback';
@@ -17,50 +17,129 @@ export const usePdfJSLoader = () =>
     }, [])
   );
 
-export const usePdfDocumentLoader = (pdfJS: typeof PdfJsDist | undefined, src: string) =>
-  useAsyncCallback(
+export const usePdfDocumentLoader = (pdfJS: typeof PdfJsDist | undefined, src: string) => {
+  const loadingTaskRef = useRef<PdfJsDist.PDFDocumentLoadingTask | undefined>(undefined);
+
+  useEffect(
+    () => () => {
+      loadingTaskRef.current?.destroy().catch(() => undefined);
+      loadingTaskRef.current = undefined;
+    },
+    []
+  );
+
+  return useAsyncCallback(
     useCallback(async () => {
       if (!pdfJS) {
         throw new Error('PdfJS is not loaded');
       }
+      loadingTaskRef.current?.destroy().catch(() => undefined);
       // The worker fetches these on demand from the app's own origin. Absolute
       // URLs, because the worker would resolve relative ones against its own.
       const assets = new URL(
         `${trimTrailingSlash(import.meta.env.BASE_URL)}/pdfjs/`,
         window.location.href
       ).href;
-      const doc = await pdfJS.getDocument({
+      const loadingTask = pdfJS.getDocument({
         url: src,
         wasmUrl: `${assets}wasm/`,
         iccUrl: `${assets}iccs/`,
         cMapUrl: `${assets}cmaps/`,
         cMapPacked: true,
         standardFontDataUrl: `${assets}standard_fonts/`,
-      }).promise;
-      return doc;
+      });
+      loadingTaskRef.current = loadingTask;
+      return loadingTask.promise;
     }, [pdfJS, src])
   );
+};
+
+/** Zeroes a detached PDF canvas so its backing pixel store is freed immediately. */
+export const releasePdfCanvas = (canvas: HTMLCanvasElement | null | undefined): void => {
+  if (!canvas) return;
+  // eslint-disable-next-line no-param-reassign
+  canvas.width = 0;
+  // eslint-disable-next-line no-param-reassign
+  canvas.height = 0;
+};
+
+export type PdfPageRender = {
+  promise: Promise<HTMLCanvasElement>;
+  cancel: () => void;
+};
+
+/**
+ * Renders one PDF page onto a fresh canvas, cleaning up PDF.js page resources
+ * once rendering finishes or is cancelled.
+ */
+export const renderPdfPage = (
+  doc: PdfJsDist.PDFDocumentProxy,
+  pNo: number,
+  opts: GetViewportParameters
+): PdfPageRender => {
+  let cancelled = false;
+  let renderTask: PdfJsDist.RenderTask | undefined;
+  let page: PdfJsDist.PDFPageProxy | undefined;
+  let canvas: HTMLCanvasElement | undefined;
+
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    renderTask?.cancel();
+    page?.cleanup();
+    releasePdfCanvas(canvas);
+  };
+
+  const promise = (async () => {
+    const loadedPage = await doc.getPage(pNo);
+    page = loadedPage;
+    if (cancelled) {
+      loadedPage.cleanup();
+      throw new Error('PDF render cancelled');
+    }
+    const pageViewport = loadedPage.getViewport(opts);
+    const nextCanvas = document.createElement('canvas');
+    canvas = nextCanvas;
+    const context = nextCanvas.getContext('2d');
+
+    if (!context) {
+      loadedPage.cleanup();
+      releasePdfCanvas(nextCanvas);
+      throw new Error('failed to render page.');
+    }
+
+    nextCanvas.width = pageViewport.width;
+    nextCanvas.height = pageViewport.height;
+
+    const task = loadedPage.render({
+      canvas: nextCanvas,
+      canvasContext: context,
+      viewport: pageViewport,
+    });
+    renderTask = task;
+
+    try {
+      await task.promise;
+    } catch (error) {
+      releasePdfCanvas(nextCanvas);
+      throw error;
+    } finally {
+      loadedPage.cleanup();
+    }
+
+    if (cancelled) {
+      releasePdfCanvas(nextCanvas);
+      throw new Error('PDF render cancelled');
+    }
+
+    return nextCanvas;
+  })();
+
+  return { promise, cancel };
+};
 
 export const createPage = async (
   doc: PdfJsDist.PDFDocumentProxy,
   pNo: number,
   opts: GetViewportParameters
-): Promise<HTMLCanvasElement> => {
-  const page = await doc.getPage(pNo);
-  const pageViewport = page.getViewport(opts);
-  const canvas = document.createElement('canvas');
-  const context = canvas.getContext('2d');
-
-  if (!context) throw new Error('failed to render page.');
-
-  canvas.width = pageViewport.width;
-  canvas.height = pageViewport.height;
-
-  page.render({
-    canvas,
-    canvasContext: context,
-    viewport: pageViewport,
-  });
-
-  return canvas;
-};
+): Promise<HTMLCanvasElement> => renderPdfPage(doc, pNo, opts).promise;

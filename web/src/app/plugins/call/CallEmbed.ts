@@ -509,6 +509,7 @@ export class CallEmbed {
       disposable();
     });
     this.call.stop();
+    this.iframe.src = 'about:blank';
     if (this.iframe.parentNode === this.container) this.container.removeChild(this.iframe);
     this.control.dispose();
     forgetCallLogs();

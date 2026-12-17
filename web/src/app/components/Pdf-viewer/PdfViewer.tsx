@@ -35,7 +35,12 @@ import {
 import * as css from './PdfViewer.css';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useZoom } from '../../hooks/useZoom';
-import { createPage, usePdfDocumentLoader, usePdfJSLoader } from '../../plugins/pdfjs-dist';
+import {
+  releasePdfCanvas,
+  renderPdfPage,
+  usePdfDocumentLoader,
+  usePdfJSLoader,
+} from '../../plugins/pdfjs-dist';
 import { stopPropagation } from '../../utils/keyboard';
 import { saveFile } from '../../utils/desktop';
 import { PopOut } from '../popout';
@@ -73,21 +78,49 @@ export const PdfViewer = as<'div', PdfViewerProps>(
       }
     }, [pdfJSState, loadPdfDocument]);
 
+    const clearContainerCanvases = useCallback((container: HTMLDivElement | null) => {
+      if (!container) return;
+      container.querySelectorAll('canvas').forEach((canvas) => releasePdfCanvas(canvas));
+      container.textContent = '';
+    }, []);
+
     useEffect(() => {
-      if (docState.status === AsyncStatus.Success) {
-        const doc = docState.data;
-        if (pageNo < 0 || pageNo > doc.numPages) return;
-        createPage(doc, pageNo, { scale: zoom }).then((canvas) => {
+      if (docState.status !== AsyncStatus.Success) return undefined;
+      const doc = docState.data;
+      const container = containerRef.current;
+      return () => {
+        clearContainerCanvases(container);
+        doc.loadingTask.destroy().catch(() => undefined);
+      };
+    }, [docState, clearContainerCanvases]);
+
+    useEffect(() => {
+      if (docState.status !== AsyncStatus.Success) return undefined;
+      const doc = docState.data;
+      if (pageNo < 1 || pageNo > doc.numPages) return undefined;
+      let active = true;
+      const render = renderPdfPage(doc, pageNo, { scale: zoom });
+      render.promise
+        .then((canvas) => {
           const container = containerRef.current;
-          if (!container) return;
-          container.textContent = '';
+          if (!active || !container) {
+            releasePdfCanvas(canvas);
+            return;
+          }
+          clearContainerCanvases(container);
           container.append(canvas);
           scrollRef.current?.scrollTo({
             top: 0,
           });
+        })
+        .catch(() => {
+          // Render cancelled or document destroyed while switching pages/zoom/unmounting.
         });
-      }
-    }, [docState, pageNo, zoom]);
+      return () => {
+        active = false;
+        render.cancel();
+      };
+    }, [docState, pageNo, zoom, clearContainerCanvases]);
 
     const [saveState, save] = useAsyncCallback<boolean, Error, []>(
       useCallback(() => saveFile(src, name), [src, name])

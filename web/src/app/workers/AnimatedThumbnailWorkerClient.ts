@@ -9,11 +9,18 @@ import {
   AnimatedThumbnailWorkerResponse,
 } from './animatedThumbnail.types';
 
+export const ANIMATED_THUMBNAIL_WORKER_IDLE_MS = 30_000;
+
 type WorkerUpdateHandler = (payload: {
   jobId: string;
   result: AnimatedThumbnailPrepResult;
   inspection?: AnimatedImageInspection;
 }) => void;
+
+export type AnimatedThumbnailWorkerClientOptions = {
+  idleTimeoutMs?: number;
+  createWorker?: () => Worker;
+};
 
 type JobEntry = {
   latest?: AnimatedThumbnailPrepResult;
@@ -22,7 +29,7 @@ type JobEntry = {
 };
 
 export class AnimatedThumbnailWorkerClient {
-  private worker: Worker;
+  private worker?: Worker;
 
   private jobs = new Map<string, JobEntry>();
 
@@ -30,34 +37,70 @@ export class AnimatedThumbnailWorkerClient {
 
   private onUpdate: WorkerUpdateHandler;
 
-  constructor(onUpdate: WorkerUpdateHandler) {
+  private idleTimer?: ReturnType<typeof setTimeout>;
+
+  private readonly idleTimeoutMs: number;
+
+  private readonly workerFactory: () => Worker;
+
+  constructor(onUpdate: WorkerUpdateHandler, options: AnimatedThumbnailWorkerClientOptions = {}) {
     this.onUpdate = onUpdate;
-    this.worker = this.createWorker();
+    this.idleTimeoutMs = options.idleTimeoutMs ?? ANIMATED_THUMBNAIL_WORKER_IDLE_MS;
+    this.workerFactory =
+      options.createWorker ??
+      (() =>
+        new Worker(new URL('./animatedThumbnail.worker.ts', import.meta.url), {
+          type: 'module',
+        }));
   }
 
-  private createWorker(): Worker {
-    const worker = new Worker(new URL('./animatedThumbnail.worker.ts', import.meta.url), {
-      type: 'module',
-    });
-    worker.onerror = noteWebReloadRequired;
-    worker.onmessage = (event: MessageEvent<AnimatedThumbnailWorkerResponse>): void => {
-      const payload = event.data;
-      const job = this.jobs.get(payload.jobId);
-      if (job) {
-        job.latest = payload.result;
+  private clearIdleTimer(): void {
+    if (this.idleTimer !== undefined) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+  }
+
+  private scheduleIdleTermination(): void {
+    this.clearIdleTimer();
+    if (!this.worker || this.jobs.size > 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      if (this.jobs.size === 0 && this.worker) {
+        this.worker.terminate();
+        this.worker = undefined;
       }
-      this.onUpdate({
-        jobId: payload.jobId,
-        result: payload.result,
-        inspection: payload.inspection,
-      });
-      if (payload.type === 'complete' && job) {
-        this.completed.set(payload.jobId, payload.result);
-        job.resolve(payload.result);
-        this.jobs.delete(payload.jobId);
-      }
-    };
-    return worker;
+    }, this.idleTimeoutMs);
+  }
+
+  private getWorker(): Worker {
+    if (!this.worker) {
+      const worker = this.workerFactory();
+      worker.onerror = () => {
+        noteWebReloadRequired();
+        this.clearIdleTimer();
+      };
+      worker.onmessage = (event: MessageEvent<AnimatedThumbnailWorkerResponse>): void => {
+        const payload = event.data;
+        const job = this.jobs.get(payload.jobId);
+        if (job) {
+          job.latest = payload.result;
+        }
+        this.onUpdate({
+          jobId: payload.jobId,
+          result: payload.result,
+          inspection: payload.inspection,
+        });
+        if (payload.type === 'complete' && job) {
+          this.completed.set(payload.jobId, payload.result);
+          job.resolve(payload.result);
+          this.jobs.delete(payload.jobId);
+          if (this.jobs.size === 0) this.scheduleIdleTermination();
+        }
+      };
+      this.worker = worker;
+    }
+    return this.worker;
   }
 
   has(jobId: string): boolean {
@@ -85,6 +128,9 @@ export class AnimatedThumbnailWorkerClient {
       return existingJob.promise;
     }
 
+    this.clearIdleTimer();
+    const worker = this.getWorker();
+
     let resolve!: (result: AnimatedThumbnailPrepResult) => void;
     const promise = new Promise<AnimatedThumbnailPrepResult>((res) => {
       resolve = res;
@@ -94,19 +140,27 @@ export class AnimatedThumbnailWorkerClient {
     if (message.type === 'start' && isHostFile(message.file)) {
       // A worker gets a clone of the file, which holds the bytes of a file
       // the app's host keeps only once they are read into the page.
-      const { worker } = this;
       inPage(message.file).then(
-        (file) => worker.postMessage({ ...message, file }),
-        () => worker.postMessage({ ...message, file: new Blob([], { type: message.file.type }) })
+        (file) => {
+          if (this.worker === worker && this.jobs.has(jobId)) {
+            worker.postMessage({ ...message, file });
+          }
+        },
+        () => {
+          if (this.worker === worker && this.jobs.has(jobId)) {
+            worker.postMessage({ ...message, file: new Blob([], { type: message.file.type }) });
+          }
+        }
       );
       return promise;
     }
-    this.worker.postMessage(message);
+    worker.postMessage(message);
     return promise;
   }
 
   cancel(jobId: string): void {
     if (!this.jobs.has(jobId)) return;
+    if (!this.worker) return;
     const message: AnimatedThumbnailWorkerRequest = {
       type: 'cancel',
       jobId,
@@ -132,13 +186,15 @@ export class AnimatedThumbnailWorkerClient {
     return Promise.race([
       job.promise,
       new Promise<undefined>((resolve) => {
-        window.setTimeout(() => resolve(undefined), timeoutMs);
+        setTimeout(() => resolve(undefined), timeoutMs);
       }),
     ]);
   }
 
   terminate(): void {
-    this.worker.terminate();
+    this.clearIdleTimer();
+    this.worker?.terminate();
+    this.worker = undefined;
     this.jobs.clear();
     this.completed.clear();
   }

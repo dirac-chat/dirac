@@ -197,8 +197,13 @@ const reduce = (entry: Resource, blob: Blob, size: number, version: number) => {
         if (stale()) return;
         const url = URL.createObjectURL(still);
         entry.urls.add(url);
+        // Release the oversized original blob once the display-sized still is
+        // published so it no longer pins full-resolution bytes in memory.
+        entry.blob = still;
+        entry.bytes = size * size * 4 + still.size;
         emit(entry, { ...entry.snapshot, src: url, poster: url });
         collectUrls(entry);
+        prune();
       } catch {
         /* Keep the full-resolution display if it cannot be reduced. */
       }

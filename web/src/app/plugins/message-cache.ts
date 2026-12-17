@@ -5,7 +5,10 @@ const CACHE_KEY = 'dirac_message_cache';
 // counts its removals, so that a text a tab kept before one is never written
 // after it, even once the account is back.
 const REMOVALS_KEY = 'dirac_message_cache_removals';
-const MAX_CACHE_SIZE = 5000;
+const MAX_CACHE_SIZE = 2000;
+// Redacted message previews never need multi-kilobyte bodies pinned in RAM or
+// localStorage.
+const MAX_CACHED_BODY_LENGTH = 2048;
 // Upper bound on how long a dirty cache may wait for an idle period before it
 // is written anyway, so continuous activity (scrolling, a busy room) still
 // persists roughly every couple of seconds.
@@ -66,12 +69,18 @@ function hasStorage(): boolean {
  * else (null, a string, a missing or non-numeric ts, ...) is dropped so that a
  * corrupt store can never make a later flush throw.
  */
+const truncateBody = (body: string): string =>
+  body.length > MAX_CACHED_BODY_LENGTH ? body.slice(0, MAX_CACHED_BODY_LENGTH) : body;
+
 function toCachedMessage(value: unknown): CachedMessage | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const { body, sender, ts, msgtype } = value as Record<string, unknown>;
   if (typeof body !== 'string' || typeof sender !== 'string') return undefined;
   if (typeof ts !== 'number' || !Number.isFinite(ts)) return undefined;
-  return typeof msgtype === 'string' ? { body, sender, ts, msgtype } : { body, sender, ts };
+  const truncated = truncateBody(body);
+  return typeof msgtype === 'string'
+    ? { body: truncated, sender, ts, msgtype }
+    : { body: truncated, sender, ts };
 }
 
 /** What is stored now, and whether it held entries that were dropped. */
@@ -406,7 +415,7 @@ export function cacheMessage(
   if (c.has(key)) return;
   const removal = readRemovals()[account];
   if (removal?.removing) return;
-  c.set(key, { body, sender, ts, msgtype });
+  c.set(key, { body: truncateBody(body), sender, ts, msgtype });
   added.add(key);
   addedAt.set(key, removal?.removals ?? 0);
   dirty = true;

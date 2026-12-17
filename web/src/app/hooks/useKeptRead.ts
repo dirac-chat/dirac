@@ -88,29 +88,70 @@ export const keptReadKey = (view: readonly unknown[], revision: unknown): QueryK
   revision ?? null,
 ];
 
+/**
+ * Evicts superseded revisions for `view` once a newer revision holds data,
+ * keeping the active newest entry and any actively observed entries intact.
+ */
+const evictSupersededOfView = (
+  client: QueryClient,
+  view: readonly unknown[],
+  keepKeyHash: string
+): void => {
+  const wanted = viewHash(view);
+  const cache = client.getQueryCache();
+  const matches = cache.findAll({
+    queryKey: [ROOT],
+    predicate: (query) => viewHash(query.queryKey[1] as readonly unknown[]) === wanted,
+  });
+  const kept = matches.find((query) => query.queryHash === keepKeyHash);
+  if (!kept || kept.state.data === undefined) return;
+  matches.forEach((query) => {
+    if (query.queryHash === keepKeyHash) return;
+    if (query.getObserversCount() > 0) return;
+    if (query.state.dataUpdatedAt > kept.state.dataUpdatedAt) return;
+    cache.remove(query);
+  });
+};
+
+const watchedClients = new WeakSet<QueryClient>();
+
+const ensureEvictionListener = (client: QueryClient): void => {
+  if (watchedClients.has(client)) return;
+  watchedClients.add(client);
+  client.getQueryCache().subscribe((event) => {
+    if (event.type !== 'updated' || event.action.type !== 'success') return;
+    const { query } = event;
+    if (query.queryKey[0] !== ROOT || !Array.isArray(query.queryKey[1])) return;
+    evictSupersededOfView(client, query.queryKey[1], query.queryHash);
+  });
+};
+
 /** The query options of a kept read, for `useQuery` or a `QueryObserver`. */
 export const keptReadOptions = <T>(
   client: QueryClient,
   { view, revision, read, enabled = true, retry = false, fresh }: KeptReadOptions<T>
-): QueryObserverOptions<T, Error, T, T, QueryKey> => ({
-  queryKey: keptReadKey(view, revision),
-  queryFn: read,
-  enabled,
-  retry,
-  ...(fresh !== undefined ? { staleTime: fresh } : {}),
-  // What makes an answer old is its revision, not the window's focus.
-  refetchOnWindowFocus: false,
-  refetchOnReconnect: false,
-  // The view's newest answer, whatever revision it was read for. (`T` is
-  // never a function here: answers are data.)
-  placeholderData: (() => latestOfView<T>(client, view)) as QueryObserverOptions<
-    T,
-    Error,
-    T,
-    T,
-    QueryKey
-  >['placeholderData'],
-});
+): QueryObserverOptions<T, Error, T, T, QueryKey> => {
+  ensureEvictionListener(client);
+  return {
+    queryKey: keptReadKey(view, revision),
+    queryFn: read,
+    enabled,
+    retry,
+    ...(fresh !== undefined ? { staleTime: fresh } : {}),
+    // What makes an answer old is its revision, not the window's focus.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    // The view's newest answer, whatever revision it was read for. (`T` is
+    // never a function here: answers are data.)
+    placeholderData: (() => latestOfView<T>(client, view)) as QueryObserverOptions<
+      T,
+      Error,
+      T,
+      T,
+      QueryKey
+    >['placeholderData'],
+  };
+};
 
 /** What a kept read shows, from its query's result. */
 export const keptAnswer = <T>(

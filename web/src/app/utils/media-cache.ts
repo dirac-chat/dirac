@@ -67,6 +67,9 @@
 // cap on top of that only added latency (every load past the cap sat idle
 // behind others) without a demonstrated benefit.
 
+import { nativeMediaBase } from './media/mediaClient';
+import { isBlobHeld } from './media/objectUrls';
+
 export type MediaPool = 'pack' | 'thumbnail' | 'full' | 'avatar';
 
 type PoolLimits = {
@@ -74,11 +77,35 @@ type PoolLimits = {
   maxEntryBytes: number;
 };
 
-const DEFAULT_LIMITS: Record<MediaPool, PoolLimits> = {
+const WEB_DEFAULT_LIMITS: Record<MediaPool, PoolLimits> = {
   avatar: { maxCacheBytes: 16 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024 },
   pack: { maxCacheBytes: 32 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024 },
   thumbnail: { maxCacheBytes: 48 * 1024 * 1024, maxEntryBytes: 8 * 1024 * 1024 },
   full: { maxCacheBytes: 96 * 1024 * 1024, maxEntryBytes: 24 * 1024 * 1024 },
+};
+
+// Native (Tauri Desktop / Android) already caches decrypted media on disk in
+// the Rust backend, so the in-memory JS cache only needs a much smaller working
+// set to absorb immediate remounts.
+const NATIVE_DESKTOP_LIMITS: Record<MediaPool, PoolLimits> = {
+  avatar: { maxCacheBytes: 4 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024 },
+  pack: { maxCacheBytes: 8 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024 },
+  thumbnail: { maxCacheBytes: 16 * 1024 * 1024, maxEntryBytes: 8 * 1024 * 1024 },
+  full: { maxCacheBytes: 24 * 1024 * 1024, maxEntryBytes: 12 * 1024 * 1024 },
+};
+
+const NATIVE_ANDROID_LIMITS: Record<MediaPool, PoolLimits> = {
+  avatar: { maxCacheBytes: 2 * 1024 * 1024, maxEntryBytes: 1 * 1024 * 1024 },
+  pack: { maxCacheBytes: 4 * 1024 * 1024, maxEntryBytes: 2 * 1024 * 1024 },
+  thumbnail: { maxCacheBytes: 8 * 1024 * 1024, maxEntryBytes: 4 * 1024 * 1024 },
+  full: { maxCacheBytes: 12 * 1024 * 1024, maxEntryBytes: 6 * 1024 * 1024 },
+};
+
+const isAndroidAgent = (): boolean => /Android/i.test(globalThis.navigator?.userAgent ?? '');
+
+const defaultLimitsForPlatform = (): Record<MediaPool, PoolLimits> => {
+  if (!nativeMediaBase()) return WEB_DEFAULT_LIMITS;
+  return isAndroidAgent() ? NATIVE_ANDROID_LIMITS : NATIVE_DESKTOP_LIMITS;
 };
 
 export type MediaCacheKeyInput = {
@@ -123,7 +150,7 @@ type Pool = {
 const makePool = (pool: MediaPool): Pool => ({
   cache: new Map(),
   totalBytes: 0,
-  limits: { ...DEFAULT_LIMITS[pool] },
+  limits: { ...defaultLimitsForPlatform()[pool] },
 });
 
 const pools: Record<MediaPool, Pool> = {
@@ -280,6 +307,31 @@ export const getMediaCacheStats = (pool: MediaPool): { entries: number; bytes: n
   return { entries: p.cache.size, bytes: p.totalBytes };
 };
 
+export const getMediaCacheLimits = (pool: MediaPool): PoolLimits => ({ ...pools[pool].limits });
+
+/**
+ * Drops cached entries whose Blob is not currently held by any mounted view
+ * (`objectUrls.ts`), freeing memory when the page is hidden without flashing
+ * visible media on return.
+ */
+export const trimUnheldMediaCache = (): void => {
+  ALL_POOLS.forEach((poolName) => {
+    const p = pools[poolName];
+    p.cache.forEach((entry, key) => {
+      if (!isBlobHeld(entry.blob)) {
+        p.cache.delete(key);
+        p.totalBytes -= entry.bytes;
+      }
+    });
+  });
+};
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') trimUnheldMediaCache();
+  });
+}
+
 // A validated disk hit must be usable even if a slower network load is already
 // in flight. The caller checks its session generation before promoting it.
 export const cacheMedia = (pool: MediaPool, key: string, blob: Blob): void => {
@@ -307,7 +359,8 @@ export const clearMediaCache = (): void => {
 
 export const __resetMediaCacheForTesting = (): void => {
   clearMediaCache();
+  const defaults = defaultLimitsForPlatform();
   (Object.keys(pools) as MediaPool[]).forEach((pool) => {
-    pools[pool].limits = { ...DEFAULT_LIMITS[pool] };
+    pools[pool].limits = { ...defaults[pool] };
   });
 };

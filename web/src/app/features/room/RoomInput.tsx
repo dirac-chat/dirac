@@ -503,20 +503,23 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const isComposing = useComposingCheck();
 
-    if (!animatedThumbnailClientRef.current) {
-      animatedThumbnailClientRef.current = new AnimatedThumbnailWorkerClient(
-        ({ jobId, result, inspection }) => {
-          replaceUploadItem(jobId, (item) => ({
-            ...item,
-            animatedImage: inspection ?? item.animatedImage,
-            animatedThumbnail: {
-              ...item.animatedThumbnail,
-              ...result,
-            },
-          }));
-        }
-      );
-    }
+    const getAnimatedThumbnailClient = useCallback(() => {
+      if (!animatedThumbnailClientRef.current) {
+        animatedThumbnailClientRef.current = new AnimatedThumbnailWorkerClient(
+          ({ jobId, result, inspection }) => {
+            replaceUploadItem(jobId, (item) => ({
+              ...item,
+              animatedImage: inspection ?? item.animatedImage,
+              animatedThumbnail: {
+                ...item.animatedThumbnail,
+                ...result,
+              },
+            }));
+          }
+        );
+      }
+      return animatedThumbnailClientRef.current;
+    }, [replaceUploadItem]);
 
     useLayoutEffect(() => {
       selectedFiles.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
@@ -629,7 +632,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           });
 
           if (shouldAttempt && stagedUpload(fileItem.id)) {
-            animatedThumbnailClientRef.current?.start(fileItem.id, fileItem.originalFile);
+            getAnimatedThumbnailClient().start(fileItem.id, fileItem.originalFile);
           }
         })().catch((error) => {
           replaceUploadItem(fileItem.id, (item) => ({
@@ -646,7 +649,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }));
         });
       });
-    }, [selectedFiles, replaceUploadItem, stagedUpload]);
+    }, [selectedFiles, replaceUploadItem, stagedUpload, getAnimatedThumbnailClient]);
 
     const handleFileMetadata = useCallback(
       (fileItem: TUploadItem, metadata: TUploadMetadata) => {
@@ -1025,6 +1028,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         items.forEach((item) => {
           uploadDraftsRef.current.delete(item.id);
           initializedAnimatedUploadsRef.current.delete(item.id);
+          roomUploadAtomFamily.remove(item.file);
         });
       };
 

@@ -544,6 +544,117 @@ function getYouTubeStartSeconds(url: string): number | null {
   return seconds > 0 ? seconds : null;
 }
 
+/**
+ * Click-to-play facade for YouTube links: shows a lightweight thumbnail + play
+ * button until clicked, avoiding mounting a full YouTube player iframe (tens
+ * of MB per card) for every scrolled YouTube link in a timeline.
+ */
+function YouTubeFacade({
+  videoId,
+  startSeconds,
+  title,
+  thumbnailUrl,
+  useAuthentication,
+  accessToken,
+}: {
+  videoId: string;
+  startSeconds: number | null;
+  title: string;
+  thumbnailUrl: string | null;
+  useAuthentication: boolean;
+  accessToken: string | null;
+}) {
+  const [activated, setActivated] = useState(false);
+
+  if (activated) {
+    const params = new URLSearchParams({ autoplay: '1' });
+    if (startSeconds !== null) params.set('start', String(startSeconds));
+    return (
+      <iframe
+        src={`https://www.youtube-nocookie.com/embed/${videoId}?${params.toString()}`}
+        title={title}
+        loading="lazy"
+        style={{
+          width: '100%',
+          aspectRatio: '16/9',
+          border: 'none',
+          borderRadius: '4px',
+          marginTop: '4px',
+        }}
+        allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture"
+        allowFullScreen
+      />
+    );
+  }
+
+  const thumbSrc = thumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+  return (
+    <button
+      type="button"
+      onClick={() => setActivated(true)}
+      aria-label={`Play ${title}`}
+      style={{
+        position: 'relative',
+        display: 'block',
+        width: '100%',
+        aspectRatio: '16/9',
+        padding: 0,
+        marginTop: '4px',
+        border: 'none',
+        borderRadius: '4px',
+        overflow: 'hidden',
+        backgroundColor: '#000',
+        cursor: 'pointer',
+      }}
+    >
+      {thumbnailUrl ? (
+        <AuthImg
+          src={thumbSrc}
+          alt={title}
+          useAuthentication={useAuthentication}
+          accessToken={accessToken}
+          loading="lazy"
+          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+        />
+      ) : (
+        <img
+          src={thumbSrc}
+          alt={title}
+          loading="lazy"
+          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+        />
+      )}
+      <span
+        aria-hidden
+        style={{
+          position: 'absolute',
+          inset: 0,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          background: 'rgba(0, 0, 0, 0.25)',
+        }}
+      >
+        <span
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            width: '56px',
+            height: '40px',
+            borderRadius: '10px',
+            backgroundColor: 'rgba(20, 20, 20, 0.85)',
+            color: '#fff',
+          }}
+        >
+          <Icon size="400" src={Icons.Play} filled />
+        </span>
+      </span>
+    </button>
+  );
+}
+
 function normalizeUrlLike(value: string): string {
   return tryDecodeURIComponent(value)
     .trim()
@@ -2070,19 +2181,18 @@ export const UrlPreviewCard = as<
             {mediaGated ? (
               <MediaAutoLoadGate video onReveal={revealMedia} />
             ) : (
-              <iframe
-                src={`https://www.youtube-nocookie.com/embed/${videoId}${
-                  startSeconds !== null ? `?start=${startSeconds}` : ''
-                }`}
+              <YouTubeFacade
+                key={videoId}
+                videoId={videoId}
+                startSeconds={startSeconds}
                 title={previewTitle || 'YouTube video'}
-                style={{
-                  width: '100%',
-                  aspectRatio: '16/9',
-                  border: 'none',
-                  borderRadius: '4px',
-                  marginTop: '4px',
-                }}
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; fullscreen; gyroscope; picture-in-picture"
+                thumbnailUrl={
+                  hasImage
+                    ? mxcUrlToHttp(mx, ogImage, useAuthentication, 640, 360, 'scale', false)
+                    : null
+                }
+                useAuthentication={useAuthentication}
+                accessToken={mx.getAccessToken()}
               />
             )}
           </UrlPreviewContent>

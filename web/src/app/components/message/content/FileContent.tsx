@@ -3,6 +3,7 @@ import { Box, Button, Icon, Icons, Spinner, Text, Tooltip, TooltipProvider, as }
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { IFileInfo } from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { useObjectUrl } from '../../../utils/media/objectUrls';
 import { receivedBlob } from '../../../utils/media/receivedMedia';
 import { useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
@@ -170,17 +171,19 @@ export function ReadPdfFile({ body, mimeType, url, encInfo, renderViewer }: Read
         ? await downloadDecryptedMedia(mediaUrl, mimeType, encInfo, mx.getAccessToken())
         : await downloadMedia(mediaUrl, mx.getAccessToken());
       setPdfViewer(true);
-      return URL.createObjectURL(receivedBlob(fileContent, 'download'));
+      return receivedBlob(fileContent, 'download');
     }, [mx, shownUrls, url, useAuthentication, mimeType, encInfo])
   );
+  const pdfBlob = pdfViewer && pdfState.status === AsyncStatus.Success ? pdfState.data : undefined;
+  const pdfSrc = useObjectUrl(pdfBlob);
 
   return (
     <>
-      {pdfState.status === AsyncStatus.Success && (
+      {pdfSrc && (
         <AttachmentViewerOverlay open={pdfViewer} requestClose={() => setPdfViewer(false)}>
           {renderViewer({
             name: body,
-            src: pdfState.data,
+            src: pdfSrc,
             requestClose: () => setPdfViewer(false),
           })}
         </AttachmentViewerOverlay>

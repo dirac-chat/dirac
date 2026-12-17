@@ -18,6 +18,47 @@ import {
   subscribeAvatarImage,
 } from '../utils/media/avatarImages';
 
+// Shared singleton ResizeObserver and window resize listener for dynamically
+// sized avatars so mounting hundreds of avatars does not allocate hundreds of
+// observers or window event listeners.
+const avatarResizeCallbacks = new Map<Element, () => void>();
+let sharedAvatarResizeObserver: ResizeObserver | undefined;
+let windowResizeInstalled = false;
+
+const onAvatarWindowResize = () => {
+  avatarResizeCallbacks.forEach((callback) => callback());
+};
+
+const observeAvatarResize = (element: Element, callback: () => void): (() => void) => {
+  avatarResizeCallbacks.set(element, callback);
+  if (typeof ResizeObserver !== 'undefined') {
+    if (!sharedAvatarResizeObserver) {
+      sharedAvatarResizeObserver = new ResizeObserver((entries) => {
+        entries.forEach((entry) => {
+          avatarResizeCallbacks.get(entry.target)?.();
+        });
+      });
+    }
+    sharedAvatarResizeObserver.observe(element);
+  }
+  if (!windowResizeInstalled && typeof window !== 'undefined') {
+    windowResizeInstalled = true;
+    window.addEventListener('resize', onAvatarWindowResize);
+  }
+  return () => {
+    avatarResizeCallbacks.delete(element);
+    sharedAvatarResizeObserver?.unobserve(element);
+    if (avatarResizeCallbacks.size === 0) {
+      sharedAvatarResizeObserver?.disconnect();
+      sharedAvatarResizeObserver = undefined;
+      if (windowResizeInstalled && typeof window !== 'undefined') {
+        windowResizeInstalled = false;
+        window.removeEventListener('resize', onAvatarWindowResize);
+      }
+    }
+  };
+};
+
 // Existing resolved Matrix URLs are accepted at the component boundary. The
 // actual fetch is rebuilt from MXC and measured CSS size, not the caller's URL size.
 export const useAvatarMedia = (
@@ -35,21 +76,16 @@ export const useAvatarMedia = (
   const [pixels, setPixels] = useState(0);
   const eager = options?.eager ?? false;
   const enabled = options?.enabled !== false;
+  const explicitSize = options?.size;
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+  const fixedSize = explicitSize !== undefined ? avatarSize(explicitSize, dpr) : undefined;
   useLayoutEffect(() => {
-    if (!element) return undefined;
+    if (fixedSize !== undefined || !element) return undefined;
     const measure = () =>
-      setPixels(
-        avatarSize(options?.size ?? element.getBoundingClientRect().width, window.devicePixelRatio)
-      );
+      setPixels(avatarSize(element.getBoundingClientRect().width, window.devicePixelRatio));
     measure();
-    const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
-    resize?.observe(element);
-    window.addEventListener('resize', measure);
-    return () => {
-      resize?.disconnect();
-      window.removeEventListener('resize', measure);
-    };
-  }, [element, options?.size]);
+    return observeAvatarResize(element, measure);
+  }, [element, fixedSize]);
   useEffect(() => {
     if (!element) return undefined;
     return observeIntersection(null, element, setVisible);
@@ -58,7 +94,7 @@ export const useAvatarMedia = (
   const direct =
     !mxc && source && /^(blob:|data:image\/|https?:\/|\/)/i.test(source) ? source : undefined;
   const localSource = direct && isAppMediaUrl(direct) ? direct : undefined;
-  const size = eager ? avatarSize(options?.size ?? 64, window.devicePixelRatio) : pixels;
+  const size = fixedSize ?? (eager ? avatarSize(64, dpr) : pixels);
   const original = !!options?.original;
   const animated = original || !reduced;
   const key = JSON.stringify([

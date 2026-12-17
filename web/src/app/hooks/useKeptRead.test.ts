@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { KeptRead, KeptReadOptions, keptAnswer, keptReadOptions } from './useKeptRead';
+import { dropAccountQueries } from '../state/accountQueries';
 
 const tick = () =>
   new Promise((resolve) => {
@@ -143,5 +144,78 @@ test('a revision asked before shows the newest answer while it is read again', a
   assert.equal(seen.latest().data, 'new answer of A');
   assert.equal(seen.latest().current, true);
   seen.stop();
+  client.clear();
+});
+
+test('superseded revisions of a view are evicted once a newer revision succeeds', async () => {
+  const client = new QueryClient();
+  const { read, asked } = held<string>();
+  const view = ['@a:example.org', 'evict-test'];
+  const seen = watch(client, { view, revision: 1, read });
+  await tick();
+  asked[0].resolve('rev-1');
+  await tick();
+  assert.equal(client.getQueryCache().findAll({ queryKey: ['kept-read'] }).length, 1);
+
+  seen.set({ view, revision: 2, read });
+  await tick();
+  // While rev 2 is in flight, rev 1 remains in cache so the UI keeps showing it.
+  assert.equal(seen.latest().data, 'rev-1');
+  assert.equal(client.getQueryCache().findAll({ queryKey: ['kept-read'] }).length, 2);
+
+  asked[1].resolve('rev-2');
+  await tick();
+  assert.equal(seen.latest().data, 'rev-2');
+  assert.equal(seen.latest().current, true);
+  // Once rev 2 succeeds, superseded rev 1 is evicted while rev 2 stays.
+  const remaining = client.getQueryCache().findAll({ queryKey: ['kept-read'] });
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].queryKey[2], 2);
+
+  // A failed rev 3 does not evict rev 2.
+  seen.set({ view, revision: 3, read });
+  await tick();
+  asked[2].reject(new Error('offline'));
+  await tick();
+  assert.equal(seen.latest().data, 'rev-2');
+  assert.equal(
+    client
+      .getQueryCache()
+      .findAll({ queryKey: ['kept-read'] })
+      .some((q) => q.queryKey[2] === 2),
+    true
+  );
+
+  seen.stop();
+  client.clear();
+});
+
+test('dropAccountQueries removes kept-read queries with account nested in view', async () => {
+  const client = new QueryClient();
+  const aRead = held<string>();
+  const bRead = held<string>();
+  const seenA = watch(client, {
+    view: ['@a:example.org', 'devices'],
+    revision: 1,
+    read: aRead.read,
+  });
+  const seenB = watch(client, {
+    view: ['@b:example.org', 'devices'],
+    revision: 1,
+    read: bRead.read,
+  });
+  await tick();
+  aRead.asked[0].resolve('a-data');
+  bRead.asked[0].resolve('b-data');
+  await tick();
+  seenA.stop();
+  seenB.stop();
+
+  client.setQueryData(['@a:example.org', '!room', '$evt', 'event.raw'], { ok: true });
+  dropAccountQueries(client, '@a:example.org');
+
+  const remaining = client.getQueryCache().findAll();
+  assert.equal(remaining.length, 1);
+  assert.deepEqual(remaining[0].queryKey, ['kept-read', ['@b:example.org', 'devices'], 1]);
   client.clear();
 });

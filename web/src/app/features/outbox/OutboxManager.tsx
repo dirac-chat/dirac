@@ -43,7 +43,8 @@ import {
   takeJournalRecords,
 } from '../../state/outbox/journal';
 import { MsgContent, buildOutboxSendContents } from '../../state/outbox/sends';
-import { TUploadItem } from '../../state/room/roomInputDrafts';
+import { roomUploadAtomFamily, TUploadItem } from '../../state/room/roomInputDrafts';
+import type { TUploadContent } from '../../utils/matrix';
 import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
 import { useAppBackend } from '../../components/BackendLoader';
@@ -211,9 +212,9 @@ export function OutboxManager() {
     let recovered = false;
     // Entries being worked on, by ID.
     const running = new Set<string>();
-    // The item IDs of every entry seen, for releasing their animated-thumbnail
-    // jobs once the entry is gone.
-    const known = new Map<string, string[]>();
+    // The item IDs and files of every entry seen, for releasing their
+    // animated-thumbnail jobs and upload-family entries once the entry is gone.
+    const known = new Map<string, Array<{ id: string; file: TUploadContent }>>();
     // The journal writes of each entry, one after the other.
     const writes = new Map<string, Promise<void>>();
     // Entries whose record is not to be kept, from the moment they leave.
@@ -235,9 +236,10 @@ export function OutboxManager() {
      */
     const release = (entryId: string) => {
       const client = getOutboxThumbnailClient(entryId);
-      (known.get(entryId) ?? []).forEach((itemId) => {
-        client?.cancel(itemId);
-        client?.forget(itemId);
+      (known.get(entryId) ?? []).forEach(({ id, file }) => {
+        client?.cancel(id);
+        client?.forget(id);
+        roomUploadAtomFamily.remove(file);
       });
       known.delete(entryId);
       dropOutboxThumbnailClient(entryId);
@@ -619,7 +621,7 @@ export function OutboxManager() {
         if (!known.has(entry.id) && entry.journal === 'pending') journal(entry);
         known.set(
           entry.id,
-          entry.items.map((item) => item.id)
+          entry.items.map((item) => ({ id: item.id, file: item.file }))
         );
         if (!recovered || entry.status !== 'preparing' || running.has(entry.id)) return;
         // One entry of a room at a time, in submission order. A failed one

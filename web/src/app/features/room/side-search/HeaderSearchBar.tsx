@@ -30,7 +30,7 @@ import {
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
-import { memberName, useMembers } from '../../../hooks/useMembers';
+import { memberName, useMemberLookup, useMembers } from '../../../hooks/useMembers';
 import { SearchFieldText } from '../../message-search/searchField.css';
 import { aliasOrRoomId } from '../../../state/rooms';
 import {
@@ -104,6 +104,16 @@ type HeaderSearchBarProps = {
 };
 
 /**
+ * Subscribes to the room's full member list only while the filter popover is
+ * open, avoiding per-room member-stream subscriptions while the search bar is idle.
+ */
+function RoomSearchPeopleProvider({ roomId, children }: { roomId: string; children: ReactNode }) {
+  const members = useMembers(roomId);
+  const people = useMemo(() => members.map((member) => member.userId), [members]);
+  return <SearchPeopleContext.Provider value={people}>{children}</SearchPeopleContext.Provider>;
+}
+
+/**
  * The search bar of a room's header, above the member list. In a space it
  * searches the whole space by default, else the room it is in. Focus opens
  * the filters below it, every filter of the full-page search; a filter
@@ -121,14 +131,9 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const roomWidth = useRoomWidth();
   const { rooms: scopeRooms } = useSideSearchRooms();
   const globalRooms = useGlobalRooms();
-  const members = useMembers(room.roomId);
-  const people = useMemo(() => members.map((member) => member.userId), [members]);
+  const lookupMember = useMemberLookup(room.roomId);
   // A person as the room calls them, for the chips.
-  const nameOf = (userId: string) =>
-    memberName(
-      members.find((m) => m.userId === userId),
-      userId
-    );
+  const nameOf = (userId: string) => memberName(lookupMember(userId), userId);
   const open = params.get(SIDE_PARAM) === '1';
   const sent = open && params.has('mode');
 
@@ -590,7 +595,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
               zIndex: 1000,
             }}
           >
-            <SearchPeopleContext.Provider value={people}>
+            <RoomSearchPeopleProvider roomId={room.roomId}>
               <Menu
                 ref={popRef}
                 variant="Surface"
@@ -773,7 +778,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                   {row('All filters…', Icons.Filter, () => submit(true))}
                 </Box>
               </Menu>
-            </SearchPeopleContext.Provider>
+            </RoomSearchPeopleProvider>
           </div>,
           document.getElementById('portalContainer') ?? document.body
         )}

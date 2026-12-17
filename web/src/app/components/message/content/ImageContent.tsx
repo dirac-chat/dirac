@@ -63,6 +63,7 @@ import { hiddenMediaKey, revealedMediaKey } from '../../../state/hiddenMedia';
 import { useMediaVisibility } from '../../../state/hooks/hiddenMedia';
 import { mediaHideActionTooltip } from '../../../state/mediaVisibility';
 import { usePrefetchMakesThumbnails, useSettled } from '../../../hooks/usePrefetchMakesThumbnails';
+import { useNearViewport } from '../../../hooks/useNearViewport';
 import { asksForMadeThumbnail } from '../../../utils/media/madeThumbnail';
 
 type RenderViewerProps = {
@@ -175,8 +176,11 @@ export const ImageContent = as<'div', ImageContentProps>(
     });
     const packRef = packDisplay.ref;
     const loadPackDisplay = packDisplay.load;
+    const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
+    const nearViewport = useNearViewport(cachedPack ? null : rootElement);
     const elementRef = useCallback(
       (node: HTMLDivElement | null) => {
+        setRootElement(node);
         packRef(node);
         if (typeof ref === 'function') ref(node);
         else if (ref) {
@@ -422,12 +426,23 @@ export const ImageContent = as<'div', ImageContentProps>(
 
     useEffect(() => {
       if (!autoPlay || cachedPack) return;
+      // Wait until the tile enters the near-viewport zone before kicking off
+      // initial download/decode; once latched, nearViewport never resets.
+      if (!nearViewport) return;
       // Which form to ask for is known in a moment: asked once, in it.
       if (awaitingForm) return;
       if (autoLoadedKey === requestKey) return;
       setAutoLoadedKey(requestKey);
       loadCurrentSrc();
-    }, [autoPlay, autoLoadedKey, requestKey, loadCurrentSrc, cachedPack, awaitingForm]);
+    }, [
+      autoPlay,
+      nearViewport,
+      autoLoadedKey,
+      requestKey,
+      loadCurrentSrc,
+      cachedPack,
+      awaitingForm,
+    ]);
 
     // Auto-load flipped off mid-session (the per-room switch arriving via
     // account-data sync, or the user toggling the setting): re-gate content

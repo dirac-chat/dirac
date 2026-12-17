@@ -1,39 +1,11 @@
 import React, { ReactNode, useMemo } from 'react';
 import parse, { HTMLReactParserOptions } from 'html-react-parser';
 import { Opts } from 'linkifyjs';
-import { sanitizeCustomHtml } from '../../utils/sanitize';
+import { clearSanitizedHtmlCache, getSanitizedCustomHtml } from '../../utils/sanitizedHtmlCache';
 import { NotificationText } from '../NotificationText';
 import { scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
 
-// sanitize-html is the most expensive step of rendering a formatted body and
-// is a pure function of its input, so the output is shared across mounts of
-// the same content: rows scrolled out of the virtual window and back in, a
-// local echo remounting under its real event id, the same message quoted in
-// several places. Bounded, least-recently-used eviction; Map iteration order
-// is insertion order, so re-inserting on a hit keeps recent entries last.
-const SANITIZED_HTML_CACHE_LIMIT = 500;
-// Bodies above this are not cached so a handful of huge messages cannot pin
-// megabytes of HTML in memory.
-const SANITIZED_HTML_CACHE_MAX_LENGTH = 100_000;
-const sanitizedHtmlCache = new Map<string, string>();
-
-export const getSanitizedCustomHtml = (customHtml: string): string => {
-  const cached = sanitizedHtmlCache.get(customHtml);
-  if (cached !== undefined) {
-    sanitizedHtmlCache.delete(customHtml);
-    sanitizedHtmlCache.set(customHtml, cached);
-    return cached;
-  }
-  const sanitized = sanitizeCustomHtml(customHtml);
-  if (customHtml.length <= SANITIZED_HTML_CACHE_MAX_LENGTH) {
-    sanitizedHtmlCache.set(customHtml, sanitized);
-    if (sanitizedHtmlCache.size > SANITIZED_HTML_CACHE_LIMIT) {
-      const oldest = sanitizedHtmlCache.keys().next().value;
-      if (oldest !== undefined) sanitizedHtmlCache.delete(oldest);
-    }
-  }
-  return sanitized;
-};
+export { clearSanitizedHtmlCache, getSanitizedCustomHtml };
 
 type RenderBodyProps = {
   body: string;

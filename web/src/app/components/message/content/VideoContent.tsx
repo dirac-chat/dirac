@@ -1,4 +1,12 @@
-import React, { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Badge,
   Box,
@@ -27,7 +35,10 @@ import {
   resumeNativePlayer,
 } from '../../../utils/media/mediaClient';
 import { loopsByRestart, notePause, notePlay, restartVideo } from '../../../utils/media/videoLoop';
+import { holdObjectUrl, objectUrlFor } from '../../../utils/media/objectUrls';
+import { observeIntersection, packScrollRoot } from '../../../utils/media/packMediaVisibility';
 import { receivedBlob } from '../../../utils/media/receivedMedia';
+import { useNearViewport } from '../../../hooks/useNearViewport';
 import { useMediaShownFor, useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -107,6 +118,19 @@ export const VideoContent = as<'div', VideoContentProps>(
 
     const [load, setLoad] = useState(false);
     const [error, setError] = useState(false);
+    const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
+    const nearViewport = useNearViewport(rootElement);
+    const elementRef = useCallback(
+      (node: HTMLDivElement | null) => {
+        setRootElement(node);
+        if (typeof ref === 'function') ref(node);
+        else if (ref) {
+          const forwarded = ref as React.MutableRefObject<HTMLDivElement | null>;
+          forwarded.current = node;
+        }
+      },
+      [ref]
+    );
     // See ImageContent / state/mediaVisibility.ts.
     const visibility = useMediaVisibility({
       hideKey: hiddenMediaKey(url),
@@ -148,13 +172,7 @@ export const VideoContent = as<'div', VideoContentProps>(
           ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
           : undefined;
         // The apps' backend serves the file, decrypted.
-        const native = await nativePlayableSrc(
-          mx,
-          url,
-          parsedEncInfo,
-          controller.signal,
-          shownFor
-        );
+        const native = await nativePlayableSrc(mx, url, parsedEncInfo, controller.signal, shownFor);
         if (native) return native;
         const fileContent = parsedEncInfo
           ? await downloadEncryptedMedia(
@@ -163,32 +181,58 @@ export const VideoContent = as<'div', VideoContentProps>(
               mx.getAccessToken()
             )
           : await downloadMedia(mediaUrl, mx.getAccessToken());
-        return URL.createObjectURL(receivedBlob(fileContent, 'playback'));
+        return objectUrlFor(receivedBlob(fileContent, 'playback'));
       }, [mx, shownUrls, shownFor, url, useAuthentication, mimeType, encInfoKey])
     );
+
+    const videoElementRef = useRef<HTMLVideoElement | null>(null);
+    const detachVideoElement = useCallback((element: HTMLVideoElement | null) => {
+      if (!element) return;
+      element.pause();
+      element.removeAttribute('src');
+      element.load();
+    }, []);
 
     useEffect(() => {
       videoVolumeRef.current = videoVolume;
     }, [videoVolume]);
 
-    const applyStoredVolume = useCallback((element: HTMLVideoElement | null) => {
-      if (!element) return;
-      const stored = videoVolumeRef.current;
-      // React renders `volume` as an inert attribute, so the remembered level
-      // has to be put on the element itself. It has to happen here, as the
-      // element attaches, rather than once metadata loads: mounting a muted
-      // element queues a `volumechange`, and that handler would otherwise
-      // persist the element's default volume over the stored one.
-      // eslint-disable-next-line no-param-reassign
-      element.volume = stored.volume;
-      // Applied once, per element, instead of through a prop: the preference
-      // is what a newly opened video starts at, so reaching for the controls
-      // on one video must not reach into every other video on the timeline.
-      // Only ever mutes — an element starts unmuted, and the autoplay
-      // force-mute rides on the `muted` prop.
-      // eslint-disable-next-line no-param-reassign
-      if (stored.muted) element.muted = true;
-    }, []);
+    const applyStoredVolume = useCallback(
+      (element: HTMLVideoElement | null) => {
+        if (!element) {
+          const prev = videoElementRef.current;
+          videoElementRef.current = null;
+          detachVideoElement(prev);
+          return;
+        }
+        videoElementRef.current = element;
+        const stored = videoVolumeRef.current;
+        // React renders `volume` as an inert attribute, so the remembered level
+        // has to be put on the element itself. It has to happen here, as the
+        // element attaches, rather than once metadata loads: mounting a muted
+        // element queues a `volumechange`, and that handler would otherwise
+        // persist the element's default volume over the stored one.
+        // eslint-disable-next-line no-param-reassign
+        element.volume = stored.volume;
+        // Applied once, per element, instead of through a prop: the preference
+        // is what a newly opened video starts at, so reaching for the controls
+        // on one video must not reach into every other video on the timeline.
+        // Only ever mutes — an element starts unmuted, and the autoplay
+        // force-mute rides on the `muted` prop.
+        // eslint-disable-next-line no-param-reassign
+        if (stored.muted) element.muted = true;
+      },
+      [detachVideoElement]
+    );
+
+    useEffect(
+      () => () => {
+        const prev = videoElementRef.current;
+        videoElementRef.current = null;
+        detachVideoElement(prev);
+      },
+      [detachVideoElement]
+    );
 
     const handleLoad = () => {
       setLoad(true);
@@ -198,6 +242,9 @@ export const VideoContent = as<'div', VideoContentProps>(
       setError(true);
     };
     const handleError: React.ReactEventHandler<HTMLVideoElement> = (evt) => {
+      if (!evt.currentTarget.getAttribute('src') && !evt.currentTarget.querySelector('source')) {
+        return;
+      }
       const signal = loading.current?.signal;
       if (resumes.current >= MAX_RESUMES || signal?.aborted) {
         fail();
@@ -229,11 +276,11 @@ export const VideoContent = as<'div', VideoContentProps>(
     useEffect(() => stopLoading, [stopLoading]);
 
     useEffect(() => {
-      if (!effectiveAutoPlay) return;
+      if (!effectiveAutoPlay || !nearViewport) return;
       if (autoLoadedKey === requestKey) return;
       setAutoLoadedKey(requestKey);
       loadCurrentSrc();
-    }, [effectiveAutoPlay, autoLoadedKey, requestKey, loadCurrentSrc]);
+    }, [effectiveAutoPlay, nearViewport, autoLoadedKey, requestKey, loadCurrentSrc]);
 
     // See ImageContent: when auto-play/auto-load flips off mid-session,
     // re-gate content that only auto-load revealed; manual loads stay.
@@ -283,6 +330,41 @@ export const VideoContent = as<'div', VideoContentProps>(
     const tooLargeToPlay = requestFailed && srcState.error instanceof MediaTooLargeError;
     const srcForCurrent = successForCurrent ?? resolvedForCurrent;
 
+    useLayoutEffect(
+      () => (srcForCurrent ? holdObjectUrl(srcForCurrent) : undefined),
+      [srcForCurrent]
+    );
+
+    // Pause autoplaying videos while scrolled out of view so off-screen
+    // decoders/GPU frame uploads stop immediately, resuming only if we were
+    // the ones who paused it.
+    const pausedByScrollRef = useRef(false);
+    useEffect(() => {
+      if (!effectiveAutoPlay || typeof srcForCurrent !== 'string' || !rootElement) {
+        pausedByScrollRef.current = false;
+        return undefined;
+      }
+      const root = packScrollRoot(rootElement);
+      return observeIntersection(
+        root,
+        rootElement,
+        (isIntersecting) => {
+          const video = videoElementRef.current;
+          if (!video) return;
+          if (!isIntersecting) {
+            if (!video.paused) {
+              pausedByScrollRef.current = true;
+              video.pause();
+            }
+          } else if (pausedByScrollRef.current) {
+            pausedByScrollRef.current = false;
+            video.play().catch(() => undefined);
+          }
+        },
+        '0px'
+      );
+    }, [effectiveAutoPlay, srcForCurrent, rootElement]);
+
     useEffect(() => {
       if (pendingKey === requestKey && srcState.status === AsyncStatus.Success) {
         // Every new autoplay load session starts muted.
@@ -294,7 +376,7 @@ export const VideoContent = as<'div', VideoContentProps>(
     const revealTooltipText = visibility.tooltip;
 
     return (
-      <Box className={classNames(css.RelativeBase, className)} {...props} ref={ref}>
+      <Box className={classNames(css.RelativeBase, className)} {...props} ref={elementRef}>
         {typeof blurHash === 'string' && !load && (
           <BlurhashCanvas
             style={{ width: '100%', height: '100%' }}
