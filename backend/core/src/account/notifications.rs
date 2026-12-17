@@ -1558,8 +1558,10 @@ impl Active {
         // event arrived (on any device). The cache is emptied when the
         // ignore list changes: the homeserver is asked then, and it gives
         // no event of an ignored user.
-        let sender = match &event {
-            Some(event) => event.sender(),
+        // The event fetched when the cache lacks it is kept for every check
+        // below: its sender, whether it is an edit, and the receipts.
+        let event = match event {
+            Some(event) => event,
             // One request: a banner waits for no retries.
             None => match room
                 .load_or_fetch_event(
@@ -1570,13 +1572,15 @@ impl Active {
             {
                 // Deleted since, as the homeserver has it now.
                 Ok(event) if is_redacted(&event) => return None,
-                Ok(event) => event.sender(),
+                Ok(event) => event,
                 // Not given, or not known now: the cache was emptied, most
                 // likely by a change of the ignore list, and nothing tells
                 // what the banner may show.
                 Err(_) => return None,
             },
         };
+        let sender = event.sender();
+        let event = Some(event);
         let mut deliverable = Deliverable::default();
         if let Some(sender) = &sender {
             if self.client.is_user_ignored(sender).await {
@@ -1990,6 +1994,14 @@ mod tests {
                 Some((200, event("$given", "@other:example.org")))
             } else if path.ends_with("/event/$friendly") {
                 Some((200, event("$friendly", "@friend:example.org")))
+            } else if path.ends_with("/event/$edited") {
+                let mut edit = event("$edited", "@friend:example.org");
+                edit["content"] = json!({
+                    "msgtype": "m.text", "body": "* words",
+                    "m.new_content": { "msgtype": "m.text", "body": "words" },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$friendly" },
+                });
+                Some((200, edit))
             } else if path.ends_with("/event/$deleted") {
                 let mut deleted = event("$deleted", "@friend:example.org");
                 deleted["content"] = json!({});
@@ -2090,6 +2102,9 @@ mod tests {
                 }),
                 "{level:?}"
             );
+            // An edit, fetched as the cache lacks it: edits never notify as
+            // ordinary messages.
+            assert_eq!(can("$edited").await, None, "an edit, {level:?}");
         }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
