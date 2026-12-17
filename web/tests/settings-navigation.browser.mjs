@@ -4,6 +4,7 @@ import { setTimeout as paceTouch } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 import { build } from 'vite';
+import { compiledEmojiData } from '../emojiDataPlugin.mjs';
 import { vanillaExtractPlugin } from '@vanilla-extract/vite-plugin';
 
 // When run standalone (no pre-warmed Vite server URL), build and serve static
@@ -20,7 +21,7 @@ if (!useLiveServer) {
     root: web,
     publicDir: false,
     logLevel: 'error',
-    plugins: [vanillaExtractPlugin()],
+    plugins: [compiledEmojiData(), vanillaExtractPlugin()],
     resolve: { dedupe: ['react', 'react-dom'] },
     build: {
       write: false,

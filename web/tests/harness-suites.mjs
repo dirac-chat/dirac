@@ -23,6 +23,7 @@ import { vanillaExtractPlugin } from '@vanilla-extract/vite-plugin';
 import react from '@vitejs/plugin-react';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { build } from 'vite';
+import { compiledEmojiData } from '../emojiDataPlugin.mjs';
 
 /**
  * Each suite, its `*_TEST_URL`/`*_TEST_BROWSER` prefix, and the harness HTML
@@ -147,10 +148,7 @@ const launchSharedBrowser = async () => {
     ...(engines[browser] ? {} : { channel: browser }),
     ...(isChromium
       ? {
-          args: [
-            '--use-fake-device-for-media-stream',
-            '--use-fake-ui-for-media-stream',
-          ],
+          args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
         }
       : {}),
   };
@@ -253,7 +251,7 @@ const buildAndServeHarnesses = async () => {
         },
       ],
     },
-    plugins: [vanillaExtractPlugin({ identifiers: 'debug' }), wasm(), react()],
+    plugins: [compiledEmojiData(), vanillaExtractPlugin({ identifiers: 'debug' }), wasm(), react()],
     build: {
       write: false,
       minify: false,
@@ -296,13 +294,17 @@ const buildAndServeHarnesses = async () => {
           source = source.replace(links[0][0], `${foldsLink[0]}\n    ${links[0][0]}`);
         }
       }
-      memory.set(entry.fileName, typeof source === 'string' ? Buffer.from(source) : Buffer.from(source));
+      memory.set(
+        entry.fileName,
+        typeof source === 'string' ? Buffer.from(source) : Buffer.from(source)
+      );
     }
   }
   const httpServer = http.createServer((req, res) => {
     const { pathname } = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
     const rel = decodeURIComponent(pathname.replace(/^\/+/, ''));
-    const contentType = CONTENT_TYPES.get(path.extname(rel).toLowerCase()) ?? 'application/octet-stream';
+    const contentType =
+      CONTENT_TYPES.get(path.extname(rel).toLowerCase()) ?? 'application/octet-stream';
     const inMemory = memory.get(rel);
     if (inMemory) {
       const cache = rel.startsWith('assets/') ? 'public, max-age=3600, immutable' : 'no-cache';
@@ -314,7 +316,10 @@ const buildAndServeHarnesses = async () => {
       const resolved = path.resolve(candidate);
       if (!resolved.startsWith(web + path.sep)) continue;
       if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-        res.writeHead(200, { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=3600' });
+        res.writeHead(200, {
+          'Content-Type': contentType,
+          'Cache-Control': 'public, max-age=3600',
+        });
         res.end(fs.readFileSync(resolved));
         return;
       }
