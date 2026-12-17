@@ -241,6 +241,10 @@ pub struct RoomDetails {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub fully_read_event_id: Option<String>,
+    /// The receipt stands in until the fully-read marker can be placed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub fully_read_pending: bool,
     pub members_loaded: bool,
 }
 

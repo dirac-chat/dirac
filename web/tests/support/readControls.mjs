@@ -33,6 +33,7 @@ export function installReadControls() {
   let focused = true;
   /** Rooms whose unread state the page is told is a provisional nothing. */
   const unsettled = new Set();
+  const pendingMarkers = new Map();
   const unsettle = (value, depth = 0) => {
     if (!value || typeof value !== 'object' || depth > 6) return;
     if (Array.isArray(value)) {
@@ -122,6 +123,9 @@ export function installReadControls() {
     settleUnread: (roomId) => {
       unsettled.delete(roomId);
     },
+    /** Substitute a provisional receipt until the next real room update. */
+    pendingMarker: (roomId, receipt) => pendingMarkers.set(roomId, receipt),
+    settleMarker: (roomId) => pendingMarkers.delete(roomId),
     /** The window loses or gets back the focus. */
     setFocus: (value) => {
       focused = value;
@@ -146,6 +150,12 @@ export function installReadControls() {
             const down = event.data;
             if ((down?.t === 'snap' || down?.t === 'diff') && unsettled.size > 0) unsettle(down);
             if (down?.t === 'snap' || down?.t === 'diff') noteUnread(down);
+            if (down?.t === 'snap' && pendingMarkers.has(down.data?.summary?.roomId)) {
+              Object.assign(down.data, {
+                fullyReadEventId: pendingMarkers.get(down.data.summary.roomId),
+                fullyReadPending: true,
+              });
+            }
             if (down?.t === 'res') {
               const read = reads.find(({ id }) => id === down.id);
               if (read) read.answer = down.ok ? 'ok' : down.error?.message ?? 'failed';

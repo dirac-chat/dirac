@@ -261,6 +261,20 @@ test('a room that opens read has no line, whatever its read marker says', () => 
   assert.equal(openingDivider([], true, readId), undefined);
 });
 
+test('a provisional receipt cannot decide where a visit opens', () => {
+  const items = Array.from({ length: 36 }, (_, i) => event('@a:test', NOON + i));
+  const id = (i: number) => {
+    const item = items[i];
+    assert.ok(item.kind === 'event');
+    return item.eventId;
+  };
+  assert.equal(openingDivider(items, true, id(34), true), undefined);
+  assert.deepEqual(openingDivider(items, true, id(1), false), {
+    beforeId: dividerKey(items[2]),
+    untilId: dividerKey(items[35]),
+  });
+});
+
 test('a line is the same line when it stands above the same event', () => {
   const line = { beforeId: '$first', untilId: '$last' };
   assert.equal(sameDivider(line, { ...line }), true);

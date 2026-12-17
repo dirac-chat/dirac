@@ -2422,7 +2422,11 @@ powerLevels: JsonValue,
  * The account's own power level; absent for a room creator with
  * unlimited power.
  */
-ownPowerLevel?: number, pinnedEventIds: Array<string>, fullyReadEventId?: string, membersLoaded: boolean, };
+ownPowerLevel?: number, pinnedEventIds: Array<string>, fullyReadEventId?: string,
+/**
+ * The receipt stands in until the fully-read marker can be placed.
+ */
+fullyReadPending?: boolean, membersLoaded: boolean, };
 
 export type RoomIdResult = { roomId: string, };
 

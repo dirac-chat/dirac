@@ -534,7 +534,7 @@ async fn placed_marker(room: &Room, marker: OwnedEventId) -> Option<Option<Owned
 
 /// The room's details, and whether the place of its fully-read marker is
 /// still to be found: until it is, the read receipt stands in for it.
-async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> (RoomDetails, bool) {
+async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> RoomDetails {
     let power_levels = match room
         .get_state_event(StateEventType::RoomPowerLevels, "")
         .await
@@ -566,7 +566,7 @@ async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> (RoomDetails, 
         },
     };
     let fully_read_event_id = fully_read_event_id.map(|marker| marker.to_string());
-    let details = RoomDetails {
+    RoomDetails {
         summary: summarize(room, rules, book).await,
         alt_aliases: room.alt_aliases().iter().map(|a| a.to_string()).collect(),
         version: room.version().map(|v| v.to_string()),
@@ -595,9 +595,9 @@ async fn details(room: &Room, rules: &Arc<Rules>, book: &Book) -> (RoomDetails, 
             .map(|e| e.to_string())
             .collect(),
         fully_read_event_id,
+        fully_read_pending: unplaced,
         members_loaded: room.are_members_synced(),
-    };
-    (details, unplaced)
+    }
 }
 
 impl Active {
@@ -618,7 +618,8 @@ impl Active {
         futures_util::pin_mut!(changes);
         let mut last = None;
         loop {
-            let (details, unplaced) = details(&room, &self.rules(), &self.book).await;
+            let details = details(&room, &self.rules(), &self.book).await;
+            let unplaced = details.fully_read_pending;
             if last.as_ref() != Some(&details) {
                 emitter.snap(&details);
                 last = Some(details);

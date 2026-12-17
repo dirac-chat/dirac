@@ -1076,6 +1076,9 @@ export function RoomTimeline({
   );
   const opensUnread = room.unread.dot || room.unread.messages > 0 || room.unread.markedUnread;
   const { fullyReadEventId: openingReadId } = details;
+  const markerPending = mainTimeline && details.fullyReadPending === true;
+  const markerPendingRef = useRef(markerPending);
+  markerPendingRef.current = markerPending;
   // The line is decided on the room's count. A count still provisional (the
   // room's record from the last run, or what the SDK counted before) can say
   // nothing where there is something: while a sync is on its way to count
@@ -1101,8 +1104,17 @@ export function RoomTimeline({
   const opening = useMemo((): DividerBoundary | null | undefined => {
     if (!mainTimeline || visitDivider !== undefined || status !== 'ready') return undefined;
     if (!countKnown) return undefined;
-    return openingDivider(items, opensUnread, openingReadId);
-  }, [mainTimeline, visitDivider, status, items, opensUnread, openingReadId, countKnown]);
+    return openingDivider(items, opensUnread, openingReadId, markerPending);
+  }, [
+    mainTimeline,
+    visitDivider,
+    status,
+    items,
+    opensUnread,
+    openingReadId,
+    countKnown,
+    markerPending,
+  ]);
   // Once taken, the visit's line holds, `null` (no line) as well. Until then
   // there is none.
   const visitOrOpening = visitDivider !== undefined ? visitDivider : opening;
@@ -1662,7 +1674,7 @@ export function RoomTimeline({
   // last was at the bottom.
   const scrollInputAtRef = useRef(-Infinity);
   // The opening's line, when it could not be placed yet (`lineOwed` below).
-  const lineOwedRef = useRef<{ at: number }>(undefined);
+  const lineOwedRef = useRef<{ at: number; waitingForMarker: boolean }>(undefined);
   useEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return undefined;
@@ -1988,8 +2000,10 @@ export function RoomTimeline({
       // (a homeserver that gives little history at first): it opens there
       // once that comes, below.
       lineOwedRef.current =
-        !divider && !liveHandoff && !!visit.divider && visit.divider.beforeId === undefined
-          ? { at: performance.now() }
+        !divider &&
+        !liveHandoff &&
+        (markerPending || (!!visit.divider && visit.divider.beforeId === undefined))
+          ? { at: performance.now(), waitingForMarker: markerPending }
           : undefined;
       recordAnchor();
     } else {
@@ -2009,6 +2023,7 @@ export function RoomTimeline({
     setFollowingState,
     exposePositionedTimeline,
     holdOpening,
+    markerPending,
     joinLiveAtEnd,
     live,
     liveHandoff,
@@ -2128,8 +2143,9 @@ export function RoomTimeline({
   const unreadLookedRef = useRef(false);
   // The opening's line, placed once the history it goes in came: the room
   // opens on it as if it had been there, unless the user has scrolled since
-  // or the room already settled what it offers. A line more than a screen
-  // above is left to the Jump to Unread offer, as when it is not loaded.
+  // or the room already settled what it offers. When placement itself
+  // was pending, open at the settled line even if it is far above the
+  // receipt. For older history loaded later, keep the usual distance limit.
   useLayoutEffect(() => {
     const owed = lineOwedRef.current;
     const scroll = scrollRef.current;
@@ -2144,7 +2160,7 @@ export function RoomTimeline({
     const view = scroll.getBoundingClientRect();
     const box = line.getBoundingClientRect();
     const top = box.top - view.top;
-    if (top < 0 && box.bottom > view.top - view.height) {
+    if (top < 0 && (owed.waitingForMarker || box.bottom > view.top - view.height)) {
       scroll.scrollTop += top - 8;
       setFollowingState(false);
       recordAnchor();
@@ -2171,7 +2187,14 @@ export function RoomTimeline({
     return element.getBoundingClientRect().bottom > view.top - view.height;
   }, []);
   useEffect(() => {
-    if (!painted || focus.t !== 'live' || status !== 'ready' || !counted || unreadLookedRef.current)
+    if (
+      !painted ||
+      focus.t !== 'live' ||
+      status !== 'ready' ||
+      !counted ||
+      markerPending ||
+      unreadLookedRef.current
+    )
       return undefined;
     // The first snapshot can leave the marker just outside the loaded page.
     // Wait for the opening history changes to settle before looking for it.
@@ -2192,6 +2215,7 @@ export function RoomTimeline({
     status,
     items.length,
     loadingBack,
+    markerPending,
     fullyReadEventId,
     dismissKey,
     rowNear,
@@ -2372,6 +2396,8 @@ export function RoomTimeline({
   // in view now or not.
   const sendRead = useCallback(
     (target: string, offered: boolean) => {
+      // A retry or queued read can outlive the snapshot that scheduled it.
+      if (markerPendingRef.current) return;
       readingRef.current = target;
       const answer = command('timeline.markRead', {
         ...params,
@@ -2433,6 +2459,10 @@ export function RoomTimeline({
       // the newest up to the one seen that is not the root or removed.
       if (markedRef.current === latestEventId) return;
     } else {
+      if (markerPendingRef.current) {
+        noteHeld('opening');
+        return;
+      }
       if (!countedRef.current) {
         noteHeld('count');
         return;
@@ -2564,7 +2594,8 @@ export function RoomTimeline({
     counted,
     unreadTarget,
     unreadLooked,
-    // The room's read marker moved (or came): it may be behind now.
+    // Placement can settle on the same ID as the provisional receipt.
+    markerPending,
     fullyReadEventId,
   ]);
 

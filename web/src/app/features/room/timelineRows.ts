@@ -362,8 +362,12 @@ export const dividerAfter = (
 export const openingDivider = (
   items: ReadonlyArray<TimelineItem>,
   opensUnread: boolean,
-  readId: string | undefined
+  readId: string | undefined,
+  markerPending = false
 ): DividerBoundary | null | undefined => {
+  // A receipt can lie on either side of the fully-read marker. Wait for
+  // placement before committing the visit to any boundary, even no line.
+  if (markerPending) return undefined;
   const events = items.filter((entry) => entry.kind === 'event');
   if (events.length === 0) return undefined;
   if (!opensUnread) return null;

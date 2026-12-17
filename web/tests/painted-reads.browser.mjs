@@ -81,6 +81,13 @@ const origin = await room('Origin');
 const held = await room('Held');
 const background = await room('Background');
 const together = await room('Together');
+const placement = await room('Placement');
+let receipt;
+for (let index = 0; index < 8; index += 1) {
+  // eslint-disable-next-line no-await-in-loop
+  receipt = await friend.send(placement.roomId, tall(`Placement later ${index}`));
+}
+await friend.send(placement.roomId, 'Placement latest');
 
 const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
 await context.route('**/config.json', (route) =>
@@ -329,6 +336,31 @@ try {
       await controls('releaseReads', 'room.markRead');
       await readUpTo(together, newest, 'Escape reads the whole room');
       await settledAt(together, newest, 'the older read did not take the marker back');
+    }
+  );
+
+  await check(
+    'a provisional receipt cannot fix the divider or advance the read',
+    [placement],
+    async () => {
+      await controls('pendingMarker', placement.roomId, receipt);
+      await open(placement);
+      await painted('Placement latest');
+      await settledAt(placement, placement.read, 'the receipt cannot advance the marker');
+      const reads = await controls('reads');
+      assert.ok(!reads.some(({ roomId }) => roomId === placement.roomId));
+      await controls('settleMarker', placement.roomId);
+      // A real room update delivers the settled marker.
+      const updated = await friend.send(placement.roomId, 'Placement update');
+      await painted('Placement unread');
+      assert.ok(!(await inView('Placement latest')));
+      await settledAt(placement, placement.read, 'the newest row is below the view');
+      await timeline.evaluate((scroll) => {
+        // eslint-disable-next-line no-param-reassign
+        scroll.scrollTop = scroll.scrollHeight;
+      });
+      await painted('Placement update');
+      await readUpTo(placement, updated, 'scrolling to the bottom after placement reads the rest');
     }
   );
 } finally {
