@@ -454,7 +454,7 @@ impl LinuxNotifications {
 
     /// Shows a plain informational notice (such as the close-to-tray note)
     /// over the shared session bus connection.
-    pub async fn show_notice(&self, title: &str, body: &str) -> Result<(), String> {
+    pub async fn show_notice(&self, title: &str, body: &str) -> Result<bool, String> {
         let bus = self.bus().await?;
         let hints: HashMap<&str, zbus::Variant> = HashMap::new();
         let actions: [&str; 0] = [];
@@ -473,7 +473,7 @@ impl LinuxNotifications {
             ),
         )
         .await?;
-        Ok(())
+        Ok(true)
     }
 
     /// Lays `picture` by for the notification of `event_id`, until what

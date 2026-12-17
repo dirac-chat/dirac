@@ -1344,18 +1344,27 @@ fn maybe_show_close_to_tray_notification(
         return Ok(());
     }
 
-    update_settings(app, state, |settings| {
-        settings.close_to_tray_toast_seen = true;
-    })?;
-
     if let Some(notifications) = app.try_state::<std::sync::Arc<ShellNotifications>>() {
         let notifications = notifications.inner().clone();
+        let app = app.clone();
         tauri::async_runtime::spawn(async move {
-            if let Err(err) = notifications
+            // Said once, and only counted as said when it could be shown.
+            let shown = notifications
                 .show_notice("Dirac", "Dirac is still running in the tray.")
-                .await
-            {
-                eprintln!("failed to show close-to-tray notification: {err}");
+                .await;
+            let saved = match shown {
+                Ok(true) => update_settings(&app, &app.state::<DesktopState>(), |settings| {
+                    settings.close_to_tray_toast_seen = true;
+                })
+                .map(|_| ()),
+                Ok(false) => Ok(()),
+                Err(err) => {
+                    eprintln!("failed to show close-to-tray notification: {err}");
+                    Ok(())
+                }
+            };
+            if let Err(err) = saved {
+                eprintln!("failed to save the close-to-tray notice as shown: {err}");
             }
         });
     }

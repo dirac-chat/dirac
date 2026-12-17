@@ -382,10 +382,11 @@ impl Output for MacNotifications {
 
 impl MacNotifications {
     /// Shows a plain informational notice (such as the close-to-tray note).
-    pub async fn show_notice(&self, title: &str, body: &str) -> Result<(), String> {
+    /// False when the user has not allowed notifications.
+    pub async fn show_notice(&self, title: &str, body: &str) -> Result<bool, String> {
         match permission().await? {
             Permission::Granted => {}
-            Permission::Denied | Permission::Prompt => return Ok(()),
+            Permission::Denied | Permission::Prompt => return Ok(false),
         }
         let receiver = {
             let center = center().ok_or("the app does not run from its bundle")?;
@@ -408,7 +409,8 @@ impl MacNotifications {
             );
             receiver
         };
-        answer(receiver).await.and_then(|taken| taken)
+        answer(receiver).await.and_then(|taken| taken)?;
+        Ok(true)
     }
 
     /// Lays `picture` by for the notification of `event_id`, until what

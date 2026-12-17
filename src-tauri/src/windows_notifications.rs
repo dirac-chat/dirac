@@ -494,8 +494,8 @@ impl Output for WindowsNotifications {
 
 impl WindowsNotifications {
     /// Shows a plain informational toast (such as the close-to-tray note)
-    /// under the app's own ID.
-    pub async fn show_notice(&self, title: &str, body: &str) -> Result<(), String> {
+    /// under the app's own ID. False when Windows has them turned off.
+    pub async fn show_notice(&self, title: &str, body: &str) -> Result<bool, String> {
         let app_id = self.app_id.clone();
         let xml_body = format!(
             "<toast><visual><binding template=\"ToastGeneric\">\
@@ -505,13 +505,14 @@ impl WindowsNotifications {
         );
         blocking(move || {
             if !allowed(&app_id) {
-                return Ok(());
+                return Ok(false);
             }
             let xml = XmlDocument::new()?;
             xml.LoadXml(&HSTRING::from(xml_body))?;
             let toast = ToastNotification::CreateToastNotification(&xml)?;
             ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(&*app_id))?
-                .Show(&toast)
+                .Show(&toast)?;
+            Ok(true)
         })
         .await
     }
