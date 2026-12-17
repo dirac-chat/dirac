@@ -763,16 +763,17 @@ pub(super) async fn notice(
     room: &Room,
     event: &TimelineEvent,
 ) -> Option<Notification> {
-    let notification = unshielded(active, room, event, &active.client, None).await?;
-    active.tell_in_front(room, event);
     let info = event.encryption_info().cloned();
-    Some(shielded(active, room, info.as_deref(), notification).await)
+    let (notification, _) =
+        unshielded(active, room, event, info.as_deref(), &active.client, None).await?;
+    active.tell_in_front(room, event);
+    Some(shielded(active, room, info.as_deref(), notification, None, None).await)
 }
 
 /// Whether an event the sync brought notifies by the rules, as `notice`
 /// finds it before it asks for anything.
 async fn notifies(active: &Active, room: &Room, event: &TimelineEvent) -> bool {
-    unshielded(active, room, event, &active.client, None)
+    unshielded(active, room, event, None, &active.client, None)
         .await
         .is_some()
 }
@@ -810,12 +811,14 @@ const DEVICES_PATIENCE: Duration = Duration::from_millis(100);
 /// with the room's members, which a sync brings as they write: the first
 /// message of someone can be told before that, and what came with its key
 /// does not say that their device is signed. So they are asked for, once for
-/// each key.
+/// each key; for a push, waited for only while it keeps the time to tell
+/// (`deadline`).
 async fn shield_known(
     active: &Active,
     room: &Room,
     sender: &matrix_sdk::ruma::UserId,
     info: Option<&EncryptionInfo>,
+    deadline: Option<matrix_sdk::ruma::time::Instant>,
 ) -> Option<Shield> {
     let shield = shield_of(room, info);
     let Some(session) = info.and_then(EncryptionInfo::session_id) else {
@@ -845,7 +848,10 @@ async fn shield_known(
     // Finished also when it takes longer, for the next message.
     let (client, user) = (active.client.clone(), sender.to_owned());
     let asked = spawn(async move { client.encryption().request_user_identity(&user).await });
-    match matrix_sdk::timeout::timeout(asked, DEVICES_PATIENCE).await {
+    let patience = deadline.map_or(DEVICES_PATIENCE, |deadline| {
+        super::blocked_mentions::patience_before(deadline, DEVICES_PATIENCE)
+    });
+    match matrix_sdk::timeout::timeout(asked, patience).await {
         Ok(Ok(Ok(_))) => now().await,
         _ => shield,
     }
@@ -870,19 +876,24 @@ pub(super) async fn notice_by(
     rules_from: &matrix_sdk::Client,
     for_push: Option<super::blocked_mentions::ForPush>,
 ) -> Option<Notification> {
-    let notification = unshielded(active, room, event, rules_from, for_push).await?;
-    Some(shielded(active, room, info, notification).await)
+    let deadline = for_push.as_ref().map(|push| push.deadline);
+    let (notification, shield) =
+        unshielded(active, room, event, info, rules_from, for_push).await?;
+    Some(shielded(active, room, info, notification, shield, deadline).await)
 }
 
 /// `notice_by` but for what the timeline warns about the sender, which may
-/// ask the homeserver (`shielded`): all that the event tells.
+/// ask the homeserver (`shielded`): all that the event tells. For a push
+/// whose lookup may decide nothing (both settings notify), that warning is
+/// asked for here, first, and given back: `Some` once asked.
 async fn unshielded(
     active: &Active,
     room: &Room,
     event: &TimelineEvent,
+    info: Option<&EncryptionInfo>,
     rules_from: &matrix_sdk::Client,
     for_push: Option<super::blocked_mentions::ForPush>,
-) -> Option<Notification> {
+) -> Option<(Notification, Option<Option<Shield>>)> {
     let parsed: Event = event.raw().deserialize_as_unchecked().ok()?;
     // The creation of a room makes it unread, but tells the user nothing.
     if parsed.sender == active.user_id
@@ -963,7 +974,9 @@ async fn unshielded(
     };
     let sender = parsed.sender.as_str();
     let mut effect = matching::effect(&rules, room.room_id(), kind, sender, &traits);
-    if let Some(push) = for_push {
+    // What the timeline would warn about the sender, once asked for.
+    let mut shield = None;
+    if let Some(push) = &for_push {
         // What it would tell with the sender's setting the other way: only
         // if that differs is the setting looked up.
         let known = rules.is_mention_blocked(sender);
@@ -975,7 +988,18 @@ async fn unshielded(
         }
         let toggled = rules.with_blocked_mentions(Arc::new(set));
         let other = matching::effect(&toggled, room.room_id(), kind, sender, &traits);
+        // Both notify: the warning is asked for either way, and first, before
+        // a lookup takes of the push's time. With one, which keyword matched
+        // is not sent, and may leave nothing to tell apart.
+        if !told_alike(&effect, &other) && effect.notify && other.notify {
+            shield =
+                Some(shield_known(active, room, &parsed.sender, info, Some(push.deadline)).await);
+        }
+        let sent_alike = matches!(shield, Some(Some(_)))
+            && effect.sound == other.sound
+            && effect.ping == other.ping;
         if !told_alike(&effect, &other)
+            && !sent_alike
             && super::blocked_mentions::blocked_for_push(
                 rules_from,
                 &active.user_id,
@@ -998,7 +1022,7 @@ async fn unshielded(
         .ok()
         .flatten()
         .and_then(|member| member.display_name().map(str::to_owned));
-    Some(Notification {
+    let notification = Notification {
         room_id: room.room_id().to_string(),
         event_id: parsed.event_id,
         sender: parsed.sender.to_string(),
@@ -1013,21 +1037,31 @@ async fn unshielded(
         seq: None,
         room_name: room_name(room),
         text: String::new(),
-    })
+    };
+    Some((notification, shield))
 }
 
 /// A message the timeline would warn about says nothing of itself here, nor
-/// which keyword it matched, which would say what it says.
+/// which keyword it matched, which would say what it says. `known`: the
+/// warning already asked for (`unshielded`); else it is asked for now, for a
+/// push within its `deadline`.
 async fn shielded(
     active: &Active,
     room: &Room,
     info: Option<&EncryptionInfo>,
     mut notification: Notification,
+    known: Option<Option<Shield>>,
+    deadline: Option<matrix_sdk::ruma::time::Instant>,
 ) -> Notification {
-    let Ok(sender) = matrix_sdk::ruma::UserId::parse(notification.sender.as_str()) else {
-        return notification;
+    let shield = match known {
+        Some(shield) => shield,
+        None => {
+            let Ok(sender) = matrix_sdk::ruma::UserId::parse(notification.sender.as_str()) else {
+                return notification;
+            };
+            shield_known(active, room, &sender, info, deadline).await
+        }
     };
-    let shield = shield_known(active, room, &sender, info).await;
     if shield.is_some() {
         notification.content = serde_json::json!({});
         notification.matched = None;

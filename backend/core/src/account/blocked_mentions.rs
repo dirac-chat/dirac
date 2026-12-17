@@ -181,14 +181,43 @@ const KNOWN_AT_THE_LATEST: Duration = Duration::from_secs(10);
 
 /// How a push decides whether the sender of what it tells is blocked from
 /// mentioning the account (`notice_by`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct ForPush {
     /// The push's own small sync brought the account's global account data
-    /// as it is now: what its client holds decides, and no entry is no
-    /// block.
+    /// as it is now (the SDK says so from within that sync): what its client
+    /// holds decides, and no entry is no block.
     pub current: bool,
     /// By when the push must be done with: a lookup ends well before.
     pub deadline: Instant,
+    /// What the push found out before, when it judges its event again (a
+    /// kept event read again, then the retry of what that told): asked once.
+    pub lookups: Option<Lookups>,
+}
+
+/// What one push found out of the settings it needed, by key: `Some` what
+/// decided, `None` asked without an answer. A later small sync that brings
+/// the account's data replaces it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Lookups(Arc<std::sync::Mutex<HashMap<String, Option<bool>>>>);
+
+impl Lookups {
+    fn get(&self, event_type: &str) -> Option<Option<bool>> {
+        self.0.lock().unwrap().get(event_type).copied()
+    }
+
+    fn set(&self, event_type: &str, found: Option<bool>) {
+        self.0.lock().unwrap().insert(event_type.to_owned(), found);
+    }
+}
+
+/// How long a step of a push may wait, at most `cap`: never into what the
+/// push keeps to tell what it decided (`LOOKUP_RESERVE`).
+pub(crate) fn patience_before(deadline: Instant, cap: Duration) -> Duration {
+    cap.min(
+        deadline
+            .saturating_duration_since(Instant::now())
+            .saturating_sub(LOOKUP_RESERVE),
+    )
 }
 
 /// The longest a push asks the homeserver for one sender's setting.
@@ -258,36 +287,40 @@ async fn look_up(client: &Client, own: &UserId, event_type: &str, patience: Dura
 /// device's); `last_known`, what this device's rules say.
 ///
 /// Without its small sync's account data, the push asks the homeserver once,
-/// briefly and within what is left of its time; failing that, the setting
-/// last known here decides.
+/// briefly and within what is left of its time, and not again for the same
+/// push; failing that, the setting last known here decides.
 pub(crate) async fn blocked_for_push(
     rules_from: &Client,
     own_user_id: &UserId,
     sender: &UserId,
     last_known: bool,
-    push: ForPush,
+    push: &ForPush,
 ) -> bool {
     let event_type = event_type_for(sender.as_str());
     let stored = stored_entry(rules_from, &event_type).await;
     if push.current {
-        return stored.unwrap_or(false);
+        let blocked = stored.unwrap_or(false);
+        if let Some(lookups) = &push.lookups {
+            lookups.set(&event_type, Some(blocked));
+        }
+        return blocked;
     }
-    let left = push
-        .deadline
-        .saturating_duration_since(Instant::now())
-        .saturating_sub(LOOKUP_RESERVE);
-    match look_up(
-        rules_from,
-        own_user_id,
-        &event_type,
-        LOOKUP_PATIENCE.min(left),
-    )
-    .await
-    {
-        Looked::Entry(entry) => entry.blocked(),
-        Looked::Missing => false,
-        Looked::Unknown => stored.unwrap_or(last_known),
-    }
+    let found = match push.lookups.as_ref().and_then(|l| l.get(&event_type)) {
+        Some(found) => found,
+        None => {
+            let patience = patience_before(push.deadline, LOOKUP_PATIENCE);
+            let found = match look_up(rules_from, own_user_id, &event_type, patience).await {
+                Looked::Entry(entry) => Some(entry.blocked()),
+                Looked::Missing => Some(false),
+                Looked::Unknown => None,
+            };
+            if let Some(lookups) = &push.lookups {
+                lookups.set(&event_type, found);
+            }
+            found
+        }
+    };
+    found.unwrap_or_else(|| stored.unwrap_or(last_known))
 }
 
 /// A write of this device the homeserver confirmed, whose sync echo has not
@@ -1105,10 +1138,11 @@ mod tests {
         let push = ForPush {
             current: false,
             deadline: started + Duration::from_secs(2),
+            lookups: None,
         };
         for last_known in [false, true] {
             let blocked =
-                blocked_for_push(&active.client, &active.user_id, sender, last_known, push).await;
+                blocked_for_push(&active.client, &active.user_id, sender, last_known, &push).await;
             assert_eq!(blocked, last_known);
         }
         assert!(
@@ -1130,8 +1164,9 @@ mod tests {
         let late = ForPush {
             current: false,
             deadline: Instant::now() + Duration::from_millis(100),
+            lookups: None,
         };
-        assert!(blocked_for_push(&active.client, &active.user_id, sender, true, late).await);
+        assert!(blocked_for_push(&active.client, &active.user_id, sender, true, &late).await);
         assert_eq!(
             log.lock()
                 .unwrap()
@@ -1141,6 +1176,104 @@ mod tests {
                 .count(),
             2
         );
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn lookups_asked(log: &crate::account::fake::Log) -> usize {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|line| {
+                line.starts_with("GET ")
+                    && line.contains("/account_data/chat.dirac.blocked_mentions.v1.")
+            })
+            .count()
+    }
+
+    /// Connections renewed while a push's lookup waits for its answer (the
+    /// device changed networks, or nothing was heard for a while): the
+    /// lookup is not sent again over the new ones. It is asked once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lookup_is_sent_once_across_renewed_connections() {
+        let sender = matrix_sdk::ruma::user_id!("@writer:example.org");
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|request| {
+            (request.method == "GET"
+                && request
+                    .path
+                    .contains("/account_data/chat.dirac.blocked_mentions.v1."))
+            .then(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                (
+                    200,
+                    json!({ "user_id": "@writer:example.org", "blocked": true }),
+                )
+            })
+        })
+        .await;
+        let push = ForPush {
+            current: false,
+            deadline: Instant::now() + Duration::from_secs(5),
+            lookups: None,
+        };
+        let asking = blocked_for_push(&active.client, &active.user_id, sender, false, &push);
+        let renewing = async {
+            while lookups_asked(&log) == 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(active.client.http_client().renew_if_silent(Duration::ZERO));
+        };
+        let (blocked, ()) = tokio::join!(asking, renewing);
+        assert!(blocked, "the answer on the first connection decides");
+        // Anything sent again would have arrived by now.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            lookups_asked(&log),
+            1,
+            "sent again over the new connections"
+        );
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A push that judges its event twice (a kept event read again, then
+    /// the retry of what that told) asks for the sender's setting once; a
+    /// small sync that brought the account's data meanwhile goes before
+    /// what was asked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_push_asks_for_a_setting_once() {
+        let sender = matrix_sdk::ruma::user_id!("@writer:example.org");
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|request| {
+            (request.method == "GET"
+                && request
+                    .path
+                    .contains("/account_data/chat.dirac.blocked_mentions.v1."))
+            .then(|| {
+                (
+                    200,
+                    json!({ "user_id": "@writer:example.org", "blocked": true }),
+                )
+            })
+        })
+        .await;
+        let mut push = ForPush {
+            current: false,
+            deadline: Instant::now() + Duration::from_secs(5),
+            lookups: Some(Lookups::default()),
+        };
+        for _ in 0..2 {
+            assert!(blocked_for_push(&active.client, &active.user_id, sender, false, &push).await);
+        }
+        assert_eq!(lookups_asked(&log), 1);
+        // The small sync brought no entry: not blocked any more, and the
+        // next judgement of the push goes by that.
+        push.current = true;
+        assert!(!blocked_for_push(&active.client, &active.user_id, sender, true, &push).await);
+        push.current = false;
+        assert!(!blocked_for_push(&active.client, &active.user_id, sender, true, &push).await);
+        assert_eq!(lookups_asked(&log), 1);
         account.shutdown().await;
         drop((account, active));
         std::fs::remove_dir_all(dir).unwrap();

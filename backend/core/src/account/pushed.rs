@@ -74,7 +74,7 @@ use matrix_sdk::{
 };
 use matrix_sdk_ui::{
     notification_client::{
-        NotificationClient, NotificationClientTimeouts, NotificationItemsRequest,
+        AccountData, NotificationClient, NotificationClientTimeouts, NotificationItemsRequest,
         NotificationProcessSetup, NotificationStatus, RawNotificationEvent,
     },
     sync_service::State,
@@ -84,7 +84,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
-    blocked_mentions::ForPush,
+    blocked_mentions::{ForPush, Lookups},
     elsewhere::{Order, Place},
     ledger::{Judged, held_notification_was_read, notification_id_was_read, notification_judged},
     notification_text::message_text,
@@ -309,11 +309,11 @@ pub(crate) struct Pushes {
     /// The client that checks what was read of what was told
     /// (`checking_client`), made for the first check.
     checking: tokio::sync::OnceCell<Arc<NotificationClient>>,
-    /// The global account data the notification client's small syncs
-    /// brought (`fetch_fresh`).
-    data_seen: DataSeen,
     /// The pushes under way, in the order they were handed over.
     order: Arc<Order>,
+    /// What the pushes under way found out of blocked mentions, by event:
+    /// one that judges its event again asks the homeserver once.
+    lookups: Handoffs,
     read_elsewhere: broadcast::Sender<ReadElsewhere>,
     seq: AtomicU64,
     /// Events that could not be read, to judge again once they can.
@@ -374,34 +374,50 @@ pub(crate) struct Pushes {
 /// How many invitations told by a push are kept to tell again.
 const INVITES_KEPT: usize = 64;
 
-/// Counts the global account-data events the notification client's small
-/// syncs brought, from the first fetch that gave a room of its (the only way
-/// to its client) on.
+/// The pushes under way by event, each with what its lookups found
+/// (`blocked_mentions::Lookups`), and how many hand it over at once.
 #[derive(Default)]
-struct DataSeen {
-    count: Arc<AtomicU64>,
-    watched: std::sync::OnceLock<()>,
-}
+struct Handoffs(Arc<Mutex<HashMap<OwnedEventId, (usize, Lookups)>>>);
 
-impl DataSeen {
-    /// Counts from now on what `client`'s syncs bring, once.
-    fn watch(&self, client: &matrix_sdk::Client) {
-        self.watched.get_or_init(|| {
-            let count = self.count.clone();
-            client.add_event_handler(
-                move |_: Raw<matrix_sdk::ruma::events::AnyGlobalAccountDataEvent>| {
-                    count.fetch_add(1, Ordering::SeqCst);
-                    async {}
-                },
-            );
-        });
+impl Handoffs {
+    /// The event's, for as long as the guard is held.
+    fn enter(&self, id: &OwnedEventId) -> HandoffGuard {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(id.clone())
+            .or_insert_with(|| (0, Lookups::default()))
+            .0 += 1;
+        HandoffGuard {
+            map: self.0.clone(),
+            id: id.clone(),
+        }
     }
 
-    /// The count so far, once counted.
-    fn mark(&self) -> Option<u64> {
-        self.watched
-            .get()
-            .map(|()| self.count.load(Ordering::SeqCst))
+    /// What the pushes of `id` under way found, if any is.
+    fn of(&self, id: &OwnedEventId) -> Option<Lookups> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(|(_, lookups)| lookups.clone())
+    }
+}
+
+struct HandoffGuard {
+    map: Arc<Mutex<HashMap<OwnedEventId, (usize, Lookups)>>>,
+    id: OwnedEventId,
+}
+
+impl Drop for HandoffGuard {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap();
+        if let Some((count, _)) = map.get_mut(&self.id) {
+            *count -= 1;
+            if *count == 0 {
+                map.remove(&self.id);
+            }
+        }
     }
 }
 
@@ -421,8 +437,8 @@ impl Pushes {
             slot,
             client: Default::default(),
             checking: Default::default(),
-            data_seen: Default::default(),
             order: Default::default(),
+            lookups: Default::default(),
             // A clear can take down an event in each room it leaves.
             read_elsewhere: broadcast::channel(256).0,
             seq: AtomicU64::new(0),
@@ -1148,6 +1164,8 @@ impl Active {
             return failed(ErrorCode::BadRequest, "a push for an event names its room");
         };
         let place = self.pushes.order.admit(Some(room_id.clone()));
+        // What it finds out of the sender's setting holds for all of it.
+        let _handoff = self.pushes.lookups.enter(&event_id);
         if let Some(outcome) = self
             .told_already(&event_id, &room_id, &place, deadline)
             .await
@@ -1457,7 +1475,11 @@ impl Active {
                 &event,
                 info.as_deref(),
                 &rules_from,
-                Some(ForPush { current, deadline }),
+                Some(ForPush {
+                    current,
+                    deadline,
+                    lookups: self.pushes.lookups.of(id),
+                }),
             )
             .await
             .map(|now| (now, true))
@@ -2361,7 +2383,11 @@ impl Active {
             &event,
             info.as_deref(),
             &rules_from,
-            Some(ForPush { current, deadline }),
+            Some(ForPush {
+                current,
+                deadline,
+                lookups: self.pushes.lookups.of(event_id),
+            }),
         )
         .await
         {
@@ -2466,11 +2492,13 @@ impl Active {
             Ok(client) => client,
             Err(outcome) => return Fresh::Failed(outcome),
         };
-        // Whether this fetch's small sync brings the account's data: a room
-        // it did not have, or account data counted meanwhile.
-        let had_room = client.get_room(room_id).is_some();
-        let seen = self.pushes.data_seen.mark();
-        let fetched = match client.get_notification(room_id, event_id).await {
+        // Whether this fetch's own small sync brought the account's data as
+        // the homeserver has it now: told by the SDK from within that sync,
+        // never inferred from a room new to the client or another fetch's.
+        let (fetched, account_data) = client
+            .get_notification_noting_account_data(room_id, event_id)
+            .await;
+        let fetched = match fetched {
             Ok(NotificationStatus::Event(item)) => match item.raw_event {
                 RawNotificationEvent::Timeline(raw) => Some((raw, item.encryption_info)),
                 RawNotificationEvent::Invite(raw) => return Fresh::Invite(raw),
@@ -2527,14 +2555,7 @@ impl Active {
             return Fresh::Failed(failed(ErrorCode::NotFound, "the room is not known"));
         };
         let fresh = client.get_room(room_id);
-        if let Some(fresh) = &fresh {
-            self.pushes.data_seen.watch(&fresh.client());
-        }
-        let current = fresh.is_some()
-            && (!had_room
-                || seen.is_some_and(|seen| {
-                    self.pushes.data_seen.mark().is_some_and(|now| now > seen)
-                }));
+        let current = fresh.is_some() && account_data == AccountData::Current;
         Fresh::Event {
             raw,
             info,
@@ -2964,6 +2985,7 @@ async fn read_again(active: &Arc<Active>, kept: &Kept, by: Option<Instant>) -> R
         Some(ForPush {
             current,
             deadline: fetched_by,
+            lookups: active.pushes.lookups.of(&kept.event_id),
         }),
     )
     .await
@@ -5102,6 +5124,184 @@ mod tests {
         );
         assert_eq!(account_data_asked(&log), 1);
         assert_eq!(told.lock().unwrap().len(), 1);
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A push whose small sync brings a room new to the notification client
+    /// but none of the account's data: that proves nothing of the setting.
+    /// The sender was blocked on another device, and the homeserver says
+    /// so: the mention is told as an ordinary message (here: not).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_room_without_account_data_is_no_proof_of_the_setting() {
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": BLOCK_ROOM })))
+            } else if path.ends_with("/sync") && received.body["conn_id"] == "notifications" {
+                Some((
+                    200,
+                    json!({
+                        "pos": "1",
+                        "rooms": { BLOCK_ROOM: { "initial": true, "timeline": [pushed_message("$mention", true)] } },
+                    }),
+                ))
+            } else if path.ends_with("/sync") {
+                Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
+            } else if received.method == "GET" && path.contains("/context/") {
+                let id = path.rsplit('/').next().unwrap().replace("%24", "$");
+                Some((
+                    200,
+                    json!({
+                        "event": pushed_message(&id, true),
+                        "events_before": [], "events_after": [], "state": [],
+                    }),
+                ))
+            } else if received.method == "GET"
+                && path.contains("/account_data/chat.dirac.blocked_mentions.v1.")
+            {
+                Some((200, json!({ "user_id": BLOCK_WRITER, "blocked": true })))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room_id = room_id!("!hall:example.org");
+        active.client.join_room_by_id(room_id).await.unwrap();
+        let (_notifier, told) = notifier(&active);
+
+        let outcome = active
+            .handle_push(
+                &pushed(BLOCK_ROOM, "$mention"),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
+        assert_eq!(
+            outcome,
+            PushOutcome::Nothing,
+            "told: {:?}",
+            told.lock().unwrap()
+        );
+        assert_eq!(account_data_asked(&log), 1);
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two pushes at once: the first one's small sync brings the account's
+    /// data, the second one's, sent after it, fails. The sender was blocked
+    /// on another device between the two: the second push does not go by
+    /// what the first one's sync brought, and its mention is told as an
+    /// ordinary message (here: not).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_overlapping_push_s_data_does_not_count_for_a_failed_sync() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        let key = super::super::blocked_mentions::event_type_for(BLOCK_WRITER);
+        let syncs = Arc::new(AtomicUsize::new(0));
+        let blocked = Arc::new(AtomicBool::new(false));
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in({
+            let (syncs, blocked) = (syncs.clone(), blocked.clone());
+            move |received| {
+                let path = received.path.as_str();
+                if received.method == "POST" && path.contains("/join") {
+                    Some((200, json!({ "room_id": BLOCK_ROOM })))
+                } else if path.ends_with("/sync") && received.body["conn_id"] == "notifications" {
+                    let n = syncs.fetch_add(1, Ordering::SeqCst);
+                    if n >= 2 {
+                        return Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })));
+                    }
+                    let id = if n == 0 { "$warm" } else { "$first" };
+                    // The second push is under way while the first one's
+                    // sync waits for this answer.
+                    if n == 1 {
+                        std::thread::sleep(Duration::from_millis(400));
+                    }
+                    let entry = json!({ "user_id": BLOCK_WRITER, "blocked": false });
+                    let answer = json!({
+                        "pos": "1",
+                        "rooms": { BLOCK_ROOM: { "initial": true, "timeline": [pushed_message(id, true)] } },
+                        "extensions": { "account_data": { "global": [
+                            { "type": key, "content": entry },
+                        ] } },
+                    });
+                    // Blocked elsewhere right after this answer.
+                    if n == 1 {
+                        blocked.store(true, Ordering::SeqCst);
+                    }
+                    Some((200, answer))
+                } else if path.ends_with("/sync") {
+                    Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
+                } else if received.method == "GET" && path.contains("/context/") {
+                    let id = path.rsplit('/').next().unwrap().replace("%24", "$");
+                    Some((
+                        200,
+                        json!({
+                            "event": pushed_message(&id, true),
+                            "events_before": [], "events_after": [], "state": [],
+                        }),
+                    ))
+                } else if received.method == "GET" && path.contains("/event/") {
+                    let id = path.rsplit('/').next().unwrap().replace("%24", "$");
+                    Some((200, pushed_message(&id, true)))
+                } else if received.method == "GET"
+                    && path.contains("/account_data/chat.dirac.blocked_mentions.v1.")
+                {
+                    let blocked = blocked.load(Ordering::SeqCst);
+                    Some((200, json!({ "user_id": BLOCK_WRITER, "blocked": blocked })))
+                } else {
+                    None
+                }
+            }
+        })
+        .await;
+        let room_id = room_id!("!hall:example.org");
+        active.client.join_room_by_id(room_id).await.unwrap();
+        let (_notifier, told) = notifier(&active);
+
+        // The notification client knows the room from an earlier push.
+        let outcome = active
+            .handle_push(
+                &pushed(BLOCK_ROOM, "$warm"),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
+        assert_eq!(outcome, PushOutcome::Notified);
+
+        let first = {
+            let active = active.clone();
+            tokio::spawn(async move {
+                active
+                    .handle_push(
+                        &pushed(BLOCK_ROOM, "$first"),
+                        Instant::now() + Duration::from_secs(10),
+                    )
+                    .await
+            })
+        };
+        while syncs.load(Ordering::SeqCst) < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let second = active
+            .handle_push(
+                &pushed(BLOCK_ROOM, "$second"),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
+        assert_eq!(first.await.unwrap(), PushOutcome::Notified);
+        assert_eq!(
+            second,
+            PushOutcome::Nothing,
+            "told: {:?}",
+            told.lock().unwrap()
+        );
+        assert!(
+            syncs.load(Ordering::SeqCst) >= 3,
+            "the second push's sync was sent"
+        );
+        assert_eq!(account_data_asked(&log), 1, "asked by the second push only");
 
         account.shutdown().await;
         drop((account, active));

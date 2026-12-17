@@ -1157,7 +1157,8 @@ const cases = async (holder, sender) => {
       );
       const took = Date.now() - sent;
       assert.match(stalledShown, /channel=messages_mentions/);
-      assert.ok(stalling.counted.stalled > 0, 'the setting was not asked for');
+      // Asked once: not again over connections renewed while it waits.
+      assert.equal(stalling.counted.stalled, 1, 'the setting was not asked for once');
       assert.ok(took < 30_000, `the push waited for the setting: ${took} ms`);
       passed(
         `blocked mention: a setting that does not answer holds nothing up (${Math.round(
