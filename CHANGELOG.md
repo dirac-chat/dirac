@@ -5,6 +5,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - Spaces pinned to the rail are now kept in your account, so they are pinned on every device. Spaces you had already pinned on a device are added to the account's.
+- On phones, the drawer of the + at the end of the rail no longer lists Add Account among the things you add to the selected account: those now stand together in a card, and Add Account is a button of its own below it.
 
 ## [v2.0.0-alpha.9] - 2026-12-17
 

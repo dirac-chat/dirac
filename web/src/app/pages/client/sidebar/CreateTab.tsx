@@ -1,5 +1,17 @@
 import React, { MouseEventHandler, ReactNode, useState } from 'react';
-import { Avatar, Box, color, config, Icon, Icons, Menu, RectCords, Text, toRem } from 'folds';
+import {
+  Avatar,
+  Box,
+  Button,
+  color,
+  config,
+  Icon,
+  Icons,
+  Menu,
+  RectCords,
+  Text,
+  toRem,
+} from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { getAddAccountPath } from '../../auth/addAccountPath';
@@ -46,8 +58,8 @@ type CreateTabProps = {
   account?: string;
   /**
    * The one "+" at the end of a phone's rail: its drawer starts with the
-   * accounts' pictures (with two or more), the open one chosen, and ends
-   * with Add Account.
+   * accounts' pictures (with two or more), the open one chosen, above what
+   * can be added to it; Add Account is a button of its own below.
    */
   choices?: AddChoice[];
 };
@@ -110,129 +122,142 @@ export function CreateTab({ account: fixed, choices }: CreateTabProps = {}) {
   };
 
   const shownChoice = chosen ?? open;
+  const options = (
+    <>
+      {choices && choices.length > 1 && (
+        <Box direction="Column" gap="200" style={{ padding: config.space.S300 }}>
+          <Text size="L400">
+            Add to {choices.find((choice) => choice.account === shownChoice)?.name}
+          </Text>
+          <Box gap="300" wrap="Wrap" role="radiogroup" aria-label="Account">
+            {choices.map((choice) => (
+              <button
+                key={choice.account}
+                type="button"
+                role="radio"
+                aria-checked={choice.account === shownChoice}
+                aria-label={choice.name}
+                onClick={() => setChosen(choice.account)}
+                style={{
+                  position: 'relative',
+                  flexShrink: 0,
+                  width: toRem(44),
+                  height: toRem(44),
+                  padding: 0,
+                  border: 'none',
+                  borderRadius: config.radii.R400,
+                  overflow: 'hidden',
+                  background: 'none',
+                  outline:
+                    choice.account === shownChoice
+                      ? `${config.borderWidth.B600} solid ${color.Primary.Main}`
+                      : 'none',
+                  outlineOffset: toRem(2),
+                  opacity: choice.account === shownChoice ? 1 : 0.6,
+                }}
+              >
+                <Avatar radii="400" style={{ position: 'relative', width: '100%', height: '100%' }}>
+                  {choice.picture}
+                </Avatar>
+              </button>
+            ))}
+          </Box>
+        </Box>
+      )}
+      <SequenceCard
+        style={{ padding: config.space.S300 }}
+        variant={choices ? 'SurfaceVariant' : 'Surface'}
+        direction="Column"
+        gap="100"
+        radii="0"
+        as="button"
+        type="button"
+        onClick={handleCreateSpace}
+      >
+        <SettingTile before={<Icon size="400" src={Icons.Space} />}>
+          <Text size="H6">Create Space</Text>
+          <Text size="T300" priority="300">
+            Build a space for your community.
+          </Text>
+        </SettingTile>
+      </SequenceCard>
+      <SequenceCard
+        style={{ padding: config.space.S300 }}
+        variant={choices ? 'SurfaceVariant' : 'Surface'}
+        direction="Column"
+        gap="100"
+        radii="0"
+        as="button"
+        type="button"
+        onClick={handleJoinWithAddress}
+      >
+        <SettingTile before={<Icon size="400" src={Icons.Link} />}>
+          <Text size="H6">Join with Address</Text>
+          <Text size="T300" priority="300">
+            Become a part of existing community.
+          </Text>
+        </SettingTile>
+      </SequenceCard>
+      <SequenceCard
+        style={{ padding: config.space.S300 }}
+        variant={choices ? 'SurfaceVariant' : 'Surface'}
+        direction="Column"
+        gap="100"
+        radii="0"
+        as="button"
+        type="button"
+        onClick={handleExplore}
+        data-testid="explore-tab"
+      >
+        <SettingTile before={<Icon size="400" src={Icons.Explore} />}>
+          <Text size="H6">Explore Community</Text>
+          <Text size="T300" priority="300">
+            Find public spaces and rooms to join.
+          </Text>
+        </SettingTile>
+      </SequenceCard>
+    </>
+  );
   const menu = (
     <Menu style={mobileMenu ? { width: '100%' } : undefined}>
-      <Box direction="Column">
-        {choices && choices.length > 1 && (
+      {choices ? (
+        // What is added to the account picked stands together in one card;
+        // another account is added to none of them, so it stands outside.
+        <Box
+          direction="Column"
+          gap="400"
+          style={{ padding: `${config.space.S200} ${config.space.S300}` }}
+        >
           <Box
             direction="Column"
-            gap="200"
-            style={{ padding: `${config.space.S200} ${config.space.S300}` }}
+            data-testid="add-to-account"
+            style={{
+              backgroundColor: color.SurfaceVariant.Container,
+              borderRadius: config.radii.R500,
+              overflow: 'hidden',
+            }}
           >
-            <Text size="L400">
-              Add to {choices.find((choice) => choice.account === shownChoice)?.name}
-            </Text>
-            <Box gap="300" wrap="Wrap" role="radiogroup" aria-label="Account">
-              {choices.map((choice) => (
-                <button
-                  key={choice.account}
-                  type="button"
-                  role="radio"
-                  aria-checked={choice.account === shownChoice}
-                  aria-label={choice.name}
-                  onClick={() => setChosen(choice.account)}
-                  style={{
-                    position: 'relative',
-                    flexShrink: 0,
-                    width: toRem(44),
-                    height: toRem(44),
-                    padding: 0,
-                    border: 'none',
-                    borderRadius: config.radii.R400,
-                    overflow: 'hidden',
-                    background: 'none',
-                    outline:
-                      choice.account === shownChoice
-                        ? `${config.borderWidth.B600} solid ${color.Primary.Main}`
-                        : 'none',
-                    outlineOffset: toRem(2),
-                    opacity: choice.account === shownChoice ? 1 : 0.6,
-                  }}
-                >
-                  <Avatar
-                    radii="400"
-                    style={{ position: 'relative', width: '100%', height: '100%' }}
-                  >
-                    {choice.picture}
-                  </Avatar>
-                </button>
-              ))}
-            </Box>
+            {options}
           </Box>
-        )}
-        <SequenceCard
-          style={{ padding: config.space.S300 }}
-          variant="Surface"
-          direction="Column"
-          gap="100"
-          radii="0"
-          as="button"
-          type="button"
-          onClick={handleCreateSpace}
-        >
-          <SettingTile before={<Icon size="400" src={Icons.Space} />}>
-            <Text size="H6">Create Space</Text>
-            <Text size="T300" priority="300">
-              Build a space for your community.
-            </Text>
-          </SettingTile>
-        </SequenceCard>
-        <SequenceCard
-          style={{ padding: config.space.S300 }}
-          variant="Surface"
-          direction="Column"
-          gap="100"
-          radii="0"
-          as="button"
-          type="button"
-          onClick={handleJoinWithAddress}
-        >
-          <SettingTile before={<Icon size="400" src={Icons.Link} />}>
-            <Text size="H6">Join with Address</Text>
-            <Text size="T300" priority="300">
-              Become a part of existing community.
-            </Text>
-          </SettingTile>
-        </SequenceCard>
-        <SequenceCard
-          style={{ padding: config.space.S300 }}
-          variant="Surface"
-          direction="Column"
-          gap="100"
-          radii="0"
-          as="button"
-          type="button"
-          onClick={handleExplore}
-          data-testid="explore-tab"
-        >
-          <SettingTile before={<Icon size="400" src={Icons.Explore} />}>
-            <Text size="H6">Explore Community</Text>
-            <Text size="T300" priority="300">
-              Find public spaces and rooms to join.
-            </Text>
-          </SettingTile>
-        </SequenceCard>
-        {choices && (
-          <SequenceCard
-            style={{ padding: config.space.S300 }}
-            variant="Surface"
-            direction="Column"
-            gap="100"
-            radii="0"
+          <Button
             as={Link}
             to={getAddAccountPath(location)}
             onClick={() => setMenuCords(undefined)}
+            variant="Secondary"
+            fill="Soft"
+            size="500"
+            radii="400"
+            before={<Icon size="200" src={Icons.UserPlus} />}
             data-testid="add-account-tab"
           >
-            <SettingTile before={<Icon size="400" src={Icons.UserPlus} />}>
-              <Text size="H6">Add Account</Text>
-              <Text size="T300" priority="300">
-                Sign in to another account.
-              </Text>
-            </SettingTile>
-          </SequenceCard>
-        )}
-      </Box>
+            <Text as="span" size="B500">
+              Add Account
+            </Text>
+          </Button>
+        </Box>
+      ) : (
+        <Box direction="Column">{options}</Box>
+      )}
     </Menu>
   );
 

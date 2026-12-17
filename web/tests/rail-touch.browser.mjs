@@ -582,6 +582,19 @@ const run = async (page) => {
   const openName = await page.getByRole('radio', { checked: true }).getAttribute('aria-label');
   assert.ok(openName, 'an account picture has no name');
   await page.getByText(`Add to ${openName}`).waitFor(PATIENCE);
+  // Add Account adds to none of the accounts: it stands outside their card.
+  const card = await page.getByTestId('add-to-account').boundingBox();
+  const addAccount = await page.getByTestId('add-account-tab').boundingBox();
+  assert.ok(card && addAccount);
+  assert.ok(addAccount.y >= card.y + card.height + 8, 'Add Account stands with the account');
+  assert.ok(addAccount.height >= 44, 'Add Account is too small to tap');
+  if (captures) {
+    for (const scheme of /** @type {const} */ (['light', 'dark'])) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${captures}/add-drawer-${scheme}.png` });
+    }
+  }
   const otherChoice = page.getByRole('radio', { checked: false });
   const otherName = await otherChoice.getAttribute('aria-label');
   assert.ok(otherName && otherName !== openName, 'the account pictures have no names of their own');
