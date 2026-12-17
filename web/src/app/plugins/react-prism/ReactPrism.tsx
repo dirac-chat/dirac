@@ -11,7 +11,7 @@ import React, {
 
 import Prism from 'prismjs';
 import { NotificationText } from '../../components/NotificationText';
-import { createPrismLoader } from './prismLoader';
+import { createPrismLoader, isPrismLanguageLoaded } from './prismLoader';
 
 import './ReactPrism.css';
 // using classNames .dark-theme and .light-theme from ReactPrism.css
@@ -43,10 +43,9 @@ export default function ReactPrism({
     const el = codeRef.current;
     if (!el) return undefined;
     const lang = getElementLanguage(el);
-    if (!lang || lang === 'none' || Prism.languages[lang]) {
-      Prism.highlightElement(el);
-      return undefined;
-    }
+    const known = !lang || lang === 'none' || Prism.languages[lang];
+    if (known) Prism.highlightElement(el);
+    if (!lang || lang === 'none' || isPrismLanguageLoaded(lang)) return undefined;
     let cancelled = false;
     loadPrismLanguage(lang).then(() => {
       if (!cancelled && codeRef.current) Prism.highlightElement(codeRef.current);
@@ -72,10 +71,10 @@ export function NotificationPrism({
   highlightRegex?: RegExp;
 }) {
   const language = codeProps.className?.replace(/^language-/, '') ?? '';
-  const [, setGrammarReady] = useState(0);
+  const [grammarReady, setGrammarReady] = useState(0);
 
   useEffect(() => {
-    if (!language || Prism.languages[language]) return undefined;
+    if (!language || isPrismLanguageLoaded(language)) return undefined;
     let cancelled = false;
     loadPrismLanguage(language).then((loaded) => {
       if (!cancelled && loaded) setGrammarReady((n) => n + 1);
@@ -101,7 +100,9 @@ export function NotificationPrism({
           />
         ) : undefined,
     });
-  }, [code, grammar, language, renderText, highlightRegex]);
+    // `grammarReady`: the extras of a grammar may change it in place.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, grammar, grammarReady, language, renderText, highlightRegex]);
 
   return <code {...codeProps}>{content}</code>;
 }

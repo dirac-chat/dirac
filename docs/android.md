@@ -86,7 +86,7 @@ The script is idempotent, accepts Windows and Unix line endings, and fails with 
 | `icons` | Launcher icons only |
 | `share` | Share intent filters only; the first argument is the manifest path |
 
-The scripts `prepare-android-manifest.sh`, `patch-android-activity.sh`, `prepare-android-icons.sh` and `inject-share-intent.sh` are thin wrappers that call the same script with one mode.
+The scripts `prepare-android-manifest.sh` and `prepare-android-icons.sh` are thin wrappers that call the same script with one mode.
 
 | Patch | Why |
 | --- | --- |
