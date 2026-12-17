@@ -26,7 +26,9 @@ use sha2::{Digest, Sha256};
 use super::tokio;
 use super::*;
 
-static BLOCKED_MENTIONS_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The accounts these tests sign in as, one each, which no other test
+/// uses (README): the first test's, then the second's.
+const BLOCKED_MENTIONS_ACCOUNTS: std::ops::Range<usize> = 83..85;
 
 fn blocked_key(user_id: &str) -> String {
     let digest = Sha256::digest(user_id.as_bytes());
@@ -77,17 +79,11 @@ async fn blocked_mentions_hold_everywhere_and_sync_across_devices() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 3, "this test needs three accounts");
-    let _turn = (accounts.len() < 18).then(|| BLOCKED_MENTIONS_TURN.lock());
-    let _turn = match _turn {
-        Some(fut) => Some(fut.await),
-        None => None,
-    };
-    let me_account = if accounts.len() >= 18 {
-        &accounts[16]
-    } else {
-        &accounts[0]
-    };
+    assert!(
+        accounts.len() >= BLOCKED_MENTIONS_ACCOUNTS.end,
+        "these tests need accounts {BLOCKED_MENTIONS_ACCOUNTS:?}"
+    );
+    let me_account = &accounts[BLOCKED_MENTIONS_ACCOUNTS.start];
 
     let dir1 = data_dir("blocked-mentions-1");
     let dir2 = data_dir("blocked-mentions-2");
@@ -882,17 +878,11 @@ async fn blocked_mentions_unloaded_gap_uses_notification_list_and_keeps_badge_on
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 3, "this test needs three accounts");
-    let _turn = (accounts.len() < 18).then(|| BLOCKED_MENTIONS_TURN.lock());
-    let _turn = match _turn {
-        Some(fut) => Some(fut.await),
-        None => None,
-    };
-    let me_account = if accounts.len() >= 18 {
-        &accounts[17]
-    } else {
-        &accounts[0]
-    };
+    assert!(
+        accounts.len() >= BLOCKED_MENTIONS_ACCOUNTS.end,
+        "these tests need accounts {BLOCKED_MENTIONS_ACCOUNTS:?}"
+    );
+    let me_account = &accounts[BLOCKED_MENTIONS_ACCOUNTS.start + 1];
 
     let dir_setup = data_dir("blocked-gap-setup");
     let dir_fresh = data_dir("blocked-gap-fresh");
