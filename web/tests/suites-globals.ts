@@ -68,6 +68,7 @@ declare global {
      * message-details suite.
      */
     calledFrames: boolean[];
+    contextHits: (string | null)[];
     copies: any;
     deletionWaits: any;
     done: any;

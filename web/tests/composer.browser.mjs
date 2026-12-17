@@ -1419,6 +1419,18 @@ const run = async (page) => {
       'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
   });
   await phone.addInitScript(holdScript);
+  // Which message each right-click reached (see `phoneMenu`).
+  await phone.addInitScript(() => {
+    window.contextHits = [];
+    window.addEventListener(
+      'contextmenu',
+      (event) => {
+        const row = event.target instanceof Element && event.target.closest('[data-message-id]');
+        window.contextHits.push(row ? row.getAttribute('data-message-id') : null);
+      },
+      true
+    );
+  });
   const mobile = await phone.newPage();
   await keepLinkPreviewsOff(mobile);
   phonePage = mobile;
@@ -1451,6 +1463,43 @@ const run = async (page) => {
     .waitFor(PATIENCE);
   const mobileComposer = mobile.locator('[data-editable-name="RoomInput"]');
   const editingShown = mobile.getByText('Editing Message', { exact: true });
+  // A message's touch actions, opened as a person opens them: the row is
+  // brought into view first (until the view goes back, the timeline mounts
+  // only the newest rows, and a change of the window's size can leave a row
+  // out), the right-click waits until the row has stopped moving, and one
+  // that the moving view gave to another row is made again.
+  const phoneMenu = async (row, action) => {
+    await eventually(
+      async () => {
+        if (await row.count()) return true;
+        await mobileTimeline.hover();
+        await mobile.mouse.wheel(0, -600);
+        return undefined;
+      },
+      { timeout: 60_000, every: 300 }
+    );
+    const id = await row.getAttribute('data-message-id');
+    for (let attempt = 1; ; attempt += 1) {
+      await row.scrollIntoViewIfNeeded(PATIENCE);
+      let last;
+      await eventually(
+        async () => {
+          const box = JSON.stringify(await row.boundingBox());
+          const still = box === last;
+          last = box;
+          return still || undefined;
+        },
+        { timeout: 30_000, every: 200 }
+      );
+      const before = await mobile.evaluate(() => window.contextHits.length);
+      await row.click({ button: 'right', ...PATIENCE });
+      const hits = await mobile.evaluate((count) => window.contextHits.slice(count), before);
+      if (hits.includes(id)) break;
+      assert.ok(attempt < 3, `right-clicks meant for ${id} reached ${JSON.stringify(hits)}`);
+      console.log(`note: a right-click meant for ${id} reached ${JSON.stringify(hits)}; again`);
+    }
+    await mobile.getByText(action, { exact: true }).click(PATIENCE);
+  };
 
   // A message deleted while it is being edited ends the edit, and the user
   // is told why.
@@ -1542,8 +1591,7 @@ const run = async (page) => {
   await mobile.setViewportSize({ width: 1100, height: 800 });
   const mobileQuote = mobile.getByRole('button', { name: 'Cancel reply' });
   const mobileThreadRoot = mobileTimeline.locator(`[data-message-id="${asked}"]`);
-  await mobileThreadRoot.click({ button: 'right', ...PATIENCE });
-  await mobile.getByText('Reply in Thread', { exact: true }).click(PATIENCE);
+  await phoneMenu(mobileThreadRoot, 'Reply in Thread');
   await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
   const shareOnPhone = (text) =>
     mobile.evaluate(
@@ -1558,8 +1606,7 @@ const run = async (page) => {
   await mobile.keyboard.type(mobileDraft);
   // ArrowUp only starts an edit from an empty composer. Pick the message
   // from its touch actions instead when there is a draft.
-  await farRow.click({ button: 'right', ...PATIENCE });
-  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
+  await phoneMenu(farRow, 'Edit Message');
   await editingShown.waitFor(PATIENCE);
   const stickerWhileEditing = await nextSent(async () => {
     await mobile.getByRole('button', { name: 'Stickers', exact: true }).click();
@@ -1574,8 +1621,7 @@ const run = async (page) => {
   await cancelEditing.click();
   await eventually(async () => (await mobileComposer.innerText()).includes(queuedShare));
   await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
-  await farRow.click({ button: 'right', ...PATIENCE });
-  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
+  await phoneMenu(farRow, 'Edit Message');
   await editingShown.waitFor(PATIENCE);
   await mobileComposer.click();
   await mobile.evaluate(() => window.held.add('event.raw'));
@@ -1623,15 +1669,13 @@ const run = async (page) => {
   assert.ok(!(await mobileComposer.innerText()).includes('and plane'));
 
   // A delayed handoff must leave a newer edit and its route in place.
-  await mobileThreadRoot.click({ button: 'right', ...PATIENCE });
-  await mobile.getByText('Reply in Thread', { exact: true }).click(PATIENCE);
+  await phoneMenu(mobileThreadRoot, 'Reply in Thread');
   await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
   await mobileComposer.click();
   await mobile.keyboard.type('reply before editing');
   const editRoute = mobile.url();
   await holdPhoneSend();
-  await farRow.click({ button: 'right', ...PATIENCE });
-  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
+  await phoneMenu(farRow, 'Edit Message');
   await editingShown.waitFor(PATIENCE);
   await mobileComposer.click();
   await mobile.keyboard.press('ControlOrMeta+End');
@@ -1658,8 +1702,7 @@ const run = async (page) => {
   // keeps the reply's implicit mention, learned by the lookup.
   await mobileComposer.click();
   await mobile.keyboard.type('draft under held edit');
-  await farRow.click({ button: 'right', ...PATIENCE });
-  await mobile.getByText('Edit Message', { exact: true }).click(PATIENCE);
+  await phoneMenu(farRow, 'Edit Message');
   await editingShown.waitFor(PATIENCE);
   await mobile.evaluate(() => window.held.add('timeline.edit'));
   await mobileComposer.click();
@@ -1722,8 +1765,7 @@ const run = async (page) => {
   const precedingRoom = mobile.url();
   await workshopItem.click(PATIENCE);
   const mainRoom = mobile.url();
-  await mobileThreadRoot.click({ button: 'right', ...PATIENCE });
-  await mobile.getByText('Reply in Thread', { exact: true }).click(PATIENCE);
+  await phoneMenu(mobileThreadRoot, 'Reply in Thread');
   await mobileQuote.locator('..').getByText('which plank?').waitFor(PATIENCE);
   const touchSticker = await nextSent(async () => {
     await mobile.getByRole('button', { name: 'Stickers', exact: true }).click();
