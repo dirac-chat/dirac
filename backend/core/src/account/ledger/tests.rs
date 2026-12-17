@@ -1832,6 +1832,47 @@ async fn r4_a_read_the_homeserver_refuses_is_taken_back() {
     }
 }
 
+/// Mark as Read refused while the room is being counted: that count does
+/// not publish the room read with its unread mark back. It shows what it
+/// showed, without waiting for another count.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_refused_during_a_count_is_not_published() {
+    for split in [true, false] {
+        let mut lab = Lab::new().await;
+        lab.split(split);
+        let messages: Vec<Value> = ["$one", "$two", "$three"]
+            .into_iter()
+            .map(|id| lab.message(id))
+            .collect();
+        lab.sync(messages, (3, 0)).await;
+        lab.sample("$three", Some((3, 0)), json!({}), vec![]).await;
+        lab.marked(&[true]).await;
+        let shown = |lab: &Lab, counting: &Counting| {
+            let unread = super::as_unread(&lab.rules, &lab.room(), counting);
+            (unread.messages, unread.marked_unread)
+        };
+        assert_eq!(shown(&lab, &lab.count().await), (3, true));
+
+        let mark = lab.book.mark_here(&lab.room(), false);
+        let here = lab.read_here(Scope::All, "$three").await;
+        assert_eq!(shown(&lab, &lab.count().await), (0, false));
+        let hold = Arc::new(Hold::default());
+        *lab.book.hold.lock().unwrap() = Some(hold.clone());
+        let book = lab.book.clone();
+        let room = lab.room();
+        let rules = lab.rules.clone();
+        let counting = tokio::spawn(async move { book.count(&room, &rules).await });
+        hold.reached.notified().await;
+        drop(here);
+        drop(mark);
+        hold.go.notify_one();
+        let counting = counting.await.unwrap();
+        assert_eq!(shown(&lab, &counting), (3, true), "split {split}");
+        let published = lab.book.published(&lab.room_id).unwrap();
+        assert_eq!(shown(&lab, &published), (3, true), "split {split}");
+    }
+}
+
 /// A thread read here to its newest reply takes what the homeserver counted
 /// of it with it at once, and nothing of the room's own timeline.
 #[tokio::test]

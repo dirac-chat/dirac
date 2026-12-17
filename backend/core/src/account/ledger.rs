@@ -2272,10 +2272,21 @@ impl Book {
             return Counting::pending(kind_now().await, rules);
         }
         let server_read = self.server_read(room_id);
-        let Some(mut counting) = self
+        let mut counted = self
             .count_into(room, rules, &mut memory, &server_read)
-            .await
-        else {
+            .await;
+        // A read made here that was refused while the room was counted is
+        // taken back at once: counted again, so that what it cleared is not
+        // published with it gone.
+        for _ in 0..2 {
+            if counted.is_none() || self.own.of(room_id).refused <= memory.own_refused {
+                break;
+            }
+            counted = self
+                .count_into(room, rules, &mut memory, &server_read)
+                .await;
+        }
+        let Some(mut counting) = counted else {
             // Nothing to count from (the event cache could not be opened):
             // what was published stays.
             drop(applied);
