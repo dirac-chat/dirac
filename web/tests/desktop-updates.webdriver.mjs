@@ -182,6 +182,33 @@ const silentLooks = async (times) => {
   assert.deepEqual(answersUp(), [], 'a look of the app itself shows something');
 };
 const passed = (what) => console.log(`ok: ${what}`);
+/** The rail's update tile: its state and screen reader name, or none. */
+const tile = () =>
+  js(
+    `const t = document.querySelector('[data-testid="update-tab"]');
+     return t ? [t.dataset.state, t.getAttribute('aria-label')] : null;`
+  );
+const tileSays = (state, label) =>
+  eventually(
+    async () => {
+      const seen = await tile();
+      return state === null
+        ? seen === null || undefined
+        : (seen?.[0] === state && seen[1] === label) || undefined;
+    },
+    { ...PATIENCE, what: `the rail's update tile ${state}` }
+  );
+const READY = 'Update Ready. Dirac 99.0.0 · Click to install';
+const RESTART_TILE = 'Restart to Update. Dirac 99.0.0 is installed · Click to restart';
+/** Reloads the page, as a deployment or the user would: the tile is read afresh. */
+const reload = async () => {
+  await js('window.__notReloaded = true; setTimeout(() => location.reload(), 0)');
+  await eventually(async () => (await js('return window.__notReloaded ?? null')) === null, {
+    ...PATIENCE,
+    what: 'the reload',
+  });
+};
+const signedIn = !!(homeserver && account);
 
 const signIn = async (server, { user, password }) => {
   const find = (css) =>
@@ -342,6 +369,31 @@ try {
     await ui.answer(AVAILABLE, false);
     await says(install('99.0.0'), true);
     passed('the button in Settings does as the menu item');
+
+    // The tile under Settings at the top of the rail: there from the page's
+    // load (a reload, which also closes Settings), named by the version, and
+    // a click does what the menu item does.
+    await reload();
+    await tileSays('available', READY);
+    feed.hold('feed');
+    await js(`document.querySelector('[data-testid="update-tab"]').click()`);
+    await itemSays(CHECKING, false);
+    feed.release();
+    await ui.box(AVAILABLE);
+    await ui.answer(AVAILABLE, false);
+    await tileSays('available', READY);
+    // Gone once a look finds nothing newer, back as soon as one finds it.
+    feed.offer = '0.0.1';
+    await choose(install('99.0.0'));
+    await ui.box(UP_TO_DATE);
+    await ui.answer(UP_TO_DATE, true);
+    await tileSays(null);
+    feed.offer = '99.0.0';
+    await choose(CHECK);
+    await ui.box(AVAILABLE);
+    await ui.answer(AVAILABLE, false);
+    await tileSays('available', READY);
+    passed('the tile on the rail shows the update and does as the menu item');
   }
 
   // One that its publisher did not sign is not installed.
@@ -372,6 +424,7 @@ try {
   await ui.box(AVAILABLE);
   await ui.answer(AVAILABLE, true);
   await itemSays(DOWNLOADING, false);
+  if (signedIn) await tileSays('downloading', 'Updating. Downloading Dirac 99.0.0');
   feed.release();
   await ui.box(LOSES);
   await ui.answer(LOSES, false);
@@ -383,11 +436,23 @@ try {
     await ui.answer(AVAILABLE, true);
   } else {
     await itemSays(RESTART, true);
+    // The tile stays, to restart into the update; so after a reload too.
+    if (signedIn) {
+      await tileSays('restart', RESTART_TILE);
+      await reload();
+      await tileSays('restart', RESTART_TILE);
+    }
     assert.ok(updated(), 'the update is not in place');
     const { looks } = feed;
     await sleep(EVERY * 1.5);
     assert.equal(feed.looks, looks, 'it looks for more with an update in place');
-    await choose(RESTART);
+    // A click on the tile restarts, as the menu item does: after the
+    // driver's answer, which the app's end would cut off.
+    if (signedIn) {
+      await js(
+        `setTimeout(() => document.querySelector('[data-testid="update-tab"]').click(), 200)`
+      );
+    } else await choose(RESTART);
   }
   passed('asks before it closes over a message that would be lost');
 

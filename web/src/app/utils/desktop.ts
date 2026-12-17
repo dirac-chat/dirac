@@ -298,12 +298,26 @@ export const setCallsDisabled = async (disabled: boolean): Promise<DesktopSettin
 
 export const restartApp = async (): Promise<void> => invoke('restart_app');
 
-/** What the desktop app's menu says of updates, and whether it can be chosen now. */
-export type UpdatesItem = { label: string; enabled: boolean };
+/**
+ * What the desktop app's menu says of updates, and whether it can be chosen
+ * now; and the update it knows of that the app does not run yet (`version`),
+ * whether that one is downloading or installed for the next start, for the
+ * tile at the top of the rail.
+ */
+export type UpdatesItem = {
+  label: string;
+  enabled: boolean;
+  version?: string | null;
+  downloading?: boolean;
+  /** That update is installed, and runs once the app restarts. */
+  restart?: boolean;
+};
 
 /**
  * Follows the menu item of the desktop app that looks for updates, for the
- * button in Settings. Never called back where the app does not update itself.
+ * button in Settings and the rail's update tile: what it is when this is
+ * called, then each change. Never called back where the app does not update
+ * itself.
  */
 export const followUpdates = (onChange: (item: UpdatesItem) => void): (() => void) => {
   if (!isDesktopApp()) return () => undefined;

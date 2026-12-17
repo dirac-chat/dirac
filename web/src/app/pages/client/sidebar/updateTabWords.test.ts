@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { builtAgo, updateTabWords } from './updateTabWords';
+import { builtAgo, desktopUpdateTile, updateTabWords } from './updateTabWords';
 
 const now = Date.UTC(2026, 11, 10, 12, 0, 0);
 const running = '2.0.0-alpha.4';
@@ -62,4 +62,64 @@ test('a build age reads in whole units, and a clock behind the build reads as ju
   assert.equal(builtAgo(now - 59 * 60_000, now), '59 minutes ago');
   assert.equal(builtAgo(now - 3_600_000, now), '1 hour ago');
   assert.equal(builtAgo(now - 49 * 3_600_000, now), '2 days ago');
+});
+
+test("the desktop app's update shows while its updater knows of one not installed", () => {
+  const chosen: string[] = [];
+  // A fake updater: what it reports, and what a click asks of it.
+  const choose = () => {
+    chosen.push('choose');
+  };
+  assert.equal(desktopUpdateTile(undefined, choose), null);
+  assert.equal(
+    desktopUpdateTile({ label: 'Check for Updates…', enabled: true, version: null }, choose),
+    null
+  );
+  // An older shell that names no version shows nothing.
+  assert.equal(desktopUpdateTile({ label: 'Install Update 2.1.0…', enabled: true }, choose), null);
+
+  const found = desktopUpdateTile(
+    { label: 'Install Update 2.1.0…', enabled: true, version: '2.1.0', downloading: false },
+    choose
+  );
+  assert.deepEqual(
+    { ...found, onClick: undefined },
+    {
+      state: 'available',
+      title: 'Update Ready',
+      detail: 'Dirac 2.1.0 · Click to install',
+      busy: false,
+      urgent: false,
+      onClick: undefined,
+    }
+  );
+  found?.onClick?.();
+  assert.deepEqual(chosen, ['choose']);
+
+  const downloading = desktopUpdateTile(
+    { label: 'Downloading Update…', enabled: false, version: '2.1.0', downloading: true },
+    choose
+  );
+  assert.equal(downloading?.state, 'downloading');
+  assert.equal(downloading?.busy, true);
+  assert.equal(downloading?.detail, 'Downloading Dirac 2.1.0');
+  assert.equal(downloading?.onClick, undefined);
+
+  // Installed for the next start: the tile stays, and a click restarts.
+  const installed = desktopUpdateTile(
+    {
+      label: 'Restart to Update',
+      enabled: true,
+      version: '2.1.0',
+      downloading: false,
+      restart: true,
+    },
+    choose
+  );
+  assert.equal(installed?.state, 'restart');
+  assert.equal(installed?.title, 'Restart to Update');
+  assert.equal(installed?.detail, 'Dirac 2.1.0 is installed · Click to restart');
+  assert.equal(installed?.busy, false);
+  installed?.onClick?.();
+  assert.deepEqual(chosen, ['choose', 'choose']);
 });

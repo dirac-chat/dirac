@@ -4,15 +4,63 @@ import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../compone
 import { reloadIntoUpdate, useBackendGone, useWebUpdateAvailable } from '../../../state/webUpdate';
 import { reloadStage, subscribeReloading } from '../../../state/updateCarry';
 import { nativeHostAvailable } from '../../../../backend/tauriTransport';
+import { UpdatesItem, chooseUpdates, followUpdates } from '../../../utils/desktop';
 import * as css from './UpdateTab.css';
 import * as tools from './RailTools.css';
-import { UpdateTabState, updateTabWords } from './updateTabWords';
+import { UpdateTileProps, desktopUpdateTile, updateTabWords } from './updateTabWords';
+
+/** The tile under Settings at the top of the rail, for either kind of update. */
+export function UpdateTile({ state, title, detail, busy, urgent, onClick }: UpdateTileProps) {
+  return (
+    <SidebarItem
+      as="button"
+      type="button"
+      data-testid="update-tab"
+      data-state={state}
+      aria-label={`${title}. ${detail}`}
+      aria-busy={busy || undefined}
+      aria-disabled={busy || undefined}
+      onClick={onClick}
+    >
+      <SidebarItemTooltip
+        tooltip={
+          <>
+            {title}
+            <Text as="span" size="T200" className={css.UpdateTooltipDetail}>
+              {detail}
+            </Text>
+          </>
+        }
+      >
+        {(triggerRef) => (
+          <SidebarAvatar
+            ref={triggerRef}
+            outlined
+            className={`${tools.Tile} ${urgent ? css.UpdateUrgentAvatar : tools.Quiet}`}
+          >
+            {busy ? (
+              <Spinner variant="Success" fill="Solid" size="300" />
+            ) : (
+              <Icon
+                className={urgent ? undefined : css.UpdateGlyph}
+                src={Icons.Download}
+                size="200"
+                filled={urgent}
+              />
+            )}
+          </SidebarAvatar>
+        )}
+      </SidebarItemTooltip>
+    </SidebarItem>
+  );
+}
 
 /**
- * The update tile at the top of the rail, under Settings: it appears once
- * a newer version of the web client is deployed, and a click reloads every tab of the app into it, keeping the open room, the search,
- * what was typed or attached, an edit and the reading position. The desktop
- * and Android apps never show it: they update through their own updaters.
+ * The web client's update: the tile appears once a newer version is
+ * deployed, and a click reloads every tab of the app into it, keeping the
+ * open room, the search, what was typed or attached, an edit and the
+ * reading position. The desktop and Android apps never show it: they update
+ * through their own updaters.
  */
 export function UpdateTab() {
   const update = useWebUpdateAvailable();
@@ -33,49 +81,34 @@ export function UpdateTab() {
   const failed = backendGone ? 'backend' : update.reloadRequired;
   const urgent = !!failed || update.assetsAvailable === false;
   const reloading = !!stage;
-  const state: UpdateTabState = stage || (urgent ? 'urgent' : 'available');
+  const state = stage || (urgent ? 'urgent' : 'available');
   const { title, detail } = updateTabWords(state, update, __APP_VERSION__, failed, now);
 
   return (
-    <SidebarItem
-      as="button"
-      type="button"
-      data-testid="update-tab"
-      data-state={state}
-      aria-label={`${title}. ${detail}`}
-      aria-busy={reloading || undefined}
-      aria-disabled={reloading || undefined}
+    <UpdateTile
+      state={state}
+      title={title}
+      detail={detail}
+      busy={reloading}
+      urgent={state === 'urgent'}
       onClick={reloadIntoUpdate}
-    >
-      <SidebarItemTooltip
-        tooltip={
-          <>
-            {title}
-            <Text as="span" size="T200" className={css.UpdateTooltipDetail}>
-              {detail}
-            </Text>
-          </>
-        }
-      >
-        {(triggerRef) => (
-          <SidebarAvatar
-            ref={triggerRef}
-            outlined
-            className={`${tools.Tile} ${state === 'urgent' ? css.UpdateUrgentAvatar : tools.Quiet}`}
-          >
-            {reloading ? (
-              <Spinner variant="Success" fill="Solid" size="300" />
-            ) : (
-              <Icon
-                className={state === 'urgent' ? undefined : css.UpdateGlyph}
-                src={Icons.Download}
-                size="200"
-                filled={state === 'urgent'}
-              />
-            )}
-          </SidebarAvatar>
-        )}
-      </SidebarItemTooltip>
-    </SidebarItem>
+    />
   );
+}
+
+const chooseDesktopUpdate = () => {
+  chooseUpdates().catch(() => undefined);
+};
+
+/**
+ * The desktop app's update (Windows, macOS, Linux): the tile shows while its
+ * updater knows of a version the app does not run yet, and a click does what
+ * the tray's item does then ("Install Update…" or "Restart to Update"). Nothing in browser tabs or on Android,
+ * where `followUpdates` hears nothing.
+ */
+export function DesktopUpdateTab() {
+  const [item, setItem] = useState<UpdatesItem>();
+  useEffect(() => followUpdates(setItem), []);
+  const tile = desktopUpdateTile(item, chooseDesktopUpdate);
+  return tile && <UpdateTile {...tile} />;
 }

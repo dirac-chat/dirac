@@ -76,6 +76,25 @@ pub(crate) struct Item {
     pub(crate) enabled: bool,
 }
 
+/// An update the app knows of that the app does not run yet, for the tile at
+/// the top of the rail: shown until a look finds none, and while an
+/// installed one waits for the restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pending {
+    pub(crate) version: String,
+    pub(crate) stage: Stage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// To be installed.
+    Available,
+    /// Being downloaded and checked.
+    Downloading,
+    /// In place, for the next start.
+    Installed,
+}
+
 /// What choosing the menu item does.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Choice {
@@ -97,6 +116,9 @@ pub(crate) struct Checks {
     installing: Option<Installing>,
     /// The update found last, as long as it is not installed.
     known: Option<String>,
+    /// The version being downloaded: a look that ends meanwhile may know a
+    /// newer one.
+    taken: Option<String>,
     /// The version the app has asked about: not asked again by itself.
     asked: Option<String>,
     /// An update the app found by itself, to be asked about once the window
@@ -119,6 +141,7 @@ impl Checks {
             open: None,
             installing: None,
             known: None,
+            taken: None,
             asked: None,
             waiting: None,
             next: now,
@@ -269,6 +292,7 @@ impl Checks {
         self.open = None;
         self.waiting = None;
         self.installing = Some(Installing::Downloading);
+        self.taken.clone_from(&self.known);
     }
 
     /// The answer was read, or the update was left for later.
@@ -279,16 +303,33 @@ impl Checks {
     /// The update was not installed after all.
     pub(crate) fn not_installed(&mut self) {
         self.installing = None;
+        self.taken = None;
     }
 
     /// The update could not be installed, which is shown.
     pub(crate) fn install_failed(&mut self) {
         self.installing = None;
+        self.taken = None;
         self.open = Some(Open::Answer);
     }
 
+    /// The update taken is in place; `taken` names it from now on.
     pub(crate) fn installed(&mut self) {
         self.installing = Some(Installing::Installed);
+    }
+
+    /// The update to show on the rail, if the app does not run it yet.
+    pub(crate) fn pending(&self) -> Option<Pending> {
+        let taken = || self.taken.as_ref().or(self.known.as_ref());
+        let (version, stage) = match self.installing {
+            Some(Installing::Installed) => (taken(), Stage::Installed),
+            Some(Installing::Downloading) => (taken(), Stage::Downloading),
+            None => (self.known.as_ref(), Stage::Available),
+        };
+        Some(Pending {
+            version: version?.clone(),
+            stage,
+        })
     }
 
     pub(crate) fn item(&self) -> Item {
@@ -325,6 +366,13 @@ mod tests {
     fn label(checks: &Checks) -> (String, bool) {
         let Item { label, enabled } = checks.item();
         (label, enabled)
+    }
+
+    fn pending(version: &str, stage: Stage) -> Option<Pending> {
+        Some(Pending {
+            version: version.to_owned(),
+            stage,
+        })
     }
 
     fn offer(version: &str, asked: bool) -> Show {
@@ -654,5 +702,54 @@ mod tests {
         assert_eq!(checks.wait(start() + EVERY * 9), None);
         assert!(!checks.begin(By::App));
         assert_eq!(checks.due(true), None);
+    }
+
+    #[test]
+    fn the_rail_shows_an_update_until_the_app_runs_it() {
+        let mut checks = checks();
+        assert_eq!(checks.pending(), None);
+        checks.begin(By::App);
+        assert_eq!(checks.pending(), None, "a look finds nothing yet");
+        checks.looked(Ok(Some("2.1.0")), start(), 0.0, true);
+        assert_eq!(checks.pending(), pending("2.1.0", Stage::Available));
+        // Left for later, and through a look that fails.
+        checks.closed();
+        asks(&mut checks, Err(()), true);
+        checks.closed();
+        assert_eq!(checks.pending(), pending("2.1.0", Stage::Available));
+        // Downloading: the version taken, even when a look ends meanwhile
+        // with a newer one.
+        assert!(checks.begin(By::App));
+        checks.download();
+        assert_eq!(checks.pending(), pending("2.1.0", Stage::Downloading));
+        checks.looked(Ok(Some("2.2.0")), start(), 0.0, true);
+        assert_eq!(checks.pending(), pending("2.1.0", Stage::Downloading));
+        // Not installed after all: the newest known, to be taken again.
+        checks.not_installed();
+        assert_eq!(checks.pending(), pending("2.2.0", Stage::Available));
+        checks.download();
+        checks.install_failed();
+        assert_eq!(checks.pending(), pending("2.2.0", Stage::Available));
+        checks.closed();
+        // In place for the next start, the version taken, through a look
+        // that ended during the download: the tile says to restart, and
+        // choosing it restarts, as the menu item does.
+        assert!(checks.begin(By::App));
+        checks.download();
+        checks.looked(Ok(Some("2.3.0")), start(), 0.0, true);
+        checks.installed();
+        assert_eq!(checks.pending(), pending("2.2.0", Stage::Installed));
+        assert_eq!(checks.choose(), Choice::Restart);
+        assert_eq!(checks.pending(), pending("2.2.0", Stage::Installed));
+    }
+
+    #[test]
+    fn the_rail_shows_nothing_once_a_look_finds_no_update() {
+        let mut checks = checks();
+        looks(&mut checks, Ok(Some("2.1.0")), start());
+        checks.closed();
+        assert_eq!(checks.pending(), pending("2.1.0", Stage::Available));
+        asks(&mut checks, Ok(None), true);
+        assert_eq!(checks.pending(), None);
     }
 }

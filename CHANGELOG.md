@@ -19,6 +19,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With the media pre-fetch on, stickers and the picture viewer's thumbnail strip now use the thumbnails already kept on your device instead of fetching them again from the homeserver.
 - The rail has no buttons at its bottom any more: Settings sits alone at its top, above your accounts, with the update button under it when the web client has a new version. Find a room is a bar over the room list (Ctrl K, or Cmd K on a Mac, still opens it), and Message Search is in the Home list after Invites, as it is in every space.
 - On Windows, an update of the desktop app no longer shows any window of the installer. After you choose Install, one small Dirac window shows the download with its progress, then the installation, and Dirac starts again by itself, in front, with your chats as they were. When the update cannot be installed, Dirac starts again as it was and says so. If Windows loses power or restarts in the middle of an update, Dirac still starts after you sign in again, on the version it had or on the new one. You see this from the update that follows this version on.
+- In the desktop app on Windows, macOS and Linux, the update button at the top of the rail also shows when a new version of the app is available, including one you left for later. It names the version, turns into a spinner while the update downloads, and once the update is installed it stays to restart Dirac into it. A click does what the tray menu's update item does.
 
 ## [v2.0.0-alpha.8] - 2026-12-15
 

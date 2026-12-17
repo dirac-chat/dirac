@@ -1,4 +1,17 @@
+import type { UpdatesItem } from '../../../utils/desktop';
+
 export type UpdateTabState = 'available' | 'urgent' | 'reloading' | 'waiting';
+
+/** What the update tile shows, and what a click on it does. */
+export type UpdateTileProps = {
+  state: UpdateTabState | 'downloading' | 'restart';
+  title: string;
+  detail: string;
+  /** Under way: a spinner, and a click does nothing. */
+  busy: boolean;
+  urgent: boolean;
+  onClick?: () => void;
+};
 
 /** The build waiting on the site, as the update monitor knows it. */
 export type WaitingBuild = { version: string | null; builtAt: number | null };
@@ -72,4 +85,45 @@ export function updateTabWords(
       return { title: 'Update Ready', detail: `${what} · Click to reload` };
     }
   }
+}
+
+/**
+ * The tile for the desktop app's updater, as it reports itself: none while it
+ * knows of no version the app does not run yet. A click asks the updater to
+ * do what its menu item does (install, or restart into the installed
+ * update), except while it downloads.
+ */
+export function desktopUpdateTile(
+  item: UpdatesItem | undefined,
+  choose: () => void
+): UpdateTileProps | null {
+  const version = item?.version;
+  if (!version) return null;
+  if (item.restart) {
+    return {
+      state: 'restart',
+      title: 'Restart to Update',
+      detail: `Dirac ${version} is installed · Click to restart`,
+      busy: false,
+      urgent: false,
+      onClick: choose,
+    };
+  }
+  if (item.downloading) {
+    return {
+      state: 'downloading',
+      title: 'Updating',
+      detail: `Downloading Dirac ${version}`,
+      busy: true,
+      urgent: false,
+    };
+  }
+  return {
+    state: 'available',
+    title: 'Update Ready',
+    detail: `Dirac ${version} · Click to install`,
+    busy: false,
+    urgent: false,
+    onClick: choose,
+  };
 }

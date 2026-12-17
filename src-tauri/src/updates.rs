@@ -19,7 +19,7 @@ use crate::{
     desktop,
     message_box::{self, Manner, Question},
     update,
-    update_checks::{By, Checks, Choice, Item, Show, EVERY},
+    update_checks::{By, Checks, Choice, Item, Pending, Show, Stage, EVERY},
 };
 
 /// The item in the tray menu, and in the app menu on macOS.
@@ -215,22 +215,45 @@ pub(crate) fn item(app: &AppHandle) -> Option<Item> {
     Some(app.try_state::<Updates>()?.checks().item())
 }
 
-/// The item for Settings, where it is a button.
-#[derive(Serialize, Clone)]
+/// The item for Settings, where it is a button, and the update not yet in
+/// place for the tile at the top of the rail.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct UpdatesItem {
     label: String,
     enabled: bool,
+    /// The version of that update.
+    version: Option<String>,
+    /// It is being downloaded.
+    downloading: bool,
+    /// It is in place, and runs once the app restarts.
+    restart: bool,
 }
 
-impl From<Item> for UpdatesItem {
-    fn from(Item { label, enabled }: Item) -> Self {
-        Self { label, enabled }
+impl UpdatesItem {
+    fn of(checks: &Checks) -> Self {
+        let Item { label, enabled } = checks.item();
+        let (version, stage) = match checks.pending() {
+            Some(Pending { version, stage }) => (Some(version), Some(stage)),
+            None => (None, None),
+        };
+        Self {
+            label,
+            enabled,
+            version,
+            downloading: stage == Some(Stage::Downloading),
+            restart: stage == Some(Stage::Installed),
+        }
     }
+}
+
+/// What the page is told, now; `None` in an app that does not update itself.
+fn shown(app: &AppHandle) -> Option<UpdatesItem> {
+    Some(UpdatesItem::of(&app.try_state::<Updates>()?.checks()))
 }
 
 #[tauri::command]
 pub fn updates_item(app: AppHandle) -> Option<UpdatesItem> {
-    item(&app).map(Into::into)
+    shown(&app)
 }
 
 #[tauri::command]
@@ -250,7 +273,9 @@ fn change<T>(app: &AppHandle, act: impl FnOnce(&mut Checks) -> T) -> T {
             return;
         };
         desktop::show_update_item(&shown_in, &item);
-        let _ = shown_in.emit(CHANGED_EVENT, UpdatesItem::from(item));
+        if let Some(shown) = shown(&shown_in) {
+            let _ = shown_in.emit(CHANGED_EVENT, shown);
+        }
     });
     done
 }
@@ -646,5 +671,61 @@ impl update::Steps for AppUpdate {
             return;
         }
         self.app.restart();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_hears_the_update_not_yet_in_place() {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let mut checks = Checks::new(start, EVERY);
+        assert_eq!(
+            serde_json::to_value(UpdatesItem::of(&checks)).unwrap(),
+            serde_json::json!({
+                "label": "Check for Updates…",
+                "enabled": true,
+                "version": null,
+                "downloading": false,
+                "restart": false,
+            })
+        );
+        checks.begin(By::App);
+        checks.looked(Ok(Some("2.1.0")), start, 0.0, true);
+        checks.closed();
+        assert_eq!(
+            serde_json::to_value(UpdatesItem::of(&checks)).unwrap(),
+            serde_json::json!({
+                "label": "Install Update 2.1.0…",
+                "enabled": true,
+                "version": "2.1.0",
+                "downloading": false,
+                "restart": false,
+            })
+        );
+        checks.download();
+        assert_eq!(
+            serde_json::to_value(UpdatesItem::of(&checks)).unwrap(),
+            serde_json::json!({
+                "label": "Downloading Update…",
+                "enabled": false,
+                "version": "2.1.0",
+                "downloading": true,
+                "restart": false,
+            })
+        );
+        checks.installed();
+        assert_eq!(
+            serde_json::to_value(UpdatesItem::of(&checks)).unwrap(),
+            serde_json::json!({
+                "label": "Restart to Update",
+                "enabled": true,
+                "version": "2.1.0",
+                "downloading": false,
+                "restart": true,
+            })
+        );
     }
 }
