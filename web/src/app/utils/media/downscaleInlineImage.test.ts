@@ -4,13 +4,22 @@ import test, { TestContext } from 'node:test';
 import {
   INLINE_DOWNSCALE_MAX_EDGE,
   INLINE_DOWNSCALE_MAX_PIXELS,
-  INLINE_PREVIEW_MAX_EDGE,
+  INLINE_PREVIEW_MAX_AREA_RATIO,
   INLINE_PREVIEW_MIN_EDGE,
-  computeDownscaledDimensions,
-  computeInlinePreviewMaxEdge,
+  computeInlinePreviewDimensions,
   downscaleInlineImage,
   isOversizedInlineImage,
+  resolveInlinePreviewBox,
 } from './downscaleInlineImage';
+import { setCanvasReadbackRoutesForTests } from './canvasReadback';
+
+// The readback check has tests of its own; here both canvas routes are
+// faithful unless a test says otherwise. Set in each test, since the test
+// runner may share this module with other files.
+const faithfulCanvas = (t: TestContext): void => {
+  setCanvasReadbackRoutesForTests({ offscreen: true, element: true });
+  t.after(() => setCanvasReadbackRoutesForTests());
+};
 
 const ascii = (text: string): Uint8Array => new TextEncoder().encode(text);
 
@@ -169,28 +178,86 @@ test('isOversizedInlineImage enforces 2048px edge and 4MP pixel thresholds', () 
   assert.equal(isOversizedInlineImage(4032, 3024), true);
 });
 
-test('computeInlinePreviewMaxEdge clamps displayMaxEdge * dpr between 1024 and 1600', () => {
-  assert.equal(INLINE_PREVIEW_MIN_EDGE, 1024);
-  assert.equal(INLINE_PREVIEW_MAX_EDGE, 1600);
-
-  assert.equal(computeInlinePreviewMaxEdge(400, 1), 1024);
-  assert.equal(computeInlinePreviewMaxEdge(400, 2), 1024);
-  assert.equal(computeInlinePreviewMaxEdge(600, 2), 1200);
-  assert.equal(computeInlinePreviewMaxEdge(700, 2), 1400);
-  assert.equal(computeInlinePreviewMaxEdge(1000, 2), 1600);
-  assert.equal(computeInlinePreviewMaxEdge(400, 3), 1200);
+test('resolveInlinePreviewBox scales the tile by the pixel ratio and rounds up', () => {
+  assert.deepEqual(resolveInlinePreviewBox(300, 400, 2), { width: 608, height: 800 });
+  assert.deepEqual(resolveInlinePreviewBox(300, 225, 1), { width: 304, height: 240 });
+  // A side not measured counts as the default edge.
+  assert.deepEqual(resolveInlinePreviewBox(undefined, undefined, 1), { width: 400, height: 400 });
+  assert.deepEqual(resolveInlinePreviewBox(0, 225, 1.5), { width: 608, height: 352 });
 });
 
-test('computeDownscaledDimensions preserves aspect ratio and caps long edge', () => {
-  assert.deepEqual(computeDownscaledDimensions(4000, 3000, 1200), { width: 1200, height: 900 });
-  assert.deepEqual(computeDownscaledDimensions(3000, 4000, 1200), { width: 900, height: 1200 });
-  assert.deepEqual(computeDownscaledDimensions(4032, 3024, 1024), { width: 1024, height: 768 });
-  assert.deepEqual(computeDownscaledDimensions(2048, 2048, 1600), { width: 1600, height: 1600 });
-  assert.deepEqual(computeDownscaledDimensions(5000, 1, 1200), { width: 1200, height: 1 });
-  assert.deepEqual(computeDownscaledDimensions(800, 600, 1024), { width: 800, height: 600 });
+test('computeInlinePreviewDimensions keeps a long edge of at least 1024 for wide photos', () => {
+  assert.equal(INLINE_PREVIEW_MIN_EDGE, 1024);
+  assert.deepEqual(computeInlinePreviewDimensions(4032, 3024, { width: 304, height: 240 }), {
+    width: 1024,
+    height: 768,
+  });
+  assert.deepEqual(computeInlinePreviewDimensions(3000, 4000, { width: 1200, height: 1600 }), {
+    width: 1200,
+    height: 1600,
+  });
+});
+
+test('computeInlinePreviewDimensions fills the tile width for tall screenshots', () => {
+  // A 1080x6000 screenshot in a 300x400 tile at 2x: "cover" shows it 600
+  // device pixels wide, so the reduced picture is at least that wide.
+  const box = resolveInlinePreviewBox(300, 400, 2);
+  const target = computeInlinePreviewDimensions(1080, 6000, box);
+  assert.ok(target);
+  assert.ok(target.width >= 600, `width ${target.width}`);
+  assert.ok(target.width >= box.width);
+  assert.ok(target.height >= box.height);
+  assert.equal(target.width, 608);
+  assert.equal(target.height, 3378);
+
+  // At 3x the reduction would keep most of the pixels: shown as it is.
+  assert.equal(
+    computeInlinePreviewDimensions(1080, 6000, resolveInlinePreviewBox(300, 400, 3)),
+    undefined
+  );
+});
+
+test('computeInlinePreviewDimensions never reduces below the tile and never enlarges', () => {
+  assert.equal(computeInlinePreviewDimensions(800, 600, { width: 1600, height: 1600 }), undefined);
+  assert.equal(computeInlinePreviewDimensions(0, 600, { width: 400, height: 400 }), undefined);
+  assert.equal(computeInlinePreviewDimensions(4000, 3000, { width: 0, height: 400 }), undefined);
+
+  const sizes = [
+    [2049, 100],
+    [100, 2049],
+    [1080, 6000],
+    [1170, 25000],
+    [4032, 3024],
+    [3024, 4032],
+    [8000, 8000],
+    [20000, 600],
+    [2560, 1600],
+  ];
+  const boxes = [
+    { width: 304, height: 240 },
+    { width: 608, height: 800 },
+    { width: 912, height: 1200 },
+    { width: 400, height: 400 },
+    { width: 1200, height: 48 },
+  ];
+  sizes.forEach(([w, h]) => {
+    boxes.forEach((box) => {
+      const target = computeInlinePreviewDimensions(w, h, box);
+      if (!target) return;
+      const label = `${w}x${h} in ${box.width}x${box.height}`;
+      assert.ok(target.width >= box.width, `width ${label}`);
+      assert.ok(target.height >= box.height, `height ${label}`);
+      assert.ok(target.width <= w && target.height <= h, `not enlarged ${label}`);
+      assert.ok(Math.max(target.width, target.height) >= INLINE_PREVIEW_MIN_EDGE, label);
+      assert.ok(target.width * target.height <= INLINE_PREVIEW_MAX_AREA_RATIO * w * h, label);
+      // Same aspect ratio, within the rounding of each side.
+      assert.ok(Math.abs(target.width * h - target.height * w) <= w + h, `aspect ${label}`);
+    });
+  });
 });
 
 test('threshold gating skips normal images, thumbnailed images, and animated images untouched', async (t) => {
+  faithfulCanvas(t);
   let bitmapCalls = 0;
   let canvasConstructed = 0;
   patchGlobal(t, 'createImageBitmap', async () => {
@@ -293,6 +360,7 @@ test('threshold gating skips normal images, thumbnailed images, and animated ima
 });
 
 test('oversized static image downscales via createImageBitmap + OffscreenCanvas with cleanup', async (t) => {
+  faithfulCanvas(t);
   const bitmapOptionsSeen: Array<ImageBitmapOptions | undefined> = [];
   let bitmapClosed = 0;
   const canvases: Array<{
@@ -375,8 +443,7 @@ test('oversized static image downscales via createImageBitmap + OffscreenCanvas 
     mimeType: 'image/jpeg',
     naturalWidth: 4032,
     naturalHeight: 3024,
-    displayMaxEdge: 400,
-    dpr: 1,
+    box: resolveInlinePreviewBox(400, 300, 1),
   });
 
   assert.equal(result.downscaled, true);
@@ -399,6 +466,7 @@ test('oversized static image downscales via createImageBitmap + OffscreenCanvas 
 });
 
 test('portrait oversized PNG preserves aspect ratio and falls back to HTMLCanvasElement with cleanup', async (t) => {
+  faithfulCanvas(t);
   let bitmapClosed = 0;
   patchGlobal(t, 'OffscreenCanvas', undefined);
   patchGlobal(t, 'createImageBitmap', async (_blob: Blob, options?: ImageBitmapOptions) => {
@@ -450,14 +518,13 @@ test('portrait oversized PNG preserves aspect ratio and falls back to HTMLCanvas
   const result = await downscaleInlineImage(original, {
     sourceKind: 'full',
     mimeType: 'image/png',
-    displayMaxEdge: 600,
-    dpr: 2,
+    box: { width: 1200, height: 1600 },
   });
 
   assert.equal(result.downscaled, true);
-  assert.equal(result.width, 900);
-  assert.equal(result.height, 1200);
-  assert.deepEqual(mockCanvas.drawnSize, { width: 900, height: 1200 });
+  assert.equal(result.width, 1200);
+  assert.equal(result.height, 1600);
+  assert.deepEqual(mockCanvas.drawnSize, { width: 1200, height: 1600 });
   assert.deepEqual(mockCanvas.requestedTypes, ['image/webp', 'image/png']);
   assert.equal(result.blob.type, 'image/png');
   assert.equal(bitmapClosed, 1);
@@ -466,6 +533,7 @@ test('portrait oversized PNG preserves aspect ratio and falls back to HTMLCanvas
 });
 
 test('gracefully falls back to original Blob when canvas/ImageBitmap is unavailable or fails', async (t) => {
+  faithfulCanvas(t);
   const original = makeStaticJpegBlob();
 
   // Case 1: No OffscreenCanvas and no document (Node / jsdom without canvas).
@@ -532,6 +600,7 @@ test('gracefully falls back to original Blob when canvas/ImageBitmap is unavaila
 });
 
 test('falls back to HTMLImageElement + canvas when createImageBitmap is unavailable', async (t) => {
+  faithfulCanvas(t);
   patchGlobal(t, 'OffscreenCanvas', undefined);
   patchGlobal(t, 'createImageBitmap', undefined);
 
@@ -600,7 +669,7 @@ test('falls back to HTMLImageElement + canvas when createImageBitmap is unavaila
   const result = await downscaleInlineImage(original, {
     sourceKind: 'full',
     mimeType: 'image/jpeg',
-    targetMaxEdge: 1200,
+    box: { width: 1200, height: 600 },
   });
 
   assert.equal(result.downscaled, true);
@@ -614,6 +683,7 @@ test('falls back to HTMLImageElement + canvas when createImageBitmap is unavaila
 });
 
 test('closes bitmap and skips downscale when unknown dimensions turn out within threshold', async (t) => {
+  faithfulCanvas(t);
   let bitmapClosed = 0;
   let canvasConstructed = 0;
   patchGlobal(t, 'createImageBitmap', async () => ({
@@ -647,4 +717,141 @@ test('closes bitmap and skips downscale when unknown dimensions turn out within 
   assert.equal(result.blob, original);
   assert.equal(bitmapClosed, 1);
   assert.equal(canvasConstructed, 0);
+});
+
+test('a tall screenshot is reduced no narrower than its tile', async (t) => {
+  faithfulCanvas(t);
+  const bitmapOptionsSeen: Array<ImageBitmapOptions | undefined> = [];
+  const canvasSizes: Array<{ width: number; height: number }> = [];
+  patchGlobal(t, 'createImageBitmap', async (_blob: Blob, options?: ImageBitmapOptions) => {
+    bitmapOptionsSeen.push(options);
+    return {
+      width: options?.resizeWidth ?? 1080,
+      height: options?.resizeHeight ?? 6000,
+      close: () => undefined,
+    };
+  });
+  patchGlobal(
+    t,
+    'OffscreenCanvas',
+    class {
+      width: number;
+
+      height: number;
+
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+        canvasSizes.push({ width: w, height: h });
+      }
+
+      // eslint-disable-next-line class-methods-use-this
+      getContext() {
+        return { drawImage: () => undefined };
+      }
+
+      // eslint-disable-next-line class-methods-use-this
+      async convertToBlob() {
+        return new Blob(['reduced'], { type: 'image/webp' });
+      }
+    }
+  );
+
+  const box = resolveInlinePreviewBox(300, 400, 2);
+  const result = await downscaleInlineImage(makeStaticPngBlob(1080, 6000), {
+    sourceKind: 'full',
+    mimeType: 'image/png',
+    naturalWidth: 1080,
+    naturalHeight: 6000,
+    box,
+  });
+  assert.equal(result.downscaled, true);
+  assert.ok((result.width ?? 0) >= box.width);
+  assert.ok((result.height ?? 0) >= box.height);
+  assert.equal(bitmapOptionsSeen[0]?.resizeWidth, result.width);
+  assert.deepEqual(canvasSizes, [{ width: result.width, height: result.height }]);
+
+  // Where the saving is not worth it, nothing is decoded or drawn.
+  const untouched = makeStaticPngBlob(1080, 6000);
+  const kept = await downscaleInlineImage(untouched, {
+    sourceKind: 'full',
+    mimeType: 'image/png',
+    naturalWidth: 1080,
+    naturalHeight: 6000,
+    box: resolveInlinePreviewBox(300, 400, 3),
+  });
+  assert.equal(kept.downscaled, false);
+  assert.equal(kept.blob, untouched);
+  assert.equal(bitmapOptionsSeen.length, 1);
+});
+
+test('nothing is reduced when no canvas reads back faithfully', async (t) => {
+  faithfulCanvas(t);
+  setCanvasReadbackRoutesForTests({ offscreen: false, element: false });
+  let bitmapCalls = 0;
+  let canvasConstructed = 0;
+  patchGlobal(t, 'createImageBitmap', async () => {
+    bitmapCalls += 1;
+    return { width: 4032, height: 3024, close: () => undefined };
+  });
+  patchGlobal(
+    t,
+    'OffscreenCanvas',
+    class {
+      constructor() {
+        canvasConstructed += 1;
+      }
+    }
+  );
+  const original = makeStaticJpegBlob();
+  const result = await downscaleInlineImage(original, {
+    sourceKind: 'full',
+    mimeType: 'image/jpeg',
+    naturalWidth: 4032,
+    naturalHeight: 3024,
+    box: resolveInlinePreviewBox(300, 225, 1),
+  });
+  assert.equal(result.downscaled, false);
+  assert.equal(result.blob, original);
+  assert.equal(bitmapCalls, 0);
+  assert.equal(canvasConstructed, 0);
+});
+
+test('only a canvas route that reads back faithfully is used', async (t) => {
+  faithfulCanvas(t);
+  setCanvasReadbackRoutesForTests({ offscreen: false, element: true });
+  let offscreenConstructed = 0;
+  patchGlobal(t, 'createImageBitmap', async (_blob: Blob, options?: ImageBitmapOptions) => ({
+    width: options?.resizeWidth ?? 4032,
+    height: options?.resizeHeight ?? 3024,
+    close: () => undefined,
+  }));
+  patchGlobal(
+    t,
+    'OffscreenCanvas',
+    class {
+      constructor() {
+        offscreenConstructed += 1;
+      }
+    }
+  );
+  const elementCanvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ({ drawImage: () => undefined }),
+    toBlob(callback: (value: Blob | null) => void, type?: string) {
+      callback(new Blob(['element'], { type: type ?? 'image/jpeg' }));
+    },
+  };
+  patchGlobal(t, 'document', { createElement: () => elementCanvas });
+
+  const result = await downscaleInlineImage(makeStaticJpegBlob(), {
+    sourceKind: 'full',
+    mimeType: 'image/jpeg',
+    naturalWidth: 4032,
+    naturalHeight: 3024,
+    box: resolveInlinePreviewBox(300, 225, 1),
+  });
+  assert.equal(result.downscaled, true);
+  assert.equal(offscreenConstructed, 0);
 });

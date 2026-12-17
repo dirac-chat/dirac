@@ -50,9 +50,11 @@ import {
 } from '../../../utils/media-cache';
 import { imageDecodes, objectUrlAlive, useObjectUrl } from '../../../utils/media/objectUrls';
 import {
-  computeInlinePreviewMaxEdge,
+  InlinePreviewBox,
+  computeInlinePreviewDimensions,
   downscaleInlineImage,
   isOversizedInlineImage,
+  resolveInlinePreviewBox,
 } from '../../../utils/media/downscaleInlineImage';
 import { useMediaRetry } from '../../../hooks/useMediaRetry';
 import { diagnostics, mediaFailureCause, mediaFailureLasting } from '../../../utils/diagnostics';
@@ -159,8 +161,23 @@ type DecodedPicture = {
 const decodedPictures = new WeakMap<Blob, DecodedPicture>();
 
 // The downscaled inline preview produced from a cached full-resolution Blob, so
-// remounting the tile paints the reduced preview on its first frame too.
-const inlinePreviews = new WeakMap<Blob, { blob: Blob; cacheKey: string }>();
+// remounting the tile paints the reduced preview on its first frame too, and a
+// tile of another size reuses it when it is large enough there.
+type InlinePreview = { blob: Blob; cacheKey: string; width: number; height: number };
+const inlinePreviews = new WeakMap<Blob, InlinePreview>();
+
+// Originals (by media cache key) whose reduced picture failed to show: they
+// are shown as they are from then on, from the bytes already held.
+const refusedPreviews = new Set<string>();
+
+const previewFits = (
+  preview: InlinePreview,
+  dimensions: { width: number; height: number },
+  box: InlinePreviewBox
+): boolean => {
+  const needed = computeInlinePreviewDimensions(dimensions.width, dimensions.height, box);
+  return !!needed && preview.width >= needed.width && preview.height >= needed.height;
+};
 
 /** The picture `cached` shows as; bytes that are no picture are dropped, and fetched again. */
 const decodedPicture = async (
@@ -411,12 +428,33 @@ export const ImageContent = as<'div', ImageContentProps>(
           ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
           : undefined;
         const canDownscaleInline = preferredSource.kind === 'full' && !originalImageIsAnimated;
-        const measuredMaxEdge = rootElementRef.current
-          ? Math.max(rootElementRef.current.clientWidth, rootElementRef.current.clientHeight)
-          : 0;
-        const targetMaxEdge = canDownscaleInline
-          ? computeInlinePreviewMaxEdge(measuredMaxEdge > 0 ? measuredMaxEdge : undefined)
+        // The tile's width and height both count: it shows the picture whole
+        // or filling it (hovered, or by the user's choice), and the reduced
+        // picture must be sharp either way.
+        const previewBox = canDownscaleInline
+          ? resolveInlinePreviewBox(
+              rootElementRef.current?.clientWidth,
+              rootElementRef.current?.clientHeight
+            )
           : undefined;
+        const previewScope = previewBox
+          ? `inline-preview:${previewBox.width}x${previewBox.height}`
+          : undefined;
+        const cachedInlinePreview = (
+          previewCacheKey: string | undefined,
+          originalCacheKey: string
+        ): ImageContentResolvedSrc | undefined => {
+          if (!previewCacheKey || refusedPreviews.has(originalCacheKey)) return undefined;
+          const cachedPreview = getCachedMedia('thumbnail', previewCacheKey);
+          if (!cachedPreview) return undefined;
+          return {
+            blob: cachedPreview,
+            bytes: cachedPreview.size,
+            cacheKey: previewCacheKey,
+            originalCacheKey,
+            downscaled: true,
+          };
+        };
 
         const maybeDownscaleForInline = async (
           cached: Blob,
@@ -425,11 +463,32 @@ export const ImageContent = as<'div', ImageContentProps>(
           previewCacheKey: string | undefined,
           dimensions?: { width: number; height: number }
         ): Promise<ImageContentResolvedSrc> => {
-          if (!canDownscaleInline || !previewCacheKey || !targetMaxEdge) {
-            return { blob: display, bytes: display.size, cacheKey: originalCacheKey };
+          const shownAsIs = { blob: display, bytes: display.size, cacheKey: originalCacheKey };
+          if (
+            !canDownscaleInline ||
+            !previewCacheKey ||
+            !previewBox ||
+            refusedPreviews.has(originalCacheKey)
+          ) {
+            return shownAsIs;
           }
           if (dimensions && !isOversizedInlineImage(dimensions.width, dimensions.height)) {
-            return { blob: display, bytes: display.size, cacheKey: originalCacheKey };
+            return shownAsIs;
+          }
+          // Reduced once already for these bytes: reused when it fills this tile.
+          const known = inlinePreviews.get(cached);
+          if (
+            known &&
+            (known.cacheKey === previewCacheKey ||
+              (dimensions && previewFits(known, dimensions, previewBox)))
+          ) {
+            return {
+              blob: known.blob,
+              bytes: known.blob.size,
+              cacheKey: known.cacheKey,
+              originalCacheKey,
+              downscaled: true,
+            };
           }
           const reduced = await downscaleInlineImage(display, {
             sourceKind: preferredSource.kind,
@@ -438,11 +497,16 @@ export const ImageContent = as<'div', ImageContentProps>(
             body,
             naturalWidth: dimensions?.width,
             naturalHeight: dimensions?.height,
-            targetMaxEdge,
+            box: previewBox,
           });
-          if (reduced.downscaled) {
+          if (reduced.downscaled && reduced.width && reduced.height) {
             cacheMedia('thumbnail', previewCacheKey, reduced.blob);
-            inlinePreviews.set(cached, { blob: reduced.blob, cacheKey: previewCacheKey });
+            inlinePreviews.set(cached, {
+              blob: reduced.blob,
+              cacheKey: previewCacheKey,
+              width: reduced.width,
+              height: reduced.height,
+            });
             return {
               blob: reduced.blob,
               bytes: reduced.blob.size,
@@ -451,31 +515,21 @@ export const ImageContent = as<'div', ImageContentProps>(
               downscaled: true,
             };
           }
-          return { blob: display, bytes: display.size, cacheKey: originalCacheKey };
+          return shownAsIs;
         };
 
         if (parsedEncInfo && memoryCacheKey) {
           const cacheKey = memoryCacheKey;
-          const previewCacheKey = targetMaxEdge
+          const previewCacheKey = previewScope
             ? buildMediaCacheKey({
                 url: mediaUrl,
                 mimeType: preferredSource.mimeType,
                 encInfo: parsedEncInfo,
-                scope: `inline-preview:${targetMaxEdge}`,
+                scope: previewScope,
               })
             : undefined;
-          if (previewCacheKey) {
-            const cachedPreview = getCachedMedia('thumbnail', previewCacheKey);
-            if (cachedPreview) {
-              return {
-                blob: cachedPreview,
-                bytes: cachedPreview.size,
-                cacheKey: previewCacheKey,
-                originalCacheKey: cacheKey,
-                downscaled: true,
-              };
-            }
-          }
+          const preview = cachedInlinePreview(previewCacheKey, cacheKey);
+          if (preview) return preview;
           const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const fileContent = await downloadDecryptedMedia(
               mediaUrl,
@@ -495,25 +549,15 @@ export const ImageContent = as<'div', ImageContentProps>(
         }
         if (memoryCacheKey) {
           const cacheKey = memoryCacheKey;
-          const previewCacheKey = targetMaxEdge
+          const previewCacheKey = previewScope
             ? buildMediaCacheKey({
                 url: mediaUrl,
                 mimeType: preferredSource.mimeType,
-                scope: `inline-preview:${targetMaxEdge}`,
+                scope: previewScope,
               })
             : undefined;
-          if (previewCacheKey) {
-            const cachedPreview = getCachedMedia('thumbnail', previewCacheKey);
-            if (cachedPreview) {
-              return {
-                blob: cachedPreview,
-                bytes: cachedPreview.size,
-                cacheKey: previewCacheKey,
-                originalCacheKey: cacheKey,
-                downscaled: true,
-              };
-            }
-          }
+          const preview = cachedInlinePreview(previewCacheKey, cacheKey);
+          if (preview) return preview;
           const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
             return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
@@ -532,25 +576,15 @@ export const ImageContent = as<'div', ImageContentProps>(
             url: mediaUrl,
             mimeType: preferredSource.mimeType,
           });
-          const previewCacheKey = targetMaxEdge
+          const previewCacheKey = previewScope
             ? buildMediaCacheKey({
                 url: mediaUrl,
                 mimeType: preferredSource.mimeType,
-                scope: `inline-preview:${targetMaxEdge}`,
+                scope: previewScope,
               })
             : undefined;
-          if (previewCacheKey) {
-            const cachedPreview = getCachedMedia('thumbnail', previewCacheKey);
-            if (cachedPreview) {
-              return {
-                blob: cachedPreview,
-                bytes: cachedPreview.size,
-                cacheKey: previewCacheKey,
-                originalCacheKey: cacheKey,
-                downscaled: true,
-              };
-            }
-          }
+          const preview = cachedInlinePreview(previewCacheKey, cacheKey);
+          if (preview) return preview;
           const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const response = await fetch(mediaUrl);
             return decodeHeicToDisplayBlob(await response.blob());
@@ -649,7 +683,11 @@ export const ImageContent = as<'div', ImageContentProps>(
       if (!autoPlay || cachedPack || awaitingForm || !memoryCacheKey) return undefined;
       const cached = getCachedMedia(mediaPool, memoryCacheKey);
       if (!cached) return undefined;
-      if (preferredSource.kind === 'full' && !originalImageIsAnimated) {
+      if (
+        preferredSource.kind === 'full' &&
+        !originalImageIsAnimated &&
+        !refusedPreviews.has(memoryCacheKey)
+      ) {
         const preview = inlinePreviews.get(cached);
         if (preview) {
           return {
@@ -731,7 +769,10 @@ export const ImageContent = as<'div', ImageContentProps>(
       setError(false);
       setBroken(undefined);
       if (currentResolved?.cacheKey) invalidateCachedMedia(currentResolved.cacheKey);
-      if (
+      // Only the reduced picture failed: the original bytes are kept and shown.
+      if (currentResolved?.downscaled && currentResolved.originalCacheKey) {
+        refusedPreviews.add(currentResolved.originalCacheKey);
+      } else if (
         currentResolved?.originalCacheKey &&
         currentResolved.originalCacheKey !== currentResolved.cacheKey
       ) {
@@ -755,7 +796,16 @@ export const ImageContent = as<'div', ImageContentProps>(
       diagnostics.imageBroken(mediaKind, revoked ? 'revoked' : 'undecodable', retry.tries);
       setBroken(failedSrc);
       if (currentResolved?.cacheKey) invalidateCachedMedia(currentResolved.cacheKey);
-      if (
+      if (currentResolved?.downscaled && currentResolved.originalCacheKey) {
+        // Only the reduced picture failed: the original, still held, is kept.
+        // A reduced picture that does not decode is not made again, and the
+        // original shows at once, without downloading it again.
+        if (!revoked) {
+          refusedPreviews.add(currentResolved.originalCacheKey);
+          reloadSrc();
+          return;
+        }
+      } else if (
         currentResolved?.originalCacheKey &&
         currentResolved.originalCacheKey !== currentResolved.cacheKey
       ) {

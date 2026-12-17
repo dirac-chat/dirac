@@ -1,13 +1,16 @@
 import { inspectAnimatedImageFile } from './animatedImage';
 import { isAnimatedImageSource } from '../mimeTypes';
+import { CanvasReadbackRoutes, canvasReadbackRoutes, decodeViaHtmlImage } from './canvasReadback';
 
 export const INLINE_DOWNSCALE_MAX_EDGE = 2048;
 export const INLINE_DOWNSCALE_MAX_PIXELS = 4_000_000;
 export const INLINE_PREVIEW_MIN_EDGE = 1024;
-export const INLINE_PREVIEW_MAX_EDGE = 1600;
+export const INLINE_PREVIEW_MAX_AREA_RATIO = 0.5;
+export const INLINE_PREVIEW_BOX_STEP = 16;
 export const DEFAULT_INLINE_DISPLAY_MAX_EDGE = 400;
 
-const IMAGE_DECODE_TIMEOUT_MS = 10_000;
+/** A timeline tile's size in device pixels, rounded up so small layout jitter keeps one size. */
+export type InlinePreviewBox = { width: number; height: number };
 
 export type InlineImageSourceKind = 'thumbnail' | 'full';
 
@@ -18,9 +21,8 @@ export type InlineDownscaleOptions = {
   body?: string;
   naturalWidth?: number;
   naturalHeight?: number;
-  displayMaxEdge?: number;
-  dpr?: number;
-  targetMaxEdge?: number;
+  /** The tile to fill, in device pixels (see `resolveInlinePreviewBox`). */
+  box?: InlinePreviewBox;
 };
 
 export type InlineDownscaleResult = {
@@ -60,34 +62,71 @@ const resolveDevicePixelRatio = (dpr?: number): number => {
   return 1;
 };
 
-export const computeInlinePreviewMaxEdge = (displayMaxEdge?: number, dpr?: number): number => {
-  const safeDisplay =
-    typeof displayMaxEdge === 'number' && Number.isFinite(displayMaxEdge) && displayMaxEdge > 0
-      ? displayMaxEdge
+const roundUpToStep = (value: number): number =>
+  Math.ceil(value / INLINE_PREVIEW_BOX_STEP) * INLINE_PREVIEW_BOX_STEP;
+
+/**
+ * The tile a reduced picture must fill, in device pixels: its CSS size (the
+ * default edge for a side not measured) times the device pixel ratio.
+ */
+export const resolveInlinePreviewBox = (
+  tileWidth?: number,
+  tileHeight?: number,
+  dpr?: number
+): InlinePreviewBox => {
+  const side = (value?: number) =>
+    typeof value === 'number' && Number.isFinite(value) && value > 0
+      ? value
       : DEFAULT_INLINE_DISPLAY_MAX_EDGE;
   const resolvedDpr = resolveDevicePixelRatio(dpr);
-  return Math.round(
-    Math.min(INLINE_PREVIEW_MAX_EDGE, Math.max(safeDisplay * resolvedDpr, INLINE_PREVIEW_MIN_EDGE))
-  );
+  return {
+    width: roundUpToStep(side(tileWidth) * resolvedDpr),
+    height: roundUpToStep(side(tileHeight) * resolvedDpr),
+  };
 };
 
-export const computeDownscaledDimensions = (
-  width: number,
-  height: number,
-  maxEdge: number
-): { width: number; height: number } => {
-  const longEdge = Math.max(width, height);
-  if (longEdge <= 0 || maxEdge <= 0 || longEdge <= maxEdge) {
-    return {
-      width: Math.max(1, Math.round(width)),
-      height: Math.max(1, Math.round(height)),
-    };
+/**
+ * The size to reduce a `naturalWidth` x `naturalHeight` picture to for a tile
+ * of `box` device pixels, or undefined when it is better shown as it is.
+ *
+ * A tile shows its picture whole ("contain") or filling it ("cover", while
+ * hovered or by the user's choice), so the reduced picture is at least as wide
+ * and at least as high as the tile, never upscaled by "cover", and its long
+ * edge keeps at least INLINE_PREVIEW_MIN_EDGE. When that leaves more than
+ * INLINE_PREVIEW_MAX_AREA_RATIO of the original pixels, the saving is not
+ * worth a second copy and the original is shown.
+ */
+export const computeInlinePreviewDimensions = (
+  naturalWidth: number,
+  naturalHeight: number,
+  box: InlinePreviewBox
+): { width: number; height: number } | undefined => {
+  if (
+    !Number.isFinite(naturalWidth) ||
+    !Number.isFinite(naturalHeight) ||
+    naturalWidth <= 0 ||
+    naturalHeight <= 0 ||
+    !Number.isFinite(box.width) ||
+    !Number.isFinite(box.height) ||
+    box.width <= 0 ||
+    box.height <= 0
+  ) {
+    return undefined;
   }
-  const scale = maxEdge / longEdge;
-  return {
-    width: Math.max(1, Math.round(width * scale)),
-    height: Math.max(1, Math.round(height * scale)),
-  };
+  const scale = Math.max(
+    box.width / naturalWidth,
+    box.height / naturalHeight,
+    INLINE_PREVIEW_MIN_EDGE / Math.max(naturalWidth, naturalHeight)
+  );
+  if (scale >= 1) return undefined;
+  // Rounded up (past floating-point dust) so neither side ends below the tile.
+  const scaled = (value: number) => Math.min(value, Math.max(1, Math.ceil(value * scale - 1e-6)));
+  const width = scaled(naturalWidth);
+  const height = scaled(naturalHeight);
+  if (width * height > INLINE_PREVIEW_MAX_AREA_RATIO * naturalWidth * naturalHeight) {
+    return undefined;
+  }
+  return { width, height };
 };
 
 const selectOutputFormat = (mimeType?: string): { type: string; quality?: number } => {
@@ -107,9 +146,10 @@ const renderSourceToBlob = async (
   width: number,
   height: number,
   preferredType: string,
-  quality?: number
+  quality: number | undefined,
+  routes: CanvasReadbackRoutes
 ): Promise<Blob | undefined> => {
-  if (typeof OffscreenCanvas === 'function') {
+  if (routes.offscreen && typeof OffscreenCanvas === 'function') {
     const offscreen = new OffscreenCanvas(width, height);
     try {
       const ctx = offscreen.getContext('2d');
@@ -137,7 +177,11 @@ const renderSourceToBlob = async (
     }
   }
 
-  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+  if (
+    !routes.element ||
+    typeof document === 'undefined' ||
+    typeof document.createElement !== 'function'
+  ) {
     return undefined;
   }
 
@@ -203,47 +247,6 @@ const createResizedImageBitmap = async (
   }
 };
 
-const decodeViaHtmlImage = async (
-  blob: Blob
-): Promise<{ image: HTMLImageElement; cleanup: () => void } | undefined> => {
-  if (
-    typeof Image === 'undefined' ||
-    typeof URL === 'undefined' ||
-    typeof URL.createObjectURL !== 'function' ||
-    typeof URL.revokeObjectURL !== 'function'
-  ) {
-    return undefined;
-  }
-  const image = new Image();
-  const url = URL.createObjectURL(blob);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let cleaned = false;
-  const cleanup = () => {
-    if (cleaned) return;
-    cleaned = true;
-    clearTimeout(timer);
-    image.removeAttribute?.('src');
-    URL.revokeObjectURL(url);
-  };
-  try {
-    image.src = url;
-    await Promise.race([
-      image.decode(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('Image decode timed out')),
-          IMAGE_DECODE_TIMEOUT_MS
-        );
-      }),
-    ]);
-    clearTimeout(timer);
-    return { image, cleanup };
-  } catch {
-    cleanup();
-    return undefined;
-  }
-};
-
 /**
  * Downscales an oversized non-animated full-resolution inline image into a
  * display-sized preview Blob so mounted timeline tiles do not retain huge
@@ -284,18 +287,23 @@ export const downscaleInlineImage = async (
       return unchanged;
     }
 
-    const targetMaxEdge =
-      options.targetMaxEdge ?? computeInlinePreviewMaxEdge(options.displayMaxEdge, options.dpr);
+    // A canvas that scrambles what it gives back (a browser resisting
+    // fingerprinting) would turn the picture into noise: the original shows.
+    const routes = await canvasReadbackRoutes();
+    if (!routes.offscreen && !routes.element) return unchanged;
+
+    const box = options.box ?? resolveInlinePreviewBox();
     const output = selectOutputFormat(effectiveMimeType);
 
     if (typeof createImageBitmap === 'function') {
       const requestedTarget = hasKnownDimensions
-        ? computeDownscaledDimensions(
+        ? computeInlinePreviewDimensions(
             options.naturalWidth as number,
             options.naturalHeight as number,
-            targetMaxEdge
+            box
           )
         : undefined;
+      if (hasKnownDimensions && !requestedTarget) return unchanged;
       const bitmap = await createResizedImageBitmap(
         blob,
         requestedTarget?.width,
@@ -308,14 +316,15 @@ export const downscaleInlineImage = async (
             return unchanged;
           }
           const target =
-            requestedTarget ??
-            computeDownscaledDimensions(bitmap.width, bitmap.height, targetMaxEdge);
+            requestedTarget ?? computeInlinePreviewDimensions(bitmap.width, bitmap.height, box);
+          if (!target) return unchanged;
           const encoded = await renderSourceToBlob(
             bitmap,
             target.width,
             target.height,
             output.type,
-            output.quality
+            output.quality,
+            routes
           );
           if (encoded) {
             return {
@@ -343,13 +352,15 @@ export const downscaleInlineImage = async (
         ? (options.naturalHeight as number)
         : image.naturalHeight;
       if (!isOversizedInlineImage(sourceWidth, sourceHeight)) return unchanged;
-      const target = computeDownscaledDimensions(sourceWidth, sourceHeight, targetMaxEdge);
+      const target = computeInlinePreviewDimensions(sourceWidth, sourceHeight, box);
+      if (!target) return unchanged;
       const encoded = await renderSourceToBlob(
         image,
         target.width,
         target.height,
         output.type,
-        output.quality
+        output.quality,
+        routes
       );
       if (encoded) {
         return {
