@@ -430,15 +430,20 @@ impl Record {
 /// in it and the account's name there. A stable hash (FNV-1a over their
 /// JSON), the same in every run and on every platform.
 pub(crate) fn policy(rules: &Rules, room_id: &RoomId, name: Option<&str>) -> u64 {
-    let inputs = serde_json::json!({
+    let mut inputs = serde_json::json!({
         "defaults": rules.rules.defaults,
         "specials": rules.rules.specials,
         "keywords": rules.rules.keywords,
         "keywordMatch": rules.rules.keyword_match,
         "room": rules.room(room_id.as_str()),
         "name": name,
-        "blockedMentions": rules.blocked_hash(),
     });
+    // The people blocked from mentioning, only where there are any: the
+    // record of an account that blocks nobody is the same as before there
+    // was such a list, and alpha.8's records still count.
+    if rules.has_blocked_mentions() {
+        inputs["blockedMentions"] = rules.blocked_hash().into();
+    }
     let bytes = serde_json::to_vec(&inputs).unwrap_or_default();
     bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)

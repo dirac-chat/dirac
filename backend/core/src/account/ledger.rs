@@ -127,7 +127,7 @@ mod highlights;
 mod own;
 mod samples;
 use checkpoint::{Checkpoint, Membership, Now, Policy, Record, Seen, Stamp, Stored};
-use highlights::{AttributionContext, Highlights, count_blocked_unexplained};
+use highlights::{Attribution, AttributionContext, Highlights, count_blocked_unexplained};
 pub(super) use own::{MarkHere, ReadHere, Scope, ThreadView};
 use own::{OwnMarks, OwnReads, RoomReads};
 use samples::{Sample, Samples, Slot, own_slots, sliding_of};
@@ -3180,78 +3180,123 @@ impl Book {
         let mut held_back_highlights = false;
         if rules.has_blocked_mentions() && (parts.main.highlight > 0 || parts.threads.highlight > 0)
         {
-            let fp = {
+            // The state an answer of the homeserver's list holds for: what
+            // reads the room, and how many highlights nothing held explains.
+            // A message that is no highlight changes neither.
+            let key = {
                 let mut hasher = DefaultHasher::new();
+                let mut read_there: Vec<&OwnedEventId> = server_read.iter().collect();
+                read_there.sort();
+                let mut threads: Vec<(&OwnedEventId, u32)> = by_thread
+                    .iter()
+                    .map(|(root, unknown)| (root, unknown.highlight))
+                    .collect();
+                threads.sort();
                 (
-                    sample.as_ref().map(|s| (&s.head, s.main, &s.threads)),
-                    sliding,
+                    &receipts,
+                    memory.reads,
+                    read_there,
                     parts.main.highlight,
                     parts.threads.highlight,
+                    threads,
                 )
                     .hash(&mut hasher);
                 hasher.finish()
             };
-            self.highlights.want(room_id, fp);
-            if self.highlights.awaited(room_id, fp) {
-                // Shown once the homeserver said whose they are.
-                held_back_highlights = true;
-                parts.main.highlight = 0;
-                parts.threads.highlight = 0;
-                for unknown in by_thread.values_mut() {
-                    unknown.highlight = 0;
-                }
-            } else if let Some(entries) = self.highlights.entries_for(room_id) {
-                let split = self.samples.splits();
-                let held_all: HashSet<OwnedEventId> = walk.at.keys().cloned().collect();
-                let held_sealed: HashSet<OwnedEventId> = held
-                    .iter()
-                    .filter(|(_, h)| h.encrypted)
-                    .map(|(c, _)| c.id.clone())
-                    .collect();
-                if parts.main.highlight > 0 {
-                    let blocked = count_blocked_unexplained(
-                        &entries,
-                        parts.main.highlight,
-                        &AttributionContext {
-                            rules,
-                            scope: None,
-                            split,
-                            server_read,
-                            held_all: &held_all,
-                            held_sealed: &held_sealed,
-                            receipt_ts: None,
-                        },
-                    );
-                    parts.main.highlight = parts.main.highlight.saturating_sub(blocked);
-                    attributed_blocked = attributed_blocked.saturating_add(blocked);
-                }
-                if split && parts.threads.highlight > 0 {
-                    let mut threads_blocked = 0u32;
-                    for (root, unknown) in by_thread.iter_mut() {
-                        if unknown.highlight == 0 {
-                            continue;
-                        }
+            match self.highlights.attribution(room_id, key) {
+                Attribution::Answered(entries) => {
+                    let split = self.samples.splits();
+                    // What the counts already take in: every event held,
+                    // the walk's and the ones kept from before it, and the
+                    // removed. One still sealed is not in them.
+                    let mut held_all: HashSet<OwnedEventId> = walk.at.keys().cloned().collect();
+                    held_all.extend(held.iter().map(|(counted, _)| counted.id.clone()));
+                    held_all.extend(scan.redacted.iter().cloned());
+                    let held_sealed: HashSet<OwnedEventId> = held
+                        .iter()
+                        .filter(|(_, h)| h.encrypted)
+                        .map(|(c, _)| c.id.clone())
+                        .collect();
+                    if parts.main.highlight > 0 {
                         let blocked = count_blocked_unexplained(
                             &entries,
-                            unknown.highlight,
+                            parts.main.highlight,
                             &AttributionContext {
                                 rules,
-                                scope: Some(root),
-                                split: true,
+                                scope: None,
+                                split,
                                 server_read,
                                 held_all: &held_all,
                                 held_sealed: &held_sealed,
                                 receipt_ts: None,
                             },
                         );
-                        unknown.highlight = unknown.highlight.saturating_sub(blocked);
-                        threads_blocked = threads_blocked.saturating_add(blocked);
+                        parts.main.highlight = parts.main.highlight.saturating_sub(blocked);
+                        attributed_blocked = attributed_blocked.saturating_add(blocked);
                     }
-                    parts.threads.highlight =
-                        parts.threads.highlight.saturating_sub(threads_blocked);
-                    attributed_blocked = attributed_blocked.saturating_add(threads_blocked);
+                    if split && parts.threads.highlight > 0 {
+                        let mut threads_blocked = 0u32;
+                        for (root, unknown) in by_thread.iter_mut() {
+                            if unknown.highlight == 0 {
+                                continue;
+                            }
+                            let blocked = count_blocked_unexplained(
+                                &entries,
+                                unknown.highlight,
+                                &AttributionContext {
+                                    rules,
+                                    scope: Some(root),
+                                    split: true,
+                                    server_read,
+                                    held_all: &held_all,
+                                    held_sealed: &held_sealed,
+                                    receipt_ts: None,
+                                },
+                            );
+                            unknown.highlight = unknown.highlight.saturating_sub(blocked);
+                            threads_blocked = threads_blocked.saturating_add(blocked);
+                        }
+                        parts.threads.highlight =
+                            parts.threads.highlight.saturating_sub(threads_blocked);
+                        attributed_blocked = attributed_blocked.saturating_add(threads_blocked);
+                    }
                 }
+                Attribution::Awaited => {
+                    // Only what is new waits for the answer: the room keeps
+                    // showing the highlights it showed (a mention never goes
+                    // only to come back), and one that came since shows once
+                    // the homeserver said whose it is.
+                    let before = self.published(room_id);
+                    let shown_threads = before.as_ref().map_or(0, |b| b.unknown_threads.highlight);
+                    let shown_main = before.as_ref().map_or(0, |b| {
+                        b.unknown
+                            .highlight
+                            .saturating_sub(b.unknown_threads.highlight)
+                    });
+                    if parts.main.highlight > shown_main {
+                        parts.main.highlight = shown_main;
+                        held_back_highlights = true;
+                    }
+                    if parts.threads.highlight > shown_threads {
+                        parts.threads.highlight = shown_threads;
+                        held_back_highlights = true;
+                    }
+                    for (root, unknown) in by_thread.iter_mut() {
+                        let shown = before
+                            .as_ref()
+                            .and_then(|b| b.unknown_by_thread.get(root))
+                            .map_or(0, |u| u.highlight);
+                        if unknown.highlight > shown {
+                            unknown.highlight = shown;
+                            held_back_highlights = true;
+                        }
+                    }
+                }
+                // Nothing says whose they are: they show.
+                Attribution::Unknown => {}
             }
+        } else {
+            self.highlights.cancel(room_id);
         }
 
         if sampling
@@ -3861,7 +3906,6 @@ fn floor_of(before: Option<&Counting>, counting: &Counting, room_id: &str) -> Op
         || before.reads != counting.reads
         || !Arc::ptr_eq(&before.rules, &counting.rules)
         || before.kind != counting.kind
-        || before.attributed_blocked != counting.attributed_blocked
         || counting.whole
     {
         return None;
@@ -3882,6 +3926,15 @@ fn floor_of(before: Option<&Counting>, counting: &Counting, room_id: &str) -> Op
         before.unknown
     };
     let was = figures(before.counts, sealed(before.entries.iter()), unknown);
+    // Highlights the homeserver's list said since are a blocked person's
+    // leave the floor; the rest of it stands.
+    let newly_blocked = counting
+        .attributed_blocked
+        .saturating_sub(before.attributed_blocked);
+    let unknown_kept = Unknown {
+        total: unknown.total,
+        highlight: unknown.highlight.saturating_sub(newly_blocked),
+    };
     // A floor from before the room's own timeline was counted one by one may
     // hold up an estimate of it.
     let floor = before
@@ -3911,7 +3964,7 @@ fn floor_of(before: Option<&Counting>, counting: &Counting, room_id: &str) -> Op
             mentions: before.counts.mentions.saturating_sub(left_counts.mentions),
         },
         sealed(before.entries.iter()).saturating_sub(sealed(left.iter().copied())),
-        unknown,
+        unknown_kept,
     );
     let floor = shown.minus(was.minus(kept));
     let new = figures(

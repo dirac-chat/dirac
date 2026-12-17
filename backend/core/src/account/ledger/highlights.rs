@@ -21,6 +21,7 @@ use std::{
 
 use matrix_sdk::{
     Client,
+    config::RequestConfig,
     ruma::{
         OwnedEventId, OwnedRoomId, RoomId, api::client::push::get_notifications, time::Instant,
     },
@@ -41,6 +42,12 @@ const GATHER: Duration = Duration::from_millis(250);
 const BETWEEN: Duration = Duration::from_secs(5);
 /// Maximum backoff after failed lookups.
 const BACKOFF_AT_MOST: Duration = Duration::from_secs(60);
+/// The longest a whole lookup, every page of it, may take.
+const LOOKUP_AT_MOST: Duration = Duration::from_secs(10);
+/// One request of a lookup: not tried again by the SDK.
+const REQUEST_AT_MOST: Duration = Duration::from_secs(8);
+/// How often a lookup is tried for the same state of a room.
+const TRIES: u32 = 3;
 
 /// One unread highlight event from the homeserver's notification list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,12 +122,14 @@ pub(crate) fn count_blocked_unexplained(
 struct State {
     /// Homeserver returned 404 / M_UNRECOGNIZED for `/notifications`: never ask again.
     unsupported: bool,
-    /// Rooms currently asking for attribution, with their unexplained-state fingerprint.
+    /// Rooms currently asking for attribution, with the key of their state
+    /// (`Highlights::attribution`).
     wanted: HashMap<OwnedRoomId, u64>,
-    /// Last fingerprint satisfied by a completed lookup for each room.
-    fetched: HashMap<OwnedRoomId, u64>,
-    /// Unread, unredacted highlight entries by room, newest first.
-    entries: HashMap<OwnedRoomId, Vec<HighlightEntry>>,
+    /// The last answer for each room, with the key of the state it answered.
+    /// It holds for that state only.
+    answers: HashMap<OwnedRoomId, (u64, Vec<HighlightEntry>)>,
+    /// Lookups that failed for a room's state: the key and how often.
+    failed: HashMap<OwnedRoomId, (u64, u32)>,
     /// When the last lookup completed.
     last_fetch: Option<Instant>,
     /// Backoff after a failed lookup.
@@ -133,13 +142,25 @@ impl Default for State {
         Self {
             unsupported: false,
             wanted: HashMap::new(),
-            fetched: HashMap::new(),
-            entries: HashMap::new(),
+            answers: HashMap::new(),
+            failed: HashMap::new(),
             last_fetch: None,
             backoff: Duration::ZERO,
             next_try: None,
         }
     }
+}
+
+/// What a count may make of a room's unexplained highlights.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Attribution {
+    /// The homeserver's list for the room as it is now.
+    Answered(Vec<HighlightEntry>),
+    /// Asked for, and no lookup has failed since: the first answer is on
+    /// its way, within `LOOKUP_AT_MOST` of being asked for and `BETWEEN`.
+    Awaited,
+    /// Nothing says whose they are: unsupported, failed, or given up.
+    Unknown,
 }
 
 /// Account-wide highlight lookup, shared by `Book` and driven by `drive`.
@@ -164,72 +185,70 @@ impl Highlights {
         self.arrived.subscribe()
     }
 
-    /// Requests attribution for `room_id` under `fingerprint` (when the block
-    /// list is nonempty and the room has unexplained highlights). Does nothing
-    /// when already satisfied for this fingerprint or when unsupported.
-    pub(crate) fn want(&self, room_id: &RoomId, fingerprint: u64) {
+    /// What the room's unexplained highlights are, for the state `key`
+    /// stands for (what reads the room and how many highlights nothing
+    /// held explains), and asks for them where nothing says yet. Called
+    /// only where the account blocks someone and the room has unexplained
+    /// highlights; `cancel` where a count needs nothing.
+    pub(crate) fn attribution(&self, room_id: &RoomId, key: u64) -> Attribution {
         let mut state = self.state.lock().unwrap();
         if state.unsupported {
-            return;
+            return Attribution::Unknown;
         }
-        if state.fetched.get(room_id) == Some(&fingerprint) {
-            return;
+        if let Some((answered, entries)) = state.answers.get(room_id)
+            && *answered == key
+        {
+            return Attribution::Answered(entries.clone());
         }
-        let changed = state.wanted.insert(room_id.to_owned(), fingerprint) != Some(fingerprint);
+        let tries = match state.failed.get(room_id) {
+            Some((failed, tries)) if *failed == key => *tries,
+            _ => 0,
+        };
+        if tries >= TRIES {
+            // Given up for this state: a change in the room asks again.
+            state.wanted.remove(room_id);
+            return Attribution::Unknown;
+        }
+        let changed = state.wanted.insert(room_id.to_owned(), key) != Some(key);
+        // During a backoff an answer may be a minute away: nothing waits.
+        let awaited = tries == 0 && state.next_try.is_none();
         drop(state);
         if changed {
             self.wake.notify_one();
         }
-    }
-
-    /// Whether the room's unexplained highlights wait for their first answer
-    /// under `fingerprint`: asked for, not answered, and no lookup failed
-    /// meanwhile. A count holds them back until then, so that a mention by a
-    /// blocked person never shows only to go once the answer is in; after a
-    /// failure, or where the homeserver has no list, they show.
-    pub(crate) fn awaited(&self, room_id: &RoomId, fingerprint: u64) -> bool {
-        let state = self.state.lock().unwrap();
-        !state.unsupported
-            && state.next_try.is_none()
-            && state.wanted.get(room_id) == Some(&fingerprint)
-            && state.fetched.get(room_id) != Some(&fingerprint)
-    }
-
-    /// The cached unread highlight entries for `room_id`, if a lookup has run.
-    pub(crate) fn entries_for(&self, room_id: &RoomId) -> Option<Vec<HighlightEntry>> {
-        let state = self.state.lock().unwrap();
-        if state.unsupported {
-            return None;
+        if awaited {
+            Attribution::Awaited
+        } else {
+            Attribution::Unknown
         }
-        state.entries.get(room_id).cloned()
     }
 
-    /// Forgets a left room's cached entries.
-    pub(crate) fn forget(&self, room_id: &RoomId) {
+    /// The room's count needs no lookup (nothing unexplained, or nobody
+    /// blocked): what it asked for is no longer wanted.
+    pub(crate) fn cancel(&self, room_id: &RoomId) {
         let mut state = self.state.lock().unwrap();
         state.wanted.remove(room_id);
-        state.fetched.remove(room_id);
-        state.entries.remove(room_id);
+        state.answers.remove(room_id);
+        state.failed.remove(room_id);
+    }
+
+    /// Forgets a left room.
+    pub(crate) fn forget(&self, room_id: &RoomId) {
+        self.cancel(room_id);
     }
 
     /// Tests: runs one highlight lookup immediately and stores its results.
     #[cfg(test)]
     pub(crate) async fn fetch_now(&self, client: &Client) {
-        match fetch_highlights(client).await {
-            FetchOutcome::Ok(by_room) => {
-                let mut state = self.state.lock().unwrap();
-                // Answered for what was asked, as `run` records it.
-                let wanted: Vec<_> = state.wanted.drain().collect();
-                state.fetched.extend(wanted);
-                state.entries = by_room;
-            }
-            FetchOutcome::Unsupported => {
-                let mut state = self.state.lock().unwrap();
-                state.unsupported = true;
-                state.wanted.clear();
-            }
-            FetchOutcome::Failed => {}
-        }
+        let batch = self.state.lock().unwrap().wanted.clone();
+        let outcome = fetch_highlights(client).await;
+        drop(self.take(batch, outcome));
+    }
+
+    /// Tests: the rooms asking for a lookup.
+    #[cfg(test)]
+    pub(crate) fn wanted(&self) -> Vec<OwnedRoomId> {
+        self.state.lock().unwrap().wanted.keys().cloned().collect()
     }
 
     /// Background runner driven alongside `Samples::run` in `ledger::drive`.
@@ -279,72 +298,82 @@ impl Highlights {
                 Some(_) => {}
             }
             sleep(GATHER).await;
-
-            let batch: HashMap<OwnedRoomId, u64> = {
-                let state = self.state.lock().unwrap();
-                if state.unsupported || state.wanted.is_empty() {
-                    continue;
+            let batch = self.state.lock().unwrap().wanted.clone();
+            if batch.is_empty() {
+                continue;
+            }
+            let outcome = {
+                let fetch = std::pin::pin!(fetch_highlights(client));
+                let deadline = std::pin::pin!(sleep(LOOKUP_AT_MOST));
+                match futures_util::future::select(fetch, deadline).await {
+                    futures_util::future::Either::Left((outcome, _)) => outcome,
+                    futures_util::future::Either::Right(_) => {
+                        tracing::debug!("the highlight lookup took too long");
+                        FetchOutcome::Failed
+                    }
                 }
-                state.wanted.clone()
             };
+            for room_id in self.take(batch, outcome) {
+                let _ = self.arrived.send(room_id);
+            }
+        }
+    }
 
-            match fetch_highlights(client).await {
-                FetchOutcome::Ok(by_room) => {
-                    let mut notify_rooms: Vec<OwnedRoomId> = Vec::new();
-                    {
-                        let mut state = self.state.lock().unwrap();
-                        state.last_fetch = Some(Instant::now());
-                        state.backoff = Duration::ZERO;
-                        state.next_try = None;
-                        for (room_id, fp) in &batch {
-                            if state.wanted.get(room_id) == Some(fp) {
-                                state.wanted.remove(room_id);
-                            }
-                            state.fetched.insert(room_id.clone(), *fp);
-                            notify_rooms.push(room_id.clone());
-                        }
-                        // Also wake any other room whose highlight entries changed.
-                        for (room_id, entries) in &by_room {
-                            if state.entries.get(room_id) != Some(entries)
-                                && !notify_rooms.contains(room_id)
-                            {
-                                notify_rooms.push(room_id.clone());
-                            }
-                        }
-                        state.entries = by_room;
+    /// Takes in a lookup's outcome: an answer for the rooms of `batch`,
+    /// asked for before it started (one asked for since, or for another
+    /// state since, is looked up again); a failure or no list for every
+    /// room asking now. Gives the rooms to count again.
+    fn take(&self, batch: HashMap<OwnedRoomId, u64>, outcome: FetchOutcome) -> Vec<OwnedRoomId> {
+        let mut state = self.state.lock().unwrap();
+        let mut woken: Vec<OwnedRoomId> = batch.keys().cloned().collect();
+        match outcome {
+            FetchOutcome::Ok(mut by_room) => {
+                state.last_fetch = Some(Instant::now());
+                state.backoff = Duration::ZERO;
+                state.next_try = None;
+                for (room_id, key) in batch {
+                    if state.wanted.get(&room_id) == Some(&key) {
+                        state.wanted.remove(&room_id);
                     }
-                    for room_id in notify_rooms {
-                        let _ = self.arrived.send(room_id);
-                    }
+                    let entries = by_room.remove(&room_id).unwrap_or_default();
+                    state.failed.remove(&room_id);
+                    state.answers.insert(room_id, (key, entries));
                 }
-                FetchOutcome::Unsupported => {
-                    {
-                        let mut state = self.state.lock().unwrap();
-                        state.unsupported = true;
-                        state.wanted.clear();
+            }
+            FetchOutcome::Unsupported => {
+                state.unsupported = true;
+                woken.extend(state.wanted.drain().map(|(room_id, _)| room_id));
+                state.answers.clear();
+                state.failed.clear();
+            }
+            FetchOutcome::Failed => {
+                state.last_fetch = Some(Instant::now());
+                state.backoff = if state.backoff.is_zero() {
+                    Duration::from_secs(5)
+                } else {
+                    (state.backoff * 2).min(BACKOFF_AT_MOST)
+                };
+                state.next_try = Some(Instant::now() + state.backoff);
+                // Every room waiting now shows what it has: also one that
+                // asked while the lookup ran.
+                let asking: Vec<(OwnedRoomId, u64)> = state.wanted.drain().collect();
+                for (room_id, key) in asking {
+                    let tries = match state.failed.get(&room_id) {
+                        Some((failed, tries)) if *failed == key => tries + 1,
+                        _ => 1,
+                    };
+                    state.failed.insert(room_id.clone(), (key, tries));
+                    // Tried again after the backoff, a few times at most.
+                    if tries < TRIES {
+                        state.wanted.insert(room_id.clone(), key);
                     }
-                    // Counted again: their highlights no longer wait.
-                    for room_id in batch.into_keys() {
-                        let _ = self.arrived.send(room_id);
-                    }
-                    return;
-                }
-                FetchOutcome::Failed => {
-                    {
-                        let mut state = self.state.lock().unwrap();
-                        state.backoff = if state.backoff.is_zero() {
-                            Duration::from_secs(5)
-                        } else {
-                            (state.backoff * 2).min(BACKOFF_AT_MOST)
-                        };
-                        state.next_try = Some(Instant::now() + state.backoff);
-                    }
-                    for room_id in batch.into_keys() {
-                        let _ = self.arrived.send(room_id);
-                    }
+                    woken.push(room_id);
                 }
             }
         }
+        woken.sort();
+        woken.dedup();
+        woken
     }
 }
 
@@ -365,7 +394,10 @@ async fn fetch_highlights(client: &Client) -> FetchOutcome {
         request.limit = Some(PAGE_LIMIT.into());
         request.from = from.clone();
 
-        let response = match client.send(request).await {
+        let config = RequestConfig::short_retry()
+            .disable_retry()
+            .timeout(REQUEST_AT_MOST);
+        let response = match client.send(request).with_request_config(config).await {
             Ok(response) => response,
             Err(error) => {
                 let unsupported = error.as_client_api_error().is_some_and(|e| {
@@ -391,6 +423,11 @@ async fn fetch_highlights(client: &Client) -> FetchOutcome {
                 continue;
             }
             any_unread = true;
+            // Only a row the push rules made a highlight: a homeserver that
+            // ignores `only=highlight` lists ordinary messages too.
+            if !item.actions.iter().any(|action| action.is_highlight()) {
+                continue;
+            }
             let Ok(event) = serde_json::from_str::<Value>(item.event.json().get()) else {
                 continue;
             };
@@ -449,33 +486,87 @@ mod tests {
 
     /// Unexplained highlights wait for the first answer only: not after a
     /// failed lookup, not once answered for that state, not where the
-    /// homeserver has no list.
+    /// homeserver has no list; and an answer holds for the state it
+    /// answered only.
     #[test]
     fn highlights_wait_only_for_a_first_answer() {
         use matrix_sdk::ruma::owned_room_id;
         let room = owned_room_id!("!r:example.org");
         let highlights = Highlights::default();
-        assert!(!highlights.awaited(&room, 1), "not asked for");
-        highlights.want(&room, 1);
-        assert!(highlights.awaited(&room, 1));
-        assert!(!highlights.awaited(&room, 2), "another state");
+        assert_eq!(highlights.attribution(&room, 1), Attribution::Awaited);
+        let batch = highlights.state.lock().unwrap().wanted.clone();
+        let entries = vec![entry("$x", "@noisy:example.org", 1, None)];
+        let woken = highlights.take(
+            batch,
+            FetchOutcome::Ok([(room.clone(), entries.clone())].into()),
+        );
+        assert_eq!(woken, std::slice::from_ref(&room));
+        assert_eq!(
+            highlights.attribution(&room, 1),
+            Attribution::Answered(entries),
+            "answered"
+        );
+        assert_eq!(
+            highlights.attribution(&room, 2),
+            Attribution::Awaited,
+            "another state: the answer is not for it"
+        );
+        let batch = highlights.state.lock().unwrap().wanted.clone();
+        highlights.take(batch, FetchOutcome::Unsupported);
+        assert_eq!(
+            highlights.attribution(&room, 2),
+            Attribution::Unknown,
+            "no list on this homeserver"
+        );
+    }
 
-        highlights.state.lock().unwrap().next_try = Some(Instant::now());
-        assert!(!highlights.awaited(&room, 1), "a lookup failed");
-        highlights.state.lock().unwrap().next_try = None;
+    /// Finding 3: a room that asks while a lookup runs is not in what the
+    /// lookup asked for; a 404 or a failure releases it all the same, and
+    /// it is counted again.
+    #[test]
+    fn a_room_asking_while_a_lookup_runs_is_released_when_it_fails() {
+        use matrix_sdk::ruma::owned_room_id;
+        let (a, b) = (
+            owned_room_id!("!a:example.org"),
+            owned_room_id!("!b:example.org"),
+        );
+        for outcome in [FetchOutcome::Unsupported, FetchOutcome::Failed] {
+            let highlights = Highlights::default();
+            assert_eq!(highlights.attribution(&a, 1), Attribution::Awaited);
+            // The lookup starts with A's question; B asks while it runs.
+            let batch = highlights.state.lock().unwrap().wanted.clone();
+            assert_eq!(highlights.attribution(&b, 7), Attribution::Awaited);
+            let woken = highlights.take(batch, outcome);
+            assert_eq!(woken, [a.clone(), b.clone()], "both are counted again");
+            assert_eq!(highlights.attribution(&b, 7), Attribution::Unknown);
+        }
+    }
 
-        highlights
-            .state
-            .lock()
-            .unwrap()
-            .fetched
-            .insert(room.clone(), 1);
-        assert!(!highlights.awaited(&room, 1), "answered");
-
-        highlights.want(&room, 3);
-        assert!(highlights.awaited(&room, 3));
-        highlights.state.lock().unwrap().unsupported = true;
-        assert!(!highlights.awaited(&room, 3), "no list on this homeserver");
+    /// Finding 4: a failing lookup releases what waits at once, is tried
+    /// again a few times for the same state of a room and then given up
+    /// until the room changes, and a room whose count needs none no longer
+    /// asks.
+    #[test]
+    fn a_failing_lookup_releases_counts_and_gives_up() {
+        use matrix_sdk::ruma::owned_room_id;
+        let room = owned_room_id!("!r:example.org");
+        let highlights = Highlights::default();
+        assert_eq!(highlights.attribution(&room, 1), Attribution::Awaited);
+        for _ in 0..TRIES {
+            assert_eq!(highlights.wanted(), std::slice::from_ref(&room));
+            let batch = highlights.state.lock().unwrap().wanted.clone();
+            highlights.take(batch, FetchOutcome::Failed);
+            assert_eq!(highlights.attribution(&room, 1), Attribution::Unknown);
+        }
+        assert!(highlights.wanted().is_empty(), "given up for this state");
+        assert_eq!(highlights.attribution(&room, 1), Attribution::Unknown);
+        assert!(highlights.wanted().is_empty(), "and not asked again");
+        // The room changed: asked again, and shown while the backoff runs.
+        assert_eq!(highlights.attribution(&room, 2), Attribution::Unknown);
+        assert_eq!(highlights.wanted(), std::slice::from_ref(&room));
+        // Read, or nobody blocked any more: no longer asked.
+        highlights.cancel(&room);
+        assert!(highlights.wanted().is_empty());
     }
 
     fn rules_blocking(users: &[&str]) -> Rules {
