@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac asks your homeserver about other people's presence far less often: at most six times a minute for each account, where it asked several times a second, a load a homeserver could take for too much. So someone who goes away or comes back without writing, typing or reading shows the change later: within about twenty seconds in a direct message or an open profile, and after a minute or more in a member list. Someone who writes, types or reads still shows as online at once, and opening a profile asks about that person at once.
 - When it takes a while to find the last message you read, the room waits for that spot before placing the New Messages line or marking later messages as read.
 - With the media pre-fetch on, pictures in link previews are fetched ahead of opening a room too, within the same storage and network limits, and only where link previews and automatic media loading are switched on (including your choice for encrypted rooms).
+- When someone joined or left a room while Dirac was loading its member list, the member list could keep showing them as invited, or as still in the room, until the next change in the room, and an encrypted message sent meanwhile could leave out a member who had joined, in a room whose history only members see, or still go to one who had left. Dirac now loads the list again in that case.
 
 ## [v2.0.0-alpha.8] - 2026-12-15
 
