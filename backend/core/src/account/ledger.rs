@@ -123,9 +123,11 @@ use super::{
 use crate::util::{BoxStream, boxed, clamp_u32};
 
 mod checkpoint;
+mod highlights;
 mod own;
 mod samples;
 use checkpoint::{Checkpoint, Membership, Now, Policy, Record, Seen, Stamp, Stored};
+use highlights::{AttributionContext, Highlights, count_blocked_unexplained};
 pub(super) use own::{MarkHere, ReadHere, Scope, ThreadView};
 use own::{OwnMarks, OwnReads, RoomReads};
 use samples::{Sample, Samples, Slot, own_slots, sliding_of};
@@ -383,6 +385,9 @@ pub(crate) struct Counting {
     /// (`floor_of`). The estimate of what is not held never takes back what
     /// was shown.
     pub floor: Option<Figures>,
+    /// How many unexplained highlights were positively attributed to blocked
+    /// senders via the homeserver's notification list.
+    pub attributed_blocked: u32,
 }
 
 /// What a count shows, before the user's manual mark: the unread messages,
@@ -1282,6 +1287,8 @@ pub(crate) struct Book {
     /// memory stays the room's only one, and is emptied under its lock.
     forgotten: Mutex<HashSet<OwnedRoomId>>,
     samples: Samples,
+    /// Attributed highlight lookup for unexplained mentions in unloaded history.
+    highlights: Highlights,
     /// The reads made on this device.
     own: OwnReads,
     /// The unread marks set and cleared on this device.
@@ -1389,6 +1396,7 @@ impl Default for Book {
             rules: Mutex::default(),
             forgotten: Mutex::default(),
             samples: Samples::default(),
+            highlights: Highlights::default(),
             own: OwnReads::default(),
             marks: OwnMarks::default(),
             threads_read: Mutex::default(),
@@ -1462,18 +1470,26 @@ impl Book {
             // the run before in part: nothing to go by.
             return Counting::pending(kind, rules);
         }
-        let counts = sdk_counts(room);
+        let mut counts = sdk_counts(room);
         let sliding = room.unread_notification_counts();
         drop(applied);
+        let mut unknown = Unknown {
+            total: clamp_u32(sliding.notification_count).saturating_sub(counts.notifications),
+            highlight: clamp_u32(sliding.highlight_count).saturating_sub(counts.mentions),
+        };
+        if rules.has_blocked_mentions() || rules.mentions_held_back() {
+            // Avoid flashing raw unattributed SDK/server red badges before the
+            // first count filters blocked senders, or before the list is known
+            // at all; ordinary unread still shows.
+            counts.mentions = 0;
+            unknown.highlight = 0;
+        }
         Counting {
             counts,
             kind,
             entries: Arc::default(),
             pending: true,
-            unknown: Unknown {
-                total: clamp_u32(sliding.notification_count).saturating_sub(counts.notifications),
-                highlight: clamp_u32(sliding.highlight_count).saturating_sub(counts.mentions),
-            },
+            unknown,
             server: ServerUnread::default(),
             latest_unread: counts.messages > 0,
             notifying: Arc::default(),
@@ -1492,6 +1508,7 @@ impl Book {
             whole: false,
             main_whole: false,
             floor: None,
+            attributed_blocked: 0,
         }
     }
 
@@ -1656,6 +1673,7 @@ impl Book {
             }
         }
         self.samples.forget(&room_id.to_owned());
+        self.highlights.forget(room_id);
         self.own.forget(room_id);
         self.marks.forget(room_id);
         self.threads_read.lock().unwrap().remove(room_id);
@@ -2970,7 +2988,7 @@ impl Book {
         let mut wrong = false;
         // It counted messages missing here that the count does not show.
         let mut hidden = false;
-        let parts = match &sample {
+        let mut parts = match &sample {
             _ if !needs => {
                 // Nothing is estimated: what was estimated before a read is
                 // not taken up again when the events are unloaded.
@@ -3147,7 +3165,7 @@ impl Book {
             }
         };
 
-        let by_thread: ByThread = if parts.threads == Unknown::default() {
+        let mut by_thread: ByThread = if parts.threads == Unknown::default() {
             ByThread::new()
         } else {
             memory
@@ -3157,6 +3175,84 @@ impl Book {
                 .map(|(root, unknown)| (root.clone(), *unknown))
                 .collect()
         };
+
+        let mut attributed_blocked = 0u32;
+        let mut held_back_highlights = false;
+        if rules.has_blocked_mentions() && (parts.main.highlight > 0 || parts.threads.highlight > 0)
+        {
+            let fp = {
+                let mut hasher = DefaultHasher::new();
+                (
+                    sample.as_ref().map(|s| (&s.head, s.main, &s.threads)),
+                    sliding,
+                    parts.main.highlight,
+                    parts.threads.highlight,
+                )
+                    .hash(&mut hasher);
+                hasher.finish()
+            };
+            self.highlights.want(room_id, fp);
+            if self.highlights.awaited(room_id, fp) {
+                // Shown once the homeserver said whose they are.
+                held_back_highlights = true;
+                parts.main.highlight = 0;
+                parts.threads.highlight = 0;
+                for unknown in by_thread.values_mut() {
+                    unknown.highlight = 0;
+                }
+            } else if let Some(entries) = self.highlights.entries_for(room_id) {
+                let split = self.samples.splits();
+                let held_all: HashSet<OwnedEventId> = walk.at.keys().cloned().collect();
+                let held_sealed: HashSet<OwnedEventId> = held
+                    .iter()
+                    .filter(|(_, h)| h.encrypted)
+                    .map(|(c, _)| c.id.clone())
+                    .collect();
+                if parts.main.highlight > 0 {
+                    let blocked = count_blocked_unexplained(
+                        &entries,
+                        parts.main.highlight,
+                        &AttributionContext {
+                            rules,
+                            scope: None,
+                            split,
+                            server_read,
+                            held_all: &held_all,
+                            held_sealed: &held_sealed,
+                            receipt_ts: None,
+                        },
+                    );
+                    parts.main.highlight = parts.main.highlight.saturating_sub(blocked);
+                    attributed_blocked = attributed_blocked.saturating_add(blocked);
+                }
+                if split && parts.threads.highlight > 0 {
+                    let mut threads_blocked = 0u32;
+                    for (root, unknown) in by_thread.iter_mut() {
+                        if unknown.highlight == 0 {
+                            continue;
+                        }
+                        let blocked = count_blocked_unexplained(
+                            &entries,
+                            unknown.highlight,
+                            &AttributionContext {
+                                rules,
+                                scope: Some(root),
+                                split: true,
+                                server_read,
+                                held_all: &held_all,
+                                held_sealed: &held_sealed,
+                                receipt_ts: None,
+                            },
+                        );
+                        unknown.highlight = unknown.highlight.saturating_sub(blocked);
+                        threads_blocked = threads_blocked.saturating_add(blocked);
+                    }
+                    parts.threads.highlight =
+                        parts.threads.highlight.saturating_sub(threads_blocked);
+                    attributed_blocked = attributed_blocked.saturating_add(threads_blocked);
+                }
+            }
+        }
 
         if sampling
             && agrees
@@ -3250,7 +3346,28 @@ impl Book {
             whole: !needs || recounted,
             main_whole: !main_applies,
             floor: None,
+            attributed_blocked,
         };
+        if held_back_highlights {
+            counting.provisional = true;
+        }
+        if rules.mentions_held_back() {
+            // The account's list of people blocked from mentioning is not
+            // in yet (a fresh sign-in, before its first sync's account data):
+            // no mention shows before it is, and nothing reads the room on
+            // this count's say. The list coming in counts every room again.
+            counting.counts.mentions = 0;
+            counting.unknown.highlight = 0;
+            counting.unknown_threads.highlight = 0;
+            if counting.unknown_by_thread.values().any(|u| u.highlight > 0) {
+                let mut by_thread = (*counting.unknown_by_thread).clone();
+                for unknown in by_thread.values_mut() {
+                    unknown.highlight = 0;
+                }
+                counting.unknown_by_thread = Arc::new(by_thread);
+            }
+            counting.provisional = true;
+        }
         // Never below what was shown, unless something read the room or
         // unread messages left it: under the room's memory lock, so the count
         // published last is the one before this.
@@ -3315,6 +3432,7 @@ impl Counting {
             whole: false,
             main_whole: false,
             floor: None,
+            attributed_blocked: 0,
         }
     }
 
@@ -3340,6 +3458,7 @@ impl Counting {
             && self.whole == other.whole
             && self.main_whole == other.main_whole
             && self.floor == other.floor
+            && self.attributed_blocked == other.attributed_blocked
     }
 
     /// Whether the homeserver's list of notifications may list this message
@@ -3520,6 +3639,7 @@ pub(super) async fn drive(
         })
     };
     let sampled = received(book.samples.arrived());
+    let attributed = received(book.highlights.arrived());
     let again = received(book.again.subscribe());
     let mut changed_rx = rules_rx.clone();
     changed_rx.mark_unchanged();
@@ -3560,6 +3680,7 @@ pub(super) async fn drive(
         boxed(notable),
         boxed(events),
         boxed(sampled),
+        boxed(attributed),
         boxed(again),
         boxed(rules),
         boxed(renamed),
@@ -3620,6 +3741,7 @@ pub(super) async fn drive(
         }
     };
     let sampling = book.samples.run(&client);
+    let highlighting = book.highlights.run(&client);
     let checkpoint = book.checkpoint();
     let keeping = async move {
         match checkpoint {
@@ -3627,8 +3749,15 @@ pub(super) async fn drive(
             None => std::future::pending().await,
         }
     };
-    futures_util::pin_mut!(counting, sampling, keeping);
-    futures_util::future::select(counting, futures_util::future::select(sampling, keeping)).await;
+    futures_util::pin_mut!(counting, sampling, highlighting, keeping);
+    futures_util::future::select(
+        counting,
+        futures_util::future::select(
+            sampling,
+            futures_util::future::select(highlighting, keeping),
+        ),
+    )
+    .await;
 }
 
 /// What a count shows after the room's rules: what the events give, and on
@@ -3732,6 +3861,7 @@ fn floor_of(before: Option<&Counting>, counting: &Counting, room_id: &str) -> Op
         || before.reads != counting.reads
         || !Arc::ptr_eq(&before.rules, &counting.rules)
         || before.kind != counting.kind
+        || before.attributed_blocked != counting.attributed_blocked
         || counting.whole
     {
         return None;
@@ -3824,7 +3954,13 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
         )
             .hash(&mut hasher);
     }
-    (counting.unknown, &counting.through, counting.checked).hash(&mut hasher);
+    (
+        counting.unknown,
+        &counting.through,
+        counting.checked,
+        rules.blocked_hash(),
+    )
+        .hash(&mut hasher);
     // A message not decrypted yet is among what the homeserver counted, and
     // so in what is unknown: it counts once, there, as in v1.9.3, and on its
     // own only where the homeserver's count does not cover it.

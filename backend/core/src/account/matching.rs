@@ -218,13 +218,25 @@ pub(crate) fn retained(mut traits: Traits, current: &Value, me: &Me<'_>, rules: 
     traits
 }
 
-/// What an event does in a room, by the rules.
-pub(crate) fn effect(rules: &Rules, room_id: &RoomId, kind: RoomKind, traits: &Traits) -> Effect {
+/// What an event does in a room, by the rules. A sender on the account's
+/// blocked-mentions list can never trigger special kinds; their message is
+/// judged as an ordinary message (and an edit of theirs adds nothing).
+pub(crate) fn effect(
+    rules: &Rules,
+    room_id: &RoomId,
+    kind: RoomKind,
+    sender: &str,
+    traits: &Traits,
+) -> Effect {
     let rule = rules.room(room_id.as_str());
     if rule.is_some_and(|rule| rule.muted) {
         return Effect::default();
     }
-    let kinds = unsuppressed(rule.is_some_and(|rule| rule.suppress_at_room), traits);
+    let kinds = if rules.is_mention_blocked(sender) {
+        Vec::new()
+    } else {
+        unsuppressed(rule.is_some_and(|rule| rule.suppress_at_room), traits)
+    };
     if !kinds.is_empty() {
         let room_level = rule.and_then(|rule| rule.special);
         let level = room_level.unwrap_or_else(|| {
@@ -304,9 +316,18 @@ fn shown(
 }
 
 /// What in an event names the user, as the room's rules show it; `None`
-/// where nothing does. A muted room still marks it in its timeline: muting
+/// where nothing does or the sender is blocked from mentioning the account.
+/// A muted room still marks it in its timeline for unblocked senders: muting
 /// silences the room, it does not hide what names the user.
-pub(crate) fn matched(rules: &Rules, room_id: &RoomId, traits: &Traits) -> Option<Matched> {
+pub(crate) fn matched(
+    rules: &Rules,
+    room_id: &RoomId,
+    sender: &str,
+    traits: &Traits,
+) -> Option<Matched> {
+    if rules.is_mention_blocked(sender) {
+        return None;
+    }
     let rule = rules.room(room_id.as_str());
     let kinds = unsuppressed(rule.is_some_and(|rule| rule.suppress_at_room), traits);
     shown(rules, rule.and_then(|rule| rule.special), &kinds, traits)
@@ -1053,7 +1074,13 @@ mod tests {
             ..UnreadRules::default()
         });
         // A keyword shows as a ping without a notification.
-        let effect = effect(&rules, room_id, ROOM, &found(&[MatchKind::Keyword]));
+        let effect = effect(
+            &rules,
+            room_id,
+            ROOM,
+            "@bob:example.org",
+            &found(&[MatchKind::Keyword]),
+        );
         assert_eq!(
             (effect.counted, effect.special, effect.notify, effect.sound),
             (true, true, false, false)
@@ -1070,12 +1097,19 @@ mod tests {
             &rules,
             room_id,
             ROOM,
+            "@bob:example.org",
             &found(&[MatchKind::DisplayName, MatchKind::Keyword]),
         );
         assert!(both.notify && both.sound);
         // A kind turned off leaves the message unread only, even in a room
         // where every message notifies, and not a ping.
-        let off = super::effect(&rules, room_id, DM, &found(&[MatchKind::AtRoom]));
+        let off = super::effect(
+            &rules,
+            room_id,
+            DM,
+            "@bob:example.org",
+            &found(&[MatchKind::AtRoom]),
+        );
         assert_eq!(
             off,
             Effect {
@@ -1102,7 +1136,13 @@ mod tests {
         };
         // One level for every kind.
         let quiet = rule(Some(SpecialLevel::ShowPing), false, false);
-        let effect = effect(&quiet, room_id, ROOM, &found(&[MatchKind::UserMention]));
+        let effect = effect(
+            &quiet,
+            room_id,
+            ROOM,
+            "@bob:example.org",
+            &found(&[MatchKind::UserMention]),
+        );
         assert!(effect.special && !effect.notify);
         // "Suppress @room": an @room alone is an ordinary message here.
         let suppressed = rule(None, true, false);
@@ -1110,6 +1150,7 @@ mod tests {
             &suppressed,
             room_id,
             ROOM,
+            "@bob:example.org",
             &found(&[MatchKind::AtRoom, MatchKind::RoomMention]),
         );
         assert_eq!(
@@ -1119,7 +1160,13 @@ mod tests {
         // A muted room does nothing.
         let muted = rule(None, false, true);
         assert_eq!(
-            super::effect(&muted, room_id, ROOM, &found(&[MatchKind::UserMention])),
+            super::effect(
+                &muted,
+                room_id,
+                ROOM,
+                "@bob:example.org",
+                &found(&[MatchKind::UserMention])
+            ),
             Effect::default()
         );
     }
@@ -1129,20 +1176,119 @@ mod tests {
         let room_id = room_id!("!room:example.org");
         let rules = Rules::default();
         // Every message in a direct chat notifies and pings.
-        let effect = effect(&rules, room_id, DM, &found(&[]));
+        let effect = effect(&rules, room_id, DM, "@bob:example.org", &found(&[]));
         assert_eq!(
             (effect.counted, effect.notify, effect.sound, effect.ping),
             (true, true, true, true)
         );
         // In a room, by default, it only makes the room unread.
-        let effect = super::effect(&rules, room_id, ROOM, &found(&[]));
+        let effect = super::effect(&rules, room_id, ROOM, "@bob:example.org", &found(&[]));
         assert_eq!(
             (effect.counted, effect.notify, effect.ping),
             (true, false, false)
         );
         // An edit that adds nothing does nothing.
         let edit = Traits::default();
-        assert_eq!(super::effect(&rules, room_id, DM, &edit), Effect::default());
+        assert_eq!(
+            super::effect(&rules, room_id, DM, "@bob:example.org", &edit),
+            Effect::default()
+        );
+    }
+
+    #[test]
+    fn blocked_sender_never_triggers_mentions_and_keeps_ordinary_message_parity() {
+        use std::collections::BTreeSet;
+        let room_id = room_id!("!room:example.org");
+        let blocked_sender = "@noisy:example.org";
+        let allowed_sender = "@friend:example.org";
+        let blocked: Arc<BTreeSet<String>> = Arc::new([blocked_sender.to_owned()].into());
+        let all_kinds = Traits {
+            message: true,
+            kinds: vec![
+                MatchKind::UserMention,
+                MatchKind::DisplayName,
+                MatchKind::Username,
+                MatchKind::RoomMention,
+                MatchKind::AtRoom,
+                MatchKind::Keyword,
+            ],
+            keywords: vec!["urgent".to_owned()],
+        };
+        let rules = Rules::new_with_blocked(
+            UnreadRules {
+                keywords: vec!["urgent".to_owned()],
+                ..UnreadRules::default()
+            },
+            blocked.clone(),
+        );
+        // In a default ShowUnread room: blocked sender is an ordinary message
+        // (unread only, never special, no notify/sound/ping/matched), while
+        // an allowed sender still pings.
+        let from_blocked = effect(&rules, room_id, ROOM, blocked_sender, &all_kinds);
+        let ordinary = effect(&rules, room_id, ROOM, allowed_sender, &found(&[]));
+        assert_eq!(from_blocked, ordinary);
+        assert!(!from_blocked.special && !from_blocked.notify && !from_blocked.ping);
+        assert!(from_blocked.matched.is_none());
+        assert!(matched(&rules, room_id, blocked_sender, &all_kinds).is_none());
+
+        let from_allowed = effect(&rules, room_id, ROOM, allowed_sender, &all_kinds);
+        assert!(from_allowed.special && from_allowed.notify && from_allowed.ping);
+        assert!(from_allowed.matched.is_some());
+        assert!(matched(&rules, room_id, allowed_sender, &all_kinds).is_some());
+
+        // In a NotifyLoud DM: blocked sender still notifies like an ordinary
+        // message (parity), without `special` or `matched`.
+        let dm_blocked = effect(&rules, room_id, DM, blocked_sender, &all_kinds);
+        let dm_ordinary = effect(&rules, room_id, DM, allowed_sender, &found(&[]));
+        assert_eq!(dm_blocked, dm_ordinary);
+        assert!(!dm_blocked.special && dm_blocked.matched.is_none() && dm_blocked.notify);
+
+        // An edit by a blocked sender that adds mentions does nothing at all.
+        let edit_mention = Traits {
+            message: false,
+            kinds: vec![
+                MatchKind::UserMention,
+                MatchKind::RoomMention,
+                MatchKind::Keyword,
+            ],
+            keywords: vec!["urgent".to_owned()],
+        };
+        assert_eq!(
+            effect(&rules, room_id, DM, blocked_sender, &edit_mention),
+            Effect::default()
+        );
+        assert!(effect(&rules, room_id, ROOM, allowed_sender, &edit_mention).special);
+
+        // Even when UserMention is normally always shown in matched(), a
+        // blocked sender never gets a timeline highlight.
+        let disabled = Rules::new_with_blocked(
+            UnreadRules {
+                specials: SpecialLevels {
+                    user_mention: SpecialLevel::Disable,
+                    ..SpecialLevels::default()
+                },
+                ..UnreadRules::default()
+            },
+            blocked,
+        );
+        assert!(
+            matched(
+                &disabled,
+                room_id,
+                allowed_sender,
+                &found(&[MatchKind::UserMention])
+            )
+            .is_some()
+        );
+        assert!(
+            matched(
+                &disabled,
+                room_id,
+                blocked_sender,
+                &found(&[MatchKind::UserMention])
+            )
+            .is_none()
+        );
     }
 
     /// The cases the matcher was compared on with the web client before it
@@ -1195,7 +1341,7 @@ mod tests {
             let found = traits(event_type, content, previous, &me, &rules).filter(|_| !fallback);
             let effect = found
                 .as_ref()
-                .map(|t| effect(&rules, room_id, ROOM, t))
+                .map(|t| effect(&rules, room_id, ROOM, "@sender:test", t))
                 .unwrap_or_default();
             let mut kinds: Vec<Value> = match &found {
                 Some(t) if !flag("muted") => unsuppressed(flag("suppress"), t)
@@ -1208,7 +1354,7 @@ mod tests {
             // The timeline marks what the message shows: an edit's new text.
             let shown = content.get("m.new_content").unwrap_or(content);
             let highlight = traits(event_type, shown, None, &me, &rules)
-                .is_some_and(|t| matched(&rules, room_id, &t).is_some());
+                .is_some_and(|t| matched(&rules, room_id, "@sender:test", &t).is_some());
             let got = json!({
                 "eligible": found.is_some(),
                 "kinds": kinds,

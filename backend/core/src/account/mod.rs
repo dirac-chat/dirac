@@ -6,6 +6,7 @@ mod auth;
 #[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) use auth::store_config;
 mod backup;
+mod blocked_mentions;
 mod cache;
 mod call;
 mod call_bridge;
@@ -94,18 +95,19 @@ use dirac_protocol::{
     DevicesLinkSupport, DevicesRename, EmojiImportUsage, ErrorCode, EventDecryptionInfo,
     EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsAck,
     NotificationsCanDeliver, NotificationsInFront, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, NotificationsStillUnread, ProfileSetAvatar,
-    ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate,
-    RoomEventAt, RoomForget, RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick,
-    RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded,
-    RoomPrepareToEncrypt, RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions,
-    RoomUnban, RoomVia, RoomWarm, RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom,
-    SearchMessage, SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest,
-    Subscribe, ThreadsMore, TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineFillGap,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore,
-    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    NotificationsMuteRoom, NotificationsSetBlockedMention, NotificationsSetRules,
+    NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request,
+    RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomGetStates,
+    RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames,
+    RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt, RoomSetState, RoomSetTyping,
+    RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsMarkRead, SearchCount,
+    SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    SearchSetIndexing, SearchSuggest, Subscribe, ThreadsMore, TimelineCancel, TimelineCancelEdit,
+    TimelineEdit, TimelineFillGap, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, TimelineSendConfirmed,
+    UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept,
+    VerificationCancel, VerificationConfirm, VerificationRequest, VerificationRequestUser,
+    VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, Attention, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -311,8 +313,15 @@ pub(crate) struct Active {
     pub verifications: Arc<verification::Verifications>,
     /// The sign-in of another device with a QR code.
     qr: Arc<qr::QrLogins>,
-    /// This device's rules for unread counts.
+    /// This device's rules for unread counts, composed with the account's
+    /// blocked-mentions list.
     pub unread_rules: watch::Sender<Arc<unread::Rules>>,
+    /// Serializes updates to `unread_rules` from local rule edits and
+    /// account-synced blocked-mentions changes so neither can overwrite the
+    /// other.
+    pub rules_lock: std::sync::Mutex<u64>,
+    /// Account-synced list of users blocked from triggering mentions.
+    pub blocked_mentions: Arc<blocked_mentions::BlockedMentionsStore>,
     /// Each room's unread state, counted in one place for every consumer.
     pub book: Arc<ledger::Book>,
     /// Held while the account's identity is reset, or recovery set up or
@@ -2340,6 +2349,11 @@ impl Inner {
             Request::NotificationsMuteRoom(p) => op!(reply::<NotificationsMuteRoom>(
                 self.bound(bound).await?.mute_room(p).await?
             )),
+            Request::NotificationsSetBlockedMention(p) => {
+                op!(reply::<NotificationsSetBlockedMention>(
+                    self.bound(bound).await?.set_blocked_mention(p).await?
+                ))
+            }
             Request::NotificationsAck(p) => op!({
                 self.bound(bound).await?.pushes.ack(p);
                 reply::<NotificationsAck>(())
@@ -2567,6 +2581,9 @@ impl Inner {
             Subscribe::UserRoomsStream(p) => work(move || active.user_rooms_stream(p, emitter)),
             Subscribe::ReadersStream(p) => work(move || active.readers_stream(p, emitter)),
             Subscribe::AccountData(p) => work(move || active.account_data_stream(p, emitter)),
+            Subscribe::BlockedMentionsStream(_) => {
+                work(move || active.blocked_mentions_stream(emitter))
+            }
             Subscribe::AccountDataEvents(p) => {
                 work(move || active.account_data_events_stream(p, emitter))
             }

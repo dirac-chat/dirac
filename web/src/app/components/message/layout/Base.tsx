@@ -10,6 +10,7 @@ export const MessageBase = as<'div', css.MessageBaseVariants>(
         css.MessageBase({ highlight, selected, collapse, autoCollapse, space, mention }),
         className
       )}
+      data-mention={mention ? 'true' : undefined}
       {...props}
       ref={ref}
     />

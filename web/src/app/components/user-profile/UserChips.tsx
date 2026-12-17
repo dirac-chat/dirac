@@ -5,6 +5,7 @@ import { isKeyHotkey } from 'is-hotkey';
 import {
   Menu,
   MenuItem,
+  color,
   config,
   Text,
   Line,
@@ -36,6 +37,8 @@ import { roomAvatarMxc } from '../../state/rooms';
 import { getMatrixToUser } from '../../plugins/matrix-to';
 import { useTimeoutToggle } from '../../hooks/useTimeoutToggle';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
+import { useBlockedMentions } from '../../hooks/useBlockedMentions';
+import { useAlive } from '../../hooks/useAlive';
 import { CutoutCard } from '../cutout-card';
 import { SettingTile } from '../setting-tile';
 import { openExternalUrl } from '../../utils/desktop';
@@ -497,14 +500,20 @@ function UserReport({ userId, requestClose }: { userId: string; requestClose: ()
 
 export function OptionsChip({ userId }: { userId: string }) {
   const command = useCommand();
+  const alive = useAlive();
   const [cords, setCords] = useState<RectCords>();
   const [reporting, setReporting] = useState(false);
+  const [mentionError, setMentionError] = useState<string>();
 
   const open: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    setMentionError(undefined);
     setCords(evt.currentTarget.getBoundingClientRect());
   };
 
-  const close = () => setCords(undefined);
+  const close = () => {
+    setMentionError(undefined);
+    setCords(undefined);
+  };
 
   const ignoredUsers = useIgnoredUsers();
   const ignored = ignoredUsers.includes(userId);
@@ -515,6 +524,19 @@ export function OptionsChip({ userId }: { userId: string }) {
     }, [command, userId, ignored])
   );
   const ignoring = ignoreState.status === AsyncStatus.Loading;
+
+  const blockedMentions = useBlockedMentions();
+  const mentionsBlocked = blockedMentions.includes(userId);
+
+  const [mentionState, toggleMentions] = useAsyncCallback(
+    useCallback(async () => {
+      await command('notifications.setBlockedMention', {
+        userId,
+        blocked: !mentionsBlocked,
+      });
+    }, [command, userId, mentionsBlocked])
+  );
+  const togglingMentions = mentionState.status === AsyncStatus.Loading;
 
   const mediaFilterKey = hiddenUserMediaKey(userId);
   const mediaHidden = useIsMediaHidden(mediaFilterKey);
@@ -552,6 +574,53 @@ export function OptionsChip({ userId }: { userId: string }) {
               >
                 <Text size="B300">{mediaHidden ? "Unhide User's Media" : "Hide User's Media"}</Text>
               </MenuItem>
+              <MenuItem
+                fill="None"
+                size="300"
+                radii="300"
+                onClick={() => {
+                  setMentionError(undefined);
+                  toggleMentions().then(
+                    () => {
+                      if (alive()) close();
+                    },
+                    (err) => {
+                      if (alive()) {
+                        setMentionError(
+                          err instanceof Error ? err.message : 'Could not save to your homeserver.'
+                        );
+                      }
+                    }
+                  );
+                }}
+                before={
+                  togglingMentions ? (
+                    <Spinner variant="Secondary" size="50" />
+                  ) : (
+                    <Icon size="50" src={mentionsBlocked ? Icons.Bell : Icons.BellMute} />
+                  )
+                }
+                disabled={togglingMentions}
+                title={
+                  mentionsBlocked
+                    ? 'Allow mentions, highlights, and @room from this user'
+                    : 'Treat mentions, highlights, and @room from this user as ordinary messages'
+                }
+              >
+                <Text size="B300">{mentionsBlocked ? 'Allow Mentions' : 'Block Mentions'}</Text>
+              </MenuItem>
+              {mentionError && (
+                <div
+                  style={{
+                    padding: `${config.space.S100} ${config.space.S200}`,
+                    maxWidth: toRem(220),
+                  }}
+                >
+                  <Text size="T200" style={{ color: color.Critical.Main }}>
+                    {mentionError}
+                  </Text>
+                </div>
+              )}
               <MenuItem
                 variant="Critical"
                 fill="None"
@@ -597,7 +666,7 @@ export function OptionsChip({ userId }: { userId: string }) {
         aria-pressed={!!cords}
         aria-label="User options"
       >
-        {ignoring ? (
+        {ignoring || togglingMentions ? (
           <Spinner variant="Secondary" size="50" />
         ) : (
           <Icon size="50" src={Icons.HorizontalDots} />

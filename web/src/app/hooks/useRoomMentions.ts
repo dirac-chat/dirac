@@ -26,6 +26,7 @@ import {
 } from './indexedMentions';
 import { matchesRecentMention } from '../notifications/mentions';
 import { useIgnoredUsers } from './useIgnoredUsers';
+import { useBlockedMentions } from './useBlockedMentions';
 import { isSignInRetired, onSignInsChanged } from '../state/signIns';
 
 const HISTORY_BATCH_SIZE = 100;
@@ -226,6 +227,22 @@ export function useRoomMentions(
   nameRef.current = displayName;
   const forNameRef = useRef<string>(undefined);
   const [nameChanges, setNameChanges] = useState(0);
+  const blockedMentions = useBlockedMentions();
+  const blockedKey = blockedMentions.join('\n');
+  const blockedSet = useMemo(() => new Set(blockedMentions), [blockedMentions]);
+  const blockedSetRef = useRef<ReadonlySet<string>>(blockedSet);
+  blockedSetRef.current = blockedSet;
+  const blockedSeenRef = useRef(blockedKey);
+  const [blockedChanges, setBlockedChanges] = useState(0);
+  const lastViewKeyRef = useRef<string>(undefined);
+  useEffect(() => {
+    if (blockedSeenRef.current === blockedKey) return;
+    blockedSeenRef.current = blockedKey;
+    // Drop cached scans for this account so reopening or rescanning never
+    // reuses a list made under a different blocked-mentions set.
+    forgetMentionScans(account, signIn);
+    setBlockedChanges((n) => n + 1);
+  }, [account, signIn, blockedKey]);
   useEffect(() => {
     if (!includeNames || displayName === undefined) return;
     if (forNameRef.current === undefined) forNameRef.current = displayName;
@@ -301,17 +318,31 @@ export function useRoomMentions(
       }
       const scan = scanRef.current ?? emptyScan();
       const before = new Set(scan.found.map((found) => found.eventId));
-      const { found, hasMore } = await nextIndexedMentionsInOrder(
-        mentionSearches(roomId, names),
-        indexSearchRef.current,
-        searchStamped,
-        account,
-        (content) => matchesRecentMention(content, account, names),
-        Math.min(count, 100)
-      );
-      if (!current()) return noStep;
+      // Advance past pages whose hits were all filtered out by blocked senders.
+      const MAX_SKIP_PAGES = 5;
+      let totalFound: Array<{ eventId: string; originServerTs: number }> = [];
+      let hasMore = false;
+      for (let page = 0; page < MAX_SKIP_PAGES; page += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        const step = await nextIndexedMentionsInOrder(
+          mentionSearches(roomId, names),
+          indexSearchRef.current,
+          searchStamped,
+          account,
+          (content) => matchesRecentMention(content, account, names),
+          Math.min(count, 100),
+          blockedSetRef.current
+        );
+        if (!current()) return noStep;
+        totalFound = totalFound.concat(step.found);
+        hasMore = step.hasMore;
+        if (totalFound.length > 0 || !hasMore) break;
+      }
       takePage(scan, {
-        found: found.map((mention) => ({ eventId: mention.eventId, ts: mention.originServerTs })),
+        found: totalFound.map((mention) => ({
+          eventId: mention.eventId,
+          ts: mention.originServerTs,
+        })),
         scanned: 0,
         undecryptable: 0,
         reached: false,
@@ -328,7 +359,7 @@ export function useRoomMentions(
         fallbackActive: false,
       });
       return {
-        moved: found.length > 0,
+        moved: totalFound.length > 0,
         found: scan.found.some((mention) => !before.has(mention.eventId)),
         hasMore,
       };
@@ -556,6 +587,8 @@ export function useRoomMentions(
     autoScanRef.current = false;
     setAutoScanning(false);
     let cancelled = false;
+    const sameView = lastViewKeyRef.current === `${key}/${nameChanges}`;
+    lastViewKeyRef.current = `${key}/${nameChanges}`;
     const start = async () => {
       if (indexedRoomRef.current && includeNames) {
         const names = await command('room.mentionNames', { roomId }).catch(() => []);
@@ -564,17 +597,25 @@ export function useRoomMentions(
       if (cancelled) return;
       useIndexRef.current ??= indexedRoomRef.current !== undefined;
       const live = !useIndexRef.current;
-      setState(
-        cached
-          ? {
-              ...initialState(encrypted && live),
-              mentions: cached.found,
-              scannedMessageCount: cached.scanned,
-              decryptionFailures: cached.decryptionFailures,
-              oldestScannedTs: cached.oldestScannedTs,
-            }
-          : initialState(encrypted && live)
-      );
+      // When refreshing for a blocked-mentions change on the same view, keep
+      // what is on screen until the refreshed scan arrives rather than flashing
+      // empty or a loading spinner; re-reading cards drops newly blocked ones
+      // in place.
+      if (sameView) {
+        readAgain('all');
+      } else {
+        setState(
+          cached
+            ? {
+                ...initialState(encrypted && live),
+                mentions: cached.found,
+                scannedMessageCount: cached.scanned,
+                decryptionFailures: cached.decryptionFailures,
+                oldestScannedTs: cached.oldestScannedTs,
+              }
+            : initialState(encrypted && live)
+        );
+      }
       if (live) {
         // What the events this device holds say, at once and also offline;
         // then the homeserver is asked.
@@ -598,7 +639,7 @@ export function useRoomMentions(
     // `loadMore` changes with the state it reads; the session starts once
     // per room, kind of scan and index decision.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [encrypted, key, indexKnown, nameChanges]);
+  }, [encrypted, key, indexKnown, nameChanges, blockedChanges]);
 
   return useMemo(
     () => ({

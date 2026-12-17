@@ -114,6 +114,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'notifications.local': 'read',
   'notifications.setRules': 'repeat',
   'notifications.muteRoom': 'repeat',
+  'notifications.setBlockedMention': 'repeat',
   'notifications.ack': 'repeat',
   'notifications.inFront': 'repeat',
   'room.mentions': 'read',

@@ -6,7 +6,8 @@
 //! tests reserve `PRESENCE_ACCOUNTS`, and the tests of a kick or a ban
 //! `REMOVED_ACCOUNTS`, and leave them as they found them; the pre-fetch and gap tests keep to
 //! `PREFETCH_ACCOUNTS` and `GAP_ACCOUNTS`. The key export and backup restore tests each use a
-//! dedicated account, including when both run together.
+//! dedicated account, including when both run together, and so do the two tests of blocked
+//! mentions (accounts 16 and 17).
 
 // The SDK's futures nest deeply; matrix-sdk itself raises the limit too.
 #![recursion_limit = "256"]
@@ -51,6 +52,9 @@ mod restarts;
 // Deleting an account on its homeserver.
 #[path = "live/deactivate.rs"]
 mod deactivate;
+// Blocking someone from mentioning you.
+#[path = "live/blocked_mentions.rs"]
+mod blocked_mentions;
 // The runtime of every `#[tokio::test]` here: the apps' (see the module).
 use support::tokio;
 

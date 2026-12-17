@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 48;
+export const PROTOCOL_VERSION = 49;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -277,6 +277,12 @@ attempt?: string,
  * same user. The blank attempt owns its own slot until then.
  */
 resume?: ResumeLogin, };
+
+/**
+ * The users blocked from triggering mentions, highlights, room mentions or
+ * keywords for the account, sorted by user ID.
+ */
+export type BlockedMentions = { users: Array<string>, };
 
 export type CallIntent = "audio" | "video";
 
@@ -3080,6 +3086,11 @@ export type SetAvatarParams = {
  */
 url?: string, };
 
+/**
+ * Blocks or allows mentions from one user for the account.
+ */
+export type SetBlockedMentionParams = { userId: string, blocked: boolean, };
+
 export type SetDisplayNameParams = {
 /**
  * An empty name removes the display name.
@@ -3785,6 +3796,7 @@ export interface Commands {
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
+  'notifications.setBlockedMention': { params: SetBlockedMentionParams; result: null };
   'notifications.ack': { params: AckParams; result: null };
   'room.mentions': { params: MentionsParams; result: Mentions };
   'room.mention': { params: MentionParams; result: Mention };
@@ -3891,6 +3903,7 @@ export interface Streams {
   'readers': { params: ReadersParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
   'notifications': { params: NotificationsParams; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
+  'blockedMentions': { params: Empty; shape: 'value'; item: BlockedMentions; snapshot: BlockedMentions; op: never };
   'readElsewhere': { params: Empty; shape: 'value'; item: ReadElsewhere | null; snapshot: ReadElsewhere | null; op: never };
   'push': { params: Empty; shape: 'value'; item: PushState; snapshot: PushState; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
@@ -3975,6 +3988,7 @@ export const COMMANDS = {
   'notifications.local': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },
   'notifications.muteRoom': { scope: 'account' },
+  'notifications.setBlockedMention': { scope: 'account' },
   'notifications.ack': { scope: 'account' },
   'room.mentions': { scope: 'account' },
   'room.mention': { scope: 'account' },
@@ -4075,6 +4089,7 @@ export const STREAMS = {
   'readers': { scope: 'account', shape: 'value' },
   'searchIndex': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
+  'blockedMentions': { scope: 'account', shape: 'value' },
   'readElsewhere': { scope: 'account', shape: 'value' },
   'push': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },

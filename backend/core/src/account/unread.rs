@@ -18,7 +18,7 @@
 //! and for the account's totals.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
 };
@@ -45,7 +45,8 @@ use crate::{
     util::{BoxStream, boxed, clamp_u32},
 };
 
-/// The rules with the rooms looked up by ID and the keywords ready to match.
+/// The rules with the rooms looked up by ID and the keywords ready to match,
+/// composed with the account's blocked-mentions set.
 #[derive(Debug, Default)]
 pub(crate) struct Rules {
     pub rules: UnreadRules,
@@ -54,10 +55,34 @@ pub(crate) struct Rules {
     pub keywords: Vec<(String, String)>,
     /// Changes whenever the keywords or how they match change.
     generation: u64,
+    /// Account-synced users blocked from triggering mentions.
+    blocked_mentions: Arc<BTreeSet<String>>,
+    /// Stable FNV-1a hash of `blocked_mentions`.
+    blocked_hash: u64,
+    /// Whether `blocked_mentions` is the account's list: false on a fresh
+    /// sign-in until the account's data of its first sync is taken in. No
+    /// mention shows until it is, so none shows only to go again.
+    blocked_known: bool,
+}
+
+fn hash_blocked(blocked: &BTreeSet<String>) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for user_id in blocked {
+        for byte in user_id.as_bytes() {
+            hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash = (hash ^ 0xffu64).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 impl Rules {
+    #[cfg(test)]
     pub fn new(rules: UnreadRules) -> Self {
+        Self::new_with_blocked(rules, Arc::default())
+    }
+
+    pub fn new_with_blocked(rules: UnreadRules, blocked_mentions: Arc<BTreeSet<String>>) -> Self {
         let rooms = rules
             .rooms
             .iter()
@@ -66,16 +91,66 @@ impl Rules {
         let keywords = matching::prepare_keywords(&rules.keywords);
         let mut hasher = DefaultHasher::new();
         (&keywords, rules.keyword_match == KeywordMatch::Substring).hash(&mut hasher);
+        let blocked_hash = hash_blocked(&blocked_mentions);
         Self {
             rules,
             rooms,
             keywords,
             generation: hasher.finish(),
+            blocked_mentions,
+            blocked_hash,
+            blocked_known: true,
         }
+    }
+
+    pub fn with_blocked_mentions(&self, blocked_mentions: Arc<BTreeSet<String>>) -> Self {
+        let blocked_hash = hash_blocked(&blocked_mentions);
+        Self {
+            rules: self.rules.clone(),
+            rooms: self.rooms.clone(),
+            keywords: self.keywords.clone(),
+            generation: self.generation,
+            blocked_mentions,
+            blocked_hash,
+            blocked_known: true,
+        }
+    }
+
+    /// The same rules, with the list known to be the account's or not.
+    pub fn with_blocked_known(mut self, known: bool) -> Self {
+        self.blocked_known = known;
+        self
+    }
+
+    /// Whether the list of people blocked from mentioning is the account's
+    /// yet (see `blocked_known`).
+    pub fn blocked_known(&self) -> bool {
+        self.blocked_known
+    }
+
+    /// No mention shows while the list is not known to be the account's.
+    pub fn mentions_held_back(&self) -> bool {
+        !self.blocked_known
     }
 
     pub fn room(&self, room_id: &str) -> Option<&RoomUnreadRule> {
         self.rooms.get(room_id)
+    }
+
+    pub fn is_mention_blocked(&self, sender: &str) -> bool {
+        self.blocked_mentions.contains(sender)
+    }
+
+    pub fn has_blocked_mentions(&self) -> bool {
+        !self.blocked_mentions.is_empty()
+    }
+
+    pub fn blocked_mentions(&self) -> &Arc<BTreeSet<String>> {
+        &self.blocked_mentions
+    }
+
+    pub fn blocked_hash(&self) -> u64 {
+        self.blocked_hash
     }
 }
 
@@ -383,9 +458,9 @@ impl<'a> Tally<'a> {
         }
     }
 
-    pub(super) fn counts(&self, traits: Option<&Traits>, message: bool) -> Counts {
+    pub(super) fn counts(&self, sender: &str, traits: Option<&Traits>, message: bool) -> Counts {
         let effect = traits
-            .map(|traits| matching::effect(self.rules, self.room_id, self.kind, traits))
+            .map(|traits| matching::effect(self.rules, self.room_id, self.kind, sender, traits))
             .unwrap_or_default();
         Counts {
             messages: u32::from(message || effect.unread),
@@ -458,7 +533,7 @@ impl<'a> Tally<'a> {
             };
             matching::traits(&peek.kind, &content, None, &self.me, self.rules)
         });
-        Tallied::Counts(self.counts(traits.as_ref(), message))
+        Tallied::Counts(self.counts(&peek.sender, traits.as_ref(), message))
     }
 
     /// What edits add to the counts: an edit counts by what it adds that
@@ -516,6 +591,7 @@ impl<'a> Tally<'a> {
             // The same edits, and the same replacements held, as last time:
             // the chain is not read again.
             let mut hasher = DefaultHasher::new();
+            self.rules.blocked_hash().hash(&mut hasher);
             for edit in &edits {
                 (&edit.id, &edit.event_type).hash(&mut hasher);
             }
@@ -558,8 +634,8 @@ impl<'a> Tally<'a> {
                     .filter(|edit| author.is_none_or(|author| edit.sender == *author))
                     .max_by(|a, b| a.order().cmp(&b.order()));
                 let these = match author {
-                    Some(_) => self.edits_alone(newest),
-                    None => self.edits_alone(&edits),
+                    Some(author) => self.edits_alone(newest, Some(author.as_str())),
+                    None => self.edits_alone(&edits, None),
                 };
                 counts = counts.plus(these);
                 if let Some(edit) = newest {
@@ -589,7 +665,13 @@ impl<'a> Tally<'a> {
                 let Some(traits) = self.edit_traits(&chain, edit) else {
                     continue;
                 };
-                let effect = matching::effect(self.rules, self.room_id, self.kind, &traits);
+                let effect = matching::effect(
+                    self.rules,
+                    self.room_id,
+                    self.kind,
+                    &chain.original.sender,
+                    &traits,
+                );
                 unread |= effect.unread;
                 if effect.counted && latest.is_none_or(|(last, _)| edit.order() >= last.order()) {
                     latest = Some((edit, effect.special));
@@ -646,7 +728,11 @@ impl<'a> Tally<'a> {
 
     /// What edits of a message that is not held count, each on its own
     /// content (see `edits_of_read`): the latest that counts decides.
-    fn edits_alone<'e>(&self, edits: impl IntoIterator<Item = &'e Edit>) -> Counts {
+    fn edits_alone<'e>(
+        &self,
+        edits: impl IntoIterator<Item = &'e Edit>,
+        known_author: Option<&str>,
+    ) -> Counts {
         let mut unread = false;
         let mut latest: Option<(&Edit, bool)> = None;
         for edit in edits {
@@ -659,7 +745,8 @@ impl<'a> Tally<'a> {
                 continue;
             };
             let traits = matching::retained(traits, replacement, &self.me, self.rules);
-            let effect = matching::effect(self.rules, self.room_id, self.kind, &traits);
+            let sender = known_author.unwrap_or(&edit.sender);
+            let effect = matching::effect(self.rules, self.room_id, self.kind, sender, &traits);
             unread |= effect.unread;
             if effect.counted && latest.is_none_or(|(last, _)| edit.order() >= last.order()) {
                 latest = Some((edit, effect.special));
@@ -1294,6 +1381,7 @@ pub(crate) async fn message_counts(
     matcher: &Matcher,
     rules: &Rules,
     kind: RoomKind,
+    sender: &str,
     event_type: &str,
     content: &serde_json::Value,
 ) -> Counts {
@@ -1309,7 +1397,7 @@ pub(crate) async fn message_counts(
         return Counts::default();
     }
     let traits = matching::traits(event_type, content, None, &tally.me, rules);
-    tally.counts(traits.as_ref(), true)
+    tally.counts(sender, traits.as_ref(), true)
 }
 
 /// A message as it reads now, for a list of what is unread: the event with
@@ -1706,9 +1794,15 @@ impl Inner {
             .save(&rules_key(&self.slot), &json)
             .await
             .context("storing the unread rules")?;
-        active
-            .unread_rules
-            .send_replace(Arc::new(Rules::new(rules)));
+        let mut guard = active.rules_lock.lock().unwrap();
+        let (blocked, known) = {
+            let current = active.unread_rules.borrow();
+            (current.blocked_mentions().clone(), current.blocked_known())
+        };
+        active.unread_rules.send_replace(Arc::new(
+            Rules::new_with_blocked(rules, blocked).with_blocked_known(known),
+        ));
+        *guard += 1;
         Ok(())
     }
 }

@@ -18,6 +18,7 @@ import {
 } from '../../../components/message';
 import { UserAvatar } from '../../../components/user-avatar';
 import { MessageContent } from '../../../components/RenderMessageContent';
+import { MentionSenderProvider } from '../../../components/NotificationText';
 import { Image } from '../../../components/media';
 import { ImageViewer } from '../../../components/image-viewer';
 import { PowerIcon } from '../../../components/power';
@@ -132,20 +133,22 @@ const renderContent = (item: EventItem, senderName: string, r: RoomEventSummaryR
     const content = asObject(body.content);
     const getContent = <T,>() => content as T;
     return (
-      <MessageContent
-        roomId={r.roomId}
-        displayName={senderName}
-        senderId={item.sender}
-        msgType={typeof content.msgtype === 'string' ? content.msgtype : ''}
-        ts={item.ts}
-        edited={item.edited}
-        getContent={getContent}
-        mediaAutoLoad={r.mediaAutoLoad}
-        urlPreview={r.urlPreview}
-        htmlReactParserOptions={r.htmlReactParserOptions}
-        linkifyOpts={r.linkifyOpts}
-        outlineAttachment
-      />
+      <MentionSenderProvider senderId={item.sender}>
+        <MessageContent
+          roomId={r.roomId}
+          displayName={senderName}
+          senderId={item.sender}
+          msgType={typeof content.msgtype === 'string' ? content.msgtype : ''}
+          ts={item.ts}
+          edited={item.edited}
+          getContent={getContent}
+          mediaAutoLoad={r.mediaAutoLoad}
+          urlPreview={r.urlPreview}
+          htmlReactParserOptions={r.htmlReactParserOptions}
+          linkifyOpts={r.linkifyOpts}
+          outlineAttachment
+        />
+      </MentionSenderProvider>
     );
   }
   if (body.t === 'poll') return <PollSummary poll={body.poll} />;

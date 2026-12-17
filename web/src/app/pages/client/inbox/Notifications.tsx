@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { Box, Chip, Icon, IconButton, Icons, Scroll, Spinner, Text, config, toRem } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Page, PageContent, PageContentCenter, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -38,6 +38,7 @@ import { nextNotificationCursor } from './pagination';
 import { useHeldRows } from './useHeldRows';
 import { useKeptRead } from '../../../hooks/useKeptRead';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
+import { useBlockedMentions } from '../../../hooks/useBlockedMentions';
 
 const PAGE_SIZE = 30;
 
@@ -137,6 +138,9 @@ export function Notifications() {
   const mDirects = useAtomValue(mDirectAtom);
   const ignoredUsers = useIgnoredUsers();
   const ignored = useMemo(() => new Set(ignoredUsers), [ignoredUsers]);
+  const blockedMentions = useBlockedMentions();
+  const blockedKey = blockedMentions.join('\n');
+  const queryClient = useQueryClient();
   const { navigateRoom } = useRoomNavigate();
   const markAsRead = useMarkAsRead();
   const screenSize = useScreenSizeContext();
@@ -167,6 +171,18 @@ export function Notifications() {
     isFetchNextPageError,
     refetch,
   } = useInfiniteQuery(notificationsQuery(command, account, onlyHighlights));
+
+  // Reclassify cached server pages (both All and Highlighted, including the
+  // offscreen filter) in place whenever blocked mentions change, without
+  // clearing what is already shown.
+  const blockedSeenRef = useRef(blockedKey);
+  useEffect(() => {
+    if (blockedSeenRef.current === blockedKey) return;
+    blockedSeenRef.current = blockedKey;
+    queryClient
+      .invalidateQueries({ queryKey: ['inbox-notifications', account] })
+      .catch(() => undefined);
+  }, [account, blockedKey, queryClient]);
 
   // The ledger publishes this revision when receipts or the rows they
   // cover change. Use it for both queries so a fetch started before a sync

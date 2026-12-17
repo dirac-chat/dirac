@@ -3779,6 +3779,10 @@ impl Inner {
         let search_stores = recovery
             .as_ref()
             .map_or(stores.as_deref(), |binding| binding.stores.as_deref());
+        let stored_blocked = super::blocked_mentions::load_stored(&client).await;
+        let blocked_mentions = Arc::new(super::blocked_mentions::BlockedMentionsStore::new(
+            stored_blocked.users.clone(),
+        ));
         let active = Arc::new(Active {
             client: client.clone(),
             sync: Arc::new(sync),
@@ -3797,10 +3801,17 @@ impl Inner {
             state_cache: Default::default(),
             verifications,
             qr: Default::default(),
-            unread_rules: watch::channel(Arc::new(unread::Rules::new(
-                self.load_unread_rules().await,
-            )))
+            unread_rules: watch::channel(Arc::new(
+                unread::Rules::new_with_blocked(
+                    self.load_unread_rules().await,
+                    Arc::new(stored_blocked.users),
+                )
+                // A fresh sign-in knows the list once its first sync is in.
+                .with_blocked_known(stored_blocked.any),
+            ))
             .0,
+            rules_lock: std::sync::Mutex::new(0),
+            blocked_mentions,
             book: Default::default(),
             resetting: Default::default(),
             reset_unfinished: eyeball::SharedObservable::new(false),
@@ -3921,6 +3932,7 @@ impl Inner {
             client.subscribe_to_all_room_updates(),
         )));
         active.elsewhere.follow(&client).await;
+        active.follow_blocked_mentions();
         let (live, handle) = notifications::live_updates(
             &client,
             active.sync.room_list_service().state(),

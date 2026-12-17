@@ -369,3 +369,19 @@ pub struct MuteRoomParams {
     pub room_id: String,
     pub muted: bool,
 }
+
+/// Blocks or allows mentions from one user for the account.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SetBlockedMentionParams {
+    pub user_id: String,
+    pub blocked: bool,
+}
+
+/// The users blocked from triggering mentions, highlights, room mentions or
+/// keywords for the account, sorted by user ID.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedMentions {
+    pub users: Vec<String>,
+}

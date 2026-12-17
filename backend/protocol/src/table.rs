@@ -416,6 +416,10 @@ commands! {
     /// that matches it and does nothing. Unmuting deletes that rule, and
     /// leaves a rule of the same name that is not a mute alone.
     "notifications.muteRoom" => NotificationsMuteRoom(MuteRoomParams) -> (), Account;
+    /// Blocks or allows mentions from one user for the account, stored in the
+    /// account's own data (`chat.dirac.blocked_mentions.v1.<hash>`), never in
+    /// push rules or local settings.
+    "notifications.setBlockedMention" => NotificationsSetBlockedMention(SetBlockedMentionParams) -> (), Account;
     /// Acknowledges notifications and `readElsewhere` values the caller,
     /// subscribed with `acknowledges`, took for good.
     "notifications.ack" => NotificationsAck(AckParams) -> (), Account;
@@ -834,6 +838,9 @@ streams! {
     /// The latest event to notify about, once one arrived after the first
     /// sync; `null` before.
     "notifications" => Notifications(NotificationsParams) -> Shape::Value, Option<Notification>, Account;
+    /// The users whose mentions are blocked for the account, synced through
+    /// account data.
+    "blockedMentions" => BlockedMentionsStream(Empty) -> Shape::Value, BlockedMentions, Account;
     /// The account's notifications that were read elsewhere, as a push said
     /// while the account did not sync; `null` before.
     "readElsewhere" => ReadElsewhereStream(Empty) -> Shape::Value, Option<ReadElsewhere>, Account;

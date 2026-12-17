@@ -12,6 +12,11 @@
 // - with ANDROID_TEST_NOTIFICATION_ARTWORK, the sender and conversation
 //   icons the notification holds, including an initial tile;
 // - a mention in a group room;
+// - a person blocked from mentioning the account (on another device, while
+//   the app is closed): their mention shows nothing and no red count, while
+//   another person's mention is told; in a direct chat their message is told
+//   as an ordinary one; once allowed again their mention is told again
+//   (ANDROID_TEST_BLOCKED_MENTIONS=only runs this case alone);
 // - an encrypted message the phone cannot read: told without its text;
 // - with ANDROID_TEST_SENDER (the built `push_test_sender` example of
 //   dirac-core, a client that encrypts): an encrypted message whose key the
@@ -40,6 +45,7 @@
 import { rawSignIn } from './support/rawLink.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { createInterface } from 'node:readline';
@@ -65,6 +71,7 @@ const testArtwork = process.env.ANDROID_TEST_NOTIFICATION_ARTWORK === '1';
 const artworkOnly = process.env.ANDROID_TEST_NOTIFICATION_ARTWORK === 'only';
 /** Only the messages whose key comes late, this many times. */
 const lateKeysOnly = Number(process.env.ANDROID_TEST_LATE_KEYS ?? 0);
+const blockedMentionsOnly = process.env.ANDROID_TEST_BLOCKED_MENTIONS === 'only';
 // A fresh install of this APK first (uninstalled before), and this one
 // installed over it once its accounts are signed in, before the first
 // message comes with the app closed: what an earlier build kept must serve.
@@ -868,6 +875,20 @@ const cases = async (holder, sender) => {
     invite: [mine.userId],
   });
   await mine.join(group);
+  // Group rooms for blocked mentions: one only the writer mentions the account
+  // in, one where the second account mentions it.
+  const scree = await writer.createRoom({
+    preset: 'private_chat',
+    name: 'Scree slope',
+    invite: [mine.userId],
+  });
+  await mine.join(scree);
+  const ridge = await writer.createRoom({
+    preset: 'private_chat',
+    name: 'Ridge team',
+    invite: [mine.userId, second.userId],
+  });
+  await Promise.all([mine.join(ridge), second.join(ridge)]);
   const sealed = await writer.createRoom({
     preset: 'trusted_private_chat',
     is_direct: true,
@@ -959,6 +980,152 @@ const cases = async (holder, sender) => {
   if (lateKeysOnly) {
     assert.ok(sender, 'ANDROID_TEST_SENDER sends the encrypted messages');
     await lateKeys();
+    return;
+  }
+
+  // The writer blocked from mentioning the account, on another device while
+  // the app is closed (the account's data, one entry per person).
+  const blockedMentions = async () => {
+    const blockKey = `chat.dirac.blocked_mentions.v1.${createHash('sha256')
+      .update(writer.userId)
+      .digest('hex')}`;
+    const handled = (outcome) => async () =>
+      adb('logcat', '-d').includes(`a push was handled outcome=${outcome}`);
+    const mentionOf = (text) => ({
+      msgtype: 'm.text',
+      body: `${mine.userId} ${text}`,
+      'm.mentions': { user_ids: [mine.userId] },
+    });
+    /** The badge of `room` in the account's list, opening its list if needed. */
+    const badgeIn = async (room) => {
+      shell(`am start -n ${pkg}/.MainActivity`);
+      const opened = await attach();
+      await until('the room in the list', async () => {
+        const there = await opened.evaluate(
+          (r) => !!document.querySelector(`[data-room-id="${r}"]`),
+          room
+        );
+        if (!there) {
+          await opened
+            .locator(
+              `[data-testid="account-group"][data-account="${me}"] [data-testid="account-home"]`
+            )
+            .first()
+            .click({ timeout: 5_000 })
+            .catch(() => undefined);
+        }
+        return there;
+      });
+      return opened;
+    };
+    const badgeOf = (view, room) =>
+      view.evaluate((r) => {
+        const row = [...document.querySelectorAll(`[data-room-id="${r}"]`)].find(
+          (el) => el.getAttribute('data-highlight') === 'true'
+        );
+        if (!row) return { unread: false };
+        const badge = row.querySelector('[data-testid="unread-badge"]');
+        return {
+          unread: true,
+          count: badge ? Number(badge.getAttribute('data-count')) : 0,
+          highlight: badge?.getAttribute('data-highlight') === 'true',
+        };
+      }, room);
+
+    await closeIfRunning();
+    await mine.setAccountData(blockKey, { user_id: writer.userId, blocked: true });
+    await writer.sendEvent(scree, 'm.room.message', mentionOf('are you on the scree?'));
+    await until('the push of the blocked mention', handled('Nothing'), DELIVERY).catch((error) => {
+      console.log(`what the phone did:\n${pushLog() || '(nothing)'}`);
+      throw error;
+    });
+    await sleep(5_000);
+    assert.equal(
+      records().find(saying('are you on the scree?')),
+      undefined,
+      "a blocked person's mention was shown"
+    );
+    passed('blocked mention, app closed: nothing shown');
+
+    // Another person's mention is told as a mention.
+    await closeIfRunning();
+    await second.sendEvent(ridge, 'm.room.message', mentionOf('meet at the ridge'));
+    const theirs = await shown("another person's mention", saying('meet at the ridge'));
+    assert.match(theirs, /channel=messages_mentions/);
+    passed(`blocked mention: another person's mention still told as a mention`);
+
+    // An ordinary message in a group room is told or not as the room's level
+    // says, the same for the blocked person as for anyone.
+    const plainOutcome = async (who, text) => {
+      await closeIfRunning();
+      await who.send(ridge, text);
+      // A room whose level tells nothing may not be pushed at all.
+      await until(
+        `the push of "${text}"`,
+        async () => /a push was handled outcome=\w+/.test(adb('logcat', '-d')),
+        45_000
+      ).catch(() => undefined);
+      await sleep(3_000);
+      return !!records().find(saying(text));
+    };
+    const plainOther = await plainOutcome(second, 'the weather turned');
+    const plainBlocked = await plainOutcome(writer, 'the wind picked up');
+    assert.equal(
+      plainBlocked,
+      plainOther,
+      'an ordinary message of the blocked person told differently'
+    );
+    passed(
+      `blocked mention: an ordinary group message is ${
+        plainOther ? 'told' : 'not told'
+      }, as anyone's`
+    );
+
+    // A direct chat tells every message: theirs too, as an ordinary one.
+    await closeIfRunning();
+    await writer.sendEvent(direct, 'm.room.message', mentionOf('did you get my note?'));
+    const ordinary = await shown(
+      "the blocked person's message in a direct chat",
+      saying('did you get my note?')
+    );
+    assert.doesNotMatch(ordinary, /channel=messages_mentions/);
+    passed('blocked mention: told as an ordinary message in a direct chat');
+
+    // Opened, the room only they mentioned the account in is unread without a red count.
+    let app = await badgeIn(scree);
+    await until('the room unread without a red count', async () => {
+      const badge = await badgeOf(app, scree);
+      return badge.unread && !badge.highlight ? badge : undefined;
+    }).catch(async (error) => {
+      console.log(`the badge: ${JSON.stringify(await badgeOf(app, scree))}`);
+      throw error;
+    });
+    passed('blocked mention: the room is unread without a red count');
+
+    // Allowed again (on another device, the app closed): a mention is told.
+    await closeIfRunning();
+    await mine.setAccountData(blockKey, { user_id: writer.userId, blocked: false });
+    await writer.sendEvent(scree, 'm.room.message', mentionOf('still on the scree?'));
+    const back = await shown('a mention once allowed again', saying('still on the scree?'));
+    assert.match(back, /channel=messages_mentions/);
+    app = await badgeIn(scree);
+    await until('the red count again', async () => {
+      const badge = await badgeOf(app, scree);
+      return badge.highlight && badge.count >= 2 ? badge : undefined;
+    }).catch(async (error) => {
+      console.log(`the badge: ${JSON.stringify(await badgeOf(app, scree))}`);
+      throw error;
+    });
+    passed('allowed again: the mention is told, and both count red');
+    await Promise.all(
+      [scree, ridge].map(async (room) =>
+        mine.readUpTo(room, (await writer.latest(room, 1))[0].event_id)
+      )
+    );
+    await closeIfRunning();
+  };
+  if (blockedMentionsOnly) {
+    await blockedMentions();
     return;
   }
 
@@ -1166,6 +1333,8 @@ const cases = async (holder, sender) => {
     assert.equal(updated, groupKey, 'the conversation keeps its notification key');
   }
   if (artworkOnly) return;
+
+  await blockedMentions();
 
   // An encrypted message the phone has no key for: told without its text.
   await closeIfRunning();

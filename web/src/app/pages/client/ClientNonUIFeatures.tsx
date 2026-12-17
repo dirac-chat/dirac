@@ -20,6 +20,7 @@ import {
 } from '../../utils/desktop';
 import { useSetting } from '../../state/hooks/settings';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
+import { useBlockedMentions } from '../../hooks/useBlockedMentions';
 import { settingsAtom } from '../../state/settings';
 import { useSwitchAccount } from '../../hooks/useSwitchAccount';
 import { useOpenVerification } from '../../hooks/useOpenVerification';
@@ -427,6 +428,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
   }, []);
 
   const ignoredUsers = useIgnoredUsers();
+  const blockedMentions = useBlockedMentions();
   const current = {
     shown,
     selectedRoomId,
@@ -435,6 +437,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
     notificationSound,
     notify,
     ignoredUsers,
+    blockedMentions,
   };
   const stateRef = useRef(current);
   stateRef.current = current;
@@ -479,6 +482,8 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
         const now = stateRef.current;
         // Nor from someone the account ignored meanwhile, on any device.
         if (now.ignoredUsers.includes(notification.sender)) return true;
+        // Nor a mention alert queued before the sender's mentions were blocked.
+        if (notification.matched && now.blockedMentions.includes(notification.sender)) return true;
         if (
           now.shown &&
           document.hasFocus() &&

@@ -4,6 +4,7 @@ import { Options, Opts, tokenize } from 'linkifyjs';
 import { useAccount, useStreamItem } from '../../backend/hooks';
 import { useMember } from '../hooks/useMembers';
 import { useNotificationSettings } from '../hooks/useNotificationSettings';
+import { useBlockedMentionsSet } from '../hooks/useBlockedMentions';
 import { getMxIdLocalPart } from '../utils/matrix';
 import {
   HighlightTerm,
@@ -16,6 +17,31 @@ import {
 import * as css from '../styles/CustomHtml.css';
 
 const HighlightContext = createContext<HighlightTerm[]>([]);
+const MentionHighlightSuppressedContext = createContext<boolean>(false);
+
+/** Whether inline mention pills inside this message should not highlight. */
+export const useMentionHighlightSuppressed = (): boolean =>
+  useContext(MentionHighlightSuppressedContext);
+
+/**
+ * Marks whether mention pills rendered inside `children` come from a sender
+ * whose mentions are blocked, without enabling keyword/name text marks.
+ */
+export function MentionSenderProvider({
+  senderId,
+  children,
+}: {
+  senderId?: string;
+  children: ReactNode;
+}) {
+  const blockedMentions = useBlockedMentionsSet();
+  const suppressed = Boolean(senderId && blockedMentions.has(senderId));
+  return (
+    <MentionHighlightSuppressedContext.Provider value={suppressed}>
+      {children}
+    </MentionHighlightSuppressedContext.Provider>
+  );
+}
 
 export function NotificationTextProvider({
   roomId,
@@ -27,6 +53,8 @@ export function NotificationTextProvider({
   children: ReactNode;
 }) {
   const settings = useNotificationSettings();
+  const blockedMentions = useBlockedMentionsSet();
+  const blocked = Boolean(senderId && blockedMentions.has(senderId));
   const account = useAccount();
   const summary = useStreamItem('accounts', {}, undefined, account);
   const userId = summary?.userId;
@@ -37,7 +65,7 @@ export function NotificationTextProvider({
   const displayName = (roomName !== userId && roomName) || summary?.displayName;
   const terms = useMemo(
     () =>
-      !userId || senderId === userId
+      !userId || senderId === userId || blocked
         ? []
         : notificationHighlightTerms(
             settings,
@@ -45,9 +73,13 @@ export function NotificationTextProvider({
             displayName,
             getMxIdLocalPart(userId) ?? undefined
           ),
-    [settings, roomId, userId, senderId, displayName]
+    [settings, roomId, userId, senderId, displayName, blocked]
   );
-  return <HighlightContext.Provider value={terms}>{children}</HighlightContext.Provider>;
+  return (
+    <MentionHighlightSuppressedContext.Provider value={blocked}>
+      <HighlightContext.Provider value={terms}>{children}</HighlightContext.Provider>
+    </MentionHighlightSuppressedContext.Provider>
+  );
 }
 
 export function NotificationText({

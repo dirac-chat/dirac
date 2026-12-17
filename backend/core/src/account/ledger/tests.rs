@@ -5234,3 +5234,275 @@ async fn an_unread_mark_does_not_wait_for_a_count() {
     assert!(published(&lab), "a count took the mark back");
     late.lock().unwrap().take().unwrap().taken();
 }
+
+/// On a fresh sign-in the list of people blocked from mentioning comes with
+/// the account's data of the first sync, which is taken in after its rooms.
+/// Until the list is known, neither a room's first showing nor its count
+/// shows a mention: a red count never shows to go again once the list is in.
+#[tokio::test]
+async fn no_mention_shows_before_the_blocked_list_is_known() {
+    let mut lab = Lab::new().await;
+    let me = lab.me();
+    let ping = lab.message_from(
+        OTHER,
+        "$ping",
+        json!({ "msgtype": "m.text", "body": "ping", "m.mentions": { "user_ids": [me] } }),
+    );
+    lab.sync(vec![ping], (1, 1)).await;
+    let unknown = Arc::new(Rules::new(UnreadRules::default()).with_blocked_known(false));
+    let room = lab.room();
+    let shown = lab.book.shown(&room, &unknown).await;
+    assert_eq!(super::as_unread(&unknown, &room, &shown).mentions, 0);
+    lab.rules = unknown.clone();
+    let counted = lab.count().await;
+    let unread = super::as_unread(&unknown, &room, &counted);
+    assert_eq!((unread.mentions, unread.messages), (0, 1));
+    assert!(counted.provisional, "nothing reads the room on its say");
+
+    // Known, with nobody blocked: the mention shows.
+    lab.rules = Arc::new(unknown.with_blocked_mentions(Arc::default()));
+    let counted = lab.count().await;
+    assert_eq!(super::as_unread(&lab.rules, &room, &counted).mentions, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blocked_mentions_recount_in_place_across_messages_edits_and_threads() {
+    use dirac_protocol::notifications::{MessageLevel, RoomUnreadRule};
+    use std::collections::BTreeSet;
+
+    let mut lab = Lab::new().await;
+    let base = lab.message_from(
+        FRIEND,
+        "$base",
+        json!({ "msgtype": "m.text", "body": "plain" }),
+    );
+    let root = lab.message_from(
+        FRIEND,
+        "$root",
+        json!({ "msgtype": "m.text", "body": "thread root" }),
+    );
+    lab.sync(vec![base, root], (0, 0)).await;
+    // Mark base and root read.
+    lab.sync_with(vec![], (0, 0), None, Some(lab.receipt("$root", None)))
+        .await;
+
+    let me = lab.me();
+    let f_mention = lab.message_from(
+        FRIEND,
+        "$f_mention",
+        json!({ "msgtype": "m.text", "body": "hey", "m.mentions": { "user_ids": [me] } }),
+    );
+    let f_room = lab.message_from(
+        FRIEND,
+        "$f_room",
+        json!({ "msgtype": "m.text", "body": "@room", "m.mentions": { "room": true } }),
+    );
+    let f_edit = lab.edit_from(FRIEND, "$f_edit", "$base", true);
+    let f_thread = lab.reply_mention("$f_thread", "$root");
+    let o_mention = lab.message_from(
+        OTHER,
+        "$o_mention",
+        json!({ "msgtype": "m.text", "body": "ping", "m.mentions": { "user_ids": [me] } }),
+    );
+    lab.sync(vec![f_mention, f_room, f_edit, f_thread, o_mention], (0, 0))
+        .await;
+
+    let before = lab.count().await;
+    let unread_before = super::as_unread(&lab.rules, &lab.room(), &before);
+    assert_eq!(unread_before.mentions, 5);
+
+    // Block FRIEND: only OTHER's mention remains; FRIEND's messages still
+    // leave the room unread as ordinary messages.
+    let blocked: Arc<BTreeSet<String>> = Arc::new([FRIEND.to_owned()].into());
+    lab.rules = Arc::new(lab.rules.with_blocked_mentions(blocked.clone()));
+    let after = lab.count().await;
+    let unread_after = super::as_unread(&lab.rules, &lab.room(), &after);
+    assert_eq!(unread_after.mentions, 1);
+    assert_eq!(unread_after.notifications, 1);
+    assert!(unread_after.dot);
+    assert_ne!(unread_before.listed, unread_after.listed);
+
+    // Under NotifySilent room level, FRIEND's 3 ordinary messages (f_mention,
+    // f_room, f_thread) + OTHER's 1 mention = 4 notifications, but only 1 mention
+    // (OTHER's), and FRIEND's edit adds nothing.
+    let silent = UnreadRules {
+        rooms: vec![RoomUnreadRule {
+            room_id: lab.room_id.to_string(),
+            level: Some(MessageLevel::NotifySilent),
+            special: None,
+            suppress_at_room: false,
+            muted: false,
+        }],
+        ..UnreadRules::default()
+    };
+    lab.rules = Arc::new(Rules::new_with_blocked(silent, blocked));
+    let silent_count = lab.count().await;
+    let unread_silent = super::as_unread(&lab.rules, &lab.room(), &silent_count);
+    assert_eq!(unread_silent.notifications, 4);
+    assert_eq!(unread_silent.mentions, 1);
+
+    // Unblock FRIEND: all 5 mentions come back immediately in place.
+    lab.rules = Arc::new(Rules::new(UnreadRules::default()));
+    let restored = lab.count().await;
+    let unread_restored = super::as_unread(&lab.rules, &lab.room(), &restored);
+    assert_eq!(unread_restored.mentions, 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unloaded_mentions_use_notification_list_and_keep_badge_when_unsupported() {
+    use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
+    use std::collections::BTreeSet;
+
+    // Server supporting /notifications?only=highlight (Synapse / Tuwunel).
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let newest = lab.message_from(
+        OTHER,
+        "$newest",
+        json!({ "msgtype": "m.text", "body": "plain" }),
+    );
+    lab.sync(vec![newest], (3, 2)).await;
+    lab.sample("$newest", Some((3, 2)), json!({}), vec![]).await;
+
+    let blocked: Arc<BTreeSet<String>> = Arc::new([FRIEND.to_owned()].into());
+    lab.rules = Arc::new(lab.rules.with_blocked_mentions(blocked.clone()));
+
+    // Before the first answer, unexplained highlights are held back: none
+    // shows only to go once the answer says whose they are.
+    let before = lab.count().await;
+    assert_eq!(before.unknown.highlight, 0);
+    assert_eq!(
+        super::as_unread(&lab.rules, &lab.room(), &before).mentions,
+        0
+    );
+    assert!(before.provisional, "nothing reads the room on its say");
+
+    // Mock /notifications?only=highlight returning one from OTHER and one from FRIEND.
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path("/_matrix/client/v3/notifications"))
+        .and(matchers::query_param("only", "highlight"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "notifications": [
+                {
+                    "room_id": lab.room_id,
+                    "read": false,
+                    "ts": 900,
+                    "actions": ["notify", { "set_tweak": "highlight" }],
+                    "event": {
+                        "type": "m.room.message",
+                        "event_id": "$gap_other",
+                        "sender": OTHER,
+                        "origin_server_ts": 900,
+                        "content": { "msgtype": "m.text", "body": "hi" }
+                    }
+                },
+                {
+                    "room_id": lab.room_id,
+                    "read": false,
+                    "ts": 800,
+                    "actions": ["notify", { "set_tweak": "highlight" }],
+                    "event": {
+                        "type": "m.room.message",
+                        "event_id": "$gap_friend",
+                        "sender": FRIEND,
+                        "origin_server_ts": 800,
+                        "content": { "msgtype": "m.text", "body": "yo" }
+                    }
+                }
+            ]
+        })))
+        .mount(lab.server.server())
+        .await;
+
+    lab.book.highlights.fetch_now(&lab.client).await;
+    let after = lab.count().await;
+    assert_eq!(after.unknown.highlight, 1, "FRIEND subtracted, OTHER kept");
+    assert_eq!(after.unknown.total, 2, "ordinary message total preserved");
+    let unread = super::as_unread(&lab.rules, &lab.room(), &after);
+    assert_eq!(
+        unread.mentions, 1,
+        "floor did not hold up blocked highlight"
+    );
+
+    // Server without /notifications (Continuwuity 404): badge is kept.
+    let mut lab404 = Lab::with_join(false).await;
+    lab404.split(false);
+    let newest = lab404.message_from(
+        OTHER,
+        "$newest404",
+        json!({ "msgtype": "m.text", "body": "plain" }),
+    );
+    lab404.sync(vec![newest], (2, 1)).await;
+    lab404.rules = Arc::new(lab404.rules.with_blocked_mentions(blocked));
+
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path("/_matrix/client/v3/notifications"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "errcode": "M_UNRECOGNIZED",
+            "error": "Unrecognized request"
+        })))
+        .mount(lab404.server.server())
+        .await;
+
+    lab404.book.highlights.fetch_now(&lab404.client).await;
+    let kept = lab404.count().await;
+    assert_eq!(kept.unknown.highlight, 1, "unsupported server keeps badge");
+}
+
+/// Where the homeserver has no notification list, the highlights held back
+/// for its first answer show as soon as that answer is in.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_back_highlights_show_once_the_homeserver_has_no_list() {
+    use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
+    use std::collections::BTreeSet;
+
+    let mut lab = Lab::with_join(false).await;
+    lab.split(false);
+    let newest = lab.message_from(
+        OTHER,
+        "$newest_held",
+        json!({ "msgtype": "m.text", "body": "plain" }),
+    );
+    lab.sync(vec![newest], (2, 1)).await;
+    let blocked: Arc<BTreeSet<String>> = Arc::new([FRIEND.to_owned()].into());
+    lab.rules = Arc::new(lab.rules.with_blocked_mentions(blocked));
+
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path("/_matrix/client/v3/notifications"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "errcode": "M_UNRECOGNIZED",
+            "error": "Unrecognized request"
+        })))
+        .mount(lab.server.server())
+        .await;
+
+    let held = lab.count().await;
+    assert_eq!(held.unknown.highlight, 0, "held back for the first answer");
+    assert!(held.provisional);
+
+    let mut arrived = lab.book.highlights.arrived();
+    // The ledger's run of the lookups never ends, not even where the
+    // homeserver has no list: counting stops with it.
+    let woken = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            () = lab.book.highlights.run(&lab.client) => {
+                panic!("the run of the lookups ended")
+            }
+            room = arrived.recv() => room.ok(),
+        }
+    })
+    .await
+    .expect("the room is counted again once the answer is in");
+    assert_eq!(woken.as_deref(), Some(&*lab.room_id));
+    let again = tokio::time::timeout(
+        Duration::from_millis(300),
+        lab.book.highlights.run(&lab.client),
+    );
+    assert!(
+        again.await.is_err(),
+        "the run goes on with nothing to look up"
+    );
+
+    let shown = lab.count().await;
+    assert_eq!(shown.unknown.highlight, 1, "unsupported server keeps badge");
+}

@@ -28,7 +28,9 @@ const backend = new MockBackend({ account: '@test:example.org', displayName: 'Te
 backend.keyed('members', { roomId }, [
   member({ userId: '@test:example.org' }),
   member({ userId: '@other:example.org', displayName: 'Other' }),
+  member({ userId: '@blocked:example.org', displayName: 'Blocked' }),
 ]);
+backend.value('blockedMentions', {}, { users: ['@blocked:example.org'] });
 
 const store = createStore();
 store.set(settingsAtom, {
@@ -49,7 +51,10 @@ const fixtures = [
   { id: 'bare-pre-plain', customBody: `<pre>${nestedCodeMarkup}</pre>` },
   { id: 'nested-code-plain', customBody: `<pre><code>${nestedCodeMarkup}</code></pre>` },
   { id: 'family', body: '👩‍👩‍👧‍👦' },
-  { id: 'image-boundary', customBody: 're<img src="mxc://example.org/example" alt=":smile:">lease' },
+  {
+    id: 'image-boundary',
+    customBody: 're<img src="mxc://example.org/example" alt=":smile:">lease',
+  },
   { id: 'plain', body: 'Test: release, testament and https://example.org/release?q=1' },
   { id: 'split', customBody: 'A re<b>lease</b> for test<b>ament</b> and Test.' },
   { id: 'pill', customBody: '<a href="https://matrix.to/#/@test:example.org">Test</a> release' },
@@ -98,25 +103,38 @@ function Messages() {
     [context, linkifyOpts]
   );
   return (
-    <NotificationTextProvider roomId={roomId} senderId="@other:example.org">
-      <main style={{ padding: 32, maxWidth: 800, font: '16px sans-serif' }}>
-        {fixtures.map(({ id, body, customBody }) => (
-          <section
-            key={id}
-            id={id}
-            style={{ padding: 16, marginBottom: 12, background: 'rgba(220,160,20,.1)' }}
-          >
-            <RenderBody
-              body={body ?? ''}
-              customBody={customBody}
-              htmlReactParserOptions={parser}
-              linkifyOpts={linkifyOpts}
-              highlightRegex={highlightRegex}
-            />
-          </section>
-        ))}
-      </main>
-    </NotificationTextProvider>
+    <>
+      <NotificationTextProvider roomId={roomId} senderId="@other:example.org">
+        <main style={{ padding: 32, maxWidth: 800, font: '16px sans-serif' }}>
+          {fixtures.map(({ id, body, customBody }) => (
+            <section
+              key={id}
+              id={id}
+              style={{ padding: 16, marginBottom: 12, background: 'rgba(220,160,20,.1)' }}
+            >
+              <RenderBody
+                body={body ?? ''}
+                customBody={customBody}
+                htmlReactParserOptions={parser}
+                linkifyOpts={linkifyOpts}
+                highlightRegex={highlightRegex}
+              />
+            </section>
+          ))}
+        </main>
+      </NotificationTextProvider>
+      <NotificationTextProvider roomId={roomId} senderId="@blocked:example.org">
+        <section id="blocked-sender" style={{ padding: 16, marginBottom: 12 }}>
+          <RenderBody
+            body=""
+            customBody='<a href="https://matrix.to/#/@test:example.org">Test</a> @room release notes Test'
+            htmlReactParserOptions={parser}
+            linkifyOpts={linkifyOpts}
+            highlightRegex={highlightRegex}
+          />
+        </section>
+      </NotificationTextProvider>
+    </>
   );
 }
 

@@ -357,6 +357,7 @@ export class MockBackend {
       unread: { notifications: 0, mentions: 0 },
     };
     this.keyed('accounts', {}, [summary], null);
+    this.value('blockedMentions', {}, { users: [] });
     const accounts = this.replica.store(
       'accounts',
       {},

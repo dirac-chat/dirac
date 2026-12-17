@@ -1512,9 +1512,16 @@ impl Active {
                 .await
                 .map(|now| (now, false))
         } else {
-            notice_by(self, &room, &event, info.as_deref(), &rules_from)
-                .await
-                .map(|now| (now, true))
+            notice_by(
+                self,
+                &room,
+                &event,
+                info.as_deref(),
+                &rules_from,
+                Some(fresh.is_some()),
+            )
+            .await
+            .map(|now| (now, true))
         };
         let Some((now, readable)) = now else {
             return Ok(Replayed::Withdraw);
@@ -1560,8 +1567,12 @@ impl Active {
                 return Ok(Replayed::Nothing);
             }
             // What it says now; still unreadable, as it was told, unless it
-            // is no longer kept (many went out since).
-            if readable || told.sent(id.as_str()).is_none() {
+            // is no longer kept or its previous mention metadata is stale for
+            // a sender whose mentions are now blocked.
+            let stale_blocked = told.sent(id.as_str()).is_some_and(|prev| {
+                prev.matched.is_some() && self.rules().is_mention_blocked(&prev.sender)
+            });
+            if readable || stale_blocked || told.sent(id.as_str()).is_none() {
                 told.resend(now.clone());
             }
             let mut notification = told.sent(id.as_str()).cloned().expect("kept above");
@@ -2403,7 +2414,16 @@ impl Active {
             Ok(true) => return Fetched::Withdraw,
             Err(outcome) => return Fetched::Failed(outcome),
         }
-        let telling = match notice_by(self, &room, &event, info.as_deref(), &rules_from).await {
+        let telling = match notice_by(
+            self,
+            &room,
+            &event,
+            info.as_deref(),
+            &rules_from,
+            Some(fresh.is_some()),
+        )
+        .await
+        {
             Some(notification) => tell_recorded(self, room_id, &event, notification, true).await,
             None => None,
         };
@@ -2967,7 +2987,16 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> Reread {
     let rules_from = fresh
         .as_ref()
         .map_or_else(|| active.client.clone(), Room::client);
-    match notice_by(active, &room, &event, info.as_deref(), &rules_from).await {
+    match notice_by(
+        active,
+        &room,
+        &event,
+        info.as_deref(),
+        &rules_from,
+        Some(fresh.is_some()),
+    )
+    .await
+    {
         Some(notification) => {
             // Told without its content in this run, it is told again only
             // once a notifier took that: an acknowledgment names the event

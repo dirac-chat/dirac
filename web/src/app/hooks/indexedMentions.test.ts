@@ -137,3 +137,33 @@ test('a name without a letter or digit cannot be looked up in the index', () => 
   assert.equal(searchableName('★彡'), true);
   assert.equal(searchableName('★ ☆ -_-'), false);
 });
+
+test('blocked senders are excluded from indexed mentions while allowed senders stay', async () => {
+  const pages: Record<string, Page[]> = {
+    me: [
+      {
+        results: [
+          hit('$blocked', 20, '@noisy:x', 'hi @me:x'),
+          hit('$allowed', 10, '@friend:x', 'hey @me:x'),
+        ],
+      },
+    ],
+  };
+  const run = async (params: SearchParams) =>
+    stamped(pages[params.terms ? params.terms : 'me'].shift()!);
+  const state = emptyIndexedMentions();
+  const blocked = new Set(['@noisy:x']);
+  const result = await nextIndexedMentionsInOrder(
+    mentionSearches('!r:x', []),
+    state,
+    run,
+    '@me:x',
+    () => true,
+    20,
+    blocked
+  );
+  assert.deepEqual(
+    result.found.map((m) => m.eventId),
+    ['$allowed']
+  );
+});

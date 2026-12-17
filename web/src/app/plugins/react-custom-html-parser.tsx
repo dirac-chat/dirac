@@ -24,7 +24,7 @@ import { ErrorBoundary } from 'react-error-boundary';
 import { ChildNode } from 'domhandler';
 import { codeBlockAttribs, extractTextFromChildren, spoilerReason } from './htmlNodes';
 import { CustomEmoji } from '../components/message/CustomEmoji';
-import { NotificationText } from '../components/NotificationText';
+import { NotificationText, useMentionHighlightSuppressed } from '../components/NotificationText';
 import * as css from '../styles/CustomHtml.css';
 import { getMxIdLocalPart } from '../utils/matrix';
 import { trimReplyFromFormattedBody } from '../utils/room';
@@ -41,7 +41,9 @@ import { onEnterOrSpace } from '../utils/keyboard';
 import { copyToClipboard, tryDecodeURIComponent } from '../utils/dom';
 import { useTimeoutToggle } from '../hooks/useTimeoutToggle';
 
-const ReactPrism = lazy(() => import('./react-prism/ReactPrism').then((module) => ({ default: module.NotificationPrism })));
+const ReactPrism = lazy(() =>
+  import('./react-prism/ReactPrism').then((module) => ({ default: module.NotificationPrism }))
+);
 
 const EMOJI_REG_G = new RegExp(`${URL_NEG_LB}(${EMOJI_PATTERN})`, 'g');
 
@@ -93,6 +95,34 @@ export type MessageRenderContext = {
   mediaUrl(mxcUrl: string): string | null;
 };
 
+function UserMentionPill({
+  href,
+  userId,
+  selfHighlight,
+  label,
+  customProps,
+}: {
+  href: string;
+  userId: string;
+  selfHighlight: boolean;
+  label: ReactNode;
+  customProps: ComponentPropsWithoutRef<'a'>;
+}) {
+  const suppressed = useMentionHighlightSuppressed();
+  const highlighted = selfHighlight && !suppressed;
+  return (
+    <a
+      href={href}
+      {...customProps}
+      className={css.Mention({ highlight: highlighted })}
+      data-mention-id={userId}
+      data-mention-highlight={highlighted ? 'true' : undefined}
+    >
+      @{label}
+    </a>
+  );
+}
+
 export const renderMention = (
   context: MessageRenderContext,
   currentRoomId: string | undefined,
@@ -101,21 +131,20 @@ export const renderMention = (
 ) => {
   const userId = parseMatrixToUser(href);
   if (userId) {
+    const label = context.renderMemberName
+      ? context.renderMemberName(
+          userId,
+          context.memberName(userId) ?? getMxIdLocalPart(userId) ?? userId
+        )
+      : context.memberName(userId) ?? getMxIdLocalPart(userId);
     return (
-      <a
+      <UserMentionPill
         href={href}
-        {...customProps}
-        className={css.Mention({ highlight: context.userId === userId })}
-        data-mention-id={userId}
-      >
-        @
-        {context.renderMemberName
-          ? context.renderMemberName(
-              userId,
-              context.memberName(userId) ?? getMxIdLocalPart(userId) ?? userId
-            )
-          : context.memberName(userId) ?? getMxIdLocalPart(userId)}
-      </a>
+        userId={userId}
+        selfHighlight={context.userId === userId}
+        label={label}
+        customProps={customProps}
+      />
     );
   }
 
@@ -261,13 +290,7 @@ export const highlightText = (
     );
   });
 
-export function CodeBlock({
-  children,
-  content,
-}: {
-  children: ChildNode[];
-  content: ReactNode;
-}) {
+export function CodeBlock({ children, content }: { children: ChildNode[]; content: ReactNode }) {
   const attribs = codeBlockAttribs(children);
   const languageClass = attribs?.class;
   const customLabel = attribs?.['data-label'];
@@ -367,7 +390,11 @@ export const getHtmlParser = (
     else if (lang === 'language-ts') lang = 'language-typescript';
     const fallback = (
       <code {...props}>
-        <NotificationText text={code} render={renderPlainText} highlightRegex={params.highlightRegex} />
+        <NotificationText
+          text={code}
+          render={renderPlainText}
+          highlightRegex={params.highlightRegex}
+        />
       </code>
     );
     return (
@@ -547,8 +574,15 @@ export const getHtmlParser = (
           !(domNode.parent && 'name' in domNode.parent && domNode.parent.name === 'code') &&
           !(domNode.parent && 'name' in domNode.parent && domNode.parent.name === 'a');
 
-        const jsx = <NotificationText text={domNode.data} node={domNode} linkifyOpts={linkify ? params.linkifyOpts : undefined}
-          highlightRegex={params.highlightRegex} render={scaleSystemEmoji} />;
+        const jsx = (
+          <NotificationText
+            text={domNode.data}
+            node={domNode}
+            linkifyOpts={linkify ? params.linkifyOpts : undefined}
+            highlightRegex={params.highlightRegex}
+            render={scaleSystemEmoji}
+          />
+        );
 
         return jsx;
       }

@@ -488,7 +488,7 @@ impl Marks {
             display_name: self.name.as_deref(),
         };
         let traits = super::matching::traits(&event_type, content, None, &me, &self.rules)?;
-        super::matching::matched(&self.rules, &self.room_id, &traits)
+        super::matching::matched(&self.rules, &self.room_id, item.sender().as_str(), &traits)
     }
 }
 

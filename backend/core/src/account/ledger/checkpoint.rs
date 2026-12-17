@@ -395,6 +395,7 @@ impl Record {
                         notifications,
                         mentions,
                     }),
+                attributed_blocked: 0,
             },
             membership,
             parts: self.parts.map(|(main, threads)| Parts {
@@ -436,6 +437,7 @@ pub(crate) fn policy(rules: &Rules, room_id: &RoomId, name: Option<&str>) -> u64
         "keywordMatch": rules.rules.keyword_match,
         "room": rules.room(room_id.as_str()),
         "name": name,
+        "blockedMentions": rules.blocked_hash(),
     });
     let bytes = serde_json::to_vec(&inputs).unwrap_or_default();
     bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {

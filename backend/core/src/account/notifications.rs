@@ -794,18 +794,24 @@ pub(super) async fn notice_with(
     event: &TimelineEvent,
     info: Option<&EncryptionInfo>,
 ) -> Option<Notification> {
-    notice_by(active, room, event, info, &active.client).await
+    notice_by(active, room, event, info, &active.client, None).await
 }
 
-/// `notice_with`, with the account's push rules as `rules_from` holds them
-/// (a push's small sync has them as they are now): a room another app muted
-/// there notifies about nothing, also before the page takes the mute in.
+/// `notice_with`, with the account's push rules and blocked-mentions account
+/// data as `rules_from` holds them (a push's small sync has them as they are
+/// now): a room another app muted or a sender whose mentions were blocked
+/// elsewhere holds even while the main sync is stopped.
+///
+/// `push_fresh_sync`: `None` for the live main-client path; `Some(true)` when
+/// `rules_from` just ran a small sync with account data; `Some(false)` when
+/// the push fell back to fetching the event without a fresh small sync.
 pub(super) async fn notice_by(
     active: &Active,
     room: &Room,
     event: &TimelineEvent,
     info: Option<&EncryptionInfo>,
     rules_from: &matrix_sdk::Client,
+    push_fresh_sync: Option<bool>,
 ) -> Option<Notification> {
     let parsed: Event = event.raw().deserialize_as_unchecked().ok()?;
     // The creation of a room makes it unread, but tells the user nothing.
@@ -838,7 +844,26 @@ pub(super) async fn notice_by(
     {
         return None;
     }
-    let rules = active.rules();
+    let mut rules = active.rules();
+    if let Some(fresh_sync) = push_fresh_sync {
+        let blocked = super::blocked_mentions::is_blocked_in(
+            rules_from,
+            &active.user_id,
+            &parsed.sender,
+            rules.blocked_mentions(),
+            fresh_sync,
+        )
+        .await;
+        if blocked != rules.is_mention_blocked(parsed.sender.as_str()) {
+            let mut set = (**rules.blocked_mentions()).clone();
+            if blocked {
+                set.insert(parsed.sender.to_string());
+            } else {
+                set.remove(parsed.sender.as_str());
+            }
+            rules = Arc::new(rules.with_blocked_mentions(Arc::new(set)));
+        }
+    }
     let name = active.book.matcher.name(room).await;
     let me = Me {
         user_id: &active.user_id,
@@ -885,7 +910,13 @@ pub(super) async fn notice_by(
         direct: room.is_direct().await.unwrap_or(false),
         encrypted: room.encryption_state().is_encrypted(),
     };
-    let effect = matching::effect(&rules, room.room_id(), kind, &traits);
+    let effect = matching::effect(
+        &rules,
+        room.room_id(),
+        kind,
+        parsed.sender.as_str(),
+        &traits,
+    );
     if !effect.notify {
         return None;
     }
@@ -1207,7 +1238,13 @@ pub(super) async fn notice_unreadable_by(
         direct: room.is_direct().await.unwrap_or(false),
         encrypted: true,
     };
-    let effect = matching::effect(&rules, room.room_id(), kind, &traits);
+    let effect = matching::effect(
+        &rules,
+        room.room_id(),
+        kind,
+        parsed.sender.as_str(),
+        &traits,
+    );
     if !effect.notify {
         return None;
     }
@@ -1533,10 +1570,45 @@ impl Active {
                 Err(_) => return false,
             },
         };
-        if let Some(sender) = sender
-            && self.client.is_user_ignored(&sender).await
-        {
-            return false;
+        if let Some(sender) = &sender {
+            if self.client.is_user_ignored(sender).await {
+                return false;
+            }
+            // If the sender's mentions were blocked while this alert waited to
+            // deliver, drop it unless an ordinary message in this room still
+            // notifies (edits never notify as ordinary messages).
+            let rules = self.rules();
+            if rules.is_mention_blocked(sender.as_str()) {
+                let is_edit = event
+                    .as_ref()
+                    .and_then(|e| {
+                        e.raw()
+                            .get_field::<serde_json::Value>("content")
+                            .ok()
+                            .flatten()
+                    })
+                    .is_some_and(|c| super::unread::edited(&c).is_some());
+                if is_edit {
+                    return false;
+                }
+                let kind = RoomKind {
+                    direct: room.is_direct().await.unwrap_or(false),
+                    encrypted: room.encryption_state().is_encrypted(),
+                };
+                let ordinary = matching::effect(
+                    &rules,
+                    room.room_id(),
+                    kind,
+                    sender.as_str(),
+                    &matching::Traits {
+                        message: true,
+                        ..matching::Traits::default()
+                    },
+                );
+                if !ordinary.notify {
+                    return false;
+                }
+            }
         }
         let links = event.as_ref().map(Links::of_event);
         !notification_id_was_read(&room, &event_id, links.as_ref(), None, DELIVERY_READ_CHUNKS)
@@ -1729,12 +1801,19 @@ impl Active {
                 continue;
             }
             let counts = if event["type"] == ENCRYPTED {
-                // Sealed: only the homeserver's push rules know what it is.
-                let highlight = item["actions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|action| action["set_tweak"] == "highlight" && action["value"] != false);
+                // Sealed: only the homeserver's push rules know what it is,
+                // except a blocked sender can never trigger a highlight.
+                let sender_blocked = event["sender"]
+                    .as_str()
+                    .is_some_and(|sender| rules.is_mention_blocked(sender));
+                let highlight = !sender_blocked
+                    && item["actions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|action| {
+                            action["set_tweak"] == "highlight" && action["value"] != false
+                        });
                 super::unread::Counts {
                     messages: 1,
                     notifications: 1,
@@ -1762,6 +1841,7 @@ impl Active {
                     &self.book.matcher,
                     &rules,
                     kind,
+                    event["sender"].as_str().unwrap_or_default(),
                     event["type"].as_str().unwrap_or_default(),
                     &event["content"],
                 )

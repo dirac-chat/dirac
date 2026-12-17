@@ -317,6 +317,7 @@ impl Active {
             return false;
         };
         if sender == self.user_id.as_str()
+            || self.rules().is_mention_blocked(sender)
             || !matching::notifying_type(raw["type"].as_str().unwrap_or_default())
         {
             return false;
@@ -380,6 +381,7 @@ impl Active {
             .collect();
         changed.extend(outside.iter().cloned());
 
+        let rules = self.rules();
         let mut found: Vec<FoundMention> = Vec::new();
         for (raw, event) in &page {
             let Some(event_id) = event.event_id() else {
@@ -389,7 +391,10 @@ impl Active {
                 continue;
             };
             let event_type = raw["type"].as_str().unwrap_or_default();
-            if sender == self.user_id.as_str() || !matching::notifying_type(event_type) {
+            if sender == self.user_id.as_str()
+                || rules.is_mention_blocked(sender)
+                || !matching::notifying_type(event_type)
+            {
                 continue;
             }
             // Removed: nothing is left to mention anyone.
@@ -430,8 +435,9 @@ impl Active {
                             .iter()
                             .any(|stub| stub["event_id"] == edit["event_id"])
                         && edit["sender"].as_str().is_some_and(|sender| {
-                            new_content(edit, sender, target)
-                                .is_some_and(|new| mentions_me(new, &self.user_id, names))
+                            !rules.is_mention_blocked(sender)
+                                && new_content(edit, sender, target)
+                                    .is_some_and(|new| mentions_me(new, &self.user_id, names))
                         })
                 })
             })

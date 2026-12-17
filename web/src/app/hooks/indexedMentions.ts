@@ -24,7 +24,8 @@ export const nextIndexedMentions = async (
   run: (params: SearchParams) => Promise<SearchPage>,
   userId: string,
   matches: (content: Record<string, unknown>) => boolean,
-  limit: number
+  limit: number,
+  blockedSenders?: ReadonlySet<string>
 ): Promise<{ found: MentionPointer[]; hasMore: boolean }> => {
   const found: MentionPointer[] = [];
   const pages = await Promise.all(
@@ -56,7 +57,15 @@ export const nextIndexedMentions = async (
         sender?: string;
         content?: Record<string, unknown>;
       };
-      if (!eventId || sender === userId || !content || !matches(content)) return;
+      if (
+        !eventId ||
+        sender === userId ||
+        (sender && blockedSenders?.has(sender)) ||
+        !content ||
+        !matches(content)
+      ) {
+        return;
+      }
       found.push({ eventId, originServerTs: ts ?? 0 });
     });
   });
@@ -100,7 +109,8 @@ export const nextIndexedMentionsInOrder = async (
   run: (params: SearchParams) => Promise<SearchPage>,
   userId: string,
   matches: (content: Record<string, unknown>) => boolean,
-  limit: number
+  limit: number,
+  blockedSenders?: ReadonlySet<string>
 ): Promise<{ found: MentionPointer[]; hasMore: boolean }> => {
   // How far down each search got; an empty page leaves it where it was,
   // as what comes after it is older still.
@@ -123,7 +133,8 @@ export const nextIndexedMentionsInOrder = async (
     },
     userId,
     matches,
-    limit
+    limit,
+    blockedSenders
   );
   const byId = new Map<string, MentionPointer>();
   [...state.held, ...found].forEach((mention) => byId.set(mention.eventId, mention));
