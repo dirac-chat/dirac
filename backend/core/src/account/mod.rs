@@ -444,6 +444,10 @@ pub(crate) struct Active {
     /// pre-fetch.
     #[cfg(not(target_family = "wasm"))]
     left_out: tokio::sync::broadcast::Sender<prefetch::LeftOut>,
+    /// True once the sign-in's own `settle_deletion` look has finished, so
+    /// tests that write the registry directly do not race with it.
+    #[cfg(test)]
+    pub(crate) deletion_look_done: watch::Sender<bool>,
     tasks: Tasks,
 }
 

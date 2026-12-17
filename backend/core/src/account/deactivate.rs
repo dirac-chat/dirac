@@ -788,6 +788,13 @@ mod tests {
             },
         )
         .await;
+        // Wait for the sign-in's own settle_deletion look before writing the
+        // registry directly through store_deletion.
+        let _ = active
+            .deletion_look_done
+            .subscribe()
+            .wait_for(|&done| done)
+            .await;
         let host = account.inner.host.clone();
         let record = |sign_in: &str, how, ended_at| crate::app::Deletion {
             sign_in: sign_in.to_owned(),

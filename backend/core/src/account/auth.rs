@@ -3871,6 +3871,8 @@ impl Inner {
             prefetch: self.host.prefetch(),
             #[cfg(not(target_family = "wasm"))]
             left_out: tokio::sync::broadcast::channel(64).0,
+            #[cfg(test)]
+            deletion_look_done: watch::channel(false).0,
             opening: Default::default(),
             tasks: Default::default(),
         });
@@ -4233,12 +4235,15 @@ impl Inner {
         active.verifications.attach(&active);
         // A deletion recorded before this start: its record
         // goes once the session is seen working long enough after.
-        active.keep(spawn(super::deactivate::settle_deletion(
-            self.host.clone(),
-            self.slot.clone(),
-            self.claims.clone(),
-            active.clone(),
-        )));
+        let host = self.host.clone();
+        let slot = self.slot.clone();
+        let claims = self.claims.clone();
+        let settled = active.clone();
+        active.keep(spawn(async move {
+            super::deactivate::settle_deletion(host, slot, claims, settled.clone()).await;
+            #[cfg(test)]
+            settled.deletion_look_done.send_replace(true);
+        }));
 
         // Published under the lock shutdown takes to say it is closing, so
         // that either it sees this account active and stops it, or this
