@@ -2,22 +2,25 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 /// Raw JSON, passed through untouched.
 pub type Json = Value;
 
 /// The parameters of a command or stream that takes none.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 pub struct Empty {}
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BackendError {
     pub code: ErrorCode,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub matrix: Option<MatrixErrorInfo>,
 }
 
@@ -55,7 +58,8 @@ impl std::fmt::Display for BackendError {
 
 impl std::error::Error for BackendError {}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     /// The homeserver answered with an error; `matrix` has the details.
@@ -99,32 +103,35 @@ pub enum ErrorCode {
     DeletionUnresolved,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MatrixErrorInfo {
     pub errcode: String,
     pub status: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub retry_after_ms: Option<u32>,
 }
 
 /// A user as shown next to something they did.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UserRef {
     pub user_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub avatar_url: Option<String>,
 }
 
 /// One change to a list stream. The operations are those of the SDK's
 /// `VectorDiff`, so list streams are forwarded almost unchanged.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum ListOp<T> {
     Append { values: Vec<T> },
@@ -169,7 +176,8 @@ impl<T> ListOp<T> {
 
 /// One change to a keyed stream. A value carries its own key, so `upsert`
 /// replaces the whole object stored under it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum KeyedOp<T> {
     Upsert { value: T },
@@ -177,7 +185,8 @@ pub enum KeyedOp<T> {
 }
 
 /// What kind of process the backend runs in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum HostKind {
     Web,
@@ -186,7 +195,8 @@ pub enum HostKind {
 }
 
 /// What this host can do. The UI branches on these, never on the platform.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Capability {
     LocalSearch,
@@ -202,7 +212,8 @@ pub enum Capability {
 }
 
 /// The result of `app.hello`, the first command a UI sends.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Hello {
     pub protocol_version: u32,
@@ -210,7 +221,8 @@ pub struct Hello {
     pub capabilities: Vec<Capability>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct HelloParams {
     /// The protocol version the UI was built against.
@@ -219,7 +231,8 @@ pub struct HelloParams {
 
 /// `homeserver.features`: what the account's homeserver offers, for the
 /// features the UI shows only where they work.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct HomeserverFeatures {
     /// Rooms can be reported to the homeserver's admins (Matrix 1.13).
@@ -232,7 +245,8 @@ pub struct HomeserverFeatures {
 
 /// `raw.request`: any client-server API request, for the rare features that
 /// do not deserve a command of their own.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RawRequestParams {
     /// `GET`, `POST`, `PUT` or `DELETE`.
@@ -240,9 +254,9 @@ pub struct RawRequestParams {
     /// The path from `/_matrix/` on, e.g. `/_matrix/client/v3/joined_rooms`.
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub query: Option<Vec<(String, String)>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub body: Option<Json>,
 }

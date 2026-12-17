@@ -191,7 +191,7 @@ impl Default for Recency {
 
 async fn stored_rooms(client: &Client) -> BTreeSet<OwnedRoomId> {
     match client.state_store().get_custom_value(ROOMS_KEY).await {
-        Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Ok(Some(bytes)) => crate::util::from_json_slice(&bytes).unwrap_or_default(),
         Ok(None) => BTreeSet::new(),
         Err(error) => {
             tracing::warn!(%error, "could not read the rooms of mention recency");
@@ -217,7 +217,7 @@ async fn stored_record(client: &Client, room_id: &RoomId) -> Record {
         .get_custom_value(&room_key(room_id))
         .await
     {
-        Ok(Some(bytes)) => serde_json::from_slice(&bytes).unwrap_or_default(),
+        Ok(Some(bytes)) => crate::util::from_json_slice(&bytes).unwrap_or_default(),
         Ok(None) => Record::default(),
         Err(error) => {
             tracing::warn!(room = %room_id, %error, "could not read the mention recency");

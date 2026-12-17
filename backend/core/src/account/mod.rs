@@ -13,6 +13,7 @@ mod call_bridge;
 mod call_members;
 mod call_scope;
 mod carry;
+#[cfg(not(target_family = "wasm"))]
 mod catch_up;
 mod classic_sync;
 mod crypto;
@@ -51,7 +52,12 @@ mod presence;
 pub use presence::set_in_background;
 pub use stall::came_back;
 mod profile;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod pushed;
+#[cfg(target_family = "wasm")]
+#[path = "pushed_wasm.rs"]
+pub(crate) mod pushed;
+#[cfg(not(target_family = "wasm"))]
 pub(crate) mod pushers;
 mod qr;
 mod raw;
@@ -422,6 +428,7 @@ pub(crate) struct Active {
     /// Where the account's other devices show the user.
     pub elsewhere: Arc<elsewhere::Elsewhere>,
     /// The account's pusher on its homeserver.
+    #[cfg(not(target_family = "wasm"))]
     pub pusher: pushers::Pusher,
     /// What the sync and the pushes told the user about.
     pub told: Arc<Mutex<notifications::Told>>,
@@ -725,6 +732,7 @@ pub(crate) struct Inner {
     /// sync.
     background: watch::Sender<bool>,
     /// This device's push token, which the account's pusher carries.
+    #[cfg(not(target_family = "wasm"))]
     push: pushers::Token,
     /// Whether the restore of the stored session may begin: an account
     /// created to wait (`AccountBackend::new_waiting`) begins only when
@@ -1078,6 +1086,7 @@ impl AccountBackend {
             deleting: Default::default(),
             confirmed: Default::default(),
             background: watch::channel(background).0,
+            #[cfg(not(target_family = "wasm"))]
             push: watch::channel(None).0,
             start: watch::channel(start).0,
         });
@@ -1155,6 +1164,7 @@ impl AccountBackend {
     /// Handles a push for the account, if it is still signed in as
     /// `sign_in`, the sign-in the push's tag is of, by `deadline`: waits for
     /// a restore under way, and gives up when the session ends meanwhile.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn push(
         &self,
         sign_in: &str,
@@ -1169,6 +1179,7 @@ impl AccountBackend {
 
     /// Catches the account up, if it is still signed in as `sign_in`
     /// (`Backend::catch_up_within`); as `push`.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn catch_up(
         &self,
         sign_in: &str,
@@ -1185,6 +1196,7 @@ impl AccountBackend {
     /// Runs `work` for a push on the account, if it is still signed in as
     /// `sign_in`, the sign-in the push's tag is of, by `deadline`: waits for
     /// a restore under way, and gives up when the session ends meanwhile.
+    #[cfg(not(target_family = "wasm"))]
     async fn for_push<F, Fut>(
         &self,
         sign_in: &str,
@@ -1238,6 +1250,7 @@ impl AccountBackend {
 
     /// Hands the account this device's push token: its pusher carries it
     /// from now on, or, with None, it has none.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn set_push_target(&self, target: Option<Arc<pushers::Target>>) {
         self.inner.push.send_if_modified(|current| {
             let changed = *current != target;
@@ -2383,7 +2396,10 @@ impl Inner {
                 ))
             }
             Request::NotificationsAck(p) => op!({
+                #[cfg(not(target_family = "wasm"))]
                 self.bound(bound).await?.pushes.ack(p);
+                #[cfg(target_family = "wasm")]
+                let _ = (self.bound(bound).await?, p);
                 reply::<NotificationsAck>(())
             }),
             Request::AccountSetData(p) => op!(reply::<AccountSetData>(
@@ -2595,7 +2611,18 @@ impl Inner {
             }
             Subscribe::TypingRooms(_) => work(move || active.typing_rooms_stream(emitter)),
             Subscribe::Notifications(p) => work(move || active.notifications_stream(p, emitter)),
+            #[cfg(not(target_family = "wasm"))]
             Subscribe::PushStream(_) => work(move || active.push_stream(emitter)),
+            #[cfg(target_family = "wasm")]
+            Subscribe::PushStream(_) => work(move || async move {
+                emitter.snap(&dirac_protocol::push::PushState {
+                    pusher: dirac_protocol::push::PusherState::NoToken,
+                    error: None,
+                    changed_at: None,
+                    last_push_at: None,
+                });
+                std::future::pending().await
+            }),
             Subscribe::ReadElsewhereStream(_) => {
                 work(move || active.read_elsewhere_stream(emitter))
             }

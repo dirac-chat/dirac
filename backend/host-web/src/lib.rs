@@ -229,8 +229,15 @@ fn js_error(error: JsValue) -> String {
 
 fn to_js<T: Serialize>(value: &T) -> JsValue {
     // Plain objects and arrays, as `JSON.parse` would give.
-    let serializer = serde_wasm_bindgen::Serializer::json_compatible();
-    value.serialize(&serializer).unwrap_or(JsValue::NULL)
+    serde_json::to_string(value)
+        .ok()
+        .and_then(|json| js_sys::JSON::parse(&json).ok())
+        .unwrap_or(JsValue::NULL)
+}
+
+fn from_js<T: serde::de::DeserializeOwned>(value: JsValue) -> Option<T> {
+    let json = js_sys::JSON::stringify(&value).ok()?.as_string()?;
+    serde_json::from_str(&json).ok()
 }
 
 #[derive(Default)]
@@ -749,7 +756,7 @@ impl Drop for Channel {
 impl Channel {
     fn open(build: &str, mut on_message: impl FnMut(Bus) + 'static) -> Self {
         let callback = Closure::<dyn FnMut(JsValue)>::new(move |data: JsValue| {
-            if let Ok(message) = serde_wasm_bindgen::from_value::<Bus>(data) {
+            if let Some(message) = from_js::<Bus>(data) {
                 on_message(message);
             }
         });
@@ -835,7 +842,7 @@ impl MediaChannel {
         let channel: Rc<RefCell<Option<Rc<JsValue>>>> = Rc::new(RefCell::new(None));
         let answer_on = channel.clone();
         let callback = Closure::<dyn FnMut(JsValue)>::new(move |data: JsValue| {
-            let Ok(ask) = serde_wasm_bindgen::from_value::<MediaAsk>(data) else {
+            let Some(ask) = from_js::<MediaAsk>(data) else {
                 return;
             };
             let Some(channel) = answer_on.borrow().clone() else {
@@ -1078,7 +1085,7 @@ impl Worker {
         let Some(conn) = self.connections.borrow().get(&id).cloned() else {
             return;
         };
-        let Ok(up) = serde_wasm_bindgen::from_value::<Up>(message) else {
+        let Some(up) = from_js::<Up>(message) else {
             return;
         };
         match up {
@@ -1294,8 +1301,11 @@ fn start_account(host: Arc<dyn Host>, slot: &str, build: &str) -> Role {
 /// only while no worker can run it, which holding its worker's lock proves.
 /// What else bears Dirac's names is left alone, and counted.
 async fn sweep(host: &dyn Host, app: &AppBackend) {
-    let stored = match stored_slots().await {
-        Ok(slots) => serde_wasm_bindgen::from_value::<Vec<String>>(slots).unwrap_or_default(),
+    let stored: Vec<String> = match stored_slots().await {
+        Ok(slots) => js_sys::Array::from(&slots)
+            .iter()
+            .filter_map(|slot| slot.as_string())
+            .collect(),
         Err(error) => {
             tracing::warn!(error = %js_error(error), "could not look for what removed accounts left");
             return;

@@ -417,7 +417,7 @@ impl Active {
         let body: Value = if bytes.is_empty() {
             Value::Null
         } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+            crate::util::from_json_slice(&bytes).unwrap_or(Value::Null)
         };
 
         if status.is_success() {

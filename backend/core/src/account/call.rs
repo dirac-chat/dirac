@@ -1001,7 +1001,7 @@ async fn well_known_document<E: std::fmt::Display>(
         .await
         .ok()?
         .ok()?;
-    serde_json::from_slice(&bytes).ok()
+    crate::util::from_json_slice(&bytes).ok()
 }
 
 /// Refuses anything but a raster picture of a size an avatar can have.
@@ -1128,9 +1128,7 @@ fn error_response(message: &str) -> Value {
 }
 
 /// Now, in milliseconds since the epoch.
-fn now_ms() -> u64 {
-    u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().0)
-}
+use crate::util::now_ms;
 
 /// The key a send writes this device's membership under, at once: one that
 /// is not the empty membership, which a leave has no need to clear.

@@ -544,6 +544,7 @@ impl Reads {
 
 /// How many events after a pushed event the homeserver is asked for, to
 /// place it against the account's receipts when the device does not hold it.
+#[cfg(not(target_family = "wasm"))]
 const PLACED_AFTER: u32 = 50;
 
 /// What reads a notification: the account's receipts in its scope, its
@@ -619,6 +620,7 @@ impl ReadBy<'_> {
 }
 
 /// What placing a notification against the account's receipts came to.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Judged {
     Read,
@@ -635,6 +637,7 @@ pub(super) enum Judged {
 /// clocks of homeservers differ. `fresh` is the room as a fetch just synced
 /// it (the notification client's), whose receipts, marker and counts count
 /// too.
+#[cfg(not(target_family = "wasm"))]
 pub(super) async fn notification_judged(
     room: &Room,
     event: &TimelineEvent,
@@ -783,7 +786,9 @@ async fn read_in_cache(
 
 /// How many pages of the events after a pushed event the homeserver is
 /// asked for at most, and how long it may take in all.
+#[cfg(not(target_family = "wasm"))]
 const PLACED_PAGES: usize = 30;
+#[cfg(not(target_family = "wasm"))]
 const PLACED_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Whether the events the homeserver has after the event read it: the
@@ -791,6 +796,7 @@ const PLACED_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 /// run out first, the homeserver's count of the room, as the push's small
 /// sync brought it, decides: the event notified there (it was pushed), so
 /// a count of nothing says it was read. No answer in time: not known.
+#[cfg(not(target_family = "wasm"))]
 async fn read_on_server(
     room: &Room,
     event_id: &EventId,
@@ -862,11 +868,13 @@ async fn read_on_server(
 
 /// How many pages of the homeserver's record of notifications are looked
 /// through for one event.
+#[cfg(not(target_family = "wasm"))]
 const RECORD_PAGES: usize = 10;
 
 /// Whether the homeserver's record of what it notified (`/notifications`)
 /// says the account read past the event; None where the record does not
 /// have it within `RECORD_PAGES` pages, or cannot be read.
+#[cfg(not(target_family = "wasm"))]
 async fn read_in_record(room: &Room, event_id: &EventId) -> Option<bool> {
     use matrix_sdk::ruma::api::client::push::get_notifications;
     let mut from: Option<String> = None;

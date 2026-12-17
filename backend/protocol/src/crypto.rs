@@ -3,27 +3,31 @@
 //! carry a key or a passphrase have their `Debug` in `redact.rs`.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 use crate::media::FileRef;
 
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RecoverParams {
     /// The recovery key, or the passphrase it was made from.
     pub key: String,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EnableRecoveryParams {
     /// A passphrase that recovers the account as well as the key does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub passphrase: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryKey {
     /// Shown to the user once, to keep somewhere safe.
@@ -32,35 +36,38 @@ pub struct RecoveryKey {
     /// dropped: `crypto.keepRecoveryKey` and `crypto.dropRecoveryKey` take
     /// it, and act on no other change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub change: Option<String>,
 }
 
 /// What `crypto.stagedRecoveryKey` returns.
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct StagedRecoveryKey {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub key: Option<RecoveryKey>,
 }
 
 /// A key backup on the homeserver, as `crypto.backupDeletionPlan` read it
 /// for the user to confirm deleting, and as `crypto.deleteBackup` takes it
 /// back.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BackupToDelete {
     pub version: String,
     /// Its public key, unpadded base64. A plan always has it; one sent
     /// without it deletes nothing (`changed`, to an `unreadable` plan).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub public_key: Option<String>,
 }
 
 /// What `crypto.backupDeletionPlan` read on the homeserver.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BackupDeletionPlan {
     /// This backup is there, to delete once the user confirms it.
@@ -74,7 +81,8 @@ pub enum BackupDeletionPlan {
 }
 
 /// What `crypto.deleteBackup` did.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BackupDeletion {
     /// The confirmed backup is deleted, or was gone already.
@@ -84,26 +92,29 @@ pub enum BackupDeletion {
     Changed { now: BackupDeletionPlan },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct KeyChangeParams {
     /// The `change` of the `RecoveryKey` the user was shown.
     pub change: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CancelResetParams {
     /// The `resetId` of the `session` stream the user saw.
     pub reset_id: u64,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ResetIdentityParams {
     /// A passphrase for the new recovery, as `crypto.enableRecovery` takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub passphrase: Option<String>,
     /// For the reset the damaged-identity notice offers: done only while
     /// the homeserver still serves an identity that does not validate, as
@@ -114,11 +125,12 @@ pub struct ResetIdentityParams {
     /// The account's first identity, set up by the user: refused if the
     /// homeserver serves an identity of the account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub first_setup: Option<bool>,
 }
 
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ExportKeysParams {
     /// Protects the export; importing it asks for it again.
@@ -129,21 +141,23 @@ pub struct ExportKeysParams {
     /// reaches the UI then. Fails `not_found` when the host reserved no such
     /// file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub into: Option<FileRef>,
 }
 
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ExportedKeys {
     /// The export, without `into`: the text of a key export file, in the
     /// format every Matrix client reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub data: Option<String>,
 }
 
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ImportKeysParams {
     /// The passphrase the export was made with.
@@ -152,7 +166,8 @@ pub struct ImportKeysParams {
     pub file: FileRef,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ImportedKeys {
     /// Keys this device did not have, or had in a worse form.
@@ -163,7 +178,8 @@ pub struct ImportedKeys {
 
 /// The `keyBackup` stream: this device's part in the account's backup of room
 /// keys on the homeserver.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct KeyBackup {
     pub state: KeyBackupState,
@@ -178,7 +194,7 @@ pub struct KeyBackup {
     /// waits for the next (0 of 0). What is restored by itself later does not
     /// show here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub restore: Option<RestoreProgress>,
     /// A key backup was restored to its end since this device signed in. It
     /// stays so: a new backup is restored by itself, and the key of a
@@ -194,24 +210,25 @@ pub struct KeyBackup {
     pub restore_failed: bool,
     /// Counts from a completed restore with unreadable entries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub restore_partial: Option<PartialBackupRestore>,
     /// Why the last restore or its preflight check failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub restore_error: Option<String>,
     /// Whether the homeserver currently has a backup, once checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub backup_available: Option<bool>,
     /// An error after a Recovery Key already verified this device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub recovery_error: Option<String>,
 }
 
 /// Entries a complete restore could not import.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PartialBackupRestore {
     /// Number of entries in the backup.
@@ -221,7 +238,8 @@ pub struct PartialBackupRestore {
 }
 
 /// Where this device stands with the key backup.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum KeyBackupState {
     /// Not backing keys up, and not known whether the homeserver has a
@@ -242,7 +260,8 @@ pub enum KeyBackupState {
     Disabling,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreProgress {
     /// Room keys of the backup handled so far.
@@ -252,7 +271,8 @@ pub struct RestoreProgress {
 }
 
 /// The homeserver's latest key backup.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BackupInfo {
     /// `null` when the homeserver has no backup.
@@ -271,7 +291,8 @@ pub struct BackupInfo {
 }
 
 /// What `crypto.restoreBackup` did, counted in room keys.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RestoredBackup {
     /// The room keys the backup holds.

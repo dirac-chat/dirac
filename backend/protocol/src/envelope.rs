@@ -133,6 +133,7 @@ pub enum AskKind {
 
 /// The envelope as TypeScript. Written by hand because the command and stream
 /// tables make it generic in a way a derive cannot express.
+#[cfg(feature = "ts")]
 pub(crate) const ENVELOPE_TS: &str = r#"export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
   | { t: 'sub'; id: number; account?: string; signIn?: string; stream: string; params: unknown }

@@ -227,11 +227,7 @@ pub(crate) async fn store_cleanup(
 }
 
 /// Milliseconds since the Unix epoch.
-fn now_ms() -> u64 {
-    matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
-        .get()
-        .into()
-}
+use crate::util::now_ms;
 
 /// Stores `deletion` as the record the registry keeps for `slot`, for tests
 /// whose accounts have no registry of their own.

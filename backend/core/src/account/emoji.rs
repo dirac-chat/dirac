@@ -64,7 +64,6 @@ use matrix_sdk::{
     event_handler::{EventHandlerDropGuard, RawEvent},
     executor::spawn,
     ruma::{
-        MilliSecondsSinceUnixEpoch,
         events::{AnyGlobalAccountDataEvent, GlobalAccountDataEventType},
         html::{Html, NodeData, NodeRef},
         serde::Raw,
@@ -1406,9 +1405,7 @@ impl Default for Usage {
     }
 }
 
-fn now_ms() -> u64 {
-    MilliSecondsSinceUnixEpoch::now().get().into()
-}
+use crate::util::now_ms;
 
 impl Usage {
     /// Sends queued by an earlier run, by transaction ID with their content:
@@ -1578,7 +1575,7 @@ fn read_journal(key: Option<&BackupDecryptionKey>, event_type: &str, content: &V
     let read = || -> Option<Journal> {
         let encrypted: AesHmacSha2EncryptedData = serde_json::from_value(data.clone()).ok()?;
         let plaintext = key.decrypt_app_data(&encrypted, event_type).ok()?;
-        let value: Value = serde_json::from_slice(&plaintext).ok()?;
+        let value: Value = crate::util::from_json_slice(&plaintext).ok()?;
         // Encrypted for its type, which names the device and the part, and
         // naming them.
         (value.get("device")?.as_str()? == device).then_some(())?;
@@ -1669,7 +1666,7 @@ fn decrypt_legacy(key: &BackupDecryptionKey, event_type: &str, content: &Value) 
     let plaintext = key
         .decrypt_secret_storage_item(&data, &format!("dirac-emoji-usage:{event_type}"))
         .ok()?;
-    serde_json::from_slice(&plaintext).ok()
+    crate::util::from_json_slice(&plaintext).ok()
 }
 impl Active {
     pub(super) async fn recent_emoji_stream(&self, emitter: &Emitter) -> Result<()> {
@@ -1710,10 +1707,10 @@ impl Active {
         };
         let warm = stored.is_some();
         let stored: Stored = stored
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| crate::util::from_json_slice(&bytes).ok())
             .unwrap_or_default();
         let legacy: StoredLegacy = legacy
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|bytes| crate::util::from_json_slice(&bytes).ok())
             .unwrap_or_default();
         let mut state = self.emoji.state.lock().unwrap();
         state.own = read_ops(&json!({ "ops": stored.ops }));
@@ -2137,7 +2134,7 @@ pub(super) async fn needs_snapshot(client: &Client) -> bool {
         }
     };
     !stored
-        .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
+        .and_then(|bytes| crate::util::from_json_slice::<Stored>(&bytes).ok())
         .is_some_and(|stored| stored.discovered)
 }
 
@@ -2787,7 +2784,7 @@ mod tests {
         // Each change is in one part, written once.
         let ops: usize = parts
             .values()
-            .map(|plaintext| read_ops(&serde_json::from_slice(plaintext).unwrap()).len())
+            .map(|plaintext| read_ops(&crate::util::from_json_slice(plaintext).unwrap()).len())
             .sum();
         assert_eq!(ops, 6000);
 

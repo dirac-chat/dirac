@@ -727,7 +727,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
             .await
             .ok()
             .flatten()
-            .and_then(|bytes| serde_json::from_slice::<StoredProfile>(&bytes).ok());
+            .and_then(|bytes| crate::util::from_json_slice::<StoredProfile>(&bytes).ok());
         if let Some(saved) = saved {
             if asks.revision() == revision {
                 profile_inner.update_summary(|s| {

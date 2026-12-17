@@ -137,7 +137,7 @@ pub struct Offer {
 impl Offer {
     /// `certificate` for the tabs' `name`.
     pub fn new(name: String, certificate: &Certificate) -> Result<Self, String> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(certificate.key.as_slice()));
         let key = provider
             .key_provider

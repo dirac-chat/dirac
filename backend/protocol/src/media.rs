@@ -1,19 +1,22 @@
 //! Media the account sends.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 /// A file the UI handed to the host. The bytes do not travel in the
 /// protocol: each host has its own way to take them in, and gives the UI
 /// this reference to name them in a command. A file is used once.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FileRef {
     /// The name the host gave the file when it took it in.
     pub id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UploadParams {
     pub file: FileRef,
@@ -23,11 +26,12 @@ pub struct UploadParams {
     /// connection that asked gets `uploadProgress` events
     /// ([`UploadProgress`]) that carry this name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub progress: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CancelUploadParams {
     /// The `progress` name of the upload.
@@ -36,7 +40,8 @@ pub struct CancelUploadParams {
 
 /// The data of an `uploadProgress` event: how much of the file named
 /// `progress` went to the homeserver.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UploadProgress {
     pub progress: String,
@@ -44,7 +49,8 @@ pub struct UploadProgress {
     pub total: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Uploaded {
     /// The `mxc://` address of the file.

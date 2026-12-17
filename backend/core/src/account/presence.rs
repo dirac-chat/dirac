@@ -112,7 +112,7 @@ use matrix_sdk::{
     Client, Room, RoomMemberships,
     executor::spawn,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedUserId, UserId, api::client::presence::get_presence,
+        OwnedUserId, UserId, api::client::presence::get_presence,
         presence::PresenceState as SdkPresence, time::Instant,
     },
     sleep::sleep,
@@ -1103,9 +1103,7 @@ fn state_of(state: &SdkPresence) -> PresenceState {
     }
 }
 
-fn now_ms() -> u64 {
-    u64::from(MilliSecondsSinceUnixEpoch::now().0)
-}
+use crate::util::now_ms;
 
 fn known_of(response: get_presence::v3::Response) -> Known {
     let checked_ts = now_ms();
@@ -1288,7 +1286,7 @@ async fn client_request_as(
 /// has it.
 fn error_answer(status: u16, retry_after: Option<&[u8]>, body: &[u8]) -> BackendError {
     use matrix_sdk::ruma::{api::error::RetryAfter, exports::http::HeaderValue};
-    let json: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+    let json: serde_json::Value = crate::util::from_json_slice(body).unwrap_or_default();
     let from_header = retry_after
         .and_then(|value| HeaderValue::from_bytes(value).ok())
         .and_then(|value| RetryAfter::try_from(&value).ok())
@@ -1337,7 +1335,7 @@ async fn fetch(client: &Client, user: &UserId) -> Result<get_presence::v3::Respo
 }
 
 fn response_of(bytes: &[u8]) -> Result<get_presence::v3::Response, BackendError> {
-    let json: serde_json::Value = serde_json::from_slice(bytes)
+    let json: serde_json::Value = crate::util::from_json_slice(bytes)
         .map_err(|e| BackendError::internal(format!("a presence answer: {e}")))?;
     let state = json["presence"]
         .as_str()
@@ -2470,7 +2468,7 @@ async fn offers_as_synapse(active: &Active) -> bool {
             .await
             .ok()?;
         let bytes = response.bytes().await.ok()?;
-        serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+        crate::util::from_json_slice::<serde_json::Value>(&bytes).ok()
     };
     futures_util::pin_mut!(ask);
     let timeout = sleep(CHECK_TIMEOUT);
@@ -2583,7 +2581,7 @@ async fn server_named(active: &Active, path: &str, name: &str) -> Named {
                 let Ok(bytes) = response.bytes().await else {
                     return Named::Unsure;
                 };
-                match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                match crate::util::from_json_slice::<serde_json::Value>(&bytes) {
                     Ok(answer) if answer.get("name").and_then(|n| n.as_str()).is_some() => {
                         if names(&answer, name) {
                             Named::Yes

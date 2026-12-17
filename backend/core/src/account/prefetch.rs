@@ -728,7 +728,7 @@ async fn fetch_one(active: &Active, service: &Service, job: &Job) -> Fetched {
                 Ok(body) => body,
                 Err(failed) => return failed,
             };
-            if serde_json::from_slice::<serde_json::Value>(&body)
+            if crate::util::from_json_slice::<serde_json::Value>(&body)
                 .ok()
                 .is_none_or(|v| !v.is_object())
             {
@@ -863,7 +863,8 @@ async fn finish(
                                 *encrypted_room,
                             )
                             && let Some(bytes) = body_for_plan
-                            && let Ok(answer) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                            && let Ok(answer) =
+                                crate::util::from_json_slice::<serde_json::Value>(&bytes)
                             && let Some(plan) = preview_image_plan(url, &answer)
                         {
                             let base = Base {
@@ -1737,7 +1738,7 @@ impl Active {
         let cached = blocking(move || store.get(&account, &store_key, &Format::File, now_ms()))
             .await
             .flatten()?;
-        serde_json::from_slice(&cached.body).ok()
+        crate::util::from_json_slice(&cached.body).ok()
     }
 
     /// `prefetch.setRoomChoice`: `never` deletes what the room left.

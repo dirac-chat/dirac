@@ -45,7 +45,7 @@ use matrix_sdk::reqwest;
 use serde::Deserialize;
 use tokio_tungstenite::tungstenite;
 
-use crate::{Server, config::public, turn::Turn, web};
+use crate::{Server, config::public, web};
 
 /// The script the server puts first in Element Call's frame when calls go
 /// through it.
@@ -54,19 +54,25 @@ pub const FRAME_SCRIPT: &str = include_str!("call-relay.js");
 /// The address the frame loads [`FRAME_SCRIPT`] from.
 pub const FRAME_SCRIPT_PATH: &str = "/_dirac/call-relay.js";
 
+/// TURN relay credentials for Element Call's frame.
+pub struct TurnIce {
+    pub port: u16,
+    pub username: String,
+    pub credential: String,
+}
+
 /// What the server puts first in the `<head>` of Element Call's page: the
 /// script that makes the frame use the relays, and its settings. With
 /// `turn` (calls through the server), the call's media goes through that
 /// TURN relay only, at `host`, with a user name and password for this
 /// browser (no `host`: the frame makes no peer connection); without, the
 /// media goes to the call's server directly.
-pub fn frame_head(turn: Option<&Turn>, host: Option<&str>) -> String {
-    let relay = turn.zip(host).map(|(turn, host)| {
-        let (username, credential) = turn.credentials();
+pub fn frame_head(turn: Option<TurnIce>, host: Option<&str>) -> String {
+    let relay = turn.as_ref().zip(host).map(|(turn, host)| {
         serde_json::json!({
             "urls": [format!("turn:{host}:{}?transport=udp", turn.port)],
-            "username": username,
-            "credential": credential,
+            "username": turn.username,
+            "credential": turn.credential,
         })
     });
     let mode = if turn.is_some() { "relay" } else { "direct" };

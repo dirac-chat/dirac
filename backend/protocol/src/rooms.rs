@@ -2,6 +2,7 @@
 //! and the commands that act on rooms.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 use crate::{
@@ -12,20 +13,21 @@ use crate::{
 /// One room as the room list shows it. The `rooms` stream is keyed by
 /// `roomId` and carries every room the account has not left, invites
 /// included. The UI filters, sorts and groups its replica itself.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoomSummary {
     pub room_id: String,
     /// The computed display name.
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub avatar_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub topic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub canonical_alias: Option<String>,
     pub membership: Membership,
     /// Listed in the account's `m.direct`.
@@ -35,20 +37,20 @@ pub struct RoomSummary {
     /// For a direct chat, the other person: the member who has been joined
     /// longest, else the one who has been a member longest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub dm_partner: Option<String>,
     pub is_space: bool,
     /// The `type` of the create event, for room types other than spaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub room_type: Option<String>,
     /// Who invited the account, for invites.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub inviter: Option<UserRef>,
     /// The reason the inviter gave, for invites.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub invite_reason: Option<String>,
     pub heroes: Vec<UserRef>,
     pub joined_count: u32,
@@ -60,35 +62,36 @@ pub struct RoomSummary {
     pub tombstoned: bool,
     /// The room that replaces this one, when it has been upgraded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub successor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub join_rule: Option<String>,
     /// When the room last had activity, in milliseconds since the epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub recency_ts: Option<u64>,
     /// The latest event worth previewing, local echoes included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub latest: Option<EventSummary>,
     pub unread: Unread,
     /// The mode the user set for this room; absent means the default applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub notification_mode: Option<NotificationMode>,
     pub has_active_call: bool,
     /// The room's call, while one is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub call: Option<RoomCall>,
     pub favorite: bool,
     pub low_priority: bool,
 }
 
 /// Who is in a room's call, from the members' call membership state.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoomCall {
     /// The users in the call, each once, the one who joined first first.
@@ -99,7 +102,7 @@ pub struct RoomCall {
     pub mine: bool,
     /// What the members say the call is for, when those who say agree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub intent: Option<CallIntent>,
     /// Each device in the call, the one that joined first first: a user in
     /// it from two devices is two members.
@@ -108,7 +111,8 @@ pub struct RoomCall {
 }
 
 /// One device in a room's call.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CallMember {
     pub user_id: String,
@@ -117,14 +121,16 @@ pub struct CallMember {
     pub audio_only: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum CallIntent {
     Audio,
     Video,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Membership {
     Joined,
@@ -137,7 +143,8 @@ pub enum Membership {
 /// What is unread in a room. The backend counts from the events it holds,
 /// thread replies included, and applies this device's rules
 /// (`notifications.setRules`) on top.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Unread {
     /// Messages after the account's read receipt, whatever the rules say:
@@ -181,25 +188,27 @@ pub struct Unread {
     /// The highest `seq` of the room's notifications (`Notification::seq`)
     /// that this state takes in: read here, every one of them is read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub told: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ServerUnread {
     /// Absent until the homeserver gives the count: a homeserver that gives
     /// none (Synapse over sliding sync) never counted anything, which is
     /// not the same as counting nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub notifications: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub highlights: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum NotificationMode {
     All,
@@ -208,61 +217,63 @@ pub enum NotificationMode {
 }
 
 /// The `room` stream: what an open room needs beyond its summary.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoomDetails {
     pub summary: RoomSummary,
     pub alt_aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub version: Option<String>,
     pub creators: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub predecessor: Option<String>,
     /// The last event of the predecessor, where its creation event names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub predecessor_event_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub history_visibility: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub guest_access: Option<String>,
     /// The content of `m.room.power_levels`, with defaults filled in.
     pub power_levels: Json,
     /// The account's own power level; absent for a room creator with
     /// unlimited power.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub own_power_level: Option<i64>,
     pub pinned_event_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub fully_read_event_id: Option<String>,
     /// The receipt stands in until the fully-read marker can be placed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub fully_read_pending: bool,
     pub members_loaded: bool,
 }
 
 /// One member of a room. The `members` stream is keyed by `userId`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Member {
     pub user_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub avatar_url: Option<String>,
     pub membership: Membership,
     /// Absent for a room creator with unlimited power.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub power_level: Option<i64>,
     /// Another member has the same display name.
     pub name_ambiguous: bool,
@@ -271,13 +282,13 @@ pub struct Member {
     /// for a member who left, the one who removed them (a kick, as long as
     /// the membership says left).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub changed_by: Option<String>,
     /// When the membership was set: the time of its event on the homeserver,
     /// in milliseconds. Absent where only an invitation's stripped state is
     /// known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub membership_ts: Option<u64>,
 }
 
@@ -285,38 +296,41 @@ pub struct Member {
 /// them there in a message it sent, as far as this device knows: what
 /// orders the room's suggestions for a mention. Times are the events' on
 /// the homeserver, in milliseconds. Kept on the device only.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UserRecency {
     pub user_id: String,
     /// Their latest message, sticker or poll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub spoke: Option<u64>,
     /// The account's latest sent message whose `m.mentions` names them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub mentioned: Option<u64>,
 }
 
 /// One state event of a room. The `roomState` stream carries every event of
 /// one type and is keyed by `stateKey`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoomStateEvent {
     pub state_key: String,
     /// Absent for the stripped state of a room the account is invited to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub event_id: Option<String>,
     pub sender: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub ts: Option<u64>,
     pub content: Json,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoomStateParams {
     pub room_id: String,
@@ -327,7 +341,8 @@ pub struct RoomStateParams {
 
 /// A joined space and the rooms it lists. The `spaces` stream is keyed by
 /// `roomId`. The UI derives the tree, parents and orphans from these.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceNode {
     pub room_id: String,
@@ -336,22 +351,24 @@ pub struct SpaceNode {
     pub children: Vec<SpaceChild>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceChild {
     pub room_id: String,
     pub via: Vec<String>,
     /// The `order` the space gives the child, for sorting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub order: Option<String>,
     pub suggested: bool,
     /// When the child was added, in milliseconds since the epoch.
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub ts: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WarmParams {
     pub room_id: String,
@@ -360,7 +377,8 @@ pub struct WarmParams {
     pub show_hidden: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MarkRoomReadParams {
     pub room_id: String,
@@ -375,24 +393,27 @@ pub struct MarkRoomReadParams {
     /// Leave the room's manual unread mark as it is, as the Inbox's Mark as
     /// Read does; otherwise marking the room read clears it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub keep_marked_unread: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MarkRoomsReadParams {
     pub room_ids: Vec<String>,
     pub private: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoomParams {
     pub room_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AccountDataParams {
     /// The event type.
@@ -400,31 +421,33 @@ pub struct AccountDataParams {
     pub event_type: String,
     /// Per-room account data when set, global otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub room_id: Option<String>,
     /// Hold the first value back until the first sync response of this run
     /// has been applied, so it is never what the device stored before (which
     /// can lag writes of the previous run). Nothing is sent while the
     /// homeserver cannot be reached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub after_sync: Option<bool>,
 }
 
 /// `account.listData` and the `accountDataEvents` stream: the account data
 /// this device holds, of the account or of one room or space.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ListAccountDataParams {
     /// A room's or a space's account data when set, the account's global
     /// account data otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub room_id: Option<String>,
 }
 
 /// One account data event: its type and its content.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AccountDataEntry {
     #[serde(rename = "type")]
@@ -432,18 +455,20 @@ pub struct AccountDataEntry {
     pub content: Json,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SetAccountDataParams {
     #[serde(rename = "type")]
     pub event_type: String,
     pub content: Json,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub room_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct JoinParams {
     pub id_or_alias: String,
@@ -451,47 +476,52 @@ pub struct JoinParams {
     pub via: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoomIdResult {
     pub room_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CreateRoomParams {
     /// The body of `POST /createRoom`, passed through as it is.
     pub request: Json,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MemberActionParams {
     pub room_id: String,
     pub user_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub reason: Option<String>,
 }
 
 /// What an invite did besides inviting.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct InviteResult {
     /// What became of the keys of the room's encrypted history, when the
     /// invite was to share them; absent when the room's history is not for
     /// new members.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub history: Option<HistoryShare>,
 }
 
 /// What became of the keys of a room's encrypted history sent to a user, by
 /// `room.invite` or `room.shareHistory`. Only `sent` and `noKeys` are done;
 /// `room.shareHistory` tries the others again.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
-#[ts(export)]
+#[cfg_attr(feature = "ts", ts(export))]
 pub enum HistoryShare {
     /// The homeserver took the keys for this many of the user's devices,
     /// never zero. Whether a device got them, nothing says.
@@ -507,14 +537,16 @@ pub enum HistoryShare {
     Failed { error: String },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MemberParams {
     pub room_id: String,
     pub user_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SetStateParams {
     pub room_id: String,
@@ -524,28 +556,31 @@ pub struct SetStateParams {
     pub content: Json,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EventIdResult {
     pub event_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EventAtParams {
     pub room_id: String,
     /// Milliseconds since the Unix epoch.
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub ts: u64,
     /// Which events the timeline shows a row for, by the user's settings:
     /// the event found is one of them. Without it, the settings' defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub rows: Option<RowRule>,
 }
 
 /// Which events a timeline shows a row for, by the user's settings.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RowRule {
     /// Events normally left out are shown too.
@@ -559,7 +594,8 @@ pub struct RowRule {
     pub hide_profile: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct GetStateParams {
     pub room_id: String,
@@ -567,13 +603,13 @@ pub struct GetStateParams {
     pub event_type: String,
     /// One event when set, every event of the type otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub state_key: Option<String>,
     /// Fails, rather than answer from what this device has stored, when the
     /// homeserver cannot be asked for state of a type it does not sync: for
     /// a caller that must not take "none could be read" for "there is none".
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub complete: Option<bool>,
 }
 
@@ -581,7 +617,8 @@ pub struct GetStateParams {
 /// requests rather than one per room. Fails when any room's could not be
 /// read: for a caller that must not take "none could be read" for "there is
 /// none". Only for types the sync leaves out.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct GetStatesParams {
     pub room_ids: Vec<String>,
@@ -589,7 +626,8 @@ pub struct GetStatesParams {
     pub event_type: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoomStates {
     pub room_id: String,
@@ -597,13 +635,15 @@ pub struct RoomStates {
     pub events: Vec<Json>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UserParams {
     pub user_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UsersParams {
     pub user_ids: Vec<String>,
@@ -611,7 +651,8 @@ pub struct UsersParams {
 
 /// Where the account has met a user, as far as this device knows. Members
 /// of large rooms load lazily, so a room can be missing from either list.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UserRooms {
     /// The joined rooms the user is in as well.
@@ -620,7 +661,8 @@ pub struct UserRooms {
     pub banned_in: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TypingParams {
     pub room_id: String,
@@ -628,7 +670,8 @@ pub struct TypingParams {
 }
 
 /// The users typing in one room, without the account itself.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoomTyping {
     pub room_id: String,

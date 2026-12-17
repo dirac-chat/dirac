@@ -779,7 +779,7 @@ impl Active {
             .get_custom_value(IDENTITY_RESET)
             .await
             .context("reading the identity reset")?;
-        Ok(value.and_then(|value| serde_json::from_slice(&value).ok()))
+        Ok(value.and_then(|value| crate::util::from_json_slice(&value).ok()))
     }
 
     async fn record_identity_reset(&self, reset: Option<&IdentityReset>) -> Result<()> {

@@ -36,7 +36,7 @@ use matrix_sdk::{
 };
 use serde_json::{Value, json};
 
-use crate::{account::pushers, push::GATEWAY_URL};
+use crate::push::{self, GATEWAY_URL};
 
 /// What tells the gateway, and the phone, what the push is for.
 const WAKE: &str = "verification";
@@ -125,12 +125,7 @@ async fn wake_phones(client: &Client, who: For<'_>) -> bool {
             return false;
         }
     };
-    let pushes = pushes(
-        &listed,
-        client.device_id(),
-        who,
-        pushers::overrides_allowed(),
-    );
+    let pushes = pushes(&listed, client.device_id(), who, push::overrides_allowed());
     let any = !pushes.is_empty();
     for (url, body) in pushes {
         post(client, &url, &body).await;
@@ -207,7 +202,7 @@ fn pushes(
                 return None;
             };
             let app_id = pusher.ids.app_id.as_str();
-            let ours = overrides || (data.url == GATEWAY_URL && pushers::is_app_id(app_id));
+            let ours = overrides || (data.url == GATEWAY_URL && push::is_app_id(app_id));
             let tag = data.data.get("tag").and_then(Value::as_str)?;
             // A pusher names the device that set it (`pushers::set`).
             let device = pusher.device_display_name.as_str();

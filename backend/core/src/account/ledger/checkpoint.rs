@@ -354,11 +354,11 @@ impl Record {
         struct Head {
             revision: u32,
         }
-        let head: Head = serde_json::from_slice(bytes).ok()?;
+        let head: Head = crate::util::from_json_slice(bytes).ok()?;
         if head.revision != REVISION {
             return None;
         }
-        serde_json::from_slice(bytes).ok()
+        crate::util::from_json_slice(bytes).ok()
     }
 
     /// What the record gives back, if it counts for the room as it is now:

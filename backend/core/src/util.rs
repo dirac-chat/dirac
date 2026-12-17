@@ -45,6 +45,32 @@ where
     }
 }
 
+/// Parses JSON from UTF-8 bytes through `serde_json::from_str`, avoiding a
+/// separate `SliceRead` monomorphization of `serde_json`'s deserializer.
+pub(crate) fn from_json_slice<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+) -> Result<T, serde_json::Error> {
+    let text = std::str::from_utf8(bytes).map_err(serde::de::Error::custom)?;
+    serde_json::from_str(text)
+}
+
+/// Current wall-clock time in milliseconds since the Unix epoch.
+pub(crate) fn now_ms() -> u64 {
+    matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
+        .get()
+        .into()
+}
+
+/// The event ID redacted by an `m.room.redaction` event, if `event` is one.
+pub(crate) fn redacted_by(event: &serde_json::Value) -> Option<&str> {
+    if event["type"] != "m.room.redaction" {
+        return None;
+    }
+    event["content"]["redacts"]
+        .as_str()
+        .or_else(|| event["redacts"].as_str())
+}
+
 /// The JSON of a raw event or content.
 pub fn raw_value<T>(raw: &matrix_sdk::ruma::serde::Raw<T>) -> Option<serde_json::Value> {
     serde_json::from_str(raw.json().get()).ok()

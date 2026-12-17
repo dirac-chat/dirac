@@ -1,13 +1,15 @@
 //! The `timeline` stream and its commands.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 use crate::common::{Json, UserRef};
 
 /// Which timeline of a room. Every timeline command names the timeline it
 /// acts on the same way the stream was opened.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum Focus {
     /// The live timeline of the room, without thread replies.
@@ -23,7 +25,8 @@ pub enum Focus {
     Pinned,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineParams {
     pub room_id: String,
@@ -34,49 +37,52 @@ pub struct TimelineParams {
     pub show_hidden: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TimelineItem {
     Virtual { id: String, v: VirtualItem },
     Event(Box<EventItem>),
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum VirtualItem {
     DateDivider {
-        #[ts(type = "number")]
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
         ts: u64,
     },
     ReadMarker,
     TimelineStart,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EventItem {
     /// Stable and unique within the timeline; survives a local echo becoming
     /// a remote event.
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub event_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub txn_id: Option<String>,
     pub sender: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub sender_profile: Option<UserRef>,
     /// Who shared the keys to this event with the user when they invited
     /// them to the room (MSC4268): the event's authenticity rests on them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub key_forwarder: Option<UserRef>,
     /// Another member of the room has the same display name as the sender.
     #[serde(default)]
     pub sender_name_ambiguous: bool,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub ts: u64,
     pub is_own: bool,
     pub editable: bool,
@@ -92,50 +98,51 @@ pub struct EventItem {
     /// What in the event names the user or matches a keyword, by this
     /// device's rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub matched: Option<crate::notifications::Matched>,
     /// Present on local echoes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub send_state: Option<SendState>,
     pub body: EventBody,
     /// In the order the first reaction of each key arrived.
     pub reactions: Vec<ReactionGroup>,
     pub receipts: Vec<Receipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub in_reply_to: Option<InReplyTo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub thread_root: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub thread_summary: Option<ThreadSummary>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub shield: Option<Shield>,
     /// Messages are missing just before this one: the room was away for
     /// longer than a sync reaches while it was shown, and kept what it showed.
     /// `timeline.fillGap` with this event loads them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(optional, as = "Option<bool>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     pub gap_before: bool,
     /// Replies of the thread may be missing just after this one, the newest
     /// loaded: a sync skipped part of the room and brought none of them.
     /// `timeline.fillGap` with this event and `after` loads them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(optional, as = "Option<bool>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     pub gap_after: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum SendState {
     /// Waiting to be sent, or being sent. An attachment that is uploading
     /// says how far it got.
     Pending {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         progress: Option<Progress>,
     },
     /// A `recoverable` failure (no connection, a homeserver that is down) is
@@ -156,7 +163,7 @@ pub enum SendState {
             rename = "encryptionHold",
             skip_serializing_if = "Option::is_none"
         )]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         encryption_hold: Option<EncryptionHold>,
     },
     Sent,
@@ -166,7 +173,8 @@ pub enum SendState {
 /// `SendState::Failed`). Every one is tried again by itself; none asks the
 /// user anything, and none ever sends in plaintext to a room that must be
 /// encrypted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum EncryptionHold {
     /// This device's storage cannot be read now.
@@ -187,11 +195,12 @@ pub enum EncryptionHold {
 /// What a room's queue waits for after a failure it tries again by itself
 /// stopped it: the messages it holds show as `recoverable` failures until it
 /// starts again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SendQueueWait {
     /// When it tries again at the latest, in milliseconds since the epoch.
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub until: u64,
     /// Whether it waits for the homeserver to answer sync, which tells
     /// whether the room turned encryption on while this device was offline,
@@ -201,19 +210,21 @@ pub struct SendQueueWait {
 
 /// How far an upload got, in units of the backend's choosing: an encrypted
 /// file is larger than the file itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub current: u64,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub total: u64,
 }
 
 /// What an event shows. Message-like events carry the raw JSON `content` of
 /// their latest edit, because the SDK's typed content drops fields it does
 /// not know.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum EventBody {
     #[serde(rename_all = "camelCase")]
@@ -245,7 +256,7 @@ pub enum EventBody {
     Redacted {
         /// The reason given by whoever removed the event.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         reason: Option<String>,
     },
     /// Unable to decrypt.
@@ -260,17 +271,17 @@ pub enum EventBody {
         content: Json,
         /// The member's state before this event, when the server sent it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         prev_content: Option<Json>,
     },
     #[serde(rename_all = "camelCase")]
     Profile {
         user_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         display_name: Option<Change>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         avatar_url: Option<Change>,
     },
     #[serde(rename_all = "camelCase")]
@@ -280,7 +291,7 @@ pub enum EventBody {
         content: Json,
         /// The state before this event, when the server sent it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         prev_content: Option<Json>,
     },
     CallInvite,
@@ -302,18 +313,20 @@ pub enum EventBody {
 }
 
 /// A value before and after a profile change.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Change {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub old: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub new: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PollState {
     pub question: String,
@@ -343,28 +356,30 @@ pub struct PollState {
     /// When the poll ended: the earliest end sent by its creator or by
     /// someone who may remove it. Ends by anyone else are left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub end_ts: Option<u64>,
     /// Who sent the end that counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub ended_by: Option<String>,
     /// The event of the end that counts; absent while it is this device's
     /// own end the homeserver has not acknowledged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub end_event_id: Option<String>,
     pub has_been_edited: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PollAnswer {
     pub id: String,
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PollVotes {
     pub answer_id: String,
@@ -376,36 +391,40 @@ pub struct PollVotes {
 /// The reactions with one key, and the shortcode a custom emoji (an `mxc://`
 /// key) was sent with. Groups come in the order they are shown: the most
 /// given first, and equal counts in the order they reached that count.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionGroup {
     pub key: String,
     pub senders: Vec<ReactionSender>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub shortcode: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionSender {
     pub user_id: String,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub ts: u64,
     /// Still on its way to the server.
     pub pending: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Receipt {
     pub user_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub ts: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct InReplyTo {
     pub event_id: String,
@@ -414,7 +433,8 @@ pub struct InReplyTo {
 
 /// An event shown inside another: the target of a reply, the latest reply of
 /// a thread.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum Embedded {
     Loading,
@@ -422,14 +442,16 @@ pub enum Embedded {
     Ready { event: Box<EventSummary> },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadSummary {
     pub count: u32,
     pub latest: Embedded,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadsListed {
     /// The stream has every thread of the room.
@@ -440,19 +462,20 @@ pub struct ThreadsListed {
 /// carries the threads of the homeserver's list that were active last, more of
 /// them with every `threads.more`, and every thread the room's events show,
 /// each with a reply that is not removed. The UI sorts them.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RoomThread {
     pub root_id: String,
     /// The message the thread starts at, as its latest edit reads; absent
     /// while it cannot be loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub root: Option<EventSummary>,
     /// The latest reply that is not removed, as its latest edit reads.
     pub latest: EventSummary,
     /// When the thread last had a reply.
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub ts: u64,
     /// What is unread in the thread.
     pub unread: ThreadUnread,
@@ -461,7 +484,8 @@ pub struct RoomThread {
 /// What is unread in a thread: the room's unread messages that are replies
 /// in it, as the room's own count holds them, so that the threads of a room
 /// never show more than the room. Nothing in a muted room.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadUnread {
     /// Replies after the account's receipts, whatever the rules say: what
@@ -474,17 +498,18 @@ pub struct ThreadUnread {
 }
 
 /// An event reduced to what a preview needs.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EventSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub event_id: Option<String>,
     pub sender: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub sender_profile: Option<UserRef>,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub ts: u64,
     pub body: EventBody,
     /// A local echo that has not reached the server yet.
@@ -493,7 +518,8 @@ pub struct EventSummary {
     pub failed: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Shield {
     None,
@@ -508,14 +534,16 @@ pub enum Shield {
     SentInClear,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Direction {
     Back,
     Forward,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PaginateParams {
     pub room_id: String,
@@ -527,14 +555,16 @@ pub struct PaginateParams {
     pub count: u16,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Paginated {
     /// No more events exist in that direction.
     pub reached_end: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FillGapParams {
     pub room_id: String,
@@ -550,14 +580,16 @@ pub struct FillGapParams {
     pub count: u16,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct GapFilled {
     /// The gap is gone: nothing is missing there any more.
     pub closed: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SendParams {
     pub room_id: String,
@@ -569,22 +601,23 @@ pub struct SendParams {
     pub content: Json,
     /// `m.room.message` when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub event_type: Option<String>,
     /// The event this one replies to. The backend adds the relation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub reply_to: Option<String>,
     /// The transaction ID to queue it under, chosen by the caller so that it
     /// can hand the same message over again after a restart: a second call
     /// with an ID that is still queued queues nothing and answers the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub txn_id: Option<String>,
 }
 
 /// A raw event whose composer waits for the homeserver.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SendConfirmedParams {
     pub room_id: String,
@@ -595,7 +628,8 @@ pub struct SendConfirmedParams {
 
 /// An attachment, queued like a message: it is in the timeline at once, and
 /// uploads and sends in the background, also after a restart.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SendAttachmentParams {
     pub room_id: String,
@@ -618,17 +652,17 @@ pub struct SendAttachmentParams {
     /// what it adds.
     pub content: Json,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub thumbnail: Option<AttachmentThumbnail>,
     /// The event this one replies to. The backend adds the relation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub reply_to: Option<String>,
     /// The transaction ID to queue it under, chosen by the caller so that it
     /// can hand the same message over again after a restart: a second call
     /// with an ID that is still queued queues nothing and answers the same.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub txn_id: Option<String>,
     /// Uploads the file now instead of keeping it on this device until it
     /// is uploaded, for a file the device cannot keep. Names the upload as
@@ -637,11 +671,12 @@ pub struct SendAttachmentParams {
     /// The answer comes once the file is uploaded and the event is queued; a
     /// restart before then loses the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub direct: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentThumbnail {
     pub file: crate::media::FileRef,
@@ -650,7 +685,8 @@ pub struct AttachmentThumbnail {
     pub height: u32,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Sent {
     /// The transaction ID of the local echo.
@@ -663,7 +699,8 @@ pub struct Sent {
 }
 
 /// What `timeline.cancel` did.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Cancelled {
     /// False when the message could not be called back: it is being sent or
@@ -672,17 +709,19 @@ pub struct Cancelled {
 }
 
 /// What `timeline.edit` did, answered once the homeserver has answered.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Edited {
     /// The edit's event ID. Absent when the message was still in the send
     /// queue and was changed there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub event_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EditParams {
     pub room_id: String,
@@ -698,24 +737,26 @@ pub struct EditParams {
     /// which is usually only who was not mentioned before. The mentions of
     /// the content when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub mentions: Option<Json>,
     /// A name for this edit, by which `timeline.cancelEdit` cancels it while
     /// it has not been sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub edit_id: Option<String>,
 }
 
 /// The parameters of `timeline.cancelEdit`.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CancelEditParams {
     /// The `editId` the edit was started with.
     pub edit_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RedactParams {
     pub room_id: String,
@@ -725,11 +766,12 @@ pub struct RedactParams {
     pub show_hidden: bool,
     pub item_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ReactParams {
     pub room_id: String,
@@ -741,18 +783,19 @@ pub struct ReactParams {
     pub key: String,
     /// The shortcode of a custom emoji, sent alongside the key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub shortcode: Option<String>,
     /// The user joined a reaction others gave, by its button under the
     /// event: it counts for less among the emoji the user uses most.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub join: Option<bool>,
 }
 
 /// The emoji the user uses most, learned from what the account sends,
 /// most used first.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RecentEmoji {
     /// As reactions.
@@ -761,7 +804,8 @@ pub struct RecentEmoji {
     pub message: Vec<EmojiUse>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EmojiUse {
     /// The emoji without variation selectors, or a custom emoji's `mxc://`
@@ -769,13 +813,14 @@ pub struct EmojiUse {
     pub key: String,
     /// What a custom emoji was called when it was used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub shortcode: Option<String>,
 }
 
 /// What v1.9.3 kept in the browser of one account's emoji usage, for
 /// `emoji.importUsage`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ImportEmojiUsageParams {
     pub entries: Vec<KeptEmojiUsage>,
@@ -783,7 +828,8 @@ pub struct ImportEmojiUsageParams {
 
 /// One value v1.9.3 kept, by its name after the account's part of the key:
 /// a journal (`chat.dirac.emoji_usage.v1.<writer>.<n>`) or `floor`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct KeptEmojiUsage {
     pub name: String,
@@ -791,7 +837,8 @@ pub struct KeptEmojiUsage {
     pub value: Json,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ItemParams {
     pub room_id: String,
@@ -802,7 +849,8 @@ pub struct ItemParams {
     pub item_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MarkReadParams {
     pub room_id: String,
@@ -818,11 +866,12 @@ pub struct MarkReadParams {
     /// that the timeline has no row for are read with it. Without it the
     /// whole timeline is read (Mark as Read, Escape).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub up_to: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EventParams {
     pub room_id: String,
@@ -831,13 +880,14 @@ pub struct EventParams {
     /// (its latest edit and a redaction applied), not from this device's
     /// copies, which may predate them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(as = "Option<bool>", optional)]
+    #[cfg_attr(feature = "ts", ts(as = "Option<bool>", optional))]
     pub fresh: bool,
 }
 
 /// A page of a room's history to look through for messages that mention the
 /// user.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MentionsParams {
     pub room_id: String,
@@ -848,56 +898,60 @@ pub struct MentionsParams {
     /// Where to go on from: the `end` of the page before. Without it the
     /// page starts at the room's newest event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub from: Option<String>,
     /// An event an earlier page looked at: the page ends short of it, and
     /// says that it got there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub until: Option<String>,
     /// How many events to ask the homeserver for, 1000 at most. It may
     /// answer with fewer.
     pub limit: u32,
     /// A name for this look, by which `room.stopMentions` stops it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub scan: Option<String>,
 }
 
 /// A look through history to stop, by its `scan` name.
 /// The events of a room that read differently since the stream started:
 /// deleted, or edited.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EventChanges {
     /// Counts the changes since the stream started.
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub seq: u64,
     /// The latest changes, oldest first.
     pub recent: Vec<EventChange>,
     /// The count at which changes were last missed: whoever follows reads
     /// everything again when it goes up.
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub missed: u64,
 }
 
 /// One event that reads differently, with the count it was seen at.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EventChange {
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub seq: u64,
     pub event_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct StopMentionsParams {
     pub scan: String,
 }
 
 /// What a page of history held for `room.mentions`.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Mentions {
     /// The messages of others that mention the user as they read now (with
@@ -911,17 +965,17 @@ pub struct Mentions {
     pub undecryptable: u32,
     /// The newest event of the page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub newest: Option<String>,
     /// When the oldest event of the page was sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub oldest_ts: Option<u64>,
     /// Where the next page goes on from. Absent when the page got to
     /// `until`, and at the start of the room's history: a page may hold
     /// nothing and still have more behind it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub end: Option<String>,
     /// The page got to `until`.
     pub reached: bool,
@@ -936,16 +990,18 @@ pub struct Mentions {
 }
 
 /// A message that mentions the user, where it is in the room.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FoundMention {
     pub event_id: String,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub ts: u64,
 }
 
 /// One message that `room.mentions` found, to read as it is now.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MentionParams {
     pub room_id: String,
@@ -957,11 +1013,12 @@ pub struct MentionParams {
 
 /// The message as a timeline shows it, while it mentions the user; absent
 /// once it was deleted, edited not to, or its sender is ignored.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Mention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub item: Option<EventItem>,
     /// As for the reads of the search index: a card is shown under the
     /// stamp its message was read under only (`SearchStamp`).
@@ -976,7 +1033,8 @@ pub struct Mention {
 
 /// One event of a room, with the focus of the timeline it is shown in, which
 /// tells a thread's events from the room's.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ReadersParams {
     pub room_id: String,

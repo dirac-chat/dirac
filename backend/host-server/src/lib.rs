@@ -34,6 +34,7 @@ mod socket;
 pub mod stage;
 pub mod store_key;
 pub mod tabs;
+#[cfg(feature = "turn")]
 pub mod turn;
 mod tweets;
 pub mod web;
@@ -90,6 +91,7 @@ pub struct Server {
     /// server.
     pub relay: Option<relay::Relay>,
     /// What carries a call's media, when calls go through the server.
+    #[cfg(feature = "turn")]
     pub turn: Option<turn::Turn>,
     /// What Element Call's frame may reach.
     pub call_frame: web::CallFrame,
@@ -145,6 +147,7 @@ impl Server {
             web::CallFrame::Relayed => Some(relay::Relay::new(config.relay_private)?),
             _ => None,
         };
+        #[cfg(feature = "turn")]
         let turn = if config.calls == config::Calls::Relay {
             if config.proxy.is_some() {
                 return Err("calls go through the server (DIRAC_SERVER_CALLS=relay, the default), and a call's media, \
@@ -185,6 +188,13 @@ impl Server {
         } else {
             None
         };
+        #[cfg(not(feature = "turn"))]
+        if config.calls == config::Calls::Relay {
+            return Err(
+                "this build has no TURN call relay; set DIRAC_SERVER_CALLS=direct or off"
+                    .to_owned(),
+            );
+        }
         let mut host = DirHost::new(&root, config.device_name.clone())
             .with_kind(HostKind::Bouncer)
             .with_proxy(config.proxy.clone())
@@ -218,6 +228,7 @@ impl Server {
             .map_err(|e| format!("the backend did not start: {e}"))?;
         Ok(Arc::new(Self {
             relay,
+            #[cfg(feature = "turn")]
             turn,
             call_frame,
             ..Self::make(backend, host, auth, config, Mode::Server, web, stage)
@@ -258,6 +269,7 @@ impl Server {
             closing: tokio::sync::watch::Sender::new(false),
             signed_out: tokio::sync::broadcast::Sender::new(16),
             relay: None,
+            #[cfg(feature = "turn")]
             turn: None,
             call_frame: web::CallFrame::Off,
         }
@@ -464,6 +476,7 @@ impl Server {
 
     /// Stops every account's sync, before the process exits.
     pub async fn shutdown(&self) {
+        #[cfg(feature = "turn")]
         if let Some(turn) = &self.turn {
             turn.close().await;
         }
@@ -621,7 +634,18 @@ async fn app_route(State(server): State<Arc<Server>>, request: Request) -> Respo
                     .and_then(|origin| url::Url::parse(&origin).ok())
                     .and_then(|url| url.host_str().map(str::to_owned));
                 let host = server.config.turn_host.clone().or(page_host);
-                relay::frame_head(server.turn.as_ref(), host.as_deref())
+                #[cfg(feature = "turn")]
+                let ice = server.turn.as_ref().map(|turn| {
+                    let (username, credential) = turn.credentials();
+                    relay::TurnIce {
+                        port: turn.port,
+                        username,
+                        credential,
+                    }
+                });
+                #[cfg(not(feature = "turn"))]
+                let ice = None;
+                relay::frame_head(ice, host.as_deref())
             });
             let reached = request.extensions().get::<Reached>();
             let page_head = server
@@ -718,6 +742,7 @@ pub async fn serve_tabs(
 /// What the server can tell at start of browsers not reaching its call
 /// relay: it listens on loopback while the server takes browsers from
 /// elsewhere.
+#[cfg(feature = "turn")]
 fn turn_unreachable(config: &config::Config, port: u16) -> Option<String> {
     (config.turn_listen.ip().is_loopback() && !config.listen.ip().is_loopback()).then(|| {
         format!(

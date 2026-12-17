@@ -2529,11 +2529,7 @@ const KEEP_READY_IDLE: Duration = Duration::from_secs(30);
 /// `Active::close_preparations`.
 const CLOSE_PATIENCE: Duration = Duration::from_secs(15);
 
-fn now_ms() -> u64 {
-    matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
-        .get()
-        .into()
-}
+use crate::util::now_ms;
 
 /// How long a room counts as opening at most, see `Active::note_opening`.
 const OPENING_PATIENCE: Duration = Duration::from_secs(5);

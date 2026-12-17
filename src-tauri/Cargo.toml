@@ -163,3 +163,37 @@ capture-probe = []
 # environment (src/updates.rs), for web/tests/desktop-updates.app.mjs. Never in
 # a release: only `tauri.update-test.conf.json` builds turn it on.
 update-test = []
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+# `host-tauri/src/media.rs` uses `AssertUnwindSafe`/`catch_unwind`.
+panic = "unwind"
+
+# Optimize crypto, SQLite/SQLCipher, JSON, and image hot crates for speed,
+# matching `backend/Cargo.toml`.
+[profile.release.package]
+aes = { opt-level = 3 }
+aws-lc-rs = { opt-level = 3 }
+aws-lc-sys = { opt-level = 3 }
+blake3 = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+chacha20poly1305 = { opt-level = 3 }
+curve25519-dalek = { opt-level = 3 }
+ed25519-dalek = { opt-level = 3 }
+flate2 = { opt-level = 3 }
+hashbrown = { opt-level = 3 }
+hmac = { opt-level = 3 }
+image = { opt-level = 3 }
+libsqlite3-sys = { opt-level = 3 }
+matrix-sdk-store-encryption = { opt-level = 3 }
+memchr = { opt-level = 3 }
+pbkdf2 = { opt-level = 3 }
+png = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
+rusqlite = { opt-level = 3 }
+serde_json = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+vodozemac = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }

@@ -7,13 +7,29 @@
 //! the account's own on this install, which the gateway hands back with
 //! every push and which is all that names the account in one.
 
+#[cfg(not(target_family = "wasm"))]
 use dirac_protocol::BackendError;
 
 /// The push gateway's notify URL: where the homeserver posts each push of
 /// a pusher, unless a test build names a gateway of its own.
 pub const GATEWAY_URL: &str = "https://push.dirac.chat/_matrix/push/v1/notify";
 
+/// The app's IDs: the app's, and its test builds'.
+pub(crate) const APP_IDS: [&str; 2] = ["chat.dirac", "chat.dirac.dev"];
+
+/// Whether `app_id` is the app's, or its test builds'.
+pub(crate) fn is_app_id(app_id: &str) -> bool {
+    APP_IDS.contains(&app_id)
+}
+
+/// Whether this build may name a gateway of its own, or an app ID other
+/// than the app's: a test build, never a shipped one.
+pub(crate) fn overrides_allowed() -> bool {
+    cfg!(any(debug_assertions, feature = "test-hooks"))
+}
+
 /// One push, as the gateway handed it over.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Push {
     /// The tag of the pusher it came through: names the account.
@@ -37,11 +53,13 @@ pub struct Push {
 
 /// How long `Backend::push` takes at most for one push, from the call:
 /// within the Android handoff's own 45 seconds.
+#[cfg(not(target_family = "wasm"))]
 pub const PUSH_BUDGET: std::time::Duration = std::time::Duration::from_secs(40);
 
 /// What handling a push came to. Only `Notified`, `Cleared`, `Nothing` and
 /// `UnknownAccount` mean the push is done with; after `Failed` it is handed
 /// over again later.
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum PushOutcome {
     /// A notification went out on the account's `notifications` stream, and
@@ -64,6 +82,7 @@ pub enum PushOutcome {
 }
 
 /// The rooms a catch-up looks at (`Backend::catch_up_within`).
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatchUpRooms {
     /// Every room of the account.
@@ -76,4 +95,5 @@ pub enum CatchUpRooms {
 
 /// How many alerts of one room a catch-up announces at most: what a
 /// conversation notification on Android shows.
+#[cfg(not(target_family = "wasm"))]
 pub const CATCH_UP_PER_ROOM: u32 = 25;

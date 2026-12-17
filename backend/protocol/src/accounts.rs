@@ -1,13 +1,15 @@
 //! The account registry: every account this device is logged in to.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 use crate::{common::ErrorCode, session::SyncState};
 
 /// One account as the switcher shows it. The `accounts` stream is keyed by
 /// `account`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSummary {
     /// The key every stream and command names this account by: its MXID once
@@ -22,45 +24,45 @@ pub struct AccountSummary {
     /// a command or stream that names one (`signIn` on the envelope) is
     /// refused once it is over. None without a session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub sign_in: Option<String>,
     pub phase: AccountPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub user_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub device_id: Option<String>,
     /// The homeserver's base URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub homeserver: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub avatar_url: Option<String>,
     /// A name the user gave this account on this device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub label: Option<String>,
     /// Position in the switcher.
     pub order: u32,
     pub sync: SyncState,
     pub unread: UnreadTotals,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub attention: Option<Attention>,
     /// Why the account is shown as ended or unable to start, as this device
     /// noted it when it set that `attention`. None when nothing was noted
     /// for what is shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub why_ended: Option<WhyEnded>,
     /// Prior generations whose local work belongs to this replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub replaced_sign_ins: Option<Vec<String>>,
     /// Set from the moment the deletion of what this device stored for the
     /// account's sign-in (a sign-out, a removal, a sign-in that failed) is
@@ -68,7 +70,7 @@ pub struct AccountSummary {
     /// switches to it, meanwhile. The registry sets it, whatever the account
     /// reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub cleaning: Option<Cleaning>,
     /// A deletion of the account on its homeserver that was asked for with
     /// this sign-in and whose outcome is not known to be a refusal: written
@@ -76,13 +78,14 @@ pub struct AccountSummary {
     /// kept across restarts, and gone once the homeserver refused it, or
     /// with the sign-in. The registry sets it, whatever the account reports.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub deletion: Option<DeletionState>,
 }
 
 /// What is known of a deletion of the account on its homeserver
 /// (`AccountSummary::deletion`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum DeletionState {
     /// Dirac asked the homeserver, and its answer has not come yet.
@@ -101,7 +104,8 @@ pub enum DeletionState {
 }
 
 /// A slot whose sign-in is being deleted from this device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Cleaning {
     /// The slot goes once it is done; otherwise it is a blank login again.
@@ -117,7 +121,8 @@ pub struct Cleaning {
     pub deleted: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum AccountPhase {
     /// Created by `accounts.beginLogin`; no session yet.
@@ -130,7 +135,8 @@ pub enum AccountPhase {
     Failed,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UnreadTotals {
     pub notifications: u32,
@@ -138,7 +144,8 @@ pub struct UnreadTotals {
 }
 
 /// Why an account wants the user's attention.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum Attention {
     Verify,
@@ -164,7 +171,8 @@ pub enum Attention {
 /// Why an account was shown as ended or unable to start: only values the
 /// backend chose from fixed lists, never anything a homeserver or an error
 /// message said.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct WhyEnded {
     /// When it was noted: milliseconds since 1970, UTC.
@@ -172,21 +180,22 @@ pub struct WhyEnded {
     pub what: WhyEndedWhat,
     /// The homeserver called it a soft logout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub soft_logout: Option<bool>,
     /// A refused renewal of the sign-in came before it.
     pub refresh_refused: bool,
     /// The HTTP status noted for that refused renewal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub refresh_status: Option<u16>,
     /// For a start that failed: the error's code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<ErrorCode>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum WhyEndedWhat {
     /// The homeserver refused the session's token.
@@ -196,7 +205,8 @@ pub enum WhyEndedWhat {
 }
 
 /// How a logout or a removal went.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Removed {
     /// False when the homeserver could not be told that this device's
@@ -212,54 +222,60 @@ pub struct Removed {
 }
 
 /// `accounts.beginLogin`: a blank login, for one sign-in attempt.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BeginLoginParams {
     /// A token the UI made for the attempt that will sign in on this login,
     /// recorded with it: an `accounts.remove` with `abandonedLogin` and the
     /// same token may end what the attempt left there, and nothing else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub attempt: Option<String>,
     /// The ended sign-in this attempt can replace after authenticating the
     /// same user. The blank attempt owns its own slot until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub resume: Option<ResumeLogin>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ResumeLogin {
     pub slot: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub sign_in: Option<String>,
 }
 
 /// Confirms a matching session returned by the authentication command.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ConfirmRecoveryParams {
     pub pending: String,
     pub attempt: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct BeginLogin {
     /// The pending account key that the `auth.*` commands then use.
     pub account: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AccountParams {
     pub account: String,
 }
 
 /// Who asks for a removal, and why.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum RemoveReason {
     /// The user pressed for it (Logout, Log in again, Finish signing out),
@@ -279,52 +295,56 @@ pub enum RemoveReason {
 /// only when it holds: for `user` and `sessionEnded`, the sign-in the UI
 /// shows is the account's; for `abandonedLogin`, the login was begun with
 /// the same `attempt` token. Anything else is refused and nothing changes.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RemoveParams {
     pub account: String,
     pub reason: RemoveReason,
     /// The sign-in the UI shows for the account, if it knows one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub sign_in: Option<String>,
     /// For `abandonedLogin`: the attempt's token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub attempt: Option<String>,
     /// The user was told that whether the account's homeserver deleted it
     /// is not known, and asked to remove it anyway. Without it the removal
     /// of an account whose deletion is not resolved is refused
     /// (`deletionUnresolved`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub deletion_acknowledged: Option<bool>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ReorderParams {
     /// Every account key, in the new order.
     pub accounts: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SetLabelParams {
     pub account: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub label: Option<String>,
 }
 
 /// A removed account whose session the homeserver was not told had ended,
 /// from a removal the app finished at its start (one that stopped part way
 /// before), for the UI to tell the user once.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SessionLeft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub user_id: Option<String>,
     /// As [`Removed::never_reached`].
     #[serde(default)]
@@ -338,19 +358,21 @@ pub struct SessionLeft {
 /// The sessions left that the UI told the user about
 /// (`app.dismissSessionsLeft`): only these are forgotten, not one the backend
 /// noted after the UI read the state.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DismissSessionsLeft {
     pub told: Vec<SessionLeft>,
 }
 
 /// App-level state that is not per account.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
     /// The account that was open last on this device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub last_active: Option<String>,
     /// Sessions left by removals finished at the start, not told to the
     /// user yet: `app.dismissSessionsLeft` forgets them once told.
@@ -372,26 +394,29 @@ pub struct AppState {
 }
 
 /// A sign-in the backend removed (`AppState::retired`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RetiredSignIn {
     /// The account key it was listed under (its MXID).
     pub account: String,
     /// None for a session from before sign-ins had IDs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub sign_in: Option<String>,
 }
 
 /// `app.dismissRetired`: the retired sign-ins whose page data is gone.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DismissRetired {
     pub done: Vec<RetiredSignIn>,
 }
 
 /// `account.notePageDeletion`.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct NotePageDeletion {
     /// The sign-in the page shows: nothing is recorded for another.
@@ -403,7 +428,8 @@ pub struct NotePageDeletion {
 }
 
 /// `account.deactivate`.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DeactivateParams {
     /// Also asks the homeserver to erase what the account sent, as far as
@@ -418,7 +444,8 @@ pub struct DeactivateParams {
 /// (`matrix`), the user gave up when asked (`cancelled`), the deletion could
 /// not be recorded before it was sent (and was not sent), or a deletion of
 /// the same account is under way already (`conflict`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum Deactivated {
     /// The homeserver answered that it closed the account. Before this
@@ -436,7 +463,7 @@ pub enum Deactivated {
         recorded: bool,
         removed: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         error: Option<String>,
     },
     /// The homeserver has no such request: its accounts are managed by an
@@ -468,7 +495,8 @@ fn yes() -> bool {
 /// (`account.deletionCheck`, and `Deactivated::Unknown`). Only `deleted`
 /// says that the account is gone; the others say what was seen, when it
 /// was seen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum DeletionLook {
     /// A deletion of the account is still being sent from this device: its

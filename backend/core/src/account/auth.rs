@@ -657,9 +657,7 @@ pub async fn purge_unsafe_notes(host: &dyn Host) {
 
 /// Now, in milliseconds since 1970: the browser's clock, as `SystemTime`
 /// panics in a wasm worker.
-pub(crate) fn now_ms() -> u64 {
-    u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get())
-}
+pub(crate) use crate::util::now_ms;
 
 /// How long the observer waits for its deliberate recheck to answer. Its
 /// renewal itself runs to durable completion, even if the observer moves on.
@@ -1792,6 +1790,7 @@ pub(crate) async fn install_takeover(
         host.set_media_session(slot, takeover.previous_sign_in.as_deref(), None)
             .await
             .context("withdrawing the previous media session")?;
+        #[cfg(not(target_family = "wasm"))]
         host.remove(&super::pushers::record_key(slot))
             .await
             .context("forgetting the previous push registration")?;
@@ -1990,18 +1989,21 @@ async fn erase_stored(
         host.remove(&super::presence::idle_key(slot))
             .await
             .context("removing the account's idle")?;
-        host.remove(&super::pushers::record_key(slot))
-            .await
-            .context("removing the push tag")?;
-        host.remove(&super::pushed::unread_key(slot))
-            .await
-            .context("removing the events told unread")?;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            host.remove(&super::pushers::record_key(slot))
+                .await
+                .context("removing the push tag")?;
+            host.remove(&super::pushed::unread_key(slot))
+                .await
+                .context("removing the events told unread")?;
+            host.remove(&super::pushed::early_key(slot))
+                .await
+                .context("removing the deletions owed")?;
+        }
         host.remove(&super::pushed::posted_key(slot))
             .await
             .context("removing the notifications told")?;
-        host.remove(&super::pushed::early_key(slot))
-            .await
-            .context("removing the deletions owed")?;
         host.remove(&super::elsewhere::wrote_key(slot))
             .await
             .context("removing the reads written here")?;
@@ -3888,6 +3890,7 @@ impl Inner {
                 self.host.clone(),
                 &self.slot,
             )),
+            #[cfg(not(target_family = "wasm"))]
             pusher: Default::default(),
             told: Default::default(),
             pushes: super::pushed::Pushes::new(self.host.clone(), self.slot.clone()),
@@ -3975,15 +3978,18 @@ impl Inner {
             active.clone(),
             client.subscribe_to_all_room_updates(),
         )));
-        // Before the sync, which may bring the keys it waits for.
-        active.keep(spawn(super::pushed::unread_task(active.clone())));
-        active.keep(spawn(super::pushed::posted_task(active.clone())));
-        active.keep(spawn(super::pushed::withdrawn_task(active.clone())));
+        #[cfg(not(target_family = "wasm"))]
+        {
+            // Before the sync, which may bring the keys it waits for.
+            active.keep(spawn(super::pushed::unread_task(active.clone())));
+            active.keep(spawn(super::pushed::posted_task(active.clone())));
+            active.keep(spawn(super::pushed::withdrawn_task(active.clone())));
+            active.keep(spawn(super::pushed::posted_deletions_task(active.clone())));
+        }
         active.keep(spawn(super::pushed::read_by_sync_task(
             active.clone(),
             client.subscribe_to_all_room_updates(),
         )));
-        active.keep(spawn(super::pushed::posted_deletions_task(active.clone())));
         #[cfg(not(target_family = "wasm"))]
         if let Some(service) = active.prefetch.clone() {
             active.keep(spawn(super::prefetch_gaps::gaps_task(
@@ -3997,6 +4003,7 @@ impl Inner {
             active.sync.start().await;
         }
         active.keep(spawn(super::follow_background(active.clone(), background)));
+        #[cfg(not(target_family = "wasm"))]
         active.keep(spawn(super::pushers::pusher_task(
             active.clone(),
             self.host.clone(),
@@ -4500,6 +4507,7 @@ impl Inner {
         }
         super::stop_sync(&active.sync).await;
         // Pushes for a device that is gone would only wake this one.
+        #[cfg(not(target_family = "wasm"))]
         super::pushers::sign_out(&active, self.host.as_ref(), &self.slot).await;
         // No preparation runs on into the sign-out: those running are
         // waited for, and none starts after.

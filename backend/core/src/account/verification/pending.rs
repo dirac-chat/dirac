@@ -17,11 +17,13 @@ use std::{
 };
 
 use dirac_protocol::verification::{Verification, VerificationPhase};
+#[cfg(not(target_family = "wasm"))]
+use matrix_sdk::ruma::UserId;
 use matrix_sdk::{
     Client,
     executor::spawn,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, UserId,
+        MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId,
         events::key::verification::{
             VerificationMethod,
             cancel::{CancelCode, ToDeviceKeyVerificationCancelEvent},
@@ -33,6 +35,7 @@ use matrix_sdk::{
     sleep::sleep,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_family = "wasm"))]
 use tokio::sync::watch;
 
 use super::{Flow, Verifications, expiry, now};
@@ -210,7 +213,7 @@ impl Verifications {
     /// Takes up the request the last run of the app left unanswered.
     pub(super) async fn resume_request(self: &Arc<Self>, client: &Client) {
         let stored = match client.state_store().get_custom_value(KEY).await {
-            Ok(Some(bytes)) => serde_json::from_slice::<Pending>(&bytes).ok(),
+            Ok(Some(bytes)) => crate::util::from_json_slice::<Pending>(&bytes).ok(),
             Ok(None) => None,
             Err(error) => {
                 tracing::warn!(%error, "could not read the verification request kept");
@@ -292,6 +295,7 @@ impl Verifications {
 
     /// Whether a request of another device of the account is kept that can be
     /// answered still, shown or not.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn keeps_open_request(&self) -> bool {
         self.pending
             .lock()
@@ -304,6 +308,7 @@ impl Verifications {
     /// is `own`, waits for an answer to, as the UIs show it. A request of
     /// another user is none of these, though it can come from device to
     /// device too.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn asked_by_own_device(&self, own: &UserId) -> Option<String> {
         self.state
             .borrow()
@@ -318,6 +323,7 @@ impl Verifications {
     }
 
     /// Told of each change of what the UIs are shown.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn changes(&self) -> watch::Receiver<Option<Verification>> {
         self.state.subscribe()
     }

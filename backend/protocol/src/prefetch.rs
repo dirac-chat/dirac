@@ -4,6 +4,7 @@
 //! its accounts; a room's own choice is the account's.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 const GB: u64 = 1024 * 1024 * 1024;
@@ -11,7 +12,8 @@ const MB: u64 = 1024 * 1024;
 
 /// The period the network limit counts in, by the calendar of the machine
 /// the backend runs on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum PrefetchPeriod {
     Hour,
@@ -21,7 +23,8 @@ pub enum PrefetchPeriod {
     Month,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct PrefetchSettings {
     /// Off unless the user switches it on.
@@ -30,7 +33,7 @@ pub struct PrefetchSettings {
     pub picture_storage: u64,
     /// The largest picture fetched; none for any.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub picture_limit: Option<u64>,
     /// Whether videos are fetched too (their posters always are).
     pub videos: bool,
@@ -40,7 +43,7 @@ pub struct PrefetchSettings {
     pub video_storage: u64,
     /// The most received in a period; none for no limit.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub network_limit: Option<u64>,
     pub network_period: PrefetchPeriod,
     /// Whether public rooms with many members are fetched from too.
@@ -64,7 +67,8 @@ impl Default for PrefetchSettings {
 }
 
 /// What one of the cache's pools holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PrefetchPool {
     pub bytes: u64,
@@ -74,7 +78,8 @@ pub struct PrefetchPool {
 }
 
 /// Why nothing is fetched now, when the feature is on.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum PrefetchPause {
     /// The network limit is used up until `until` (milliseconds since the
@@ -87,7 +92,8 @@ pub enum PrefetchPause {
 }
 
 /// `prefetch.state`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PrefetchState {
     pub settings: PrefetchSettings,
@@ -105,12 +111,13 @@ pub struct PrefetchState {
     #[serde(default)]
     pub makes_thumbnails: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub paused: Option<PrefetchPause>,
 }
 
 /// A room's own choice.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum RoomPrefetch {
     /// As the settings say: every joined room but muted and low-priority
@@ -123,7 +130,8 @@ pub enum RoomPrefetch {
     Never,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SetRoomPrefetchParams {
     pub room_id: String,
@@ -133,7 +141,8 @@ pub struct SetRoomPrefetchParams {
 /// What links an account's pre-fetch may ask the homeserver about, from the
 /// user's link-preview and media auto-load settings. Everything stays off
 /// until the UI tells the backend otherwise.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase", default)]
 pub struct PrefetchLinkPreviews {
     /// Unencrypted rooms: true only when link previews and media auto-load are

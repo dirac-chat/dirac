@@ -79,6 +79,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use super::{
     Active,
     blocked_mentions::ForPush,
+    elsewhere::{Order, Place},
     ledger::{Judged, held_notification_was_read, notification_id_was_read, notification_judged},
     notification_text::message_text,
     notifications::{
@@ -951,128 +952,6 @@ fn refused(error: &matrix_sdk::Error) -> bool {
     error
         .as_client_api_error()
         .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404))
-}
-
-/// The account's pushes under way, in the order they were handed over.
-/// Pushes are fetched at once, each on its own, so that a slow one (a key
-/// that does not come, a homeserver slow to answer) holds up no other; what
-/// they publish keeps the order where it matters: an event's notification
-/// waits for those of its room handed over before it; a clear waits for
-/// every push before it, so that it closes what they told. No event waits
-/// for a clear, which may take as long as the homeserver does not answer:
-/// a clear leaves what is unread when it looks, and what is told after.
-#[derive(Default)]
-pub(crate) struct Order {
-    state: Mutex<OrderState>,
-    changed: tokio::sync::Notify,
-}
-
-#[derive(Default)]
-struct OrderState {
-    next: u64,
-    /// The room of each push under way, none for a clear.
-    under_way: std::collections::BTreeMap<u64, Option<OwnedRoomId>>,
-}
-
-/// A push's place in its account's `Order`, given up when dropped.
-pub(crate) struct Place {
-    order: Arc<Order>,
-    seq: u64,
-    room: Option<OwnedRoomId>,
-}
-
-impl Order {
-    /// The place of a push handed over now: of an event of `room`, or with
-    /// none, a clear.
-    pub(crate) fn admit(self: &Arc<Self>, room: Option<OwnedRoomId>) -> Place {
-        let mut state = self.state.lock().unwrap();
-        let seq = state.next;
-        state.next += 1;
-        state.under_way.insert(seq, room.clone());
-        Place {
-            order: self.clone(),
-            seq,
-            room,
-        }
-    }
-
-    /// Whether anything of the room has a place.
-    pub(crate) fn holds(&self, room_id: &RoomId) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .under_way
-            .values()
-            .any(|room| room.as_deref() == Some(room_id))
-    }
-
-    /// Waits until no push is under way, for `patience` at most.
-    async fn quiet(&self, patience: Duration) {
-        let _ = matrix_sdk::timeout::timeout(
-            async {
-                loop {
-                    let changed = self.changed.notified();
-                    tokio::pin!(changed);
-                    changed.as_mut().enable();
-                    if self.state.lock().unwrap().under_way.is_empty() {
-                        return;
-                    }
-                    changed.await;
-                }
-            },
-            patience,
-        )
-        .await;
-    }
-
-    /// Whether a push before `place` that it must wait for is under way.
-    fn ahead(&self, place: &Place) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .under_way
-            .range(..place.seq)
-            .any(|(_, room)| match (&place.room, room) {
-                (None, _) => true,
-                (Some(_), None) => false,
-                (Some(mine), Some(theirs)) => mine == theirs,
-            })
-    }
-}
-
-impl Place {
-    /// Waits until no push before this one that it must wait for is under
-    /// way, or the deadline; says whether its turn came.
-    pub(crate) async fn turn(&self, deadline: Option<Instant>) -> bool {
-        loop {
-            let changed = self.order.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if !self.order.ahead(self) {
-                return true;
-            }
-            match deadline {
-                Some(deadline) => {
-                    let now = Instant::now();
-                    if now >= deadline
-                        || matrix_sdk::timeout::timeout(changed, deadline - now)
-                            .await
-                            .is_err()
-                    {
-                        return !self.order.ahead(self);
-                    }
-                }
-                None => changed.await,
-            }
-        }
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        self.order.state.lock().unwrap().under_way.remove(&self.seq);
-        self.order.changed.notify_waiters();
-    }
 }
 
 fn failed(code: ErrorCode, what: &str) -> PushOutcome {

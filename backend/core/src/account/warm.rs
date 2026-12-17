@@ -48,11 +48,7 @@ const LIST_PATIENCE: Duration = Duration::from_secs(15);
 /// message is usually sent within seconds of the last keystroke.
 const AFTER_FOREGROUND: Duration = Duration::from_secs(5);
 
-fn now_ms() -> u64 {
-    matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
-        .get()
-        .into()
-}
+use crate::util::now_ms;
 
 /// How long background work waits at most for foreground work to pause:
 /// a user who keeps writing does not hold it back for longer.

@@ -8,12 +8,14 @@
 //! with them.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 use crate::Json;
 
 /// What a search looks for. Every condition given must hold.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SearchFilter {
     /// The rooms to search. None means no results.
@@ -27,48 +29,49 @@ pub struct SearchFilter {
     pub terms: String,
     /// Sent by one of these users.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(optional, as = "Option<Vec<String>>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub senders: Vec<String>,
     /// Omit messages from these users before applying the limit or counting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(optional, as = "Option<Vec<String>>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub excluded_senders: Vec<String>,
     /// Mentions this account.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(optional, as = "Option<bool>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     pub mentions_me: bool,
     /// Mentions the whole room (`@room`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[ts(optional, as = "Option<bool>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
     pub mentions_room: bool,
     /// Mentions one of these users, by its `m.mentions`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(optional, as = "Option<Vec<String>>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub mentioned: Vec<String>,
     /// Links to one of these domains (host names, lowercase).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(optional, as = "Option<Vec<String>>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub domains: Vec<String>,
     /// Is or has one of these.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(optional, as = "Option<Vec<HasKind>>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<HasKind>>"))]
     pub has: Vec<HasKind>,
     /// Was reacted to as one of these says; any one of them will do.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(optional, as = "Option<Vec<ReactionPredicate>>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<ReactionPredicate>>"))]
     pub reactions: Vec<ReactionPredicate>,
     /// Sent at or after this time, in milliseconds since the epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub after: Option<u64>,
     /// Sent at or before this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub before: Option<u64>,
 }
 
 /// A kind of content a message can have.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum HasKind {
     Image,
@@ -84,20 +87,22 @@ pub enum HasKind {
 
 /// Reactions a message must have: one of `keys` (by anyone, or by
 /// `sender`), or any reaction by `sender`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionPredicate {
     /// Reaction keys as `ReactionCount::key` gives them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(optional, as = "Option<Vec<String>>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub keys: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub sender: Option<String>,
 }
 
 /// The order of the results.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SearchOrder {
     /// Newest first.
@@ -109,7 +114,8 @@ pub enum SearchOrder {
     Rank,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SearchParams {
     #[serde(flatten)]
@@ -120,7 +126,7 @@ pub struct SearchParams {
     pub limit: u32,
     /// Where to go on from: the `next` of the page before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub cursor: Option<String>,
 }
 
@@ -131,7 +137,8 @@ pub struct SearchParams {
 /// redaction known and not yet applied, a room left or forgotten, a
 /// deletion). A withheld room released again does not move it: what was
 /// read before is still true, and the state's `withheld` count says it.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SearchStamp {
     pub revision: u64,
@@ -140,20 +147,22 @@ pub struct SearchStamp {
 }
 
 /// A page of results.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SearchPage {
     pub results: Vec<SearchHit>,
     /// The cursor of the next page; absent on the last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub next: Option<String>,
     #[serde(default)]
     pub stamp: SearchStamp,
 }
 
 /// How many indexed messages a search would find.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SearchTotal {
     pub count: u64,
@@ -161,7 +170,8 @@ pub struct SearchTotal {
 }
 
 /// Values a search filter can take.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Suggestions {
     pub items: Vec<String>,
@@ -169,7 +179,8 @@ pub struct Suggestions {
 }
 
 /// Custom emoji reacted with, by shortcode.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EmojiAliases {
     pub items: Vec<EmojiAlias>,
@@ -178,17 +189,19 @@ pub struct EmojiAliases {
 
 /// One indexed message, absent when it is not in the index or not to be
 /// shown.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MessageHit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub hit: Option<SearchHit>,
     pub stamp: SearchStamp,
 }
 
 /// A message found.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SearchHit {
     /// The message as an event: `event_id`, `room_id`, `sender`,
@@ -198,18 +211,19 @@ pub struct SearchHit {
     pub event: Json,
     /// The ID of the latest edit, where it was edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub edited_by: Option<String>,
     /// The reactions to it most given, three at most, and every one the
     /// search asked for.
     pub reactions: Vec<ReactionCount>,
     /// Present on a diagnostic read of one result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub debug: Option<SearchMatchDebug>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SearchMatchDebug {
     pub row_id: i64,
@@ -222,7 +236,8 @@ pub struct SearchMatchDebug {
 }
 
 /// How often a message was reacted to with one key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionCount {
     /// The reaction as sent: an emoji (in Unicode's composed form) or the
@@ -230,7 +245,7 @@ pub struct ReactionCount {
     pub key: String,
     /// A custom emoji's shortcode, as its senders most often named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub shortcode: Option<String>,
     pub count: u32,
     /// When it was last given.
@@ -238,7 +253,8 @@ pub struct ReactionCount {
 }
 
 /// What a suggestion lists.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SuggestKind {
     /// Senders of messages, the most recent first.
@@ -251,7 +267,8 @@ pub enum SuggestKind {
     Domains,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SuggestParams {
     pub kind: SuggestKind,
@@ -263,7 +280,8 @@ pub struct SuggestParams {
     pub limit: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EmojiParams {
     /// The rooms searched: only what was reacted there counts.
@@ -275,7 +293,8 @@ pub struct EmojiParams {
 }
 
 /// A custom emoji reacted with, by a shortcode it was given.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct EmojiAlias {
     /// Its `mxc://` address, which is also its reaction key.
@@ -285,18 +304,20 @@ pub struct EmojiAlias {
     pub latest: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct MessageParams {
     pub room_id: String,
     pub event_id: String,
     /// The filters to check against this row for Developer Tools.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub debug_filter: Option<SearchFilter>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PickRoomParams {
     pub room_id: String,
@@ -305,13 +326,15 @@ pub struct PickRoomParams {
     pub picked: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ForgetRoomParams {
     pub room_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ResetIndexParams {
     /// Whether the rooms picked keep their pick, so that their history is
@@ -319,7 +342,8 @@ pub struct ResetIndexParams {
     pub keep_picks: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SetIndexingParams {
     /// Off stops all indexing on this device and keeps what is indexed.
@@ -332,7 +356,8 @@ pub struct SetIndexingParams {
 }
 
 /// The state of the index, for the `searchIndex` stream.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct IndexState {
     /// Whether messages are being indexed on this device.
@@ -343,7 +368,7 @@ pub struct IndexState {
     pub settled: bool,
     /// Why the index cannot be used here, when it cannot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub unavailable: Option<IndexUnavailable>,
     /// Whether a list of rooms has been read. It can still be shown while
     /// the index is temporarily unavailable.
@@ -362,7 +387,8 @@ pub struct IndexState {
     pub withheld: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum IndexUnavailable {
     /// The index is still being opened.
@@ -389,7 +415,8 @@ pub enum IndexUnavailable {
     Busy,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct IndexedRoom {
     pub room_id: String,
@@ -400,18 +427,18 @@ pub struct IndexedRoom {
     pub history: HistoryState,
     /// When the oldest indexed message was sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub oldest: Option<u64>,
     /// When the newest indexed message was sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub newest: Option<u64>,
     /// Messages seen that this device cannot read yet; they go in when
     /// their keys arrive.
     pub waiting_for_keys: u64,
     /// What went wrong last while fetching, while it is retried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<String>,
     /// Messages this device let go unread: they waited too long for their
     /// keys. They come back only if the room's index is deleted and its
@@ -423,7 +450,8 @@ pub struct IndexedRoom {
 }
 
 /// The room's current history position and retry state.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct IndexProgress {
     pub head_event: Option<String>,
@@ -435,7 +463,8 @@ pub struct IndexProgress {
     pub next_gap: Option<IndexGap>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct IndexGap {
     pub id: i64,
@@ -445,7 +474,8 @@ pub struct IndexGap {
 }
 
 /// How far a room's history is indexed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum HistoryState {
     /// Not wanted: only what arrived on this device goes in.

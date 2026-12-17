@@ -956,7 +956,7 @@ async fn refusal(status: StatusCode, mut response: Response) -> BackendError {
         .and_then(|value| crate::prefetch::gate::retry_after(value, std::time::SystemTime::now()))
         .map(|wait| u64::try_from(wait.as_millis()).unwrap_or(u64::MAX));
     let bytes = error_body(&mut response).await;
-    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+    let body: serde_json::Value = crate::util::from_json_slice(&bytes).unwrap_or_default();
     let text = |key: &str| body.get(key).and_then(|v| v.as_str()).map(str::to_owned);
     BackendError {
         code: ErrorCode::Matrix,

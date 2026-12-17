@@ -27,6 +27,7 @@ pub mod search;
 pub mod session;
 pub mod table;
 pub mod timeline;
+#[cfg(feature = "ts")]
 pub mod typescript;
 pub mod verification;
 

@@ -14,10 +14,7 @@
 use std::time::Duration;
 
 use dirac_protocol::session::{SyncStall, SyncStallDoing, SyncStallFailure, SyncStallSync};
-use matrix_sdk::{
-    SyncFailure, SyncHealth, SyncPhase, ruma::MilliSecondsSinceUnixEpoch, ruma::time::Instant,
-    sleep::sleep,
-};
+use matrix_sdk::{SyncFailure, SyncHealth, SyncPhase, ruma::time::Instant, sleep::sleep};
 use matrix_sdk_ui::sync_service::{State, SyncServiceHealth};
 use std::sync::Arc;
 
@@ -76,9 +73,7 @@ const STALLS_KEY: &str = "diagnostics/sync-stalls";
 /// How many notes are kept, all accounts together.
 const STALLS_KEPT: usize = 60;
 
-fn now_ms() -> u64 {
-    MilliSecondsSinceUnixEpoch::now().get().into()
-}
+use crate::util::now_ms;
 
 /// A stall under way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

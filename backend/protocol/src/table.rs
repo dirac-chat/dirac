@@ -3,12 +3,15 @@
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
+#[cfg(feature = "ts")]
 use ts_rs::{TS, TypeVisitor};
 
+#[cfg(feature = "ts")]
+use crate::typescript::Collector;
 use crate::{
     accounts::*, auth::*, calls::*, common::*, crypto::*, devices::*, media::*, notifications::*,
     prefetch::*, presence::*, profile::*, push::*, qr::*, rooms::*, search::*, session::Session,
-    timeline::*, typescript::Collector, verification::*,
+    timeline::*, verification::*,
 };
 
 /// Whether a command or stream belongs to one account or to the app.
@@ -32,6 +35,7 @@ pub enum Shape {
     List,
 }
 
+#[cfg(feature = "ts")]
 pub trait Command {
     const NAME: &'static str;
     const SCOPE: Scope;
@@ -39,6 +43,15 @@ pub trait Command {
     type Result: Serialize + DeserializeOwned + TS;
 }
 
+#[cfg(not(feature = "ts"))]
+pub trait Command {
+    const NAME: &'static str;
+    const SCOPE: Scope;
+    type Params: Serialize + DeserializeOwned;
+    type Result: Serialize + DeserializeOwned;
+}
+
+#[cfg(feature = "ts")]
 pub trait StreamDef {
     const NAME: &'static str;
     const SCOPE: Scope;
@@ -46,6 +59,16 @@ pub trait StreamDef {
     type Params: Serialize + DeserializeOwned + TS;
     /// The value for [`Shape::Value`], the element otherwise.
     type Item: Serialize + DeserializeOwned + TS;
+}
+
+#[cfg(not(feature = "ts"))]
+pub trait StreamDef {
+    const NAME: &'static str;
+    const SCOPE: Scope;
+    const SHAPE: Shape;
+    type Params: Serialize + DeserializeOwned;
+    /// The value for [`Shape::Value`], the element otherwise.
+    type Item: Serialize + DeserializeOwned;
 }
 
 /// A command or stream named in a message does not exist, or its parameters
@@ -83,6 +106,7 @@ fn parse_params<T: DeserializeOwned>(name: &str, params: Value) -> Result<T, Par
     })
 }
 
+#[cfg(feature = "ts")]
 pub struct CommandMeta {
     pub name: &'static str,
     pub scope: Scope,
@@ -91,6 +115,7 @@ pub struct CommandMeta {
     pub collect: fn(&mut Collector),
 }
 
+#[cfg(feature = "ts")]
 pub struct StreamMeta {
     pub name: &'static str,
     pub scope: Scope,
@@ -137,6 +162,7 @@ macro_rules! commands {
             }
         }
 
+        #[cfg(feature = "ts")]
         pub fn command_table() -> Vec<CommandMeta> {
             vec![ $( CommandMeta {
                 name: $name,
@@ -190,6 +216,7 @@ macro_rules! streams {
             }
         }
 
+        #[cfg(feature = "ts")]
         pub fn stream_table() -> Vec<StreamMeta> {
             vec![ $( StreamMeta {
                 name: $name,

@@ -75,14 +75,7 @@ fn relation(content: &Value) -> Option<(&str, &str)> {
 }
 
 /// The event a redaction removes.
-fn redacted_by(event: &Value) -> Option<&str> {
-    if event["type"] != "m.room.redaction" {
-        return None;
-    }
-    event["content"]["redacts"]
-        .as_str()
-        .or_else(|| event["redacts"].as_str())
-}
+use crate::util::redacted_by;
 
 /// The events a change of the event cache's list adds or replaces.
 fn diff_events(diff: &VectorDiff<TimelineEvent>) -> Vec<&TimelineEvent> {

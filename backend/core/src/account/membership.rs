@@ -156,9 +156,7 @@ pub(crate) fn may_replace(held: Option<&Held>, user_id: &str, device_id: &str) -
             && content.get("device_id").and_then(Value::as_str) == Some(device_id))
 }
 
-fn now_ms() -> u64 {
-    u64::from(MilliSecondsSinceUnixEpoch::now().0)
-}
+use crate::util::now_ms;
 
 /// A key a device of the user wrote its membership under, in a room.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

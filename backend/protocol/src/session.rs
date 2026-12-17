@@ -1,9 +1,11 @@
 //! The `session` stream: one account's connection and encryption state.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     pub user_id: String,
@@ -13,14 +15,14 @@ pub struct Session {
     pub sync: SyncState,
     /// Set while `sync` is `error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub sync_error: Option<String>,
     /// Why the homeserver cannot be reached, while `sync` is `offline` or
     /// `error` and the reason is one the user can act on: its certificate
     /// was refused (`certificate`), or it would be reached in cleartext
     /// (`insecure`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub unreachable: Option<crate::BackendError>,
     /// True while `sync` is `offline` although the sync goes on asking,
     /// because the homeserver has refused it for about ten seconds and
@@ -34,14 +36,14 @@ pub struct Session {
     pub room_list_loaded: bool,
     /// How many rooms the server says the account has, once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub room_count: Option<u32>,
     pub recovery: RecoveryState,
     /// Whether this device is verified, once known: signed by the account's
     /// identity, and that identity is one this device verified. A
     /// replacement identity that signs this device does not verify it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub verified: Option<bool>,
     /// The latest lookup of this device's verification failed.
     #[serde(default)]
@@ -55,12 +57,12 @@ pub struct Session {
     /// Where an identity reset this device started stands, from before its
     /// keys go out until the user kept its new recovery key; none otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub reset_progress: Option<ResetProgress>,
     /// Which reset `resetProgress` is about, for `crypto.cancelReset` to
     /// name: a window that shows an older one cancels nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub reset_id: Option<u64>,
     /// True when an identity this device did not make replaced the one it
     /// had in use, as when the identity was reset on another device: this
@@ -81,7 +83,8 @@ pub struct Session {
 /// Where an identity reset stands, as the homeserver's answers show it.
 /// Never decided by one answer that serves the replaced identity: a
 /// homeserver may serve that one for a while after it took the new one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum ResetProgress {
     /// The new identity's keys went out, or are about to, and no answer has
@@ -102,7 +105,8 @@ pub enum ResetProgress {
     Unconfirmed,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SyncState {
     /// Not started, or stopped.
@@ -117,7 +121,8 @@ pub enum SyncState {
 
 /// A time nothing came from the homeserver although the sync ran, or the
 /// sync was off: only values from fixed lists, for a report of a fault.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SyncStall {
     /// When it began: milliseconds since 1970, UTC.
@@ -125,7 +130,7 @@ pub struct SyncStall {
     /// How long it lasted, in milliseconds. Without it, it goes on, or went
     /// on when the app ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub lasted: Option<u64>,
     pub sync: SyncStallSync,
     pub doing: SyncStallDoing,
@@ -133,16 +138,17 @@ pub struct SyncStall {
     pub failed: u32,
     /// How the last of them failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub failure: Option<SyncStallFailure>,
     /// The HTTP status it failed with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub status: Option<u16>,
 }
 
 /// Which of an account's syncs stalled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SyncStallSync {
     /// The one that brings rooms and messages.
@@ -152,7 +158,8 @@ pub enum SyncStallSync {
     Both,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SyncStallDoing {
     /// It waited for an answer that was overdue.
@@ -164,7 +171,8 @@ pub enum SyncStallDoing {
     Off,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SyncStallFailure {
     NoAnswer,
@@ -173,7 +181,8 @@ pub enum SyncStallFailure {
     Other,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum RecoveryState {
     #[default]

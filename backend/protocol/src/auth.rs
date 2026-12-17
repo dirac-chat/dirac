@@ -4,11 +4,13 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 use crate::common::Json;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoverParams {
     /// What the user typed: a server name, a URL or an MXID.
@@ -17,12 +19,13 @@ pub struct DiscoverParams {
     /// asked, and `qrLogin` is left out. For a caller that knows it or does
     /// not need it: Continuwuity counts the question as it does a login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub without_qr: Option<bool>,
 }
 
 /// What a homeserver offers, gathered before login.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ServerInfo {
     /// The client-server API base URL after discovery.
@@ -33,38 +36,41 @@ pub struct ServerInfo {
     pub sliding_sync: bool,
     pub password_login: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub sso: Option<SsoInfo>,
     /// Whether the server delegates authentication to an OAuth 2.0 server.
     pub oauth: bool,
     /// Set where a device that is signed in can sign this one in with a QR
     /// code (`auth.loginQr`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub qr_login: Option<crate::qr::QrLoginSupport>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SsoInfo {
     pub providers: Vec<SsoProvider>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SsoProvider {
     pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub brand: Option<String>,
 }
 
 /// `Debug` leaves the secrets out; see `redact`.
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct LoginPasswordParams {
     /// The server to log in to, as it was given to `auth.discover`.
@@ -74,11 +80,12 @@ pub struct LoginPasswordParams {
     pub password: String,
     /// The device's display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub device_name: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SsoUrlParams {
     /// The server to log in to, as it was given to `auth.discover`.
@@ -86,59 +93,64 @@ pub struct SsoUrlParams {
     /// Where the homeserver sends the browser back to, with a `loginToken`.
     pub redirect_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub idp_id: Option<String>,
     /// What the user came for, which the homeserver may show; logging in
     /// when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub action: Option<SsoAction>,
 }
 
 /// Why the user goes through single sign-on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SsoAction {
     Login,
     Register,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SsoUrl {
     pub url: String,
 }
 
 /// `Debug` leaves the secrets out; see `redact`.
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct LoginTokenParams {
     /// The server to log in to, as it was given to `auth.discover`.
     pub server: String,
     pub token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub device_name: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct LoginSsoParams {
     /// The server to log in to, as it was given to `auth.discover`.
     pub server: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub idp_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub action: Option<SsoAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub device_name: Option<String>,
 }
 
 /// The result of a successful login: the account's permanent key.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct LoggedIn {
     /// The MXID, which replaces the pending key from here on; or, when
@@ -160,12 +172,13 @@ pub struct LoggedIn {
     /// The homeserver authenticated the ended account's user. The new
     /// session is still staged on the pending account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub recovery: Option<crate::accounts::ResumeLogin>,
 }
 
 /// The result of a registration.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Registered {
     /// The new account's MXID: the account's key from here on when
@@ -175,7 +188,7 @@ pub struct Registered {
     /// decline to do. Without it, the user logs in next.
     pub signed_in: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub device_id: Option<String>,
     /// As for a login: the account was signed in on this device already,
     /// and the registration's session was ended.
@@ -183,7 +196,8 @@ pub struct Registered {
     pub switched: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterFlowsParams {
     /// The server to register on, as it was given to `auth.discover`.
@@ -191,7 +205,8 @@ pub struct RegisterFlowsParams {
 }
 
 /// Whether, and how, a homeserver takes new accounts.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterFlows {
     pub status: RegistrationStatus,
@@ -205,11 +220,12 @@ pub struct RegisterFlows {
     /// While `limited`: how long to wait before trying again, if the
     /// homeserver said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub retry_after_ms: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum RegistrationStatus {
     /// It takes new accounts through `flows`.
@@ -223,7 +239,8 @@ pub enum RegistrationStatus {
 }
 
 /// `Debug` leaves the secrets out; see `redact`.
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RegisterParams {
     /// The server to register on, as it was given to `auth.discover`.
@@ -233,12 +250,13 @@ pub struct RegisterParams {
     pub password: String,
     /// The device's display name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub device_name: Option<String>,
 }
 
 /// `Debug` leaves the secrets out; see `redact`.
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ResetPasswordParams {
     /// The account's server, as it was given to `auth.discover`.

@@ -13,13 +13,16 @@ pub trait Context<T> {
     fn context(self, what: &str) -> Result<T>;
 }
 
+#[cold]
+#[inline(never)]
+fn with_context(mut error: BackendError, what: &str) -> BackendError {
+    error.message = format!("{what}: {}", error.message);
+    error
+}
+
 impl<T, E: IntoBackendError> Context<T> for std::result::Result<T, E> {
     fn context(self, what: &str) -> Result<T> {
-        self.map_err(|e| {
-            let mut error = e.into_backend_error();
-            error.message = format!("{what}: {}", error.message);
-            error
-        })
+        self.map_err(|e| with_context(e.into_backend_error(), what))
     }
 }
 

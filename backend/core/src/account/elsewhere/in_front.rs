@@ -19,6 +19,8 @@ use std::{
 };
 
 use dirac_protocol::notifications::InFrontParams;
+#[cfg(not(target_family = "wasm"))]
+use matrix_sdk::ruma::api::client::config::get_global_account_data;
 use matrix_sdk::{
     Client, Room, RoomState,
     config::RequestConfig,
@@ -26,11 +28,8 @@ use matrix_sdk::{
     event_handler::RawEvent,
     executor::spawn,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, RoomId,
-        api::client::config::{get_global_account_data, set_global_account_data},
-        events::AnyGlobalAccountDataEvent,
-        serde::Raw,
-        time::Instant,
+        EventId, OwnedEventId, OwnedRoomId, RoomId, api::client::config::set_global_account_data,
+        events::AnyGlobalAccountDataEvent, serde::Raw, time::Instant,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -269,6 +268,7 @@ impl Elsewhere {
     /// notification client's, whose small sync just brought it): whether the
     /// message came in front of the user on another device, and whether
     /// they were there lately.
+    #[cfg(not(target_family = "wasm"))]
     pub(in crate::account) async fn in_front_by(
         &self,
         client: &Client,
@@ -281,6 +281,7 @@ impl Elsewhere {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn said_of(
         &self,
         content: &Content,
@@ -303,6 +304,7 @@ impl Elsewhere {
     /// Resolves once the homeserver has another device's word that the
     /// message came in front of the user there: asked for again and again,
     /// by a device that does not sync.
+    #[cfg(not(target_family = "wasm"))]
     pub(in crate::account) async fn until_in_front_elsewhere(
         &self,
         client: &Client,

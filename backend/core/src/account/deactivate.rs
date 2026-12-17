@@ -47,11 +47,7 @@ const PATIENCE: Duration = Duration::from_secs(300);
 /// How long a look at the session may take.
 const LOOK_PATIENCE: Duration = Duration::from_secs(30);
 
-fn now_ms() -> u64 {
-    matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
-        .get()
-        .into()
-}
+use crate::util::now_ms;
 
 /// What one request came to.
 enum Sent {

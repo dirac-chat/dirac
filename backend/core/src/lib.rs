@@ -62,12 +62,13 @@ pub use dirac_protocol as protocol;
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
     AppDismissRetired, AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command,
-    PushSetToken, Request, Scope, Subscribe, Up,
+    Request, Scope, Subscribe, Up,
     accounts::{BeginLogin, Removed},
-    push::SetPushTokenParams,
 };
 #[cfg(not(target_family = "wasm"))]
-use dirac_protocol::{PrefetchClear, PrefetchGetState, PrefetchSetSettings};
+use dirac_protocol::{
+    PrefetchClear, PrefetchGetState, PrefetchSetSettings, PushSetToken, push::SetPushTokenParams,
+};
 pub use host::{Host, MediaSession};
 use matrix_sdk::executor::spawn;
 use serde_json::Value;
@@ -86,6 +87,7 @@ struct Inner {
     /// Whether the app is in the background, where no account syncs.
     background: AtomicBool,
     /// Taken by a change of the push token.
+    #[cfg(not(target_family = "wasm"))]
     push_turn: tokio::sync::Mutex<()>,
     #[cfg(not(target_family = "wasm"))]
     notification_media: std::sync::OnceLock<reqwest::Client>,
@@ -135,6 +137,7 @@ impl Backend {
                 app,
                 accounts: Mutex::new(HashMap::new()),
                 background: AtomicBool::new(background),
+                #[cfg(not(target_family = "wasm"))]
                 push_turn: tokio::sync::Mutex::new(()),
                 #[cfg(not(target_family = "wasm"))]
                 notification_media: std::sync::OnceLock::new(),
@@ -550,6 +553,7 @@ impl Backend {
     /// (`push.setToken`): what the host calls when the platform gives it a
     /// token, a new one, or takes it away. It is kept for the next start,
     /// and every account sets its pusher with it, or deletes it.
+    #[cfg(not(target_family = "wasm"))]
     pub async fn set_push_token(&self, token: SetPushTokenParams) -> Result<()> {
         self.inner.set_push_token(token).await
     }
@@ -562,12 +566,14 @@ impl Backend {
     /// that says nothing is unread any more goes out on `readElsewhere`.
     /// Returns once that is done. Pushes may be handed over at once; those
     /// of one account are handled one after the other.
+    #[cfg(not(target_family = "wasm"))]
     pub async fn push(&self, push: push::Push) -> push::PushOutcome {
         self.push_within(push, push::PUSH_BUDGET).await
     }
 
     /// `push`, answered within `budget` whatever happens: the host's own
     /// budget for one push, from when it handed it over.
+    #[cfg(not(target_family = "wasm"))]
     pub async fn push_within(
         &self,
         push: push::Push,
@@ -581,6 +587,7 @@ impl Backend {
     /// push queue collapsed into one: announces what is still unread in
     /// `rooms` by this device's rules, as a push of each would, answered
     /// within `budget` (the outcomes of `push`).
+    #[cfg(not(target_family = "wasm"))]
     pub async fn catch_up_within(
         &self,
         tag: String,
@@ -673,6 +680,7 @@ impl Backend {
 
 impl Inner {
     /// The push token every account's pusher carries now.
+    #[cfg(not(target_family = "wasm"))]
     fn push_target(&self) -> Option<Arc<account::pushers::Target>> {
         let token = self.app.push_token()?;
         account::pushers::Target::restored(&token).map(Arc::new)
@@ -717,6 +725,7 @@ impl Inner {
         ))
     }
 
+    #[cfg(not(target_family = "wasm"))]
     async fn set_push_token(&self, token: SetPushTokenParams) -> Result<()> {
         let target = account::pushers::Target::from_params(&token)?.map(Arc::new);
         // One at a time, so that the accounts follow the token stored last.
@@ -730,6 +739,7 @@ impl Inner {
         Ok(())
     }
 
+    #[cfg(not(target_family = "wasm"))]
     async fn push(
         &self,
         push: push::Push,
@@ -744,6 +754,7 @@ impl Inner {
 
     /// The account whose pusher carries `tag`, and the sign-in the tag is
     /// of; None when no account here has it.
+    #[cfg(not(target_family = "wasm"))]
     async fn account_of_tag(
         &self,
         tag: &str,
@@ -827,6 +838,7 @@ impl Inner {
         } else {
             AccountBackend::new_with(self.host.clone(), slot, self.app.clone(), background)
         };
+        #[cfg(not(target_family = "wasm"))]
         account.set_push_target(self.push_target());
         accounts.insert(slot.to_owned(), account.clone());
 
@@ -920,7 +932,12 @@ impl Inner {
             Request::AccountsSetActive(p) => {
                 reply::<AccountsSetActive>(self.app.set_active(&p.account).await?)
             }
+            #[cfg(not(target_family = "wasm"))]
             Request::PushSetToken(p) => reply::<PushSetToken>(self.set_push_token(p).await?),
+            #[cfg(target_family = "wasm")]
+            Request::PushSetToken(_) => Err(BackendError::unsupported(
+                "pushes do not reach the backend in a browser",
+            )),
             Request::PrefetchGetState(_)
             | Request::PrefetchSetSettings(_)
             | Request::PrefetchClear(_) => self.prefetch_request(request).await,

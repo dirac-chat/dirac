@@ -9,11 +9,13 @@
 //! not.
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 /// A user's presence. `unknown` until the homeserver said, and when it
 /// keeps no presence for the user or does not show it to the account.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum PresenceState {
     Online,
@@ -24,23 +26,24 @@ pub enum PresenceState {
 
 /// What the homeserver last said about a user. The `presence` stream is
 /// keyed by `userId`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UserPresence {
     pub user_id: String,
     pub presence: PresenceState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub status_msg: Option<String>,
     /// The homeserver counts the user as using a client right now.
     pub currently_active: bool,
     /// When the user was last active, in milliseconds since the epoch, as
     /// far as the homeserver knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub last_active_ts: Option<u64>,
     /// When the homeserver said so, in milliseconds since the epoch.
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub checked_ts: u64,
     /// The last attempt to ask again failed: this may be out of date.
     pub stale: bool,
@@ -53,19 +56,21 @@ pub struct UserPresence {
 /// list that are in view): they are asked about first, and again while they
 /// are shown. Users the homeserver has not been asked about yet are left out
 /// of the stream until it answers.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PresenceParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub room_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(optional, as = "Option<Vec<String>>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub users: Vec<String>,
 }
 
 /// What the account last told its homeserver about itself.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct OwnPresence {
     pub presence: PresenceState,

@@ -7,16 +7,29 @@
 //! command found its way without it), and the UI closes what it showed.
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
-use crate::{common::Json, envelope::AskKind, typescript::Collector};
+#[cfg(feature = "ts")]
+use crate::typescript::Collector;
+use crate::{common::Json, envelope::AskKind};
 
 /// One kind of question: what the backend sends with it, and what the UI
 /// answers.
+#[cfg(feature = "ts")]
 pub trait AskDef {
     const KIND: AskKind;
     type Data: Serialize + DeserializeOwned + TS + 'static;
     type Answer: Serialize + DeserializeOwned + TS + 'static;
+}
+
+/// One kind of question: what the backend sends with it, and what the UI
+/// answers.
+#[cfg(not(feature = "ts"))]
+pub trait AskDef {
+    const KIND: AskKind;
+    type Data: Serialize + DeserializeOwned + 'static;
+    type Answer: Serialize + DeserializeOwned + 'static;
 }
 
 /// The homeserver wants the user to prove who they are, or to agree to
@@ -43,7 +56,8 @@ impl AskDef for ApproveQuestion {
     type Answer = Approved;
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UiaAsk {
     /// The ways through, each a list of stages to complete in order. Any one
@@ -57,7 +71,7 @@ pub struct UiaAsk {
     /// Why the homeserver did not accept the last answer, or why sending
     /// the email for `m.login.email.identity` failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<UiaError>,
     /// The page on the homeserver where the user can complete each stage
     /// themselves, by stage: the way through for single sign-on and for any
@@ -66,16 +80,17 @@ pub struct UiaAsk {
     pub fallback: std::collections::BTreeMap<String, String>,
     /// Where the link of `m.login.email.identity` went, once it was sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub email_sent_to: Option<String>,
     /// The homeserver's name for this round of questions, if it gave one.
     /// With `completed`, it tells a question asked again from a new one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub session: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct UiaError {
     pub errcode: String,
@@ -84,7 +99,8 @@ pub struct UiaError {
 
 /// One step through the homeserver's questions. `Debug` leaves the secrets
 /// out; see `redact`.
-#[derive(Clone, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "stage")]
 pub enum UiaAnswer {
     /// The account's password. The backend names the account.
@@ -106,7 +122,7 @@ pub enum UiaAnswer {
     #[serde(rename = "m.login.email.identity")]
     Email {
         #[serde(default, rename = "sendTo", skip_serializing_if = "Option::is_none")]
-        #[ts(optional)]
+        #[cfg_attr(feature = "ts", ts(optional))]
         send_to: Option<String>,
     },
     /// The user completed a stage on its page in `fallback`.
@@ -114,17 +130,20 @@ pub enum UiaAnswer {
     Fallback,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ApproveAsk {
     pub url: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct Approved {}
 
 /// Every kind of question, for the generated TypeScript.
+#[cfg(feature = "ts")]
 pub(crate) fn collect(collector: &mut Collector) -> Vec<(&'static str, String, String)> {
     fn one<A: AskDef>(collector: &mut Collector) -> (&'static str, String, String) {
         use ts_rs::TypeVisitor;

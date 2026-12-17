@@ -19,21 +19,19 @@ use std::{
     time::Duration,
 };
 
+#[cfg(not(target_family = "wasm"))]
+use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
 use matrix_sdk::{
     Room,
     deserialized_responses::TimelineEvent,
-    ruma::{
-        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId, UserId,
-        events::receipt::{ReceiptThread, ReceiptType},
-        time::Instant,
-    },
+    ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId, time::Instant},
     sync::JoinedRoomUpdate,
 };
 use serde::{Deserialize, Serialize};
 
 mod in_front;
 
-use super::{Active, ledger::held_notification_was_read, pushed::Order};
+use super::{Active, ledger::held_notification_was_read};
 use crate::host::Host;
 
 /// How long a sign of the user in a room on another device counts: as long
@@ -62,9 +60,7 @@ struct Wrote {
     at: u64,
 }
 
-fn now_ms() -> u64 {
-    MilliSecondsSinceUnixEpoch::now().get().into()
-}
+use crate::util::now_ms;
 
 /// Whether `at` is within [`RECENT`] of now. The two clocks may disagree
 /// (a homeserver's and this device's): then the wait is left out, or made
@@ -243,6 +239,7 @@ impl Elsewhere {
     }
 
     /// Whether this device wrote the read of this event.
+    #[cfg(not(target_family = "wasm"))]
     fn mine(&self, event_id: &EventId) -> bool {
         self.state
             .lock()
@@ -255,6 +252,7 @@ impl Elsewhere {
     /// Whether the account's receipts in the room, as `room` holds them
     /// (the notification client's), say that the user was there on another
     /// device lately; `None` where it holds none.
+    #[cfg(not(target_family = "wasm"))]
     pub(super) async fn lately_by_receipts(&self, room: &Room) -> Option<bool> {
         let mut held = Vec::new();
         for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
@@ -275,6 +273,7 @@ impl Elsewhere {
 
     /// Whether one of these receipts of the account, with when, says that
     /// the user was there on another device lately.
+    #[cfg(not(target_family = "wasm"))]
     pub(super) async fn lately_by(&self, receipts: &[(OwnedEventId, u64)]) -> bool {
         self.load(&mut *self.loaded.lock().await).await;
         let now = now_ms();
@@ -323,9 +322,128 @@ fn written_elsewhere(event: &TimelineEvent, me: &UserId) -> Option<u64> {
     .then_some(sent.origin_server_ts)
 }
 
+/// Orders waiting alerts and pushes per room (or globally for clears).
+/// Each event waits for those of its room handed over before it; a clear
+/// waits for every push before it, so that it closes what they told. No
+/// event waits for a clear.
+#[derive(Default)]
+pub(crate) struct Order {
+    state: Mutex<OrderState>,
+    changed: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct OrderState {
+    next: u64,
+    /// The room of each entry under way, none for a clear.
+    under_way: std::collections::BTreeMap<u64, Option<OwnedRoomId>>,
+}
+
+/// A place in an `Order`, given up when dropped.
+pub(crate) struct Place {
+    order: Arc<Order>,
+    seq: u64,
+    room: Option<OwnedRoomId>,
+}
+
+impl Order {
+    /// The place of an entry handed over now: of an event of `room`, or with
+    /// none, a clear.
+    pub(crate) fn admit(self: &Arc<Self>, room: Option<OwnedRoomId>) -> Place {
+        let mut state = self.state.lock().unwrap();
+        let seq = state.next;
+        state.next += 1;
+        state.under_way.insert(seq, room.clone());
+        Place {
+            order: self.clone(),
+            seq,
+            room,
+        }
+    }
+
+    /// Whether anything of the room has a place.
+    pub(crate) fn holds(&self, room_id: &RoomId) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .under_way
+            .values()
+            .any(|room| room.as_deref() == Some(room_id))
+    }
+
+    /// Waits until no entry is under way, for `patience` at most.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) async fn quiet(&self, patience: Duration) {
+        let _ = matrix_sdk::timeout::timeout(
+            async {
+                loop {
+                    let changed = self.changed.notified();
+                    tokio::pin!(changed);
+                    changed.as_mut().enable();
+                    if self.state.lock().unwrap().under_way.is_empty() {
+                        return;
+                    }
+                    changed.await;
+                }
+            },
+            patience,
+        )
+        .await;
+    }
+
+    /// Whether an entry before `place` that it must wait for is under way.
+    fn ahead(&self, place: &Place) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .under_way
+            .range(..place.seq)
+            .any(|(_, room)| match (&place.room, room) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(mine), Some(theirs)) => mine == theirs,
+            })
+    }
+}
+
+impl Place {
+    /// Waits until no entry before this one that it must wait for is under
+    /// way, or the deadline; says whether its turn came.
+    pub(crate) async fn turn(&self, deadline: Option<Instant>) -> bool {
+        loop {
+            let changed = self.order.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if !self.order.ahead(self) {
+                return true;
+            }
+            match deadline {
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline
+                        || matrix_sdk::timeout::timeout(changed, deadline - now)
+                            .await
+                            .is_err()
+                    {
+                        return !self.order.ahead(self);
+                    }
+                }
+                None => changed.await,
+            }
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.order.state.lock().unwrap().under_way.remove(&self.seq);
+        self.order.changed.notify_waiters();
+    }
+}
+
 /// An alert that waits for the other device (`Active::wait_elsewhere`).
 pub(super) struct Waiting {
-    place: super::pushed::Place,
+    place: Place,
     deadline: Instant,
 }
 
@@ -416,7 +534,10 @@ impl Active {
 
     /// `Elsewhere::reading`, for a read this device writes now.
     pub(super) async fn reading_here(&self, room_id: &RoomId, event_id: &EventId) {
+        #[cfg(not(target_family = "wasm"))]
         let pushed = self.pusher.state.get().pusher != dirac_protocol::push::PusherState::NoToken;
+        #[cfg(target_family = "wasm")]
+        let pushed = false;
         self.elsewhere.reading(room_id, event_id, pushed).await;
     }
 }

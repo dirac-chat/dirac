@@ -127,7 +127,7 @@ impl Active {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let content: Value = serde_json::from_slice(&bytes).ok()?;
+        let content: Value = crate::util::from_json_slice(&bytes).ok()?;
         let source = avatar_source(&content, kind == "m.room.member")?;
         let settings = thumbnail_settings();
         // Use the sign-in's existing bounded media store. Give notification

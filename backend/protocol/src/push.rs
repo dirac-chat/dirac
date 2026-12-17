@@ -4,12 +4,14 @@
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 use crate::BackendError;
 
 /// The service that delivers pushes to this device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum PushPlatform {
     /// Firebase Cloud Messaging, through Dirac's push gateway.
@@ -18,7 +20,8 @@ pub enum PushPlatform {
 
 /// This device's push token, for `push.setToken`. It is the same for every
 /// account on the device: each account keeps a pusher of its own with it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct SetPushTokenParams {
     pub platform: PushPlatform,
@@ -32,7 +35,7 @@ pub struct SetPushTokenParams {
     /// The gateway's notify URL, for a test build that pushes through a
     /// gateway of its own; Dirac's gateway when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub gateway: Option<String>,
 }
 
@@ -48,7 +51,8 @@ impl fmt::Debug for SetPushTokenParams {
 }
 
 /// Where the account's pusher stands, for Settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub enum PusherState {
     /// This device has no push token: nothing pushes to it.
@@ -65,23 +69,24 @@ pub enum PusherState {
 }
 
 /// The account's push on this device: the `push` stream.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct PushState {
     pub pusher: PusherState,
     /// Why the pusher is not set, when it `failed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub error: Option<BackendError>,
     /// When the pusher was last set or failed, in milliseconds since the
     /// epoch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub changed_at: Option<u64>,
     /// When a push for the account last reached this device, in
     /// milliseconds since the epoch, in this run of the app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub last_push_at: Option<u64>,
 }
 
@@ -89,33 +94,34 @@ pub struct PushState {
 /// said, or told without what the event says and found, once it could be
 /// read, not to notify. The `readElsewhere` stream. Every new value is
 /// news; the value a subscription starts with is `null`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct ReadElsewhere {
     /// The room read; absent when the account had nothing unread anywhere,
     /// so that every notification of the account goes but those of
     /// `unreadRooms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub room_id: Option<String>,
     /// The one event whose notification goes, with its `roomId`: one told
     /// without its content (`m.room.encrypted`) that, read now, does not
     /// notify.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub event_id: Option<String>,
     /// With neither `roomId` nor `eventId`: the rooms whose notifications
     /// stay, as something they tell of is still unread. A count of zero
     /// can come after a message that arrived since was told.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(optional, as = "Option<Vec<String>>")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub unread_rooms: Vec<String>,
     /// Without an `eventId`: the highest `Notification::seq` sent when this
     /// was decided. A notification numbered higher was told since and is not
     /// part of it, whichever of the two streams comes first: its room's
     /// notification stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional, type = "number")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
     pub through: Option<u64>,
     /// Counts up with every value, so that two alike are still two.
     pub seq: u64,

@@ -41,7 +41,7 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     Room, RoomState,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId,
+        OwnedEventId, OwnedUserId,
         api::{Direction, client::message::get_message_events},
         events::{AnySyncTimelineEvent, AnyTimelineEvent},
         serde::Raw,
@@ -144,9 +144,7 @@ const RECENT_KEYS: Duration = Duration::from_secs(10 * 60);
 /// at a time.
 const SEALED_PAGE: u32 = 200;
 
-fn now_ms() -> u64 {
-    MilliSecondsSinceUnixEpoch::now().get().into()
-}
+use crate::util::now_ms;
 
 /// How long a room whose history failed `failures` times in a row waits
 /// before the next try: half a minute, doubling up to an hour.
@@ -2462,7 +2460,7 @@ impl SearchIndex {
             match client.state_store().get_custom_value(key).await {
                 Ok(Some(value)) => {
                     found.push(key);
-                    let empty = serde_json::from_slice::<Value>(&value).is_ok_and(|value| {
+                    let empty = crate::util::from_json_slice::<Value>(&value).is_ok_and(|value| {
                         let list = value.get("waiting").unwrap_or(&value);
                         list.as_array().is_some_and(Vec::is_empty)
                     });

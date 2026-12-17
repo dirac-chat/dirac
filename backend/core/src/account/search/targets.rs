@@ -772,7 +772,7 @@ impl SdkTargets {
             .await
             .map_err(|e| e.to_string())?
         {
-            Some(bytes) => match serde_json::from_slice(&bytes) {
+            Some(bytes) => match crate::util::from_json_slice(&bytes) {
                 Ok(kept) => kept,
                 Err(error) => {
                     // The rooms are inside what cannot be read: everything
@@ -799,7 +799,7 @@ impl SdkTargets {
             .await
             .map_err(|e| e.to_string())?
         {
-            Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+            Some(bytes) => crate::util::from_json_slice(&bytes).unwrap_or_else(|error| {
                 tracing::warn!(%error, "the redactions the search index released cannot be read");
                 Vec::new()
             }),
@@ -889,7 +889,7 @@ impl SdkTargets {
             .await
             .map_err(|e| e.to_string())?
         {
-            Some(bytes) => match serde_json::from_slice::<Places>(&bytes) {
+            Some(bytes) => match crate::util::from_json_slice::<Places>(&bytes) {
                 Ok(places) => places,
                 Err(error) => {
                     tracing::error!(%error, "the record of the search index's redactions cannot be read: the index is rebuilt");
@@ -925,7 +925,7 @@ impl SdkTargets {
             match value {
                 Some(bytes) => {
                     found.push(seq);
-                    match serde_json::from_slice::<Kept1>(&bytes) {
+                    match crate::util::from_json_slice::<Kept1>(&bytes) {
                         Ok(Kept1 { room_id, what }) => match (OwnedRoomId::try_from(room_id), what)
                         {
                             (Ok(room_id), What::Event(event_id)) => {
@@ -1086,7 +1086,7 @@ impl TargetStore for SdkTargets {
             .await
             .map_err(|e| e.to_string())?;
         // One that cannot be read starts again from the newest event.
-        Ok(kept.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+        Ok(kept.and_then(|bytes| crate::util::from_json_slice(&bytes).ok()))
     }
 
     async fn set_rescan(&self, seq: u64, rescan: Option<&Rescan>) -> Result<(), String> {

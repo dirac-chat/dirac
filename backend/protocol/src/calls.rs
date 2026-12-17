@@ -4,12 +4,14 @@
 //! (joining, muting, hanging up, closing, staying on screen).
 
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "ts")]
 use ts_rs::TS;
 
 use crate::{common::Json, rooms::CallIntent};
 
 /// The parameters of the `call` stream.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct CallParams {
     pub room_id: String,
@@ -23,19 +25,20 @@ pub struct CallParams {
     /// (`launch`), from the same window, answered it lately and the caller is
     /// still in the call it rang for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub answering: Option<RingRef>,
     /// The user's answer this start belongs to: the page names each press of
     /// Answer anew, and every start it makes for that press (its retries, a
     /// Reconnect) with the same name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub launch: Option<String>,
 }
 
 /// What the `call` stream carries. Each snapshot is one delivery, not a
 /// state: none may be skipped.
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum CallUpdate {
     /// The driver runs: the widget's messages go to it with
@@ -60,7 +63,8 @@ impl std::fmt::Debug for CallUpdate {
 }
 
 /// The parameters of `call.fromWidget`.
-#[derive(Clone, Serialize, Deserialize, TS)]
+#[derive(Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct FromWidgetParams {
     /// The `callId` the `call` stream started with.
@@ -80,7 +84,8 @@ impl std::fmt::Debug for FromWidgetParams {
 /// The RTC transports a call of the account can use: the homeserver's
 /// (MSC4143), or those its `.well-known` names when the homeserver has none
 /// that works.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RtcTransports {
     /// The transports, as the homeserver or `.well-known` wrote them, with
@@ -92,7 +97,8 @@ pub struct RtcTransports {
 
 /// A call someone rings the account for: the `incomingCalls` stream carries
 /// those that ring now.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct IncomingCall {
     pub room_id: String,
@@ -102,28 +108,29 @@ pub struct IncomingCall {
     pub caller_device: String,
     /// When that device's membership in the call began, in milliseconds
     /// since the epoch: the device starting the call again makes another.
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub generation: u64,
     /// The ring's notification event.
     pub notification: String,
     /// What the caller means the call for, when they say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
+    #[cfg_attr(feature = "ts", ts(optional))]
     pub intent: Option<CallIntent>,
     /// When it stops ringing, in milliseconds since the epoch.
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub expires_ts: u64,
 }
 
 /// A ring, as answering or declining it names it: what `incomingCalls`
 /// gave for it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct RingRef {
     pub room_id: String,
     pub caller: String,
     pub caller_device: String,
-    #[ts(type = "number")]
+    #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub generation: u64,
     pub notification: String,
 }

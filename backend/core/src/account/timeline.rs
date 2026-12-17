@@ -616,14 +616,7 @@ fn latest_edit_id(item: &EventTimelineItem) -> Option<OwnedEventId> {
 }
 
 /// The event a redaction in the room's event cache removes.
-fn redacted_by(event: &Value) -> Option<&str> {
-    if event["type"] != "m.room.redaction" {
-        return None;
-    }
-    event["content"]["redacts"]
-        .as_str()
-        .or_else(|| event["redacts"].as_str())
-}
+use crate::util::redacted_by;
 
 /// The events a change of the event cache's list adds or replaces.
 fn cache_diff_events(diff: &VectorDiff<TimelineEvent>) -> Vec<&TimelineEvent> {
