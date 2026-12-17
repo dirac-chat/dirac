@@ -64,10 +64,8 @@ const BATCH_BYTES: usize = 4 << 20;
 /// How many bytes of messages are kept for a page that does not take them.
 /// Past that, they are dropped and the page has to connect again (its
 /// streams then start over); a page that takes its messages never gets
-/// near it.
-#[cfg(target_os = "android")]
-const KEPT_BYTES: usize = 16 << 20;
-#[cfg(not(target_os = "android"))]
+/// near it. The same on every system: it is a ceiling, not memory in use,
+/// and one snapshot over it (a very large room's members) ends its stream.
 const KEPT_BYTES: usize = 64 << 20;
 
 /// What a request for messages gets.
@@ -460,6 +458,27 @@ mod tests {
         assert_eq!(
             link.take(9, Duration::ZERO, || false, &Screen::new()).await,
             Taken::Lost
+        );
+    }
+
+    /// A very large room's member list is one snapshot of tens of MiB: it
+    /// reaches the page whole on every system, Android's too, and a backlog
+    /// of that size does not make the page connect again.
+    #[tokio::test]
+    async fn a_very_large_snapshot_is_kept_whole_on_every_system() {
+        assert_eq!(KEPT_BYTES, 64 << 20);
+        let link = Link::new();
+        let large = format!(
+            r#"{{"t":"snap","sub":7,"seq":0,"data":"{}"}}"#,
+            "x".repeat(40 << 20)
+        );
+        link.push(large.clone());
+        link.push("2".into());
+        let reply = messages(link.take(0, Duration::ZERO, || false, &Screen::new()).await);
+        assert_eq!(reply["downs"][0]["t"], "snap");
+        assert_eq!(
+            reply["downs"][0]["data"].as_str().map(str::len),
+            Some(40 << 20)
         );
     }
 
