@@ -5,7 +5,9 @@ import {
   withinMargin,
 } from '../utils/media/packMediaVisibility';
 
-export const NEAR_VIEWPORT_MARGIN = '800px 0px';
+// About three screens each way: a picture has loaded by the time even a quick
+// scroll reaches it.
+export const NEAR_VIEWPORT_MARGIN = '2400px 0px';
 
 /**
  * Latches `true` once `element` enters within `margin` of its scroll root (or
