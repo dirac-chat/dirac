@@ -6128,3 +6128,266 @@ async fn a_loaded_blocked_mention_takes_its_highlight_off_the_floor() {
     assert_eq!(counted.unknown.highlight, 0, "{counted:?}");
     assert_eq!(mentions_shown(&lab, &counted), 0, "{counted:?}");
 }
+
+/// A count skipped because a sync is applied in part is made again once the
+/// SDK has applied it whole, also for a room the next sync does not bring:
+/// here the homeserver's counts of a room whose history is not held, which a
+/// sync takes into the stores and which stops in the event cache at another
+/// room. Giving the event cache what it missed then tells of nothing in this
+/// room, and the next sync brings no room.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_count_skipped_while_a_sync_is_applied_in_part_is_made_once_it_is_whole() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(false);
+    let other_room = owned_room_id!("!other:example.org");
+    let plain = lab.message_from(
+        OTHER,
+        "$plain",
+        json!({ "msgtype": "m.text", "body": "plain" }),
+    );
+    let elsewhere = lab.message_from(
+        OTHER,
+        "$elsewhere",
+        json!({ "msgtype": "m.text", "body": "elsewhere" }),
+    );
+    let joined = lab.joined_room(true);
+    let mut other = joined.clone();
+    other["timeline"]["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(elsewhere);
+    lab.pos += 1;
+    lab.server
+        .mock_sync()
+        .ok_json(json!({
+            "next_batch": format!("s{}", lab.pos),
+            "rooms": { "join": {
+                lab.room_id.as_str(): {
+                    "timeline": { "events": [plain], "limited": false },
+                    "unread_notifications": { "notification_count": 1, "highlight_count": 0 },
+                },
+                other_room.as_str(): other,
+            } },
+        }))
+        .mock_once()
+        .mount()
+        .await;
+    lab.client.sync_once(SyncSettings::default()).await.unwrap();
+    let _driver = lab.drive();
+    let highlights = |lab: &Lab| {
+        lab.book
+            .published(&lab.room_id)
+            .map(|counting| counting.unknown.highlight)
+    };
+    let until = async |lab: &Lab, what: &str, check: &dyn Fn(&Lab) -> bool| {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !check(lab) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{what}"));
+    };
+    until(&lab, "counted at first", &|lab| highlights(lab) == Some(0)).await;
+
+    // A reader holds the other room's events: the next sync cannot reach
+    // them.
+    let room = lab.client.get_room(&other_room).unwrap();
+    let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (entered, reading) = tokio::sync::oneshot::channel();
+    let reader = tokio::spawn(async move {
+        let mut entered = Some(entered);
+        cache
+            .rfind_map_event_in_memory_by(move |_| {
+                if let Some(entered) = entered.take() {
+                    entered.send(()).unwrap();
+                    released.recv().unwrap();
+                }
+                None::<()>
+            })
+            .await
+            .unwrap();
+    });
+    reading.await.unwrap();
+
+    // A sync: the homeserver counts a mention in the lab's room, and the
+    // other room has a message. Once the room shows the counts, the stores
+    // hold the sync, and it stops there.
+    let more = lab.message_from(
+        OTHER,
+        "$more",
+        json!({ "msgtype": "m.text", "body": "more" }),
+    );
+    lab.pos += 1;
+    lab.server
+        .mock_sync()
+        .ok_json(json!({
+            "next_batch": format!("s{}", lab.pos),
+            "rooms": { "join": {
+                lab.room_id.as_str(): {
+                    "unread_notifications": { "notification_count": 2, "highlight_count": 1 },
+                },
+                other_room.as_str(): {
+                    "timeline": { "events": [more], "limited": false },
+                },
+            } },
+        }))
+        .mock_once()
+        .mount()
+        .await;
+    let sync = tokio::spawn({
+        let client = lab.client.clone();
+        async move { client.sync_once(SyncSettings::default()).await }
+    });
+    until(&lab, "the stores never took the sync", &|lab| {
+        lab.room().unread_notification_counts().highlight_count == 1
+    })
+    .await;
+    sync.abort();
+    assert!(sync.await.unwrap_err().is_cancelled());
+    let state = *lab.client.sync_applied().borrow();
+    assert_eq!(state.unrecovered, 1, "{state:?}");
+    // Something has the room counted meanwhile (a sample, an answer of the
+    // list, the room's info): the count finds the sync in part and
+    // publishes nothing.
+    let _ = lab.book.again.send(lab.room_id.clone());
+    until(&lab, "no count skipped", &|lab| {
+        lab.book
+            .skipped_unsettled
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > 0
+    })
+    .await;
+    assert_eq!(highlights(&lab), Some(0));
+    release.send(()).unwrap();
+    reader.await.unwrap();
+
+    // The next sync brings no room: the SDK gives the event cache the one
+    // in part first, and the lab's room is counted again.
+    lab.apply_nothing().await;
+    assert!(lab.client.sync_applied().borrow().settled());
+    until(&lab, "the room was never counted again", &|lab| {
+        highlights(lab) == Some(1)
+    })
+    .await;
+}
+
+/// A thread whose one mention, a blocked person's, the homeserver's list
+/// took off shows none after a restart without a connection, as before it;
+/// an allowed mention in another thread still shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_blocked_threads_mention_stays_off_after_an_offline_restart() {
+    let mut lab = Lab::on_disk_held(
+        "blocked-thread",
+        owned_room_id!("!blockedthread:example.org"),
+        false,
+    )
+    .await;
+    lab.split(true);
+    blocking_friend(&mut lab);
+    let main = lab.message("$main");
+    let receipt = lab.receipt("$main", Some("main"));
+    lab.sync_with(vec![main], (2, 2), None, Some(receipt.clone()))
+        .await;
+    lab.count().await;
+    lab.sample(
+        "$main",
+        Some((0, 0)),
+        json!({ "$blocked": [1, 1], "$allowed": [1, 1] }),
+        vec![receipt],
+    )
+    .await;
+    list_highlights_in(
+        &lab,
+        &[("$a", OTHER, 10, true), ("$u", FRIEND, 9, true)],
+        &[("$u", "$blocked"), ("$a", "$allowed")],
+        5,
+    )
+    .await;
+    lab.count().await;
+    lab.book.highlights.fetch_now(&lab.client).await;
+    let thread = |counting: &Counting, root: &str| {
+        counting
+            .unknown_by_thread
+            .get(&id(root))
+            .map_or(0, |unknown| unknown.highlight)
+    };
+    let before = lab.count().await;
+    assert_eq!(thread(&before, "$blocked"), 0, "{before:?}");
+    assert_eq!(thread(&before, "$allowed"), 1, "{before:?}");
+    assert_eq!(mentions_shown(&lab, &before), 1, "{before:?}");
+    assert!(lab.keep().await);
+    assert!(lab.record().await.is_some(), "a record");
+
+    lab.restart().await;
+    assert!(lab.book.is_restored(&lab.room_id));
+    for restored in [lab.book.published(&lab.room_id).unwrap(), lab.count().await] {
+        assert_eq!(thread(&restored, "$blocked"), 0, "{restored:?}");
+        assert_eq!(thread(&restored, "$allowed"), 1, "{restored:?}");
+        assert_eq!(mentions_shown(&lab, &restored), 1, "{restored:?}");
+        assert_eq!(restored.attributed_blocked, 1, "{restored:?}");
+    }
+}
+
+/// alpha.9's record of a room whose one thread mention, a blocked person's,
+/// the list took off: it does not say which thread that was, but the
+/// threads together showed none, and none shows after a restart without a
+/// connection either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_alpha9_record_of_a_blocked_threads_mention_shows_none_offline() {
+    let mut lab = Lab::on_disk_held(
+        "alpha9-blocked-thread",
+        owned_room_id!("!alpha9blocked:example.org"),
+        false,
+    )
+    .await;
+    lab.split(true);
+    blocking_friend(&mut lab);
+    let main = lab.message("$main");
+    let receipt = lab.receipt("$main", Some("main"));
+    lab.sync_with(vec![main], (1, 1), None, Some(receipt.clone()))
+        .await;
+    lab.count().await;
+    lab.sample(
+        "$main",
+        Some((0, 0)),
+        json!({ "$blocked": [1, 1] }),
+        vec![receipt],
+    )
+    .await;
+    list_highlights_in(&lab, &[("$u", FRIEND, 9, true)], &[("$u", "$blocked")], 5).await;
+    lab.count().await;
+    lab.book.highlights.fetch_now(&lab.client).await;
+    let before = lab.count().await;
+    assert_eq!(before.unknown_by_thread[&id("$blocked")].highlight, 0);
+    assert!(lab.keep().await);
+
+    // As alpha.9 wrote it.
+    let key = format!("chat.dirac.unread.{}", lab.room_id);
+    let store = lab.client.state_store();
+    let bytes = store
+        .get_custom_value(key.as_bytes())
+        .await
+        .unwrap()
+        .expect("a record");
+    let mut record: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(record["blocked_by_thread"], json!({ "$blocked": 1 }));
+    assert_eq!(record["attributed_blocked"], json!(1));
+    record.as_object_mut().unwrap().remove("blocked_by_thread");
+    record.as_object_mut().unwrap().remove("attributed_blocked");
+    store
+        .set_custom_value_no_read(key.as_bytes(), serde_json::to_vec(&record).unwrap())
+        .await
+        .unwrap();
+
+    lab.restart().await;
+    assert!(lab.book.is_restored(&lab.room_id));
+    let restored = lab.book.published(&lab.room_id).unwrap();
+    assert_eq!(
+        restored.unknown_by_thread[&id("$blocked")].highlight,
+        0,
+        "{restored:?}"
+    );
+    assert_eq!(mentions_shown(&lab, &restored), 0, "{restored:?}");
+}

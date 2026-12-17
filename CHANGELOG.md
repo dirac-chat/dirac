@@ -9,6 +9,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The loading screen has a new layout: the logo, the name and the spinner stand together in the center, and nothing is left at the bottom. The screens that say why Dirac or an account could not start have the same layout.
 - On the share screen, choosing another account no longer makes an account's picture disappear and load again.
 - On Android, a video about to be sent shows a picture from it in the upload panel, and where a send that failed is listed, instead of a black box.
+- A thread whose only mention is from someone whose mentions you blocked no longer shows a red badge after Dirac restarts without a connection.
+- A room's unread count no longer stays out of date when a sync was interrupted halfway and the next one did not include that room.
 
 ## [v2.0.0-alpha.9] - 2026-12-17
 

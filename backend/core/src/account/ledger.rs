@@ -48,7 +48,8 @@
 //! the checks that keep a late count out: a room left, forgotten or
 //! counted by rules that have since changed publishes nothing. A count
 //! taken while a sync is applied in part publishes nothing either: what was
-//! published stays. Every room is counted once the room list has loaded,
+//! published stays, and the room is counted again as soon as the SDK has
+//! applied that sync whole, whether or not the next one brings it. Every room is counted once the room list has loaded,
 //! and again whenever something that may change it comes in; a room asked
 //! for before is counted then.
 //!
@@ -1305,6 +1306,10 @@ pub(crate) struct Book {
     server_read: Mutex<HashMap<OwnedRoomId, HashSet<OwnedEventId>>>,
     /// Rooms to count again, for the driver.
     again: broadcast::Sender<OwnedRoomId>,
+    /// Rooms whose count found a sync applied in part and published
+    /// nothing: counted again once the SDK has applied it whole
+    /// (`Book::take_unsettled`), whether or not a later sync brings them.
+    unsettled: Mutex<HashSet<OwnedRoomId>>,
     /// Where each room's published state is kept on the device, once the
     /// account restored it (`restore`).
     checkpoint: Mutex<Option<Arc<Checkpoint>>>,
@@ -1347,6 +1352,10 @@ pub(crate) struct Book {
     /// publishes, right before it takes the lock it publishes under.
     #[cfg(test)]
     pub before_publishing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Tests: how many counts found a sync applied in part, and published
+    /// nothing.
+    #[cfg(test)]
+    pub skipped_unsettled: std::sync::atomic::AtomicUsize,
 }
 
 /// The rooms the syncs of this run brought (`Book::fresh`).
@@ -1405,6 +1414,7 @@ impl Default for Book {
             threads_read: Mutex::default(),
             server_read: Mutex::default(),
             again: broadcast::channel(1024).0,
+            unsettled: Mutex::default(),
             checkpoint: Mutex::default(),
             restored: Mutex::default(),
             fresh: Mutex::default(),
@@ -1430,6 +1440,8 @@ impl Default for Book {
             forget_before_publishing: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             before_publishing: Mutex::default(),
+            #[cfg(test)]
+            skipped_unsettled: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -2097,7 +2109,8 @@ impl Book {
                 kind: restored.counting.kind,
             }),
             last: restored.parts,
-            last_by_thread: (*restored.counting.unknown_by_thread).clone(),
+            last_by_thread: restored.by_thread.clone(),
+            counted_by_thread: restored.by_thread,
             membership: Some(restored.membership),
             name_unconfirmed: restored.name_unconfirmed,
             saved: restored
@@ -2146,6 +2159,29 @@ impl Book {
     /// Follows the rules the account counts by.
     fn follow_rules(&self, rules: watch::Receiver<Arc<Rules>>) {
         *self.rules.lock().unwrap() = Some(rules);
+    }
+
+    /// Has the room counted again once every sync is applied whole: a count
+    /// that found one applied in part published nothing, and the room may
+    /// not be in the next sync. The SDK applies the one in part before the
+    /// next (`Client::sync_applied`), without holding what the syncs
+    /// applied, so it may have done so already: then at once.
+    fn count_once_settled(&self, room: &Room) {
+        let room_id = room.room_id();
+        self.unsettled.lock().unwrap().insert(room_id.to_owned());
+        if room.client().sync_applied().borrow().settled()
+            && self.unsettled.lock().unwrap().remove(room_id)
+        {
+            let _ = self.again.send(room_id.to_owned());
+        }
+    }
+
+    /// The rooms to count again now that every sync is applied whole
+    /// (`count_once_settled`).
+    fn take_unsettled(&self) -> Vec<OwnedRoomId> {
+        std::mem::take(&mut *self.unsettled.lock().unwrap())
+            .into_iter()
+            .collect()
     }
 
     /// Whether the book keeps records (`strict`).
@@ -2223,7 +2259,11 @@ impl Book {
             // A sync whose events the event cache missed in part: the room
             // infos are ahead of the events until the SDK gives them to it
             // again. What was published stays; nothing is said before.
+            #[cfg(test)]
+            self.skipped_unsettled
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             drop(applied);
+            self.count_once_settled(room);
             return match self.published(room.room_id()) {
                 Some(counting) => counting,
                 None => Counting::pending(kind_now().await, rules),
@@ -3679,6 +3719,25 @@ pub(super) async fn drive(
             }
         })
     };
+    // Every sync applied whole again, after one applied in part: the rooms
+    // whose count it stopped are counted now (`Book::count_once_settled`).
+    let recovered = stream::unfold(
+        (client.sync_applied(), book.clone()),
+        |(mut rx, book)| async move {
+            loop {
+                rx.changed().await.ok()?;
+                if !rx.borrow_and_update().settled() {
+                    continue;
+                }
+                let rooms = book.take_unsettled();
+                if !rooms.is_empty() {
+                    let wakes = stream::iter(rooms.into_iter().map(Wake::Room));
+                    return Some((wakes, (rx, book)));
+                }
+            }
+        },
+    )
+    .flatten();
     let sampled = received(book.samples.arrived());
     let attributed = received(book.highlights.arrived());
     let again = received(book.again.subscribe());
@@ -3718,6 +3777,7 @@ pub(super) async fn drive(
     let wakes: Vec<BoxStream<Wake>> = vec![
         boxed(stream::once(settle)),
         boxed(synced),
+        boxed(recovered),
         boxed(notable),
         boxed(events),
         boxed(sampled),
