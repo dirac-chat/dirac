@@ -311,8 +311,20 @@ struct State {
     /// yet arrived, keyed by event type. Guards against an older in-flight sync
     /// response temporarily reverting a just-confirmed write.
     pending: HashMap<String, Pending>,
+    /// Writes of this device sent and not answered yet, keyed by event type:
+    /// what a sync brought for that key meanwhile is kept for the answer.
+    in_flight: HashMap<String, InFlight>,
     /// Counts this device's writes.
     writes: u64,
+}
+
+/// A write of this device on its way: numbered before it is sent.
+#[derive(Clone, Debug)]
+struct InFlight {
+    write: u64,
+    /// The last a sync brought for its key while it was on its way, the
+    /// same value or not.
+    synced: Option<ParsedEntry>,
 }
 
 /// Account-owned blocked-mentions state, kept current by sync and local writes.
@@ -337,6 +349,7 @@ impl BlockedMentionsStore {
             state: Mutex::new(State {
                 users: initial,
                 pending: HashMap::new(),
+                in_flight: HashMap::new(),
                 writes: 0,
             }),
             write_lock: AsyncMutex::new(()),
@@ -366,6 +379,9 @@ impl BlockedMentionsStore {
             return Ok(false);
         };
         let mut state = self.state.lock().unwrap();
+        if let Some(in_flight) = state.in_flight.get_mut(event_type) {
+            in_flight.synced = Some(entry.clone());
+        }
         if let Some(pending) = state.pending.get(event_type).copied() {
             if entry.blocked() == pending.blocked {
                 state.pending.remove(event_type);
@@ -451,18 +467,85 @@ impl BlockedMentionsStore {
         self.publish(&state);
     }
 
-    /// Records a write confirmed by the homeserver.
-    fn record_confirmed(&self, event_type: String, user_id: String, blocked: bool) {
+    /// Numbers a write of this device before it is sent; nothing is
+    /// published until the homeserver confirms it (`finish_write`).
+    fn begin_write(&self, event_type: &str) -> u64 {
         let mut state = self.state.lock().unwrap();
         state.writes += 1;
         let write = state.writes;
-        state.pending.insert(event_type, Pending { blocked, write });
+        state.in_flight.insert(
+            event_type.to_owned(),
+            InFlight {
+                write,
+                synced: None,
+            },
+        );
+        write
+    }
+
+    /// The write was refused or never answered: what syncs brought
+    /// meanwhile holds, as they applied it.
+    fn abandon_write(&self, event_type: &str, write: u64) {
+        let mut state = self.state.lock().unwrap();
+        if state.in_flight.get(event_type).map(|f| f.write) == Some(write) {
+            state.in_flight.remove(event_type);
+        }
+    }
+
+    /// Records a write the homeserver confirmed. A sync that brought the
+    /// same value while it was on its way was its echo; one that brought
+    /// the opposite may be older or another device's later write, and is
+    /// returned as the conflict to settle (`settle_conflict`).
+    fn finish_write(
+        &self,
+        event_type: String,
+        user_id: String,
+        blocked: bool,
+        write: u64,
+    ) -> Option<Conflict> {
+        let mut state = self.state.lock().unwrap();
+        let synced = match state.in_flight.get(&event_type) {
+            Some(in_flight) if in_flight.write == write => {
+                state.in_flight.remove(&event_type).and_then(|f| f.synced)
+            }
+            _ => None,
+        };
         if blocked {
             state.users.insert(user_id);
         } else {
             state.users.remove(&user_id);
         }
+        let conflict = match synced {
+            Some(entry) if entry.blocked() == blocked => {
+                // Its echo came first: nothing more to wait for.
+                state.pending.remove(&event_type);
+                None
+            }
+            Some(entry) => {
+                state
+                    .pending
+                    .insert(event_type.clone(), Pending { blocked, write });
+                Some(Conflict {
+                    event_type,
+                    write,
+                    synced: entry,
+                })
+            }
+            None => {
+                state.pending.insert(event_type, Pending { blocked, write });
+                None
+            }
+        };
         self.publish(&state);
+        conflict
+    }
+
+    /// Records a write confirmed by the homeserver, sent with nothing on
+    /// its way meanwhile.
+    #[cfg(test)]
+    fn record_confirmed(&self, event_type: String, user_id: String, blocked: bool) {
+        let write = self.begin_write(&event_type);
+        let _ = self.finish_write(event_type, user_id, blocked, write);
     }
 }
 
@@ -616,7 +699,10 @@ impl Active {
     /// `{"user_id": ..., "blocked": true|false}` to the homeserver's global
     /// account data. Fails without changing local state if the homeserver
     /// cannot be reached or refuses the write.
-    pub(super) async fn set_blocked_mention(&self, params: SetBlockedMentionParams) -> Result<()> {
+    pub(super) async fn set_blocked_mention(
+        self: &Arc<Self>,
+        params: SetBlockedMentionParams,
+    ) -> Result<()> {
         let trimmed = params.user_id.trim();
         let user_id = OwnedUserId::try_from(trimmed)
             .map_err(|_| BackendError::bad_request(format!("not a Matrix user ID: {trimmed}")))?;
@@ -641,21 +727,33 @@ impl Active {
         let raw_content =
             serde_json::value::to_raw_value(&content_value).context("blocked mention content")?;
 
-        self.client
+        // Numbered before it goes out: a sync for this key while it is on
+        // its way is kept for its answer.
+        let write = self.blocked_mentions.begin_write(&event_type);
+        if let Err(error) = self
+            .client
             .account()
             .set_account_data_raw(
                 GlobalAccountDataEventType::from(event_type.as_str()),
                 Raw::from_json(raw_content),
             )
             .await
-            .context("saving blocked mentions setting")?;
+        {
+            self.blocked_mentions.abandon_write(&event_type, write);
+            return Err(error).context("saving blocked mentions setting");
+        }
 
-        self.blocked_mentions.record_confirmed(
+        let conflict = self.blocked_mentions.finish_write(
             event_type.clone(),
             user_id.to_string(),
             params.blocked,
+            write,
         );
         self.publish_blocked_mentions();
+        if let Some(conflict) = conflict {
+            let active = self.clone();
+            spawn(async move { active.settle_conflict(conflict).await });
+        }
         let _ = self
             .account_data_written
             .send((None, event_type, content_value));
@@ -809,6 +907,55 @@ mod tests {
 
     fn entry(blocked: bool) -> Value {
         json!({ "user_id": "@spammer:example.org", "blocked": blocked })
+    }
+
+    /// Another device undid this device's block, and the sync saying so
+    /// came while the block's own write was on its way: the answer of the
+    /// write does not wait for an echo that will never come, it asks what
+    /// holds; and a write whose echo came first waits for nothing.
+    #[test]
+    fn a_sync_while_the_write_is_on_its_way_is_kept_for_its_answer() {
+        let user = "@spammer:example.org".to_owned();
+        let store = BlockedMentionsStore::new(BTreeSet::new());
+        let key = event_type_for(&user);
+        let write = store.begin_write(&key);
+        // Nothing published before the homeserver answers.
+        assert!(!store.current().contains(&user));
+        assert_eq!(store.apply_sync(&key, &entry(true)), Ok(true));
+        assert_eq!(store.apply_sync(&key, &entry(false)), Ok(true));
+        let conflict = store
+            .finish_write(key.clone(), user.clone(), true, write)
+            .expect("the opposite sync is asked about");
+        assert!(store.unsettled(&conflict));
+        // The homeserver says the other device's unblock holds.
+        assert!(store.apply_authoritative(
+            &conflict,
+            Some(ParsedEntry::Known {
+                user_id: user.clone(),
+                blocked: false,
+            })
+        ));
+        assert!(!store.current().contains(&user));
+
+        // The echo first, then the answer: settled, and a later unblock
+        // from elsewhere applies at once.
+        let write = store.begin_write(&key);
+        assert_eq!(store.apply_sync(&key, &entry(true)), Ok(true));
+        assert!(
+            store
+                .finish_write(key.clone(), user.clone(), true, write)
+                .is_none()
+        );
+        assert!(store.current().contains(&user));
+        assert_eq!(store.apply_sync(&key, &entry(false)), Ok(true));
+        assert!(!store.current().contains(&user));
+
+        // A write refused: what the sync brought holds.
+        let write = store.begin_write(&key);
+        assert_eq!(store.apply_sync(&key, &entry(true)), Ok(true));
+        store.abandon_write(&key, write);
+        assert!(store.current().contains(&user));
+        assert_eq!(store.apply_sync(&key, &entry(false)), Ok(true));
     }
 
     #[test]
