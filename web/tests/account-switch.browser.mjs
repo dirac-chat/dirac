@@ -1193,6 +1193,17 @@ const run = async (context, page) => {
     await until(() => open(a, { kind: 'home' }));
     await tile.waitFor(PATIENCE);
     assert.ok(await shownTile(), 'the pin was lost switching back');
+    // It is the account's: another device of it sees the pin, and what that
+    // device pins and unpins shows here.
+    const PINS = 'chat.dirac.pinned_spaces';
+    const accountPins = async () => (await b.me.getAccountData(PINS)).room_ids;
+    await until(async () => assert.deepEqual(await accountPins(), [b.space]));
+    await b.me.setAccountData(PINS, { room_ids: [] });
+    await until(async () =>
+      assert.equal(await shownTile(), false, 'unpinned elsewhere, it stayed')
+    );
+    await b.me.setAccountData(PINS, { room_ids: [b.space] });
+    await until(async () => assert.ok(await shownTile(), 'pinned elsewhere, it did not show'));
     await tile.click({ button: 'right' });
     await pinEntry('Unpin').click(PATIENCE);
     await page.waitForFunction(
@@ -1204,10 +1215,13 @@ const run = async (context, page) => {
       PATIENCE
     );
     assert.equal(await shownTile(), false, 'the unpinned space stayed on the collapsed group');
+    await until(async () => assert.deepEqual(await accountPins(), []));
     await toggle.click();
     await tile.waitFor(PATIENCE);
     assert.ok(await shownTile());
-    console.log('pinned space: stays collapsed, after a reload and a switch; unpinned, goes');
+    console.log(
+      'pinned space: stays collapsed, after a reload and a switch, on every device; unpinned, goes'
+    );
 
     // The space that is open stays on its collapsed account, the same tile
     // with its selected mark, also after a reload; it goes once Home is

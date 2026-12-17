@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Spaces pinned to the rail are now kept in your account, so they are pinned on every device. Spaces you had already pinned on a device are added to the account's.
+
 ## [v2.0.0-alpha.9] - 2026-12-17
 
 - The rail has no buttons at its bottom any more: Settings sits alone at its top, above your accounts, with the update button under it when the web client has a new version. Find a room is a bar over the room list (Ctrl K, or Cmd K on a Mac, still opens it), and Message Search is in the Home list after Invites, as it is in every space.

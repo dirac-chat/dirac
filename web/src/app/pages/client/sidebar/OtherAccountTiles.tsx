@@ -135,7 +135,7 @@ type MenuEntryProps = {
 };
 
 /**
- * Pin keeps a space on the rail while its account is collapsed, on this
+ * Pin keeps a space on the rail while its account is collapsed, on every
  * device; Unpin lets it collapse with the rest.
  */
 export function PinMenuItem({ pinned, size, onClick }: MenuEntryProps & { pinned: boolean }) {

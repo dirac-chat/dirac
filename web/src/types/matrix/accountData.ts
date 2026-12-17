@@ -6,6 +6,7 @@ export enum AccountDataEvent {
   CinnySpaces = 'in.cinny.spaces',
 
   DiracPinnedRooms = 'chat.dirac.pinned_rooms',
+  DiracPinnedSpaces = 'chat.dirac.pinned_spaces',
   DiracHiddenMedia = 'chat.dirac.hidden_media',
   DiracRoomNotifications = 'chat.dirac.room_notifications',
 
@@ -25,6 +26,11 @@ export enum AccountDataEvent {
 export type MDirectContent = Record<string, string[]>;
 
 export type DiracPinnedRoomsContent = {
+  room_ids?: string[];
+};
+
+export type DiracPinnedSpacesContent = {
+  // The spaces kept on the rail while the account's group is collapsed.
   room_ids?: string[];
 };
 

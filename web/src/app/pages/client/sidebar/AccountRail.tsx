@@ -62,7 +62,7 @@ import { CreateTab } from './CreateTab';
 import { AccountShieldMark, UnverifiedTab } from './UnverifiedTab';
 import { AccountOverview, accountOverview, keptSpacesOf } from './accountOverview';
 import { RailGroupProvider, RailSlot } from './RailSlot';
-import { readRailPins, writeRailPins } from '../../../state/railPins';
+import { useRailPins } from '../../../hooks/useRailPins';
 import {
   OtherFolder,
   OtherSpaceTile,
@@ -193,23 +193,6 @@ const useStandIns = (kept: readonly string[]): ReadonlySet<string> => {
     ever.current = new Set([...ever.current, ...kept]);
   }
   return ever.current;
-};
-
-/** The spaces of an account pinned to its group on this device. */
-const useRailPins = (account: string) => {
-  const [pins, setPins] = useState(() => readRailPins(account));
-  const togglePin = useCallback(
-    (spaceId: string) =>
-      setPins((current) => {
-        const next = new Set(current);
-        if (next.has(spaceId)) next.delete(spaceId);
-        else next.add(spaceId);
-        writeRailPins(account, next);
-        return next;
-      }),
-    [account]
-  );
-  return { pins, togglePin };
 };
 
 /**
