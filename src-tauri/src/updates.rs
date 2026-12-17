@@ -109,7 +109,7 @@ fn told_to_test(name: &str) -> Option<String> {
 pub(crate) fn start(app: &AppHandle) {
     #[cfg(windows)]
     let failed = {
-        update_window::tidy();
+        update_window::tidy(&app.package_info().version.to_string());
         std::env::args_os().any(|arg| arg == update_window::UPDATE_FAILED)
     };
     if !supported(app) {
@@ -417,6 +417,8 @@ async fn offer(app: &AppHandle, manner: Manner) {
         update,
         #[cfg(windows)]
         window: None,
+        install_failed: false,
+        restart_after_tell: false,
     };
     match update::install(&mut steps, cfg!(target_os = "windows")).await {
         Ok(update::Outcome::InstalledForNextStart) => change(app, Checks::installed),
@@ -443,6 +445,9 @@ async fn offer(app: &AppHandle, manner: Manner) {
             )
             .await;
             closed(app);
+            if steps.restart_after_tell {
+                app.restart();
+            }
         }
     }
 }
@@ -503,6 +508,10 @@ struct AppUpdate {
     /// What the user sees of the update from Install on (Windows).
     #[cfg(windows)]
     window: Option<update_window::Window>,
+    /// Set when `install` fails after `end` already stopped the backend: the
+    /// restart waits until the user has been told why.
+    install_failed: bool,
+    restart_after_tell: bool,
 }
 
 impl update::Steps for AppUpdate {
@@ -511,7 +520,14 @@ impl update::Steps for AppUpdate {
     async fn download(&mut self) -> Result<Vec<u8>, Self::Error> {
         #[cfg(windows)]
         {
-            self.window = update_window::Window::open(&self.app, &self.update.version);
+            let app = self.app.clone();
+            let version = self.update.version.clone();
+            self.window = tauri::async_runtime::spawn_blocking(move || {
+                update_window::Window::open(&app, &version)
+            })
+            .await
+            .ok()
+            .flatten();
             let window = &mut self.window;
             let mut done = 0u64;
             // Checks the signature too.
@@ -588,26 +604,47 @@ impl update::Steps for AppUpdate {
             // goes the updater's own way.
             if bytes.starts_with(b"MZ") {
                 use update_window::InstallError;
-                return match window.install(&self.update.version, &bytes) {
+                match window.install(&self.update.version, &bytes) {
                     // As the updater's own run of the installer does.
                     Ok(()) => std::process::exit(0),
-                    Err(InstallError::Write(error)) => Err(Error::Io(error)),
-                    Err(InstallError::Refused) => Err(Error::AuthenticationFailed),
-                    Err(InstallError::WindowGone) => Err(Error::Io(std::io::Error::other(
-                        "The update window closed before the installation, so nothing was \
-                         installed.",
-                    ))),
-                    Err(InstallError::NotStarted(code)) => Err(Error::Io(std::io::Error::other(
-                        format!("The installer could not be started (Windows error {code})."),
-                    ))),
-                };
+                    Err(InstallError::Passive) => {
+                        self.window = None;
+                    }
+                    Err(error) => {
+                        self.window = None;
+                        self.install_failed = true;
+                        return Err(match error {
+                            InstallError::Write(error) => Error::Io(error),
+                            InstallError::Refused => Error::AuthenticationFailed,
+                            InstallError::WindowGone => Error::Io(std::io::Error::other(
+                                "The update window closed before the installation, so nothing was \
+                                 installed.",
+                            )),
+                            InstallError::NotStarted(code) => {
+                                Error::Io(std::io::Error::other(format!(
+                                    "The installer could not be started (Windows error {code})."
+                                )))
+                            }
+                            InstallError::Passive => unreachable!(),
+                        });
+                    }
+                }
+            } else {
+                self.window = None;
             }
-            self.window = None;
         }
-        self.update.install(bytes)
+        let result = self.update.install(bytes);
+        if result.is_err() {
+            self.install_failed = true;
+        }
+        result
     }
 
     fn restart(&mut self) {
+        if self.install_failed {
+            self.restart_after_tell = true;
+            return;
+        }
         self.app.restart();
     }
 }

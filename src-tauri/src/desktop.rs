@@ -876,6 +876,15 @@ pub fn page_load<R: tauri::Runtime>(
     {
         let _ = webview.eval("void navigator.mediaDevices");
     }
+    // Tells the update window (if one is waiting on this start) that the
+    // app's own page is up, not the initial `about:blank`.
+    #[cfg(windows)]
+    if payload.event() == tauri::webview::PageLoadEvent::Finished
+        && webview.label() == MAIN_WINDOW_LABEL
+        && crate::media_permission::is_app_address(webview, payload.url().as_str())
+    {
+        crate::update_window::signal_started();
+    }
 }
 
 /// The main window's page went: so did its call frames (macOS).

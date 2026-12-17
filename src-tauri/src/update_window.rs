@@ -1,24 +1,40 @@
 //! The update window (src/bin/dirac-update.rs) from the app's side, on
 //! Windows: from the user's Install on, it stands for the app. The app
-//! starts it, tells it how the download goes, and hands it the installer,
-//! which it runs silently; the app then ends. Where the program is missing
-//! (a build without it), the update installs as before, through the
-//! updater's own installer run.
+//! starts it, waits until it reports ready while holding the installation
+//! lock, tells it how the download goes, and hands it the installer, which
+//! it runs silently; the app ends only once the window confirms `started`.
+//! Where the program is missing, does not report ready in time, or asks for
+//! passive installation, the update installs through the updater's own
+//! passive installer run.
 
 use std::{
     io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use tauri::AppHandle;
 use windows::{
-    core::HSTRING,
+    core::{w, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{HWND, RECT},
-        Storage::FileSystem::GetDiskFreeSpaceExW,
+        Foundation::{CloseHandle, HANDLE, HWND, RECT},
+        Storage::FileSystem::{
+            CreateFileW, GetDiskFreeSpaceExW, DELETE, FILE_FLAG_DELETE_ON_CLOSE,
+            FILE_GENERIC_WRITE, FILE_SHARE_MODE, OPEN_ALWAYS,
+        },
+        System::{
+            Registry::{
+                RegCloseKey, RegDeleteValueW, RegFlushKey, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER,
+                KEY_QUERY_VALUE, KEY_SET_VALUE,
+            },
+            Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE},
+        },
         UI::WindowsAndMessaging::{AllowSetForegroundWindow, GetWindowRect},
     },
 };
@@ -26,18 +42,94 @@ use windows::{
 use crate::{appearance, desktop};
 
 const PROGRAM: &str = "dirac-update.exe";
-/// Where the installer's hook moves the running program aside.
-const OLD_PROGRAM: &str = "dirac-update.exe.old";
+/// Where the running helper moves itself aside before launching the installer.
+const OLD_PROGRAM: &str = "dirac-update.old.exe";
+/// Legacy name used by an earlier helper before `.old.exe`.
+const LEGACY_OLD_PROGRAM: &str = "dirac-update.exe.old";
+/// Exclusive lock held by an active helper or repair run.
+const LOCK_FILE: &str = "dirac-update.lock";
+/// Written by NSIS_HOOK_POSTINSTALL once every file and registry entry is in place.
+const DONE_FILE: &str = "dirac-update.done";
+/// Named event signaled once the main window has loaded Dirac's own page.
+const STARTED_EVENT: PCWSTR = w!("Local\\Dirac-started");
+const RUN_ONCE: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce");
+const REPAIR_VALUES: [PCWSTR; 3] = [
+    w!("!Dirac update"),
+    w!("!Dirac update retry"),
+    w!("Dirac update"),
+];
 /// Told by the update window to the app it starts after a failed install.
 pub(crate) const UPDATE_FAILED: &str = "--update-failed";
 /// Windows' code for "the user said no", here to the administrator's prompt.
 const CANCELLED: u32 = 1223;
+/// How long the helper has to open its window and take the installation lock.
+const READY_WAIT: Duration = Duration::from_secs(5);
+/// How long the helper has to prepare recovery and start the installer.
+const INSTALL_HANDOFF_WAIT: Duration = Duration::from_secs(60);
+
+struct InstallLock(HANDLE);
+
+impl Drop for InstallLock {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+fn acquire_lock(folder: &Path) -> Option<InstallLock> {
+    let path = HSTRING::from(folder.join(LOCK_FILE).as_path());
+    let handle = unsafe {
+        CreateFileW(
+            &path,
+            FILE_GENERIC_WRITE.0 | DELETE.0,
+            FILE_SHARE_MODE(0),
+            None,
+            OPEN_ALWAYS,
+            FILE_FLAG_DELETE_ON_CLOSE,
+            None,
+        )
+    }
+    .ok()?;
+    Some(InstallLock(handle))
+}
+
+/// Tells a waiting update window that this instance's page is up.
+pub(crate) fn signal_started() {
+    static SIGNALED: AtomicBool = AtomicBool::new(false);
+    if SIGNALED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Ok(event) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, STARTED_EVENT) } {
+        let _ = unsafe { SetEvent(event) };
+        let _ = unsafe { CloseHandle(event) };
+    }
+}
+
+fn forget_repair() {
+    let mut key = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            RUN_ONCE,
+            None,
+            KEY_SET_VALUE | KEY_QUERY_VALUE,
+            &mut key,
+        )
+    }
+    .is_ok()
+    {
+        for name in REPAIR_VALUES {
+            let _ = unsafe { RegDeleteValueW(key, name) };
+        }
+        let _ = unsafe { RegFlushKey(key) };
+        let _ = unsafe { RegCloseKey(key) };
+    }
+}
 
 pub(crate) struct Window {
     app: AppHandle,
     child: Child,
     input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    answers: Receiver<String>,
     /// What was told last of the download, and when.
     told: Option<(u64, Instant)>,
     ended: bool,
@@ -48,27 +140,44 @@ fn program() -> Option<PathBuf> {
     program.is_file().then_some(program)
 }
 
-/// Removes what an earlier update left beside the app. A folder only an
-/// administrator may change keeps it until the next installer removes it.
-pub(crate) fn tidy() {
-    if let Some(folder) = std::env::current_exe()
+/// Removes what an earlier completed update left beside the app. Does nothing
+/// while an update helper or repair run holds `dirac-update.lock`.
+pub(crate) fn tidy(app_version: &str) {
+    let Some(folder) = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.parent()?.to_owned()))
+    else {
+        return;
+    };
+    let Some(_lock) = acquire_lock(&folder) else {
+        return;
+    };
+    let helper = folder.join(PROGRAM);
+    let old = folder.join(OLD_PROGRAM);
+    let legacy = folder.join(LEGACY_OLD_PROGRAM);
+    if helper.is_file() {
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::remove_file(&legacy);
+    } else if old.is_file() {
+        let _ = std::fs::rename(&old, &helper);
+        let _ = std::fs::remove_file(&legacy);
+    } else if legacy.is_file() {
+        let _ = std::fs::rename(&legacy, &helper);
+    }
+    // Only clean up backup/repair state when the installer's completion mark
+    // confirms this version finished installing (for example, if the helper
+    // was killed after launching the installer). An unfinished install without
+    // a mark stays untouched for `--repair`.
+    let done = folder.join(DONE_FILE);
+    if std::fs::read_to_string(&done)
+        .ok()
+        .is_some_and(|text| !text.trim().is_empty() && text.trim() == app_version)
     {
-        if let Some(aside) = aside_program() {
-            if aside.0.is_file() {
-                let _ = std::fs::remove_file(&aside.1);
-            }
+        if let Some((_, aside)) = aside_program() {
+            let _ = std::fs::remove_file(aside);
         }
-        let old = folder.join(OLD_PROGRAM);
-        // An installer that stopped before it copied anything (it could not
-        // close the app, say) has renamed the program and put none in its
-        // place: the old one is the one to keep.
-        if folder.join(PROGRAM).is_file() {
-            let _ = std::fs::remove_file(old);
-        } else if old.is_file() {
-            let _ = std::fs::rename(old, folder.join(PROGRAM));
-        }
+        let _ = std::fs::remove_file(&done);
+        forget_repair();
     }
     // An installer whose window was ended before it could clean up after
     // itself leaves its folder behind.
@@ -81,7 +190,7 @@ pub(crate) fn tidy() {
     }
 }
 
-/// The app's program and where the update window sets it aside while the
+/// The app's program and where the update window backs it up while the
 /// installer runs (see dirac-update.rs).
 fn aside_program() -> Option<(PathBuf, PathBuf)> {
     let program = std::env::current_exe().ok()?;
@@ -160,8 +269,10 @@ fn remove_left_installer(folder: &std::path::Path) -> std::io::Result<()> {
 }
 
 impl Window {
-    /// Opens it over the main window, or in the middle of the screen while
-    /// the window is away, and takes the main window off the screen.
+    /// Opens the helper over the main window (or in the middle of the screen
+    /// while the window is away), waits up to 5 seconds for `ready`, and only
+    /// then takes the main window off the screen. Returns `None` if the helper
+    /// is missing, fails to start, or does not report `ready` in time.
     pub(crate) fn open(app: &AppHandle, version: &str) -> Option<Self> {
         let program = program()?;
         let app_path = std::env::current_exe().ok()?;
@@ -197,22 +308,29 @@ impl Window {
             .ok()?;
         let _ = unsafe { AllowSetForegroundWindow(child.id()) };
         let input = child.stdin.take()?;
-        let output = BufReader::new(child.stdout.take()?);
-        let window = Self {
+        let stdout = child.stdout.take()?;
+        let (tx, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if tx.send(line.trim().to_owned()).is_err() {
+                    break;
+                }
+            }
+        });
+        if !matches!(answers.recv_timeout(READY_WAIT), Ok(ref line) if line == "ready") {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        let _ = desktop::step_aside_for_update(app);
+        Some(Self {
             app: app.clone(),
             child,
             input,
-            output,
+            answers,
             told: None,
             ended: false,
-        };
-        // Its own window is up a moment later; the main one goes then.
-        let aside = app.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(250)).await;
-            let _ = desktop::step_aside_for_update(&aside);
-        });
-        Some(window)
+        })
     }
 
     fn say(&mut self, line: &str) {
@@ -268,10 +386,12 @@ impl Window {
     }
 
     /// Writes the installer beside nothing of the app's, and has the window
-    /// run it. Once it runs, the app must end. The Windows error code when it
-    /// does not run; the file is then removed.
+    /// run it. Only `Ok(())` (on an explicit `started` reply) lets the app
+    /// exit. Any EOF, timeout or failure leaves the app running to report it,
+    /// and `Passive` hands off to the updater's own passive installer.
     pub(crate) fn install(&mut self, version: &str, bytes: &[u8]) -> Result<(), InstallError> {
         if self.gone() {
+            let _ = desktop::surface_main_window(&self.app);
             return Err(InstallError::WindowGone);
         }
         // A full disk would stop the installer halfway: better not begin.
@@ -291,53 +411,41 @@ impl Window {
             .map_err(InstallError::Write)?;
         let _ = unsafe { AllowSetForegroundWindow(self.child.id()) };
         self.say(&format!("install {}", installer.display()));
-        let answer = self.answer();
-        if answer.as_deref() == Some("started") {
-            self.ended = true;
-            return Ok(());
-        }
-        if answer.is_none() {
-            // The window ended before it answered: it may have started the
-            // installer first. A running installer cannot be deleted, and
-            // then the app must end for it, as for "started": the installer
-            // starts the new version itself.
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            if installer.is_file() && std::fs::remove_file(&installer).is_err() {
+        match self.answers.recv_timeout(INSTALL_HANDOFF_WAIT) {
+            Ok(answer) if answer == "started" => {
                 self.ended = true;
-                return Ok(());
+                Ok(())
             }
-            remove(&installer);
-            // It may have set the program aside before it ended.
-            if let Some((program, aside)) = aside_program() {
-                if !program.is_file() && aside.is_file() {
-                    let _ = std::fs::rename(aside, program);
-                }
+            Ok(answer) if answer == "passive" => {
+                remove(&installer);
+                self.ended = true;
+                wait_child_exit(&mut self.child, Duration::from_secs(2));
+                let _ = desktop::surface_main_window(&self.app);
+                Err(InstallError::Passive)
             }
-            return Err(InstallError::WindowGone);
+            Ok(answer) => {
+                remove(&installer);
+                let code = answer
+                    .strip_prefix("failed ")
+                    .and_then(|code| code.trim().parse().ok())
+                    .unwrap_or(0);
+                Err(if code == CANCELLED {
+                    InstallError::Refused
+                } else {
+                    InstallError::NotStarted(code)
+                })
+            }
+            Err(_) => {
+                remove(&installer);
+                self.ended = true;
+                let _ = desktop::surface_main_window(&self.app);
+                Err(InstallError::WindowGone)
+            }
         }
-        remove(&installer);
-        let code = answer
-            .as_deref()
-            .and_then(|answer| answer.strip_prefix("failed "))
-            .and_then(|code| code.trim().parse().ok())
-            .unwrap_or(0);
-        Err(if code == CANCELLED {
-            InstallError::Refused
-        } else {
-            InstallError::NotStarted(code)
-        })
     }
 
     fn gone(&mut self) -> bool {
         !matches!(self.child.try_wait(), Ok(None))
-    }
-
-    fn answer(&mut self) -> Option<String> {
-        let mut line = String::new();
-        match self.output.read_line(&mut line) {
-            Ok(0) | Err(_) => None,
-            Ok(_) => Some(line.trim().to_owned()),
-        }
     }
 }
 
@@ -345,6 +453,18 @@ impl Drop for Window {
     fn drop(&mut self) {
         self.end();
     }
+}
+
+fn wait_child_exit(child: &mut Child, limit: Duration) {
+    let began = Instant::now();
+    while began.elapsed() < limit {
+        if !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn remove(installer: &Path) {
@@ -361,6 +481,8 @@ pub(crate) enum InstallError {
     /// The user did not allow it, at Windows' prompt for an administrator.
     Refused,
     NotStarted(u32),
-    /// The update window ended before the installer ran.
+    /// The update window ended or stopped answering before confirming `started`.
     WindowGone,
+    /// The helper could not prepare safe recovery and asked for passive install.
+    Passive,
 }

@@ -642,3 +642,31 @@ test("Windows is signed inside out, and the updater's signature comes last", () 
   // The unsigned files are not among what is assembled into the release.
   assert.ok(jobs(workflow('release')).get('assemble').includes("pattern: '{desktop-*,android,notes}'"));
 });
+
+test('Windows release checks installer contents even without signing credentials', { skip: process.platform === 'win32' }, (t) => {
+  const step = desktopSteps().find((s) => s.startsWith('name: Check Windows installer contents\n'));
+  assert.ok(step, 'missing Check Windows installer contents step');
+  assert.match(step, /^        if: matrix\.name == 'windows'$/m);
+  const script = shellStep(jobs(workflow('release')).get('desktop'), 'Check Windows installer contents');
+  const runWith = (entries) => {
+    const cwd = scratch(t);
+    const bin = join(cwd, 'bin');
+    mkdirSync(bin);
+    mkdirSync(join(cwd, 'src-tauri/target/release/bundle/nsis'), { recursive: true });
+    writeFileSync(join(cwd, 'src-tauri/target/release/bundle/nsis/Dirac_x64-setup.exe'), '');
+    writeFileSync(
+      join(bin, '7z'),
+      `#!/bin/sh\nprintf '%s\\n' ${entries.map((e) => `'Path = ${e}'`).join(' ')}\n`,
+      { mode: 0o755 }
+    );
+    return spawnSync('bash', ['-eo', 'pipefail', '-c', script], {
+      cwd,
+      encoding: 'utf8',
+      env: { ...process.env, PATH: [bin, process.env.PATH].join(delimiter) },
+    });
+  };
+  assert.equal(runWith(['Dirac.exe', 'dirac-thumbnails.exe', 'dirac-update.exe']).status, 0);
+  const missing = runWith(['Dirac.exe', 'dirac-thumbnails.exe']);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stdout, /does not contain dirac-update\.exe/);
+});

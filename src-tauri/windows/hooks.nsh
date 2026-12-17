@@ -25,17 +25,39 @@
 !macroend
 
 ; The update window (dirac-update.exe) runs from here while it installs this,
-; and a running program cannot be replaced: it is moved aside first, which
-; Windows allows, and the next start of the app or the next installer
-; removes it.
+; and a running program cannot be replaced. The current helper moves itself to
+; `dirac-update.old.exe` before starting this installer, so this leaves that
+; running copy alone and only moves `dirac-update.exe` aside when an older
+; helper did not. Any stale completion mark is cleared before copying files.
 !macro NSIS_HOOK_PREINSTALL
+  Delete "$INSTDIR\dirac-update.done"
   Delete "$INSTDIR\dirac-update.exe.old"
-  ${If} ${FileExists} "$INSTDIR\dirac-update.exe"
-    Rename "$INSTDIR\dirac-update.exe" "$INSTDIR\dirac-update.exe.old"
+  Delete "$INSTDIR\dirac-update.old.exe"
+  ${IfNot} ${FileExists} "$INSTDIR\dirac-update.old.exe"
+    ${If} ${FileExists} "$INSTDIR\dirac-update.exe"
+      Rename "$INSTDIR\dirac-update.exe" "$INSTDIR\dirac-update.old.exe"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+; Written only after every file, registry entry and shortcut is in place, so
+; recovery knows whether an interrupted update finished or stopped halfway.
+!macro NSIS_HOOK_POSTINSTALL
+  ${If} $UpdateMode = 1
+    ClearErrors
+    FileOpen $R9 "$INSTDIR\dirac-update.done" w
+    ${IfNot} ${Errors}
+      FileWrite $R9 "${VERSION}"
+      System::Call 'kernel32::FlushFileBuffers(p $R9)'
+      FileClose $R9
+    ${EndIf}
   ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
   Delete "$INSTDIR\dirac-update.exe.old"
+  Delete "$INSTDIR\dirac-update.old.exe"
+  Delete "$INSTDIR\dirac-update.lock"
+  Delete "$INSTDIR\dirac-update.done"
   Delete "$INSTDIR\${MAINBINARYNAME}.exe.prev"
 !macroend

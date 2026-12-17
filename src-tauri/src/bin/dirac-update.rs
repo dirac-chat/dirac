@@ -2,29 +2,146 @@
 //! version's start: one small window of Dirac's own (the logo, a line of
 //! text, a progress bar), never a window of the installer.
 //!
-//! The app starts this program when the user chooses Install, and tells it
-//! on its standard input how the download goes (`got <bytes> <total>`), to
-//! step aside while the app asks a question (`hide`, `show`), to end
-//! (`end`), or to install (`install <installer>`). It answers `started`
-//! once the installer runs, and the app then ends, or `failed <code>` when
-//! the installer could not be started, and the app goes on.
+//! The app starts this program when the user chooses Install, waits for
+//! `ready` (sent once the window is up and `dirac-update.lock` is held), and
+//! tells it on its standard input how the download goes (`got <bytes> <total>`),
+//! to step aside while the app asks a question (`hide`, `show`), to end
+//! (`end`), or to install (`install <installer>`). On `install` it verifies
+//! the registered install folder, copies `Dirac.exe` to `Dirac.exe.prev`,
+//! registers and flushes `RunOnce` (`--repair`), and starts the installer: it
+//! answers `started` once the installer runs (and the app then ends), `passive`
+//! if safe recovery cannot be prepared (and the app runs the updater's passive
+//! install), or `failed <code>` when the installer could not be started.
 //!
-//! It runs from the installed folder. The installer cannot replace a running
-//! program, so the installer's hook (windows/hooks.nsh) first moves this one
-//! aside, to `dirac-update.exe.old`, which the next start of the app or the
-//! next installer removes.
+//! Before launching the installer it moves itself aside to `dirac-update.old.exe`
+//! and copies itself back to `dirac-update.exe`, so the installer can write the
+//! new `dirac-update.exe` while `dirac-update.old.exe` stays intact for recovery.
 //!
 //! Once the installer runs, this program alone answers for what follows:
-//! - the installer ends well: the installer starts the new version (`/R`);
-//!   this program waits for its window, starts it itself when it does not
-//!   come, and then ends;
-//! - the installer fails or does not end in time: the version that is there
-//!   is started with `--update-failed`, and says so;
-//! - nothing comes: the window says so, with a button that closes it.
+//! - the installer ends with exit 0 and `NSIS_HOOK_POSTINSTALL` wrote
+//!   `dirac-update.done`: waits for the new app's `Local\Dirac-started` event
+//!   (or 60 s of it running), then removes the backup, mark, and `RunOnce`;
+//! - the installer fails, times out, leaves no completion mark, or the new app
+//!   does not start: replaces `Dirac.exe` from `Dirac.exe.prev` in one step
+//!   (`MoveFileExW`), starts the old app with `--update-failed`, and keeps
+//!   `RunOnce` if replacement fails;
+//! - `--repair` (from `RunOnce` after a power cut or killed helper): cleans up
+//!   if `dirac-update.done` confirms completion, or replaces `Dirac.exe` from
+//!   `Dirac.exe.prev` in one step if not, keeping `RunOnce` on failure.
 //!
 //! The window never ends its waiting without an end: every wait has a limit.
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod logic {
+    /// Documented maximum length (in UTF-16 code units) of a RunOnce value.
+    pub(crate) const RUN_ONCE_MAX_UTF16: usize = 260;
+
+    /// Builds `"<repair_exe>" --repair` if it fits within Windows' RunOnce limit.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn repair_command(repair_exe: &str) -> Option<String> {
+        if repair_exe.is_empty() || repair_exe.contains('"') {
+            return None;
+        }
+        let cmd = format!("\"{repair_exe}\" --repair");
+        (cmd.encode_utf16().count() <= RUN_ONCE_MAX_UTF16).then_some(cmd)
+    }
+
+    /// Normalizes a Windows directory path for case-insensitive equality.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn normalize_windows_dir(raw: &str) -> String {
+        let trimmed = raw.trim().trim_matches('"').trim();
+        let without_verbatim = trimmed.strip_prefix(r"\\?\").unwrap_or(trimmed);
+        let slashes = without_verbatim.replace('/', "\\");
+        let stripped = if slashes.len() > 3 {
+            slashes.trim_end_matches('\\')
+        } else {
+            slashes.as_str()
+        };
+        stripped.to_lowercase()
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn same_install_dir(registered: &str, app_dir: &str) -> bool {
+        let a = normalize_windows_dir(registered);
+        let b = normalize_windows_dir(app_dir);
+        !a.is_empty() && a == b
+    }
+
+    /// Whether the `dirac-update.done` file confirms a complete installation of
+    /// `installed_version` (and `expected_version` when known).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn mark_matches_text(
+        mark: &str,
+        installed_version: Option<&str>,
+        expected_version: Option<&str>,
+    ) -> bool {
+        let done = mark.trim();
+        if done.is_empty() {
+            return false;
+        }
+        if let Some(expected) = expected_version {
+            if done != expected {
+                return false;
+            }
+        }
+        installed_version == Some(done)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn repair_command_respects_260_utf16_limit() {
+            let ok = repair_command(r"C:\Users\Alice\AppData\Local\Dirac\dirac-update.old.exe");
+            assert_eq!(
+                ok.as_deref(),
+                Some(r#""C:\Users\Alice\AppData\Local\Dirac\dirac-update.old.exe" --repair"#)
+            );
+            // Overhead is 11 code units (`"" --repair`): 249 ASCII chars -> 260 (accepted).
+            let exact = "a".repeat(249);
+            assert!(repair_command(&exact).is_some());
+            // 250 ASCII chars -> 261 (refused).
+            let too_long = "a".repeat(250);
+            assert!(repair_command(&too_long).is_none());
+            // A non-BMP character takes 2 UTF-16 code units: 248 ASCII + 1 emoji -> 261 (refused).
+            let surrogate = format!("{}😀", "a".repeat(248));
+            assert_eq!(surrogate.chars().count(), 249);
+            assert!(repair_command(&surrogate).is_none());
+            // Quotes in path are refused.
+            assert!(repair_command(r#"C:\bad"dir\dirac-update.old.exe"#).is_none());
+        }
+
+        #[test]
+        fn same_install_dir_handles_quotes_slashes_verbatim_and_case() {
+            assert!(same_install_dir(
+                r#""C:\Users\Admin\AppData\Local\Dirac""#,
+                r"\\?\c:\users\admin\appdata\local\dirac\"
+            ));
+            assert!(same_install_dir(
+                r#""C:\Users\Admin\AppData\Local\Dirac café\""#,
+                r"C:/Users/Admin/AppData/Local/Dirac CAFÉ"
+            ));
+            assert!(!same_install_dir(
+                r#""C:\Users\Admin\AppData\Local\Dirac""#,
+                r"C:\vm\copy2"
+            ));
+            assert!(!same_install_dir("", ""));
+        }
+
+        #[test]
+        fn mark_matches_text_requires_non_empty_matching_version() {
+            assert!(mark_matches_text("2.0.1\r\n", Some("2.0.1"), Some("2.0.1")));
+            assert!(mark_matches_text("2.0.1", Some("2.0.1"), None));
+            assert!(!mark_matches_text("", Some("2.0.1"), None));
+            assert!(!mark_matches_text("   ", Some("2.0.1"), Some("2.0.1")));
+            assert!(!mark_matches_text("2.0.0", Some("2.0.1"), Some("2.0.1")));
+            assert!(!mark_matches_text("2.0.1", Some("2.0.0"), None));
+            assert!(!mark_matches_text("2.0.1", None, None));
+        }
+    }
+}
 
 #[cfg(not(windows))]
 fn main() {}
@@ -78,20 +195,30 @@ mod win {
                 },
                 Gdi::{
                     BeginPaint, CreateSolidBrush, EndPaint, GetMonitorInfoW, InvalidateRect,
-                    MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-                    MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT,
+                    MonitorFromPoint, MonitorFromWindow, UpdateWindow, MONITORINFO,
+                    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT,
                 },
             },
+            Storage::FileSystem::{
+                CreateFileW, MoveFileExW, DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_GENERIC_WRITE,
+                FILE_SHARE_MODE, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, OPEN_ALWAYS,
+            },
             System::{
+                Diagnostics::ToolHelp::{
+                    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+                    TH32CS_SNAPPROCESS,
+                },
                 LibraryLoader::GetModuleHandleW,
                 Registry::{
-                    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegFlushKey, RegSetValueExW,
-                    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+                    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegFlushKey, RegOpenKeyExW,
+                    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
+                    KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
                 },
                 Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy},
                 Threading::{
-                    CreateProcessW, GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW,
-                    TerminateProcess, WaitForSingleObject, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+                    CreateEventW, CreateProcessW, GetExitCodeProcess, OpenProcess,
+                    QueryFullProcessImageNameW, ResetEvent, TerminateProcess, WaitForSingleObject,
+                    INFINITE, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
                     PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
                 },
             },
@@ -122,20 +249,66 @@ mod win {
         },
     };
 
+    use super::logic;
+
     /// The window's size in device-independent pixels.
     const WIDTH: f32 = 300.0;
     const HEIGHT: f32 = 300.0;
     /// How long the installer may take before it is taken as failed.
     const INSTALL_PATIENCE: Duration = Duration::from_secs(10 * 60);
-    /// How long the new version's window may take to come, once from the
-    /// installer and once more after this program started it itself.
+    /// How long the app's start is waited on before retrying or giving up.
     const START_PATIENCE: Duration = Duration::from_secs(20);
+    /// Fallback confirmation time when the new app stays running without
+    /// signaling `Local\Dirac-started`.
+    const RUNNING_CONFIRM: Duration = Duration::from_secs(60);
     /// Told to the app that is started after a failed installation.
     const UPDATE_FAILED: &str = "--update-failed";
+    const PROGRAM: &str = "dirac-update.exe";
+    const OLD_PROGRAM: &str = "dirac-update.old.exe";
+    const LEGACY_OLD_PROGRAM: &str = "dirac-update.exe.old";
+    const LOCK_FILE: &str = "dirac-update.lock";
+    const DONE_FILE: &str = "dirac-update.done";
+    const STARTED_EVENT: PCWSTR = w!("Local\\Dirac-started");
+    const UNINSTALL_KEY: PCWSTR =
+        w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Dirac");
+    const INSTALL_LOCATION: PCWSTR = w!("InstallLocation");
+    /// Prefixed with `!` so Windows removes the RunOnce value only after the
+    /// repair command exits, surviving a power cut during repair.
+    const REPAIR: PCWSTR = w!("!Dirac update");
+    const REPAIR_RETRY: PCWSTR = w!("!Dirac update retry");
+    const LEGACY_REPAIR: PCWSTR = w!("Dirac update");
+    const RUN_ONCE: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce");
 
     /// Repaint, from another thread.
     const WM_CHANGED: u32 = WM_APP + 1;
     const ANIMATION: usize = 1;
+
+    struct InstallLock(HANDLE);
+
+    impl InstallLock {
+        fn acquire(folder: &Path) -> Option<Self> {
+            let path = wide(&folder.join(LOCK_FILE).to_string_lossy());
+            let handle = unsafe {
+                CreateFileW(
+                    PCWSTR(path.as_ptr()),
+                    FILE_GENERIC_WRITE.0 | DELETE.0,
+                    FILE_SHARE_MODE(0),
+                    None,
+                    OPEN_ALWAYS,
+                    FILE_FLAG_DELETE_ON_CLOSE,
+                    None,
+                )
+            }
+            .ok()?;
+            Some(Self(handle))
+        }
+    }
+
+    impl Drop for InstallLock {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
 
     #[derive(Clone, PartialEq)]
     enum Stage {
@@ -162,6 +335,7 @@ mod win {
 
     struct Options {
         dark: bool,
+        repair: bool,
         version: String,
         app: PathBuf,
         /// The app's window (left, top, right, bottom), to stand in the
@@ -172,6 +346,7 @@ mod win {
     fn options() -> Options {
         let mut options = Options {
             dark: false,
+            repair: false,
             version: String::new(),
             app: std::env::current_exe()
                 .ok()
@@ -183,6 +358,7 @@ mod win {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--dark" => options.dark = true,
+                "--repair" => options.repair = true,
                 "--version" => options.version = args.next().unwrap_or_default(),
                 "--app" => {
                     if let Some(app) = args.next() {
@@ -226,13 +402,54 @@ mod win {
         text.encode_utf16().chain(Some(0)).collect()
     }
 
+    /// Test-only deterministic pause hook (never compiled in release builds).
+    #[cfg(feature = "update-test")]
+    fn test_pause(stage: &str) {
+        if std::env::var("DIRAC_TEST_UPDATE_PAUSE_AT").ok().as_deref() == Some(stage) {
+            if let Ok(marker) = std::env::var("DIRAC_TEST_UPDATE_PAUSE_FILE") {
+                let _ = std::fs::write(&marker, stage);
+            }
+            let secs = std::env::var("DIRAC_TEST_UPDATE_PAUSE_SECS")
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(20);
+            std::thread::sleep(Duration::from_secs(secs));
+        }
+    }
+
+    #[cfg(not(feature = "update-test"))]
+    fn test_pause(_stage: &str) {}
+
+    /// Test-only deterministic pause hook inside `--repair` (RunOnce does not
+    /// inherit app environment variables, so a flag file in the install dir is
+    /// used; never compiled in release builds).
+    #[cfg(feature = "update-test")]
+    fn test_pause_repair(dir: &Path) {
+        let flag = dir.join(".dirac-test-pause-repair");
+        if flag.is_file() {
+            let _ = std::fs::remove_file(&flag);
+            if let Ok(mut file) = std::fs::File::create(dir.join(".dirac-test-paused-repair")) {
+                let _ = file.write_all(b"paused");
+                let _ = file.sync_all();
+            }
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    #[cfg(not(feature = "update-test"))]
+    fn test_pause_repair(_dir: &Path) {}
+
     pub fn main() {
         let _ =
             unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         let options = options();
-        let app = options.app.clone();
-        let version = options.version.clone();
-        std::thread::spawn(move || follow(&app, &version));
+        if options.repair {
+            repair(&options.app);
+            return;
+        }
+        let Some(_lock) = options.app.parent().and_then(InstallLock::acquire) else {
+            return;
+        };
         let Some(painter) = Painter::new(options.dark) else {
             return;
         };
@@ -241,10 +458,63 @@ mod win {
         if show(&options).is_none() {
             return;
         }
+        let app = options.app.clone();
+        let version = options.version.clone();
+        std::thread::spawn(move || follow(&app, &version));
+        answer("ready");
         let mut message = MSG::default();
-        while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
+        loop {
+            let got = unsafe { GetMessageW(&mut message, None, 0, 0) }.0;
+            if got <= 0 {
+                break;
+            }
             let _ = unsafe { TranslateMessage(&message) };
             unsafe { DispatchMessageW(&message) };
+        }
+    }
+
+    /// Runs from `RunOnce` after an interrupted update. If the installer wrote
+    /// its completion mark (`dirac-update.done`) matching the installed app,
+    /// only cleans up; otherwise puts `Dirac.exe.prev` back in one step and
+    /// keeps `RunOnce` if replacement fails.
+    fn repair(app: &Path) {
+        let Some(dir) = app.parent() else {
+            return;
+        };
+        let lock = {
+            let began = Instant::now();
+            loop {
+                if let Some(lock) = InstallLock::acquire(dir) {
+                    break Some(lock);
+                }
+                if began.elapsed() >= Duration::from_secs(5) {
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        };
+        let Some(_lock) = lock else {
+            keep_repair_for_next_logon(dir);
+            return;
+        };
+        test_pause_repair(dir);
+        if mark_matches(app, None) {
+            let _ = std::fs::remove_file(aside_path(app));
+            let _ = std::fs::remove_file(done_path(app));
+            forget_repair();
+            return;
+        }
+        let _ = std::fs::remove_file(done_path(app));
+        let aside = aside_path(app);
+        if aside.is_file() {
+            if put_back(app) {
+                restore_helper(dir);
+                forget_repair();
+            } else {
+                keep_repair_for_next_logon(dir);
+            }
+        } else {
+            forget_repair();
         }
     }
 
@@ -253,7 +523,7 @@ mod win {
     fn follow(app: &Path, version: &str) {
         let stdin = std::io::stdin();
         let mut lines = stdin.lock().lines();
-        let installer = loop {
+        let path = loop {
             let Some(Ok(line)) = lines.next() else {
                 // The app ended without a word: so does this.
                 quit();
@@ -278,21 +548,20 @@ mod win {
                     set(|shared| {
                         shared.stage = Stage::Installing;
                         shared.visible = true;
+                        shared.installing = true;
                     });
-                    let aside = set_aside(app);
-                    match run_installer(Path::new(path)) {
-                        Ok(process) => {
-                            answer("started");
-                            break (process, PathBuf::from(path));
-                        }
-                        Err(code) => {
-                            if aside {
-                                put_back(app);
-                            }
-                            answer(&format!("failed {code}"));
-                            set(|shared| shared.stage = Stage::Downloading(Some(1.0)));
-                        }
+                    if !prepare(app) {
+                        set(|shared| shared.installing = false);
+                        answer("passive");
+                        quit();
+                        return;
                     }
+                    // Tell the app to exit FIRST, then wait until it has
+                    // actually exited before launching NSIS. Otherwise NSIS's
+                    // Restart Manager check (`CheckIfAppIsRunning`) races with
+                    // the exiting app's WebView2 teardown and aborts the install.
+                    answer("started");
+                    break PathBuf::from(path);
                 }
                 ("end", _) => {
                     quit();
@@ -301,11 +570,19 @@ mod win {
                 _ => {}
             }
         };
+        // Wait for the parent app to close stdin and exit so NSIS never races
+        // with the exiting app holding `Dirac.exe`.
+        while lines.next().is_some() {}
         drop(lines);
-        let (process, path) = installer;
-        set(|shared| shared.installing = true);
-        let ended = wait_for(process, INSTALL_PATIENCE);
-        set(|shared| shared.installing = false);
+        let began = Instant::now();
+        while app_running(app) && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let started_event = create_started_event();
+        let ended = match run_installer(&path) {
+            Ok(process) => wait_for(process, INSTALL_PATIENCE),
+            Err(_) => None,
+        };
         // The installer and its folder are left to nobody else.
         let _ = std::fs::remove_file(&path);
         if let Some(folder) = path.parent() {
@@ -314,37 +591,67 @@ mod win {
         // Whatever starts the app next may come to the front.
         let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
         set(|shared| shared.stage = Stage::Starting);
-        // The installer may end well without having replaced the app (a
-        // file it could not write): what counts is the version there now.
-        // A program cut off in the middle (a full disk) has no version.
-        let failed = ended != Some(0) || installed_version(app).as_deref() != Some(version);
-        if failed {
-            put_back(app);
-        } else {
-            let _ = std::fs::remove_file(aside_path(app));
+
+        let mark_ok = ended == Some(0) && mark_matches(app, Some(version));
+        if mark_ok {
+            test_pause("after-mark");
+            if wait_for_new_app(app, started_event) {
+                test_pause("before-cleanup");
+                let _ = std::fs::remove_file(aside_path(app));
+                let _ = std::fs::remove_file(done_path(app));
+                forget_repair();
+                test_pause("after-cleanup");
+                set(|shared| shared.installing = false);
+                if let Some(event) = started_event {
+                    let _ = unsafe { CloseHandle(event) };
+                }
+                return quit();
+            }
         }
-        forget_repair();
-        if failed {
+
+        // Either the installer did not complete (no valid mark) or the new app
+        // failed to start: remove any stale mark and roll back to the backup.
+        let _ = std::fs::remove_file(done_path(app));
+        let restored = put_back(app);
+        if restored {
+            if let Some(dir) = app.parent() {
+                restore_helper(dir);
+            }
+            forget_repair();
+            set(|shared| shared.installing = false);
+            if let Some(event) = started_event {
+                let _ = unsafe { ResetEvent(event) };
+            }
             start(app, Some(UPDATE_FAILED));
+            let up = wait_for_started_or_window(app, started_event, START_PATIENCE);
+            if let Some(event) = started_event {
+                let _ = unsafe { CloseHandle(event) };
+            }
+            if up {
+                return quit();
+            }
+            set(|shared| {
+                shared.visible = true;
+                shared.stage = Stage::Failed(
+                    "Dirac could not be updated, and does not start. Download it again from dirac.chat."
+                        .to_owned(),
+                );
+            });
+        } else {
+            // Rollback failed: keep `Dirac.exe.prev` and `RunOnce` so the next
+            // sign-in retries repair.
+            set(|shared| shared.installing = false);
+            if let Some(event) = started_event {
+                let _ = unsafe { CloseHandle(event) };
+            }
+            set(|shared| {
+                shared.visible = true;
+                shared.stage = Stage::Failed(
+                    "Dirac could not be updated or restored right now. Restart Windows to restore it, or download it from dirac.chat."
+                        .to_owned(),
+                );
+            });
         }
-        if !failed && window_of(app, START_PATIENCE) {
-            return quit();
-        }
-        if !failed {
-            start(app, None);
-        }
-        if window_of(app, START_PATIENCE) {
-            return quit();
-        }
-        set(|shared| {
-            shared.visible = true;
-            shared.stage = Stage::Failed(if failed {
-                "Dirac could not be updated, and does not start. Download it again from dirac.chat."
-                    .to_owned()
-            } else {
-                format!("Dirac {version} is installed, but did not start. Start it from the Start menu.")
-            })
-        });
     }
 
     /// The product version of the program at `path`, as its installer wrote
@@ -410,8 +717,7 @@ mod win {
     }
 
     /// Runs the installer, silently, as an update that starts the app again
-    /// once done. Windows asks for an administrator first where the app is
-    /// installed for all users. The error code when it does not run.
+    /// once done. The error code when it does not run.
     fn run_installer(path: &Path) -> Result<HANDLE, u32> {
         let file = wide(&path.to_string_lossy());
         // `/NCRC`: without it, NSIS shows a window of its own ("verifying
@@ -437,30 +743,91 @@ mod win {
         }
     }
 
-    /// Where the app's program waits while the installer writes the new one.
+    /// Where the app's backup waits while the installer writes the new one.
     fn aside_path(app: &Path) -> PathBuf {
         let mut name = app.file_name().unwrap_or_default().to_owned();
         name.push(".prev");
         app.with_file_name(name)
     }
 
-    const REPAIR: PCWSTR = w!("Dirac update");
-    const RUN_ONCE: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce");
+    fn done_path(app: &Path) -> PathBuf {
+        app.with_file_name(DONE_FILE)
+    }
 
-    /// Moves the app's program aside (a running program may be renamed),
-    /// so that an installer that stops halfway, on a full disk say, can be
-    /// undone; and has Windows put it back at the next sign-in, should the
-    /// PC go off before this window could. Whether it was moved.
-    fn set_aside(app: &Path) -> bool {
-        let aside = aside_path(app);
-        let _ = std::fs::remove_file(&aside);
-        // The way back is on the disk before the program moves: Windows
-        // writes the registry out lazily, a few seconds later.
-        let command = wide(&format!(
-            "cmd.exe /d /c if exist \"{aside}\" move /y \"{aside}\" \"{app}\"",
-            aside = aside.display(),
-            app = app.display()
-        ));
+    fn mark_matches(app: &Path, expected_version: Option<&str>) -> bool {
+        let Ok(text) = std::fs::read_to_string(done_path(app)) else {
+            return false;
+        };
+        let installed = installed_version(app);
+        logic::mark_matches_text(&text, installed.as_deref(), expected_version)
+    }
+
+    fn read_registry_sz(subkey: PCWSTR, value: PCWSTR) -> Option<String> {
+        let mut key = HKEY::default();
+        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, None, KEY_QUERY_VALUE, &mut key) }
+            .ok()
+            .ok()?;
+        let mut kind = REG_VALUE_TYPE::default();
+        let mut bytes = 0u32;
+        let query =
+            unsafe { RegQueryValueExW(key, value, None, Some(&mut kind), None, Some(&mut bytes)) };
+        if query.is_err() || kind != REG_SZ || bytes < 2 {
+            let _ = unsafe { RegCloseKey(key) };
+            return None;
+        }
+        let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+        let query = unsafe {
+            RegQueryValueExW(
+                key,
+                value,
+                None,
+                Some(&mut kind),
+                Some(buf.as_mut_ptr().cast::<u8>()),
+                Some(&mut bytes),
+            )
+        };
+        let _ = unsafe { RegCloseKey(key) };
+        if query.is_err() || kind != REG_SZ {
+            return None;
+        }
+        let len = (bytes as usize / 2).min(buf.len());
+        let text = String::from_utf16_lossy(&buf[..len]);
+        Some(text.trim_end_matches('\0').to_owned())
+    }
+
+    fn canonical_or_raw(raw: &str) -> String {
+        let trimmed = raw.trim().trim_matches('"').trim();
+        std::fs::canonicalize(trimmed)
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| trimmed.to_owned())
+    }
+
+    /// Whether `app_dir` matches the registered HKCU Uninstall `InstallLocation`.
+    fn is_registered_install(app_dir: &Path) -> bool {
+        let Some(registered) = read_registry_sz(UNINSTALL_KEY, INSTALL_LOCATION) else {
+            return false;
+        };
+        let registered = canonical_or_raw(&registered);
+        let current = canonical_or_raw(&app_dir.to_string_lossy());
+        logic::same_install_dir(&registered, &current)
+    }
+
+    fn copy_and_sync(from: &Path, to: &Path) -> std::io::Result<()> {
+        std::fs::copy(from, to)?;
+        let file = std::fs::OpenOptions::new().write(true).open(to)?;
+        file.sync_all()
+    }
+
+    fn remove_if_exists(path: &Path) -> bool {
+        match std::fs::remove_file(path) {
+            Ok(()) => true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+            Err(_) => false,
+        }
+    }
+
+    fn write_repair_value(name: PCWSTR, command: &str, also_delete: &[PCWSTR]) -> bool {
         let mut key = HKEY::default();
         if unsafe {
             RegCreateKeyExW(
@@ -469,44 +836,186 @@ mod win {
                 None,
                 None,
                 REG_OPTION_NON_VOLATILE,
-                KEY_SET_VALUE,
+                KEY_SET_VALUE | KEY_QUERY_VALUE,
                 None,
                 &mut key,
                 None,
             )
         }
-        .is_ok()
+        .is_err()
         {
-            let bytes = unsafe {
-                std::slice::from_raw_parts(command.as_ptr().cast::<u8>(), command.len() * 2)
-            };
-            let _ = unsafe { RegSetValueExW(key, REPAIR, None, REG_SZ, Some(bytes)) };
-            let _ = unsafe { RegFlushKey(key) };
-            let _ = unsafe { RegCloseKey(key) };
+            return false;
         }
-        if std::fs::rename(app, &aside).is_err() {
+        let encoded = wide(command);
+        let bytes =
+            unsafe { std::slice::from_raw_parts(encoded.as_ptr().cast::<u8>(), encoded.len() * 2) };
+        let set_ok = unsafe { RegSetValueExW(key, name, None, REG_SZ, Some(bytes)) }.is_ok();
+        if set_ok {
+            for other in also_delete {
+                let _ = unsafe { RegDeleteValueW(key, *other) };
+            }
+        }
+        let flush_ok = set_ok && unsafe { RegFlushKey(key) }.is_ok();
+        let _ = unsafe { RegCloseKey(key) };
+        flush_ok
+    }
+
+    /// Re-registers repair under the alternate RunOnce value name so that when
+    /// Windows deletes the `!` value that launched this `--repair` process, the
+    /// retry entry survives for the next sign-in.
+    fn keep_repair_for_next_logon(dir: &Path) {
+        let Some(command) = logic::repair_command(&dir.join(OLD_PROGRAM).to_string_lossy()) else {
+            return;
+        };
+        let target = if read_registry_sz(RUN_ONCE, REPAIR).is_some() {
+            REPAIR_RETRY
+        } else {
+            REPAIR
+        };
+        let _ = write_repair_value(target, &command, &[]);
+    }
+
+    /// Prepares safe recovery before launching the installer:
+    /// 1. confirms this folder is the registered install;
+    /// 2. verifies the RunOnce repair command fits within 260 UTF-16 chars;
+    /// 3. copies `Dirac.exe` -> `Dirac.exe.prev` (flushed, size and version checked);
+    /// 4. moves the running helper to `dirac-update.old.exe` and copies it back to
+    ///    `dirac-update.exe` so the installer never removes or overwrites the repair binary;
+    /// 5. writes and flushes `RunOnce` with `KEY_SET_VALUE | KEY_QUERY_VALUE`.
+    ///
+    /// On any failure cleans up its backup and returns `false` so the app falls back
+    /// to passive installation without leaving `Dirac.exe` touched.
+    fn prepare(app: &Path) -> bool {
+        test_pause("before-copy");
+        let Some(dir) = app.parent() else {
+            return false;
+        };
+        if !is_registered_install(dir) {
+            return false;
+        }
+        let old_helper = dir.join(OLD_PROGRAM);
+        let Some(command) = logic::repair_command(&old_helper.to_string_lossy()) else {
+            return false;
+        };
+        if !remove_if_exists(&done_path(app)) {
+            return false;
+        }
+        let aside = aside_path(app);
+        if !remove_if_exists(&aside) {
+            return false;
+        }
+        if copy_and_sync(app, &aside).is_err() {
+            let _ = std::fs::remove_file(&aside);
+            return false;
+        }
+        let sizes_match = match (std::fs::metadata(app), std::fs::metadata(&aside)) {
+            (Ok(a), Ok(b)) => a.len() > 0 && a.len() == b.len(),
+            _ => false,
+        };
+        let versions_match = match (installed_version(app), installed_version(&aside)) {
+            (Some(a), Some(b)) => !a.is_empty() && a == b,
+            _ => false,
+        };
+        if !sizes_match || !versions_match {
+            let _ = std::fs::remove_file(&aside);
+            return false;
+        }
+        let _ = std::fs::remove_file(dir.join(LEGACY_OLD_PROGRAM));
+        if !remove_if_exists(&old_helper) {
+            let _ = std::fs::remove_file(&aside);
+            return false;
+        }
+        let helper = dir.join(PROGRAM);
+        if std::fs::rename(&helper, &old_helper).is_err() {
+            let _ = std::fs::remove_file(&aside);
+            return false;
+        }
+        if copy_and_sync(&old_helper, &helper).is_err() {
+            let _ = std::fs::rename(&old_helper, &helper);
+            let _ = std::fs::remove_file(&aside);
+            return false;
+        }
+        if !write_repair_value(REPAIR, &command, &[REPAIR_RETRY, LEGACY_REPAIR]) {
+            let _ = std::fs::remove_file(&aside);
             forget_repair();
             return false;
         }
+        test_pause("after-runonce");
         true
     }
 
-    /// Puts the app's program back from beside it, over whatever the
-    /// installer left in its place.
-    fn put_back(app: &Path) {
+    /// Replaces `app` with `Dirac.exe.prev` in one atomic step (`MoveFileExW`),
+    /// never deleting `app` first. Retries briefly for transient locks.
+    fn put_back(app: &Path) -> bool {
         let aside = aside_path(app);
-        if aside.is_file() {
-            let _ = std::fs::remove_file(app);
-            let _ = std::fs::rename(&aside, app);
+        if !aside.is_file() {
+            return false;
+        }
+        let from = wide(&aside.to_string_lossy());
+        let to = wide(&app.to_string_lossy());
+        let began = Instant::now();
+        loop {
+            if unsafe {
+                MoveFileExW(
+                    PCWSTR(from.as_ptr()),
+                    PCWSTR(to.as_ptr()),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            }
+            .is_ok()
+            {
+                return true;
+            }
+            if began.elapsed() >= Duration::from_secs(5) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+
+    /// Restores `dirac-update.exe` from `dirac-update.old.exe` if an interrupted
+    /// installer left it missing or unreadable.
+    fn restore_helper(dir: &Path) {
+        let helper = dir.join(PROGRAM);
+        let old = dir.join(OLD_PROGRAM);
+        if (!helper.is_file() || installed_version(&helper).is_none()) && old.is_file() {
+            let _ = copy_and_sync(&old, &helper);
         }
     }
 
     fn forget_repair() {
-        let _ = unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN_ONCE, REPAIR) };
+        let mut key = HKEY::default();
+        if unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                RUN_ONCE,
+                None,
+                KEY_SET_VALUE | KEY_QUERY_VALUE,
+                &mut key,
+            )
+        }
+        .is_ok()
+        {
+            for name in [REPAIR, REPAIR_RETRY, LEGACY_REPAIR] {
+                let _ = unsafe { RegDeleteValueW(key, name) };
+            }
+            let _ = unsafe { RegFlushKey(key) };
+            let _ = unsafe { RegCloseKey(key) };
+        }
+    }
+
+    fn create_started_event() -> Option<HANDLE> {
+        let handle = unsafe { CreateEventW(None, true, false, STARTED_EVENT) }.ok()?;
+        let _ = unsafe { ResetEvent(handle) };
+        Some(handle)
+    }
+
+    fn event_signaled(event: Option<HANDLE>, wait_ms: u32) -> bool {
+        event.is_some_and(|handle| unsafe { WaitForSingleObject(handle, wait_ms) } == WAIT_OBJECT_0)
     }
 
     /// The process's exit code, or none when it did not end in time (it is
-    /// then ended).
+    /// then ended and awaited until it has actually exited).
     fn wait_for(process: HANDLE, patience: Duration) -> Option<u32> {
         let waited = unsafe { WaitForSingleObject(process, patience.as_millis() as u32) };
         let code = if waited == WAIT_OBJECT_0 {
@@ -516,10 +1025,63 @@ mod win {
                 .map(|()| code)
         } else {
             let _ = unsafe { TerminateProcess(process, 1) };
+            let _ = unsafe { WaitForSingleObject(process, INFINITE) };
             None
         };
         let _ = unsafe { CloseHandle(process) };
         code
+    }
+
+    /// Waits for the newly installed app to signal `Local\Dirac-started`, or
+    /// to stay running for 60 seconds. Starts the app itself if the installer's
+    /// `/R` did not bring it up within `START_PATIENCE`.
+    fn wait_for_new_app(app: &Path, started_event: Option<HANDLE>) -> bool {
+        let mut retried = false;
+        let mut running_since: Option<Instant> = None;
+        let mut quiet_since = Instant::now();
+        loop {
+            if event_signaled(started_event, 200) {
+                std::thread::sleep(Duration::from_millis(300));
+                return true;
+            }
+            if app_running(app) {
+                let since = *running_since.get_or_insert_with(Instant::now);
+                quiet_since = Instant::now();
+                if since.elapsed() >= RUNNING_CONFIRM {
+                    return true;
+                }
+            } else {
+                running_since = None;
+                if quiet_since.elapsed() >= START_PATIENCE {
+                    if !retried {
+                        retried = true;
+                        start(app, None);
+                        quiet_since = Instant::now();
+                    } else {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    fn wait_for_started_or_window(
+        app: &Path,
+        started_event: Option<HANDLE>,
+        patience: Duration,
+    ) -> bool {
+        let began = Instant::now();
+        while began.elapsed() < patience {
+            if event_signaled(started_event, 150) {
+                std::thread::sleep(Duration::from_millis(300));
+                return true;
+            }
+            if app_window(app) {
+                std::thread::sleep(Duration::from_millis(400));
+                return true;
+            }
+        }
+        false
     }
 
     fn start(app: &Path, arg: Option<&str>) {
@@ -555,18 +1117,68 @@ mod win {
         }
     }
 
-    /// Waits until a window of `app` is on screen.
-    fn window_of(app: &Path, patience: Duration) -> bool {
-        let began = Instant::now();
-        while began.elapsed() < patience {
-            if app_window(app) {
-                // Its first frame comes a moment after the window.
-                std::thread::sleep(Duration::from_millis(400));
-                return true;
+    fn app_running(app: &Path) -> bool {
+        let target_exe = app.file_name().map(|n| n.to_string_lossy().into_owned());
+        let target_path = canonical_or_raw(&app.to_string_lossy());
+        let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+            return false;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut found = false;
+        let me = std::process::id();
+        if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
+            loop {
+                if entry.th32ProcessID != me {
+                    let end = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+                    if target_exe
+                        .as_deref()
+                        .is_none_or(|exe| name.eq_ignore_ascii_case(exe))
+                    {
+                        if let Ok(handle) = unsafe {
+                            OpenProcess(
+                                PROCESS_QUERY_LIMITED_INFORMATION,
+                                false,
+                                entry.th32ProcessID,
+                            )
+                        } {
+                            let mut buf = [0u16; 1024];
+                            let mut length = buf.len() as u32;
+                            let named = unsafe {
+                                QueryFullProcessImageNameW(
+                                    handle,
+                                    PROCESS_NAME_WIN32,
+                                    windows::core::PWSTR(buf.as_mut_ptr()),
+                                    &mut length,
+                                )
+                            };
+                            let _ = unsafe { CloseHandle(handle) };
+                            if named.is_ok() {
+                                let proc_path = canonical_or_raw(&String::from_utf16_lossy(
+                                    &buf[..length as usize],
+                                ));
+                                if logic::same_install_dir(&proc_path, &target_path) {
+                                    found = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
+                    break;
+                }
             }
-            std::thread::sleep(Duration::from_millis(150));
         }
-        false
+        let _ = unsafe { CloseHandle(snapshot) };
+        found
     }
 
     fn app_window(app: &Path) -> bool {
@@ -734,6 +1346,7 @@ mod win {
         place(window, options.near);
         let _ = unsafe { SetTimer(Some(window), ANIMATION, 16, None) };
         sync_visibility(window);
+        let _ = unsafe { UpdateWindow(window) };
         Some(())
     }
 

@@ -425,6 +425,20 @@ jobs:
             test "$(printf '%s\n' "$apps" | grep -c .)" -eq 1
             node scripts/check-desktop-size.mjs macos "$apps/Contents/MacOS/Dirac"
           fi
+      - name: Check Windows installer contents
+        if: matrix.name == 'windows'
+        shell: bash
+        run: |
+          shopt -s globstar nullglob
+          setups=(src-tauri/target/**/release/bundle/nsis/*-setup.exe)
+          test "${#setups[@]}" -eq 1
+          listed="$(7z l -slt "${setups[0]}" | tr -d '\r')"
+          for name in Dirac.exe dirac-thumbnails.exe dirac-update.exe; do
+            printf '%s\n' "$listed" | grep -Eq "^Path = (\\\$INSTDIR\\\\)?${name}$" || {
+              echo "::error::The Windows installer does not contain $name"
+              exit 1
+            }
+          done
       - name: Collect installers and updater payloads
         shell: bash
         run: |
