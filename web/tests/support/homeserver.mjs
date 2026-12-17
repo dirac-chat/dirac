@@ -146,6 +146,17 @@ export const device = async (homeserver, { user, password }) => {
       if (!response.ok) throw new Error(`download: ${response.status}`);
       return response.text();
     },
+    /** The content of a file on the homeserver, as bytes. */
+    downloadBytes: async (server, mediaId) => {
+      const response = await fetch(
+        `${homeserver}/_matrix/client/v1/media/download/${encodeURIComponent(
+          server
+        )}/${encodeURIComponent(mediaId)}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!response.ok) throw new Error(`download: ${response.status}`);
+      return Buffer.from(await response.arrayBuffer());
+    },
     /**
      * The length the homeserver gives a file with, uncompressed: 0 when it
      * gives none (Tuwunel and Continuwuity send media chunked).

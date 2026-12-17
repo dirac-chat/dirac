@@ -96,6 +96,28 @@ const putPicture = async (bytes, path) => {
   });
   return `content://media/external/file/${id}`;
 };
+/** Whether a JPEG's EXIF holds a location (a GPS directory); false for any other file. */
+const jpegHasLocation = (bytes) => {
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8) return false;
+  let offset = 2;
+  while (offset + 4 <= bytes.length && bytes[offset] === 0xff) {
+    const marker = bytes[offset + 1];
+    const length = bytes.readUInt16BE(offset + 2);
+    if (marker === 0xda) break;
+    if (marker === 0xe1 && bytes.toString('latin1', offset + 4, offset + 10) === 'Exif\0\0') {
+      const tiff = offset + 10;
+      const little = bytes.toString('latin1', tiff, tiff + 2) === 'II';
+      const u16 = (at) => (little ? bytes.readUInt16LE(at) : bytes.readUInt16BE(at));
+      const u32 = (at) => (little ? bytes.readUInt32LE(at) : bytes.readUInt32BE(at));
+      const ifd = tiff + u32(tiff + 4);
+      for (let entry = 0; entry < u16(ifd); entry += 1) {
+        if (u16(ifd + 2 + entry * 12) === 0x8825) return true;
+      }
+    }
+    offset += 2 + length;
+  }
+  return false;
+};
 const sendIntent = (uri, type) =>
   shell(
     `am start -a android.intent.action.SEND -d ${uri} -t ${type} --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -p ${pkg}`
@@ -340,12 +362,16 @@ const run = async () => {
   console.log('CASE in the background, two files from the Files app, the other account: pass');
 
   // Very large pictures (ANDROID_TEST_LARGE_SHARE: a directory on this
-  // machine holding large-100mp.jpg, large-48mp.heic and
-  // large-noise-100mp.png, made beforehand: drawn, no camera; the PNG is
-  // 100 megapixels of noise, some 290 MB). Each is shared while the app runs:
-  // the app lives on, the share screen draws it small or shows its file
-  // tile, never a broken picture, and the composer sends it or says why
-  // not, as for a file picked there.
+  // machine holding the pictures LARGE names, made beforehand: drawn, no
+  // camera. Both JPEGs are 100 megapixels and carry an invented location;
+  // the second, some 40 MB, is over the test servers' upload limit. The PNG
+  // is 100 megapixels of noise, some 290 MB). Each is shared while the app
+  // runs: the app lives on, the share screen draws it small or shows its file
+  // tile, never a broken picture, and the composer sends it as it would a
+  // file picked there, or says why it can't. A compression that fails is
+  // said and the user chooses: the original never goes in its place
+  // unasked. A still picture is never said to be prepared as animated, and
+  // what goes out carries no location.
   const largeDir = process.env.ANDROID_TEST_LARGE_SHARE;
   if (!largeDir) {
     console.log('note: ANDROID_TEST_LARGE_SHARE is not set; the large shares were skipped');
@@ -355,10 +381,19 @@ const run = async () => {
   const running = await appPid();
   assert.ok(running, 'the app is not running');
   const LARGE = [
-    ['large-100mp.jpg', 'image/jpeg'],
+    ['large-gps-100mp.jpg', 'image/jpeg'],
     ['large-48mp.heic', 'image/heic'],
+    // Asked about: "Not now", then "Compress to send" on its card.
+    ['large-gps-over-100mp.jpg', 'image/jpeg'],
     ['large-noise-100mp.png', 'image/png'],
   ];
+  const asked = page.getByText('Compress this image?', { exact: true });
+  const askedFailed = page.getByTestId('compression-failed');
+  // The sheet's own, not the card's.
+  const compressing = asked
+    .locator('xpath=ancestor::*[.//*[@data-testid="compression-preview"]][1]')
+    .getByText('Compressing…', { exact: true });
+  const animatedSaid = page.getByText('Preparing animated thumbnail...', { exact: true });
   for (const [name, type] of LARGE) {
     const stem = name.replace(/\.[^.]+$/, '');
     const uri = await putPicture(readFileSync(`${largeDir}/${name}`), `${FOLDER}-d/${name}`);
@@ -392,41 +427,92 @@ const run = async () => {
     assert.equal(await appPid(), running, `${name}: the app started again`);
     await capture(`android-share-${stem}`);
     await pick(other.userId, harbor);
-    // Sent as a picked file is, or held with the reason on its card.
     const seen = new Set((await messages(other, harbor)).map((event) => event.event_id));
-    // A lossless picture over the asking size is asked about first: its
-    // picture there is drawn small or named, never a broken one.
-    const asked = page.getByText('Compress this image?', { exact: true });
+    // A picture over the asking size is asked about first: its picture there
+    // is drawn small or named, never a broken one. The answer waits for the
+    // compression's trial: its result, or that it can't be done, which is
+    // said, with nothing offered that would do it.
     let askedShown = '';
+    let askedSaid = '';
+    let removed = false;
+    let rescued = false;
     const answerAsked = async () => {
       if (!(await asked.isVisible())) return;
-      const tile = page.getByTestId('compression-preview');
+      const previewTile = page.getByTestId('compression-preview');
       askedShown = await eventually(async () => {
-        const kind = await tile.getAttribute('data-preview');
+        const kind = await previewTile.getAttribute('data-preview');
         return kind === 'loading' ? undefined : kind;
       }, PATIENCE);
       assert.ok(['image', 'file'].includes(askedShown), `${name}: asked with ${askedShown}`);
+      const settled = await eventually(
+        async () => {
+          if (await askedFailed.isVisible()) return 'failed';
+          return (await compressing.isVisible()) ? undefined : 'compressed';
+        },
+        { timeout: 300_000, every: 1000 }
+      );
+      const failed = settled === 'failed';
       await capture(`android-share-${stem}-asked`);
-      await page.getByText('Not now — ask me next time', { exact: true }).click();
+      if (failed) {
+        askedSaid = (await askedFailed.innerText()).replace(/\s+/g, ' ');
+        assert.equal(
+          await page.getByText('Compress — ask again next time', { exact: true }).count(),
+          0,
+          `${name}: a compression that failed is offered`
+        );
+        const keep = page.getByRole('button', { name: 'Keep it as it is', exact: true });
+        if (await keep.count()) {
+          await keep.click();
+        } else {
+          await page.getByRole('button', { name: 'Remove it', exact: true }).click();
+          removed = true;
+        }
+      } else {
+        await page.getByText('Not now — ask me next time', { exact: true }).click();
+      }
       await asked.waitFor({ state: 'hidden', ...PATIENCE });
     };
+    /** @type {{ content: Record<string, any> } | undefined} */
+    let sentEvent;
     const outcome = await eventually(
       async () => {
+        assert.ok(!(await animatedSaid.isVisible()), `${name}: said to be prepared as animated`);
         await answerAsked();
-        const sent = (await messages(other, harbor)).find(
+        if (removed) {
+          await board().waitFor({ state: 'detached', ...PATIENCE });
+          return `refused when asked, removed: "${askedSaid}"`;
+        }
+        sentEvent = (await messages(other, harbor)).find(
           (event) =>
             !seen.has(event.event_id) &&
             (event.content.filename ?? event.content.body ?? '').startsWith(stem)
         );
-        if (sent) {
-          const { msgtype, info } = sent.content;
-          return `sent as ${msgtype} (${info?.mimetype}, ${info?.size} bytes)`;
+        if (sentEvent) {
+          const { msgtype, info } = sentEvent.content;
+          return `sent${rescued ? ' by "Compress to send"' : ''} as ${msgtype} (${
+            info?.mimetype
+          }, ${info?.w}x${info?.h}, ${info?.size} bytes)`;
         }
         const text = (await board().count()) ? await board().innerText() : '';
+        const rescue = board().getByRole('button', { name: 'Compress to send', exact: true });
+        if (!rescued && (await rescue.count())) {
+          await capture(`android-share-${stem}-held`);
+          rescued = true;
+          await rescue.click();
+          return undefined;
+        }
         const refused = /The file size exceeds the limit[^\n]*/.exec(text);
-        if (refused) return `held: ${refused[0].replace(/\s+/g, ' ')}`;
-        await page.locator('[data-editable-name="RoomInput"]').click();
-        await page.keyboard.press('Enter');
+        if (refused && !(await asked.isVisible())) {
+          return `held: ${refused[0].replace(/\s+/g, ' ')}`;
+        }
+        // The sheet can come up meanwhile, over the composer: it is answered
+        // on the next round.
+        const typed = await page
+          .locator('[data-editable-name="RoomInput"]')
+          .click({ timeout: 3000 })
+          .then(() => true)
+          .catch(() => false);
+        if (typed) await page.keyboard.press('Enter');
         return undefined;
       },
       { timeout: 300_000, every: 3000 }
@@ -434,18 +520,29 @@ const run = async () => {
     assert.equal(await appPid(), running, `${name}: the app started again`);
     await capture(`android-share-${stem}-placed`);
     if (outcome.startsWith('held')) {
-      await answerAsked();
+      // Held for its size, the card says why, and offers no compression that
+      // could not be done.
+      if (askedSaid) assert.match(outcome, /This device can’t compress it/);
       await board()
         .getByRole('button', { name: /^Remove( All)?$/ })
         .click();
       await board().waitFor({ state: 'detached', ...PATIENCE });
     }
+    let locationNote = '';
+    if (sentEvent?.content.url) {
+      const [, server, mediaId] = /^mxc:\/\/([^/]+)\/(.+)$/.exec(sentEvent.content.url);
+      const bytes = await other.downloadBytes(server, mediaId);
+      assert.equal(jpegHasLocation(bytes), false, `${name}: it went out with its location`);
+      locationNote = ', no location in what went out';
+    }
     console.log(
       `CASE large share ${name} (${type}): the share screen showed ${shown}; ${outcome}; ${Math.round(
         (Date.now() - started) / 1000
       )} s${
-        askedShown ? `, asked to compress with its ${askedShown} tile` : ''
-      }, the app ran on: pass`
+        askedShown
+          ? `, asked with its ${askedShown} tile${askedSaid ? ` ("${askedSaid}")` : ''}`
+          : ''
+      }${locationNote}, the app ran on: pass`
     );
   }
 };
