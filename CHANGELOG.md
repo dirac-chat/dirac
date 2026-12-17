@@ -24,6 +24,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, sharing to Dirac with two or more accounts signed in now starts with your accounts' pictures: choose the account, then the room or DM, and the share opens there in that account. An account that is signed out or not ready is shown as such and can't be chosen.
 - The share screen now shows HEIC pictures, also when the sharing app gives them a wrong type, and shows any file it can't draw as an icon with its name instead of a broken image. Shared pictures are now prepared as the ones you attach in a room: a HEIC is sent as a JPEG and a picture's location is removed.
 - With the media pre-fetch on, pictures posted several at a time in rooms you don't have open, or while Dirac was closed or asleep, are now fetched before you open the room too. Before, only the newest message of such a burst was looked at, so some pictures loaded only once the room was opened.
+- The "Compress this image?" sheet shows a picture it can't draw, such as a very large one, as an icon with its name instead of a broken image.
 
 ## [v2.0.0-alpha.8] - 2026-12-15
 
