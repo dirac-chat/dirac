@@ -9,7 +9,8 @@
 // - while the app is in the background, two files chosen in the system's
 //   Files app and shared from there (`ACTION_SEND_MULTIPLE`): both arrive in
 //   the room and account picked;
-// and nothing lands in a room that was not picked.
+// and nothing lands in a room that was not picked. With
+// ANDROID_TEST_LARGE_SHARE, very large pictures too (see the step).
 //
 // It needs the test app (`chat.dirac.dev`, WebView debugging on) installed
 // and started with fresh data on the device adb sees (ANDROID_SERIAL picks
@@ -337,6 +338,116 @@ const run = async () => {
   );
   assert.equal(await openAccount(), other.userId);
   console.log('CASE in the background, two files from the Files app, the other account: pass');
+
+  // Very large pictures (ANDROID_TEST_LARGE_SHARE: a directory on this
+  // machine holding large-100mp.jpg, large-48mp.heic and
+  // large-noise-100mp.png, made beforehand: drawn, no camera; the PNG is
+  // 100 megapixels of noise, some 290 MB). Each is shared while the app runs:
+  // the app lives on, the share screen draws it small or shows its file
+  // tile, never a broken picture, and the composer sends it or says why
+  // not, as for a file picked there.
+  const largeDir = process.env.ANDROID_TEST_LARGE_SHARE;
+  if (!largeDir) {
+    console.log('note: ANDROID_TEST_LARGE_SHARE is not set; the large shares were skipped');
+    return;
+  }
+  const appPid = async () => (await shell(`pidof ${pkg}`)).trim();
+  const running = await appPid();
+  assert.ok(running, 'the app is not running');
+  const LARGE = [
+    ['large-100mp.jpg', 'image/jpeg'],
+    ['large-48mp.heic', 'image/heic'],
+    ['large-noise-100mp.png', 'image/png'],
+  ];
+  for (const [name, type] of LARGE) {
+    const stem = name.replace(/\.[^.]+$/, '');
+    const uri = await putPicture(readFileSync(`${largeDir}/${name}`), `${FOLDER}-d/${name}`);
+    const started = Date.now();
+    await sendIntent(uri, type);
+    await shareRow().waitFor(PATIENCE);
+    const tile = page.getByTestId('share-preview-tile').first();
+    const shown = await eventually(
+      async () => {
+        const kind = await tile.getAttribute('data-preview');
+        if (kind === 'file') {
+          assert.ok((await tile.innerText()).includes(name), `${name}: its tile names it`);
+          return 'its file tile';
+        }
+        if (kind !== 'image') return undefined;
+        const width = await tile
+          .locator('img')
+          .evaluate((img) => (img.complete ? img.naturalWidth : 0))
+          .catch(() => 0);
+        return width > 0 ? `a preview ${width} px wide` : undefined;
+      },
+      { timeout: 300_000, every: 500 }
+    );
+    const broken = await page.evaluate(
+      () =>
+        [...document.querySelectorAll('img')].filter(
+          (img) => img.complete && img.naturalWidth === 0 && img.getAttribute('src')
+        ).length
+    );
+    assert.equal(broken, 0, `${name}: a broken-image mark`);
+    assert.equal(await appPid(), running, `${name}: the app started again`);
+    await capture(`android-share-${stem}`);
+    await pick(other.userId, harbor);
+    // Sent as a picked file is, or held with the reason on its card.
+    const seen = new Set((await messages(other, harbor)).map((event) => event.event_id));
+    // A lossless picture over the asking size is asked about first: its
+    // picture there is drawn small or named, never a broken one.
+    const asked = page.getByText('Compress this image?', { exact: true });
+    let askedShown = '';
+    const answerAsked = async () => {
+      if (!(await asked.isVisible())) return;
+      const tile = page.getByTestId('compression-preview');
+      askedShown = await eventually(async () => {
+        const kind = await tile.getAttribute('data-preview');
+        return kind === 'loading' ? undefined : kind;
+      }, PATIENCE);
+      assert.ok(['image', 'file'].includes(askedShown), `${name}: asked with ${askedShown}`);
+      await capture(`android-share-${stem}-asked`);
+      await page.getByText('Not now — ask me next time', { exact: true }).click();
+      await asked.waitFor({ state: 'hidden', ...PATIENCE });
+    };
+    const outcome = await eventually(
+      async () => {
+        await answerAsked();
+        const sent = (await messages(other, harbor)).find(
+          (event) =>
+            !seen.has(event.event_id) &&
+            (event.content.filename ?? event.content.body ?? '').startsWith(stem)
+        );
+        if (sent) {
+          const { msgtype, info } = sent.content;
+          return `sent as ${msgtype} (${info?.mimetype}, ${info?.size} bytes)`;
+        }
+        const text = (await board().count()) ? await board().innerText() : '';
+        const refused = /The file size exceeds the limit[^\n]*/.exec(text);
+        if (refused) return `held: ${refused[0].replace(/\s+/g, ' ')}`;
+        await page.locator('[data-editable-name="RoomInput"]').click();
+        await page.keyboard.press('Enter');
+        return undefined;
+      },
+      { timeout: 300_000, every: 3000 }
+    );
+    assert.equal(await appPid(), running, `${name}: the app started again`);
+    await capture(`android-share-${stem}-placed`);
+    if (outcome.startsWith('held')) {
+      await answerAsked();
+      await board()
+        .getByRole('button', { name: /^Remove( All)?$/ })
+        .click();
+      await board().waitFor({ state: 'detached', ...PATIENCE });
+    }
+    console.log(
+      `CASE large share ${name} (${type}): the share screen showed ${shown}; ${outcome}; ${Math.round(
+        (Date.now() - started) / 1000
+      )} s${
+        askedShown ? `, asked to compress with its ${askedShown} tile` : ''
+      }, the app ran on: pass`
+    );
+  }
 };
 
 try {
@@ -347,9 +458,9 @@ try {
   await capture('android-share-failure').catch(() => {});
   throw error;
 } finally {
-  await shell(`rm -rf ${FOLDER}-a ${FOLDER}-b ${FOLDER}-c /sdcard/dirac-share-ui.xml`).catch(
-    () => {}
-  );
+  await shell(
+    `rm -rf ${FOLDER}-a ${FOLDER}-b ${FOLDER}-c ${FOLDER}-d /sdcard/dirac-share-ui.xml`
+  ).catch(() => {});
   await shell('am force-stop com.android.documentsui').catch(() => {});
   await sleep(100);
   await phone.close().catch(() => {});
