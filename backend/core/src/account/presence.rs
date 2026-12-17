@@ -1933,6 +1933,17 @@ async fn roster(room: &Room, presence: &Presence) -> Vec<OwnedUserId> {
     recent
 }
 
+/// Loads the room's member list if it is marked missing, through the same
+/// shared request as the member list, then reads the presence roster.
+async fn sync_roster(room: &Room, presence: &Presence) -> Vec<OwnedUserId> {
+    if !room.are_members_synced()
+        && let Err(error) = room.sync_members().await
+    {
+        tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
+    }
+    roster(room, presence).await
+}
+
 impl Active {
     pub(super) async fn presence_stream(
         &self,
@@ -1957,23 +1968,17 @@ impl Active {
         let mut updates = room.as_ref().map(|room| room.subscribe_to_updates());
 
         let members = match &room {
-            Some(room) => {
-                if !room.are_members_synced()
-                    && let Err(error) = room.sync_members().await
-                {
-                    tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
-                }
-                roster(room, presence).await
-            }
+            Some(room) => sync_roster(room, presence).await,
             None => Vec::new(),
         };
         let mut wanted: HashSet<OwnedUserId> = shown.iter().chain(&members).cloned().collect();
         let demand = presence.demand(shown.clone(), members);
         snap_known(emitter, presence, &wanted);
 
-        // Set when the room's memberships changed: the list is read again,
-        // at most every `ROSTER_EVERY`.
-        let mut roster_behind = false;
+        // Set when the room's memberships changed, or the stored member list
+        // is still marked missing: the list is synced if needed and read
+        // again, at most every `ROSTER_EVERY`.
+        let mut roster_behind = room.as_ref().is_some_and(|room| !room.are_members_synced());
         let mut roster_read = Instant::now();
         enum Woke {
             Answer(Result<UserPresence, broadcast::error::RecvError>),
@@ -2048,7 +2053,8 @@ impl Active {
                     }
                 }
                 Woke::Update(Some((changed, active))) => {
-                    roster_behind |= changed;
+                    roster_behind |=
+                        changed || room.as_ref().is_some_and(|room| !room.are_members_synced());
                     let own = room.as_ref().map(|room| room.own_user_id());
                     presence.nudge(active.into_iter().filter(|u| {
                         wanted.contains(u) && own.is_none_or(|own| own.as_str() != u.as_str())
@@ -2059,7 +2065,7 @@ impl Active {
                     let Some(room) = &room else { continue };
                     roster_behind = false;
                     roster_read = Instant::now();
-                    let members = roster(room, presence).await;
+                    let members = sync_roster(room, presence).await;
                     wanted = shown.iter().chain(&members).cloned().collect();
                     demand.set_roster(members);
                     snap_known(emitter, presence, &wanted);
@@ -5054,5 +5060,112 @@ mod tests {
             window.free_at(pace, start + Duration::from_secs(11)),
             start + Duration::from_secs(11)
         );
+    }
+
+    #[tokio::test]
+    async fn rereading_the_roster_loads_a_member_list_marked_missing_and_not_a_complete_one() {
+        use matrix_sdk::{
+            ruma::{
+                api::client::sync::sync_events::msc4186 as http, owned_room_id, serde::Raw, user_id,
+            },
+            test_utils::mocks::MatrixMockServer,
+        };
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = owned_room_id!("!presence-roster:example.org");
+        let me = client.user_id().unwrap().to_owned();
+        let bob = user_id!("@bob:example.org");
+
+        let member = |who: &str, event_id: &str, membership: &str| {
+            json!({
+                "type": "m.room.member",
+                "room_id": room_id,
+                "sender": who,
+                "state_key": who,
+                "event_id": event_id,
+                "origin_server_ts": 1,
+                "content": { "membership": membership },
+            })
+        };
+        let mut initial = http::response::Room::new();
+        initial.required_state = vec![
+            Raw::new(&member(me.as_str(), "$me", "join"))
+                .unwrap()
+                .cast_unchecked(),
+            Raw::new(&member(bob.as_str(), "$bob-invite", "invite"))
+                .unwrap()
+                .cast_unchecked(),
+        ];
+        let mut sync = http::Response::new("1".to_owned());
+        sync.rooms.insert(room_id.clone(), initial);
+        client
+            .process_sliding_sync_test_helper(&sync, &Default::default())
+            .await
+            .unwrap();
+        let room = client.get_room(&room_id).expect("the room");
+
+        // First load completes the member list with only the viewer joined.
+        let guard = server
+            .mock_get_members()
+            .expect_any_access_token()
+            .ok(vec![
+                Raw::new(&member(me.as_str(), "$me", "join"))
+                    .unwrap()
+                    .cast_unchecked(),
+                Raw::new(&member(bob.as_str(), "$bob-invite", "invite"))
+                    .unwrap()
+                    .cast_unchecked(),
+            ])
+            .expect(1)
+            .mount_as_scoped()
+            .await;
+        let presence = Presence::default();
+        assert_eq!(sync_roster(&room, &presence).await, vec![me.clone()]);
+        assert!(room.are_members_synced());
+        // Rereading while the list is complete asks the homeserver nothing.
+        assert_eq!(sync_roster(&room, &presence).await, vec![me.clone()]);
+        drop(guard);
+
+        // Bob joins, shown only in the timeline (as Continuwuity sends it):
+        // the stored list stays behind and is marked missing.
+        let mut update = http::response::Room::new();
+        update.timeline = vec![
+            Raw::new(&member(bob.as_str(), "$bob-join", "join"))
+                .unwrap()
+                .cast_unchecked(),
+        ];
+        let mut sync = http::Response::new("2".to_owned());
+        sync.rooms.insert(room_id.clone(), update);
+        client
+            .process_sliding_sync_test_helper(&sync, &Default::default())
+            .await
+            .unwrap();
+        assert!(!room.are_members_synced());
+        // Reading only the store misses Bob (what `Woke::Reread` did before).
+        assert_eq!(roster(&room, &presence).await, vec![me.clone()]);
+
+        // Rereading through `sync_roster` loads the full list and includes Bob.
+        let _guard = server
+            .mock_get_members()
+            .expect_any_access_token()
+            .ok(vec![
+                Raw::new(&member(me.as_str(), "$me", "join"))
+                    .unwrap()
+                    .cast_unchecked(),
+                Raw::new(&member(bob.as_str(), "$bob-join", "join"))
+                    .unwrap()
+                    .cast_unchecked(),
+            ])
+            .expect(1)
+            .mount_as_scoped()
+            .await;
+        let after = sync_roster(&room, &presence).await;
+        assert!(
+            after.contains(&me) && after.contains(&bob.to_owned()),
+            "{after:?}"
+        );
+        assert!(room.are_members_synced());
     }
 }
