@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
-const engines = { chromium, firefox, webkit };
 const browserName = process.env.MENTIONS_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+const browser = await openHarnessBrowser(browserName);
 try {
   for (const mobile of [false, true]) {
     const context = await browser.newContext(

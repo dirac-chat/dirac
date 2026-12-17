@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
-const browser = await chromium.launch({
-  channel: process.env.PACK_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.PACK_TEST_BROWSER ?? 'msedge');
 const page = await browser.newPage({ viewport: { width: 1000, height: 900 } });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
@@ -182,8 +179,10 @@ try {
   await page.waitForFunction(() =>
     document.getAnimations().every((animation) => animation.playState !== 'running')
   );
-  await mkdir('tmp/pack-management', { recursive: true });
-  await page.screenshot({ path: 'tmp/pack-management/mobile-confirmation.png', fullPage: true });
+  if (process.env.PACK_MANAGEMENT_SCREENSHOT) {
+    await mkdir('tmp/pack-management', { recursive: true });
+    await page.screenshot({ path: process.env.PACK_MANAGEMENT_SCREENSHOT, fullPage: true });
+  }
   assert.ok(await button('Delete pack').isVisible());
   const bounds = await button('Delete pack').boundingBox();
   assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 844);

@@ -4,18 +4,17 @@
 // Emojis drawer.
 
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
-const browser = await chromium.launch({
-  channel: process.env.EMOJI_PREVIEW_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.EMOJI_PREVIEW_TEST_BROWSER ?? 'msedge');
 const base = process.env.EMOJI_PREVIEW_TEST_URL ?? 'http://127.0.0.1:8082';
 const failures = [];
 
+const context = await browser.newContext({ viewport: { width: 1000, height: 800 } });
+
 /** Runs one case on a page of its own, so that a failure leaves the others to run. */
 async function check(name, body) {
-  const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
+  const page = await context.newPage();
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -35,12 +34,12 @@ async function check(name, body) {
 }
 
 try {
-  for (const { button, asDrawer } of [
-    { button: 'Inspect desktop modal', asDrawer: false },
-    { button: 'Inspect touch drawer', asDrawer: true },
-  ]) {
-    await check(`reaction viewer: ${button}`, async (page) => {
-      const drawer = page.locator('[data-vaul-drawer]');
+  await check('reaction viewer: modal and touch drawer', async (page) => {
+    const drawer = page.locator('[data-vaul-drawer]');
+    for (const { button, asDrawer } of [
+      { button: 'Inspect desktop modal', asDrawer: false },
+      { button: 'Inspect touch drawer', asDrawer: true },
+    ]) {
       await page.getByRole('button', { name: button }).click();
       await page.getByText('Reacted with :frog:').waitFor();
       assert.equal(await drawer.count(), asDrawer ? 1 : 0, 'presentation');
@@ -52,8 +51,8 @@ try {
       await page.getByText('Person 0').waitFor({ state: 'detached' });
       await page.keyboard.press('Escape');
       await page.getByText('Person 2').waitFor({ state: 'detached' });
-    });
-  }
+    }
+  });
 
   await check('interaction checks', async (page) => {
     await page.getByRole('button', { name: 'Run interaction checks' }).click();

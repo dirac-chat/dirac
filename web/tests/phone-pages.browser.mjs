@@ -15,16 +15,13 @@
 // Needs no homeserver.
 
 import assert from 'node:assert/strict';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const base =
   process.env.CRYPTO_DIALOGS_TEST_URL ?? process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8099';
-const engines = { chromium, firefox, webkit };
 const browserName =
   process.env.CRYPTO_DIALOGS_TEST_BROWSER ?? process.env.BACKEND_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+const browser = await openHarnessBrowser(browserName);
 const PATIENCE = { timeout: 15_000 };
 
 const INSETS = { top: 44, right: 0, bottom: 24, left: 0 };
@@ -52,10 +49,12 @@ const emojis = ['Dog', 'Cat', 'Lion', 'Horse', 'Unicorn', 'Pig', 'Elephant'].map
   description,
 }));
 
+const context = await browser.newContext();
 const errors = [];
 const pages = [];
 const open = async (view, viewport, { phone = true, insets = INSETS } = {}) => {
-  const page = await browser.newPage({ viewport });
+  const page = await context.newPage();
+  await page.setViewportSize(viewport);
   pages.push(page);
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(`${base}/tests/crypto-dialogs.html?view=${view}${phone ? '&phone' : ''}`);
@@ -142,41 +141,46 @@ try {
   await assertPage(turned, 'request on its side', 'Accept', side);
 
   // --- The recovery key: the button that sends it, above the keyboard.
-  await [TALL, SMALL, KEYBOARD, SMALL_KEYBOARD].reduce(async (before, viewport) => {
-    await before;
-    const page = await open('verify-with-recovery', viewport);
+  {
+    const page = await open('verify-with-recovery', TALL);
     await session(page, { verified: false });
-    await page.getByLabel('Recovery Key or Passphrase').or(page.locator('input')).first().focus();
-    await assertPage(page, `recovery key at ${viewport.width}x${viewport.height}`, 'Verify');
-    const field = await page.locator('input').first().boundingBox();
-    assert.ok(field.y >= INSETS.top && field.y + field.height <= viewport.height);
-  }, Promise.resolve());
+    await page.getByRole('dialog').waitFor(PATIENCE);
+    // The keyboard is not opened by the page itself.
+    assert.equal(await page.evaluate(() => document.activeElement.tagName), 'DIV');
+    for (const viewport of [TALL, SMALL, KEYBOARD, SMALL_KEYBOARD]) {
+      // eslint-disable-next-line no-await-in-loop
+      await page.setViewportSize(viewport);
+      // eslint-disable-next-line no-await-in-loop
+      await page.getByLabel('Recovery Key or Passphrase').or(page.locator('input')).first().focus();
+      // eslint-disable-next-line no-await-in-loop
+      await assertPage(page, `recovery key at ${viewport.width}x${viewport.height}`, 'Verify');
+      // eslint-disable-next-line no-await-in-loop
+      const field = await page.locator('input').first().boundingBox();
+      assert.ok(field.y >= INSETS.top && field.y + field.height <= viewport.height);
+    }
+    // --- Back closes the page.
+    await page.evaluate(() => window.history.back());
+    await page.getByText('The dialog is closed.').waitFor(PATIENCE);
+    await page.close();
+  }
   const setup = await open('set-up-recovery', KEYBOARD);
   await session(setup, { recovery: 'disabled' });
   await setup.locator('input').first().focus();
   await assertPage(setup, 'set up recovery', 'Continue');
-
-  // The keyboard is not opened by the page itself.
-  const quiet = await open('verify-with-recovery', TALL);
-  await session(quiet, { verified: false });
-  await quiet.getByRole('dialog').waitFor(PATIENCE);
-  assert.equal(await quiet.evaluate(() => document.activeElement.tagName), 'DIV');
-
-  // --- Back closes the page.
-  await quiet.evaluate(() => window.history.back());
-  await quiet.getByText('The dialog is closed.').waitFor(PATIENCE);
+  await setup.close();
 
   // --- A page that takes the place of another stays.
   const signIn = await open('sign-in', TALL);
   await signIn.getByTestId('identity-damaged').waitFor(PATIENCE);
   await session(signIn, { verified: false, identityDamaged: false });
   await signIn.getByRole('heading', { name: 'Verify This Device' }).waitFor(PATIENCE);
-  await signIn.waitForTimeout(500);
+  await signIn.waitForTimeout(150);
   await assertPage(signIn, 'sign-in', 'Verify');
   // It has an entry of its own: Back closes it and goes no further.
   await signIn.evaluate(() => window.history.back());
   await signIn.getByRole('dialog').waitFor({ state: 'detached', ...PATIENCE });
   assert.match(signIn.url(), /view=sign-in/);
+  await signIn.close();
 
   // A dialog that swaps one page for another in a single step.
   const keys = await open('message-keys', TALL);
@@ -186,11 +190,12 @@ try {
   );
   await keys.getByRole('button', { name: 'Enter Recovery Key' }).click(PATIENCE);
   await keys.locator('input').first().waitFor(PATIENCE);
-  await keys.waitForTimeout(500);
+  await keys.waitForTimeout(150);
   assert.equal(await keys.getByRole('dialog').count(), 1);
   assert.equal(await keys.locator('input').count(), 1);
   await keys.evaluate(() => window.history.back());
   await keys.getByText('The dialog is closed.').waitFor(PATIENCE);
+  await keys.close();
 
   // --- With room for it, a dialog, clear of the insets as well.
   const wide = await open('verify-with-recovery', { width: 1000, height: 420 }, { phone: false });

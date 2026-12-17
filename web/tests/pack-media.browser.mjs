@@ -1,12 +1,9 @@
 // Run with a local Vite server: PACK_TEST_URL=http://127.0.0.1:8082 npm run test:pack-media:browser
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
-const browser = await chromium.launch({
-  channel: process.env.PACK_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.PACK_TEST_BROWSER ?? 'msedge');
 const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
 const errors = [];
 page.on('pageerror', (error) => errors.push(error.message));

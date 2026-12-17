@@ -5,19 +5,16 @@
 // homeserver: the harness plays the backend.
 
 import assert from 'node:assert/strict';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const base = process.env.QR_STEPS_TEST_URL ?? 'http://127.0.0.1:8099';
-const engines = { chromium, firefox, webkit };
 const browserName = process.env.QR_STEPS_TEST_BROWSER ?? 'msedge';
 // Only Chromium has a camera to pretend with.
 const films = browserName !== 'firefox' && browserName !== 'webkit';
 const args = films
   ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream']
   : undefined;
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true, args })
-  : await chromium.launch({ channel: browserName, headless: true, args });
+const browser = await openHarnessBrowser(browserName, { args });
 
 const errors = [];
 const open = async (query, { phone = false, start = true } = {}) => {

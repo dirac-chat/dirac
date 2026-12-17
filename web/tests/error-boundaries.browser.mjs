@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
-const browser = await chromium.launch({
-  channel: process.env.ERROR_BOUNDARY_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.ERROR_BOUNDARY_TEST_BROWSER ?? 'msedge');
 const base = process.env.ERROR_BOUNDARY_TEST_URL ?? 'http://127.0.0.1:8086';
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });

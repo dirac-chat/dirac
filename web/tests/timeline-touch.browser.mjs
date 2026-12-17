@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 import { readFile } from 'node:fs/promises';
 
-const browser = await chromium.launch({
-  channel: process.env.TOUCH_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.TOUCH_TEST_BROWSER ?? 'msedge');
 const context = await browser.newContext({
   viewport: { width: 390, height: 700 },
   hasTouch: true,

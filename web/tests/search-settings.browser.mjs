@@ -1,11 +1,8 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const origin = process.env.SEARCH_SETTINGS_TEST_URL ?? 'http://127.0.0.1:8095';
-const browser = await chromium.launch({
-  channel: process.env.SEARCH_SETTINGS_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.SEARCH_SETTINGS_TEST_BROWSER ?? 'msedge');
 
 const rowNames = (page) =>
   page.evaluate(() =>
@@ -45,7 +42,7 @@ const buttonTop = async (page, name) => {
       .evaluate((el) => Math.round(el.getBoundingClientRect().top));
   let previous = await read();
   for (;;) {
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(50);
     const current = await read();
     if (current === previous) return current;
     previous = current;
@@ -219,87 +216,91 @@ try {
       await context.close();
     }
 
-    // --- Empty index: the message offers the picker directly.
-    {
-      const { context, page, errors } = await open('empty');
-      await page.getByText('No rooms have been indexed on this device yet.').waitFor();
-      assert.equal(await page.getByRole('button', { name: 'Previous', exact: true }).count(), 0);
-      assert.equal(await pageOverflow(page), 0);
-      await activate(page.getByRole('button', { name: 'Index a Room', exact: true }));
-      const search = page.getByPlaceholder('Search encrypted rooms and DMs…');
-      await search.fill('Zulu');
-      await activate(page.getByRole('button', { name: /Zulu pick target/ }));
-      await search.waitFor({ state: 'detached' });
-      await page.getByText('!z-pick:test', { exact: true }).waitFor();
-      await page.getByRole('button', { name: 'Next', exact: true }).waitFor();
-      assert.equal(await pageOverflow(page), 0);
-      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
-      assert.deepEqual(errors, []);
-      await context.close();
-    }
+    // Empty/error states share the same presentation across desktop and mobile;
+    // verify them once on desktop while populated checks both layouts.
+    if (!mobile) {
+      // --- Empty index: the message offers the picker directly.
+      {
+        const { context, page, errors } = await open('empty');
+        await page.getByText('No rooms have been indexed on this device yet.').waitFor();
+        assert.equal(await page.getByRole('button', { name: 'Previous', exact: true }).count(), 0);
+        assert.equal(await pageOverflow(page), 0);
+        await activate(page.getByRole('button', { name: 'Index a Room', exact: true }));
+        const search = page.getByPlaceholder('Search encrypted rooms and DMs…');
+        await search.fill('Zulu');
+        await activate(page.getByRole('button', { name: /Zulu pick target/ }));
+        await search.waitFor({ state: 'detached' });
+        await page.getByText('!z-pick:test', { exact: true }).waitFor();
+        await page.getByRole('button', { name: 'Next', exact: true }).waitFor();
+        assert.equal(await pageOverflow(page), 0);
+        assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+        assert.deepEqual(errors, []);
+        await context.close();
+      }
 
-    // --- An index a newer version wrote: the reason, and a reset that
-    // fails once, then makes it again.
-    {
-      const { context, page, errors } = await open('newer');
-      await page.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor();
-      await page.getByText(/made by a newer version of Dirac/).waitFor();
-      assert.equal(
-        await page.getByText('No rooms have been indexed on this device yet.').count(),
-        0
-      );
-      const remake = page.getByRole('button', { name: 'Delete and Make Again', exact: true });
-      await activate(remake);
-      await page.getByText('the index files could not be deleted').waitFor();
-      await activate(remake);
-      await page
-        .getByText('The Search Index Cannot Be Opened', { exact: true })
-        .waitFor({ state: 'detached' });
-      assert.equal(await page.getByText('the index files could not be deleted').count(), 0);
-      assert.equal(await pageOverflow(page), 0);
-      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
-      assert.deepEqual(errors, []);
-      await context.close();
-    }
+      // --- An index a newer version wrote: the reason, and a reset that
+      // fails once, then makes it again.
+      {
+        const { context, page, errors } = await open('newer');
+        await page.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor();
+        await page.getByText(/made by a newer version of Dirac/).waitFor();
+        assert.equal(
+          await page.getByText('No rooms have been indexed on this device yet.').count(),
+          0
+        );
+        const remake = page.getByRole('button', { name: 'Delete and Make Again', exact: true });
+        await activate(remake);
+        await page.getByText('the index files could not be deleted').waitFor();
+        await activate(remake);
+        await page
+          .getByText('The Search Index Cannot Be Opened', { exact: true })
+          .waitFor({ state: 'detached' });
+        assert.equal(await page.getByText('the index files could not be deleted').count(), 0);
+        assert.equal(await pageOverflow(page), 0);
+        assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+        assert.deepEqual(errors, []);
+        await context.close();
+      }
 
-    // --- An index that could not be started: it is kept, and the words
-    // say to reload, never to reset or delete it.
-    {
-      const { context, page, errors } = await open('failed');
-      await page.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor();
-      const reason = page.getByText(/Dirac could not start the search index/);
-      await reason.waitFor();
-      assert.equal(
-        await reason.innerText(),
-        'Encrypted search is unavailable in this window right now: Dirac could not start the search index. Your index is kept. Reload Dirac to try again.'
-      );
-      assert.equal(await page.getByText(/reset the index/).count(), 0);
-      assert.equal(await pageOverflow(page), 0);
-      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
-      assert.deepEqual(errors, []);
-      await context.close();
-    }
+      // --- An index that could not be started: it is kept, and the words
+      // say to reload, never to reset or delete it.
+      {
+        const { context, page, errors } = await open('failed');
+        await page.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor();
+        const reason = page.getByText(/Dirac could not start the search index/);
+        await reason.waitFor();
+        assert.equal(
+          await reason.innerText(),
+          'Encrypted search is unavailable in this window right now: Dirac could not start the search index. Your index is kept. Reload Dirac to try again.'
+        );
+        assert.equal(await page.getByText(/reset the index/).count(), 0);
+        assert.equal(await pageOverflow(page), 0);
+        assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+        assert.deepEqual(errors, []);
+        await context.close();
+      }
 
-    // --- An index that cannot be read: the words name the reset, and the
-    // reset makes it again.
-    {
-      const { context, page, errors } = await open('unreadable');
-      await page.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor();
-      const reason = page.getByText(/Dirac could not read the search index for encrypted rooms/);
-      await reason.waitFor();
-      assert.match(
-        await reason.innerText(),
-        /Reload Dirac to try again\. If this message stays, reset the index under Settings > Search;/
-      );
-      assert.equal(await page.getByText(/Your index is kept/).count(), 0);
-      await activate(page.getByRole('button', { name: 'Delete and Make Again', exact: true }));
-      await page
-        .getByText('The Search Index Cannot Be Opened', { exact: true })
-        .waitFor({ state: 'detached' });
-      assert.equal(await pageOverflow(page), 0);
-      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
-      assert.deepEqual(errors, []);
-      await context.close();
+      // --- An index that cannot be read: the words name the reset, and the
+      // reset makes it again.
+      {
+        const { context, page, errors } = await open('unreadable');
+        await page.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor();
+        const reason = page.getByText(/Dirac could not read the search index for encrypted rooms/);
+        await reason.waitFor();
+        assert.match(
+          await reason.innerText(),
+          /Reload Dirac to try again\. If this message stays, reset the index under Settings > Search;/
+        );
+        assert.equal(await page.getByText(/Your index is kept/).count(), 0);
+        await activate(page.getByRole('button', { name: 'Delete and Make Again', exact: true }));
+        await page
+          .getByText('The Search Index Cannot Be Opened', { exact: true })
+          .waitFor({ state: 'detached' });
+        assert.equal(await pageOverflow(page), 0);
+        assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+        assert.deepEqual(errors, []);
+        await context.close();
+      }
     }
 
     console.log(

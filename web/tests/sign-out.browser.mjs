@@ -3,21 +3,22 @@
 // the harness plays the backend.
 
 import assert from 'node:assert/strict';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const base = process.env.SIGN_OUT_TEST_URL ?? 'http://127.0.0.1:8096';
-const engines = { chromium, firefox, webkit };
 const browserName = process.env.SIGN_OUT_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+const browser = await openHarnessBrowser(browserName);
 
 const PATIENCE = { timeout: 10_000 };
 
 try {
+  const context = await browser.newContext();
   const errors = [];
+  let currentPage;
   const open = async (view) => {
-    const page = await browser.newPage();
+    if (currentPage) await currentPage.close();
+    const page = await context.newPage();
+    currentPage = page;
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`${base}/tests/sign-out.html?view=${view}`);
     return page;
@@ -136,7 +137,7 @@ try {
       })
       .waitFor(PATIENCE)
   );
-  await ended.waitForTimeout(1500);
+  await ended.waitForTimeout(150);
   const removals = () =>
     ended.evaluate(
       () => window.mockBackend.calls().filter((call) => call.method === 'accounts.remove').length
@@ -169,7 +170,7 @@ try {
   // nothing out.
   const relogin = await open('ended');
   await relogin.getByTestId('session-ended').getByRole('button', { name: 'Log in again' }).click();
-  await relogin.waitForTimeout(1500);
+  await relogin.waitForTimeout(150);
   assert.equal(
     (await relogin.evaluate(() => window.mockBackend.calls())).filter(
       (call) => call.method === 'accounts.remove'

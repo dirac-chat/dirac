@@ -24,6 +24,7 @@ import { loadPackMediaDisplay } from '../src/app/utils/media/loadPackMediaDispla
 import { clearMediaCache, getMediaCacheStats } from '../src/app/utils/media-cache';
 import { clearPackMediaStore, getPackMedia, putPackMedia } from '../src/app/utils/pack-media-store';
 import { packVariantKey } from '../src/app/utils/media/packMediaRegistry';
+import { transferPackMedia } from '../src/app/utils/media/packMediaTransfer';
 import { ImageContent } from '../src/app/components/message/content/ImageContent';
 import { MSticker } from '../src/app/components/message/MsgTypeRenderers';
 import { Image as MediaImage } from '../src/app/components/media/Image';
@@ -550,6 +551,7 @@ const api = {
   },
   disk: () => getPackMedia('mxc://fixture/graphic').then(Boolean),
   stats: getMediaCacheStats,
+  transferPackMedia,
 };
 exposeMockBackend(backend);
 declare global {

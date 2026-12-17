@@ -1,17 +1,14 @@
 // Uses the production timeline sticker renderer and checks painted frames.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 // Opaque red/green/blue frames, 512 px, 200 ms each, looping forever.
 // Transparent artwork alone misses a still poster covering the playback layer.
 const animation = await readFile(
   new URL('./fixtures/pack-media/opaque-animation.webp', import.meta.url)
 );
-const browser = await chromium.launch({
-  channel: process.env.PACK_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.PACK_TEST_BROWSER ?? 'msedge');
 try {
   const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
   const errors = [];
@@ -46,18 +43,19 @@ try {
     const image = document.querySelector('img:not([data-pack-poster])');
     return image?.complete && getComputedStyle(image).opacity === '1';
   });
-  const frameCount = async () => {
+  const frameCount = async (expectAnimated = false) => {
     const paintedFrames = new Set();
     for (let i = 0; i < 8; i += 1) {
       paintedFrames.add((await img.screenshot()).toString('base64'));
-      await page.waitForTimeout(70);
+      if (expectAnimated && paintedFrames.size > 1) return paintedFrames.size;
+      await page.waitForTimeout(55);
     }
     return paintedFrames.size;
   };
-  assert.ok((await frameCount()) > 1, 'timeline paints only the still poster over the animation');
+  assert.ok((await frameCount(true)) > 1, 'timeline paints only the still poster over the animation');
   assert.equal(await page.locator('[data-pack-poster]').isVisible(), false);
   await img.hover();
-  assert.ok((await frameCount()) > 1, 'hover froze sticker playback');
+  assert.ok((await frameCount(true)) > 1, 'hover froze sticker playback');
   await page.mouse.move(900, 700);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.waitForFunction(() => !document.querySelector('[data-pack-poster]'));
@@ -66,10 +64,10 @@ try {
   await page.waitForFunction(
     () => document.querySelector('[data-pack-poster]')?.style.visibility === 'hidden'
   );
-  assert.ok((await frameCount()) > 1, 'focused preview did not reveal animation');
+  assert.ok((await frameCount(true)) > 1, 'focused preview did not reveal animation');
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.setViewportSize({ width: 390, height: 844 });
-  assert.ok((await frameCount()) > 1, 'mobile viewport froze sticker playback');
+  assert.ok((await frameCount(true)) > 1, 'mobile viewport froze sticker playback');
   // The shared emoji renderer must also remove its poster's stale pixels.
   await page.evaluate(() =>
     window.packTests.mountMedia(1, false, {
@@ -83,7 +81,7 @@ try {
   await page.waitForFunction(
     () => document.querySelector('[data-pack-poster]')?.style.visibility === 'hidden'
   );
-  assert.ok((await frameCount()) > 1, 'emoji paints only a still frame');
+  assert.ok((await frameCount(true)) > 1, 'emoji paints only a still frame');
   assert.deepEqual(errors, []);
   console.log('Visible sticker/emoji playback, hover/focus, reduced motion and mobile passed.');
 } finally {

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
-const browser = await chromium.launch({
-  channel: process.env.MOBILE_SURFACES_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.MOBILE_SURFACES_TEST_BROWSER ?? 'msedge');
 const base = process.env.MOBILE_SURFACES_TEST_URL ?? 'http://127.0.0.1:8085';
 try {
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+  const mobileContext = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+  });
+  const page = await mobileContext.newPage();
   const errors = [];
   page.on('pageerror', (error) => {
     errors.push(error.message);
@@ -211,12 +212,12 @@ try {
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), [], mode);
   }
 
+  await page.evaluate(() => localStorage.clear());
+  await page.close();
+
   // A real router is essential: MemoryRouter hides leftover browser-history entries.
   for (const router of ['browser', 'hash']) {
-    const historyPage = await browser.newPage({
-      viewport: { width: 390, height: 844 },
-      hasTouch: true,
-    });
+    const historyPage = await mobileContext.newPage();
     historyPage.on('pageerror', (error) => errors.push(error.message));
     await historyPage.goto(`${base}/tests/mobile-surfaces.html?before=${router}`);
     const before = historyPage.url();

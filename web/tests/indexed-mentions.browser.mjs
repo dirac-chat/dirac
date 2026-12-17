@@ -3,13 +3,10 @@
 // index only, not in the room's timeline, and are read a page at a time as
 // the list scrolls, with no live scan.
 import assert from 'node:assert/strict';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
-const engines = { chromium, firefox, webkit };
 const browserName = process.env.MENTIONS_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+const browser = await openHarnessBrowser(browserName);
 try {
   // Last, the index is still opening when the menu opens: it waits for it
   // rather than scanning instead.

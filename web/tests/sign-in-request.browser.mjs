@@ -13,16 +13,13 @@
 // Needs no homeserver.
 
 import assert from 'node:assert/strict';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const base =
   process.env.CRYPTO_DIALOGS_TEST_URL ?? process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8099';
-const engines = { chromium, firefox, webkit };
 const browserName =
   process.env.CRYPTO_DIALOGS_TEST_BROWSER ?? process.env.BACKEND_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+const browser = await openHarnessBrowser(browserName);
 const PATIENCE = { timeout: 15_000 };
 
 const request = (fields) => ({

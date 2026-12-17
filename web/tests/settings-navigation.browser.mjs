@@ -2,38 +2,42 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { setTimeout as paceTouch } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 import { build } from 'vite';
 import { vanillaExtractPlugin } from '@vanilla-extract/vite-plugin';
 
-// Serve built assets through Playwright so a Vite reload cannot replace the
-// document in the middle of a history traversal.
-const web = fileURLToPath(new URL('../', import.meta.url));
-const built = await build({
-  configFile: false,
-  root: web,
-  publicDir: false,
-  logLevel: 'error',
-  plugins: [vanillaExtractPlugin()],
-  resolve: { dedupe: ['react', 'react-dom'] },
-  build: {
-    write: false,
-    rolldownOptions: { input: path.join(web, 'tests/settings-navigation.html') },
-  },
-});
-const files = (Array.isArray(built) ? built : [built]).flatMap((bundle) =>
-  'output' in bundle ? bundle.output : []
-);
-assert.ok(files.some((file) => file.fileName === 'tests/settings-navigation.html'));
+// When run standalone (no pre-warmed Vite server URL), build and serve static
+// assets through Playwright so a Vite reload cannot replace the document in the
+// middle of a history traversal. Under harness-suites.mjs Vite pre-bundles all
+// harness entries up front, and the Page.frameNavigated guard below still catches
+// any unexpected reload.
+const useLiveServer = Boolean(process.env.SETTINGS_NAV_TEST_URL);
+let files = [];
+if (!useLiveServer) {
+  const web = fileURLToPath(new URL('../', import.meta.url));
+  const built = await build({
+    configFile: false,
+    root: web,
+    publicDir: false,
+    logLevel: 'error',
+    plugins: [vanillaExtractPlugin()],
+    resolve: { dedupe: ['react', 'react-dom'] },
+    build: {
+      write: false,
+      rolldownOptions: { input: path.join(web, 'tests/settings-navigation.html') },
+    },
+  });
+  files = (Array.isArray(built) ? built : [built]).flatMap((bundle) =>
+    'output' in bundle ? bundle.output : []
+  );
+  assert.ok(files.some((file) => file.fileName === 'tests/settings-navigation.html'));
+}
 const contentTypes = new Map([
   ['.html', 'text/html'],
   ['.css', 'text/css'],
   ['.js', 'text/javascript'],
 ]);
-const browser = await chromium.launch({
-  channel: process.env.SETTINGS_NAV_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.SETTINGS_NAV_TEST_BROWSER ?? 'msedge');
 const base = process.env.SETTINGS_NAV_TEST_URL ?? 'http://127.0.0.1:8086';
 const errors = [];
 /** @type {(error: Error) => void} */
@@ -42,16 +46,18 @@ const replacement = new Promise((_, reject) => {
   rejectReplacement = reject;
 });
 const openHarness = async (/** @type {import('playwright-core').Page} */ page) => {
-  await page.route(`${base}/**`, (route) => {
-    const name = new URL(route.request().url()).pathname.slice(1);
-    const file = files.find((entry) => entry.fileName === name);
-    if (!file) return route.abort();
-    const source = file.type === 'asset' ? file.source : file.code;
-    return route.fulfill({
-      contentType: contentTypes.get(path.extname(name)),
-      body: typeof source === 'string' ? source : Buffer.from(source),
+  if (!useLiveServer) {
+    await page.route(`${base}/**`, (route) => {
+      const name = new URL(route.request().url()).pathname.slice(1);
+      const file = files.find((entry) => entry.fileName === name);
+      if (!file) return route.abort();
+      const source = file.type === 'asset' ? file.source : file.code;
+      return route.fulfill({
+        contentType: contentTypes.get(path.extname(name)),
+        body: typeof source === 'string' ? source : Buffer.from(source),
+      });
     });
-  });
+  }
   const session = await page.context().newCDPSession(page);
   await session.send('Page.enable');
   let expectedDocument = false;

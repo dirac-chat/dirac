@@ -1,12 +1,9 @@
 // Uses the real composer with synthetic IME events, not a Samsung keyboard emulator.
 import assert from 'node:assert/strict';
-import { chromium, webkit } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const browserName = process.env.EDITOR_TEST_BROWSER ?? process.env.BACKEND_TEST_BROWSER ?? 'msedge';
-const browser =
-  browserName === 'webkit'
-    ? await webkit.launch({ headless: true })
-    : await chromium.launch({ channel: browserName, headless: true });
+const browser = await openHarnessBrowser(browserName);
 const base = process.env.EDITOR_TEST_URL ?? process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8082';
 const errors = [];
 try {

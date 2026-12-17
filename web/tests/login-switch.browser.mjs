@@ -5,14 +5,11 @@
 // Again. Needs no homeserver: the harness plays the backend.
 
 import assert from 'node:assert/strict';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const base = process.env.LOGIN_TEST_URL ?? 'http://127.0.0.1:8096';
-const engines = { chromium, firefox, webkit };
 const browserName = process.env.LOGIN_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+const browser = await openHarnessBrowser(browserName);
 
 try {
   const errors = [];

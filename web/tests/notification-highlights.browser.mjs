@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
-const browser = await chromium.launch({
-  channel: process.env.NOTIFICATION_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.NOTIFICATION_TEST_BROWSER ?? 'msedge');
 try {
   const page = await browser.newPage();
   const errors = [];
@@ -20,6 +17,7 @@ try {
     .catch((error) => {
       throw new Error(`${error.message}\nPage errors: ${errors.join('\n')}`);
     });
+  await page.locator('#code mark').first().waitFor();
   const marks = (id) => page.locator(`#${id} mark`).allTextContents();
   assert.deepEqual(await marks('family'), ['👩‍👩‍👧‍👦']);
   assert.ok(

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const fixture = (name) => readFile(new URL(`./fixtures/pack-media/${name}`, import.meta.url));
 const [webp, avif, huge, still] = await Promise.all([
@@ -9,10 +9,7 @@ const [webp, avif, huge, still] = await Promise.all([
   fixture('huge-animation.webp'),
   fixture('small.png'),
 ]);
-const browser = await chromium.launch({
-  channel: process.env.PACK_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.PACK_TEST_BROWSER ?? 'msedge');
 try {
   const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
   const errors = [];
@@ -38,7 +35,7 @@ try {
     return route.fulfill({ contentType: 'image/webp', body: webp });
   });
   const concurrent = await page.evaluate(async () => {
-    const { transferPackMedia } = await import('/src/app/utils/media/packMediaTransfer.ts');
+    const { transferPackMedia } = window.packTests;
     const key = 'audit-simultaneous-bounded-full';
     const url = `${location.origin}/__audit_transfer`;
     const results = await Promise.allSettled([
@@ -70,12 +67,13 @@ try {
       return img?.complete && img.naturalWidth && getComputedStyle(img).opacity === '1';
     });
   };
-  const frames = async () => {
+  const frames = async (expectAnimated = false) => {
     await loaded();
     const values = new Set();
     for (let i = 0; i < 8; i += 1) {
       values.add((await image.screenshot()).toString('base64'));
-      await page.waitForTimeout(90);
+      if (expectAnimated && values.size > 1) return values.size;
+      await page.waitForTimeout(55);
     }
     return values.size;
   };
@@ -90,18 +88,18 @@ try {
   await reset();
   await run('mountReaction');
   await animatedReady();
-  assert.ok((await frames()) > 1, 'uninstalled reaction pack stayed static');
+  assert.ok((await frames(true)) > 1, 'uninstalled reaction pack stayed static');
   // Unknown animation: one bounded original request settles picture and playback.
   assert.deepEqual(requests, ['original']);
   await run('mountReaction');
-  assert.ok((await frames()) > 1);
+  assert.ok((await frames(true)) > 1);
   assert.equal(requests.length, 1, 'warm reaction repeated downloads');
 
   await reset();
   await run('setting', 'mediaAutoLoad', 'never');
   await run('mountReaction');
   await page.locator('#root span[data-mxc]').hover();
-  await page.waitForTimeout(150);
+  await page.waitForTimeout(100);
   assert.equal(requests.length, 0, 'hover bypassed data saving');
 
   await reset();
@@ -117,7 +115,7 @@ try {
   oversizedHeader = false;
   await image.hover();
   await animatedReady();
-  assert.ok((await frames()) > 1, 'hover did not retry beyond the automatic byte budget');
+  assert.ok((await frames(true)) > 1, 'hover did not retry beyond the automatic byte budget');
   assert.equal(requests.filter((r) => r === 'original').length, 2);
 
   await reset();
@@ -125,7 +123,7 @@ try {
   mime = 'image/avif';
   await run('mountMedia', 1, false, { mimetype: mime, size: avif.length, w: 128, h: 128 });
   await animatedReady();
-  assert.ok((await frames()) > 1, 'animated AVIF was flattened');
+  assert.ok((await frames(true)) > 1, 'animated AVIF was flattened');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.waitForTimeout(100);
   assert.equal(await frames(), 1, 'AVIF ignored reduced motion');
@@ -144,7 +142,7 @@ try {
   assert.deepEqual(requests, ['thumbnail'], 'huge original loaded automatically despite metadata');
   await image.hover();
   await animatedReady();
-  assert.ok((await frames()) > 1, 'explicit huge preview was unavailable');
+  assert.ok((await frames(true)) > 1, 'explicit huge preview was unavailable');
   assert.ok(
     (await run('resourceStats')).decodedFrameBytes >= 4096 * 4096 * 4,
     'decoded animation memory was undercounted'
@@ -158,7 +156,7 @@ try {
   assert.equal(await frames(), 1, 'unknown huge original auto-played');
   await image.hover();
   await animatedReady();
-  assert.ok((await frames()) > 1, 'unknown huge original could not be explicitly previewed');
+  assert.ok((await frames(true)) > 1, 'unknown huge original could not be explicitly previewed');
 
   await reset();
   original = webp;

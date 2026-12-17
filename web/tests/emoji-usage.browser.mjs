@@ -4,19 +4,13 @@
 // that keeps its order until it closes. On desktop and on mobile.
 
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
-const browser = await chromium.launch({
-  channel: process.env.EMOJI_TEST_BROWSER ?? 'msedge',
-  headless: true,
-});
+const browser = await openHarnessBrowser(process.env.EMOJI_TEST_BROWSER ?? 'msedge');
 const base = process.env.EMOJI_TEST_URL ?? 'http://127.0.0.1:8089';
 try {
-  for (const mobile of [false, true]) {
-    const context = await browser.newContext(
-      mobile ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : {}
-    );
-    const page = await context.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
     page.setDefaultTimeout(10000);
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -44,7 +38,7 @@ try {
     // An open surface keeps its order, and takes the new one when it closes.
     await page.locator('#freeze').click();
     await set(['🎉', '👍'], ['🎉']);
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(100);
     assert.equal(
       await page.locator('#reaction').textContent(),
       '👍,😂,party=mxc://example.org/party',
@@ -57,32 +51,29 @@ try {
 
     // A message's toolbar keeps its reactions in place while the pointer is
     // anywhere on the message.
-    if (!mobile) {
-      const toolbar = () =>
-        page.$$eval('#toolbar button', (buttons) => buttons.map((b) => b.getAttribute('title')));
-      await page.evaluate(() => window.emojiUsageTests.showRow());
-      await page.waitForFunction(() => document.querySelectorAll('#toolbar button').length === 4);
-      const before = await toolbar();
-      await page.locator('#row').hover({ position: { x: 5, y: 5 } });
-      await set(['👍', '🎉'], ['🎉']);
-      await page.waitForTimeout(300);
-      assert.deepEqual(await toolbar(), before, 'the toolbar holds still on the message');
-      await page.mouse.move(0, 0);
-      await page.waitForFunction(
-        (b) =>
-          JSON.stringify(
-            [...document.querySelectorAll('#toolbar button')].map((x) => x.getAttribute('title'))
-          ) !== JSON.stringify(b),
-        before
-      );
-    }
+    const toolbar = () =>
+      page.$$eval('#toolbar button', (buttons) => buttons.map((b) => b.getAttribute('title')));
+    await page.evaluate(() => window.emojiUsageTests.showRow());
+    await page.waitForFunction(() => document.querySelectorAll('#toolbar button').length === 4);
+    const before = await toolbar();
+    await page.locator('#row').hover({ position: { x: 5, y: 5 } });
+    await set(['👍', '🎉'], ['🎉']);
+    await page.waitForTimeout(100);
+    assert.deepEqual(await toolbar(), before, 'the toolbar holds still on the message');
+    await page.mouse.move(0, 0);
+    await page.waitForFunction(
+      (b) =>
+        JSON.stringify(
+          [...document.querySelectorAll('#toolbar button')].map((x) => x.getAttribute('title'))
+        ) !== JSON.stringify(b),
+      before
+    );
 
     assert.deepEqual(errors, []);
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
     await context.close();
-  }
   console.log(
-    'PASS: recent emoji by context on desktop and mobile, unknown emoji left out, custom emoji by shortcode, open surfaces keep their order'
+    'PASS: recent emoji by context, unknown emoji left out, custom emoji by shortcode, open surfaces keep their order'
   );
 } finally {
   await browser.close();

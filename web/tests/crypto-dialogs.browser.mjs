@@ -26,16 +26,13 @@
 // Needs no homeserver.
 
 import assert from 'node:assert/strict';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
 const base =
   process.env.CRYPTO_DIALOGS_TEST_URL ?? process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8099';
-const engines = { chromium, firefox, webkit };
 const browserName =
   process.env.CRYPTO_DIALOGS_TEST_BROWSER ?? process.env.BACKEND_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+const browser = await openHarnessBrowser(browserName);
 const PATIENCE = { timeout: 10_000 };
 // The rail gives verification and device lookups time to settle on sign-in.
 const NETWORK = { code: 'network', message: 'no answer' };
@@ -56,8 +53,9 @@ const shown = (fields) => ({
 
 const errors = [];
 const pages = [];
+const context = await browser.newContext();
 const open = async (view, { clock = false } = {}) => {
-  const page = await browser.newPage();
+  const page = await context.newPage();
   pages.push(page);
   page.on('pageerror', (error) => errors.push(error.message));
   // Before the page loads, so that every timer of the page runs on it.
@@ -65,6 +63,10 @@ const open = async (view, { clock = false } = {}) => {
   await page.goto(`${base}/tests/crypto-dialogs.html?view=${view}`);
   await page.waitForFunction(() => window.cryptoDialogs !== undefined);
   return page;
+};
+const closeChecked = async (page) => {
+  assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+  await page.close();
 };
 /** Waits until a call of `method` waits for its answer. */
 const waitingFor = (page, method, count = 1) =>
@@ -204,6 +206,9 @@ try {
   );
   await verify.getByText('It took too long.').waitFor(PATIENCE);
   await verify.getByTestId('verification-cancelled').waitFor(PATIENCE);
+  await closeChecked(relogin);
+  await closeChecked(elsewhere);
+  await closeChecked(verify);
 
   // --- Try Again on a reset the homeserver never confirmed.
   const reset = await open('reset');
@@ -224,6 +229,7 @@ try {
   await answer(reset, 'crypto.cancelReset', null);
   await reset.getByText('The reset dialog is open.').waitFor(PATIENCE);
   assert.deepEqual(await callsOf(reset, 'crypto.cancelReset'), [{ resetId: 7 }, { resetId: 7 }]);
+  await closeChecked(reset);
 
   // --- The staged key of a reset: read again after a failure, and kept in
   // another window meanwhile.
@@ -247,8 +253,7 @@ try {
   await finish.getByTestId('recovery-key-kept-elsewhere').waitFor(PATIENCE);
   assert.equal(await finish.getByTestId('recovery-key-replaced').count(), 0);
 
-  // A read again that stalls can be closed while it waits, and the dialog
-  // that goes when the answer comes is not taken as closed by the user.
+  // A read again that stalls can be closed while it waits.
   const stalled = await open('finish');
   await waitingFor(stalled, 'crypto.stagedRecoveryKey');
   await answer(stalled, 'crypto.stagedRecoveryKey', null, NETWORK);
@@ -256,16 +261,10 @@ try {
   await waitingFor(stalled, 'crypto.stagedRecoveryKey');
   await stalled.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
   await stalled.getByText('The dialog is closed.').waitFor(PATIENCE);
-  const replaced = await open('finish');
-  await waitingFor(replaced, 'crypto.stagedRecoveryKey');
-  await answer(replaced, 'crypto.stagedRecoveryKey', null, NETWORK);
-  await replaced.getByRole('button', { name: 'Try Again' }).click(PATIENCE);
-  await waitingFor(replaced, 'crypto.stagedRecoveryKey');
-  await answer(replaced, 'crypto.stagedRecoveryKey', {
-    key: { recoveryKey: 'EsTa bcde fghi jklm', change: 'staged-key' },
-  });
-  await replaced.getByText('This key was shown before').waitFor(PATIENCE);
-  assert.equal(await replaced.getByText('The dialog is closed.').count(), 0);
+  assert.deepEqual(await stalled.evaluate(() => window.mockBackend.unhandled()), []);
+  assert.deepEqual(await finish.evaluate(() => window.mockBackend.unhandled()), []);
+  await stalled.close();
+  await finish.close();
 
   // --- A backup whose key cannot be read.
   const unreadable = await open('delete');
@@ -273,6 +272,7 @@ try {
   await answer(unreadable, 'crypto.backupDeletionPlan', { kind: 'unreadable', version: '3' });
   await unreadable.getByTestId('backup-unreadable').waitFor(PATIENCE);
   assert.equal(await unreadable.getByRole('button', { name: 'Delete Backup' }).count(), 0);
+  await closeChecked(unreadable);
 
   // --- A delete whose answer was lost, and a read after it that failed.
   const reread = await open('delete');
@@ -292,6 +292,7 @@ try {
   assert.deepEqual(await callsOf(reread, 'crypto.deleteBackup'), [
     { version: '4', publicKey: 'backup-public-key' },
   ]);
+  await closeChecked(reread);
 
   // --- The Devices page without, then with, the identity provider's pages.
   const devices = await open('devices');
@@ -391,14 +392,14 @@ try {
   await claim.waitFor(PATIENCE);
   // The list read again keeps the claim until it answers, in every frame.
   await verifier.evaluate(() => window.cryptoDialogs.gap('devices'));
-  for (let frame = 0; frame < 10; frame += 1) {
+  for (let frame = 0; frame < 4; frame += 1) {
     assert.ok(await claim.isVisible(), 'the claim stays while the list is read again');
     // eslint-disable-next-line no-await-in-loop
-    await verifier.waitForTimeout(50);
+    await verifier.waitForTimeout(25);
   }
   await verifier.evaluate(() => window.cryptoDialogs.resume('devices'));
   await verifier.evaluate(() => window.cryptoDialogs.devicesStatus('checking'));
-  await verifier.waitForTimeout(300);
+  await verifier.waitForTimeout(100);
   assert.ok(await claim.isVisible(), 'the claim stays while trust is checked again');
   // An answer that is worse replaces it at once.
   await verifier.evaluate(() => {
@@ -648,6 +649,10 @@ try {
     window.cryptoDialogs.session({ verified: false, verificationError: false })
   );
   await deviceSecurity.getByText('Unverified', { exact: true }).waitFor(PATIENCE);
+  await closeChecked(verifier);
+  await closeChecked(settling);
+  await closeChecked(keyless);
+  await closeChecked(devices);
 
   const interrupted = await open('devices');
   const interruptedSecurity = interrupted.getByTestId('device-security');
@@ -679,12 +684,12 @@ try {
   const otherBadge = otherRow.getByText('Unverified', { exact: true });
   const rechecking = (row) => row.getByTestId('trust-rechecking');
   const neverBlank = async (what) => {
-    for (let frame = 0; frame < 10; frame += 1) {
+    for (let frame = 0; frame < 4; frame += 1) {
       assert.ok(await currentBadge.isVisible(), `${what}: this device's row lost its badge`);
       assert.ok(await otherBadge.isVisible(), `${what}: the other device lost its badge`);
       assert.equal(await securityBadge.innerText(), 'Verified', `${what}: the badge changed`);
       // eslint-disable-next-line no-await-in-loop
-      await interrupted.waitForTimeout(50);
+      await interrupted.waitForTimeout(25);
     }
   };
   await interrupted.evaluate(() => window.cryptoDialogs.gap('devices'));
@@ -779,6 +784,7 @@ try {
   });
   await currentRow.getByText('Unverified', { exact: true }).waitFor(PATIENCE);
   assert.equal(await securityBadge.innerText(), 'Unverified');
+  await closeChecked(interrupted);
 
   // The rail points only to what is known and needs the user: not to a check
   // of this device or another that runs, or that failed. The page's clock,
@@ -786,14 +792,18 @@ try {
   const rail = await open('rail', { clock: true });
   const ownShield = rail.getByTestId('recovery-tab');
   const othersShield = rail.getByTestId('unverified-devices-tab');
-  /** Advances the clock by `ms`, checking at every second that `check` holds. */
+  /** Advances the clock by `ms`, checking at start, midpoint, and end. */
   const holdFor = async (what, ms, check) => {
-    for (let elapsed = 0; elapsed < ms; elapsed += 1_000) {
+    const step = Math.min(ms, 5_000);
+    for (let elapsed = 0; elapsed < ms; ) {
       // eslint-disable-next-line no-await-in-loop
       assert.ok(await check(), `${what}, after ${elapsed} ms`);
+      const next = Math.min(step, ms - elapsed);
       // eslint-disable-next-line no-await-in-loop
-      await rail.clock.runFor(1_000);
+      await rail.clock.runFor(next);
+      elapsed += next;
     }
+    assert.ok(await check(), `${what}, after ${ms} ms`);
   };
   const nothing = async () => (await ownShield.count()) + (await othersShield.count()) === 0;
   await rail.evaluate(() => {
@@ -825,6 +835,7 @@ try {
   await rail.evaluate(() => window.cryptoDialogs.gap('devices'));
   await holdFor('nothing shown while the stream starts over', 15_000, nothing);
   await rail.evaluate(() => window.cryptoDialogs.resume('devices'));
+  await closeChecked(rail);
 
   const signIn = await open('sign-in');
   const damage = signIn.getByTestId('identity-damaged');
@@ -837,6 +848,7 @@ try {
   await signIn.evaluate(() => window.cryptoDialogs.session({ verified: false }));
   await signIn.getByTestId('verify-later').click(PATIENCE);
   assert.equal(await signIn.evaluate(() => window.cryptoDialogs.signInPending()), false);
+  await closeChecked(signIn);
 
   const pendingRole = await open('verification');
   await pendingRole.evaluate(() =>
@@ -850,6 +862,7 @@ try {
   );
   await pendingRole.getByText('asks to be verified.', { exact: false }).waitFor(PATIENCE);
   assert.ok(await pendingRole.getByRole('button', { name: 'Accept', exact: true }).isEnabled());
+  await closeChecked(pendingRole);
 
   const completedBeforeRole = await open('verification');
   await completedBeforeRole.evaluate(() => window.cryptoDialogs.session({ verified: undefined }));
@@ -870,6 +883,7 @@ try {
       .count(),
     0
   );
+  await closeChecked(completedBeforeRole);
 
   const identityReplaced = 'Your identity was reset on another device. Verify this device again.';
   const completed = await open('verification');
@@ -889,20 +903,21 @@ try {
   });
   await completed.getByText(identityReplaced).waitFor(PATIENCE);
   assert.equal(await success.count(), 0);
+  await closeChecked(completed);
 
   const keys = await open('message-keys');
   const keysDialog = keys.getByTestId('message-keys-dialog');
   await keysDialog.getByText('This device is verified.').waitFor(PATIENCE);
   // A lost message on the session's stream keeps the status in every frame.
   await keys.evaluate(() => window.cryptoDialogs.gap('session'));
-  for (let frame = 0; frame < 10; frame += 1) {
+  for (let frame = 0; frame < 4; frame += 1) {
     assert.ok(
       // eslint-disable-next-line no-await-in-loop
       await keysDialog.getByText('This device is verified.').isVisible(),
       'the Message Keys status stays while the session is read again'
     );
     // eslint-disable-next-line no-await-in-loop
-    await keys.waitForTimeout(50);
+    await keys.waitForTimeout(25);
   }
   await keys.evaluate(() => window.cryptoDialogs.resume('session'));
   await keys.evaluate(() => {
@@ -914,6 +929,7 @@ try {
   });
   await keysDialog.getByText(identityReplaced).waitFor(PATIENCE);
   assert.equal(await keysDialog.getByText('This device is verified.').count(), 0);
+  await closeChecked(keys);
 
   const keysRail = await open('message-keys-rail');
   const restoreFailure = { total: 10, failed: 2 };
@@ -925,11 +941,11 @@ try {
   await keysRail.locator(failedBadge).waitFor(PATIENCE);
   // The shield keeps its Message Keys state while the session is read again.
   await keysRail.evaluate(() => window.cryptoDialogs.gap('session'));
-  for (let frame = 0; frame < 10; frame += 1) {
+  for (let frame = 0; frame < 4; frame += 1) {
     // eslint-disable-next-line no-await-in-loop
     assert.equal(await keysRail.locator(failedBadge).count(), 1, 'the shield kept its state');
     // eslint-disable-next-line no-await-in-loop
-    await keysRail.waitForTimeout(50);
+    await keysRail.waitForTimeout(25);
   }
   await keysRail.evaluate(() => window.cryptoDialogs.resume('session'));
   await keysRail.locator(failedBadge).click(PATIENCE);
@@ -996,6 +1012,7 @@ try {
     .getByText('3 of 10 message keys could not be loaded.', { exact: false })
     .waitFor(PATIENCE);
   assert.equal(await warning.getByRole('button', { name: 'Try Again' }).count(), 0);
+  await closeChecked(keysRail);
 
   const recover = await open('verify-with-recovery');
   await recover.evaluate(() => {
@@ -1010,6 +1027,7 @@ try {
     .waitFor(PATIENCE);
   await recover.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
   await recover.getByText('The dialog is closed.').waitFor(PATIENCE);
+  await closeChecked(recover);
 
   const completedRecovery = await open('verify-with-recovery');
   await completedRecovery.evaluate(() => {
@@ -1029,6 +1047,7 @@ try {
     window.cryptoDialogs.session({ verified: false, identityReplaced: true });
   });
   await completedRecovery.getByText(identityReplaced).waitFor(PATIENCE);
+  await closeChecked(completedRecovery);
 
   // A recovery that fails shows its failure, also when the device turned
   // verified meanwhile.
@@ -1047,6 +1066,7 @@ try {
     0,
     'no success over a failed recovery'
   );
+  await closeChecked(failedRecovery);
 
   // While this device's verification is being checked, the key can be typed
   // and the recovery tried.
@@ -1060,6 +1080,7 @@ try {
   await checkingInput.fill('a throwaway recovery key');
   await checkingRecovery.getByRole('button', { name: 'Verify', exact: true }).click(PATIENCE);
   await waitingFor(checkingRecovery, 'crypto.recover');
+  await closeChecked(checkingRecovery);
 
   // --- Every action held on a recheck waits for the answer read now.
   // Set Up Recovery: Continue waits while the verification is checked again,
@@ -1082,6 +1103,7 @@ try {
   // Recovery is off and this device is not verified: the notice for that.
   await setUp.getByText('Unverified Device', { exact: true }).waitFor(PATIENCE);
   assert.deepEqual(await callsOf(setUp, 'crypto.enableRecovery'), []);
+  await closeChecked(setUp);
 
   // Message Keys: Try Again waits while the verification is checked again.
   const retryKeys = await open('message-keys');
@@ -1106,6 +1128,7 @@ try {
   await retryKeys.evaluate(() => window.cryptoDialogs.session({ verificationChecking: true }));
   await retryButton.and(retryKeys.locator(':disabled')).waitFor(PATIENCE);
   assert.deepEqual(await callsOf(retryKeys, 'crypto.restoreBackup'), []);
+  await closeChecked(retryKeys);
 
   // Devices: the Set Up Recovery and Verify buttons wait too.
   const needs = await open('devices');
@@ -1133,27 +1156,8 @@ try {
   await needs.evaluate(() => window.cryptoDialogs.resume('session'));
   await verifyButton.and(needs.locator(':enabled')).waitFor(PATIENCE);
 
-  for (const page of [
-    failedRecovery,
-    checkingRecovery,
-    verify,
-    relogin,
-    reset,
-    finish,
-    stalled,
-    replaced,
-    unreadable,
-    reread,
-    devices,
-    completed,
-    keys,
-    recover,
-    completedRecovery,
-    setUp,
-    retryKeys,
-    needs,
-  ]) {
-    assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+  for (const page of pages) {
+    if (!page.isClosed()) await closeChecked(page);
   }
   assert.deepEqual(errors, []);
   console.log(

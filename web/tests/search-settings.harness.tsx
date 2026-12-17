@@ -124,7 +124,7 @@ backend
     const fixture = fixtures.find((f) => f.id === roomId);
     if (fixture?.liveEvent === false) {
       await new Promise((resolve) => {
-        setTimeout(resolve, 1500);
+        setTimeout(resolve, 60);
       });
       throw backendError('bad_request', 'the room timeline is not ready');
     }
