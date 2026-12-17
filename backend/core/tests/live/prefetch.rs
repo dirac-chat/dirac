@@ -212,6 +212,16 @@ async fn media_others_post_is_prefetched_as_it_arrives() {
             ),
         )
         .await;
+    let thumb_took = until_stored("the event's thumbnail", || {
+        stored(&service, &me, &thumb, &Format::File)
+    })
+    .await;
+    until_stored("the picture", || {
+        stored(&service, &me, &picture, &Format::File)
+    })
+    .await;
+    // Only now the second one: of a room that is not open, a sync may bring
+    // only the newest event and leave out the one sent right before it.
     sender_ui
         .request::<p::TimelineSend>(
             Some(&sender),
@@ -222,14 +232,6 @@ async fn media_others_post_is_prefetched_as_it_arrives() {
             ),
         )
         .await;
-    let thumb_took = until_stored("the event's thumbnail", || {
-        stored(&service, &me, &thumb, &Format::File)
-    })
-    .await;
-    until_stored("the picture", || {
-        stored(&service, &me, &picture, &Format::File)
-    })
-    .await;
     until_stored("the homeserver's thumbnail", || {
         stored(&service, &me, &bare, &TIMELINE)
     })
