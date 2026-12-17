@@ -32840,3 +32840,116 @@ async fn a_thread_summary_survives_a_restart() {
     drop(ui);
     backend.shutdown().await;
 }
+
+/// How many times a fresh device asks for the member list of an encrypted
+/// room when the room is opened (its timeline, its member list and the
+/// preparation the composer asks for) and the first message is sent: at
+/// most twice on opening (a mark the room's subscription makes while the
+/// first list is on its way leaves that list behind), and at most once
+/// more for the message, never one per check of the send. Prints the
+/// counts, for comparing builds.
+#[tokio::test(flavor = "multi_thread")]
+async fn first_message_member_requests_in_an_encrypted_room() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= 28,
+        "this test needs twenty-eight accounts"
+    );
+    let (alice_account, bob_account) = (&accounts[26], &accounts[27]);
+    let alice_elsewhere = OtherClient::login(&homeserver, alice_account).await;
+    let bob_elsewhere = OtherClient::login(&homeserver, bob_account).await;
+    let created = json_of(
+        alice_elsewhere
+            .http
+            .post(format!("{homeserver}/_matrix/client/v3/createRoom"))
+            .bearer_auth(&alice_elsewhere.token)
+            .header("Content-Type", "application/json")
+            .body(
+                json!({
+                    "name": "Counting hall",
+                    "preset": "private_chat",
+                    "invite": [bob_elsewhere.user_id.clone()],
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .expect("the room is created"),
+    )
+    .await;
+    let room_id = created["room_id"].as_str().expect("a room").to_owned();
+    bob_elsewhere.join(&room_id).await;
+
+    let proxy = Proxy::start(&homeserver, |_| Verdict::Forward).await;
+    let dir = data_dir("first-message-member-requests");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, alice_account).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let encoded = room_id.replace('!', "%21").replace(':', "%3A");
+    let fetches = |proxy: &Proxy| {
+        proxy
+            .lines("/members")
+            .iter()
+            .filter(|(_, line)| {
+                line.starts_with("GET ") && (line.contains(&room_id) || line.contains(&encoded))
+            })
+            .count()
+    };
+    let before = fetches(&proxy);
+
+    // The room opens: its timeline, its member list, and the composer's
+    // preparation; then the first message.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    let members = ui
+        .subscribe::<p::Members>(
+            Some(&alice),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    ui.wait(members, "Bob in the member list", |r| {
+        r.keyed.contains_key(&bob_elsewhere.user_id).then_some(())
+    })
+    .await;
+    ui.request::<p::RoomPrepareToEncrypt>(
+        Some(&alice),
+        RoomParams {
+            room_id: room_id.clone(),
+        },
+    )
+    .await;
+    let opened = fetches(&proxy) - before;
+    send_text(
+        &mut ui,
+        &alice,
+        timeline,
+        &room_id,
+        json!({ "msgtype": "m.text", "body": "counting" }),
+        None,
+    )
+    .await;
+    let sent = fetches(&proxy) - before;
+    eprintln!("MEMBER_REQUESTS opened={opened} sent={sent}");
+    assert!(opened <= 2, "{opened} member list requests on opening");
+    assert!(
+        sent - opened <= 1,
+        "{sent} member list requests, {opened} of them on opening"
+    );
+    drop(ui);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&dir);
+}
