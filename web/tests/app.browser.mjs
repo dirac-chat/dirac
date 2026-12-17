@@ -159,7 +159,7 @@ const run = async (context, page) => {
     PATIENCE
   );
 
-  // Find Rooms, from the sidebar or with Ctrl+K, finds rooms, spaces and
+  // Find Rooms, from the bar over the room list or with Ctrl+K, finds rooms, spaces and
   // direct chats by name, narrows to one kind with a prefix, and opens what
   // is picked: a room of a space inside its space.
   const finder = page.getByPlaceholder('Search in Room, DM, and Space names');
@@ -176,7 +176,7 @@ const run = async (context, page) => {
   await me.join(annex);
   await page.locator(`button[data-id="${annex}"]`).waitFor(PATIENCE);
   await page.goto(`${base}/#/home/`);
-  await page.getByTestId('find-rooms-tab').click();
+  await page.getByTestId('find-room-bar').click();
   await finder.fill('bench');
   await found(bench).getByText('Workshop', { exact: true }).waitFor(PATIENCE);
   assert.equal(await found(bench).getByText('Annex', { exact: true }).count(), 0);

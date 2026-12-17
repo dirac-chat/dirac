@@ -294,7 +294,7 @@ const run = async () => {
 
   // The search finds the old messages once the room is picked for the index:
   // its history is read with the keys the restore brought.
-  await second.getByTestId('search-tab').click();
+  await second.getByTestId('home-message-search').click();
   await second.locator('input[name="searchInput"]').waitFor(PATIENCE);
   const available = await second
     .getByText(
@@ -313,7 +313,7 @@ const run = async () => {
     await picker.locator(`[data-room-id="${vault}"]`).click(PATIENCE);
     await picker.waitFor({ state: 'detached', ...PATIENCE });
     await second.keyboard.press('Escape');
-    await second.getByTestId('search-tab').click();
+    await second.getByTestId('home-message-search').click();
     const input = second.locator('input[name="searchInput"]');
     await input.fill('keeper');
     const results = second

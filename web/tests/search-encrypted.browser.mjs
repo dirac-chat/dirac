@@ -134,7 +134,7 @@ const run = async () => {
       .getByTestId('search-result');
   /** Opens the search (encrypted and other rooms in one list) and asks for a term. */
   const openSearch = async (page, term) => {
-    await page.getByTestId('search-tab').click();
+    await page.getByTestId('home-message-search').click();
     const input = page.locator('input[name="searchInput"]');
     await input.fill(term);
     await input.press('Enter');
@@ -208,7 +208,7 @@ const run = async () => {
 
   // The index needs a private file system from the browser. Where there is
   // none, the search says so, and there is nothing more to try.
-  await first.getByTestId('search-tab').click();
+  await first.getByTestId('home-message-search').click();
   await first.locator('input[name="searchInput"]').waitFor(PATIENCE);
   const available = await first
     .getByText(

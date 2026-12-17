@@ -1,22 +1,15 @@
 import React, { useLayoutEffect, useRef } from 'react';
-import { Scroll } from 'folds';
+import { Box, Scroll } from 'folds';
 
-import {
-  Sidebar,
-  SidebarContent,
-  SidebarStackSeparator,
-  SidebarStack,
-} from '../../components/sidebar';
-import { SettingsTab, SearchTab } from './sidebar';
-import { MessageSearchTab } from './sidebar/MessageSearchTab';
+import { Sidebar } from '../../components/sidebar';
 import { AccountRail } from './sidebar/AccountRail';
-import { UpdateTab } from './sidebar/UpdateTab';
+import { RailTools } from './sidebar/RailTools';
 
 /**
- * The rail: one group per signed-in account (its avatar, which opens its
- * Home, its spaces and its add button), Add Account, and below them, fixed,
- * the update tile when there is a new version, Search Messages, Find Rooms
- * and Settings.
+ * The rail: Settings at its top (with the update tile when there is a new
+ * version), fixed, and under it one group per signed-in account (its avatar,
+ * which opens its Home, its spaces and its add button) and Add Account,
+ * scrolling down to the rail's bottom edge.
  */
 // Where the rail was scrolled to. The rail is mounted afresh with each
 // account's client, and a switch of account must not move it.
@@ -79,24 +72,12 @@ export function SidebarNav() {
 
   return (
     <Sidebar>
-      <SidebarContent
-        scrollable={
-          <Scroll ref={scrollRef} variant="Background" size="0" data-testid="rail-scroll">
-            <AccountRail scrollRef={scrollRef} />
-          </Scroll>
-        }
-        sticky={
-          <>
-            <SidebarStackSeparator />
-            <SidebarStack>
-              <UpdateTab />
-              <MessageSearchTab />
-              <SearchTab />
-              <SettingsTab />
-            </SidebarStack>
-          </>
-        }
-      />
+      <RailTools />
+      <Box direction="Column" grow="Yes">
+        <Scroll ref={scrollRef} variant="Background" size="0" data-testid="rail-scroll">
+          <AccountRail scrollRef={scrollRef} />
+        </Scroll>
+      </Box>
     </Sidebar>
   );
 }

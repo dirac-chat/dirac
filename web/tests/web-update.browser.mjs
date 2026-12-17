@@ -169,7 +169,7 @@ try {
   await settings.waitFor(PATIENCE);
   await page.keyboard.press('Escape');
   await settings.waitFor({ state: 'hidden', ...PATIENCE });
-  await page.getByTestId('search-tab').click();
+  await page.getByTestId('home-message-search').click();
   const query = page.locator('input[name="searchInput"]');
   await query.fill('lantern');
   await eventually(async () => {

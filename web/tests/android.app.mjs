@@ -1807,7 +1807,7 @@ const run = async () => {
   const landscape = await keepsClear('landscape', true);
   assert.ok(landscape.width > 750, 'Find Rooms needs the wide layout for this check');
   const listUrl = page.url();
-  await page.getByTestId('find-rooms-tab').click(PATIENCE);
+  await page.getByTestId('find-room-bar').click(PATIENCE);
   const findRooms = page.getByPlaceholder('Search in Room, DM, and Space names');
   // Tap the search field and wait for the IME to open. The first Back
   // dismisses the keyboard, and the next Back dismisses Find Rooms.

@@ -34,6 +34,7 @@ import {
 import { getMxIdServer } from '../../../utils/matrix';
 import { useAccount } from '../../../../backend/hooks';
 import { useNavToActivePathMapper } from '../../../hooks/useNavToActivePathMapper';
+import { FindRoomBar } from '../../../components/find-room-bar/FindRoomBar';
 import { PageNav, PageNavContent, PageNavHeader } from '../../../components/page';
 import { stopPropagation } from '../../../utils/keyboard';
 import { FullScreenView } from '../../../components/FullScreenView';
@@ -163,7 +164,7 @@ export function Explore() {
 
   return (
     <PageNav>
-      <PageNavHeader>
+      <PageNavHeader outlined={false}>
         <Box grow="Yes" gap="300">
           <Box grow="Yes">
             <Text size="H4" truncate>
@@ -172,6 +173,7 @@ export function Explore() {
           </Box>
         </Box>
       </PageNavHeader>
+      <FindRoomBar />
 
       <PageNavContent>
         <Box direction="Column" gap="300">

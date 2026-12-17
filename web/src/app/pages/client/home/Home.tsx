@@ -45,11 +45,13 @@ import {
   getHomeInvitesPath,
   getHomeNewChatPath,
   getHomeNotificationsPath,
+  getHomeSearchPath,
   getHomeRoomPath,
 } from '../../pathUtils';
 import {
   useHomeCreateSelected,
   useHomeNewChatSelected,
+  useHomeSearchSelected,
 } from '../../../hooks/router/useHomeSelected';
 import {
   useInboxInvitesSelected,
@@ -76,6 +78,7 @@ import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
 import { allInvitesAtom } from '../../../state/room-list/inviteList';
 import { useCategoryHandler } from '../../../hooks/useCategoryHandler';
 import { useNavToActivePathMapper } from '../../../hooks/useNavToActivePathMapper';
+import { FindRoomBar } from '../../../components/find-room-bar/FindRoomBar';
 import { PageNav, PageNavHeader, PageNavContent } from '../../../components/page';
 import { useRoomsUnread } from '../../../state/hooks/unread';
 import { useClosedNavCategoriesAtom } from '../../../state/hooks/closedNavCategories';
@@ -144,7 +147,7 @@ function HomeHeader() {
 
   return (
     <>
-      <PageNavHeader>
+      <PageNavHeader outlined={false}>
         <Box alignItems="Center" grow="Yes" gap="300">
           <Box grow="Yes">
             <Text size="H4" truncate>
@@ -163,6 +166,7 @@ function HomeHeader() {
           </Box>
         </Box>
       </PageNavHeader>
+      <FindRoomBar />
       <PopOut
         anchor={menuAnchor}
         position="Bottom"
@@ -246,6 +250,34 @@ function InvitesNavItem() {
               </Text>
             </Box>
             {inviteCount > 0 && <UnreadBadge highlight count={inviteCount} />}
+          </Box>
+        </NavItemContent>
+      </NavLink>
+    </NavItem>
+  );
+}
+
+/** The message search of the Home list, as every space's list has its own. */
+function MessageSearchNavItem() {
+  const selected = useHomeSearchSelected();
+  return (
+    <NavItem
+      variant="Background"
+      radii="400"
+      aria-selected={selected}
+      data-testid="home-message-search"
+    >
+      <NavLink to={getHomeSearchPath()}>
+        <NavItemContent>
+          <Box as="span" grow="Yes" alignItems="Center" gap="200">
+            <Avatar size="200" radii="400">
+              <Icon src={Icons.MessageSearch} size="100" filled={selected} />
+            </Avatar>
+            <Box as="span" grow="Yes">
+              <Text as="span" size="Inherit" truncate>
+                Message Search
+              </Text>
+            </Box>
           </Box>
         </NavItemContent>
       </NavLink>
@@ -638,6 +670,7 @@ export function Home() {
           <NavCategory>
             <NotificationsNavItem />
             <InvitesNavItem />
+            <MessageSearchNavItem />
           </NavCategory>
           {noRoomToDisplay ? (
             <HomeEmpty />

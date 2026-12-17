@@ -5,12 +5,12 @@ import { reloadIntoUpdate, useBackendGone, useWebUpdateAvailable } from '../../.
 import { reloadStage, subscribeReloading } from '../../../state/updateCarry';
 import { nativeHostAvailable } from '../../../../backend/tauriTransport';
 import * as css from './UpdateTab.css';
+import * as tools from './RailTools.css';
 import { UpdateTabState, updateTabWords } from './updateTabWords';
 
 /**
- * The update tile at the bottom of the rail, above Search Messages: it
- * appears once a newer version of the web client is deployed, and a click
- * reloads every tab of the app into it, keeping the open room, the search,
+ * The update tile at the top of the rail, under Settings: it appears once
+ * a newer version of the web client is deployed, and a click reloads every tab of the app into it, keeping the open room, the search,
  * what was typed or attached, an edit and the reading position. The desktop
  * and Android apps never show it: they update through their own updaters.
  */
@@ -61,7 +61,7 @@ export function UpdateTab() {
           <SidebarAvatar
             ref={triggerRef}
             outlined
-            className={state === 'urgent' ? css.UpdateUrgentAvatar : undefined}
+            className={`${tools.Tile} ${state === 'urgent' ? css.UpdateUrgentAvatar : tools.Quiet}`}
           >
             {reloading ? (
               <Spinner variant="Success" fill="Solid" size="300" />
@@ -69,6 +69,7 @@ export function UpdateTab() {
               <Icon
                 className={state === 'urgent' ? undefined : css.UpdateGlyph}
                 src={Icons.Download}
+                size="200"
                 filled={state === 'urgent'}
               />
             )}

@@ -154,6 +154,49 @@ try {
   await eventuallyOnScreen(row(lounge));
   await eventuallyOnScreen(invitesTitle(), false);
 
+  // The rail's tools: Settings alone at its top, above the first account and
+  // first in the focus order, and no buttons under the accounts. Find a room
+  // is the bar over the list, with no shortcut shown on a phone.
+  const settings = page.getByRole('button', { name: 'Settings', exact: true });
+  await eventuallyOnScreen(settings);
+  const railOrder = await page.evaluate(() => {
+    const tools = document.querySelector('[data-testid="rail-tools"]');
+    const gear = document.querySelector('[data-testid="account-tab"]');
+    const homeTab = document.querySelector('[data-testid="home-tab"]');
+    const rail = document.querySelector('[data-testid="rail-scroll"]');
+    return {
+      gearInTools: !!tools?.contains(gear),
+      above: tools.getBoundingClientRect().bottom <= rail.getBoundingClientRect().top + 1,
+      // eslint-disable-next-line no-bitwise
+      gearFirst: !!(gear.compareDocumentPosition(homeTab) & Node.DOCUMENT_POSITION_FOLLOWING),
+      old: document.querySelectorAll('[data-testid="search-tab"], [data-testid="find-rooms-tab"]')
+        .length,
+    };
+  });
+  assert.deepEqual(railOrder, { gearInTools: true, above: true, gearFirst: true, old: 0 });
+  const findBar = page.getByTestId('find-room-bar');
+  await eventuallyOnScreen(findBar);
+  assert.equal(await findBar.getAttribute('aria-label'), null);
+  assert.match(await findBar.innerText(), /^Find a room$/);
+  assert.equal(await findBar.locator('kbd').isVisible(), false);
+  await findBar.click();
+  const finder = page.getByPlaceholder('Search in Room, DM, and Space names');
+  await eventuallyOnScreen(finder);
+  await back(home);
+  await eventuallyOnScreen(finder, false);
+  await eventuallyOnScreen(row(lounge));
+
+  // Message Search follows Invites in Home's list; Back returns to Home.
+  const entries = await list()
+    .getByRole('link')
+    .evaluateAll((links) => links.slice(0, 3).map((link) => link.innerText.split('\n')[0]));
+  assert.deepEqual(entries, ['Notifications', 'Invites', 'Message Search']);
+  await page.getByTestId('home-message-search').click();
+  await page.waitForURL(/#\/home\/search\/$/, PATIENCE);
+  await eventuallyOnScreen(page.locator('input[name="searchInput"]'));
+  await back(home);
+  await eventuallyOnScreen(row(lounge));
+
   // A room, then a direct chat, opened from Home; Back returns to the list.
   const timeline = () => page.getByTestId('timeline');
   // eslint-disable-next-line no-restricted-syntax
@@ -401,7 +444,11 @@ try {
   await addReaction.waitFor(PATIENCE);
   await checkHandle(drawers.last());
   await addReaction.tap();
-  await drawers.last().getByRole('button', { name: /emoji$/ }).first().waitFor(PATIENCE);
+  await drawers
+    .last()
+    .getByRole('button', { name: /emoji$/ })
+    .first()
+    .waitFor(PATIENCE);
   await checkHandle(drawers.last());
   await page.goBack({ waitUntil: 'commit' });
   await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));

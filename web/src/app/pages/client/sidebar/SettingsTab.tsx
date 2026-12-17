@@ -3,8 +3,9 @@ import { Icon, Icons } from 'folds';
 import { SidebarItem, SidebarItemTooltip, SidebarAvatar } from '../../../components/sidebar';
 import { Settings } from '../../../features/settings';
 import { SettingsModal } from '../../../components/SettingsModal';
+import * as tools from './RailTools.css';
 
-/** The gear at the bottom of the rail; it opens the open account's settings. */
+/** The gear at the top of the rail; it opens the open account's settings. */
 export function SettingsTab() {
   const [settings, setSettings] = useState(false);
 
@@ -22,8 +23,8 @@ export function SettingsTab() {
       >
         <SidebarItemTooltip tooltip="Settings">
           {(triggerRef) => (
-            <SidebarAvatar ref={triggerRef} outlined>
-              <Icon src={Icons.Setting} />
+            <SidebarAvatar ref={triggerRef} outlined className={`${tools.Tile} ${tools.Quiet}`}>
+              <Icon src={Icons.Setting} size="200" />
             </SidebarAvatar>
           )}
         </SidebarItemTooltip>

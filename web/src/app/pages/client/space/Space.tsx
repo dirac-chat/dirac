@@ -60,6 +60,7 @@ import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
 import { useCategoryHandler } from '../../../hooks/useCategoryHandler';
 import { useNavToActivePathMapper } from '../../../hooks/useNavToActivePathMapper';
 import { allRoomsAtom } from '../../../state/room-list/roomList';
+import { FindRoomBar } from '../../../components/find-room-bar/FindRoomBar';
 import { PageNav, PageNavContent, PageNavHeader } from '../../../components/page';
 import { useRecursiveChildScope, useSpaceChildren } from '../../../state/hooks/roomSelectors';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
@@ -250,7 +251,7 @@ function SpaceHeader() {
 
   return (
     <>
-      <PageNavHeader>
+      <PageNavHeader outlined={false}>
         <Box alignItems="Center" grow="Yes" gap="300">
           <Box grow="Yes" alignItems="Center" gap="100">
             <Text size="H4" truncate>
@@ -270,6 +271,7 @@ function SpaceHeader() {
           </Box>
         </Box>
       </PageNavHeader>
+      <FindRoomBar />
       {menuAnchor && (
         <PopOut
           anchor={menuAnchor}

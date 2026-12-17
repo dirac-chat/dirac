@@ -608,7 +608,7 @@ const run = async () => {
       () => false
     );
   await eventually(async () => {
-    await page.getByTestId('search-tab').click();
+    await page.getByTestId('home-message-search').click();
     await openHomeNotifications(page);
     return (await shows(listedIn(inboxList, called))) || shows(noList);
   }, PATIENCE);
@@ -617,7 +617,7 @@ const run = async () => {
     // Opened again, the list keeps a row from the moment it shows it: it
     // does not drop it while it checks the homeserver's list against the
     // rooms, and does not say there is nothing in between.
-    await page.getByTestId('search-tab').click();
+    await page.getByTestId('home-message-search').click();
     await inboxList.waitFor({ state: 'detached', ...PATIENCE });
     await page.evaluate((text) => {
       const frames = [];
@@ -647,7 +647,7 @@ const run = async () => {
     await highlightEnds(called, 'from Notifications');
     done.notificationJump = true;
   }
-  await page.getByTestId('search-tab').click();
+  await page.getByTestId('home-message-search').click();
   const searchBox = page.locator('input[name="searchInput"]');
   await searchBox.fill('tonight');
   // A homeserver takes a moment to index what was just sent.
@@ -897,7 +897,7 @@ const run = async () => {
   await friend.send(details, `${myName}, ${board} ${boardLink}`);
   await say(friendPage, `${myName}, ${gauge} ${gaugeLink}`);
   await eventually(async () => {
-    await page.getByTestId('search-tab').click();
+    await page.getByTestId('home-message-search').click();
     await openHomeNotifications(page);
     return (await shows(listedIn(inboxList, board))) && shows(listedIn(inboxList, gauge));
   }, PATIENCE);
@@ -916,7 +916,7 @@ const run = async () => {
     0,
     'the timeline shows a preview of a link in the encrypted room'
   );
-  await page.getByTestId('search-tab').click();
+  await page.getByTestId('home-message-search').click();
   const searchInput = page.locator('input[name="searchInput"]');
   await searchInput.fill('plan');
   await eventually(async () => {

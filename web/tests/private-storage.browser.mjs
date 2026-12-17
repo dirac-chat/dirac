@@ -52,7 +52,7 @@ try {
 
   await page.reload();
   await openRoom();
-  await page.getByTestId('search-tab').click();
+  await page.getByTestId('home-message-search').click();
   await page
     .getByText(
       /Encrypted search is unavailable in this window because Dirac cannot access the private storage/

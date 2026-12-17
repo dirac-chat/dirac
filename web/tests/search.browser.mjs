@@ -171,9 +171,20 @@ const run = async () => {
     }, PATIENCE);
   };
 
-  // From the sidebar the search covers the rooms of the home list: the room
+  // On a desktop the Find a room bar over the list names its shortcut, and
+  // the rail holds no search buttons any more.
+  const findBar = page.getByTestId('find-room-bar');
+  await findBar.waitFor(PATIENCE);
+  assert.equal(await findBar.locator('kbd').innerText(), 'Ctrl K');
+  assert.equal(await findBar.getAttribute('aria-keyshortcuts'), 'Control+K');
+  assert.equal(
+    await page.locator('[data-testid="search-tab"], [data-testid="find-rooms-tab"]').count(),
+    0
+  );
+
+  // From the home list the search covers the rooms of the home list: the room
   // inside the space is not among them.
-  await page.getByTestId('search-tab').click();
+  await page.getByTestId('home-message-search').click();
   await page.getByText('Message Search', { exact: true }).first().waitFor(PATIENCE);
   await search('lantern', harbor);
   const results = groupOf(harbor).getByTestId('search-result');
@@ -243,7 +254,11 @@ const run = async () => {
   await controls.getByRole('button', { name: /Filters/ }).click();
   const filtersWindow = page.getByTestId('search-page-filters-window');
   await filtersWindow.getByText('Every room', { exact: true }).click();
-  assert.equal(await filtersWindow.getByText('Newest', { exact: true }).count(), 0, 'one order button');
+  assert.equal(
+    await filtersWindow.getByText('Newest', { exact: true }).count(),
+    0,
+    'one order button'
+  );
   await groupOf(quay).waitFor(PATIENCE);
   assert.ok(await filtersWindow.isVisible(), 'the filters window stays open');
   await filtersWindow.getByRole('button', { name: 'Done' }).click();
@@ -290,7 +305,7 @@ const run = async () => {
 
   // A result that is an edit opens where the message it edits is: here, in
   // its thread.
-  await page.getByTestId('search-tab').click();
+  await page.getByTestId('home-message-search').click();
   await page.getByText('Message Search', { exact: true }).first().waitFor(PATIENCE);
   await search('buoy', harbor);
   const buoyHit = results.filter({ hasText: 'check the beacon buoy' });
@@ -322,8 +337,8 @@ const run = async () => {
     .click();
   await page.getByTestId('room-title').getByText('Harbor log', { exact: true }).waitFor(PATIENCE);
 
-  // The rail's search leaves the room for the search of the home list.
-  await page.getByTestId('search-tab').click();
+  // Message Search in the home list leaves the room for its search.
+  await page.getByTestId('home-message-search').click();
   await page.locator('input[name="searchInput"]').waitFor(PATIENCE);
 
   // Inside the space, the search covers the space's rooms.
@@ -337,7 +352,7 @@ const run = async () => {
   // rows and the total must reflect it, even on a server that counts ignored
   // senders in its search response.
   await page.getByTestId('home-tab').click();
-  await page.getByTestId('search-tab').click();
+  await page.getByTestId('home-message-search').click();
   await search('lantern', harbor);
   await eventually(async () => (await results.count()) === 2, PATIENCE);
   await me.setAccountData('m.ignored_user_list', { ignored_users: { [friend.userId]: {} } });

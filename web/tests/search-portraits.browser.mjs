@@ -43,7 +43,7 @@ const openRoom = async (room) => {
 
 // Encrypted and other rooms are one list on the search page.
 const openSearch = async () => {
-  await page.getByTestId('search-tab').click(PATIENCE);
+  await page.getByTestId('home-message-search').click(PATIENCE);
   await page.locator('input[name="searchInput"]').waitFor(PATIENCE);
 };
 
