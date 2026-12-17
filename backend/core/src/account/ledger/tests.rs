@@ -381,7 +381,7 @@ impl Lab {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         // On to where it waits to take the answer in.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
         sync
     }
 
@@ -777,7 +777,7 @@ fn pushes(counting: &Counting) -> Counts {
 /// A sync is not taken in while a count looks at the room: the count
 /// publishes what it saw, the next one what the sync brought, in that
 /// order.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r1_a_sync_waits_for_a_count_looking_at_the_room() {
     let mut lab = Lab::new().await;
     let messages: Vec<Value> = (0..6).map(|i| lab.message(&format!("$m{i}"))).collect();
@@ -816,7 +816,7 @@ async fn r1_a_sync_waits_for_a_count_looking_at_the_room() {
 
 /// A count asked for by rules that have since changed, kept on the side,
 /// still looks at the room as of whole syncs: no sync is taken in under it.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r1_a_count_by_older_rules_also_holds_off_a_sync() {
     let mut lab = Lab::new().await;
     let messages: Vec<Value> = (0..6).map(|i| lab.message(&format!("$m{i}"))).collect();
@@ -864,7 +864,7 @@ async fn r1_a_room_forgotten_as_its_count_publishes_shows_nothing() {
 
 /// The rules change while the driver counts a room by the old ones: that
 /// count is not published, the one by the new rules is.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r1_a_count_by_rules_changed_meanwhile_is_not_published() {
     let mut lab = Lab::new().await;
     let (rules, driver) = lab.drive_until(async {});
@@ -990,18 +990,27 @@ async fn r2_a_receipt_for_the_rooms_own_timeline_reads_no_thread() {
 }
 
 /// A thread's receipt reads the thread up to it and its root, and nothing
-/// of the room's own timeline.
+/// of the room's own timeline or other threads, and adds nothing the
+/// homeserver counted.
 #[tokio::test]
 async fn r2_a_threads_receipt_reads_its_thread_and_root_only() {
     let mut lab = Lab::with_join(false).await;
     let root = lab.message("$root");
+    let other = lab.message("$other");
     let main = lab.message("$main");
     let reply = lab.reply("$reply", "$root");
     let later = lab.reply("$later", "$root");
-    lab.sync(vec![root, main, reply, later], (4, 0)).await;
+    let other_reply = lab.reply("$other-reply", "$other");
+    lab.sync(vec![root, other, main, reply, later, other_reply], (6, 0))
+        .await;
     let receipt = lab.receipt("$reply", Some("$root"));
-    lab.sync_with(vec![], (2, 0), None, Some(receipt)).await;
-    assert_eq!(ids(&lab.count().await), ["$main", "$later"]);
+    lab.sync_given(vec![], json!({}), None, Some(receipt)).await;
+    let counting = lab.count().await;
+    assert_eq!(
+        ids(&counting),
+        ["$other", "$main", "$later", "$other-reply"]
+    );
+    assert_eq!(counting.unknown, Unknown::default());
 }
 
 // R3: what the device holds is counted, and kept.
@@ -1187,9 +1196,9 @@ async fn r4_samples_come_at_most_once_in_a_while() {
     let client = lab.client.clone();
     let sampling = tokio::spawn(async move { book.samples.run(&client).await });
     lab.book.samples.want(&lab.room_id, 1, false);
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::time::sleep(Duration::from_millis(60)).await;
     lab.book.samples.want(&lab.room_id, 2, true);
-    tokio::time::sleep(Duration::from_secs(2)).await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
     sampling.abort();
     let samples = lab
         .server
@@ -1224,7 +1233,7 @@ async fn sample_requests(lab: &Lab) -> Vec<String> {
 /// again: Synapse answers a since-less sync it answered before with its
 /// earlier response for minutes, so a room that got messages while the
 /// device was off was counted as before them, twice, and stayed so.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r4_no_sample_is_asked_for_as_before_a_restart() {
     let mut lab = Lab::on_disk(
         "ledger-sample-requests",
@@ -1397,7 +1406,7 @@ async fn r4_a_stale_sample_met_again_takes_nothing_back() {
 /// What the room showed outlasts a restart: the record keeps the floor, and
 /// the count after the restart, with the sample gone and its newest event
 /// not loaded, shows it until something reads the room.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r4_what_was_shown_outlasts_a_restart() {
     let mut lab = Lab::on_disk_held("floor", owned_room_id!("!floor:example.org"), false).await;
     lab.split(true);
@@ -2559,7 +2568,7 @@ async fn reading_a_thread_leaves_the_rooms_own_count() {
 /// looked at the events: the sync waits for the count, which counts the room
 /// as it was, never the reply as unread by the old receipt and the message
 /// as read by the new one.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_count_uses_the_same_whole_room_receipt_for_threads_and_main() {
     let mut lab = Lab::new().await;
     let root = lab.message("$root");
@@ -2627,7 +2636,7 @@ async fn a_redaction_hides_no_mention_the_homeserver_counts() {
 /// A read room on a homeserver that counts nothing; a new message reaches
 /// the cache while the book's count of it is held. Marking the room read
 /// sends a receipt on the new message.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn mark_room_read_uses_events_ahead_of_the_book() {
     let mut lab = Lab::new().await;
     let one = lab.message("$one");
@@ -3035,7 +3044,7 @@ async fn an_edit_is_worked_out_again_when_an_earlier_one_arrives() {
 
 /// A count waits for the room's memory behind another while the account
 /// leaves the room: neither publishes anything for it.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_count_waiting_for_a_room_left_meanwhile_publishes_nothing() {
     let mut lab = Lab::new().await;
     let one = lab.message("$one");
@@ -3226,55 +3235,37 @@ async fn a_rejected_edit_in_a_batch_never_gives_the_kept_sender() {
 }
 
 /// A homeserver may send a room's state again with each update of the room:
-/// the account's name is read from the store again only for a member event
-/// of the account the matcher has not seen.
+/// the account's name and the room's power levels are read from the store again
+/// only for a member, power-levels, or creation event the matcher has not seen.
 #[tokio::test]
-async fn state_sent_again_keeps_the_name() {
+async fn state_sent_again_keeps_the_name_and_power_levels() {
     let mut lab = Lab::new().await;
     let me = lab.client.user_id().unwrap().to_owned();
     let room_id = lab.room_id.clone();
     let book = lab.book.clone();
     let mut updates = lab.client.subscribe_to_all_room_updates();
     lab.count().await;
+    book.matcher.power(&lab.room()).await;
     assert!(book.matcher.knows(&room_id));
+    assert!(book.matcher.knows_power(&room_id));
     let state = lab.joined_room(true);
     lab.apply(state.clone()).await;
     unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
     assert!(!book.matcher.knows(&room_id));
+    assert!(!book.matcher.knows_power(&room_id));
     lab.count().await;
+    book.matcher.power(&lab.room()).await;
     assert!(book.matcher.knows(&room_id));
+    assert!(book.matcher.knows_power(&room_id));
     lab.apply(state).await;
     unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
     assert!(book.matcher.knows(&room_id));
+    assert!(book.matcher.knows_power(&room_id));
     let renamed = member(me.as_str(), "$my-rename", 10);
     lab.apply(json!({ "timeline": { "events": [renamed], "limited": false } }))
         .await;
     unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
     assert!(!book.matcher.knows(&room_id));
-}
-
-/// The same for the room's power levels, which say who may end a poll
-/// someone else made: they are read from the store again only for a power
-/// levels or creation event the matcher has not seen.
-#[tokio::test]
-async fn state_sent_again_keeps_the_power_levels() {
-    let mut lab = Lab::new().await;
-    let me = lab.client.user_id().unwrap().to_owned();
-    let room_id = lab.room_id.clone();
-    let book = lab.book.clone();
-    let mut updates = lab.client.subscribe_to_all_room_updates();
-    lab.count().await;
-    book.matcher.power(&lab.room()).await;
-    assert!(book.matcher.knows_power(&room_id));
-    let state = lab.joined_room(true);
-    lab.apply(state.clone()).await;
-    unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
-    assert!(!book.matcher.knows_power(&room_id));
-    book.matcher.power(&lab.room()).await;
-    assert!(book.matcher.knows_power(&room_id));
-    lab.apply(state).await;
-    unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
-    assert!(book.matcher.knows_power(&room_id));
     let power = json!({
         "type": "m.room.power_levels", "state_key": "", "sender": FRIEND,
         "event_id": "$power-2", "origin_server_ts": 9,
@@ -3519,28 +3510,6 @@ async fn an_edit_without_its_message_counts_on_its_own_content() {
     assert_eq!(counting.counts.mentions, 1, "{:?}", counting.entries);
 }
 
-/// A receipt for one thread while everything after the room's receipt is
-/// held: that thread's replies are read, the room's own messages and the
-/// other threads' stay, and nothing the homeserver counted is added.
-#[tokio::test]
-async fn a_thread_receipt_reads_only_its_thread() {
-    let mut lab = Lab::new().await;
-    let a = lab.message("$a");
-    let b = lab.message("$b");
-    let receipt = lab.receipt("$b", None);
-    lab.sync_with(vec![a, b], (0, 0), None, Some(receipt)).await;
-    let m = lab.message("$m");
-    let ra = lab.reply("$ra", "$a");
-    let rb = lab.reply("$rb", "$b");
-    lab.sync(vec![m, ra, rb], (3, 0)).await;
-    assert_eq!(ids(&lab.count().await), ["$m", "$ra", "$rb"]);
-    let receipt = lab.receipt("$ra", Some("$a"));
-    lab.sync_given(vec![], json!({}), None, Some(receipt)).await;
-    let counting = lab.count().await;
-    assert_eq!(ids(&counting), ["$m", "$rb"]);
-    assert_eq!(counting.unknown, Unknown::default());
-}
-
 /// Mark as Read, as v1.9.3 chose its target: a thread whose newest reply
 /// is the account's own was read with it, and gives no target; between the
 /// room's own newest message and a thread's newest reply, the later by time
@@ -3680,7 +3649,7 @@ async fn a_kept_count_stands_after_a_restart_until_a_sync_is_taken_in() {
 
 /// The same with the writer held before it writes the 0, as the running
 /// account writes: the device that dies there restarts with the 8.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_device_that_dies_before_the_record_is_written_restarts_with_the_last_one() {
     let mut lab = Lab::on_disk("held", owned_room_id!("!held:example.org")).await;
     let (_rules, driver) = lab.drive_until(async {});
@@ -3775,7 +3744,7 @@ async fn an_equal_count_with_another_message_is_kept_as_such() {
 /// after it: the leave removes the record, and the record a writer still
 /// held from before (written over the removal by a device that dies right
 /// after) is not restored once the account has joined again.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn old_membership_work_after_a_rejoin_restores_nothing() {
     let mut lab = Lab::on_disk("rejoin", owned_room_id!("!rejoin:example.org")).await;
     let one = lab.message("$one");
@@ -4162,7 +4131,7 @@ async fn a_restored_message_is_read_by_its_threads_receipt() {
 /// The room shows its record until its count of this run is published:
 /// a list asked for while that count runs still checks the record's rows
 /// (finding 3).
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_record_stands_until_the_count_that_ends_it_is_published() {
     let mut lab = Lab::on_disk("ends", owned_room_id!("!ends:example.org")).await;
     let a = lab.message("$a");
@@ -4502,7 +4471,7 @@ async fn a_room_counted_before_its_record_is_read_keeps_its_count() {
 /// How long the records of 2,000 rooms take to read, and what an account
 /// start waits for them: nothing (finding 7). Run by hand:
 /// `cargo test -p dirac-core --lib -- --ignored restoring_2000_records --nocapture`.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore]
 async fn restoring_2000_records() {
     const ROOMS: usize = 2_000;
@@ -5225,7 +5194,7 @@ async fn an_unread_mark_shows_at_once_and_goes_back_only_if_refused() {
 /// or taken back, also while a count of the room is under way (one that
 /// waited on a busy store kept it off the screen for over half a second),
 /// and a count that read the marks before it does not take it back.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unread_mark_does_not_wait_for_a_count() {
     let mut lab = Lab::new().await;
     let one = lab.message("$one");

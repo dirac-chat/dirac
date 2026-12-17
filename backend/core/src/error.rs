@@ -190,8 +190,14 @@ pub(crate) async fn a_dropped_connection() -> matrix_sdk::reqwest::Error {
 /// When a request for something to read is sent again after its
 /// connection dropped ([`dropped`]): at once, on a new connection, then a
 /// second later; after that its failure stands.
+#[cfg(not(test))]
 pub(crate) const RESENDS: [std::time::Duration; 2] =
     [std::time::Duration::ZERO, std::time::Duration::from_secs(1)];
+#[cfg(test)]
+pub(crate) const RESENDS: [std::time::Duration; 2] = [
+    std::time::Duration::ZERO,
+    std::time::Duration::from_millis(20),
+];
 
 /// Whether what failed with `error` may work later with nothing changed but
 /// the time or the connection: no answer came, for whatever reason, or the
@@ -556,7 +562,7 @@ mod tests {
         assert_eq!(said.message, CANNOT_REACH);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_dropped_connection_is_said_in_words_and_may_be_asked_again() {
         let error = a_dropped_connection().await;
         assert!(dropped_reqwest(&error));
@@ -586,7 +592,7 @@ mod tests {
     /// met an earlier one's failure, and a sync that stopped on either are
     /// told in words a page can retry on: the HTTP client's own text names
     /// the homeserver's address.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_renewal_that_got_no_answer_is_said_in_words() {
         use matrix_sdk::{
             RefreshTokenError,

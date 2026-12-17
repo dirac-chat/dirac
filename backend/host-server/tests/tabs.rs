@@ -149,7 +149,7 @@ async fn socket(
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
     let root = temp("backend");
     let dir = temp("browser");
@@ -445,7 +445,7 @@ async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tab_moves_to_https_with_its_session_and_what_it_kept() {
     let root = temp("backend-https");
     let dir = temp("browser-https");

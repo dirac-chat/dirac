@@ -98,19 +98,28 @@ const UNREAD_KEPT: usize = 64;
 /// How long a push waits for a running sync to judge its event before it
 /// fetches the event itself. One that works brings it well within this; one
 /// stalled on a connection that died must not hold the notification up.
+#[cfg(not(test))]
 const SYNC_GRACE: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const SYNC_GRACE: Duration = Duration::from_millis(80);
 
 /// How long a pushed event's key may take before the event is told unread.
 /// The key comes before its message as a rule, so this is for one the
 /// sender's homeserver is late with; it is waited for again once the event
 /// is told, and what it says then replaces that.
+#[cfg(not(test))]
 const KEY_PATIENCE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const KEY_PATIENCE: Duration = Duration::from_millis(100);
 
 /// How long events kept unread wait for the pushes under way, whose requests
 /// would otherwise queue behind theirs, and how long after the account
 /// started the first may: a push that started it is handed over by then.
 const RETRY_YIELD: Duration = Duration::from_secs(30);
+#[cfg(not(test))]
 const RETRY_AFTER_START: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const RETRY_AFTER_START: Duration = Duration::from_millis(40);
 
 /// How long a push to look for a verification request has it looked for, and
 /// how many answers of the homeserver are read when none of them held one.
@@ -3226,13 +3235,18 @@ async fn tell_recorded(
 /// Keeps the list of notifications told on the device: takes in what an
 /// earlier run listed, then writes it whenever it changes, for as long as
 /// the account runs.
+#[cfg(not(test))]
+const POSTED_TASK_RETRY: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const POSTED_TASK_RETRY: Duration = Duration::from_millis(40);
+
 pub(super) async fn posted_task(active: Arc<Active>) {
     while !active.pushes.load_posted().await {
-        matrix_sdk::sleep::sleep(Duration::from_secs(5)).await;
+        matrix_sdk::sleep::sleep(POSTED_TASK_RETRY).await;
     }
     loop {
         if !active.pushes.save_posted().await {
-            matrix_sdk::sleep::sleep(Duration::from_secs(5)).await;
+            matrix_sdk::sleep::sleep(POSTED_TASK_RETRY).await;
             continue;
         }
         active.pushes.posted_changed.notified().await;
@@ -3241,8 +3255,16 @@ pub(super) async fn posted_task(active: Arc<Active>) {
 
 /// How long a notifier has to acknowledge the take-down of a deleted
 /// event; and the longest wait before it is taken down again.
-const WITHDRAWN_PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
-const WITHDRAWN_BACKOFF_MIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+const WITHDRAWN_PATIENCE: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(30)
+};
+const WITHDRAWN_BACKOFF_MIN: Duration = if cfg!(test) {
+    Duration::from_millis(80)
+} else {
+    Duration::from_secs(5)
+};
 const WITHDRAWN_BACKOFF_MAX: Duration = Duration::from_secs(300);
 
 /// Takes down what was told of the events deleted since (`withdraw_deleted`),
@@ -3251,7 +3273,7 @@ const WITHDRAWN_BACKOFF_MAX: Duration = Duration::from_secs(300);
 /// For as long as the account runs.
 pub(super) async fn withdrawn_task(active: Arc<Active>) {
     while !active.pushes.load_posted().await {
-        matrix_sdk::sleep::sleep(Duration::from_secs(5)).await;
+        matrix_sdk::sleep::sleep(POSTED_TASK_RETRY).await;
     }
     let mut backoff = WITHDRAWN_BACKOFF_MIN;
     loop {
@@ -3349,8 +3371,12 @@ pub(super) async fn read_by_sync_task(
 
 /// Between two questions to the search index that could not answer about
 /// what the list taken in holds; the longest wait between two.
-const POSTED_CHECK_RETRY: Duration = Duration::from_millis(if cfg!(test) { 10 } else { 10_000 });
-const POSTED_CHECK_RETRY_MAX: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
+const POSTED_CHECK_RETRY: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 10_000 });
+const POSTED_CHECK_RETRY_MAX: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(60)
+};
 
 /// Once the list of what was told is taken in, takes what it lists of
 /// events the device knows deleted, or of edits of them, as owed a
@@ -3543,7 +3569,7 @@ mod tests {
 
     /// A deletion the notification client found is not lost with its push:
     /// if it cannot be written down, the push fails and comes again.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_push_whose_deletion_cannot_be_written_down_fails() {
         let room_id = room_id!("!push:example.org");
         let event_id = event_id!("$deleted");
@@ -3573,7 +3599,7 @@ mod tests {
     /// its push comes again into a run that knows nothing of it, and finds
     /// the event refused. What may stand on the phone goes, and only once a
     /// notifier confirmed that is nothing owed.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_refused_push_takes_down_what_an_earlier_run_told() {
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(|request| {
             (request.method == "GET" && request.path.contains("/event/")).then(|| {
@@ -3593,7 +3619,7 @@ mod tests {
             high_priority: false,
         };
         let outcome = active
-            .handle_push(&push, Instant::now() + Duration::from_secs(15))
+            .handle_push(&push, Instant::now() + Duration::from_millis(250))
             .await;
         assert!(
             matches!(outcome, PushOutcome::Failed(_)),
@@ -3631,7 +3657,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_push_for_a_room_the_account_is_not_in_is_owed_nothing() {
         let (account, active, dir, _) =
             crate::account::auth::tests::signed_in(|request| {
@@ -3683,7 +3709,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_event_the_homeserver_refuses_is_owed_nothing() {
         let room_id = room_id!("!refused:example.org");
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |request| {
@@ -3743,7 +3769,7 @@ mod tests {
                 &ids[0],
                 &room_id.to_owned(),
                 &active.pushes.order.admit(None),
-                Instant::now() + Duration::from_secs(2),
+                Instant::now() + Duration::from_millis(250),
             )
             .await;
         assert!(
@@ -3935,7 +3961,7 @@ mod tests {
     /// A deletion takes down what was told of the message and of its
     /// edits, again and again until a notifier acknowledges it, also in a
     /// later run; then they leave the list.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_deletion_takes_down_the_message_and_its_edits_until_acknowledged() {
         let (account, active, dir, cache, handles) = in_room(|_| None).await;
         let _feed = active.notifications.subscribe();
@@ -4032,7 +4058,7 @@ mod tests {
                 .any(|p| p.event_id == "$plain" || p.event_id == "$edit")
         );
         while clears.try_recv().is_ok() {}
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
         assert!(
             clears.try_recv().is_err(),
             "taken down after the acknowledgment"
@@ -4046,7 +4072,7 @@ mod tests {
     /// Where no notifier acknowledges (the desktop app, a browser), a
     /// deletion takes down what was told of the message and of its edits at
     /// once, each one time; what was told of others stays.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_deletion_takes_down_at_once_where_nobody_acknowledges() {
         let (account, active, dir, cache, handles) = in_room(|_| None).await;
         let mut feed = active.notifications.subscribe();
@@ -4084,7 +4110,7 @@ mod tests {
     /// is never told: the homeserver is asked, and what it says is written
     /// down for later runs. An edit of a message it holds no copy of, but
     /// still there, is told by its own mention.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_edit_of_a_message_deleted_before_this_device_saw_it_is_never_told() {
         let (account, active, dir, cache, handles) = in_room(|id| match id {
             "$gone" => Some(json!({
@@ -4136,7 +4162,7 @@ mod tests {
     /// before its first read or after one that failed, marks what that list
     /// holds of the message and of its edits once it is: nothing is taken
     /// as not told meanwhile.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_deletion_before_the_list_is_taken_in_marks_what_the_list_holds() {
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
         let posted = |id: &str, edits: Option<&str>| Posted {
@@ -4195,7 +4221,7 @@ mod tests {
     /// on disk before anything else is done with it: a process stopped then
     /// leaves it to the next, which marks what the list holds of the message
     /// and of its edits once it can read it, and then lets the record go.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_deletion_learned_before_the_list_is_read_survives_the_process() {
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
         let slot = "early-stop";
@@ -4254,7 +4280,7 @@ mod tests {
     /// The list taken in, what it lists of messages the device knows
     /// deleted, or of edits of them, is owed a take-down, however that
     /// deletion was learned.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_list_taken_in_is_checked_against_the_deletions_known() {
         let (account, active, dir, cache, handles) = in_room(|_| None).await;
         let room = room_id!("!push:example.org");
@@ -4284,7 +4310,7 @@ mod tests {
     /// The list taken in is checked for as long as the index cannot answer,
     /// however long that is: a device offline for many minutes still takes
     /// down the edit of a message whose deletion it learns once it answers.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_list_taken_in_is_checked_however_long_the_index_cannot_answer() {
         let (account, active, dir, cache, handles) = in_room(|_| None).await;
         let room = room_id!("!push:example.org");
@@ -4299,7 +4325,7 @@ mod tests {
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let task = tokio::spawn(posted_deletions_task(active.clone()));
         // Far more than the sixty answers the check once waited for.
-        let asked = POSTED_CHECK_RETRY * 200;
+        let asked = POSTED_CHECK_RETRY * 80;
         tokio::time::sleep(asked).await;
         assert!(
             !task.is_finished(),
@@ -4331,7 +4357,7 @@ mod tests {
     /// (the index cannot answer, the homeserver will not show it), the edit
     /// is told without what it says; the index answering, a message the
     /// homeserver will not show leaves the edit as it is.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_edit_is_told_without_its_text_while_nothing_can_say_its_message_was_deleted() {
         let (account, active, dir, cache, handles) = in_room(|_| None).await;
         let mut feed = active.notifications.subscribe();
@@ -4387,7 +4413,7 @@ mod tests {
 
     /// A notification nobody acknowledged is told again for its push,
     /// however many went out after it.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unacknowledged_notification_is_told_again_after_many_others() {
         let (account, active, dir, cache, handles) = in_room(|id| {
             let n = id.strip_prefix("$msg-")?;
@@ -4439,7 +4465,7 @@ mod tests {
 
     /// A retry of an edit nobody acknowledged checks the message it edits:
     /// deleted since, the edit is taken down, never told again.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_retry_never_tells_an_edit_of_a_deleted_message() {
         fn edit() -> serde_json::Value {
             json!({
@@ -4505,7 +4531,7 @@ mod tests {
                 &event_id!("$edit").to_owned(),
                 &room_id!("!push:example.org").to_owned(),
                 &active.pushes.order.admit(None),
-                Instant::now() + Duration::from_secs(3),
+                Instant::now() + Duration::from_millis(250),
             )
             .await;
         assert!(
@@ -4528,7 +4554,7 @@ mod tests {
 
     /// A sync that brings a message and its deletion together tells nothing
     /// of it; a deletion handed on takes down what was told of the event.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_message_deleted_in_its_own_sync_is_never_told_and_a_deletion_takes_it_down() {
         let (account, active, dir, cache, handles) = in_room(|_| None).await;
         let mut feed = active.notifications.subscribe();
@@ -4581,7 +4607,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_push_does_not_replay_a_notification_after_its_event_is_deleted() {
         let room_id = room_id!("!push:example.org");
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |request| {
@@ -4801,7 +4827,7 @@ mod tests {
     /// A notification of the live sync is on the device's list before it
     /// goes out: a process that ends at any step after it is told finds it
     /// there. Each one is numbered, rising.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_live_notification_is_listed_on_disk_before_it_goes_out() {
         let room_id = room_id!("!listed:example.org");
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |request| {
@@ -4875,7 +4901,7 @@ mod tests {
     /// A message a push told, which a later sync brings together with its
     /// read, is taken down by that sync; one that no sync brought yet stays,
     /// and so does one that came after the read.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_message_told_by_a_push_goes_when_a_sync_brings_it_read() {
         let (account, active, dir, cache, handles) = in_room(|_| None).await;
         let room_id = room_id!("!push:example.org");
@@ -4925,7 +4951,7 @@ mod tests {
     /// A push of a notification a notifier acknowledged is done with only
     /// once the device's list of what was told holds it on disk: a process
     /// that ends before still knows of it after.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_acknowledged_retry_waits_for_the_list_on_disk() {
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
         assert!(active.pushes.load_posted().await);

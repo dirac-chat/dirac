@@ -19,6 +19,12 @@ default = ["sqlcipher"]
 # The desktop app, which serves its own backend to browser tabs with this
 # crate, leaves it out.
 sqlcipher = ["dirac-core/sqlcipher"]
+# Opt-in live homeserver tests (`tests/live.rs`).
+live-tests = []
+
+[[test]]
+name = "live"
+required-features = ["live-tests"]
 
 [dependencies]
 dirac-core = { path = "../core" }

@@ -61,17 +61,26 @@ use crate::util::clamp_u32;
 /// How many rooms one sample asks for.
 const ROOMS_AT_ONCE: usize = 20;
 /// How long a wish for a sample waits for others to join it.
+#[cfg(not(test))]
 const GATHER: Duration = Duration::from_millis(250);
+#[cfg(test)]
+const GATHER: Duration = Duration::from_millis(15);
 /// The shortest time between two samples when one no longer agrees with
 /// what is held (receipts moved, its newest event unloaded): a since-less
 /// sync is no small request (Synapse answers it for every room the account
 /// is in).
+#[cfg(not(test))]
 const BETWEEN: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const BETWEEN: Duration = Duration::from_millis(200);
 /// The shortest time between two samples when the last ones only aged:
 /// newer messages came in a room whose sample counted more than what is
 /// held, which may climb once it is sampled again. A busy room asks with
 /// every message.
+#[cfg(not(test))]
 const AGED_BETWEEN: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const AGED_BETWEEN: Duration = Duration::from_millis(400);
 /// How often a room is sampled with the same held here before a sample that
 /// disagrees stands all the same.
 const SAME_HELD: u8 = 2;

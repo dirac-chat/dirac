@@ -1233,7 +1233,7 @@ mod tests {
     /// A fetch of the profile that was under way when the user changed the
     /// name here does not put the older name back.
     #[cfg(not(target_family = "wasm"))]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_fetch_under_way_does_not_undo_a_name_changed_here() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -1253,7 +1253,7 @@ mod tests {
                     if held.load(Ordering::SeqCst) {
                         reads.fetch_add(1, Ordering::SeqCst);
                         // Under way while the name changes.
-                        std::thread::sleep(Duration::from_millis(1500));
+                        std::thread::sleep(Duration::from_millis(250));
                     }
                     Some((200, json!({ "displayname": "Ann" })))
                 }

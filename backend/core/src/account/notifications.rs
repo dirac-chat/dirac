@@ -83,7 +83,10 @@ pub(crate) fn feed() -> Feed {
 /// How often, and how far apart, an event that arrived before its key is
 /// tried again.
 const KEY_WAIT_TRIES: usize = 10;
+#[cfg(not(test))]
 const KEY_WAIT_STEP: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const KEY_WAIT_STEP: Duration = Duration::from_millis(20);
 
 const ENCRYPTED: &str = "m.room.encrypted";
 
@@ -739,7 +742,10 @@ fn shield_of(room: &Room, info: Option<&EncryptionInfo>) -> Option<Shield> {
 }
 
 /// How long an event's notification waits for its sender's devices.
+#[cfg(not(test))]
 const DEVICES_PATIENCE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const DEVICES_PATIENCE: Duration = Duration::from_millis(100);
 
 /// `shield_of`, once this device knows the sender's devices. It learns them
 /// with the room's members, which a sync brings as they write: the first
@@ -1967,7 +1973,7 @@ mod tests {
     /// for what the homeserver gives now: not for someone the account ignored
     /// since, not for a message deleted since, and not when it cannot be
     /// asked.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_banner_for_someone_ignored_meanwhile() {
         use std::{collections::BTreeSet, sync::Arc};
 
@@ -2110,7 +2116,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_late_key_cannot_notify_about_a_deleted_message() {
         use std::time::Duration;
 
@@ -2270,7 +2276,7 @@ mod tests {
     /// again with it once the key is here; one deleted meanwhile is taken
     /// down instead. An edit, a message of a thread and the words of someone
     /// ignored are not told of.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_message_whose_key_comes_late_is_told_sealed_and_then_with_its_text() {
         use std::{
             collections::HashMap,
@@ -2420,7 +2426,7 @@ mod tests {
         }
         sealed.sort();
         assert_eq!(sealed, ["$gone", "$kept"]);
-        let quiet = tokio::time::timeout(Duration::from_secs(3), feed.recv()).await;
+        let quiet = tokio::time::timeout(Duration::from_millis(200), feed.recv()).await;
         assert!(quiet.is_err(), "told: {quiet:?}");
 
         // Deleted before its key came.
@@ -2465,7 +2471,7 @@ mod tests {
             .expect("the deleted message's notification was not taken down")
             .unwrap();
         assert_eq!(clear.event_id.as_deref(), Some("$gone"));
-        let quiet = tokio::time::timeout(Duration::from_secs(3), feed.recv()).await;
+        let quiet = tokio::time::timeout(Duration::from_millis(200), feed.recv()).await;
         assert!(quiet.is_err(), "told: {quiet:?}");
 
         account.shutdown().await;
@@ -2478,7 +2484,7 @@ mod tests {
     /// signature of their identity. The notification asks for the devices and
     /// says what the message says. Where the device is not signed, it says
     /// nothing of it, and the homeserver is asked once.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_first_message_is_told_once_its_senders_devices_are_known() {
         use std::sync::{
             Arc,
@@ -2610,7 +2616,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_notification_nothing_heard_leaves_its_event_to_the_push() {
         use dirac_protocol::notifications::{MessageLevel, UnreadRules};
 

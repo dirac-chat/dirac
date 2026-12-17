@@ -836,7 +836,7 @@ mod tests {
 
     /// A thread opened while the room's timeline takes in the summary its root
     /// came with: both are kept, and opening it does not fail.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_thread_opens_while_its_summary_is_taken_in() {
         use matrix_sdk::{deserialized_responses::ThreadSummary, ruma::EventId};
 

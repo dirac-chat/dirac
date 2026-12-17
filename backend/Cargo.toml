@@ -35,6 +35,40 @@ dirac-thumbnails = { path = "thumbnails" }
 [profile.release]
 debug = "line-tables-only"
 
+# Pure math, crypto, SQLite/SQLCipher, and image decoding dependencies run
+# hundreds of times per test run (OlmMachine keygen, SQLCipher PBKDF2, image
+# resizing). Optimizing these unchanging third-party crates once slashes test
+# CPU time without slowing down workspace rebuilds.
+[profile.dev.package]
+aes = { opt-level = 3 }
+aws-lc-rs = { opt-level = 3 }
+aws-lc-sys = { opt-level = 3 }
+blake3 = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+chacha20poly1305 = { opt-level = 3 }
+curve25519-dalek = { opt-level = 3 }
+ed25519-dalek = { opt-level = 3 }
+flate2 = { opt-level = 3 }
+hashbrown = { opt-level = 3 }
+hmac = { opt-level = 3 }
+image = { opt-level = 3 }
+libsqlite3-sys = { opt-level = 3 }
+matrix-sdk-base = { opt-level = 1 }
+matrix-sdk-common = { opt-level = 1 }
+matrix-sdk-crypto = { opt-level = 1 }
+matrix-sdk-sqlite = { opt-level = 1 }
+matrix-sdk-store-encryption = { opt-level = 3 }
+memchr = { opt-level = 3 }
+pbkdf2 = { opt-level = 3 }
+png = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
+rusqlite = { opt-level = 3 }
+rustls = { opt-level = 1 }
+serde_json = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+vodozemac = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }
+
 # The shipped web build: the smallest code, no debug info. One file of the web
 # deployment may not be over 25 MiB, and a browser has to load all of it.
 [profile.wasm-release]

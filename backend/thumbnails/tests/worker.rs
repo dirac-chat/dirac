@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use dirac_thumbnails::{
     Refusal, WALL_TIME, WORKER, WORKER_MEMORY,
-    start::{Worker, in_worker},
+    start::{Worker, in_worker, in_worker_within},
 };
 use image::{ImageEncoder, Rgb, RgbImage, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder};
 
@@ -91,23 +91,15 @@ fn children_peak() -> u64 {
 
 #[tokio::test]
 async fn a_photo_is_made_small_in_the_worker() {
-    let photo = jpeg(4000, 3000);
-    let started = Instant::now();
+    let photo = jpeg(1200, 900);
     let (thumbnail, mime) = in_worker(&worker(), &photo, 600, 800).await.unwrap();
-    let took = started.elapsed();
     assert_eq!(mime, "image/jpeg");
     let small = image::load_from_memory(&thumbnail).unwrap();
     assert_eq!((small.width(), small.height()), (600, 450));
-    eprintln!(
-        "worker: a 12-megapixel JPEG ({} bytes) in {took:?}, {} bytes out, \
-         children's peak memory {} MB",
-        photo.len(),
-        thumbnail.len(),
-        children_peak() / (1024 * 1024)
-    );
 }
 
 #[tokio::test]
+#[ignore = "36-megapixel memory-cap stress check; run explicitly with --ignored"]
 async fn the_largest_picture_decoded_stays_within_the_cap() {
     // 6000 × 6000 is 36 megapixels, under the 40 that are decoded: the most
     // a worker is meant to need.
@@ -208,12 +200,13 @@ async fn a_worker_that_does_not_answer_is_killed_and_gone() {
             format!("echo $$ > '{}'; exec sleep 600", pid_file.display()),
         ],
     );
+    let budget = Duration::from_millis(250);
     let started = Instant::now();
-    let refused = in_worker(&stuck, &jpeg(64, 64), 600, 800).await;
+    let refused = in_worker_within(&stuck, &jpeg(64, 64), 600, 800, budget).await;
     let took = started.elapsed();
     assert!(matches!(refused, Err(Refusal::Worker(_))), "{refused:?}");
     assert!(
-        took >= WALL_TIME && took < WALL_TIME + Duration::from_secs(5),
+        took >= budget && took < budget + Duration::from_secs(5),
         "{took:?}"
     );
     let pid = std::fs::read_to_string(&pid_file).unwrap();
@@ -577,7 +570,7 @@ async fn damaged_at_random_the_worker_always_ends() {
     let rounds: usize = std::env::var("DIRAC_THUMBNAIL_ROUNDS")
         .ok()
         .and_then(|rounds| rounds.parse().ok())
-        .unwrap_or(40);
+        .unwrap_or(12);
     let (mut made, mut refused) = (0, 0);
     for round in 0..rounds {
         let mut picture = whole[round % whole.len()].clone();

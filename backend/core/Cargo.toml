@@ -97,6 +97,17 @@ test-hooks = []
 # The search index encrypted with a host's store key: SQLite built as
 # SQLCipher, for every store in the build.
 sqlcipher = ["dirac-index/sqlcipher"]
+# Opt-in live homeserver integration and cost tests (~50k lines). Kept off for
+# default `cargo test --workspace` so unit-test builds do not compile/link them.
+live-tests = []
+
+[[test]]
+name = "live"
+required-features = ["live-tests"]
+
+[[test]]
+name = "cost"
+required-features = ["live-tests"]
 
 [dev-dependencies]
 # The crate itself, with its pause points, for its own tests, and SQLite

@@ -72,7 +72,10 @@ const PAGE_LIMIT: u32 = 100;
 /// How long a page of history may take: one try, then the job's own
 /// back-off, so that one room's trouble does not hold up the others.
 const PAGE_DEADLINE: Duration = Duration::from_secs(60);
+#[cfg(not(test))]
 const PAGE_PAUSE: Duration = Duration::from_millis(250);
+#[cfg(test)]
+const PAGE_PAUSE: Duration = Duration::from_millis(5);
 /// The least time between two pages of a long read (`Job::is_long`): what
 /// syncs skipped in rooms not picked, back to when this device was made,
 /// at most 1,200 pages an hour, so that it never weighs on the homeserver
@@ -81,7 +84,10 @@ const LONG_PAUSE: Duration = Duration::from_secs(3);
 /// How long a Recent Mentions scan waits for a deletion in its room to be
 /// applied (`Active::mention_shown`), and how often it looks.
 const MENTION_SCAN_WAIT: Duration = Duration::from_secs(10);
+#[cfg(not(test))]
 const MENTION_SCAN_PAUSE: Duration = Duration::from_millis(50);
+#[cfg(test)]
+const MENTION_SCAN_PAUSE: Duration = Duration::from_millis(5);
 
 /// How long the history fetcher sleeps when it has nothing to do, at most.
 const IDLE: Duration = Duration::from_secs(60);
@@ -93,10 +99,21 @@ const RETRY_SEALED_EVERY: Duration = Duration::from_secs(5 * 60);
 const RETRY_SEALED: u32 = 100;
 /// How long the state stream lets changes gather before it reads the state
 /// again.
+#[cfg(not(test))]
 const STATE_PAUSE: Duration = Duration::from_millis(500);
+#[cfg(test)]
+const STATE_PAUSE: Duration = Duration::from_millis(20);
 /// How often the state is read again while the index is opening, which
 /// nothing else announces: the stream says when it is ready.
+#[cfg(not(test))]
 const OPENING_RECHECK: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const OPENING_RECHECK: Duration = Duration::from_millis(50);
+/// Initial backoff when retrying recovery, old-removal settlement, or forgets.
+#[cfg(not(test))]
+const RETRY_PAUSE: Duration = Duration::from_secs(1);
+#[cfg(test)]
+const RETRY_PAUSE: Duration = Duration::from_millis(15);
 /// How many syncs' worth of updates wait for the index at most: while the
 /// account's choice to index is not known, or the index is slow. What comes
 /// beyond them is fetched again for the picked rooms.
@@ -433,8 +450,10 @@ fn unopenable(error: &str) -> IndexUnavailable {
 
 /// How long the index's thread waits before it reads a file again that it
 /// could not read: only one that cannot be read twice is told so.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(test), not(target_family = "wasm")))]
 const UNREADABLE_RETRY: Duration = Duration::from_millis(250);
+#[cfg(all(test, not(target_family = "wasm")))]
+const UNREADABLE_RETRY: Duration = Duration::from_millis(10);
 
 /// Opens the index at `path` for `owner`, made private to the user. One
 /// that is not `owner`'s is deleted unread and made again.
@@ -2405,7 +2424,7 @@ impl SearchIndex {
     /// only where there is no index that can be opened is it left for a
     /// later start.
     async fn settle_old_removals(&self) {
-        let mut pause = Duration::from_secs(1);
+        let mut pause = RETRY_PAUSE;
         while !self.settle_old_removals_once().await {
             sleep(pause).await;
             pause = (pause * 2).min(Duration::from_secs(60));
@@ -2522,7 +2541,7 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
 /// up nothing else; tried again until the index says which wait.
 async fn forgets(active: Arc<Active>) {
     active.first_sync().await;
-    let mut pause = Duration::from_secs(1);
+    let mut pause = RETRY_PAUSE;
     while let Err(error) = active.forget_again().await {
         tracing::warn!(?error, "could not read the forgets waiting; tried again");
         sleep(pause).await;
@@ -2742,7 +2761,7 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
             Some(ReplayKind::Unknown) => refusals = RECOVER_REFUSALS,
         }
     }
-    let mut pause = Duration::from_secs(1);
+    let mut pause = RETRY_PAUSE;
     loop {
         if refusals >= RECOVER_REFUSALS {
             let started = start_walk(&lost, walk.take());
@@ -2750,7 +2769,7 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
                 tracing::debug!(%error, "could not keep where finding a lost page got to");
             }
             walk = Some(started);
-            (pause, refusals) = (Duration::from_secs(1), 0);
+            (pause, refusals) = (RETRY_PAUSE, 0);
         }
         let step = match &mut walk {
             None => replay_page(active, &lost).await.map(Recovered::Done),
@@ -4907,7 +4926,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_rate_limited_page_is_asked_for_once_and_waits_as_told() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -5044,7 +5063,7 @@ mod tests {
         (client, asked)
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_page_of_history_is_asked_again_when_the_connection_drops() {
         use std::sync::atomic::Ordering;
 
@@ -5066,7 +5085,7 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_page_whose_connection_keeps_dropping_says_so_in_words() {
         use std::sync::atomic::Ordering;
 
@@ -5092,7 +5111,7 @@ mod tests {
         assert!(!failure.limited && !failure.refused);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_redaction_sent_here_removes_the_message_once_accepted() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -5226,7 +5245,7 @@ mod tests {
     /// A look through a room's history for mentions reads its whole page
     /// for what was redacted: a redaction past `until`, the only one on the
     /// page, still takes its message out of search.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_mention_scan_takes_a_redaction_past_its_end() {
         use dirac_index::model::{Body, Message, MessageKind};
         use dirac_protocol::timeline::MentionsParams;
@@ -5353,7 +5372,7 @@ mod tests {
     /// reaction's removal, a send aborted too late): taken, it leaves the
     /// index; refused, it releases its room and leaves the message; one
     /// whose answer said nothing waits until its sync brings it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_redaction_sent_around_the_queue_is_followed_to_its_answer() {
         use matrix_sdk::ruma::{RoomId, event_id};
         use serde_json::json;
@@ -5486,7 +5505,7 @@ mod tests {
     /// against the SDK's event store, the stamp), over 20,000 messages with
     /// edits, reactions and custom emoji, while another room is withheld.
     /// Run by hand: `cargo test -p dirac-core --lib reads_through_the_gate -- --ignored --nocapture`.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     #[ignore = "a measurement"]
     async fn reads_through_the_gate_cost() {
         use dirac_index::model::{Body, Edit, Reaction};
@@ -5676,7 +5695,7 @@ mod tests {
     /// app stopped again while the page is asked for again, and with the
     /// homeserver out of reach at first.
     #[cfg(not(target_family = "wasm"))]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_history_page_stopped_at_any_step_loses_nothing_and_keeps_its_deletions() {
         for step in [
             "asked", "sent", "answered", "read", "failed", "kept", "written",
@@ -6069,7 +6088,7 @@ mod tests {
     /// keep a copy of a deleted event); and a walk an earlier version kept,
     /// which ended on an old time, to the room's first event too.
     #[cfg(not(target_family = "wasm"))]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lost_page_is_found_again_past_what_it_held() {
         lost_page_found_again(Lost::Grown).await;
         lost_page_found_again(Lost::OldTime).await;
@@ -6390,7 +6409,7 @@ mod tests {
     /// again and what that says was deleted is recorded; one the homeserver
     /// refuses is stood for by a walk through the room's history.
     #[cfg(not(target_family = "wasm"))]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_fetch_of_the_sdk_s_stopped_on_its_way_is_asked_for_again() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -6674,7 +6693,7 @@ mod tests {
     /// deleted as far as the search index knows: while the index is busy,
     /// the edit is not passed as checked, and once it answers, it is
     /// dropped.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_edit_the_index_cannot_check_is_not_passed_as_checked() {
         use matrix_sdk::ruma::{RoomId, event_id};
         use serde_json::json;
@@ -6775,7 +6794,7 @@ mod tests {
     /// (`event.raw`, an event item, a reply's preview) comes as its
     /// deletion leaves it, and a message whose bundled edit was deleted
     /// comes without it; also while the deletion still waits for the index.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_copy_held_here_shows_what_the_index_knows_deleted() {
         use dirac_protocol::timeline::EventParams;
         use matrix_sdk::{
@@ -6922,7 +6941,7 @@ mod tests {
     /// the first ten thousand targets waiting, a look-up of the index that
     /// fails, a target naming the whole room. Where it cannot be told, the
     /// homeserver's copy is shown, or nothing of the copy here.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_copy_held_here_is_shown_only_where_it_is_known_not_deleted() {
         use dirac_protocol::timeline::EventParams;
         use matrix_sdk::{
@@ -7132,7 +7151,7 @@ mod tests {
     /// list of notifications, which strips a deleted message's content
     /// without the mark its own copy would carry, a raw read of a room,
     /// and the notification client's verdict on a pushed event.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn what_other_readers_learn_was_deleted_leaves_the_index() {
         use dirac_protocol::{RawRequestParams, notifications::ListNotificationsParams};
         use matrix_sdk::ruma::{RoomId, time::Instant};
@@ -7345,7 +7364,7 @@ mod tests {
     /// Where the index applied an invalidation of a room, a Recent Mentions
     /// card is read from the homeserver: this device's copy, from before
     /// the message was deleted, is not shown.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_mention_card_of_an_invalidated_room_is_read_from_the_homeserver() {
         use dirac_protocol::timeline::MentionParams;
         use matrix_sdk::{
@@ -7478,7 +7497,7 @@ mod tests {
 
     /// A redaction the index missed but the SDK's own stores hold: the hit
     /// is not shown, and the message leaves the index.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_redaction_the_index_missed_is_noticed_when_read() {
         use dirac_index::model::{Body, Message, MessageKind};
         use matrix_sdk::{
@@ -7612,7 +7631,7 @@ mod tests {
     /// A hit whose text comes from an edit the SDK's event store cannot be
     /// asked about is not shown: the search and the read of one message
     /// answer busy, with no text at all.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_hit_the_sdk_cannot_check_is_busy_and_shows_nothing() {
         use dirac_index::model::{Body, Edit};
         use matrix_sdk::ruma::RoomId;
@@ -7921,7 +7940,7 @@ mod tests {
     /// A read is answered for what it may show when it ends: a room left or
     /// withheld is left out, and what narrowed while it ran makes it read
     /// again, up to a point.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_read_answers_only_for_what_it_may_show_when_it_ends() {
         use matrix_sdk::ruma::RoomId;
         use serde_json::json;
@@ -8024,7 +8043,7 @@ mod tests {
     /// event whose bundled edit was redacted, though the answer is the
     /// next event and is found early. A later run reads them back from the
     /// store, and no fetch leaves its intent behind.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_events_fetched_here_keep_their_targets_for_a_later_run() {
         use dirac_protocol::{rooms::EventAtParams, timeline::EventParams};
         use matrix_sdk::ruma::RoomId;
@@ -8152,7 +8171,7 @@ mod tests {
     /// A read under way when the session is lost for good is not shown:
     /// the stamp of what is shown moves on at once, and the read, once it
     /// ends, is answered busy or under the new stamp, never the old one.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_read_under_way_when_the_session_is_lost_is_not_shown() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8261,7 +8280,7 @@ mod tests {
     /// `room.forget`: refused for a room the account is in; for one it left,
     /// what the index has of it goes before the homeserver is asked, and a
     /// forget the homeserver did not confirm is asked again at the start.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_forget_deletes_first_and_is_asked_again_until_confirmed() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -8376,7 +8395,7 @@ mod tests {
 
     /// A forget waiting to be asked again is left for the next start once
     /// the account stopped: nothing is asked or written after that.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_waiting_forget_is_not_asked_again_after_the_account_stopped() {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -8446,7 +8465,7 @@ mod tests {
     /// forget of a room the account left is refused before the homeserver
     /// is asked, and the index's file, which may hold the room's text, is
     /// left as it is.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_forget_is_refused_while_the_index_thread_cannot_start() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -8537,7 +8556,7 @@ mod tests {
     /// and opens at the next start, from one whose file cannot be read,
     /// which stays so until it is reset.
     #[cfg(not(target_family = "wasm"))]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_state_tells_an_index_not_started_from_one_that_cannot_be_read() {
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
         active.search.known_for_tests().await;
@@ -8624,7 +8643,7 @@ mod tests {
     /// never puts the old choice back: an index then made again takes the
     /// user's.
     #[cfg(not(target_family = "wasm"))]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_state_read_begun_before_an_opt_out_never_publishes_the_old_choice() {
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
         active.search.known_for_tests().await;

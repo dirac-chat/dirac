@@ -2280,7 +2280,7 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_deleted_verification_request_cannot_be_admitted_after_decryption() {
         use matrix_sdk::{
             deserialized_responses::{TimelineEvent, UnableToDecryptInfo, UnableToDecryptReason},

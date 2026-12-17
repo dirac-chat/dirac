@@ -996,7 +996,7 @@ mod tests {
     /// The media of an event deleted while a read of them went on, or
     /// before, come in the answer and are not kept in the media cache; other
     /// media are kept as before.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_media_of_a_deleted_event_are_not_kept_by_a_read_within_a_limit() {
         let (_account, active, _dir, _) = crate::account::auth::tests::signed_in(|received| {
             received
@@ -1049,7 +1049,7 @@ mod tests {
         assert!(kept(&other).await, "other media are kept");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_download_whose_connection_drops_before_the_answer_is_asked_again() {
         use std::sync::{
             Arc,
@@ -1138,16 +1138,13 @@ mod tests {
         format!("http://{address}/file")
     }
 
-    /// A client like the SDK's: every request has 30 s in all.
-    fn sdk_like_client() -> reqwest::Client {
-        reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .unwrap()
+    /// A client like the SDK's: every request has a client-wide total timeout.
+    fn sdk_like_client(timeout: Duration) -> reqwest::Client {
+        reqwest::Client::builder().timeout(timeout).build().unwrap()
     }
 
-    async fn read_all(url: &str, idle: Duration) -> Result<u64> {
-        let client = sdk_like_client();
+    async fn read_all_with(url: &str, idle: Duration, client_timeout: Duration) -> Result<u64> {
+        let client = sdk_like_client(client_timeout);
         let request = client.get(url).build().unwrap();
         let mut response = send(&client, request, ANSWER_WAIT).await?;
         let mut received = 0;
@@ -1157,17 +1154,27 @@ mod tests {
         Ok(received)
     }
 
+    async fn read_all(url: &str, idle: Duration) -> Result<u64> {
+        read_all_with(url, idle, Duration::from_secs(30)).await
+    }
+
     #[tokio::test]
     async fn a_download_outlasts_the_clients_thirty_seconds() {
-        // 36 s in all, never more than 2 s without a byte.
-        let url = trickle(18, 1024, Duration::from_secs(2)).await;
+        // 300 ms in all against a 120 ms client-wide timeout: `send` overrides
+        // the client's total timeout with `Duration::MAX`, leaving only idle checks.
+        let url = trickle(6, 1024, Duration::from_millis(50)).await;
         let started = std::time::Instant::now();
-        assert_eq!(read_all(&url, IDLE_WAIT).await.unwrap(), 18 * 1024);
-        assert!(started.elapsed() > Duration::from_secs(30));
+        assert_eq!(
+            read_all_with(&url, IDLE_WAIT, Duration::from_millis(120))
+                .await
+                .unwrap(),
+            6 * 1024
+        );
+        assert!(started.elapsed() > Duration::from_millis(200));
     }
 
     async fn answer(url: &str) -> Response {
-        let client = sdk_like_client();
+        let client = sdk_like_client(Duration::from_secs(30));
         let request = client.get(url).build().unwrap();
         send(&client, request, ANSWER_WAIT).await.unwrap()
     }
@@ -1412,11 +1419,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_linked_file_that_never_ends_stops_at_the_deadline() {
-        // A part every 100 ms: never idle for long, never complete.
+        // A part every 15 ms: never idle for long, never complete.
         let unsaid = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
-        let url = website(unsaid, vec![7; 16], 1000, Duration::from_millis(100)).await;
+        let url = website(unsaid, vec![7; 16], 1000, Duration::from_millis(15)).await;
         let started = std::time::Instant::now();
-        let error = read_linked(url, u64::MAX, Duration::from_millis(700))
+        let error = read_linked(url, u64::MAX, Duration::from_millis(100))
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Network);
@@ -1487,8 +1494,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_download_that_stalls_ends() {
-        let url = trickle(3, 10, Duration::from_secs(3)).await;
-        let error = read_all(&url, Duration::from_secs(1)).await.unwrap_err();
+        let url = trickle(3, 10, Duration::from_millis(300)).await;
+        let error = read_all(&url, Duration::from_millis(80)).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::Network);
     }
 }

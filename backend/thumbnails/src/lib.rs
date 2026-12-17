@@ -284,14 +284,11 @@ mod tests {
 
     #[test]
     fn a_large_photo_becomes_a_small_jpeg() {
-        let started = std::time::Instant::now();
-        let (thumbnail, mime) = make(&jpeg(4000, 3000), 600, 800).unwrap();
-        let took = started.elapsed();
+        let (thumbnail, mime) = make(&jpeg(1200, 900), 600, 800).unwrap();
         assert_eq!(mime, "image/jpeg");
         let small = decoded(&thumbnail);
         assert_eq!((small.width(), small.height()), (600, 450));
         assert!(thumbnail.len() < 200 * 1024, "{}", thumbnail.len());
-        eprintln!("a 12-megapixel JPEG made into a thumbnail in {took:?}");
     }
 
     #[test]

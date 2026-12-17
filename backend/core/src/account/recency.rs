@@ -573,7 +573,7 @@ mod tests {
     /// A sync's messages and the account's own sent mentions go into the
     /// stored record, reactions and joins do not, the record outlives the
     /// run, and leaving the room removes it.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_record_follows_the_sync_is_kept_and_goes_with_the_room() {
         let (_account, active, _dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
         let room_id = owned_room_id!("!room:example.org");

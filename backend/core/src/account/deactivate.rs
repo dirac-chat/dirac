@@ -623,7 +623,7 @@ mod tests {
     /// Confirmed with the password, the account is closed, and goes from
     /// this device before the command answers: recorded first, without a
     /// logout and without anything kept to end later.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_account_is_closed_and_removed_once_the_user_confirmed() {
         let bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
         let seen = bodies.clone();
@@ -689,7 +689,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_user_who_gives_up_leaves_the_account_open() {
         let (account, active, dir, log) =
             signed_in(|received| (received.path == DEACTIVATE).then(password_asked)).await;
@@ -724,27 +724,34 @@ mod tests {
     /// right after, is shown as the homeserver's refusal and nothing more:
     /// nothing is deleted on this device, and the record stays for a later
     /// look (`settle_deletion`), never removed by the refusal itself.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_refusal_is_shown_as_such_and_deletes_nothing() {
+        let current = Arc::new(Mutex::new((403u16, "M_FORBIDDEN")));
+        let reply = current.clone();
+        let (account, active, dir, _log, claims) = signed_in_recorded(
+            |_| None,
+            move |received| match received.path.as_str() {
+                DEACTIVATE if received.body.get("auth").is_none() => Some(password_asked()),
+                DEACTIVATE => {
+                    let (status, errcode) = *reply.lock().unwrap();
+                    Some((status, json!({ "errcode": errcode, "error": "No" })))
+                }
+                WHOAMI => Some((
+                    200,
+                    json!({ "user_id": "@me:example.org", "device_id": "DEVICE" }),
+                )),
+                _ => None,
+            },
+        )
+        .await;
         for (status, errcode) in [(403, "M_FORBIDDEN"), (400, "M_BAD_JSON")] {
-            let refusing =
-                with_password(move || (status, json!({ "errcode": errcode, "error": "No" })));
-            let (account, active, dir, _log, claims) = signed_in_recorded(
-                |_| None,
-                move |received| {
-                    refusing(received).or_else(|| {
-                        (received.path == WHOAMI).then(|| {
-                            (
-                                200,
-                                json!({ "user_id": "@me:example.org", "device_id": "DEVICE" }),
-                            )
-                        })
-                    })
-                },
-            )
-            .await;
+            *current.lock().unwrap() = (status, errcode);
+            let before = claims.asked().len();
             let outcome = delete(&account, &active).await.unwrap();
-            assert!(claims.asked().contains(&"deletion slot refused".to_owned()));
+            assert!(
+                claims.asked()[before..].contains(&"deletion slot refused".to_owned()),
+                "{errcode}"
+            );
             assert!(
                 matches!(&outcome, Deactivated::Refused { reason } if reason.contains("No")),
                 "{errcode}: {outcome:?}"
@@ -756,8 +763,10 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
-            let _ = std::fs::remove_dir_all(dir);
         }
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Every record is settled by a look long enough after its attempt
@@ -765,7 +774,7 @@ mod tests {
     /// minutes, the provider's page after a day, a request the app stopped
     /// in counted from the start after it. A session that does not work,
     /// or another sign-in's record, keeps it.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn every_record_is_settled_by_a_later_look_at_a_working_session() {
         let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let gone = ended.clone();
@@ -847,7 +856,7 @@ mod tests {
         let page = record(&sign_in, DeletionHow::Page, Some(minutes(120)));
         store(Some(page.clone())).await;
         assert!(
-            tokio::time::timeout(Duration::from_secs(2), settle())
+            tokio::time::timeout(Duration::from_millis(200), settle())
                 .await
                 .is_err()
         );
@@ -866,7 +875,7 @@ mod tests {
         store(Some(record(&sign_in, DeletionHow::App, None))).await;
         let started = now_ms();
         assert!(
-            tokio::time::timeout(Duration::from_secs(2), settle())
+            tokio::time::timeout(Duration::from_millis(200), settle())
                 .await
                 .is_err()
         );
@@ -885,41 +894,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A look whose answer does not name the device says nothing of this
-    /// session: a refusal followed by it is not known.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_refusal_with_a_look_that_names_no_device_is_not_known() {
-        let refusing = with_password(|| (403, json!({ "errcode": "M_FORBIDDEN", "error": "No" })));
-        let (account, active, dir, _log, claims) = signed_in_recorded(
-            |_| None,
-            move |received| {
-                refusing(received).or_else(|| {
-                    (received.path == WHOAMI)
-                        .then(|| (200, json!({ "user_id": "@me:example.org" })))
-                })
-            },
-        )
-        .await;
-        let outcome = delete(&account, &active).await.unwrap();
-        assert_eq!(
-            outcome,
-            Deactivated::Unknown {
-                look: DeletionLook::Unreachable
-            }
-        );
-        assert!(
-            claims
-                .asked()
-                .contains(&"deletion slot not known".to_owned())
-        );
-        assert!(left_on_device(&account).await);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
     /// A homeserver whose accounts a provider manages has no such request
     /// (Synapse with Matrix Authentication Service): nothing is asked, and
     /// the account is closed on the provider's page instead.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_homeserver_without_the_request_sends_the_user_to_the_provider() {
         for status in [404, 405] {
             let (account, active, dir, _log) = signed_in(move |received| {
@@ -952,7 +930,7 @@ mod tests {
     /// 504, a server error, a success whose body is not the endpoint's. The outcome is
     /// not known, with what a look at the session found then, and nothing
     /// is deleted on this device.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn what_is_no_answer_of_the_homeserver_is_not_known() {
         let answers: [(u16, Value, bool); 7] = [
             (0, Value::Null, true),
@@ -973,29 +951,34 @@ mod tests {
             ),
             (200, json!({ "unexpected": true }), true),
         ];
-        for (status, body, done) in answers {
-            let closed = Arc::new(AtomicBool::new(false));
-            let gone = closed.clone();
-            let (account, active, dir, _log) = signed_in(move |received| {
-                if received.path == DEACTIVATE {
-                    if received.body.get("auth").is_none() {
-                        return Some(password_asked());
-                    }
-                    gone.store(done, Ordering::SeqCst);
-                    return Some((status, body.clone()));
+        let current = Arc::new(Mutex::new((0u16, Value::Null, false)));
+        let closed = Arc::new(AtomicBool::new(false));
+        let reply = current.clone();
+        let gone = closed.clone();
+        let (account, active, dir, _log) = signed_in(move |received| {
+            if received.path == DEACTIVATE {
+                if received.body.get("auth").is_none() {
+                    return Some(password_asked());
                 }
-                (received.path == WHOAMI).then(|| {
-                    if gone.load(Ordering::SeqCst) {
-                        token_unknown()
-                    } else {
-                        (
-                            200,
-                            json!({ "user_id": "@me:example.org", "device_id": "DEVICE" }),
-                        )
-                    }
-                })
+                let (status, body, done) = reply.lock().unwrap().clone();
+                gone.store(done, Ordering::SeqCst);
+                return Some((status, body));
+            }
+            (received.path == WHOAMI).then(|| {
+                if gone.load(Ordering::SeqCst) {
+                    token_unknown()
+                } else {
+                    (
+                        200,
+                        json!({ "user_id": "@me:example.org", "device_id": "DEVICE" }),
+                    )
+                }
             })
-            .await;
+        })
+        .await;
+        for (status, body, done) in answers {
+            closed.store(false, Ordering::SeqCst);
+            *current.lock().unwrap() = (status, body, done);
             let outcome = delete(&account, &active).await.unwrap();
             let look = if done {
                 DeletionLook::SessionEnded
@@ -1004,14 +987,16 @@ mod tests {
             };
             assert_eq!(outcome, Deactivated::Unknown { look }, "{status}");
             assert!(left_on_device(&account).await, "{status}");
-            let _ = std::fs::remove_dir_all(dir);
         }
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// An access token that expired as the request went is refused with it:
     /// the token is renewed, and the request is not sent again with the
     /// password. Nothing was deleted, and the session goes on.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_expired_token_sends_the_password_once_and_deletes_nothing() {
         let with_password = Arc::new(AtomicUsize::new(0));
         let counted = with_password.clone();
@@ -1080,7 +1065,7 @@ mod tests {
     /// A token the homeserver no longer knows, whose renewal it refuses too,
     /// is what a closed account leaves: whether this request closed it is
     /// not known. The password went once, and nothing is deleted here.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_gone_with_its_renewal_is_not_known() {
         let with_password = Arc::new(AtomicUsize::new(0));
         let counted = with_password.clone();
@@ -1131,7 +1116,7 @@ mod tests {
 
     /// One deletion of an account at a time: another, from any tab, is told
     /// that one is under way, and a look says so too.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_second_deletion_meanwhile_is_refused() {
         let (account, active, dir, _log) =
             signed_in(|received| (received.path == DEACTIVATE).then(password_asked)).await;
@@ -1166,10 +1151,10 @@ mod tests {
     /// homeserver that closed the account on the first one. An account
     /// deactivated already, a rate limit, and a look that names someone else
     /// never prove anything.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_refusal_without_the_session_working_after_it_is_not_known() {
         let me = json!({ "user_id": "@me:example.org", "device_id": "DEVICE" });
-        let cases: [(u16, &str, Value, DeletionLook); 6] = [
+        let cases: [(u16, &str, Value, DeletionLook); 7] = [
             (403, "M_FORBIDDEN", Value::Null, DeletionLook::SessionEnded),
             (
                 403,
@@ -1191,23 +1176,41 @@ mod tests {
                 json!({ "user_id": "@me:example.org", "device_id": "OTHER" }),
                 DeletionLook::Unreachable,
             ),
+            (
+                403,
+                "M_FORBIDDEN",
+                json!({ "user_id": "@me:example.org" }),
+                DeletionLook::Unreachable,
+            ),
         ];
+        let current = Arc::new(Mutex::new((403u16, "M_FORBIDDEN", Value::Null)));
+        let reply = current.clone();
+        let (account, active, dir, _log, claims) = signed_in_recorded(
+            |_| None,
+            move |received| match received.path.as_str() {
+                DEACTIVATE if received.body.get("auth").is_none() => Some(password_asked()),
+                DEACTIVATE => {
+                    let (status, errcode, _) = reply.lock().unwrap().clone();
+                    Some((status, json!({ "errcode": errcode, "error": "No" })))
+                }
+                WHOAMI => {
+                    let (_, _, whoami) = reply.lock().unwrap().clone();
+                    if whoami.is_null() {
+                        Some(token_unknown())
+                    } else {
+                        Some((200, whoami))
+                    }
+                }
+                _ => None,
+            },
+        )
+        .await;
         for (status, errcode, whoami, look) in cases {
-            let whoami = whoami.clone();
-            let (account, active, dir, _log, claims) = signed_in_recorded(
-                |_| None,
-                move |received| match received.path.as_str() {
-                    DEACTIVATE if received.body.get("auth").is_none() => Some(password_asked()),
-                    DEACTIVATE => Some((status, json!({ "errcode": errcode, "error": "No" }))),
-                    WHOAMI if whoami.is_null() => Some(token_unknown()),
-                    WHOAMI => Some((200, whoami.clone())),
-                    _ => None,
-                },
-            )
-            .await;
+            *current.lock().unwrap() = (status, errcode, whoami);
+            let before = claims.asked().len();
             let outcome = delete(&account, &active).await.unwrap();
             assert_eq!(outcome, Deactivated::Unknown { look }, "{errcode} {look:?}");
-            let asked = claims.asked();
+            let asked = claims.asked()[before..].to_vec();
             assert!(
                 asked.contains(&"deletion slot not known".to_owned()),
                 "{asked:?}"
@@ -1217,13 +1220,15 @@ mod tests {
                 "{asked:?}"
             );
             assert!(left_on_device(&account).await);
-            let _ = std::fs::remove_dir_all(dir);
         }
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A redirect is never a refusal: neither one the request meets nor one
     /// the renewal of its token meets. The password is not sent on.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_redirect_on_the_request_or_its_renewal_is_not_known() {
         let elsewhere =
             json!({ "__location": "http://127.0.0.2:9/_matrix/client/v3/account/deactivate" });
@@ -1273,7 +1278,7 @@ mod tests {
     /// recorded: the answer says so, nothing is deleted or logged out, and
     /// `account.finishDeletion` finishes it once the registry takes it,
     /// again without a logout and without keeping the session to end.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_confirmed_deletion_that_cannot_be_recorded_is_finished_by_a_new_try() {
         let (account, active, dir, log, claims) = signed_in_recorded(
             |_| None,
@@ -1344,7 +1349,7 @@ mod tests {
     /// A deletion that cannot be recorded first is not sent: no record, no
     /// request. One given up when asked was answered with a question, and
     /// its record goes.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_record_no_request() {
         let (account, active, dir, log, claims) = signed_in_recorded(
             |_| None,
@@ -1395,7 +1400,7 @@ mod tests {
     /// Signing a device out when the access token expires just then: the
     /// token is renewed, and the request goes once more with it (it was
     /// refused before anything was done), not failing the dialog.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_device_removal_met_by_an_expired_token_goes_once_more() {
         const DELETE: &str = "/_matrix/client/v3/delete_devices";
         let sent = Arc::new(AtomicUsize::new(0));

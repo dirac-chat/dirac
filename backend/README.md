@@ -66,7 +66,7 @@ Without a store key, whoever can read the data directory can read every account'
 | `DIRAC_SERVER_TURN_RELAY_IP` | the default route's interface | The address the call relay names for itself to the SFU. |
 | `DIRAC_SERVER_RELAY_PRIVATE` | off | Lets the call relays reach any loopback and private address, not only the account's own homeserver, its call services and their SFUs. |
 
-How to run it, in Docker, with TLS and a store key: `host-server/README.md`. `host-server/Dockerfile` builds an image of the server and the web client from the repository root; `host-server/compose.yaml` runs it behind Caddy (`host-server/Caddyfile`), with a certificate of Caddy's own. `dirac-server health` asks the server its environment describes whether it is up, for a container's health check. The live tests (`cargo test -p dirac-host-server --test live`, with the variables of "Live tests") drive the server over its socket and HTTP; the `server` browser suite runs the web client against it.
+How to run it, in Docker, with TLS and a store key: `host-server/README.md`. `host-server/Dockerfile` builds an image of the server and the web client from the repository root; `host-server/compose.yaml` runs it behind Caddy (`host-server/Caddyfile`), with a certificate of Caddy's own. `dirac-server health` asks the server its environment describes whether it is up, for a container's health check. The live tests (`cargo test -p dirac-host-server --features live-tests --test live`, with the variables of "Live tests") drive the server over its socket and HTTP; the `server` browser suite runs the web client against it.
 
 ## Search index
 
@@ -99,7 +99,7 @@ The web host fills more slowly because each page is a transaction written throug
 
 ## Live tests
 
-`core/tests/live.rs` drives the backend against a real homeserver the way the UI would. The tests do nothing unless both variables are set:
+`core/tests/live.rs` drives the backend against a real homeserver the way the UI would (`cargo test -p dirac-core --features live-tests --test live`). The tests do nothing unless both variables are set:
 
 | Variable | Value |
 | --- | --- |
@@ -109,7 +109,7 @@ The web host fills more slowly because each page is a transaction written throug
 
 Use a throwaway homeserver and accounts made for the purpose. Most tests create rooms and devices and never clean them up. The profile test uses the sixteenth account. The key export and identity reset test uses the seventeenth account. The backup restore test uses the eighteenth. The encrypted invite test uses the nineteenth and twentieth accounts. The unread count and restart fixtures each reserve a pair from accounts twenty-one through twenty-six. The presence tests reserve accounts twenty-seven through thirty-one and clean up after themselves. The encryption preparation test reserves accounts thirty-two through thirty-four. The pre-fetch tests reserve accounts thirty-five through thirty-nine. The gap tests reserve accounts forty through forty-five. The search index burst test reserves accounts forty-six and forty-seven. The tests of who shows as offline reserve accounts forty-eight through fifty-one. The tests of verifying a user, of verifying a new device and of mentions in the history reserve accounts fifty-four through sixty-one, which no test before them may have given an identity or a direct chat. The tests of invitations accepted on another device, of a call that rings as one is accepted, and of what is written right after, reserve accounts sixty-two through seventy-two. The tests of a kick or a ban reserve accounts seventy-three and seventy-four. The test of deleting an account closes accounts seventy-five and seventy-six for good. The test of pre-fetching in a busy room reserves accounts seventy-seven through eighty-one. The test of what syncs leave out reserves accounts eighty-two and eighty-three. The tests of blocking someone from mentioning you reserve accounts eighty-four and eighty-five. The test of a device started again and again reserves accounts eighty-six and eighty-seven. Other tests can change the backups and identities of shared accounts.
 
-`core/tests/cost.rs` measures what the unread counts cost in a large account (a few hundred rooms, a message edited two hundred times, an inbox of a thousand unread messages) and fails only far past what the counts need. It makes thousands of requests and does not run by default: `cargo test -p dirac-core --test cost -- --ignored --nocapture`, with the same two variables.
+`core/tests/cost.rs` measures what the unread counts cost in a large account (a few hundred rooms, a message edited two hundred times, an inbox of a thousand unread messages) and fails only far past what the counts need. It makes thousands of requests and does not run by default: `cargo test -p dirac-core --features live-tests --test cost -- --ignored --nocapture`, with the same two variables.
 
 The same two variables drive the browser suite `web/tests/backend.browser.mjs`, which runs the web host in real browsers; `web/tests/README.md` describes it.
 

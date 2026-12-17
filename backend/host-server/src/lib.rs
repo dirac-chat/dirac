@@ -737,7 +737,7 @@ mod tests {
 
     /// Clear Cache empties what the server keeps in memory of the account,
     /// and of no other.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_cleared_account_leaves_the_servers_memory() {
         let dir = std::env::temp_dir().join(format!("dirac-{}", dirac_core::util::random_id()));
         let host = Arc::new(DirHost::new(dir.join("data"), "Dirac test"));
@@ -763,7 +763,7 @@ mod tests {
     /// site or another port of this machine, which a browser would send the
     /// cookie to. Nothing here reaches FxTwitter: every request is refused
     /// before it would be sent, or names something no tab may ask for.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_tabs_tweet_routes_answer_their_own_signed_in_page_only() {
         let dir = std::env::temp_dir().join(format!("dirac-{}", dirac_core::util::random_id()));
         let host = Arc::new(DirHost::new(dir.join("data"), "Dirac test"));

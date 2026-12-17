@@ -68,6 +68,18 @@ pub async fn in_worker(
     width: u32,
     height: u32,
 ) -> Result<(Vec<u8>, String), Refusal> {
+    in_worker_within(worker, bytes, width, height, WALL_TIME).await
+}
+
+/// Like [`in_worker`], with a custom wall-time deadline (used by tests to
+/// exercise hung-worker termination without waiting [`WALL_TIME`]).
+pub async fn in_worker_within(
+    worker: &Worker,
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    wall: std::time::Duration,
+) -> Result<(Vec<u8>, String), Refusal> {
     if bytes.len() > MAX_INPUT {
         return Err(Refusal::Oversized { bytes: bytes.len() });
     }
@@ -81,7 +93,7 @@ pub async fn in_worker(
         how,
         out,
         err,
-    } = run(worker, &[&header, bytes]).await?;
+    } = run_within(worker, &[&header, bytes], wall).await?;
     match code {
         Some(exit::MADE) => {
             let split = out
@@ -104,6 +116,14 @@ pub async fn in_worker(
 
 /// Runs `worker` to its end, with `input` as its standard input.
 pub async fn run(worker: &Worker, input: &[&[u8]]) -> Result<Ended, Refusal> {
+    run_within(worker, input, WALL_TIME).await
+}
+
+async fn run_within(
+    worker: &Worker,
+    input: &[&[u8]],
+    wall: std::time::Duration,
+) -> Result<Ended, Refusal> {
     let Running {
         mut stdin,
         mut stdout,
@@ -121,7 +141,7 @@ pub async fn run(worker: &Worker, input: &[&[u8]]) -> Result<Ended, Refusal> {
         let _ = stdin.flush().await;
         drop(stdin);
     };
-    let deadline = tokio::time::Instant::now() + WALL_TIME;
+    let deadline = tokio::time::Instant::now() + wall;
     // Both streams at once: a worker filling one pipe while the other is
     // waited on would stall.
     let talked = tokio::time::timeout_at(deadline, async {
@@ -155,7 +175,7 @@ pub async fn run(worker: &Worker, input: &[&[u8]]) -> Result<Ended, Refusal> {
         // Waited for too, so no process is left of it.
         process.kill();
         let _ = process.ended().await;
-        return Err(Refusal::Worker(format!("no answer in {WALL_TIME:?}")));
+        return Err(Refusal::Worker(format!("no answer in {wall:?}")));
     };
     let (code, how) = ended.map_err(|e| Refusal::Worker(e.to_string()))?;
     Ok(Ended {

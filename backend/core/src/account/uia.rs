@@ -698,7 +698,7 @@ mod tests {
         format!("http://{address}").parse().unwrap()
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_limited_email_request_answers_at_once() {
         let homeserver = limiting_homeserver().await;
         let client = Client::builder()
@@ -721,7 +721,7 @@ mod tests {
         assert_eq!(matrix.retry_after_ms, Some(60_000));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_mail_goes_for_a_stage_nobody_asked_for() {
         // Any mail request would come back limited, and say so.
         let homeserver = limiting_homeserver().await;

@@ -2323,7 +2323,7 @@ fn in_the_linux_app_a_request_is_shown_when_the_page_asks_and_closed_when_it_run
         let session = sub_of(&notifier, "session", ANA);
         notifier.take_in(snap(session, session_value(true))).await;
         let verification = sub_of(&notifier, "verification", ANA);
-        let asked = verification_value("flow", "requested", Some(now_ms() + 400));
+        let asked = verification_value("flow", "requested", Some(now_ms() + 80));
         notifier.take_in(snap(verification, asked)).await;
         assert!(sign_ins(&recorder).is_empty());
         notifier.show_sign_in(ANA).await.unwrap();
@@ -2335,7 +2335,7 @@ fn in_the_linux_app_a_request_is_shown_when_the_page_asks_and_closed_when_it_run
                 "Dirac Web asks to verify this device.".to_owned()
             )]
         );
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(sign_in_closes(&recorder), 1);
         assert!(notifier.show_sign_in(ANA).await.is_err());
     });
@@ -2556,10 +2556,10 @@ fn a_call_that_rings_is_shown_when_the_page_asks_and_goes_with_its_ring() {
         // Nobody answers: it goes at its end, whatever the page does.
         let fourth = ring(4, "$4");
         notifier
-            .take_in(snap(calls, json!([incoming(&fourth, 400)])))
+            .take_in(snap(calls, json!([incoming(&fourth, 80)])))
             .await;
         notifier.show_call(ANA, &fourth, "Bo").await.unwrap();
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(closes(), 4);
         notifier.set_enabled(false).await;
         let shown_before = shown();

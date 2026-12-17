@@ -795,7 +795,7 @@ mod tests {
     /// A send queue whose redactions cannot be read at the start is read
     /// again: until it is, search is opening and names no room; then the
     /// redaction found waiting withholds its room.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn search_waits_for_a_queue_that_could_not_be_read() {
         use matrix_sdk::ruma::{RoomId, TransactionId};
         use matrix_sdk_base::store::QueuedRequestKind;
@@ -849,7 +849,7 @@ mod tests {
     /// under a transaction of its own: its room is withheld from search
     /// from the deletion on, not only once that redaction goes out, and
     /// until the redaction was applied.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_event_deleted_while_being_sent_withholds_its_room_at_once() {
         use matrix_sdk::ruma::{RoomId, events::room::message::RoomMessageEventContent};
         use serde_json::json;

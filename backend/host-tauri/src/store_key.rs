@@ -657,7 +657,10 @@ mod linux {
 
     /// A session bus that takes connections but never answers must not
     /// hold the start: it counts as no Secret Service.
+    #[cfg(not(test))]
     const PATIENCE: Duration = Duration::from_secs(5);
+    #[cfg(test)]
+    const PATIENCE: Duration = Duration::from_millis(150);
 
     /// How long a prompt of the Secret Service (to unlock a keyring, or to
     /// allow Dirac in) may wait for the user before it is dismissed: the
@@ -667,7 +670,7 @@ mod linux {
     #[cfg(not(test))]
     const PROMPT_PATIENCE_SECONDS: u64 = 180;
     #[cfg(test)]
-    const PROMPT_PATIENCE_SECONDS: u64 = 3;
+    const PROMPT_PATIENCE_SECONDS: u64 = 1;
 
     /// Where GNOME Keyring keeps its session collection.
     const SESSION_PATH: &str = "/org/freedesktop/secrets/collection/session";

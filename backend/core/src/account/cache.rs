@@ -202,7 +202,7 @@ pub(super) async fn check(client: &Client, kept: &HashSet<OwnedRoomId>) -> Resul
 #[cfg(not(test))]
 pub(super) const REACH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(15);
 #[cfg(test)]
-pub(super) const REACH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+pub(super) const REACH_PATIENCE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// How long a clear waits for the account's commands that run on the old
 /// client to finish before it stops them.
@@ -210,12 +210,18 @@ pub(super) const COMMANDS_PATIENCE: std::time::Duration = std::time::Duration::f
 
 /// How long a clear waits for the client it replaces to be held by nothing
 /// but itself.
+#[cfg(not(test))]
 pub(super) const ALONE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
+#[cfg(test)]
+pub(super) const ALONE_PATIENCE: std::time::Duration = std::time::Duration::from_millis(800);
 
 /// How long of that a request the homeserver has waits for its answer. What
 /// the send queue was sending stays queued without it, and goes out again
 /// under the same transaction ID, which the homeserver takes once.
+#[cfg(not(test))]
 const ANSWER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(test)]
+const ANSWER_PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Set in the state store once `sweep_sent_files` went through.
 #[cfg(any(test, target_family = "wasm"))]
@@ -263,9 +269,10 @@ pub(super) async fn sweep_sent_files(client: &Client) -> Result<()> {
 pub(super) async fn alone(client: &Client) -> bool {
     client.http_client().end_requests(ANSWER_PATIENCE);
     let weak = client.downgrade();
+    let step = std::time::Duration::from_millis(if cfg!(test) { 20 } else { 50 });
     let let_go = async {
         while weak.strong_count() > 1 {
-            matrix_sdk::sleep::sleep(std::time::Duration::from_millis(50)).await;
+            matrix_sdk::sleep::sleep(step).await;
         }
     };
     let alone = matrix_sdk::timeout::timeout(let_go, ALONE_PATIENCE)
@@ -484,7 +491,7 @@ mod tests {
     }
 
     /// The sweep of sent files takes what no upload waits for, once.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sent_files_are_swept_once_and_unsent_ones_stay() {
         let (account, active, dir, _) = signed_in(joins).await;
         let client = active.client.clone();
@@ -521,7 +528,7 @@ mod tests {
     /// same device with its keys, what it keeps of its own, and what waits in
     /// its send queue, with the room it waits in and the files it has still
     /// to upload. The mark of the clear goes.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_cleared_cache_drops_the_media_and_keeps_the_session_the_keys_and_the_queue() {
         let (account, active, dir, _) = signed_in(joins).await;
         in_two_rooms(&active).await;
@@ -612,7 +619,7 @@ mod tests {
 
     /// A clear refused before anything stopped (the homeserver cannot be
     /// reached) drops nothing and leaves the account running.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_clear_that_cannot_reach_the_homeserver_drops_nothing() {
         let unreachable = Arc::new(AtomicBool::new(false));
         let away = unreachable.clone();
@@ -644,7 +651,7 @@ mod tests {
     /// A clear that stopped past its point of no return (the app was quit
     /// with the rooms half dropped) is finished by the next start, before the
     /// account runs: the rooms and events go, the queue and session stay.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_clear_stopped_part_way_is_finished_at_the_next_start() {
         let (account, active, dir, _) = signed_in(joins).await;
         in_two_rooms(&active).await;
@@ -687,7 +694,7 @@ mod tests {
     /// A step that fails past the point of no return leaves the account
     /// failed as a clear to finish, never as a session that ended, with its
     /// session and queue kept; asking again finishes the clear and starts it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_clear_says_so_keeps_the_session_and_finishes_when_asked_again() {
         for step in [&b"positions"[..], &b"check"[..]] {
             let (account, active, dir, _) = signed_in(joins).await;
@@ -756,7 +763,7 @@ mod tests {
     /// Tokens a request refreshes while the clear stops the account are the
     /// ones stored and restored: the clear waits for the request, and reads
     /// the session once nothing else holds the client.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn tokens_refreshed_while_the_account_stops_are_kept() {
         let asked = Arc::new(AtomicU64::new(0));
         let counted = asked.clone();
@@ -786,7 +793,7 @@ mod tests {
                 if received.path == "/_matrix/client/v3/account/3pid" {
                     if counted.fetch_add(1, Ordering::SeqCst) == 0 {
                         // Still under way when the clear starts.
-                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                        std::thread::sleep(std::time::Duration::from_millis(200));
                         return Some((
                             401,
                             json!({ "errcode": "M_UNKNOWN_TOKEN", "error": "expired" }),
@@ -848,7 +855,7 @@ mod tests {
     /// A clear refused because the sync did not stop in time leaves the
     /// account as it was: the sync, which stops all the same, goes on, and
     /// the session stays.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_sync_goes_on_after_a_clear_it_did_not_stop_for() {
         use matrix_sdk_ui::sync_service::State;
 
@@ -901,7 +908,7 @@ mod tests {
     /// A request queued by work that was under way when the clear started
     /// keeps its room: the clear reads the queue only once nothing else holds
     /// the client.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_request_queued_while_the_account_stops_keeps_its_room() {
         let (account, active, dir, _) = signed_in(joins).await;
         in_two_rooms(&active).await;
@@ -912,7 +919,7 @@ mod tests {
         let go = started.clone();
         let late = tokio::spawn(async move {
             go.notify_one();
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
             queue_in(&client, &RoomId::parse(HALL).unwrap()).await;
         });
         started.notified().await;

@@ -3859,7 +3859,7 @@ fn pagination_dropped(error: &matrix_sdk_ui::timeline::Error) -> bool {
 mod tests {
     use super::*;
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_page_whose_connection_dropped_is_asked_again() {
         use std::sync::Arc;
 

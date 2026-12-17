@@ -95,7 +95,10 @@ const UNHEARD: Duration = Duration::from_secs(1);
 const UNHEARD: Duration = Duration::from_millis(50);
 /// How often, and how many times, it is looked whether a room asked for in
 /// the sync came; opening a room here meanwhile undoes the asking.
+#[cfg(not(test))]
 const ARRIVAL_STEP: Duration = Duration::from_millis(500);
+#[cfg(test)]
+const ARRIVAL_STEP: Duration = Duration::from_millis(20);
 const ARRIVAL_STEPS: usize = 40;
 /// How many rooms one pass asks for in the sync.
 const BROUGHT_IN: usize = 20;
@@ -1680,7 +1683,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_ban_the_sync_never_brought_is_recorded_with_its_event() {
         let f = account_in(&[HALL], |_| left(HALL, "ban", "$ban"), |_| listing(&[])).await;
         assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
@@ -1700,7 +1703,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_room_the_homeserver_no_longer_serves_is_left_without_an_event() {
         // Continuwuity after a kick or a ban it never sent, in a room whose
         // history is shared: it neither shows the account its member event
@@ -1723,7 +1726,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_check_of_the_room_on_screen_closes_it_only_on_a_certain_answer() {
         // Continuwuity hides the account's own member event when it cannot
         // read the room's state, and leaves a joined room out of a sliding
@@ -1750,7 +1753,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_room_lists_count_tells_when_rooms_are_missing() {
         let f = account_in(&[HALL, YARD], |_| nothing(), |_| listing(&[])).await;
         // Two rooms joined here.
@@ -1791,7 +1794,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_pass_the_count_asks_for_does_not_wait_for_the_last_question() {
         // The room on screen was checked a moment ago, joined; then the
         // account is kicked, and the room list's count falls.
@@ -1835,7 +1838,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_pass_leaves_a_room_this_client_is_changing_to_its_answer() {
         // A leave of this client's is on its way, and the list already
         // leaves the room out: the leave's answer settles it.
@@ -1857,7 +1860,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_fall_of_the_count_during_a_check_is_compared_again() {
         // The room on screen is being checked, and the homeserver has
         // answered "joined" but the answer is still on its way; then the
@@ -1945,7 +1948,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_pass_the_homeserver_limits_is_held_back_and_kept() {
         let f = account_in(&[HALL], |_| nothing(), |_| listing(&[])).await;
         f.active.checks().limited_until = Some(Instant::now() + Duration::from_secs(60));
@@ -1957,7 +1960,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_invitation_over_a_joined_room_is_recorded() {
         // Kicked and invited again, and the sync brought neither.
         let f = account_in(&[HALL], |_| invited(HALL), |_| listing(&[])).await;
@@ -1974,7 +1977,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_question_changes_nothing() {
         let f = account_in(
             &[HALL],
@@ -1992,7 +1995,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_limit_or_a_refused_token_ends_the_pass() {
         for refusal in [
             (
@@ -2022,7 +2025,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unreadable_list_ends_the_pass() {
         let f = account_in(
             &[HALL, YARD],
@@ -2036,7 +2039,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_listed_room_comes_back_only_when_the_homeserver_says_joined() {
         for (said, pass, state) in [
             (
@@ -2089,7 +2092,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_wrong_mark_is_corrected_by_the_same_rule() {
         // Marked on a stale leave, and listed with the account's join later.
         let reads = AtomicUsize::new(0);
@@ -2125,7 +2128,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_search_index_follows_a_recorded_leave_and_return() {
         let reads = AtomicUsize::new(0);
         let f = account_in(
@@ -2170,7 +2173,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_left_room_not_listed_costs_nothing() {
         let f = account_in(&[HALL], |_| joined(HALL, "$j"), |_| listing(&[])).await;
         left_here(&f, HALL).await;
@@ -2179,7 +2182,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_room_this_client_just_left_is_not_restored_by_an_earlier_question() {
         let gate = Arc::new(Gate::default());
         let held = gate.clone();
@@ -2213,7 +2216,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn joining_leaving_and_forgetting_here_are_counted() {
         let f = account_in(&[HALL], |_| joined(HALL, "$j"), |_| listing(&[HALL])).await;
         let hall = RoomId::parse(HALL).unwrap();
@@ -2241,7 +2244,7 @@ mod tests {
     /// A join by address of a room being forgotten waits for the forget:
     /// the address is looked up first, and the room it names is joined by
     /// its ID once the homeserver answered the forget, never meanwhile.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_join_by_alias_waits_for_a_forget_of_its_room() {
         let answer = Arc::new(AtomicBool::new(false));
         let answering = answer.clone();
@@ -2353,7 +2356,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_message_stopped_while_the_room_was_left_goes_out_once_when_it_comes_back() {
         let reads = AtomicUsize::new(0);
         let f = account_in(
@@ -2448,7 +2451,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_room_joined_after_the_snapshot_is_never_asked_about() {
         // The homeserver's list was read before the yard's join reached it.
         let gate = Arc::new(Gate::default());
@@ -2497,7 +2500,7 @@ mod tests {
         room
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_newer_membership_from_the_sync_is_never_overwritten() {
         let gate = Arc::new(Gate::default());
         let held = gate.clone();
@@ -2531,7 +2534,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_the_accounts_own_event_is_stored() {
         let mut someone_else = member("ban", "$ban");
         someone_else["state_key"] = json!("@other:example.org");
@@ -2548,7 +2551,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stale_upgraded_room_never_touches_its_predecessor() {
         let f = account_in(
             &[OLD, HALL],
@@ -2641,7 +2644,7 @@ mod tests {
         panic!("timed out waiting for {what}");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_room_in_doubt_is_asked_about_at_once() {
         let asks = Arc::new(AtomicUsize::new(0));
         let counted = asks.clone();
@@ -2667,7 +2670,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_real_invitation_in_doubt_is_recorded() {
         let f = account_in(&[HALL], |_| invited(HALL), |_| listing(&[])).await;
         // Kicked and invited again before the sync brought the join.
@@ -2680,7 +2683,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rooms_in_doubt_and_invitations_are_asked_about_after_a_restart() {
         // The homeserver cannot answer until the restart.
         let down = Arc::new(AtomicBool::new(true));
@@ -2741,7 +2744,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_answer_that_comes_after_the_account_stopped_records_nothing() {
         let gate = Arc::new(Gate::default());
         let held = gate.clone();
@@ -2773,7 +2776,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_commands_answer_that_comes_after_the_account_stopped_records_nothing() {
         let gate = Arc::new(Gate::default());
         let held = gate.clone();
@@ -2805,7 +2808,7 @@ mod tests {
         !task.is_finished()
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stopping_waits_for_a_recording_held_in_its_commit() {
         let gate = Arc::new(Gate::default());
         let held = gate.clone();
@@ -2870,7 +2873,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stopping_waits_for_the_member_list_a_recording_reads() {
         // Left, then back in the room as the homeserver says, without its
         // own member event: the member list is read after the recording.
@@ -2922,7 +2925,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn stopping_waits_for_a_leave_and_refuses_one_after() {
         let gate = Arc::new(Gate::default());
         let held = gate.clone();
@@ -2982,7 +2985,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_swept_invitation_is_asked_about_again_when_the_question_fails() {
         // Declined on another device, and the sync never tells.
         let reads = AtomicUsize::new(0);
@@ -3015,7 +3018,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_invitation_accepted_elsewhere_as_it_came_becomes_the_joined_room() {
         // The sync brings the invitation, and never the join.
         let f = account_in(
@@ -3040,7 +3043,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_invitation_that_stands_is_asked_about_once() {
         let f = account_in(&[HALL], |_| invited(YARD), |_| listing(&[HALL])).await;
         for _ in 0..3 {
@@ -3052,7 +3055,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_join_answered_without_the_member_event_reads_the_member_list() {
         // Left, and back in the room as far as the homeserver says, but its
         // answer leaves out the account's own member event, and the
@@ -3087,7 +3090,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_invitation_the_homeserver_lists_as_joined_is_asked_about() {
         // A store from before rooms in doubt were kept, or one whose sync
         // never brought the join: the room still shows as an invitation.
@@ -3120,7 +3123,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_room_in_doubt_is_asked_about_a_few_times_and_no_more() {
         let f = account_in(
             &[HALL],
@@ -3144,7 +3147,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_room_in_doubt_has_one_run_of_questions_whoever_starts_it() {
         // The run's first question is held until the sweeps below have
         // come: under load, the sync could otherwise return only after the
@@ -3174,7 +3177,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_refused_command_has_the_room_checked_at_once() {
         // Typing in a room the account was banned from, unknown to the sync:
         // the homeserver refuses it.
@@ -3226,7 +3229,7 @@ mod tests {
         .await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn refusals_in_a_row_ask_about_the_room_once_at_a_time() {
         let gate = Arc::new(Gate::default());
         let held = gate.clone();
@@ -3255,7 +3258,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn one_question_about_a_room_at_a_time_whatever_starts_it() {
         let gate = Arc::new(Gate::default());
         let held = gate.clone();
@@ -3290,7 +3293,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_room_is_checked_at_most_once_in_an_interval_unless_in_doubt() {
         // The homeserver refuses typing for a reason of its own: the account
         // is in the room.
@@ -3343,7 +3346,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_invitation_asked_about_in_vain_is_asked_again_when_the_account_is_back() {
         // The homeserver cannot answer the first question.
         let questions = Arc::new(AtomicUsize::new(0));
@@ -3388,7 +3391,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_invitation_swept_after_another_question_settled_it_is_not_asked_about_again() {
         let f = account_in(&[HALL], |_| joined(HALL, "$j"), |_| listing(&[HALL])).await;
         let ticket = f.active.client.own_membership_ticket();
@@ -3411,7 +3414,7 @@ mod tests {
         f.end().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_limited_question_holds_back_every_question_until_the_time_given() {
         let reads = AtomicUsize::new(0);
         let f = account_in(
@@ -3506,7 +3509,7 @@ mod tests {
         assert!(!back_online(&mut offline, &SyncState::Idle));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn checking_membership_is_a_command() {
         let f = account_in(&[HALL], |_| left(HALL, "ban", "$ban"), |_| listing(&[])).await;
         let request = dirac_protocol::Request::RoomCheckMembership(RoomParams {
@@ -3521,7 +3524,7 @@ mod tests {
     /// `/converttodm` reads the member list with `raw.request`, from the
     /// homeserver: a list that takes long and then fails is waited for and
     /// fails the command, and nothing local stands in for it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_member_list_held_back_and_then_refused_fails_the_request() {
         let (account, active, dir, _) = signed_in(|received: &Received| {
             received.path.ends_with("/members").then(|| {

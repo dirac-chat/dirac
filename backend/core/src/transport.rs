@@ -253,7 +253,15 @@ pub(crate) fn notification_media_client(proxy: Option<String>) -> Result<reqwest
 /// does not lose every request on the connection to an answer a few seconds
 /// late. (The web view's own network stack, which the apps used before,
 /// gave up on a connection only after 10 s in which nothing at all came.)
+#[cfg(not(test))]
+const PING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(test)]
+const PING_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+
+#[cfg(not(test))]
 const PING_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+#[cfg(test)]
+const PING_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_millis(350);
 
 /// How long the homeserver may have been silent before a push is fetched
 /// over new connections. A push mostly wakes a device that slept, and what
@@ -264,7 +272,15 @@ const SILENT_BEFORE_PUSH: std::time::Duration = std::time::Duration::from_secs(5
 
 /// How long nothing may come from the homeserver while a push is handled
 /// before its requests are sent again over new connections.
+#[cfg(not(test))]
 const SILENT_IN_PUSH: std::time::Duration = std::time::Duration::from_secs(3);
+#[cfg(test)]
+const SILENT_IN_PUSH: std::time::Duration = std::time::Duration::from_millis(120);
+
+#[cfg(not(test))]
+const WATCH_PUSH_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+#[cfg(test)]
+const WATCH_PUSH_POLL: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// Before a push is fetched: its requests do not go over connections that may
 /// have died while nothing was heard ([`SILENT_BEFORE_PUSH`]).
@@ -282,7 +298,7 @@ pub(crate) fn fresh_for_push(client: &matrix_sdk::Client) {
 /// dropped with the push.
 pub(crate) async fn watch_push(client: &matrix_sdk::Client) -> std::convert::Infallible {
     while !client.http_client().renew_if_silent(SILENT_IN_PUSH) {
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        tokio::time::sleep(WATCH_PUSH_POLL).await;
     }
     tracing::debug!("a push goes on over new connections");
     std::future::pending().await
@@ -310,7 +326,7 @@ fn client_builder(
     let mut client = reqwest::Client::builder()
         .user_agent("matrix-rust-sdk")
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
-        .http2_keep_alive_interval(std::time::Duration::from_secs(10))
+        .http2_keep_alive_interval(PING_INTERVAL)
         .http2_keep_alive_timeout(PING_ANSWER_WAIT)
         .http2_keep_alive_while_idle(true)
         .timeout(std::time::Duration::from_secs(30))
@@ -851,7 +867,7 @@ mod tests {
         port
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_refused_certificate_is_why_a_homeserver_cannot_be_reached() {
         let port = untrusted_homeserver().await;
         let why = why_unreachable(
@@ -875,7 +891,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_redirect_to_cleartext_is_not_followed() {
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
@@ -951,13 +967,13 @@ mod tests {
         let builder = discovery_where(https_only, server, None)?.request_config(
             matrix_sdk::config::RequestConfig::new()
                 .disable_retry()
-                .timeout(std::time::Duration::from_secs(5)),
+                .timeout(std::time::Duration::from_millis(500)),
         );
         let _ = builder.build().await;
         Ok(())
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn nothing_is_sent_in_cleartext_off_the_device_whatever_form_the_address_takes() {
         use std::sync::atomic::Ordering;
         let Some(ip) = off_loopback() else {
@@ -979,7 +995,7 @@ mod tests {
             let refusal = discover(true, form).await.expect_err(form);
             assert_eq!(refusal.code, ErrorCode::Insecure, "{form}");
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(
             connections.load(Ordering::SeqCst),
             0,
@@ -994,16 +1010,16 @@ mod tests {
         ] {
             discover(true, &form).await.unwrap();
         }
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(cleartext.load(Ordering::SeqCst), 0, "cleartext was sent");
         // Where cleartext is allowed, the same form does reach the address
         // in cleartext: these forms are what the SDK sends.
         discover(false, &format!("http:{address}")).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(cleartext.load(Ordering::SeqCst) > 0, "the SDK sent nothing");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn allowed_cleartext_goes_straight_to_this_device_and_never_through_a_proxy() {
         use std::sync::atomic::Ordering;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1038,7 +1054,7 @@ mod tests {
         // https still goes through the proxy given.
         let _ = client
             .get("https://matrix.example.org/_matrix/client/versions")
-            .timeout(std::time::Duration::from_secs(2))
+            .timeout(std::time::Duration::from_millis(200))
             .send()
             .await;
         assert_eq!(
@@ -1048,7 +1064,7 @@ mod tests {
         );
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_redirect_from_https_down_to_http_is_not_followed_even_to_this_device() {
         use std::sync::atomic::Ordering;
         let (plain, reached, _) = watched(std::net::Ipv4Addr::LOCALHOST.into()).await;
@@ -1073,7 +1089,7 @@ mod tests {
 
     /// What a push is fetched over is made anew after a silence, the same as
     /// before in what it allows.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_push_after_a_silence_goes_over_new_connections() {
         let client = configure_where(true, matrix_sdk::Client::builder(), None)
             .unwrap()
@@ -1091,7 +1107,7 @@ mod tests {
 
     /// A push whose connection died a moment before it came is fetched over
     /// a new one within seconds, not once a ping went unanswered.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_push_on_a_connection_that_just_died_goes_on_over_a_new_one() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1130,10 +1146,10 @@ mod tests {
                 panic!("still waiting on the dead connection")
             }
         }
-        assert!(started.elapsed() >= std::time::Duration::from_secs(2));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(100));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ten_redirects_are_followed_as_by_default_and_an_eleventh_is_not() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1213,7 +1229,7 @@ mod tests {
         address
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_body_is_sent_again_only_to_the_same_origin_whatever_the_endpoint() {
         use std::sync::atomic::Ordering;
         let (elsewhere, reached, _) = watched(std::net::Ipv4Addr::LOCALHOST.into()).await;
@@ -1823,13 +1839,13 @@ mod tests {
             .unwrap()
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_ping_answered_late_fails_no_request_on_the_connection() {
         use std::time::Duration;
-        // The homeserver takes 17 s to answer, as a long poll or a loaded
-        // homeserver does; the client pings after 10 s of nothing, and the
-        // link holds the answer for 7 s.
-        let homeserver = h2_homeserver(Duration::from_secs(17), 0, Duration::from_secs(7)).await;
+        // The homeserver takes longer than PING_INTERVAL to answer, and holds
+        // the ping reply for ~120 ms (under PING_ANSWER_WAIT = 350 ms in tests).
+        let homeserver =
+            h2_homeserver(Duration::from_millis(300), 0, Duration::from_millis(120)).await;
         let client = trusting(&homeserver, false);
         let started = std::time::Instant::now();
         let response = client
@@ -1842,10 +1858,10 @@ mod tests {
             .expect("answered on the connection whose ping came late");
         assert_eq!(response.version(), reqwest::Version::HTTP_2);
         assert_eq!(response.text().await.unwrap(), "{}");
-        assert!(started.elapsed() >= Duration::from_secs(17));
+        assert!(started.elapsed() >= Duration::from_millis(280));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stream_refused_unprocessed_goes_again_only_without_a_body() {
         use std::{sync::atomic::Ordering, time::Duration};
         let homeserver = h2_homeserver(Duration::ZERO, 1, Duration::ZERO).await;

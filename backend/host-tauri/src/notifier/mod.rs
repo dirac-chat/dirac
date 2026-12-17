@@ -68,7 +68,11 @@ const RECENT: usize = 64;
 /// How long a request of the page waits for the backend's announcement of
 /// its event to reach the notifier, which hears it at the same moment as the
 /// page.
-const ANNOUNCEMENT_PATIENCE: Duration = Duration::from_secs(3);
+const ANNOUNCEMENT_PATIENCE: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(3)
+};
 /// How long after an account's first sync what an earlier run left is
 /// checked against the room counts, which settle shortly after it.
 const LEFT_OVER_DELAY: Duration = if cfg!(test) {
@@ -78,7 +82,11 @@ const LEFT_OVER_DELAY: Duration = if cfg!(test) {
 };
 /// How long the first new try at a lost connection or an ended stream
 /// waits; each further one waits twice as long, up to `RETRY_MAX`.
-const RETRY_FIRST: Duration = Duration::from_secs(1);
+const RETRY_FIRST: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(1)
+};
 const RETRY_MAX: Duration = Duration::from_secs(60);
 const LEDGER_FILE: &str = "notifier-ledger.json";
 const SETTINGS_FILE: &str = "notifier-settings.json";

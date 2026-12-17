@@ -344,7 +344,7 @@ mod tests {
 
     /// The whole way: the homeserver lists the phones, and the gateway is
     /// asked through the proxy the user set, and nothing goes around it.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_gateway_is_asked_through_the_proxy_the_user_set() {
         use std::sync::{Arc, Mutex};
         use tokio::{

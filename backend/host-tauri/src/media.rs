@@ -2000,7 +2000,7 @@ mod tests {
         assert!(cache.get("/film").is_some());
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn requests_that_come_together_share_one_fetch() {
         let cache = Arc::new(Cache::default());
         let fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2042,7 +2042,7 @@ mod tests {
 
     /// Clearing an account's stored media empties the memory of them, also
     /// of a fetch that was under way; another account's stay.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_cleared_account_leaves_memory() {
         use dirac_core::host::Host as _;
         let dir = std::env::temp_dir().join(format!("dirac-{}", dirac_core::util::random_id()));
@@ -2091,7 +2091,7 @@ mod tests {
         assert_eq!(later.unwrap().as_slice(), b"up");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_answer_that_takes_too_long_says_when_to_ask_again() {
         let cache = Arc::new(Cache::default());
         let slow = {
@@ -2158,7 +2158,7 @@ mod tests {
         .as_u16()
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_read_nobody_waits_for_stops_and_the_next_video_gets_its_share() {
         let cache = Cache::with_limits(Duration::from_millis(300), None);
         let budget = Arc::new(tokio::sync::Semaphore::new(1));
@@ -2194,7 +2194,7 @@ mod tests {
         assert!(!cache.pending.lock().unwrap().contains_key("/first"));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_read_asked_for_again_and_again_goes_on() {
         let cache = Cache::with_limits(Duration::from_millis(200), None);
         let slow = || async {
@@ -2213,7 +2213,7 @@ mod tests {
         assert_eq!(status, 200);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_read_stops_at_its_deadline() {
         let cache = Cache::with_limits(Duration::from_secs(60), Some(Duration::from_millis(200)));
         let budget = Arc::new(tokio::sync::Semaphore::new(1));

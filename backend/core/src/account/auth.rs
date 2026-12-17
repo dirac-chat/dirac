@@ -285,7 +285,7 @@ fn already_ended(error: &BackendError) -> bool {
 #[cfg(not(test))]
 const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(test)]
-const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
+const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_millis(120);
 
 /// The most deleting an account's stores may take, all of it: in a browser
 /// the list of its databases and each deletion. What is not done by then
@@ -293,7 +293,7 @@ const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(not(test))]
 const STORES_DELETE_LIMIT: std::time::Duration = std::time::Duration::from_secs(40);
 #[cfg(test)]
-const STORES_DELETE_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+const STORES_DELETE_LIMIT: std::time::Duration = std::time::Duration::from_millis(120);
 
 /// A deletion of stores, failed once `STORES_DELETE_LIMIT` is over.
 async fn within_limit(
@@ -666,7 +666,7 @@ pub(crate) fn now_ms() -> u64 {
 #[cfg(not(test))]
 const REFRESH_RECHECK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(test)]
-const REFRESH_RECHECK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+const REFRESH_RECHECK_PATIENCE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// After a refusal of the session, how long until it is asked about again:
 /// the first time, the first time for a pair refused already when the app
@@ -674,15 +674,15 @@ const REFRESH_RECHECK_PATIENCE: std::time::Duration = std::time::Duration::from_
 #[cfg(not(test))]
 const ENDED_RECHECK_FIRST: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(test)]
-const ENDED_RECHECK_FIRST: std::time::Duration = std::time::Duration::from_millis(200);
+const ENDED_RECHECK_FIRST: std::time::Duration = std::time::Duration::from_millis(40);
 #[cfg(not(test))]
 const ENDED_RECHECK_LATER: std::time::Duration = std::time::Duration::from_secs(30);
 #[cfg(test)]
-const ENDED_RECHECK_LATER: std::time::Duration = std::time::Duration::from_millis(600);
+const ENDED_RECHECK_LATER: std::time::Duration = std::time::Duration::from_millis(120);
 #[cfg(not(test))]
 const ENDED_RECHECK_LONGEST: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 #[cfg(test)]
-const ENDED_RECHECK_LONGEST: std::time::Duration = std::time::Duration::from_secs(2);
+const ENDED_RECHECK_LONGEST: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// Whether the homeserver takes the session of `client` again: with a
 /// refresh token, by renewing it once more (whose success the session's
@@ -1627,7 +1627,11 @@ pub(super) async fn retired_expiry_task(host: Arc<dyn Host>, slot: String, sign_
                 tracing::warn!(%error, "could not delete what replaced logins no longer keep");
             }
             let soonest = if settled.is_ok() {
-                std::time::Duration::from_secs(1)
+                if cfg!(test) {
+                    std::time::Duration::from_millis(50)
+                } else {
+                    std::time::Duration::from_secs(1)
+                }
             } else {
                 RETIRED_RETRY
             };
@@ -5017,7 +5021,7 @@ pub(super) mod tests {
 
     /// An account shown as unable to start tells why in its summary, with
     /// the fixed fields of the note it stores and nothing else.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_account_that_cannot_start_tells_what_it_noted() {
         let (host, dir) = native_host();
         host.save("session/slot", "not a session").await.unwrap();
@@ -5215,7 +5219,7 @@ pub(super) mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_limited_lookup_answers_at_once() {
         // Continuwuity limits asking how to log in, and says no time.
         let homeserver = fake::homeserver(|received| {
@@ -5256,7 +5260,7 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_registration_without_a_session_leaves_a_blank_login() {
         let homeserver = fake::homeserver(|received| {
             fake::basics(received).unwrap_or_else(|| {
@@ -5485,7 +5489,7 @@ pub(super) mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn each_client_on_the_stores_holds_their_locks_under_its_own_name() {
         let homeserver = fake::homeserver(|received| {
             fake::basics(received)
@@ -5522,7 +5526,7 @@ pub(super) mod tests {
     /// clients as their only users, once per location: a second client on
     /// the same stores in one run is refused. Any other backend builds them
     /// as upstream does, with a lock of their own, as often as asked.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_a_backend_proven_alone_builds_clients_as_the_stores_only_users() {
         let homeserver = fake::homeserver(|received| {
             fake::basics(received)
@@ -5692,7 +5696,7 @@ pub(super) mod tests {
     /// Only a backend that runs its account alone keeps the rooms' unread
     /// state on the device: two writing at once could each put an older
     /// record back over the other's newer one.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_a_backend_that_runs_its_account_alone_keeps_unread_records() {
         let (_alone, active, dir, _log) = signed_in(|_| None).await;
         assert!(active.book.checkpoint().is_some());
@@ -5743,7 +5747,7 @@ pub(super) mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_account_is_ready_when_notifications_can_subscribe() {
         let homeserver = counting_homeserver().await.url;
         let dir = std::env::temp_dir().join(format!("dirac-notifications-{}", random_id()));
@@ -5787,7 +5791,7 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn two_logins_at_once_on_one_slot_sign_in_once() {
         use std::sync::atomic::Ordering;
         let Counting {
@@ -5833,7 +5837,7 @@ pub(super) mod tests {
 
     /// A sign-out closes the session to commands before it waits on the
     /// homeserver: one that comes meanwhile finds no session.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sign_out_takes_no_command_while_the_homeserver_answers() {
         let counting = counting_homeserver().await;
         let (account, claims, dir) = test_account(&counting.url).await;
@@ -5865,7 +5869,7 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_login_during_a_logout_waits_for_it() {
         use std::sync::atomic::Ordering;
         let counting = counting_homeserver().await;
@@ -5942,7 +5946,7 @@ pub(super) mod tests {
             .count()
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_logout_that_stops_part_way_is_finished_by_the_next() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -6030,7 +6034,7 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_removal_that_stops_part_way_is_finished_by_the_next() {
         let homeserver = counting_homeserver().await;
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
@@ -6063,7 +6067,7 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_extra_device_of_a_second_sign_in_is_signed_out_after_a_restart() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -6145,7 +6149,7 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_the_homeserver_did_not_end_is_ended_later() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -6194,7 +6198,7 @@ pub(super) mod tests {
     /// A record of sessions to end that cannot be read, whole or an entry
     /// of it, is kept as it is: recording another session to end, or ending
     /// the ones it can read, never drops it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_to_end_that_cannot_be_read_is_never_dropped() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -6242,7 +6246,7 @@ pub(super) mod tests {
     /// A session recorded again while an attempt to end it is under way
     /// (with newer tokens) is kept: the attempt drops only the entry it
     /// ended.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_recorded_again_while_it_is_ended_is_kept() {
         let homeserver = counting_homeserver().await;
         let (host, dir) = native_host();
@@ -6272,7 +6276,7 @@ pub(super) mod tests {
     /// An attempt to end a session that refreshed its tokens, and then
     /// failed, leaves the new tokens recorded: the old refresh token no
     /// longer works.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_to_end_keeps_the_tokens_an_attempt_refreshed() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let logouts = Arc::new(AtomicUsize::new(0));
@@ -6335,7 +6339,7 @@ pub(super) mod tests {
     /// the attempt uses them: a stop after the homeserver took the new access
     /// token (which may make it refuse the old refresh token) leaves the
     /// pair that works recorded, never only the old one.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_to_end_records_refreshed_tokens_before_it_uses_them() {
         use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
         let dir = std::env::temp_dir().join(format!("dirac-revoke-{}", random_id()));
@@ -6399,7 +6403,7 @@ pub(super) mod tests {
     /// A refreshed pair that cannot be recorded is not used: the attempt
     /// fails, and the record keeps the pair it had, which the homeserver
     /// still takes while the new access token is unused.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_to_end_does_not_use_tokens_it_cannot_record() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let logouts = Arc::new(AtomicUsize::new(0));
@@ -6454,7 +6458,7 @@ pub(super) mod tests {
     /// A refreshed pair is written once, by the refresh itself, before the
     /// client takes it up: nothing writes the session again after it from a
     /// snapshot of the client, which a later refresh could have outdated.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_refresh_writes_the_session_once_before_the_client_takes_it_up() {
         let homeserver = fake::homeserver(move |received| {
             fake::basics(received).unwrap_or_else(|| {
@@ -6529,9 +6533,12 @@ pub(super) mod tests {
             .expect("refreshed");
         assert_eq!(client.access_token().as_deref(), Some("token-refreshed"));
         assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), gate.arrived.notified())
-                .await
-                .is_err(),
+            tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                gate.arrived.notified()
+            )
+            .await
+            .is_err(),
             "the session was written again after the refresh"
         );
         let stored: StoredSession =
@@ -6600,7 +6607,7 @@ pub(super) mod tests {
     /// itself once the homeserver takes its access token again, without a
     /// renewal (a sign-in without a refresh token never renews) and without
     /// the user doing anything.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_refused_while_the_homeserver_fails_comes_back_by_itself() {
         use std::sync::atomic::Ordering::SeqCst;
         let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6636,7 +6643,7 @@ pub(super) mod tests {
     /// A file going up straight away when the homeserver refuses the session
     /// is stopped, and its command says that the session was refused, not
     /// that it was canceled: the UI sends it again once the session is back.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_upload_stopped_by_a_refusal_says_the_session_was_refused() {
         use std::sync::atomic::Ordering::SeqCst;
         let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6750,7 +6757,7 @@ pub(super) mod tests {
 
     /// The same for a session that renews: its refused renewal is tried
     /// again, not once but until the homeserver takes it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_renewal_refused_while_the_homeserver_fails_is_tried_until_it_is_taken() {
         use std::sync::atomic::Ordering::SeqCst;
         let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6807,7 +6814,7 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_persists_a_renewal_even_if_its_request_was_cancelled() {
         let started = Arc::new(tokio::sync::Notify::new());
         let received = started.clone();
@@ -6882,7 +6889,7 @@ pub(super) mod tests {
     /// and one asked once it ended finds the token replaced and sends
     /// nothing. Between its look at the token and the refresh lock nothing
     /// else runs (no await), so no renewal can end in between.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_media_renewal_never_renews_a_token_already_replaced() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let started = Arc::new(tokio::sync::Notify::new());
@@ -6958,7 +6965,7 @@ pub(super) mod tests {
 
     /// Before the process is ended from outside (Android's restart), a
     /// renewal under way is stored, and no other renewal goes out after it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_renewals_stores_the_one_under_way_and_starts_none() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let started = Arc::new(tokio::sync::Notify::new());
@@ -7048,7 +7055,7 @@ pub(super) mod tests {
     /// The desktop app ending waits for a renewal under way to be stored,
     /// for as long as the renewal waits for its answer: longer than the two
     /// seconds its shutdown gets. A shorter patience gives up instead.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_app_ending_waits_for_a_slow_renewal_to_be_stored() {
         let started = Arc::new(tokio::sync::Notify::new());
         let received = started.clone();
@@ -7116,10 +7123,10 @@ pub(super) mod tests {
             tokio::spawn(
                 async move { ending.close_renewals_within(crate::RENEWAL_PATIENCE).await },
             );
-        tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         assert!(
             !closing.is_finished(),
-            "the app waits past two seconds for the homeserver's answer"
+            "the app waits past the short patience for the homeserver's answer"
         );
         answer.send(()).unwrap();
         assert!(
@@ -7172,7 +7179,7 @@ pub(super) mod tests {
 
     /// A renewal the homeserver cannot answer for now is sent again, as the
     /// client's other requests are, and goes through once it can.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_renewal_the_homeserver_cannot_answer_for_now_is_sent_again() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let renewals = Arc::new(AtomicUsize::new(0));
@@ -7215,7 +7222,7 @@ pub(super) mod tests {
     /// already sent, but not for the renewal to be sent again after it: the
     /// app ending gives it one send's time (`RENEWAL_PATIENCE`), not the
     /// minutes a homeserver that cannot answer for now is asked again for.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_renewals_waits_for_the_send_under_way_and_sends_no_other() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let started = Arc::new(tokio::sync::Notify::new());
@@ -7259,7 +7266,7 @@ pub(super) mod tests {
             .await
             .unwrap()
             .expect_err("the homeserver could not answer");
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert_eq!(
             renewals.load(Ordering::SeqCst),
             1,
@@ -7276,7 +7283,7 @@ pub(super) mod tests {
     }
 
     /// Renewals closed while a renewal waits to be sent again end it at once.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn closing_renewals_ends_a_renewal_waiting_to_be_sent_again() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let renewals = Arc::new(AtomicUsize::new(0));
@@ -7390,7 +7397,7 @@ pub(super) mod tests {
     /// stop (at the next start, by a backend that does not run it): nothing
     /// is asked of the homeserver, which ended the sessions, and nothing of
     /// them stays, those of the same user kept to end before included.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_deleted_account_is_erased_without_a_word_to_the_homeserver() {
         let (homeserver, log) =
             fake::homeserver_logged(|_| (500, json!({ "errcode": "M_UNKNOWN", "error": "no" })))
@@ -7423,7 +7430,7 @@ pub(super) mod tests {
 
     /// Deleting the stores has one limit for all of it: a deletion that
     /// never finishes fails in time, and the next removal finishes it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_deletion_of_the_stores_that_hangs_fails_in_time() {
         let dir = std::env::temp_dir().join(format!("dirac-hang-{}", random_id()));
         let host = crate::host::flaky::FlakyHost::new(&dir);
@@ -7443,7 +7450,7 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_removal_does_not_wait_on_a_homeserver_that_never_answers() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -7471,7 +7478,7 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_on_a_homeserver_never_reached_is_not_kept_to_end() {
         let (host, dir) = native_host();
         let off = stored_session("http://matrix.example.org", "CLEAR");
@@ -7514,7 +7521,7 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_recorded_while_others_are_ended_is_kept() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -7568,7 +7575,7 @@ pub(super) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_given_up_is_recorded_before_the_homeserver_is_asked() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -7636,7 +7643,7 @@ pub(super) mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sign_in_after_a_sign_out_opens_stores_of_its_own() {
         let homeserver = counting_homeserver().await;
         let (account, _claims, dir) = test_account(&homeserver.url).await;
@@ -7676,7 +7683,7 @@ pub(super) mod tests {
     /// The stores of a session that goes are deleted only once nothing else
     /// holds its client: a task let go late, or a request under way, may
     /// still write to them, and a deletion meanwhile fails or leaves files.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sign_out_deletes_the_stores_once_nothing_holds_the_client() {
         let homeserver = counting_homeserver().await;
         let (account, _claims, dir) = test_account(&homeserver.url).await;
@@ -7693,7 +7700,7 @@ pub(super) mod tests {
         };
         let inner = account.inner.clone();
         let out = tokio::spawn(async move { inner.logout(&inner.bind(None)).await });
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(
             !out.is_finished(),
             "the sign-out finished while the client was held"
@@ -7729,7 +7736,7 @@ pub(super) mod tests {
     /// not finish while the store is open, and the slot is not used until
     /// it does (`a_slot_whose_leftovers_stay_is_not_used_until_they_go`).
     #[cfg(not(windows))]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_store_closed_late_leaves_the_next_logins_alone() {
         let homeserver = counting_homeserver().await;
         let (account, _claims, dir) = test_account(&homeserver.url).await;
@@ -7810,7 +7817,7 @@ pub(super) mod tests {
 
     /// Stores earlier logins left in a slot without a session go when the
     /// account starts, and before a login claims the slot.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn leftovers_of_a_slot_without_a_session_go_before_it_is_used() {
         let homeserver = counting_homeserver().await;
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
@@ -7841,7 +7848,7 @@ pub(super) mod tests {
     /// A slot whose leftovers cannot be deleted, at the start or after a
     /// login that failed, is shown unfinished rather than offered to a
     /// login, takes none, and is cleared at the next start.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_slot_whose_leftovers_stay_is_not_used_until_they_go() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -7912,7 +7919,7 @@ pub(super) mod tests {
     /// failed, at sign-out and at removal: what else it finds in the slot may
     /// be the stores of a login another backend is making there, before that
     /// one stored its session. A backend that runs alone deletes them.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_backend_that_may_not_be_alone_deletes_only_its_own_stores() {
         let homeserver = counting_homeserver().await;
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
@@ -7992,7 +7999,7 @@ pub(super) mod tests {
     /// before it started on it leaves the session stored as not started:
     /// the next start ends it on the homeserver and deletes what it left,
     /// and never uses it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_login_stopped_before_it_started_is_ended_at_the_next_start() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -8027,7 +8034,7 @@ pub(super) mod tests {
 
     /// A sign-out is recorded before anything of it is undone. One that
     /// cannot be recorded changes nothing: the account runs on.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sign_out_that_cannot_be_recorded_changes_nothing() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -8068,7 +8075,7 @@ pub(super) mod tests {
 
     /// Changes to an account's summary made at the same time all stay: the
     /// sync's own never takes back the "Ready" a login has just shown.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn changes_to_a_summary_made_at_once_all_stay() {
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
         let host: Arc<dyn Host> = Arc::new(DirHost::new(&dir, "Dirac test"));
@@ -8103,7 +8110,7 @@ pub(super) mod tests {
 
     /// Nothing an account stores for a sign-in brings it back once it was
     /// signed out: a token refreshed late does not store the session again.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_signed_out_is_never_stored_again() {
         let homeserver = counting_homeserver().await;
         let (account, _claims, dir) = test_account(&homeserver.url).await;
@@ -8143,7 +8150,7 @@ pub(super) mod tests {
     /// even when whatever asked for it stopped waiting, as a browser's
     /// write goes on once begun: once signed out, neither the session nor
     /// the media route's token is back.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_session_write_under_way_lands_before_a_sign_out_erases() {
         let homeserver = counting_homeserver().await;
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
@@ -8181,7 +8188,7 @@ pub(super) mod tests {
         let mut logout = tokio::spawn(async move { inner.logout(&inner.bind(None)).await });
         // The sign-out cannot erase the session while the write is held.
         assert!(
-            tokio::time::timeout(std::time::Duration::from_secs(2), &mut logout)
+            tokio::time::timeout(std::time::Duration::from_millis(250), &mut logout)
                 .await
                 .is_err(),
             "signed out over a write under way"
@@ -8198,7 +8205,7 @@ pub(super) mod tests {
     /// A stream runs on the session it was opened on, and ends once that
     /// session does: also when the account shows another sign-in straight
     /// after it, without a phase between them.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stream_ends_with_its_session_even_when_another_follows_at_once() {
         let (account, _active, dir, _log) = signed_in(|_| None).await;
         let (_other, next, other_dir, _other_log) = signed_in(|_| None).await;
@@ -8236,7 +8243,7 @@ pub(super) mod tests {
 
     /// A cleanup deletes what its own sign-in stored, and nothing of a
     /// later one, nor anything a damaged record names.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_cleanup_touches_only_its_own_sign_in() {
         let dir = std::env::temp_dir().join(format!("dirac-revoke-{}", random_id()));
         let flaky = crate::host::flaky::FlakyHost::new(&dir);
@@ -8302,7 +8309,7 @@ pub(super) mod tests {
     /// A login that was never finished is forgotten at the start only once
     /// its stores are gone. Until then its slot stays, shown unfinished, and
     /// nothing starts on it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_unfinished_login_is_forgotten_only_once_its_stores_are_gone() {
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
         let host = crate::host::flaky::FlakyHost::new(&dir);
@@ -8347,7 +8354,7 @@ pub(super) mod tests {
     /// Signing out ends the commands still under way on the session: an
     /// identity reset waiting for the user's password stops, and its
     /// question is withdrawn.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sign_out_ends_an_identity_reset_waiting_on_the_user() {
         let (account, active, dir, _log) = signed_in(|received: &fake::Received| {
             match (received.method.as_str(), received.path.as_str()) {
@@ -8430,7 +8437,7 @@ pub(super) mod tests {
     /// A command the device took while no one was signed in is refused,
     /// even when a sign-in starts before it runs: it never goes out as that
     /// sign-in.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_command_taken_with_no_session_never_runs_on_a_later_one() {
         let homeserver = counting_homeserver().await;
         let (account, _claims, dir) = test_account(&homeserver.url).await;
@@ -8462,7 +8469,7 @@ pub(super) mod tests {
 
     /// A sign-out asked for one session never ends the session that
     /// followed it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sign_out_of_one_session_never_ends_the_next() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -8498,7 +8505,7 @@ pub(super) mod tests {
 
     /// An account shows as signed in only once it takes commands: a view
     /// opened on that never meets "not logged in".
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_account_shows_signed_in_only_once_it_takes_commands() {
         let homeserver = counting_homeserver().await;
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
@@ -8530,7 +8537,7 @@ pub(super) mod tests {
     /// A removal that stopped after its session was deleted still knows
     /// the stores it has left to delete, also where the backend cannot
     /// tell it is alone on the slot.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_removal_stopped_after_its_session_went_still_deletes_its_stores() {
         let homeserver = counting_homeserver().await;
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
@@ -8562,7 +8569,7 @@ pub(super) mod tests {
     /// A cleanup of an old sign-in, with a later one stored, deletes the
     /// old sign-in's stores alone: never the later one's, even under a name
     /// the cleanup holds, nor the slot's search index.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_old_sign_ins_cleanup_leaves_the_later_ones_stores_and_index() {
         let dir = std::env::temp_dir().join(format!("dirac-revoke-{}", random_id()));
         let flaky = crate::host::flaky::FlakyHost::new(&dir);
@@ -8603,7 +8610,7 @@ pub(super) mod tests {
     /// What a write stopped part way left (a crash between writing a file
     /// and renaming it) goes with the sign-out: no token of any session
     /// stays on the device.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_write_stopped_part_way_leaves_no_token_behind() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -8643,7 +8650,7 @@ pub(super) mod tests {
 
     /// A sign-out on a homeserver that never answers ends in time, and the
     /// session is kept to end later.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sign_out_on_a_homeserver_that_never_answers_ends_in_time() {
         let homeserver = counting_homeserver().await;
         let (account, _claims, dir) = test_account(&homeserver.url).await;
@@ -8669,7 +8676,7 @@ pub(super) mod tests {
 
     /// A sign-out finished again after it stopped keeps the newer tokens an
     /// earlier attempt recorded: the session's own may no longer work.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_sign_out_finished_again_keeps_the_newer_tokens() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -8701,7 +8708,7 @@ pub(super) mod tests {
     /// A failed login whose cleanup cannot be recorded erases nothing: its
     /// session stays recorded as not started, and the next start ends it
     /// and deletes its stores.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_login_whose_cleanup_is_not_recorded_erases_nothing() {
         use std::sync::atomic::Ordering;
         let homeserver = counting_homeserver().await;
@@ -8850,7 +8857,7 @@ pub(super) mod tests {
 
     /// The bound holds while the account runs: a replaced login's keys go
     /// when their time is up, not at the next start.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn replaced_keys_go_when_their_time_is_up_while_the_account_runs() {
         let homeserver = counting_homeserver().await;
         let dir = std::env::temp_dir().join(format!("dirac-lifecycle-{}", random_id()));
@@ -8859,7 +8866,7 @@ pub(super) mod tests {
         let old = login_files(host.as_ref(), "slot", Some(&old_name));
         let mut login = retired(&old_name, "@me:example.org", 0);
         login.keeps = RetiredKeeps::Keys;
-        login.retired_at = now_ms() - u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap() + 5_000;
+        login.retired_at = now_ms() - u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap() + 350;
         save_retired_logins(
             host.as_ref(),
             "slot",
@@ -9027,7 +9034,7 @@ pub(super) mod tests {
     /// What a carry records goes through the slot's one writer, as a
     /// takeover's record does, and only to a login that keeps its keys; one
     /// whose keys are gone is not deleted again.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_carry_writes_the_record_through_the_slots_writer() {
         let (host, dir) = native_host();
         let me = "@me:example.org";

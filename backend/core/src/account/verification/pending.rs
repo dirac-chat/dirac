@@ -502,7 +502,7 @@ mod tests {
         let (account, active, dir, log) = signed_in(move |request| {
             (request.path == "/_matrix/client/v3/keys/query").then(|| {
                 if handing_over && again.load(Ordering::SeqCst) {
-                    std::thread::sleep(Duration::from_secs(3));
+                    std::thread::sleep(Duration::from_millis(300));
                 }
                 let devices = if there {
                     json!({ "NEWLOGIN": keys })
@@ -565,7 +565,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_request_left_unanswered_is_asked_by_the_next_run() {
         let (active, _keep) = left_unanswered(MINUTE, true).await;
         shown(&active, "the request to be asked", |state| {
@@ -589,7 +589,7 @@ mod tests {
         assert!(!kept(&active).await);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_request_that_ran_out_unanswered_is_told_until_it_is_closed() {
         let (active, _keep) = left_unanswered(11 * MINUTE, true).await;
         let expired = |state: Option<&Verification>| {
@@ -616,7 +616,7 @@ mod tests {
     /// The next run reads the encryption store anew once the last one let go
     /// of it. A fetch of the account's keys that was out meanwhile waited for
     /// good, and all that encrypts or decrypts with it.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_request_that_ran_out_is_told_though_the_store_is_handed_over_meanwhile() {
         let (active, _keep) = left_unanswered_over(11 * MINUTE, true, true).await;
         shown(&active, "that it ran out", |state| {
@@ -637,7 +637,7 @@ mod tests {
         panic!("still kept: {why}");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn nothing_is_told_of_a_device_that_is_gone_or_of_an_old_request() {
         let (active, _keep) = left_unanswered(11 * MINUTE, false).await;
         forgotten(&active, "the device signed out since").await;

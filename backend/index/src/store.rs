@@ -49,7 +49,10 @@ const CHECKPOINT_TRIES: u64 = 50;
 /// index by one rewrite of it rather than one by one: each delete under FTS5
 /// secure-delete rewrites the pages of every word the message has, which
 /// for common words in a large index is about a millisecond a message.
+#[cfg(not(test))]
 const BULK_FORGET: usize = 1_000;
+#[cfg(test)]
+const BULK_FORGET: usize = 100;
 /// How long a sealed event waits for its key at most: milliseconds.
 const SEALED_MAX_AGE_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// How many sealed events wait at most; beyond that the oldest go.

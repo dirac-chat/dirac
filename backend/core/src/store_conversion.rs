@@ -1311,21 +1311,16 @@ mod tests {
     async fn a_conversion_killed_anywhere_finishes_on_the_next_start() {
         use std::io::BufRead as _;
         let exe = std::env::current_exe().unwrap();
-        let mut runs: Vec<(Option<(&str, usize)>, u64)> = Vec::new();
-        for step in [
-            "CopyWritten",
-            "DatabaseDone",
-            "ValueWritten",
-            "ValueDone",
-            "FilesDone",
-        ] {
-            for nth in [1, 2, 3] {
-                runs.push((Some((step, nth)), 0));
-            }
-        }
-        for delay in [0, 2, 5, 10, 20, 40, 80] {
-            runs.push((None, delay));
-        }
+        // Every step/nth is covered exhaustively in-process by
+        // `a_conversion_cut_short_anywhere_finishes_on_the_next_start`; test
+        // real SIGKILL recovery at the key persistence boundaries + a timed kill.
+        let runs: Vec<(Option<(&str, usize)>, u64)> = vec![
+            (Some(("CopyWritten", 1)), 0),
+            (Some(("DatabaseDone", 1)), 0),
+            (Some(("ValueDone", 1)), 0),
+            (Some(("FilesDone", 1)), 0),
+            (None, 10),
+        ];
         for (stop, delay) in runs {
             let root = plain_folder("killed");
             let key = StoreKey::generate().unwrap();
