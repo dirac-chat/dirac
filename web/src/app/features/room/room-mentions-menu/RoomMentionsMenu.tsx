@@ -136,19 +136,22 @@ function NoticeState({ description, action, stack }: NoticeStateProps) {
 type MentionCardProps = {
   eventId: string;
   readMention: (eventId: string) => Promise<EventItem | null>;
+  readStands: (eventId: string, read: Promise<EventItem | null>) => boolean;
   renderer: ReturnType<typeof useRoomEventSummaryRenderer>;
   onOpen: (threadRootId?: string) => void;
 };
 /**
  * A mention as it reads now: loading until read, failed when it cannot be.
- * Read again when `readMention` changes, which it does when its message may
- * read differently; from that moment it shows the placeholder until the new
- * read answers, never what the earlier read said.
+ * Read again when its read is dropped (`readStands`), which it is when its
+ * message may read differently; from that moment it shows the placeholder
+ * until the new read answers, never what the earlier read said. A card
+ * whose read stands goes on showing it while others are read again.
  */
-function MentionCard({ eventId, readMention, renderer, onOpen }: MentionCardProps) {
+function MentionCard({ eventId, readMention, readStands, renderer, onOpen }: MentionCardProps) {
   const [read, setRead] = useState<{
     eventId: string;
     source: MentionCardProps['readMention'];
+    promise: Promise<EventItem | null>;
     item: EventItem | null | undefined;
   }>();
   useEffect(() => {
@@ -156,9 +159,11 @@ function MentionCard({ eventId, readMention, renderer, onOpen }: MentionCardProp
     // Nothing to show now (withheld, or no mention any more) replaces what
     // was shown with the placeholder: a card never keeps text it may no
     // longer show.
-    readMention(eventId).then(
-      (item) => current && setRead({ eventId, source: readMention, item: item ?? undefined }),
-      () => current && setRead({ eventId, source: readMention, item: null })
+    const promise = readMention(eventId);
+    promise.then(
+      (item) =>
+        current && setRead({ eventId, source: readMention, promise, item: item ?? undefined }),
+      () => current && setRead({ eventId, source: readMention, promise, item: null })
     );
     return () => {
       current = false;
@@ -166,7 +171,10 @@ function MentionCard({ eventId, readMention, renderer, onOpen }: MentionCardProp
   }, [eventId, readMention]);
   // What was read for another event, or before the card was to read again,
   // is never shown.
-  const item = read?.eventId === eventId && read.source === readMention ? read.item : undefined;
+  const item =
+    read?.eventId === eventId && (read.source === readMention || readStands(eventId, read.promise))
+      ? read.item
+      : undefined;
   return <RoomEventSummaryCard item={item} renderer={renderer} onOpen={onOpen} />;
 }
 
@@ -207,6 +215,7 @@ const RoomMentionsContent = forwardRef<
     startAutoScan,
     stopAutoScan,
     readMention,
+    readStands,
   } = useRoomMentions(room.roomId, room.encrypted, includeNames, displayName);
   const renderer = useRoomEventSummaryRenderer(room.roomId, direct);
 
@@ -368,6 +377,7 @@ const RoomMentionsContent = forwardRef<
                         <MentionCard
                           eventId={mention.eventId}
                           readMention={readMention}
+                          readStands={readStands}
                           renderer={renderer}
                           onOpen={(threadRootId) => handleOpen(mention.eventId, threadRootId)}
                         />

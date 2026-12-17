@@ -4,13 +4,16 @@ import type { Mentions } from '../../backend/protocol.gen';
 import {
   FetchMentions,
   MentionScan,
+  blockedStamp,
   emptyScan,
   ScanStep,
   forgetFound,
+  mergeCovered,
   oneAtATime,
   runScan,
   scanUntilFound,
   takePage,
+  unblockedSince,
   withLoaded,
 } from './mentionScan';
 
@@ -341,5 +344,42 @@ test('mentions found among the loaded events show with those the scan found', ()
       ]
     ).map((mention) => mention.eventId),
     ['$a', '$b', '$c', '$d']
+  );
+});
+
+test('a range looked through while someone was blocked is looked through again once they are not', () => {
+  const both = blockedStamp(['@b:x', '@a:x']);
+  assert.equal(both, blockedStamp(['@a:x', '@b:x']));
+  assert.equal(unblockedSince(both, blockedStamp(['@a:x'])), true);
+  assert.equal(unblockedSince(blockedStamp(['@a:x']), both), false);
+  assert.equal(unblockedSince(both, both), false);
+  assert.equal(unblockedSince(undefined, blockedStamp([])), false);
+});
+
+test('what a second look finds joins the list down to where it reached, and nothing goes', () => {
+  const scan: MentionScan = {
+    ...emptyScan(),
+    found: [
+      { eventId: '$9', ts: 9 },
+      { eventId: '$5', ts: 5 },
+    ],
+    tailToken: 'more',
+    oldestScannedTs: 4,
+  };
+  mergeCovered(scan, [
+    { eventId: '$7', ts: 7 },
+    { eventId: '$5', ts: 5 },
+    { eventId: '$2', ts: 2 },
+  ]);
+  assert.deepEqual(
+    scan.found.map((mention) => mention.eventId),
+    ['$9', '$7', '$5']
+  );
+  // A scan that reached the start of the room takes all it found.
+  const whole: MentionScan = { ...emptyScan(), found: [{ eventId: '$9', ts: 9 }] };
+  mergeCovered(whole, [{ eventId: '$1', ts: 1 }]);
+  assert.deepEqual(
+    whole.found.map((mention) => mention.eventId),
+    ['$9', '$1']
   );
 });

@@ -7,11 +7,13 @@ const EMPTY: string[] = [];
  * The users blocked from triggering mentions, highlights, room mentions, or
  * keywords for the current account (synced via account data).
  */
-export const useBlockedMentions = (): string[] => {
+export const useBlockedMentionsKnown = (): string[] | undefined => {
   const account = useAccount();
-  const state = useStreamValue('blockedMentions', {}, account);
-  return state?.users ?? EMPTY;
+  return useStreamValue('blockedMentions', {}, account)?.users;
 };
+
+/** `useBlockedMentionsKnown`, with nobody until the backend has said. */
+export const useBlockedMentions = (): string[] => useBlockedMentionsKnown() ?? EMPTY;
 
 export const useBlockedMentionsSet = (): ReadonlySet<string> => {
   const users = useBlockedMentions();

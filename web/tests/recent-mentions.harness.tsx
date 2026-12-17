@@ -52,6 +52,18 @@ const opening = params.has('opening');
 let holding = params.has('hold');
 let held: Array<() => void> = [];
 const globalOnly = (n: number) => params.has('hold') && n === 1;
+// With `?blocking` a third member sends every fifth mention, and
+// `mentionHarness.block(users)` sets who is blocked from mentioning the user,
+// as another device would: what the backend reads then leaves their mentions
+// out, and each card takes a while to read. The index holds 250 mentions,
+// several pages; a history page asked for down to the scan's top holds
+// nothing new.
+const blocking = params.has('blocking');
+const NOISY = '@noisy:example.org';
+let blockedNow: string[] = [];
+const noisy = (n: number) => blocking && n % 5 === 0;
+const shut = (sender: string) => blockedNow.includes(sender);
+let searches = 0;
 const roomId = '!mentions:example.org';
 const backend = new MockBackend({
   account: '@me:example.org',
@@ -65,7 +77,9 @@ backend.keyed('roomState', { roomId, type: StateEvent.PowerLevelTags }, []);
 const roster = backend.keyed('members', { roomId }, [
   member({ userId: backend.account, displayName: roomName ? alias : 'Me' }),
   member({ userId: '@other:example.org', displayName: 'Other' }),
+  ...(blocking ? [member({ userId: NOISY, displayName: 'Noisy' })] : []),
 ]);
+const blockedList = backend.value('blockedMentions', {}, { users: [] });
 
 // Ten messages from another member, newest first; the even ones mention the
 // user by ID, the odd ones by name only.
@@ -75,7 +89,7 @@ const history = Array.from({ length: 10 }, (_, index) => {
   return eventItem({
     id: `item-${n}`,
     eventId: `$mention${n}`,
-    sender: '@other:example.org',
+    sender: noisy(n) ? NOISY : '@other:example.org',
     ts: 1_700_000_000_000 + n * 60_000,
     body: textBody(
       n % 2 === 0
@@ -88,6 +102,7 @@ const history = Array.from({ length: 10 }, (_, index) => {
 const deleted = new Set<string>();
 const mentionsUser = (n: number, names: boolean) =>
   !deleted.has(`$mention${n}`) &&
+  !(noisy(n) && shut(NOISY)) &&
   (n % 2 === 0 ||
     (names && (!roomName || namesNow().includes(globalOnly(n) ? 'GlobalAlias' : fixtureAlias))));
 
@@ -105,11 +120,11 @@ const indexedEvents: IndexedEvent[] = indexed
   ? Array.from({ length: 1500 }, (_, i) => ({
       event_id: `$${String(i).padStart(4, '0')}`,
       room_id: roomId,
-      sender: '@other:example.org',
+      sender: noisy(i) ? NOISY : '@other:example.org',
       origin_server_ts: 1_700_000_000_000 + i * 1000,
       type: 'm.room.message',
       content:
-        i < 45
+        i < (blocking ? 250 : 45)
           ? {
               msgtype: 'm.text',
               body: `${roomName ? fixtureAlias : 'me'} mention ${i}`,
@@ -159,6 +174,7 @@ const searchIndex = backend.value(
 if (opening) setTimeout(() => searchIndex.set(indexState()), 500);
 /** What the index finds: by `m.mentions`, or by a whole word, newest first. */
 backend.handle('search.messages', async (args: SearchParams): Promise<SearchPage> => {
+  searches += 1;
   const term = (args.terms ?? '').toLowerCase();
   const found = indexedEvents
     .filter((event) => {
@@ -178,7 +194,7 @@ backend.handle('room.mentionNames', async () => (roomName ? namesNow() : ['Me', 
 /** An indexed message as `room.mention` reads it: only while it mentions the user. */
 const indexedItem = (eventId: string): EventItem | undefined => {
   const event = indexedEvents.find((e) => e.event_id === eventId);
-  if (!event) return undefined;
+  if (!event || shut(event.sender)) return undefined;
   if (roomName) {
     if (!namesNow().some((name) => event.content.body.startsWith(`${name} `))) return undefined;
   } else if (!event.content['m.mentions']) return undefined;
@@ -192,6 +208,16 @@ const indexedItem = (eventId: string): EventItem | undefined => {
 };
 backend.handle('room.mentions', async (params) => {
   if (offline) throw new Error('The homeserver cannot be reached.');
+  if (blocking && params.until !== undefined) {
+    return {
+      found: [],
+      scanned: 0,
+      undecryptable: 0,
+      reached: true,
+      changed: [],
+      names: params.names ? ['Me', 'me'] : [],
+    };
+  }
   // Read under the names of when it was asked for, answered when released.
   const page = {
     found: history
@@ -209,6 +235,11 @@ backend.handle('room.mentions', async (params) => {
   return page;
 });
 backend.handle('room.mention', async (params) => {
+  if (blocking) {
+    await new Promise((resolve) => {
+      setTimeout(resolve, 400);
+    });
+  }
   if (withheldNow) return { item: undefined, stamp, withheld: true };
   if (indexed) return { item: indexedItem(params.eventId), stamp, withheld: false };
   const index = history.findIndex((item) => item.eventId === params.eventId);
@@ -243,6 +274,13 @@ Object.assign(window, {
       // An empty name takes the nickname away, as a membership event without one does.
       roster.upsert(member({ userId: backend.account, displayName: name || undefined }));
     },
+    /** Who is blocked from mentioning the user, set as another device would. */
+    block: (users: string[]) => {
+      blockedNow = users;
+      blockedList.set({ users });
+    },
+    /** How many pages of the index were asked for. */
+    searches: () => searches,
     /** How many history pages are waiting to be answered. */
     held: () => held.length,
     /** Answers the waiting pages and every later one at once. */

@@ -36,6 +36,49 @@ export type MentionScan = {
    * a scan without names, or one whose name was not known.
    */
   forName?: string;
+  /**
+   * The people blocked from mentioning the user when the scanned range was
+   * looked through (`blockedStamp`); unset before it was stamped. A range
+   * looked through while someone was blocked lacks their mentions.
+   */
+  blocked?: string;
+};
+
+const byNewest = (a: FoundMention, b: FoundMention): number => {
+  if (a.ts !== b.ts) return b.ts - a.ts;
+  if (a.eventId === b.eventId) return 0;
+  return a.eventId < b.eventId ? 1 : -1;
+};
+
+/** The stamp of a list of people blocked from mentioning (`MentionScan.blocked`). */
+export const blockedStamp = (blocked: readonly string[]): string =>
+  JSON.stringify([...blocked].sort());
+
+/**
+ * Whether a range looked through under the stamp `before` may lack mentions
+ * that count under `now`: someone blocked then is not any more.
+ */
+export const unblockedSince = (before: string | undefined, now: string): boolean => {
+  if (before === undefined || before === now) return false;
+  const still = new Set(JSON.parse(now) as string[]);
+  return (JSON.parse(before) as string[]).some((user) => !still.has(user));
+};
+
+/**
+ * What a look through the same range again found, added to `scan` in place:
+ * what it found down to where `scan` reached (all it found when `scan`
+ * reached the start), each once. Nothing found before goes.
+ */
+export const mergeCovered = (scan: MentionScan, again: FoundMention[]): void => {
+  const floor = scan.tailToken === undefined ? -Infinity : scan.oldestScannedTs ?? Infinity;
+  const added = again.filter((found) => found.ts >= floor);
+  if (added.length === 0) return;
+  const byId = new Map(scan.found.map((found) => [found.eventId, found]));
+  added.forEach((found) => {
+    if (!byId.has(found.eventId)) byId.set(found.eventId, found);
+  });
+  // eslint-disable-next-line no-param-reassign
+  scan.found = Array.from(byId.values()).sort(byNewest);
 };
 
 export const emptyScan = (): MentionScan => ({
@@ -50,12 +93,6 @@ export const emptyScan = (): MentionScan => ({
   oldestScannedTs: undefined,
   changes: 0,
 });
-
-const byNewest = (a: FoundMention, b: FoundMention): number => {
-  if (a.ts !== b.ts) return b.ts - a.ts;
-  if (a.eventId === b.eventId) return 0;
-  return a.eventId < b.eventId ? 1 : -1;
-};
 
 const sameNames = (a: string[] | undefined, b: string[]): boolean =>
   a !== undefined && a.length === b.length && a.every((name, index) => name === b[index]);

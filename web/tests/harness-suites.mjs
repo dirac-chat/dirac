@@ -38,6 +38,7 @@ const SUITES = {
   'search-settings': 'SEARCH_SETTINGS',
   'recent-mentions': 'MENTIONS',
   'indexed-mentions': 'MENTIONS',
+  'mentions-blocking': 'MENTIONS',
   'crypto-dialogs': 'CRYPTO_DIALOGS',
   'phone-pages': 'CRYPTO_DIALOGS',
   'sign-in-request': 'CRYPTO_DIALOGS',
