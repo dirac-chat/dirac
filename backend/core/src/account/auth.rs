@@ -3963,6 +3963,14 @@ impl Inner {
             client.subscribe_to_all_room_updates(),
         )));
         active.keep(spawn(super::pushed::posted_deletions_task(active.clone())));
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(service) = active.prefetch.clone() {
+            active.keep(spawn(super::prefetch_gaps::gaps_task(
+                active.clone(),
+                service,
+                client.subscribe_to_all_room_updates(),
+            )));
+        }
         let mut background = self.background.subscribe();
         if !*background.borrow_and_update() {
             active.sync.start().await;

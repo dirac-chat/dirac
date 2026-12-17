@@ -1170,6 +1170,13 @@ impl SearchIndex {
         self.picked.lock().unwrap().contains(room_id)
     }
 
+    /// Whether the index reads what a sync leaves out of the room itself, as
+    /// `take_in` decides, and tells the media pre-fetch of it.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn reads_gaps_of(&self, room_id: &str, encrypted: bool) -> bool {
+        self.is_enabled() && (encrypted || self.is_picked(room_id))
+    }
+
     fn picked_rooms(&self) -> Vec<String> {
         self.picked.lock().unwrap().iter().cloned().collect()
     }

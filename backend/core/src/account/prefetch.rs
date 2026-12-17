@@ -425,6 +425,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
                 }
             }
             gap = next_of(filled.as_mut()) => {
+                tracing::debug!(room = %gap.room_id, events = gap.events.len(), "told of a filled gap");
                 if let Some(room) = client.get_room(&gap.room_id) {
                     // The cache tells them oldest first.
                     let events = gap.events.into_iter().rev().map(|event| event.into_raw()).collect();
@@ -1185,8 +1186,15 @@ impl Ears {
             }
         }
         for event in &events {
-            if self.is_new(u64::from(event.origin_server_ts().get())) {
-                self.tell(self.jobs_of(event, room).await, true);
+            let new = self.is_new(u64::from(event.origin_server_ts().get()));
+            let jobs = if new {
+                self.jobs_of(event, room).await
+            } else {
+                Vec::new()
+            };
+            tracing::debug!(room = %room.room_id(), event = %event.event_id(), new, jobs = jobs.len(), "left out");
+            if new {
+                self.tell(jobs, true);
             }
         }
     }
@@ -1359,10 +1367,21 @@ async fn eligible(
     account: &str,
     settings: &Settings,
 ) -> Option<u32> {
-    if room.state() != RoomState::Joined {
+    if room.client().is_user_ignored(sender).await {
         return None;
     }
-    if room.client().is_user_ignored(sender).await {
+    room_weight(room, service, account, settings).await
+}
+
+/// Whether the pre-fetch covers `room`, whoever posts in it, and the weight
+/// of its fetches: favorites and direct chats go first.
+pub(super) async fn room_weight(
+    room: &Room,
+    service: &Service,
+    account: &str,
+    settings: &Settings,
+) -> Option<u32> {
+    if room.state() != RoomState::Joined {
         return None;
     }
     if room.cached_user_defined_notification_mode() == Some(RoomNotificationMode::Mute) {

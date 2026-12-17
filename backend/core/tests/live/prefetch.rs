@@ -3208,3 +3208,555 @@ async fn busy_room_prefetch_and_cache_serving() {
     backend.shutdown().await;
     drop(proxy);
 }
+
+/// Of the test of what syncs leave out alone: its rooms are full of
+/// pictures, which another test signing in to one of its accounts would
+/// fetch, and its reads are counted.
+const LEFT_OUT_ACCOUNTS: std::ops::Range<usize> = 81..83;
+
+/// A read of what syncs left out, as the proxy saw it: room, start, end
+/// (when the homeserver answered), and the run of the backend.
+type GapRead = (String, Instant, Option<Instant>, u32);
+
+/// The reads of what syncs left out: of a room, from where a sync that left
+/// something out of it began, or on from where such a read ended.
+#[derive(Default)]
+struct GapReads {
+    reads: std::sync::Mutex<Vec<GapRead>>,
+    /// Of each room, where syncs that left something out began, and where
+    /// reads from there ended.
+    gaps: std::sync::Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+    /// The rooms whose gaps count, once the bursts begin: what the join
+    /// reads of a room just joined is not counted.
+    watched: std::sync::Mutex<std::collections::HashSet<String>>,
+    run: std::sync::atomic::AtomicU32,
+    /// The connection is lost: every request is dropped.
+    down: std::sync::atomic::AtomicBool,
+    /// The syncs wait: what comes meanwhile arrives together.
+    held: tokio::sync::watch::Sender<bool>,
+}
+
+impl GapReads {
+    fn gap(&self, room: &str, token: Option<&str>) {
+        if let Some(token) = token.filter(|_| self.watched.lock().unwrap().contains(room)) {
+            let mut gaps = self.gaps.lock().unwrap();
+            gaps.entry(room.to_owned())
+                .or_default()
+                .insert(token.to_owned());
+        }
+    }
+
+    fn is_gap(&self, room: &str, token: &str) -> bool {
+        self.gaps
+            .lock()
+            .unwrap()
+            .get(room)
+            .is_some_and(|gaps| gaps.contains(token))
+    }
+
+    fn of(&self, room: &str) -> usize {
+        self.reads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.0 == room)
+            .count()
+    }
+
+    fn all(&self) -> usize {
+        self.reads.lock().unwrap().len()
+    }
+
+    /// Checks the limits: at most `AT_ONCE` under way together, and one
+    /// read (its requests within ten seconds) per room every thirty seconds
+    /// within a run of the backend.
+    fn check(&self) {
+        let reads = self.reads.lock().unwrap().clone();
+        let end = |r: &GapRead| r.2.unwrap_or(r.1 + Duration::from_secs(10));
+        let most = reads
+            .iter()
+            .map(|r| reads.iter().filter(|o| o.1 <= r.1 && end(o) > r.1).count())
+            .max()
+            .unwrap_or(0);
+        assert!(most <= 3, "{most} reads at once");
+        let mut rooms: BTreeMap<(String, u32), Vec<Instant>> = BTreeMap::new();
+        for r in &reads {
+            rooms.entry((r.0.clone(), r.3)).or_default().push(r.1);
+        }
+        for ((room, run), mut starts) in rooms {
+            starts.sort();
+            let mut read_started = starts[0];
+            let mut last = starts[0];
+            for start in starts.into_iter().skip(1) {
+                if start - last < Duration::from_secs(10)
+                    && start - read_started < Duration::from_secs(10)
+                {
+                    last = start;
+                    continue;
+                }
+                assert!(
+                    start - read_started >= Duration::from_millis(29_500),
+                    "{room} (run {run}) read again after {:?}",
+                    start - read_started
+                );
+                read_started = start;
+                last = start;
+            }
+        }
+    }
+}
+
+/// The room of a `/rooms/{room}/messages` path.
+fn messages_room(path: &str) -> Option<String> {
+    let rest = path.split("/rooms/").nth(1)?;
+    let room = rest.strip_suffix("/messages")?;
+    Some(
+        url::form_urlencoded::parse(format!("r={room}").as_bytes())
+            .next()?
+            .1
+            .into_owned(),
+    )
+}
+
+/// Bursts of pictures posted into rooms nobody has open, plain and
+/// encrypted, several rooms at once, a picture with a text right behind it,
+/// while Dirac runs, while it is closed and while its connection is lost,
+/// are all pre-fetched before any room is opened: what the room list's syncs
+/// leave out is read. And the reads keep to their limits: one per room every
+/// thirty seconds, three at once, none for a room the pre-fetch leaves alone
+/// nor while it is off.
+#[tokio::test(flavor = "multi_thread")]
+async fn pictures_syncs_leave_out_are_prefetched_before_rooms_open() {
+    use std::sync::atomic::Ordering;
+    const PLAIN: usize = 4;
+    const SECRET: usize = 2;
+    const DECOYS: usize = 8;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= LEFT_OUT_ACCOUNTS.end,
+        "this test needs accounts {LEFT_OUT_ACCOUNTS:?}"
+    );
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let sender_account = &accounts[LEFT_OUT_ACCOUNTS.start];
+    let reader_account = &accounts[LEFT_OUT_ACCOUNTS.start + 1];
+    // The rooms of earlier runs go: nothing of them is counted, and the
+    // accounts do not grow.
+    for account in [sender_account, reader_account] {
+        let other = OtherClient::login(&homeserver, account).await;
+        let joined = json_of(
+            other
+                .http
+                .get(format!(
+                    "{}/_matrix/client/v3/joined_rooms",
+                    other.homeserver
+                ))
+                .bearer_auth(&other.token)
+                .send()
+                .await
+                .expect("the rooms"),
+        )
+        .await;
+        for room in joined["joined_rooms"].as_array().into_iter().flatten() {
+            let room = room.as_str().unwrap();
+            for action in ["leave", "forget"] {
+                let _ = other
+                    .http
+                    .post(format!(
+                        "{}/_matrix/client/v3/rooms/{room}/{action}",
+                        other.homeserver
+                    ))
+                    .bearer_auth(&other.token)
+                    .header("Content-Type", "application/json")
+                    .body("{}")
+                    .send()
+                    .await;
+            }
+        }
+    }
+
+    let reads = Arc::new(GapReads::default());
+    let began = Instant::now();
+    // What the syncs bring of each room and what is read, for a run that
+    // fails.
+    let told = move |what: &str, status: u16, body: &Value| {
+        let rooms = body["rooms"].as_object().into_iter().flatten();
+        let rooms: Vec<String> = rooms
+            .map(|(id, room)| {
+                format!(
+                    "{id} {} limited {} prev {}",
+                    room["timeline"].as_array().map_or(0, Vec::len),
+                    room["limited"],
+                    room["prev_batch"].is_string(),
+                )
+            })
+            .collect();
+        let chunk = body["chunk"].as_array().map(Vec::len);
+        eprintln!(
+            "[{:>7.1}s] {what} {status} pos {} {rooms:?} chunk {chunk:?}",
+            began.elapsed().as_secs_f64(),
+            body["pos"],
+        );
+    };
+    let proxy = Proxy::start(&homeserver, {
+        let reads = reads.clone();
+        move |request| {
+            if reads.down.load(Ordering::SeqCst) {
+                return Verdict::Drop;
+            }
+            if request.path.ends_with("/sync") {
+                let synced = reads.clone();
+                let edit = Box::new(move |status, body: Value| {
+                    told("sync", status, &body);
+                    for (room_id, room) in body["rooms"].as_object().into_iter().flatten() {
+                        if room["limited"] == true {
+                            synced.gap(room_id, room["prev_batch"].as_str());
+                        }
+                    }
+                    (status, body)
+                });
+                eprintln!(
+                    "[{:>7.1}s] sync asked {}",
+                    began.elapsed().as_secs_f64(),
+                    request.query
+                );
+                if !*reads.held.borrow() {
+                    return Verdict::Edit(edit);
+                }
+                let mut held = reads.held.subscribe();
+                return Verdict::Wait(Box::pin(async move {
+                    let _ = held.wait_for(|held| !*held).await;
+                    eprintln!("[{:>7.1}s] sync let go", began.elapsed().as_secs_f64());
+                    Verdict::Edit(edit)
+                }));
+            }
+            if let Some(room) = messages_room(request.path) {
+                let query: std::collections::HashMap<String, String> =
+                    url::form_urlencoded::parse(request.query.as_bytes())
+                        .into_owned()
+                        .collect();
+                let ours = matches!(query.get("limit").map(String::as_str), Some("20" | "80"))
+                    && query
+                        .get("from")
+                        .is_some_and(|from| reads.is_gap(&room, from));
+                let what = format!("messages {room} {} ours {ours}", request.query);
+                let at = ours.then(|| {
+                    let run = reads.run.load(Ordering::SeqCst);
+                    let mut list = reads.reads.lock().unwrap();
+                    list.push((room.clone(), Instant::now(), None, run));
+                    list.len() - 1
+                });
+                let reads = reads.clone();
+                return Verdict::Edit(Box::new(move |status, body| {
+                    if let Some(at) = at {
+                        reads.reads.lock().unwrap()[at].2 = Some(Instant::now());
+                        reads.gap(&room, body["end"].as_str());
+                    }
+                    told(&what, status, &body);
+                    (status, body)
+                }));
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+
+    let sender_dir = data_dir("syncs-leave-out-sender");
+    let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender = login(&mut sender_ui, &homeserver, sender_account).await;
+    let writer = OtherClient::login(&homeserver, sender_account).await;
+    let dir = data_dir("syncs-leave-out");
+    let (backend, host, service) = start_prefetching(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, reader_account).await;
+    // What syncs leave out of encrypted rooms is read here too, not by the
+    // index.
+    stored_index_choice(&mut ui, &me, false).await;
+    let rooms_sub = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let mut plain = Vec::new();
+    for n in 0..=PLAIN {
+        plain.push(
+            joined_from_invitation(
+                &mut sender_ui,
+                &mut ui,
+                (&sender, &me),
+                rooms_sub,
+                json!({ "name": format!("Left out {n}") }),
+            )
+            .await,
+        );
+    }
+    // The last is left alone by the pre-fetch.
+    let alone = plain.pop().unwrap();
+    service
+        .set_room_prefetch(
+            &me,
+            &alone,
+            dirac_core::protocol::prefetch::RoomPrefetch::Never,
+        )
+        .unwrap();
+    let mut secret = Vec::new();
+    let mut secret_timelines = Vec::new();
+    for n in 0..SECRET {
+        let room = joined_from_invitation(
+            &mut sender_ui,
+            &mut ui,
+            (&sender, &me),
+            rooms_sub,
+            json!({
+                "name": format!("Left out, encrypted {n}"),
+                "initial_state": [{
+                    "type": "m.room.encryption", "state_key": "",
+                    "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                }],
+            }),
+        )
+        .await;
+        secret_timelines.push(
+            sender_ui
+                .subscribe::<p::Timeline>(Some(&sender), live_timeline(&room))
+                .await,
+        );
+        secret.push(room);
+    }
+
+    // Rooms the reader has been in for a while: something of each is stored
+    // before what the syncs leave out. (A room that holds nothing has only
+    // its history before its first gap, which is not read: Continuwuity's
+    // sync can leave out even the join.)
+    let all_rooms: Vec<String> = plain
+        .iter()
+        .chain([&alone])
+        .chain(&secret)
+        .cloned()
+        .collect();
+    for (n, room) in all_rooms.iter().enumerate() {
+        let text = json!({ "msgtype": "m.text", "body": "hello" });
+        if secret.contains(room) {
+            sender_ui
+                .request::<p::TimelineSend>(Some(&sender), send(room, text))
+                .await;
+        } else {
+            put_event(
+                &writer,
+                room,
+                "m.room.message",
+                &format!("hello-{nonce}-{n}"),
+                text,
+            )
+            .await;
+        }
+    }
+    for room in &all_rooms {
+        ui.wait(rooms_sub, "the greeting", |r| {
+            (summary_text(&r.keyed.get(room)?["latest"]) == Some("hello")).then_some(())
+        })
+        .await;
+    }
+    eprintln!(
+        "[{:>7.1}s] plain {plain:?}, left alone {alone}, encrypted {secret:?}",
+        began.elapsed().as_secs_f64()
+    );
+    // A burst into every room: pictures, then a text right behind them.
+    let mut seed = 0u8;
+    let mut txn = 0u32;
+    let mut burst = async |sender_ui: &mut Ui, label: &str, rooms: &[String]| -> Vec<String> {
+        let mut pictures = Vec::new();
+        for room in rooms {
+            if secret.contains(room) {
+                let at = secret.iter().position(|r| r == room).unwrap();
+                for k in 0..2 {
+                    seed = seed.wrapping_add(1);
+                    let (file, _) = send_secret(
+                        sender_ui,
+                        &sender_host,
+                        (&sender, room),
+                        secret_timelines[at],
+                        &format!("{label}-s{at}-{k}-{nonce}"),
+                        png(64, 48, seed),
+                    )
+                    .await;
+                    pictures.push(file["url"].as_str().unwrap().to_owned());
+                    eprintln!("{label}: {room} {}", pictures.last().unwrap());
+                }
+                let text = json!({ "msgtype": "m.text", "body": format!("{label} after") });
+                sender_ui
+                    .request::<p::TimelineSend>(Some(&sender), send(room, text))
+                    .await;
+            } else {
+                for _ in 0..3 {
+                    seed = seed.wrapping_add(1);
+                    txn += 1;
+                    let url = upload_other(&writer, png(64, 48, seed)).await;
+                    put_event(
+                        &writer,
+                        room,
+                        "m.room.message",
+                        &format!("lo-{nonce}-{txn}"),
+                        json!({ "msgtype": "m.image", "body": "p.png", "url": url }),
+                    )
+                    .await;
+                    eprintln!("{label}: {room} {url}");
+                    pictures.push(url);
+                }
+                txn += 1;
+                put_event(
+                    &writer,
+                    room,
+                    "m.room.message",
+                    &format!("lo-{nonce}-{txn}"),
+                    json!({ "msgtype": "m.text", "body": format!("{label} after") }),
+                )
+                .await;
+            }
+        }
+        pictures
+    };
+    let covered: Vec<String> = plain.iter().chain(&secret).cloned().collect();
+    let stored_all = async |service: &Service, what: &str, pictures: &[String]| {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let missed: Vec<_> = pictures
+                .iter()
+                .filter(|mxc| !stored(service, &me, mxc, &Format::File))
+                .collect();
+            if missed.is_empty() {
+                eprintln!(
+                    "{what}: {} of {} pictures pre-fetched",
+                    pictures.len(),
+                    pictures.len()
+                );
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{what}: {} of {} pictures not pre-fetched: {missed:?}",
+                missed.len(),
+                pictures.len()
+            );
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    };
+
+    // 1. While Dirac runs: two rounds of bursts into every room at once,
+    // the second within thirty seconds of the first.
+    reads
+        .watched
+        .lock()
+        .unwrap()
+        .extend(covered.iter().chain([&alone]).cloned());
+    for round in 0..2 {
+        eprintln!("[{:>7.1}s] round {round}", began.elapsed().as_secs_f64());
+        reads.held.send_replace(true);
+        let pictures = burst(&mut sender_ui, &format!("live{round}"), &covered).await;
+        let alone_pictures = burst(
+            &mut sender_ui,
+            &format!("alone{round}"),
+            std::slice::from_ref(&alone),
+        )
+        .await;
+        eprintln!(
+            "[{:>7.1}s] round {round} sent",
+            began.elapsed().as_secs_f64()
+        );
+        reads.held.send_replace(false);
+        stored_all(&service, &format!("live round {round}"), &pictures).await;
+        assert!(
+            alone_pictures
+                .iter()
+                .all(|mxc| !stored(&service, &me, mxc, &Format::File)),
+            "a room left alone"
+        );
+    }
+    assert_eq!(reads.of(&alone), 0, "a room left alone is not read");
+    eprintln!("reads after the live rounds: {}", reads.all());
+
+    // 2. Switched off: nothing is read.
+    service
+        .set_settings(Settings {
+            enabled: false,
+            ..service.settings()
+        })
+        .unwrap();
+    let before = reads.all();
+    reads.held.send_replace(true);
+    burst(&mut sender_ui, "off", &plain[..1]).await;
+    reads.held.send_replace(false);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(reads.all(), before, "read while off");
+    service
+        .set_settings(Settings {
+            enabled: true,
+            ..service.settings()
+        })
+        .unwrap();
+
+    // 3. Posted while Dirac was closed, then started. Other rooms are more
+    // recently active, so that the rooms read are not those readied at the
+    // start.
+    let mut decoys = Vec::new();
+    for n in 0..DECOYS {
+        decoys.push(
+            joined_from_invitation(
+                &mut sender_ui,
+                &mut ui,
+                (&sender, &me),
+                rooms_sub,
+                json!({ "name": format!("Busier {n}") }),
+            )
+            .await,
+        );
+    }
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let pictures = burst(&mut sender_ui, "closed", &covered).await;
+    for (n, decoy) in decoys.iter().enumerate() {
+        put_event(
+            &writer,
+            decoy,
+            "m.room.message",
+            &format!("decoy-{nonce}-{n}"),
+            json!({ "msgtype": "m.text", "body": "busier" }),
+        )
+        .await;
+    }
+    reads.run.fetch_add(1, Ordering::SeqCst);
+    let backend = Backend::start(host.clone()).await.expect("backend starts");
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|account| account["phase"] == "ready")
+            .then_some(())
+    })
+    .await;
+    stored_all(&service, "posted while closed", &pictures).await;
+
+    // 4. Posted while the connection was lost.
+    reads.down.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let pictures = burst(&mut sender_ui, "lost", &covered).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    reads.down.store(false, Ordering::SeqCst);
+    stored_all(&service, "posted while the connection was lost", &pictures).await;
+
+    assert_eq!(reads.of(&alone), 0, "a room left alone is not read");
+    reads.check();
+    let per_room: Vec<_> = covered.iter().map(|room| reads.of(room)).collect();
+    eprintln!(
+        "reads of what syncs left out: {} in all, per room {per_room:?}",
+        reads.all()
+    );
+    drop(ui);
+    backend.shutdown().await;
+    drop(sender_ui);
+    sender_backend.shutdown().await;
+}

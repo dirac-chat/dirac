@@ -44,6 +44,8 @@ mod placement;
 #[cfg(not(target_family = "wasm"))]
 mod prefetch;
 #[cfg(not(target_family = "wasm"))]
+mod prefetch_gaps;
+#[cfg(not(target_family = "wasm"))]
 mod prefetch_links;
 mod presence;
 pub use presence::set_in_background;
