@@ -272,14 +272,16 @@ impl Process {
         }
     }
 
-    /// Clears idle media cache entries and asks the backend to release
-    /// inactive timelines and cached room state. Safe to call from any thread
-    /// (including desktop tray hide and Android `onTrimMemory`).
-    pub(crate) fn trim_memory(&self) {
-        self.media.clear_idle();
+    /// The system is short of memory (Android's `onTrimMemory` at a level
+    /// of real pressure, never merely the app being hidden): lets go of the
+    /// kept media bodies and of the timelines no screen can be showing.
+    /// Safe to call from any thread.
+    #[cfg(target_os = "android")]
+    pub(crate) fn release_under_pressure(&self) {
+        self.media.release_under_pressure();
         if let Some(backend) = self.backend.get().cloned() {
             tauri::async_runtime::spawn(async move {
-                backend.trim_memory().await;
+                backend.release_under_pressure().await;
                 crate::trim_allocator();
             });
         } else {
@@ -600,24 +602,15 @@ impl Process {
         let generation = background.generation;
         background.timer = Some(tauri::async_runtime::spawn(async move {
             tokio::time::sleep(BACKGROUND_GRACE).await;
-            let backend = {
-                let mut background = process.background.lock().unwrap();
-                if background.generation != generation {
-                    return;
-                }
-                background.timer = None;
-                background.paused = true;
-                let backend = process.backend.get().cloned();
-                if let Some(backend) = &backend {
-                    backend.set_background(true);
-                }
-                backend
-            };
-            process.media.clear_idle();
-            if let Some(backend) = backend {
-                backend.trim_memory().await;
+            let mut background = process.background.lock().unwrap();
+            if background.generation != generation {
+                return;
             }
-            crate::trim_allocator();
+            background.timer = None;
+            background.paused = true;
+            if let Some(backend) = process.backend.get() {
+                backend.set_background(true);
+            }
         }));
     }
 

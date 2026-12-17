@@ -1277,7 +1277,9 @@ pub fn surface_main_window(app: &AppHandle) -> tauri::Result<()> {
 fn hide_main_window(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
     let window = main_window(app)?;
     window.hide()?;
-    dirac_host_tauri::trim_memory();
+    // Only freed memory goes back to the system: what the window shows, its
+    // rooms and media, stay ready for when it comes back.
+    dirac_host_tauri::trim_allocator();
 
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory)?;

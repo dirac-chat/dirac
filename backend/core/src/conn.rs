@@ -50,6 +50,8 @@ pub struct Connection {
     /// question asked then fails at once.
     asks: Mutex<Option<HashMap<u32, oneshot::Sender<Value>>>>,
     next_ask: AtomicU32,
+    /// Set first thing as the connection closes, before any stream stops.
+    closing: AtomicBool,
 }
 
 impl Connection {
@@ -59,6 +61,7 @@ impl Connection {
             subs: Mutex::new(Subs::default()),
             asks: Mutex::new(Some(HashMap::new())),
             next_ask: AtomicU32::new(1),
+            closing: AtomicBool::new(false),
         })
     }
 
@@ -132,6 +135,7 @@ impl Connection {
     /// given up, and so is any a command asks from now on: the commands
     /// waiting on them fail `cancelled` and let go of what they hold.
     pub fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
         let mut subs = self.subs.lock().unwrap();
         subs.closed = true;
         for (_, task) in subs.open.drain() {
@@ -141,6 +145,12 @@ impl Connection {
         drop(subs);
         // Dropping the senders wakes every command waiting for an answer.
         self.asks.lock().unwrap().take();
+    }
+
+    /// Whether the connection closes or closed: true for a stream that
+    /// stops because of that, rather than because the UI closed it.
+    pub fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::SeqCst)
     }
 
     /// Whether the UI went away.

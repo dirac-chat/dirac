@@ -1249,17 +1249,6 @@ pub fn trim_allocator() {
     }
 }
 
-/// Clears idle cached media bodies, drops inactive timelines and cached room
-/// state, and asks the allocator to return freed pages to the OS. Open streams
-/// stay untouched.
-pub fn trim_memory() {
-    if let Some(process) = process::current() {
-        process.trim_memory();
-    } else {
-        trim_allocator();
-    }
-}
-
 /// Gives Tauri the backend's runtime, whose threads have the stack the
 /// backend needs, instead of the default one Tauri would make. The app
 /// calls it first thing, before it builds anything of Tauri's: once Tauri

@@ -419,9 +419,10 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeOnScreen<'loca
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// `DiracBackend.nativeTrimMemory()`: the system asked the app to release
-/// memory it can rebuild (`DiracApplication.onTrimMemory`). Clears idle cached
-/// media bodies and inactive timelines without disturbing open streams.
+/// `DiracBackend.nativeTrimMemory()`: the system is short of memory
+/// (`DiracApplication.onTrimMemory` at a level of real pressure, never for
+/// the app merely being hidden). Lets go of the kept media bodies and of the
+/// timelines no screen can be showing.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeTrimMemory<'local>(
     mut env: EnvUnowned<'local>,
@@ -429,7 +430,7 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeTrimMemory<'lo
 ) {
     env.with_env(|_env| -> Result<(), jni::errors::Error> {
         if let Some(process) = process::current() {
-            process.trim_memory();
+            process.release_under_pressure();
         }
         Ok(())
     })

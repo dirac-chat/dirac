@@ -79,16 +79,17 @@ const READ_ORDER_CONTEXT: u32 = 20;
 const READ_ORDER_PAGES: usize = 5;
 const READ_ORDER_PAGE: u32 = 100;
 /// How many timelines stay built after their last stream closed. Reopening
-/// one of them is instant.
-#[cfg(target_family = "wasm")]
+/// one of them is instant, with its items, their IDs and the history paged
+/// back as they were: a timeline built again shows every row anew.
 const KEPT: usize = 16;
-#[cfg(all(not(target_family = "wasm"), target_os = "android"))]
-const KEPT: usize = 2;
-#[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
-const KEPT: usize = 4;
-/// A closed timeline with more items than this (from scrollback) is dropped
-/// immediately so the SDK's `auto_shrink_if_no_subscribers` reclaims history.
-const MAX_KEPT_ITEMS: usize = 150;
+/// Under the system's memory pressure a timeline nothing holds is let go
+/// once unused for this long: a stream the page closes to open it again at
+/// once (a new subscription to the same room) finds it still there.
+const PRESSURE_IDLE_MS: u64 = 30_000;
+/// A timeline whose stream ended because its page's connection did (the
+/// page connects again and opens its streams anew, the room on screen
+/// among them) stays this long even under pressure.
+const RECONNECT_MS: u64 = 10 * 60_000;
 /// How many sent events' JSON is remembered for their local echoes.
 const REMEMBERED: usize = 64;
 /// How long an edit waits for the homeserver, and for the message it edits
@@ -112,13 +113,76 @@ struct Key {
     show_hidden: bool,
 }
 
-/// A built timeline, by what it was built for.
-type Built = (Key, Arc<SdkTimeline>);
+/// A built timeline, by what it was built for, and when it was last used.
+type Built = (Key, Arc<SdkTimeline>, Arc<Mutex<LastUse>>);
+
+/// When a built timeline was last used, and how its last stream ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LastUse {
+    /// Milliseconds since the epoch.
+    at: u64,
+    /// Its last stream ended because the page's connection did, not because
+    /// the page closed it.
+    connection_ended: bool,
+}
+
+impl LastUse {
+    fn now() -> Self {
+        Self {
+            at: now_ms(),
+            connection_ended: false,
+        }
+    }
+
+    /// Whether the system's memory pressure may take the timeline, when
+    /// nothing holds it: no screen can be showing it.
+    fn may_go_under_pressure(self, now: u64) -> bool {
+        let idle = now.saturating_sub(self.at);
+        idle >= PRESSURE_IDLE_MS && (!self.connection_ended || idle >= RECONNECT_MS)
+    }
+}
+
+fn now_ms() -> u64 {
+    u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().0)
+}
+
+/// Records, as a timeline's stream ends, when and how it did. Made after the
+/// stream's hold on the timeline, so that it is dropped first: the timeline
+/// is never held by nothing with its use still dated at the stream's start.
+struct StreamUse {
+    used: Arc<Mutex<LastUse>>,
+    connection: Arc<crate::conn::Connection>,
+}
+
+impl Drop for StreamUse {
+    fn drop(&mut self) {
+        *self.used.lock().unwrap() = LastUse {
+            at: now_ms(),
+            connection_ended: self.connection.is_closing(),
+        };
+    }
+}
+
+/// Where the rooms that have a built timeline are subscribed to.
+pub(super) trait Subscriptions:
+    matrix_sdk::SendOutsideWasm + matrix_sdk::SyncOutsideWasm
+{
+    /// Replaces the whole set of subscribed rooms.
+    fn set<'a>(&'a self, rooms: &'a [&'a RoomId]) -> matrix_sdk::BoxFuture<'a, ()>;
+}
+
+impl Subscriptions for matrix_sdk_ui::sync_service::SyncService {
+    fn set<'a>(&'a self, rooms: &'a [&'a RoomId]) -> matrix_sdk::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.room_list_service().set_room_subscriptions(rooms).await;
+        })
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Timelines {
     /// The timelines built, least recently used first.
-    built: Arc<tokio::sync::Mutex<VecDeque<Built>>>,
+    built: tokio::sync::Mutex<VecDeque<Built>>,
     /// Distinguishes item IDs from different builds of a timeline.
     next_instance: AtomicU64,
     /// The JSON of events this device sent, by transaction ID, for showing
@@ -248,25 +312,62 @@ impl Timelines {
             .lock()
             .await
             .iter()
-            .find(|(key, _)| key.room_id.as_str() == room_id && &key.focus == focus)
-            .map(|(_, timeline)| timeline.clone())
+            .find(|(key, ..)| key.room_id.as_str() == room_id && &key.focus == focus)
+            .map(|(_, timeline, _)| timeline.clone())
     }
 
-    /// Drops every built timeline that no open stream or command holds.
-    /// Returns the rooms that still have a built timeline when anything was
-    /// dropped, so the caller can update room subscriptions.
-    pub(super) async fn trim_inactive(&self) -> Option<Vec<OwnedRoomId>> {
+    /// The system is short of memory: lets go of the timelines no screen
+    /// can be showing ([`LastUse::may_go_under_pressure`]) and nothing
+    /// holds. Never for the app merely being hidden: its rooms would then
+    /// open cold, and a stream opened again in place would show every row
+    /// anew. The subscriptions are set with the timelines locked, as when
+    /// one is built, so that none built meanwhile loses its own.
+    pub(super) async fn release_under_pressure(&self, subscriptions: &dyn Subscriptions) {
+        let now = now_ms();
         let mut built = self.built.lock().await;
         let before = built.len();
-        built.retain(|(_, timeline)| Arc::strong_count(timeline) > 1);
-        if built.len() == before {
-            return None;
+        built.retain(|(_, timeline, used)| {
+            Arc::strong_count(timeline) > 1 || !used.lock().unwrap().may_go_under_pressure(now)
+        });
+        if built.len() != before {
+            update_room_subscriptions(&built, subscriptions).await;
         }
-        let mut rooms: Vec<OwnedRoomId> =
-            built.iter().map(|(key, ..)| key.room_id.clone()).collect();
-        rooms.sort();
-        rooms.dedup();
-        Some(rooms)
+    }
+
+    /// Keeps a timeline just built for `key`, unless another caller built
+    /// one meanwhile that suits `show_hidden` as asked (theirs is the one
+    /// kept), lets go of the least recently used ones past [`KEPT`] that
+    /// nothing holds, and subscribes to the rooms that have one.
+    async fn keep_built(
+        &self,
+        key: Key,
+        timeline: Arc<SdkTimeline>,
+        show_hidden: Option<bool>,
+        subscriptions: &dyn Subscriptions,
+    ) -> (Arc<SdkTimeline>, Arc<Mutex<LastUse>>) {
+        let mut built = self.built.lock().await;
+        if let Some(found) = find_built(&mut built, &key.room_id, &key.focus, show_hidden) {
+            return found;
+        }
+        let used = Arc::new(Mutex::new(LastUse::now()));
+        built.push_back((key, timeline.clone(), used.clone()));
+        // Drop the least recently used timelines nothing holds any more.
+        let mut excess = built.len().saturating_sub(KEPT);
+        let mut index = 0;
+        while excess > 0 && index < built.len() {
+            if Arc::strong_count(&built[index].1) == 1 {
+                built.remove(index);
+                excess -= 1;
+            } else {
+                index += 1;
+            }
+        }
+        // A built timeline is a subscribed room: without the subscription the
+        // SDK has only lazily loaded members, and Element Call ignores call
+        // members it has no room membership for. The call replaces the whole
+        // set, so it names every room that still has a timeline.
+        update_room_subscriptions(&built, subscriptions).await;
+        (timeline, used)
     }
 
     /// The rooms that have a built live timeline.
@@ -367,76 +468,34 @@ impl Timelines {
     }
 }
 
-/// Replaces the sync service's room subscriptions with the rooms that still
-/// have a built timeline.
-async fn update_room_subscriptions(
-    built: &VecDeque<Built>,
-    sync: &matrix_sdk_ui::sync_service::SyncService,
-) {
+/// Replaces the room subscriptions with the rooms that still have a built
+/// timeline.
+async fn update_room_subscriptions(built: &VecDeque<Built>, subscriptions: &dyn Subscriptions) {
     let mut rooms: Vec<&matrix_sdk::ruma::RoomId> =
         built.iter().map(|(key, ..)| &*key.room_id).collect();
     rooms.sort();
     rooms.dedup();
-    sync.room_list_service()
-        .set_room_subscriptions(&rooms)
-        .await;
+    subscriptions.set(&rooms).await;
 }
 
-/// Drops a closed stream's timeline from `Timelines::built` when it should not
-/// stay cached: `Focus::Event` / `Focus::Pinned` timelines, or any timeline
-/// that has grown past [`MAX_KEPT_ITEMS`] from scrollback so the SDK's
-/// `auto_shrink_if_no_subscribers` reclaims paginated history.
-struct ReleaseOnClose {
-    built: Arc<tokio::sync::Mutex<VecDeque<Built>>>,
-    sync: Arc<matrix_sdk_ui::sync_service::SyncService>,
-    key: Key,
-    timeline: Option<Arc<SdkTimeline>>,
-}
-
-impl ReleaseOnClose {
-    fn timeline(&self) -> &Arc<SdkTimeline> {
-        self.timeline
-            .as_ref()
-            .expect("timeline is present until drop")
-    }
-}
-
-impl Drop for ReleaseOnClose {
-    fn drop(&mut self) {
-        let Some(timeline) = self.timeline.take() else {
-            return;
-        };
-        let weak = Arc::downgrade(&timeline);
-        drop(timeline);
-        #[cfg(not(target_family = "wasm"))]
-        if tokio::runtime::Handle::try_current().is_err() {
-            return;
-        }
-        let built = self.built.clone();
-        let sync = self.sync.clone();
-        let key = self.key.clone();
-        matrix_sdk::executor::spawn(async move {
-            let drop_for_size = match weak.upgrade() {
-                Some(tl) => tl.items().await.len() > MAX_KEPT_ITEMS,
-                None => return,
-            };
-            let should_drop =
-                matches!(key.focus, Focus::Event { .. } | Focus::Pinned) || drop_for_size;
-            if !should_drop {
-                return;
-            }
-            let mut built = built.lock().await;
-            let before = built.len();
-            built.retain(|(k, tl)| {
-                !(k == &key
-                    && std::ptr::eq(weak.as_ptr(), Arc::as_ptr(tl))
-                    && Arc::strong_count(tl) == 1)
-            });
-            if built.len() != before {
-                update_room_subscriptions(&built, &sync).await;
-            }
-        });
-    }
+/// The timeline built for a room and focus, made the most recently used.
+fn find_built(
+    built: &mut VecDeque<Built>,
+    room_id: &RoomId,
+    focus: &Focus,
+    show_hidden: Option<bool>,
+) -> Option<(Arc<SdkTimeline>, Arc<Mutex<LastUse>>)> {
+    let found = built.iter().position(|(key, ..)| {
+        key.room_id == room_id
+            && &key.focus == focus
+            && show_hidden.is_none_or(|hidden| key.show_hidden == hidden)
+    })?;
+    // Most recently used last.
+    let entry = built.remove(found).expect("index was just found");
+    let found = (entry.1.clone(), entry.2.clone());
+    found.1.lock().unwrap().at = now_ms();
+    built.push_back(entry);
+    Some(found)
 }
 
 /// Reaction groups in the order they are shown: the most given first, and
@@ -1445,21 +1504,21 @@ impl Active {
         focus: &Focus,
         show_hidden: Option<bool>,
     ) -> Result<Arc<SdkTimeline>> {
+        Ok(self.timeline_used(room_id, focus, show_hidden).await?.0)
+    }
+
+    /// [`Self::timeline`], with when it was last used, for a stream to
+    /// record when and how it ends.
+    async fn timeline_used(
+        &self,
+        room_id: &str,
+        focus: &Focus,
+        show_hidden: Option<bool>,
+    ) -> Result<(Arc<SdkTimeline>, Arc<Mutex<LastUse>>)> {
         let room_id = Self::room_id(room_id)?;
-        let find = |built: &mut VecDeque<Built>| {
-            let found = built.iter().position(|(key, ..)| {
-                key.room_id == room_id
-                    && &key.focus == focus
-                    && show_hidden.is_none_or(|hidden| key.show_hidden == hidden)
-            })?;
-            // Most recently used last.
-            let entry = built.remove(found).expect("index was just found");
-            let timeline = entry.1.clone();
-            built.push_back(entry);
-            Some(timeline)
-        };
-        if let Some(timeline) = find(&mut *self.timelines.built.lock().await) {
-            return Ok(timeline);
+        let find = |built: &mut VecDeque<Built>| find_built(built, &room_id, focus, show_hidden);
+        if let Some(found) = find(&mut *self.timelines.built.lock().await) {
+            return Ok(found);
         }
         // A room shown from a sync response's room infos may still lack its
         // events from that response: a new live timeline is built once no
@@ -1471,14 +1530,15 @@ impl Active {
         if matches!(focus, Focus::Live) {
             drop(self.client.hold_applied_sync().await);
         }
-        if let Some(timeline) = find(&mut *self.timelines.built.lock().await) {
-            return Ok(timeline);
+        if let Some(found) = find(&mut *self.timelines.built.lock().await) {
+            return Ok(found);
         }
 
         let room = self
             .client
             .get_room(&room_id)
             .ok_or_else(|| BackendError::not_found(format!("no room {room_id}")))?;
+        let show_hidden_asked = show_hidden;
         let show_hidden = show_hidden.unwrap_or(false);
         let sdk_focus = match focus {
             Focus::Live => TimelineFocus::Live {
@@ -1511,37 +1571,15 @@ impl Active {
         // other room's timeline would wait for it.
         let timeline = Arc::new(builder.build().await.context("opening the timeline")?);
 
-        let mut built = self.timelines.built.lock().await;
-        // Built meanwhile by another caller: theirs is the one kept.
-        if let Some(timeline) = find(&mut built) {
-            return Ok(timeline);
-        }
-        built.push_back((
-            Key {
-                room_id,
-                focus: focus.clone(),
-                show_hidden,
-            },
-            timeline.clone(),
-        ));
-        // Drop the least recently used timelines nothing holds any more.
-        let mut excess = built.len().saturating_sub(KEPT);
-        let mut index = 0;
-        while excess > 0 && index < built.len() {
-            if Arc::strong_count(&built[index].1) == 1 {
-                built.remove(index);
-                excess -= 1;
-            } else {
-                index += 1;
-            }
-        }
-
-        // A built timeline is a subscribed room: without the subscription the
-        // SDK has only lazily loaded members, and Element Call ignores call
-        // members it has no room membership for. The call replaces the whole
-        // set, so it names every room that still has a timeline.
-        update_room_subscriptions(&built, &self.sync).await;
-        Ok(timeline)
+        let key = Key {
+            room_id: room_id.clone(),
+            focus: focus.clone(),
+            show_hidden,
+        };
+        Ok(self
+            .timelines
+            .keep_built(key, timeline, show_hidden_asked, &*self.sync)
+            .await)
     }
 
     /// The item a command names, by the `id` the stream gave it.
@@ -1562,20 +1600,14 @@ impl Active {
         emitter: &Emitter,
     ) -> Result<()> {
         let room = self.room(&params.room_id)?;
-        let timeline = self
-            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+        let (timeline, used) = self
+            .timeline_used(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
-        let release = ReleaseOnClose {
-            built: self.timelines.built.clone(),
-            sync: self.sync.clone(),
-            key: Key {
-                room_id: room.room_id().to_owned(),
-                focus: params.focus.clone(),
-                show_hidden: params.show_hidden,
-            },
-            timeline: Some(timeline),
+        // Dropped before `timeline`: see `StreamUse`.
+        let _use = StreamUse {
+            used,
+            connection: emitter.connection(),
         };
-        let timeline = release.timeline();
         let mut rules = self.unread_rules.subscribe();
         let mut renamed = self.book.matcher.renamed();
         let mut refreshed = self.book.matcher.refreshed();
@@ -3952,6 +3984,215 @@ fn pagination_dropped(error: &matrix_sdk_ui::timeline::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod kept {
+        use matrix_sdk::{
+            ruma::{OwnedRoomId, RoomId},
+            test_utils::mocks::MatrixMockServer,
+        };
+        use matrix_sdk_ui::timeline::TimelineBuilder;
+        use tokio::sync::{Notify, Semaphore};
+
+        use super::*;
+
+        /// Records every set of subscribed rooms; with `hold` armed, the
+        /// next set waits until it is let go.
+        #[derive(Default)]
+        struct Recorder {
+            sets: Mutex<Vec<Vec<OwnedRoomId>>>,
+            hold: Mutex<Option<Arc<Semaphore>>>,
+            entered: Notify,
+        }
+
+        impl Subscriptions for Recorder {
+            fn set<'a>(&'a self, rooms: &'a [&'a RoomId]) -> matrix_sdk::BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    let hold = self.hold.lock().unwrap().take();
+                    if let Some(hold) = hold {
+                        self.entered.notify_one();
+                        drop(hold.acquire().await.unwrap());
+                    }
+                    self.sets
+                        .lock()
+                        .unwrap()
+                        .push(rooms.iter().map(|room| (*room).to_owned()).collect());
+                })
+            }
+        }
+
+        impl Recorder {
+            fn last(&self) -> Vec<OwnedRoomId> {
+                self.sets
+                    .lock()
+                    .unwrap()
+                    .last()
+                    .cloned()
+                    .unwrap_or_default()
+            }
+        }
+
+        struct Rooms {
+            _server: MatrixMockServer,
+            rooms: Vec<matrix_sdk::Room>,
+        }
+
+        async fn rooms(count: usize) -> Rooms {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().build().await;
+            let mut rooms = Vec::new();
+            for i in 0..count {
+                let room_id = OwnedRoomId::try_from(format!("!room{i}:example.org")).unwrap();
+                rooms.push(server.sync_joined_room(&client, &room_id).await);
+            }
+            Rooms {
+                _server: server,
+                rooms,
+            }
+        }
+
+        async fn build(room: &matrix_sdk::Room) -> Arc<SdkTimeline> {
+            Arc::new(TimelineBuilder::new(room).build().await.unwrap())
+        }
+
+        fn key(room: &matrix_sdk::Room) -> Key {
+            Key {
+                room_id: room.room_id().to_owned(),
+                focus: Focus::Live,
+                show_hidden: false,
+            }
+        }
+
+        async fn kept_rooms(timelines: &Timelines) -> Vec<OwnedRoomId> {
+            timelines
+                .built
+                .lock()
+                .await
+                .iter()
+                .map(|(key, ..)| key.room_id.clone())
+                .collect()
+        }
+
+        /// Timelines nothing shows stay built, as many as [`KEPT`] on every
+        /// system, and a closed one opens again with the same items: the
+        /// rooms recently open, and those warmed, open at once.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn closed_timelines_stay_built() {
+            assert_eq!(KEPT, 16);
+            let rooms = rooms(KEPT + 1).await;
+            let timelines = Timelines::default();
+            let subscriptions = Recorder::default();
+            for room in &rooms.rooms {
+                let timeline = build(room).await;
+                timelines
+                    .keep_built(key(room), timeline, None, &subscriptions)
+                    .await;
+            }
+            let kept = kept_rooms(&timelines).await;
+            assert_eq!(kept.len(), KEPT);
+            // The least recently used went.
+            assert!(!kept.contains(&rooms.rooms[0].room_id().to_owned()));
+            assert_eq!(subscriptions.last().len(), KEPT);
+        }
+
+        /// Under the system's memory pressure, only timelines no screen can
+        /// be showing go: never one a stream holds, one used in the last
+        /// moments (a stream closed to be opened again at once), or one
+        /// whose stream ended with its page's connection (the page opens it
+        /// again once it has connected again).
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn pressure_takes_only_what_no_screen_can_show() {
+            let rooms = rooms(4).await;
+            let timelines = Timelines::default();
+            let subscriptions = Recorder::default();
+            let mut held = Vec::new();
+            for room in &rooms.rooms {
+                let timeline = build(room).await;
+                held.push(
+                    timelines
+                        .keep_built(key(room), timeline, None, &subscriptions)
+                        .await,
+                );
+            }
+            let long_ago = now_ms() - RECONNECT_MS / 2;
+            // 0: idle long, closed by its page. 1: held by a stream.
+            // 2: closed by its page a moment ago. 3: its connection ended.
+            *held[0].1.lock().unwrap() = LastUse {
+                at: long_ago,
+                connection_ended: false,
+            };
+            *held[1].1.lock().unwrap() = LastUse {
+                at: long_ago,
+                connection_ended: false,
+            };
+            *held[3].1.lock().unwrap() = LastUse {
+                at: long_ago,
+                connection_ended: true,
+            };
+            let stream = held.remove(1);
+            drop(held);
+            timelines.release_under_pressure(&subscriptions).await;
+            let kept = kept_rooms(&timelines).await;
+            let id = |i: usize| rooms.rooms[i].room_id().to_owned();
+            assert_eq!(kept, vec![id(1), id(2), id(3)]);
+            assert_eq!(subscriptions.last(), vec![id(1), id(2), id(3)]);
+            drop(stream);
+
+            // Hiding the app is no pressure: nothing calls this for it, and
+            // the rule itself keeps every recent timeline.
+            assert!(!LastUse::now().may_go_under_pressure(now_ms()));
+            let ended = LastUse {
+                at: 0,
+                connection_ended: true,
+            };
+            assert!(!ended.may_go_under_pressure(RECONNECT_MS - 1));
+            assert!(ended.may_go_under_pressure(RECONNECT_MS));
+        }
+
+        /// A timeline built while the pressure's release sets the
+        /// subscriptions keeps its own: the release sets them with the
+        /// timelines locked, so the build's set comes after it.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_timeline_built_during_a_release_keeps_its_subscription() {
+            let rooms = rooms(2).await;
+            let timelines = Arc::new(Timelines::default());
+            let subscriptions = Arc::new(Recorder::default());
+            let first = build(&rooms.rooms[0]).await;
+            let (_, used) = timelines
+                .keep_built(key(&rooms.rooms[0]), first, None, &*subscriptions)
+                .await;
+            used.lock().unwrap().at = 0;
+
+            let gate = Arc::new(Semaphore::new(0));
+            *subscriptions.hold.lock().unwrap() = Some(gate.clone());
+            let entered = subscriptions.entered.notified();
+            let release = tokio::spawn({
+                let timelines = timelines.clone();
+                let subscriptions = subscriptions.clone();
+                async move { timelines.release_under_pressure(&*subscriptions).await }
+            });
+            entered.await;
+            let second = build(&rooms.rooms[1]).await;
+            let building = tokio::spawn({
+                let timelines = timelines.clone();
+                let subscriptions = subscriptions.clone();
+                let key = key(&rooms.rooms[1]);
+                async move {
+                    drop(
+                        timelines
+                            .keep_built(key, second, None, &*subscriptions)
+                            .await,
+                    );
+                }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            gate.add_permits(1);
+            release.await.unwrap();
+            building.await.unwrap();
+            let id = rooms.rooms[1].room_id().to_owned();
+            assert_eq!(kept_rooms(&timelines).await, vec![id.clone()]);
+            assert_eq!(subscriptions.last(), vec![id]);
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_page_whose_connection_dropped_is_asked_again() {

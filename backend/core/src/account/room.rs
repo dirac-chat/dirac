@@ -3061,11 +3061,10 @@ impl MutualRoute {
     };
 }
 
-/// How many fetched room-state entries `Active::state_cache` keeps at most.
-const STATE_CACHE_MAX: usize = 64;
-
-/// Inserts a fetched state entry, pruning expired entries (`> STATE_CACHE_MS * 2`)
-/// and evicting the oldest entries if the cache exceeds [`STATE_CACHE_MAX`].
+/// Keeps what the homeserver said of a room's state of one type. Nothing
+/// else is let go meanwhile: what is known is shown whatever its age, also
+/// offline (`known_state`), and the cache holds only the few types the sync
+/// leaves out, of the rooms opened in this run.
 fn insert_state(
     cache: &mut super::StateCache,
     key: (OwnedRoomId, String),
@@ -3073,19 +3072,7 @@ fn insert_state(
     events: Vec<Value>,
     answered: bool,
 ) {
-    let max_age = STATE_CACHE_MS.saturating_mul(2);
-    cache.retain(|_, (fetched, _, _)| now.saturating_sub(*fetched) <= max_age);
     cache.insert(key, (now, events, answered));
-    while cache.len() > STATE_CACHE_MAX {
-        let Some(oldest) = cache
-            .iter()
-            .min_by_key(|(_, (fetched, _, _))| *fetched)
-            .map(|(k, _)| k.clone())
-        else {
-            break;
-        };
-        cache.remove(&oldest);
-    }
 }
 
 #[cfg(test)]
@@ -3099,23 +3086,20 @@ mod state_cache_tests {
         )
     }
 
+    /// What was learned of a room's state stays, however old and however
+    /// many other rooms were asked about since: it is what the room shows
+    /// until the homeserver answers again, and all it shows offline.
     #[test]
-    fn prunes_expired_and_caps_at_max() {
+    fn known_state_stays_whatever_its_age() {
         let mut cache = super::super::StateCache::new();
         let t0 = 1_000_000u64;
-        insert_state(&mut cache, key(0), t0, Vec::new(), true);
-        // Past 2 * STATE_CACHE_MS: pruned on next insert.
-        let t_later = t0 + STATE_CACHE_MS * 2 + 1;
-        insert_state(&mut cache, key(1), t_later, Vec::new(), true);
-        assert!(!cache.contains_key(&key(0)));
-        assert!(cache.contains_key(&key(1)));
-
-        // Exceeding STATE_CACHE_MAX evicts the oldest entries.
-        for i in 2..=(STATE_CACHE_MAX + 10) {
-            insert_state(&mut cache, key(i), t_later + i as u64, Vec::new(), true);
+        let event = serde_json::json!({ "type": "m.room.tombstone" });
+        insert_state(&mut cache, key(0), t0, vec![event.clone()], true);
+        let much_later = t0 + STATE_CACHE_MS * 1000;
+        for i in 1..=1000 {
+            insert_state(&mut cache, key(i), much_later + i as u64, Vec::new(), true);
         }
-        assert_eq!(cache.len(), STATE_CACHE_MAX);
-        assert!(!cache.contains_key(&key(1)));
-        assert!(cache.contains_key(&key(STATE_CACHE_MAX + 10)));
+        assert_eq!(cache.get(&key(0)), Some(&(t0, vec![event], true)));
+        assert_eq!(cache.len(), 1001);
     }
 }

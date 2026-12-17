@@ -535,9 +535,10 @@ impl Backend {
         }
     }
 
-    /// Releases cached timelines and room state not currently shown, for every
-    /// account. Open streams stay untouched.
-    pub async fn trim_memory(&self) {
+    /// The system is short of memory: every account lets go of the
+    /// timelines no screen can be showing. Never for the app merely being
+    /// hidden: its rooms would open cold on return.
+    pub async fn release_under_pressure(&self) {
         let accounts: Vec<_> = self
             .inner
             .accounts
@@ -547,7 +548,7 @@ impl Backend {
             .cloned()
             .collect();
         for account in accounts {
-            account.trim_memory().await;
+            account.release_under_pressure().await;
         }
     }
 

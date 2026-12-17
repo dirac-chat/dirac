@@ -55,16 +55,13 @@ const CACHED_BODIES: usize = 4;
 const CACHED_BYTES: usize = 24 * 1024 * 1024;
 #[cfg(not(target_os = "android"))]
 const CACHED_BYTES: usize = 40 * 1024 * 1024;
-/// How long an idle cached body stays in `entries` before eviction.
+/// How long an idle cached body stays in `entries` before eviction: it
+/// comes back from the SDK's media cache (see [`LARGE_BODY`]). The large
+/// body has no such limit: it is fetched from the homeserver again.
 #[cfg(target_os = "android")]
 const ENTRY_IDLE_TTL: Duration = Duration::from_secs(30);
 #[cfg(not(target_os = "android"))]
 const ENTRY_IDLE_TTL: Duration = Duration::from_secs(60);
-/// How long an idle `large` body stays in memory before eviction.
-#[cfg(target_os = "android")]
-const LARGE_IDLE_TTL: Duration = Duration::from_secs(90);
-#[cfg(not(target_os = "android"))]
-const LARGE_IDLE_TTL: Duration = Duration::from_secs(300);
 /// Bodies larger than this are kept apart, the latest one only. The SDK's
 /// media cache keeps files up to this size, so a smaller body that drops out
 /// of the few kept here comes back quickly; a larger one is fetched from the
@@ -200,14 +197,16 @@ impl std::ops::Deref for Cache {
 
 pub(crate) struct Kept {
     entries: Mutex<VecDeque<(String, Body, Instant)>>,
-    large: Mutex<Option<(String, Body, Instant)>>,
+    /// The latest body over [`LARGE_BODY`], however long it is idle (a
+    /// paused video's): only another large body replaces it, or the
+    /// system's memory pressure ([`Kept::release_under_pressure`]).
+    large: Mutex<Option<(String, Body)>>,
     /// Requests for a file that is already being fetched wait for that
     /// fetch instead of starting their own.
     pending: Mutex<HashMap<String, Arc<Pending>>>,
     /// Whether a delayed eviction task is currently running for this cache.
     sweeping: AtomicBool,
     entry_ttl: Duration,
-    large_ttl: Duration,
     abandoned_after: Duration,
     deadline: Option<Duration>,
 }
@@ -220,7 +219,6 @@ impl Default for Kept {
             pending: Default::default(),
             sweeping: AtomicBool::new(false),
             entry_ttl: ENTRY_IDLE_TTL,
-            large_ttl: LARGE_IDLE_TTL,
             abandoned_after: ABANDONED_AFTER,
             deadline: READ_DEADLINE,
         }
@@ -311,32 +309,20 @@ impl Cache {
     }
 
     #[cfg(test)]
-    fn with_ttls(entry_ttl: Duration, large_ttl: Duration) -> Self {
+    fn with_entry_ttl(entry_ttl: Duration) -> Self {
         Self(Arc::new(Kept {
             entry_ttl,
-            large_ttl,
             ..Kept::default()
         }))
     }
 
     pub(crate) fn get(&self, key: &str) -> Option<Body> {
-        let now = Instant::now();
-        let mut dropped_large = None;
+        if let Some((k, body)) = &*self.large.lock().unwrap()
+            && k == key
         {
-            let mut large = self.large.lock().unwrap();
-            if let Some((k, body, last_access)) = large.as_mut() {
-                if now.saturating_duration_since(*last_access) > self.large_ttl {
-                    dropped_large = large.take();
-                } else if k == key {
-                    *last_access = now;
-                    return Some(body.clone());
-                }
-            }
+            return Some(body.clone());
         }
-        if dropped_large.is_some() {
-            drop(dropped_large);
-            crate::trim_allocator();
-        }
+        let now = Instant::now();
         let mut dropped_entries = Vec::new();
         let hit = {
             let mut entries = self.entries.lock().unwrap();
@@ -370,7 +356,7 @@ impl Cache {
     }
 
     /// Spawns a single lightweight delayed eviction task while the cache holds
-    /// any entries, so idle large bodies are reclaimed promptly without
+    /// any entries, so idle small bodies are reclaimed promptly without
     /// waiting for the next media request.
     fn schedule_sweep(&self) {
         if self
@@ -530,7 +516,7 @@ impl Kept {
         drop(dropped_entries);
         let dropped_large = {
             let mut large = self.large.lock().unwrap();
-            if large.as_ref().is_some_and(|(k, _, _)| of(k)) {
+            if large.as_ref().is_some_and(|(k, _)| of(k)) {
                 large.take()
             } else {
                 None
@@ -572,7 +558,7 @@ impl Kept {
         drop(dropped_entries);
         let dropped_large = {
             let mut large = self.large.lock().unwrap();
-            if large.as_ref().is_some_and(|(k, _, _)| of(k)) {
+            if large.as_ref().is_some_and(|(k, _)| of(k)) {
                 large.take()
             } else {
                 None
@@ -584,9 +570,12 @@ impl Kept {
         }
     }
 
-    /// Drops every cached body (used when the app goes to background or the OS
-    /// asks to trim memory). Fetches currently in flight are left untouched.
-    pub(crate) fn clear_idle(&self) {
+    /// Drops every cached body, the large one too, when the system is short
+    /// of memory (Android's `onTrimMemory` at a level of real pressure).
+    /// Never merely because the app is hidden: a paused video's body would
+    /// then be downloaded again. Fetches in flight are left untouched.
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) fn release_under_pressure(&self) {
         let entries = std::mem::take(&mut *self.entries.lock().unwrap());
         let large = self.large.lock().unwrap().take();
         let had_any = !entries.is_empty() || large.is_some();
@@ -600,17 +589,6 @@ impl Kept {
     /// Evicts entries whose idle TTL has elapsed.
     pub(crate) fn evict_expired(&self) {
         let now = Instant::now();
-        let dropped_large = {
-            let mut large = self.large.lock().unwrap();
-            if large
-                .as_ref()
-                .is_some_and(|(_, _, at)| now.saturating_duration_since(*at) > self.large_ttl)
-            {
-                large.take()
-            } else {
-                None
-            }
-        };
         let mut dropped_entries = Vec::new();
         {
             let mut entries = self.entries.lock().unwrap();
@@ -625,34 +603,20 @@ impl Kept {
             }
         }
         drop(dropped_entries);
-        if dropped_large.is_some() {
-            drop(dropped_large);
-            crate::trim_allocator();
-        }
     }
 
     fn next_expiry(&self) -> Option<Duration> {
         let now = Instant::now();
-        let large_wait = self.large.lock().unwrap().as_ref().map(|(_, _, at)| {
-            self.large_ttl
-                .saturating_sub(now.saturating_duration_since(*at))
-        });
-        let entry_wait = self.entries.lock().unwrap().back().map(|(_, _, at)| {
+        self.entries.lock().unwrap().back().map(|(_, _, at)| {
             self.entry_ttl
                 .saturating_sub(now.saturating_duration_since(*at))
-        });
-        match (large_wait, entry_wait) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        })
     }
 
     fn put_body(&self, key: String, body: Body) {
         let now = Instant::now();
         if body.len() > LARGE_BODY || body.len() > CACHED_BYTES {
-            let previous = self.large.lock().unwrap().replace((key, body, now));
+            let previous = self.large.lock().unwrap().replace((key, body));
             if previous.is_some() {
                 drop(previous);
                 crate::trim_allocator();
@@ -2286,20 +2250,29 @@ mod tests {
         );
     }
 
+    /// A small body comes back from the SDK's media cache once it is let
+    /// go after idling; a paused video's large body would be downloaded
+    /// again, so it stays however long it idles, until another large body
+    /// replaces it or the system is short of memory.
     #[tokio::test]
-    async fn idle_cached_bodies_expire_and_clear_idle_empties_cache() {
-        let cache = Cache::with_ttls(Duration::from_millis(40), Duration::from_millis(60));
+    async fn a_paused_videos_body_stays_while_small_ones_expire() {
+        // Long enough that a busy machine reads the small body back in time.
+        let cache = Cache::with_entry_ttl(Duration::from_millis(500));
+        let video = Arc::new(vec![2; LARGE_BODY + 1]);
         cache.put("/pic".to_owned(), Arc::new(vec![1; 16]));
-        cache.put("/vid".to_owned(), Arc::new(vec![2; LARGE_BODY + 1]));
         assert!(cache.get("/pic").is_some());
+        cache.put("/vid".to_owned(), video);
         assert!(cache.get("/vid").is_some());
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         assert!(cache.get("/pic").is_none());
+        assert!(cache.get("/vid").is_some(), "the paused video's body went");
+
+        cache.put("/vid2".to_owned(), Arc::new(vec![4; LARGE_BODY + 1]));
         assert!(cache.get("/vid").is_none());
+        assert!(cache.get("/vid2").is_some());
 
         cache.put("/pic2".to_owned(), Arc::new(vec![3; 16]));
-        cache.put("/vid2".to_owned(), Arc::new(vec![4; LARGE_BODY + 1]));
-        cache.clear_idle();
+        cache.release_under_pressure();
         assert!(cache.get("/pic2").is_none());
         assert!(cache.get("/vid2").is_none());
     }

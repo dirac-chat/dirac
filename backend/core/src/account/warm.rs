@@ -29,12 +29,7 @@ use crate::error::{Context, Result};
 /// fewer: enough to fill the view without asking for more.
 pub(super) const SCREENFUL: u16 = 50;
 /// How many of the most recently active rooms are readied after startup.
-#[cfg(target_family = "wasm")]
 const RECENT_ROOMS: usize = 8;
-#[cfg(all(not(target_family = "wasm"), target_os = "android"))]
-const RECENT_ROOMS: usize = 1;
-#[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
-const RECENT_ROOMS: usize = 3;
 /// How long a timeline is given to take in a sync that skipped history
 /// before it is paged back.
 const AFTER_GAP: Duration = Duration::from_millis(500);

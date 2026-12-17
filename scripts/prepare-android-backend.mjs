@@ -180,10 +180,10 @@ object DiracBackend {
     }
   }
 
-  // The system asked the app to release memory it can rebuild
-  // (DiracApplication.onTrimMemory): clears idle media bodies and inactive
-  // timelines without disturbing open streams. Does nothing if the native
-  // library has not been loaded yet.
+  // The system is short of memory (DiracApplication.onTrimMemory, at a level
+  // of real pressure): lets go of the kept media bodies and of the timelines
+  // no screen can be showing. Does nothing if the native library has not
+  // been loaded yet.
   @JvmStatic
   internal fun trimMemory() {
     if (!loaded) return
@@ -239,11 +239,21 @@ class DiracApplication : Application() {
 
   override fun onTrimMemory(level: Int) {
     super.onTrimMemory(level)
-    if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-      DiracBackend.trimMemory()
-    }
+    if (underPressure(level)) DiracBackend.trimMemory()
   }
 }
+
+// Real memory pressure only: critically low while the app runs, or its
+// cached process well down the list the system ends processes from. Not
+// TRIM_MEMORY_UI_HIDDEN (the app went out of sight) nor TRIM_MEMORY_BACKGROUND
+// (its process became a cached one, soon after nearly every switch to another
+// app): letting go then would open every room cold on return and download a
+// paused video again. Android 14 and later deliver only those two, so there
+// nothing is let go and the system ends the process when it needs the memory.
+@Suppress("DEPRECATION")
+internal fun underPressure(level: Int): Boolean =
+  level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+    level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
 
 private object Activities : Application.ActivityLifecycleCallbacks {
   private var created = 0

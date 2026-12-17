@@ -494,7 +494,16 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.match(manifest.match(/<application[^>]*>/)[0], /android:name="chat\.dirac\.backend\.DiracApplication"/);
   assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/DiracApplication.kt'), 'utf8'), DIRAC_APPLICATION);
   assert.match(DIRAC_APPLICATION, /registerActivityLifecycleCallbacks\(Activities\)/);
-  assert.match(DIRAC_APPLICATION, /override fun onTrimMemory\(level: Int\)[\s\S]*TRIM_MEMORY_UI_HIDDEN[\s\S]*DiracBackend\.trimMemory\(\)/);
+  // Only real memory pressure lets go of kept rooms and media, never the
+  // app being hidden or cached (UI_HIDDEN, BACKGROUND): rooms would open
+  // cold and a paused video download again after every return.
+  assert.match(DIRAC_APPLICATION, /override fun onTrimMemory\(level: Int\)[\s\S]*if \(underPressure\(level\)\) DiracBackend\.trimMemory\(\)/);
+  const pressure = DIRAC_APPLICATION.match(/fun underPressure\(level: Int\): Boolean =([\s\S]*?)\n\n|fun underPressure\(level: Int\): Boolean =([\s\S]*)$/);
+  assert.ok(pressure, 'onTrimMemory decides by underPressure');
+  const rule = pressure[1] ?? pressure[2];
+  assert.doesNotMatch(rule, /UI_HIDDEN|TRIM_MEMORY_BACKGROUND/);
+  assert.match(rule, /level == ComponentCallbacks2\.TRIM_MEMORY_RUNNING_CRITICAL/);
+  assert.match(rule, /level >= ComponentCallbacks2\.TRIM_MEMORY_MODERATE/);
   // A second activity in a process that had one starts over in a new one,
   // through an activity in a process of its own that shows nothing.
   assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/Restart.kt'), 'utf8'), RESTART);
