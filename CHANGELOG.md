@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Android and desktop now automatically recover missed replies so a room can finish loading without a restart.
 - Dirac asks your homeserver about other people's presence far less often: at most six times a minute for each account, where it asked several times a second, a load a homeserver could take for too much. So someone who goes away or comes back without writing, typing or reading shows the change later: within about twenty seconds in a direct message or an open profile, and after a minute or more in a member list. Someone who writes, types or reads still shows as online at once, and opening a profile asks about that person at once.
 - When it takes a while to find the last message you read, the room waits for that spot before placing the New Messages line or marking later messages as read.
+- With the media pre-fetch on, pictures in link previews are fetched ahead of opening a room too, within the same storage and network limits, and only where link previews and automatic media loading are switched on (including your choice for encrypted rooms).
 
 ## [v2.0.0-alpha.8] - 2026-12-15
 

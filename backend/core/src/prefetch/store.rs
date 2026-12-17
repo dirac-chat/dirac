@@ -674,6 +674,31 @@ impl Store {
         Ok(())
     }
 
+    /// Every setting whose name starts with `prefix`, as (name, value).
+    pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>, String> {
+        let inner = self.inner.lock().unwrap();
+        let mut statement = inner
+            .db
+            .prepare("SELECT name, value FROM setting WHERE substr(name, 1, ?1) = ?2")
+            .map_err(sql)?;
+        let len = prefix.chars().count() as i64;
+        statement
+            .query_map(params![len, prefix], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql)?
+            .collect::<Result<_, _>>()
+            .map_err(sql)
+    }
+
+    /// Deletes a setting by name.
+    pub fn delete_setting(&self, name: &str) -> Result<(), String> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .db
+            .execute("DELETE FROM setting WHERE name = ?1", [name])
+            .map_err(sql)?;
+        Ok(())
+    }
+
     /// Records that the account in `slot` is `account`, so that deleting the
     /// slot's stores deletes what was kept for it.
     pub fn note_slot(&self, slot: &str, account: &str) -> Result<(), String> {
@@ -711,6 +736,13 @@ impl Store {
         inner
             .db
             .execute("DELETE FROM room_choice WHERE account = ?1", [&account])
+            .map_err(sql)?;
+        inner
+            .db
+            .execute(
+                "DELETE FROM setting WHERE name = ?1",
+                [format!("linkPreviews:{account}")],
+            )
             .map_err(sql)?;
         inner
             .db

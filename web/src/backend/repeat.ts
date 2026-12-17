@@ -92,6 +92,7 @@ export const REPEAT: { [M in keyof Commands]: Rule<M> } = {
   'room.leave': 'once',
   'prefetch.roomChoice': 'read',
   'prefetch.setRoomChoice': 'repeat',
+  'prefetch.setLinkPreviews': 'repeat',
   'room.forget': 'once',
   'room.invite': 'once',
   'room.shareHistory': 'repeat',

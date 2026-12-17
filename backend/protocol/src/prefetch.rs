@@ -129,3 +129,23 @@ pub struct SetRoomPrefetchParams {
     pub room_id: String,
     pub choice: RoomPrefetch,
 }
+
+/// What links an account's pre-fetch may ask the homeserver about, from the
+/// user's link-preview and media auto-load settings. Everything stays off
+/// until the UI tells the backend otherwise.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PrefetchLinkPreviews {
+    /// Unencrypted rooms: true only when link previews and media auto-load are
+    /// both on.
+    pub plain: bool,
+    /// Encrypted rooms: true only when the account explicitly switched
+    /// encrypted link previews on and media auto-load is on.
+    pub encrypted: bool,
+    /// Rooms where per-room media auto-load is off: never ask about links or
+    /// fetch their pictures before the user clicks.
+    pub excluded_rooms: Vec<String>,
+    /// Senders whose media is hidden by the per-user filter: never ask about
+    /// their links or fetch their pictures before the user clicks.
+    pub excluded_senders: Vec<String>,
+}

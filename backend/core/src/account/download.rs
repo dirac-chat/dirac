@@ -824,6 +824,50 @@ impl Active {
             .await
     }
 
+    /// The homeserver's answer to `/_matrix/client/v1/media/preview_url` for
+    /// `url` at day timestamp `ts`, as the account. Only 200 OK is taken; an
+    /// expired token is refreshed once and 429 `Retry-After` is parsed.
+    pub(super) async fn preview_url_response(&self, url: &str, ts: u64) -> Result<Response> {
+        let client = self.client.http_client().raw();
+        let mut refreshed = false;
+        loop {
+            let token = self
+                .client
+                .access_token()
+                .ok_or_else(|| BackendError::internal("no access token"))?;
+            let mut target = self.client.homeserver();
+            target.set_path("/_matrix/client/v1/media/preview_url");
+            target
+                .query_pairs_mut()
+                .append_pair("url", url)
+                .append_pair("ts", &ts.to_string());
+            let request = client
+                .get(target)
+                .bearer_auth(&token)
+                .build()
+                .map_err(|e| BackendError::internal(format!("making the request: {e}")))?;
+            let response = send(&client, request, ANSWER_WAIT).await?;
+            let status = response.status();
+            if status == StatusCode::OK {
+                return Ok(response);
+            }
+            if status.is_success() {
+                return Err(BackendError::new(
+                    ErrorCode::Internal,
+                    format!("the homeserver answered {status} instead of the preview"),
+                ));
+            }
+            if status == StatusCode::UNAUTHORIZED
+                && !refreshed
+                && super::auth::renew_token(&self.client, &token).await
+            {
+                refreshed = true;
+                continue;
+            }
+            return Err(refusal(status, response).await);
+        }
+    }
+
     async fn download_from(
         &self,
         client: &reqwest::Client,

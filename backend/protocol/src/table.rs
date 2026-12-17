@@ -345,6 +345,9 @@ commands! {
     "prefetch.roomChoice" => PrefetchRoomChoice(RoomParams) -> RoomPrefetch, Account;
     /// `never` deletes what was pre-fetched of the room.
     "prefetch.setRoomChoice" => PrefetchSetRoomChoice(SetRoomPrefetchParams) -> (), Account;
+    /// Tells the pre-fetch which rooms and senders of this account may ask the
+    /// homeserver for link previews.
+    "prefetch.setLinkPreviews" => PrefetchSetLinkPreviews(PrefetchLinkPreviews) -> (), Account;
     "room.forget" => RoomForget(RoomParams) -> (), Account;
     /// Invites a user. When the room's history is visible to new members,
     /// its keys are sent to the invitee once the invite is taken (MSC4268).

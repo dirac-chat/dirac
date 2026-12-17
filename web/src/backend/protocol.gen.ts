@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 47;
+export const PROTOCOL_VERSION = 48;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -1771,6 +1771,33 @@ export type PollVotes = { answerId: string, count: number,
  * Who chose it; empty for an undisclosed poll.
  */
 voters: Array<string>, };
+
+/**
+ * What links an account's pre-fetch may ask the homeserver about, from the
+ * user's link-preview and media auto-load settings. Everything stays off
+ * until the UI tells the backend otherwise.
+ */
+export type PrefetchLinkPreviews = {
+/**
+ * Unencrypted rooms: true only when link previews and media auto-load are
+ * both on.
+ */
+plain: boolean,
+/**
+ * Encrypted rooms: true only when the account explicitly switched
+ * encrypted link previews on and media auto-load is on.
+ */
+encrypted: boolean,
+/**
+ * Rooms where per-room media auto-load is off: never ask about links or
+ * fetch their pictures before the user clicks.
+ */
+excludedRooms: Array<string>,
+/**
+ * Senders whose media is hidden by the per-user filter: never ask about
+ * their links or fetch their pictures before the user clicks.
+ */
+excludedSenders: Array<string>, };
 
 /**
  * Why nothing is fetched now, when the feature is on.
@@ -3735,6 +3762,7 @@ export interface Commands {
   'room.leave': { params: RoomParams; result: null };
   'prefetch.roomChoice': { params: RoomParams; result: RoomPrefetch };
   'prefetch.setRoomChoice': { params: SetRoomPrefetchParams; result: null };
+  'prefetch.setLinkPreviews': { params: PrefetchLinkPreviews; result: null };
   'room.forget': { params: RoomParams; result: null };
   'room.invite': { params: MemberActionParams; result: InviteResult };
   'room.shareHistory': { params: MemberParams; result: HistoryShare };
@@ -3924,6 +3952,7 @@ export const COMMANDS = {
   'room.leave': { scope: 'account' },
   'prefetch.roomChoice': { scope: 'account' },
   'prefetch.setRoomChoice': { scope: 'account' },
+  'prefetch.setLinkPreviews': { scope: 'account' },
   'room.forget': { scope: 'account' },
   'room.invite': { scope: 'account' },
   'room.shareHistory': { scope: 'account' },

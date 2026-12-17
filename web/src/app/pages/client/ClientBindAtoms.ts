@@ -2,6 +2,7 @@ import { ReactNode, useLayoutEffect, useState } from 'react';
 import { useStore } from 'jotai';
 
 import { atomsOwnerKey, boundAtomsOwnerAtom, useBindAtoms } from '../../state/hooks/useBindAtoms';
+import { usePrefetchLinkPreviews } from '../../state/hooks/usePrefetchLinkPreviews';
 import { useUnreadRules } from '../../state/hooks/useUnreadRules';
 import { useAccount, useSignIn } from '../../../backend/hooks';
 
@@ -10,6 +11,7 @@ type ClientBindAtomsProps = {
 };
 export function ClientBindAtoms({ children }: ClientBindAtomsProps) {
   useUnreadRules();
+  usePrefetchLinkPreviews();
   useBindAtoms();
   const account = useAccount();
   const signIn = useSignIn();

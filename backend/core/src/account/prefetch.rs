@@ -18,7 +18,7 @@ use std::{
 
 use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use matrix_sdk::{
-    Client, Room, RoomState,
+    Client, EncryptionState, Room, RoomState,
     event_handler::EventHandlerHandle,
     media::{MediaFormat, MediaThumbnailSettings},
     notification_settings::RoomNotificationMode,
@@ -43,7 +43,12 @@ use matrix_sdk_ui::sync_service::State;
 use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, broadcast, mpsc};
 
-use super::Active;
+use super::{
+    Active,
+    prefetch_links::{
+        preview_day, preview_flight_key, preview_image_plan, preview_store_key, urls_of_message,
+    },
+};
 use crate::util::in_own_task;
 use crate::{
     prefetch::{
@@ -67,6 +72,8 @@ const QUEUE_KEPT: usize = 500;
 const ATTEMPTS: u8 = 3;
 /// The largest thumbnail fetched, whatever the pool allows.
 const THUMBNAIL_LIMIT: u64 = 2 * 1024 * 1024;
+/// The largest `/preview_url` JSON response body accepted.
+const PREVIEW_JSON_LIMIT: u64 = 256 * 1024;
 /// How long whole files keep to one at a time while a request of the page
 /// is under way: one
 /// that takes longer is not quick to come (an avatar of a homeserver that
@@ -74,6 +81,29 @@ const THUMBNAIL_LIMIT: u64 = 2 * 1024 * 1024;
 /// pre-fetch still for as long as one is open, in an app with many rooms
 /// nearly always.
 const YIELD_TO_PAGE: Duration = Duration::from_secs(2);
+
+/// What a pre-fetch job fetches.
+#[derive(Clone, Debug)]
+enum JobKind {
+    Media {
+        source: MediaSource,
+        /// A homeserver thumbnail of a plain file, else the file itself.
+        thumbnail: Option<(u32, u32)>,
+        /// What the event says the size is.
+        declared: Option<u64>,
+        /// An encrypted picture sent without a thumbnail: one is made here once
+        /// it is stored (`prefetch::thumbnail`).
+        generate: bool,
+    },
+    /// A homeserver `/_matrix/client/v1/media/preview_url` lookup whose answer
+    /// is cached and whose `og:image` is queued next.
+    Preview {
+        url: String,
+        day: u64,
+        store_key: String,
+        encrypted_room: bool,
+    },
+}
 
 /// One fetch to make.
 #[derive(Clone, Debug)]
@@ -84,36 +114,70 @@ struct Job {
     sender: OwnedUserId,
     event_ts: u64,
     weight: u32,
-    source: MediaSource,
-    /// A homeserver thumbnail of a plain file, else the file itself.
-    thumbnail: Option<(u32, u32)>,
-    /// What the event says the size is.
-    declared: Option<u64>,
+    kind: JobKind,
     /// The most it may hold.
     limit: u64,
     attempts: u8,
-    /// An encrypted picture sent without a thumbnail: one is made here once
-    /// it is stored (`prefetch::thumbnail`).
-    generate: bool,
 }
 
 impl Job {
-    fn mxc(&self) -> &matrix_sdk::ruma::MxcUri {
-        match &self.source {
-            MediaSource::Plain(mxc) => mxc,
-            MediaSource::Encrypted(file) => &file.url,
+    fn store_mxc(&self) -> &str {
+        match &self.kind {
+            JobKind::Media { source, .. } => match source {
+                MediaSource::Plain(mxc) => mxc.as_str(),
+                MediaSource::Encrypted(file) => file.url.as_str(),
+            },
+            JobKind::Preview { store_key, .. } => store_key.as_str(),
         }
     }
 
     fn format(&self) -> Format {
-        match self.thumbnail {
-            Some((width, height)) => Format::Thumbnail {
+        match &self.kind {
+            JobKind::Media {
+                thumbnail: Some((width, height)),
+                ..
+            } => Format::Thumbnail {
                 crop: false,
-                width,
-                height,
+                width: *width,
+                height: *height,
             },
-            None => Format::File,
+            JobKind::Media {
+                thumbnail: None, ..
+            }
+            | JobKind::Preview { .. } => Format::File,
         }
+    }
+
+    fn flight_key(&self, account: &str) -> String {
+        match &self.kind {
+            JobKind::Media {
+                source, thumbnail, ..
+            } => {
+                let mxc = match source {
+                    MediaSource::Plain(mxc) => mxc.as_str(),
+                    MediaSource::Encrypted(file) => file.url.as_str(),
+                };
+                flight_key(account, mxc, thumbnail.is_some())
+            }
+            JobKind::Preview { store_key, .. } => preview_flight_key(account, store_key),
+        }
+    }
+
+    fn preview_key(&self) -> Option<&str> {
+        match &self.kind {
+            JobKind::Preview { store_key, .. } => Some(store_key.as_str()),
+            JobKind::Media { .. } => None,
+        }
+    }
+
+    fn is_encrypted_media(&self) -> bool {
+        matches!(
+            &self.kind,
+            JobKind::Media {
+                source: MediaSource::Encrypted(_),
+                ..
+            }
+        )
     }
 }
 
@@ -138,6 +202,8 @@ pub(super) struct LeftOut {
 /// How a fetch ended.
 enum Fetched {
     Body(Vec<u8>),
+    /// Already stored: no homeserver request was made.
+    AlreadyKept,
     /// Larger than its limit: dropped.
     TooLarge,
     /// The homeserver refused this item, or it did not match its hash:
@@ -174,6 +240,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
         .map(|cache| cache.subscribe_to_filled_gaps());
     let mut left_out = active.left_out.subscribe();
     let mut settings = service.subscribe();
+    let mut link_previews = service.watch_link_previews();
     let mut sync = active.sync.state();
     let mut refused = active.refused.subscribe();
     // Live while the sync runs and the homeserver has not refused it for
@@ -191,12 +258,15 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
         FuturesUnordered::new();
     let mut gone = Gone::default();
     let mut known: Recent<OwnedEventId> = Recent::default();
+    let mut queued_previews: HashSet<String> = HashSet::new();
+    let mut refused_previews: Recent<String> = Recent::default();
     loop {
         let enabled = settings.borrow().enabled;
         if !enabled {
             // New arrivals only: what was waiting is not fetched later.
             thumbs.clear();
             full.clear();
+            queued_previews.clear();
         }
         let pause = (|| {
             if !enabled || !live || held.borrow().is_some() {
@@ -221,6 +291,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
                 &homeserver,
                 &mut thumbs,
                 &mut full,
+                &mut queued_previews,
                 // At least one file always goes on.
                 if files_wait.is_some() {
                     1
@@ -245,10 +316,19 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
                             known.note(job.event_id.clone());
                             // Joined again since it was left.
                             gone.rooms.forget(&job.room_id);
+                            if let Some(key) = job.preview_key() {
+                                if queued_previews.contains(key) || refused_previews.has(&key.to_owned()) {
+                                    continue;
+                                }
+                                queued_previews.insert(key.to_owned());
+                            }
                             let queue = if job.pool == Pool::Thumb { &mut thumbs } else { &mut full };
                             queue.push(job);
                             if queue.len() > QUEUE_KEPT {
-                                queue.remove(0);
+                                let dropped = queue.remove(0);
+                                if let Some(key) = dropped.preview_key() {
+                                    queued_previews.remove(key);
+                                }
                             }
                         }
                     }
@@ -261,28 +341,49 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
                     if wanted {
                         for job in jobs {
                             known.note(job.event_id.clone());
+                            if let Some(key) = job.preview_key()
+                                && (queued_previews.contains(key)
+                                    || refused_previews.has(&key.to_owned()))
+                            {
+                                continue;
+                            }
                             let (store, account) = (service.store().clone(), account.clone());
-                            let (mxc, format) = (job.mxc().to_string(), job.format());
+                            let (mxc, format) = (job.store_mxc().to_owned(), job.format());
                             if blocking(move || store.has(&account, &mxc, &format)).await == Some(true) {
                                 continue;
                             }
                             // The end of a queue is fetched first.
                             let queue = if job.pool == Pool::Thumb { &mut thumbs } else { &mut full };
                             if queue.len() < QUEUE_KEPT {
+                                if let Some(key) = job.preview_key() {
+                                    queued_previews.insert(key.to_owned());
+                                }
                                 queue.insert(0, job);
                             }
                         }
                     }
                 }
                 Some(Heard::Redacted(event_id)) => {
-                    thumbs.retain(|job| job.event_id != event_id);
+                    thumbs.retain(|job| {
+                        let keep = job.event_id != event_id;
+                        if !keep && let Some(key) = job.preview_key() {
+                            queued_previews.remove(key);
+                        }
+                        keep
+                    });
                     full.retain(|job| job.event_id != event_id);
                     gone.events.note(event_id.clone());
                     let (store, account) = (service.store().clone(), account.clone());
                     blocking(move || store.remove_event(&account, event_id.as_str())).await;
                 }
                 Some(Heard::Left(room_id)) => {
-                    thumbs.retain(|job| job.room_id != room_id);
+                    thumbs.retain(|job| {
+                        let keep = job.room_id != room_id;
+                        if !keep && let Some(key) = job.preview_key() {
+                            queued_previews.remove(key);
+                        }
+                        keep
+                    });
                     full.retain(|job| job.room_id != room_id);
                     gone.rooms.note(room_id.clone());
                     let (store, account) = (service.store().clone(), account.clone());
@@ -293,12 +394,29 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
             Some((job, fetched, flight)) = running.next(), if !running.is_empty() => {
                 // What was deleted while it was fetched is not stored.
                 let fetched = if gone.has(&job) { Fetched::Refused } else { fetched };
-                finish(&service, &homeserver, &account, job, fetched, &mut thumbs, &mut full).await;
+                finish(
+                    &service,
+                    &homeserver,
+                    &account,
+                    job,
+                    fetched,
+                    &mut thumbs,
+                    &mut full,
+                    &mut queued_previews,
+                    &mut refused_previews,
+                )
+                .await;
                 // A request of the page waiting for it reads the store now.
                 drop(flight);
             }
             Some(users) = ignored.next() => {
-                thumbs.retain(|job| !users.contains(&job.sender));
+                thumbs.retain(|job| {
+                    let keep = !users.contains(&job.sender);
+                    if !keep && let Some(key) = job.preview_key() {
+                        queued_previews.remove(key);
+                    }
+                    keep
+                });
                 full.retain(|job| !users.contains(&job.sender));
                 gone.senders = users.iter().map(ToString::to_string).collect();
                 for user in users {
@@ -319,6 +437,32 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
                 }
             }
             changed = settings.changed() => if changed.is_err() { break },
+            changed = link_previews.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                // Drop queued preview lookups that the updated settings disallow.
+                thumbs.retain(|job| {
+                    let JobKind::Preview {
+                        store_key,
+                        encrypted_room,
+                        ..
+                    } = &job.kind
+                    else {
+                        return true;
+                    };
+                    let allowed = service.link_preview_allowed(
+                        &account,
+                        job.room_id.as_str(),
+                        job.sender.as_str(),
+                        *encrypted_room,
+                    );
+                    if !allowed {
+                        queued_previews.remove(store_key);
+                    }
+                    allowed
+                });
+            }
             Some(_) = sync.next() => live = is_live(&active),
             Some(_) = refused.next() => live = is_live(&active),
             changed = waiting.changed() => if changed.is_err() { break },
@@ -438,12 +582,14 @@ async fn blocking<T: Send + 'static>(
 /// Starts the fetches there is room for: thumbnails first; a full file only
 /// while no thumbnail waits for a free place, and while fewer than
 /// `files_at_once` are under way at the homeserver.
+#[allow(clippy::too_many_arguments)]
 fn start(
     active: &Arc<Active>,
     service: &Arc<Service>,
     homeserver: &Arc<Homeserver>,
     thumbs: &mut Vec<Job>,
     full: &mut Vec<Job>,
+    queued_previews: &mut HashSet<String>,
     files_at_once: usize,
     running: &mut FuturesUnordered<BoxFuture<'static, (Job, Fetched, Flight)>>,
 ) {
@@ -454,6 +600,25 @@ fn start(
         let job = thumbs.pop().expect("not empty");
         // Set to Never while it waited.
         if service.is_never(active.user_id.as_str(), job.room_id.as_str()) {
+            if let Some(key) = job.preview_key() {
+                queued_previews.remove(key);
+            }
+            continue;
+        }
+        // Re-check link-preview permission right before asking the server.
+        if let JobKind::Preview {
+            store_key,
+            encrypted_room,
+            ..
+        } = &job.kind
+            && !service.link_preview_allowed(
+                active.user_id.as_str(),
+                job.room_id.as_str(),
+                job.sender.as_str(),
+                *encrypted_room,
+            )
+        {
+            queued_previews.remove(store_key);
             continue;
         }
         running.push(fetch(active.clone(), service.clone(), job, permit));
@@ -477,11 +642,7 @@ fn fetch(
     job: Job,
     permit: OwnedSemaphorePermit,
 ) -> BoxFuture<'static, (Job, Fetched, Flight)> {
-    let key = flight_key(
-        active.user_id.as_str(),
-        job.mxc().as_str(),
-        job.thumbnail.is_some(),
-    );
+    let key = job.flight_key(active.user_id.as_str());
     let flight = service.fly(key);
     Box::pin(in_own_task(async move {
         let fetched = fetch_one(&active, &service, &job).await;
@@ -491,21 +652,89 @@ fn fetch(
 }
 
 async fn fetch_one(active: &Active, service: &Service, job: &Job) -> Fetched {
-    if job.declared.is_some_and(|size| size > job.limit) {
-        return Fetched::TooLarge;
+    // Already kept (e.g., reposted media or link, or sync re-delivered an
+    // event): never ask the homeserver again.
+    {
+        let (store, account) = (service.store().clone(), active.user_id.to_string());
+        let (mxc, format) = (job.store_mxc().to_owned(), job.format());
+        if blocking(move || store.has(&account, &mxc, &format)).await == Some(true) {
+            return Fetched::AlreadyKept;
+        }
     }
-    let settings = job.thumbnail.map(|(width, height)| {
-        MediaThumbnailSettings::with_method(Method::Scale, UInt::from(width), UInt::from(height))
-    });
-    let response = match active.download_response(job.mxc(), settings.as_ref()).await {
-        Ok(response) => response,
-        Err(error) => return judge(&error),
-    };
+    match &job.kind {
+        JobKind::Media {
+            source,
+            thumbnail,
+            declared,
+            ..
+        } => {
+            if declared.is_some_and(|size| size > job.limit) {
+                return Fetched::TooLarge;
+            }
+            let mxc = match source {
+                MediaSource::Plain(mxc) => mxc,
+                MediaSource::Encrypted(file) => &file.url,
+            };
+            let settings = thumbnail.map(|(width, height)| {
+                MediaThumbnailSettings::with_method(
+                    Method::Scale,
+                    UInt::from(width),
+                    UInt::from(height),
+                )
+            });
+            let response = match active.download_response(mxc, settings.as_ref()).await {
+                Ok(response) => response,
+                Err(error) => return judge(&error),
+            };
+            let body = match read_bounded(response, service, job.limit, judge).await {
+                Ok(body) => body,
+                Err(failed) => return failed,
+            };
+            if let MediaSource::Encrypted(file) = source {
+                // Kept as the homeserver sent it, so its hash is checked now.
+                let actual = Sha256::digest(&body);
+                let matches = matches!(
+                    file.hashes.get(&EncryptedFileHashAlgorithm::Sha256),
+                    Some(EncryptedFileHash::Sha256(expected))
+                        if expected.as_inner() == actual.as_slice()
+                );
+                if !matches {
+                    return Fetched::Refused;
+                }
+            }
+            Fetched::Body(body)
+        }
+        JobKind::Preview { url, day, .. } => {
+            let response = match active.preview_url_response(url, *day).await {
+                Ok(response) => response,
+                Err(error) => return judge_preview(&error),
+            };
+            let body = match read_bounded(response, service, job.limit, judge_preview).await {
+                Ok(body) => body,
+                Err(failed) => return failed,
+            };
+            if serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .is_none_or(|v| !v.is_object())
+            {
+                return Fetched::Refused;
+            }
+            Fetched::Body(body)
+        }
+    }
+}
+
+async fn read_bounded(
+    response: matrix_sdk::reqwest::Response,
+    service: &Service,
+    limit: u64,
+    classify: fn(&dirac_protocol::BackendError) -> Fetched,
+) -> Result<Vec<u8>, Fetched> {
     if response
         .content_length()
-        .is_some_and(|length| length > job.limit)
+        .is_some_and(|length| length > limit)
     {
-        return Fetched::TooLarge;
+        return Err(Fetched::TooLarge);
     }
     let mut download = super::download::MediaDownload::from_response(response);
     let mut body = Vec::new();
@@ -513,27 +742,15 @@ async fn fetch_one(active: &Active, service: &Service, job: &Job) -> Fetched {
         match download.next_part().await {
             Ok(Some(part)) => {
                 service.count_received(part.len() as u64);
-                if (body.len() + part.len()) as u64 > job.limit {
-                    return Fetched::TooLarge;
+                if (body.len() + part.len()) as u64 > limit {
+                    return Err(Fetched::TooLarge);
                 }
                 body.extend_from_slice(&part);
             }
-            Ok(None) => break,
-            Err(error) => return judge(&error),
+            Ok(None) => return Ok(body),
+            Err(error) => return Err(classify(&error)),
         }
     }
-    if let MediaSource::Encrypted(file) = &job.source {
-        // Kept as the homeserver sent it, so its hash is checked now.
-        let actual = Sha256::digest(&body);
-        let matches = matches!(
-            file.hashes.get(&EncryptedFileHashAlgorithm::Sha256),
-            Some(EncryptedFileHash::Sha256(expected)) if expected.as_inner() == actual.as_slice()
-        );
-        if !matches {
-            return Fetched::Refused;
-        }
-    }
-    Fetched::Body(body)
 }
 
 /// What a failed fetch says of the homeserver.
@@ -551,6 +768,24 @@ fn judge(error: &dirac_protocol::BackendError) -> Fetched {
     }
 }
 
+/// What a failed `/preview_url` lookup says of the homeserver: 429, 503/504,
+/// and network errors strain the gate, whereas 4xx/500/502 (an unreachable
+/// website or disabled previewer) only refuse this one link.
+fn judge_preview(error: &dirac_protocol::BackendError) -> Fetched {
+    match error.matrix.as_ref().map(|m| (m.status, m.retry_after_ms)) {
+        Some((429, after)) => Fetched::Strained(Outcome::TooMany(
+            after.map(|ms| Duration::from_millis(u64::from(ms))),
+        )),
+        Some((503 | 504, _)) => Fetched::Strained(Outcome::Strained),
+        Some(_) => Fetched::Refused,
+        None if error.code == dirac_protocol::ErrorCode::Network => {
+            Fetched::Strained(Outcome::Strained)
+        }
+        None => Fetched::Refused,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn finish(
     service: &Arc<Service>,
     homeserver: &Arc<Homeserver>,
@@ -559,6 +794,8 @@ async fn finish(
     fetched: Fetched,
     thumbs: &mut Vec<Job>,
     full: &mut Vec<Job>,
+    queued_previews: &mut HashSet<String>,
+    refused_previews: &mut Recent<String>,
 ) {
     match fetched {
         Fetched::Body(body) => {
@@ -569,32 +806,99 @@ async fn finish(
                 room_id: job.room_id.to_string(),
                 event_id: job.event_id.to_string(),
                 sender: job.sender.to_string(),
-                mxc: job.mxc().to_string(),
+                mxc: job.store_mxc().to_owned(),
                 format: job.format(),
-                encrypted: matches!(job.source, MediaSource::Encrypted(_)),
+                encrypted: job.is_encrypted_media(),
                 event_ts: job.event_ts,
                 weight: job.weight,
             };
             let keeper = service.clone();
+            let body_for_plan = matches!(job.kind, JobKind::Preview { .. }).then(|| body.clone());
             let put = blocking(move || keeper.keep(&meta, &body, now_ms())).await;
             if put == Some(Put::TooLarge) {
                 tracing::debug!(event = %job.event_id, "too large for its pool");
             }
-            // Its thumbnail is made once the file is kept and its flight
-            // over, so a request of the page for the file is not held up by
-            // it.
-            if job.generate
-                && matches!(put, Some(Put::Stored | Put::Had))
-                && let MediaSource::Encrypted(file) = &job.source
-            {
-                let (service, account, file) = (service.clone(), account.to_owned(), file.clone());
-                tokio::spawn(async move {
-                    make_thumbnail(&service, &account, &file, None).await;
-                });
+            if matches!(put, Some(Put::Stored | Put::Had)) {
+                match &job.kind {
+                    // Its thumbnail is made once the file is kept and its flight
+                    // over, so a request of the page for the file is not held up by
+                    // it.
+                    JobKind::Media {
+                        source: MediaSource::Encrypted(file),
+                        generate: true,
+                        ..
+                    } => {
+                        let (service, account, file) =
+                            (service.clone(), account.to_owned(), file.clone());
+                        tokio::spawn(async move {
+                            make_thumbnail(&service, &account, &file, None).await;
+                        });
+                    }
+                    JobKind::Preview {
+                        url,
+                        encrypted_room,
+                        ..
+                    } => {
+                        let settings = service.settings();
+                        if settings.enabled
+                            && service.link_preview_allowed(
+                                account,
+                                job.room_id.as_str(),
+                                job.sender.as_str(),
+                                *encrypted_room,
+                            )
+                            && let Some(bytes) = body_for_plan
+                            && let Ok(answer) = serde_json::from_slice::<serde_json::Value>(&bytes)
+                            && let Some(plan) = preview_image_plan(url, &answer)
+                        {
+                            let base = Base {
+                                room_id: job.room_id.clone(),
+                                event_id: job.event_id.clone(),
+                                sender: job.sender.clone(),
+                                event_ts: job.event_ts,
+                                weight: job.weight,
+                            };
+                            let limit = settings.picture_limit.unwrap_or(u64::MAX);
+                            let source = MediaSource::Plain(plan.mxc);
+                            if let Some(size) = plan.thumbnail {
+                                thumbs.push(base.job(
+                                    Pool::Thumb,
+                                    source.clone(),
+                                    Some(size),
+                                    None,
+                                    limit,
+                                ));
+                                if thumbs.len() > QUEUE_KEPT {
+                                    let dropped = thumbs.remove(0);
+                                    if let Some(key) = dropped.preview_key() {
+                                        queued_previews.remove(key);
+                                    }
+                                }
+                            }
+                            if plan.full {
+                                full.push(base.job(
+                                    Pool::Full,
+                                    source,
+                                    None,
+                                    plan.declared_size,
+                                    limit,
+                                ));
+                                if full.len() > QUEUE_KEPT {
+                                    full.remove(0);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
+        Fetched::AlreadyKept => {}
         Fetched::TooLarge | Fetched::Refused => {
             service.record(homeserver, Outcome::Answered);
+            if let Some(key) = job.preview_key() {
+                refused_previews.note(key.to_owned());
+            }
         }
         Fetched::Strained(outcome) => {
             service.record(homeserver, outcome);
@@ -606,8 +910,14 @@ async fn finish(
                     full
                 };
                 queue.push(job);
+                return;
+            } else if let Some(key) = job.preview_key() {
+                refused_previews.note(key.to_owned());
             }
         }
+    }
+    if let Some(key) = job.preview_key() {
+        queued_previews.remove(key);
     }
 }
 
@@ -659,7 +969,7 @@ async fn message_heard(
         event_ts: u64::from(event.origin_server_ts.get()),
         weight,
     };
-    match &event.content.msgtype {
+    let mut jobs = match &event.content.msgtype {
         MessageType::Image(image) => {
             let info = image.info.as_deref();
             picture_jobs(
@@ -688,7 +998,28 @@ async fn message_heard(
             jobs
         }
         _ => Vec::new(),
+    };
+    let encrypted_room = match room.encryption_state() {
+        EncryptionState::NotEncrypted => Some(false),
+        EncryptionState::Encrypted => Some(true),
+        // Never ask the homeserver about links while encryption is unknown.
+        EncryptionState::Unknown => None,
+    };
+    if let Some(encrypted_room) = encrypted_room
+        && service.link_preview_allowed(
+            account,
+            room.room_id().as_str(),
+            event.sender.as_str(),
+            encrypted_room,
+        )
+    {
+        let day = preview_day(base.event_ts);
+        for url in urls_of_message(&event.content) {
+            let store_key = preview_store_key(&url, day);
+            jobs.push(base.preview_job(url, day, store_key, encrypted_room));
+        }
     }
+    jobs
 }
 
 /// The fetch a sticker someone else posted asks for.
@@ -932,12 +1263,33 @@ impl Base {
             sender: self.sender.clone(),
             event_ts: self.event_ts,
             weight: self.weight,
-            source,
-            thumbnail,
-            declared,
+            kind: JobKind::Media {
+                source,
+                thumbnail,
+                declared,
+                generate: false,
+            },
             limit,
             attempts: 0,
-            generate: false,
+        }
+    }
+
+    fn preview_job(&self, url: String, day: u64, store_key: String, encrypted_room: bool) -> Job {
+        Job {
+            pool: Pool::Thumb,
+            room_id: self.room_id.clone(),
+            event_id: self.event_id.clone(),
+            sender: self.sender.clone(),
+            event_ts: self.event_ts,
+            weight: self.weight,
+            kind: JobKind::Preview {
+                url,
+                day,
+                store_key,
+                encrypted_room,
+            },
+            limit: PREVIEW_JSON_LIMIT,
+            attempts: 0,
         }
     }
 }
@@ -978,7 +1330,9 @@ fn picture_jobs(
         declared,
         settings.picture_limit.unwrap_or(u64::MAX),
     );
-    file.generate = thumbnail_missing;
+    if let JobKind::Media { generate, .. } = &mut file.kind {
+        *generate = thumbnail_missing;
+    }
     jobs.push(file);
     jobs
 }
@@ -1306,6 +1660,26 @@ impl Active {
             .room_prefetch(self.user_id.as_str(), &room.room_id))
     }
 
+    /// A cached `/_matrix/client/v1/media/preview_url` response for `url` on
+    /// the UTC day of `ts`, waiting briefly if a pre-fetch of it is already in
+    /// flight.
+    pub(super) async fn prefetched_url_preview(
+        &self,
+        url: &str,
+        ts: u64,
+    ) -> Option<serde_json::Value> {
+        let service = self.prefetch.clone()?;
+        let account = self.user_id.to_string();
+        let store_key = preview_store_key(url, preview_day(ts));
+        let flight = preview_flight_key(&account, &store_key);
+        service.landed(&flight, FLIGHT_PATIENCE).await;
+        let store = service.store().clone();
+        let cached = blocking(move || store.get(&account, &store_key, &Format::File, now_ms()))
+            .await
+            .flatten()?;
+        serde_json::from_slice(&cached.body).ok()
+    }
+
     /// `prefetch.setRoomChoice`: `never` deletes what the room left.
     pub(super) async fn set_room_prefetch(
         &self,
@@ -1319,6 +1693,20 @@ impl Active {
         .await
         .map_err(|e| dirac_protocol::BackendError::internal(e.to_string()))?
         .map_err(dirac_protocol::BackendError::internal)?;
+        Ok(())
+    }
+
+    /// `prefetch.setLinkPreviews`.
+    pub(super) async fn set_link_previews(
+        &self,
+        p: dirac_protocol::prefetch::PrefetchLinkPreviews,
+    ) -> crate::error::Result<()> {
+        let service = self.prefetch_service()?;
+        let account = self.user_id.to_string();
+        tokio::task::spawn_blocking(move || service.set_link_previews(&account, p))
+            .await
+            .map_err(|e| dirac_protocol::BackendError::internal(e.to_string()))?
+            .map_err(dirac_protocol::BackendError::internal)?;
         Ok(())
     }
 }

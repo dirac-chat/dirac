@@ -19,7 +19,9 @@ use super::{
     thumbnail::start::Worker,
 };
 use crate::store_key::StoreKey;
-use dirac_protocol::prefetch::{PrefetchPause, PrefetchPool, PrefetchState, RoomPrefetch};
+use dirac_protocol::prefetch::{
+    PrefetchLinkPreviews, PrefetchPause, PrefetchPool, PrefetchState, RoomPrefetch,
+};
 
 #[cfg(test)]
 const GB: u64 = 1024 * 1024 * 1024;
@@ -74,12 +76,17 @@ pub struct Service {
     /// When it was last switched on, in milliseconds (`enabled_since`).
     enabled_since: std::sync::atomic::AtomicU64,
     choices: Mutex<HashMap<(String, String), RoomChoice>>,
+    /// Per-account link-preview policy, as the UI last reported it.
+    link_previews: Mutex<HashMap<String, PrefetchLinkPreviews>>,
+    /// Bumped whenever any account's link-preview policy changes.
+    link_previews_rev: watch::Sender<u64>,
     homeservers: Mutex<HashMap<String, Arc<Homeserver>>>,
     /// Bytes received per local hour (`meter::hour_key`), as recorded.
     hours: Mutex<HashMap<String, u64>>,
     /// The fetches under way, by `flight_key`: a request of the page for
     /// one waits for it instead of asking the homeserver again.
-    flying: Mutex<HashMap<String, watch::Receiver<bool>>>,
+    flying: Mutex<HashMap<String, (u64, watch::Receiver<bool>)>>,
+    next_flight: std::sync::atomic::AtomicU64,
     /// What starts a thumbnail worker (`thumbnail::run_as_worker`), where the
     /// host has one.
     worker: std::sync::OnceLock<Worker>,
@@ -108,12 +115,17 @@ const WORKERS_AT_ONCE: usize = 2;
 pub struct Flight {
     service: Arc<Service>,
     key: String,
+    id: u64,
     done: watch::Sender<bool>,
 }
 
 impl Drop for Flight {
     fn drop(&mut self) {
-        self.service.flying.lock().unwrap().remove(&self.key);
+        let mut flying = self.service.flying.lock().unwrap();
+        if flying.get(&self.key).is_some_and(|(id, _)| *id == self.id) {
+            flying.remove(&self.key);
+        }
+        drop(flying);
         self.done.send_replace(true);
     }
 }
@@ -130,6 +142,8 @@ pub fn flight_key(account: &str, mxc: &str, thumbnail: bool) -> String {
 const SETTINGS: &str = "settings";
 /// The name the time it was last switched on is kept under.
 const ENABLED_SINCE: &str = "enabledSince";
+/// Prefix of each account's stored link-preview policy.
+const LINK_PREVIEWS_PREFIX: &str = "linkPreviews:";
 /// How long hourly usage is kept: longer than the longest period.
 const KEEP_USAGE_DAYS: i64 = 40;
 
@@ -175,15 +189,19 @@ impl Service {
                 Some(((account, room), RoomChoice::parse(&choice)?))
             })
             .collect();
+        let link_previews = load_link_previews(&store)?;
         let hours = store.usage_by_hour()?.into_iter().collect();
         Ok(Arc::new(Self {
             store: Arc::new(store),
             settings: watch::channel(settings).0,
             enabled_since: enabled_since.into(),
             choices: Mutex::new(choices),
+            link_previews: Mutex::new(link_previews),
+            link_previews_rev: watch::channel(0).0,
             homeservers: Mutex::new(HashMap::new()),
             hours: Mutex::new(hours),
             flying: Mutex::new(HashMap::new()),
+            next_flight: std::sync::atomic::AtomicU64::new(1),
             worker: std::sync::OnceLock::new(),
             worker_unavailable: std::sync::atomic::AtomicBool::new(false),
             making: Semaphore::new(WORKERS_AT_ONCE),
@@ -297,6 +315,71 @@ impl Service {
         self.room_choice(account, room_id) == Some(RoomChoice::Never)
     }
 
+    /// What links `account` may ask the homeserver about. Defaults to off
+    /// until the UI reports the account's settings.
+    pub fn link_previews(&self, account: &str) -> PrefetchLinkPreviews {
+        self.link_previews
+            .lock()
+            .unwrap()
+            .get(account)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Whether `account` may ask the homeserver about a link sent by `sender`
+    /// in a room whose encryption is known to be `encrypted_room`.
+    pub fn link_preview_allowed(
+        &self,
+        account: &str,
+        room_id: &str,
+        sender: &str,
+        encrypted_room: bool,
+    ) -> bool {
+        let previews = self.link_previews.lock().unwrap();
+        let Some(policy) = previews.get(account) else {
+            return false;
+        };
+        let enabled = if encrypted_room {
+            policy.encrypted
+        } else {
+            policy.plain
+        };
+        enabled
+            && !policy.excluded_rooms.iter().any(|r| r == room_id)
+            && !policy.excluded_senders.iter().any(|u| u == sender)
+    }
+
+    /// Stores `account`'s link-preview policy and notifies workers.
+    pub fn set_link_previews(
+        &self,
+        account: &str,
+        previews: PrefetchLinkPreviews,
+    ) -> Result<(), String> {
+        if self
+            .link_previews
+            .lock()
+            .unwrap()
+            .get(account)
+            .is_some_and(|current| *current == previews)
+        {
+            return Ok(());
+        }
+        let text = serde_json::to_string(&previews).map_err(|e| e.to_string())?;
+        self.store
+            .set_setting(&format!("{LINK_PREVIEWS_PREFIX}{account}"), &text)?;
+        self.link_previews
+            .lock()
+            .unwrap()
+            .insert(account.to_owned(), previews);
+        self.link_previews_rev.send_modify(|rev| *rev += 1);
+        Ok(())
+    }
+
+    /// Follows changes to any account's link-preview policy.
+    pub fn watch_link_previews(&self) -> watch::Receiver<u64> {
+        self.link_previews_rev.subscribe()
+    }
+
     /// Stores a fetched file, unless its room was set to Never since the
     /// fetch began. `set_room_choice` notes the choice before it empties the
     /// room, so a file stored too late for that is seen here.
@@ -312,10 +395,17 @@ impl Service {
     /// Marks a fetch under way until the flight is dropped.
     pub fn fly(self: &Arc<Self>, key: String) -> Flight {
         let (done, landed) = watch::channel(false);
-        self.flying.lock().unwrap().insert(key.clone(), landed);
+        let id = self
+            .next_flight
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.flying
+            .lock()
+            .unwrap()
+            .insert(key.clone(), (id, landed));
         Flight {
             service: self.clone(),
             key,
+            id,
             done,
         }
     }
@@ -327,10 +417,14 @@ impl Service {
             return None;
         }
         let (done, landed) = watch::channel(false);
-        flying.insert(key.clone(), landed);
+        let id = self
+            .next_flight
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        flying.insert(key.clone(), (id, landed));
         Some(Flight {
             service: self.clone(),
             key,
+            id,
             done,
         })
     }
@@ -338,7 +432,12 @@ impl Service {
     /// Waits up to `patience` for a fetch under way of `key` to end; at once
     /// when there is none.
     pub async fn landed(&self, key: &str, patience: Duration) {
-        let flight = self.flying.lock().unwrap().get(key).cloned();
+        let flight = self
+            .flying
+            .lock()
+            .unwrap()
+            .get(key)
+            .map(|(_, rx)| rx.clone());
         if let Some(mut landed) = flight {
             let _ = tokio::time::timeout(patience, landed.wait_for(|done| *done)).await;
         }
@@ -362,6 +461,10 @@ impl Service {
                 kept.insert((account, room), choice);
             }
         }
+        drop(kept);
+        let reloaded = load_link_previews(&self.store)?;
+        *self.link_previews.lock().unwrap() = reloaded;
+        self.link_previews_rev.send_modify(|rev| *rev += 1);
         Ok(())
     }
 
@@ -524,6 +627,18 @@ impl Service {
         };
         self.set_room_choice(account, room_id, choice)
     }
+}
+
+fn load_link_previews(store: &Store) -> Result<HashMap<String, PrefetchLinkPreviews>, String> {
+    Ok(store
+        .settings_with_prefix(LINK_PREVIEWS_PREFIX)?
+        .into_iter()
+        .filter_map(|(name, value)| {
+            let account = name.strip_prefix(LINK_PREVIEWS_PREFIX)?.to_owned();
+            let parsed = serde_json::from_str::<PrefetchLinkPreviews>(&value).ok()?;
+            Some((account, parsed))
+        })
+        .collect())
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -704,6 +819,56 @@ mod tests {
         );
         service.set_room_choice("@a:x", "!r:x", None).unwrap();
         assert_eq!(service.keep(&meta, b"x", 3).unwrap(), Put::Stored);
+        drop(service);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn link_previews_default_off_persist_and_forget_with_account() {
+        let dir = dir();
+        let key = StoreKey::generate().unwrap();
+        let service = Service::open_for_tests(&dir, &key).unwrap();
+        assert_eq!(
+            service.link_previews("@a:x"),
+            PrefetchLinkPreviews::default()
+        );
+        assert!(!service.link_preview_allowed("@a:x", "!r:x", "@b:x", false));
+        assert!(!service.link_preview_allowed("@a:x", "!r:x", "@b:x", true));
+
+        let chosen = PrefetchLinkPreviews {
+            plain: true,
+            encrypted: false,
+            excluded_rooms: vec!["!muted-media:x".into()],
+            excluded_senders: vec!["@filtered:x".into()],
+        };
+        let mut watch = service.watch_link_previews();
+        service.set_link_previews("@a:x", chosen.clone()).unwrap();
+        assert!(watch.has_changed().unwrap());
+        watch.borrow_and_update();
+        service.set_link_previews("@a:x", chosen.clone()).unwrap();
+        assert!(!watch.has_changed().unwrap(), "unchanged policy is quiet");
+
+        assert!(service.link_preview_allowed("@a:x", "!r:x", "@b:x", false));
+        assert!(!service.link_preview_allowed("@a:x", "!r:x", "@b:x", true));
+        assert!(!service.link_preview_allowed("@a:x", "!muted-media:x", "@b:x", false));
+        assert!(!service.link_preview_allowed("@a:x", "!r:x", "@filtered:x", false));
+        drop(service);
+
+        let service = Service::open_for_tests(&dir, &key).unwrap();
+        assert_eq!(service.link_previews("@a:x"), chosen);
+        service.note_slot("slot-a", "@a:x");
+        service.forget_slot("slot-a").unwrap();
+        assert_eq!(
+            service.link_previews("@a:x"),
+            PrefetchLinkPreviews::default()
+        );
+        drop(service);
+
+        let service = Service::open_for_tests(&dir, &key).unwrap();
+        assert_eq!(
+            service.link_previews("@a:x"),
+            PrefetchLinkPreviews::default()
+        );
         drop(service);
         std::fs::remove_dir_all(&dir).unwrap();
     }

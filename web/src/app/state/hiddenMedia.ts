@@ -87,6 +87,13 @@ export const HIDE_USER_MEDIA_TITLE =
   'Settings → Account → Hidden Media Users.';
 export const UNHIDE_USER_MEDIA_TITLE = "Stop blurring this user's media and link previews.";
 
+/**
+ * An account's hidden-media set as stored on this device, read without
+ * building its atom: for an account that is signed in but not shown.
+ */
+export const storedHiddenMedia = (userId: string): Set<string> =>
+  new Set(getLocalStorageItem<string[]>(`${HIDDEN_MEDIA}${userId}`, []));
+
 export const makeHiddenMediaAtom = (userId: string): HiddenMediaAtom => {
   const storeKey = `${HIDDEN_MEDIA}${userId}`;
 

@@ -1723,3 +1723,629 @@ async fn the_pages_slow_requests_do_not_hold_the_prefetch() {
     );
     drop(proxy);
 }
+
+/// Pictures of link previews are fetched ahead at the sizes the cards read,
+/// served from the same cache without hitting the homeserver again, honor
+/// plain/encrypted/excluded-room/excluded-sender settings and never ask about
+/// spoilered, `matrix.to`, X/Twitter, or quoted links; redactions remove both
+/// the preview and its pictures, and 429 backoff is honored.
+#[tokio::test(flavor = "multi_thread")]
+async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
+    use dirac_protocol::prefetch::PrefetchLinkPreviews;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= PREFETCH_ACCOUNTS.end,
+        "this test needs accounts {PREFETCH_ACCOUNTS:?}"
+    );
+    let sender_dir = data_dir("prefetch-links-sender");
+    let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender = login(
+        &mut sender_ui,
+        &homeserver,
+        &accounts[PREFETCH_ACCOUNTS.start + 3],
+    )
+    .await;
+
+    // Upload real PNGs to the homeserver so the mock preview_url endpoint can
+    // point `og:image` at real `mxc://` URLs that the homeserver thumbnails
+    // and serves normally.
+    let article_mxc = upload(
+        &mut sender_ui,
+        &sender_host,
+        &sender,
+        "lp-article",
+        png(640, 480, 11),
+    )
+    .await;
+    let image_only_mxc = upload(
+        &mut sender_ui,
+        &sender_host,
+        &sender,
+        "lp-direct",
+        png(512, 384, 12),
+    )
+    .await;
+    let video_poster_mxc = upload(
+        &mut sender_ui,
+        &sender_host,
+        &sender,
+        "lp-poster",
+        png(1600, 900, 13),
+    )
+    .await;
+    let enc_mxc = upload(
+        &mut sender_ui,
+        &sender_host,
+        &sender,
+        "lp-enc",
+        png(400, 300, 14),
+    )
+    .await;
+    let retry_mxc = upload(
+        &mut sender_ui,
+        &sender_host,
+        &sender,
+        "lp-retry",
+        png(320, 240, 15),
+    )
+    .await;
+
+    let article_url = "https://example.org/story/alpha";
+    let image_only_url = "https://example.org/pic/direct.png";
+    let video_url = "https://example.org/watch/clip";
+    let enc_url = "https://example.org/secret/doc";
+    let forbidden_default_url = "https://example.org/never/default-off";
+    let forbidden_enc_url = "https://example.org/never/enc-off";
+    let forbidden_room_url = "https://example.org/never/room-excluded";
+    let forbidden_sender_url = "https://example.org/never/sender-excluded";
+    let forbidden_spoiler_url = "https://example.org/never/spoilered";
+    let forbidden_quoted_url = "https://example.org/never/quoted";
+    let retry_url = "https://example.org/rate-limited/one";
+
+    let previews: HashMap<String, Value> = HashMap::from([
+        (
+            article_url.to_owned(),
+            json!({
+                "og:title": "Alpha Story",
+                "og:description": "A regular article card",
+                "og:image": article_mxc,
+                "og:image:type": "image/png",
+                "og:image:width": 640,
+                "og:image:height": 480,
+            }),
+        ),
+        (
+            image_only_url.to_owned(),
+            json!({
+                "og:image": image_only_mxc,
+                "og:image:type": "image/png",
+                "og:image:width": 512,
+                "og:image:height": 384,
+            }),
+        ),
+        (
+            video_url.to_owned(),
+            json!({
+                "og:title": "Clip",
+                "og:video": "https://example.org/watch/clip.mp4",
+                "og:video:type": "video/mp4",
+                "og:image": video_poster_mxc,
+                "og:image:type": "image/png",
+                "og:image:width": 1600,
+                "og:image:height": 900,
+            }),
+        ),
+        (
+            enc_url.to_owned(),
+            json!({
+                "og:title": "Encrypted link",
+                "og:image": enc_mxc,
+                "og:image:type": "image/png",
+                "og:image:width": 400,
+                "og:image:height": 300,
+            }),
+        ),
+        (
+            retry_url.to_owned(),
+            json!({
+                "og:title": "After 429",
+                "og:image": retry_mxc,
+                "og:image:type": "image/png",
+                "og:image:width": 320,
+                "og:image:height": 240,
+            }),
+        ),
+    ]);
+
+    let preview_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+    let media_hits = Arc::new(AtomicUsize::new(0));
+    let retry_attempts = Arc::new(AtomicUsize::new(0));
+    let proxy = {
+        let previews = Arc::new(previews);
+        let preview_hits = preview_hits.clone();
+        let media_hits = media_hits.clone();
+        let retry_attempts = retry_attempts.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.path.ends_with("/preview_url") {
+                let target = url::form_urlencoded::parse(seen.query.as_bytes())
+                    .find(|(k, _)| k == "url")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default();
+                preview_hits.lock().unwrap().push(target.clone());
+                if target == retry_url && retry_attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return Verdict::AnswerWith(
+                        429,
+                        vec![("Retry-After", "1".to_owned())],
+                        json!({
+                            "errcode": "M_LIMIT_EXCEEDED",
+                            "error": "slow down",
+                            "retry_after_ms": 1000,
+                        }),
+                    );
+                }
+                if let Some(body) = previews.get(&target) {
+                    return Verdict::Answer(200, body.clone());
+                }
+                return Verdict::Answer(200, json!({}));
+            }
+            if seen.path.contains("/media/") {
+                media_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+
+    let dir = data_dir("prefetch-links");
+    let (backend, _host, service) = start_prefetching(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[PREFETCH_ACCOUNTS.start + 4]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+
+    let plain_room = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({ "name": "Links Plain" }),
+    )
+    .await;
+    let excluded_room = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({ "name": "Links AutoLoad Off" }),
+    )
+    .await;
+    let secret_room = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({
+            "name": "Links Secret",
+            "initial_state": [{
+                "type": "m.room.encryption", "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    let sender_plain_tl = sender_ui
+        .subscribe::<p::Timeline>(Some(&sender), live_timeline(&plain_room))
+        .await;
+    let sender_secret_tl = sender_ui
+        .subscribe::<p::Timeline>(Some(&sender), live_timeline(&secret_room))
+        .await;
+
+    // 1. Default policy is off: nothing asks `/preview_url`.
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &plain_room,
+                json!({ "msgtype": "m.text", "body": format!("off {forbidden_default_url}") }),
+            ),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        preview_hits.lock().unwrap().is_empty(),
+        "default link-preview policy must never ask the homeserver"
+    );
+
+    // 2. Enable plain previews only, with `excluded_room` excluded.
+    ui.request::<p::PrefetchSetLinkPreviews>(
+        Some(&me),
+        PrefetchLinkPreviews {
+            plain: true,
+            encrypted: false,
+            excluded_rooms: vec![excluded_room.clone()],
+            excluded_senders: vec![],
+        },
+    )
+    .await;
+
+    // Forbidden links: encrypted room while encrypted=false, excluded room,
+    // spoilered link, matrix.to link, X/Twitter link, and quoted link.
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &secret_room,
+                json!({ "msgtype": "m.text", "body": format!("enc {forbidden_enc_url}") }),
+            ),
+        )
+        .await;
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &excluded_room,
+                json!({ "msgtype": "m.text", "body": format!("ex {forbidden_room_url}") }),
+            ),
+        )
+        .await;
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &plain_room,
+                json!({
+                    "msgtype": "m.text",
+                    "body": format!(
+                        "> <@someone:example.org> {forbidden_quoted_url}\n\n\
+                         spoiler {forbidden_spoiler_url} \
+                         https://matrix.to/#/#room:example.org \
+                         https://x.com/alice/status/42"
+                    ),
+                    "format": "org.matrix.custom.html",
+                    "formatted_body": format!(
+                        "<mx-reply><blockquote>{forbidden_quoted_url}</blockquote></mx-reply>\
+                         spoiler <span data-mx-spoiler>{forbidden_spoiler_url}</span> \
+                         https://matrix.to/#/#room:example.org \
+                         https://x.com/alice/status/42"
+                    ),
+                }),
+            ),
+        )
+        .await;
+    // Wait until the sync has delivered those events, then verify zero lookups.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(
+        preview_hits.lock().unwrap().is_empty(),
+        "disallowed/encrypted/spoiler/matrix.to/twitter/quoted links must not be fetched: {:?}",
+        *preview_hits.lock().unwrap()
+    );
+
+    // 3. Regular article card, direct image link, video poster, plus a repeat
+    //    of the article link (which must be deduplicated).
+    let used_before = service.used(Period::Hour);
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &plain_room,
+                json!({
+                    "msgtype": "m.text",
+                    "body": format!("read {article_url} and see {image_only_url} and {video_url}"),
+                }),
+            ),
+        )
+        .await;
+    let article_item_id = sender_ui
+        .wait(sender_plain_tl, "article message sent", |r| {
+            r.list
+                .iter()
+                .find(|item| {
+                    item["body"]["content"]["body"]
+                        .as_str()
+                        .is_some_and(|b| b.contains(article_url))
+                        && item["eventId"].is_string()
+                })
+                .and_then(|item| item["id"].as_str().map(str::to_owned))
+        })
+        .await;
+    let card_thumb = Format::Thumbnail {
+        crop: false,
+        width: 256,
+        height: 256,
+    };
+    let poster_thumb = Format::Thumbnail {
+        crop: false,
+        width: 1280,
+        height: 1280,
+    };
+    until_stored("article card 256x256 thumbnail", || {
+        stored(&service, &me, &article_mxc, &card_thumb)
+    })
+    .await;
+    until_stored("article card full image", || {
+        stored(&service, &me, &article_mxc, &Format::File)
+    })
+    .await;
+    until_stored("direct image-only link full image", || {
+        stored(&service, &me, &image_only_mxc, &Format::File)
+    })
+    .await;
+    until_stored("video preview 1280x1280 poster", || {
+        stored(&service, &me, &video_poster_mxc, &poster_thumb)
+    })
+    .await;
+    assert!(
+        !stored(&service, &me, &image_only_mxc, &card_thumb),
+        "image-only link reads Format::File directly, no extra 256x256 thumbnail"
+    );
+    assert!(
+        service.used(Period::Hour) > used_before,
+        "preview JSON and images count against the network meter"
+    );
+
+    // Repeat the article link: must NOT ask `/preview_url` again.
+    let hits_before_repeat = preview_hits.lock().unwrap().len();
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &plain_room,
+                json!({ "msgtype": "m.text", "body": format!("again {article_url}") }),
+            ),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        preview_hits.lock().unwrap().len(),
+        hits_before_repeat,
+        "duplicate link on the same day must not re-query /preview_url"
+    );
+
+    // 4. Open the room and read the exact preview_url + media requests the cards
+    //    issue: ZERO requests may reach the homeserver.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let day = (now_ms / (24 * 60 * 60 * 1000)) * (24 * 60 * 60 * 1000);
+    let preview_hits_before_open = preview_hits.lock().unwrap().len();
+    let media_hits_before_open = media_hits.load(Ordering::Relaxed);
+
+    for (u, expected_title) in [
+        (article_url, Some("Alpha Story")),
+        (image_only_url, None),
+        (video_url, Some("Clip")),
+    ] {
+        let answer = ui
+            .request::<p::RawRequest>(
+                Some(&me),
+                RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: "/_matrix/client/v1/media/preview_url".to_owned(),
+                    query: Some(vec![
+                        ("url".to_owned(), u.to_owned()),
+                        ("ts".to_owned(), day.to_string()),
+                    ]),
+                    body: None,
+                },
+            )
+            .await;
+        assert_eq!(answer["og:title"].as_str(), expected_title);
+    }
+
+    // Exact card media reads: 256x256 scale + File for article, File for
+    // image-only, 1280x1280 scale for video poster.
+    let card_req = MediaRequestParameters {
+        source: MediaSource::Plain(article_mxc.as_str().into()),
+        format: MediaFormat::Thumbnail(matrix_sdk::media::MediaThumbnailSettings::new(
+            256u32.into(),
+            256u32.into(),
+        )),
+    };
+    let card_bytes = backend.media_content(&me, &card_req).await.unwrap();
+    assert!(!card_bytes.is_empty());
+
+    let article_full = backend
+        .media_content(
+            &me,
+            &MediaRequestParameters {
+                source: MediaSource::Plain(article_mxc.as_str().into()),
+                format: MediaFormat::File,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(article_full, png(640, 480, 11));
+
+    let direct_full = backend
+        .media_content(
+            &me,
+            &MediaRequestParameters {
+                source: MediaSource::Plain(image_only_mxc.as_str().into()),
+                format: MediaFormat::File,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(direct_full, png(512, 384, 12));
+
+    let poster_bytes = backend
+        .media_content(
+            &me,
+            &MediaRequestParameters {
+                source: MediaSource::Plain(video_poster_mxc.as_str().into()),
+                format: MediaFormat::Thumbnail(matrix_sdk::media::MediaThumbnailSettings::new(
+                    1280u32.into(),
+                    1280u32.into(),
+                )),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!poster_bytes.is_empty());
+
+    assert_eq!(
+        preview_hits.lock().unwrap().len(),
+        preview_hits_before_open,
+        "opening the room must serve all 3 /preview_url JSONs from cache"
+    );
+    assert_eq!(
+        media_hits.load(Ordering::Relaxed),
+        media_hits_before_open,
+        "opening the room must serve all 4 preview images from cache"
+    );
+
+    // 5. Excluded sender: never queried even when plain=true.
+    ui.request::<p::PrefetchSetLinkPreviews>(
+        Some(&me),
+        PrefetchLinkPreviews {
+            plain: true,
+            encrypted: false,
+            excluded_rooms: vec![],
+            excluded_senders: vec![sender.clone()],
+        },
+    )
+    .await;
+    let hits_before_filtered = preview_hits.lock().unwrap().len();
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &plain_room,
+                json!({ "msgtype": "m.text", "body": format!("filtered {forbidden_sender_url}") }),
+            ),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        preview_hits.lock().unwrap().len(),
+        hits_before_filtered,
+        "excluded sender must not trigger /preview_url"
+    );
+
+    // 6. Encrypted previews enabled: link in encrypted room IS pre-fetched and
+    //    served from cache with zero extra hits.
+    ui.request::<p::PrefetchSetLinkPreviews>(
+        Some(&me),
+        PrefetchLinkPreviews {
+            plain: true,
+            encrypted: true,
+            excluded_rooms: vec![],
+            excluded_senders: vec![],
+        },
+    )
+    .await;
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &secret_room,
+                json!({ "msgtype": "m.text", "body": format!("secret {enc_url}") }),
+            ),
+        )
+        .await;
+    sender_ui
+        .wait(sender_secret_tl, "encrypted link sent", |r| {
+            r.list
+                .iter()
+                .any(|item| {
+                    item["body"]["content"]["body"]
+                        .as_str()
+                        .is_some_and(|b| b.contains(enc_url))
+                        && item["eventId"].is_string()
+                })
+                .then_some(())
+        })
+        .await;
+    until_stored("encrypted room preview 256x256 thumbnail", || {
+        stored(&service, &me, &enc_mxc, &card_thumb)
+    })
+    .await;
+    let enc_preview_hits = preview_hits.lock().unwrap().len();
+    let enc_media_hits = media_hits.load(Ordering::Relaxed);
+    let enc_answer = ui
+        .request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: "/_matrix/client/v1/media/preview_url".to_owned(),
+                query: Some(vec![
+                    ("url".to_owned(), enc_url.to_owned()),
+                    ("ts".to_owned(), day.to_string()),
+                ]),
+                body: None,
+            },
+        )
+        .await;
+    assert_eq!(enc_answer["og:title"], "Encrypted link");
+    let enc_thumb = backend
+        .media_content(
+            &me,
+            &MediaRequestParameters {
+                source: MediaSource::Plain(enc_mxc.as_str().into()),
+                format: MediaFormat::Thumbnail(matrix_sdk::media::MediaThumbnailSettings::new(
+                    256u32.into(),
+                    256u32.into(),
+                )),
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!enc_thumb.is_empty());
+    assert_eq!(preview_hits.lock().unwrap().len(), enc_preview_hits);
+    assert_eq!(media_hits.load(Ordering::Relaxed), enc_media_hits);
+
+    // 7. 429 Retry-After on `/preview_url`: backs off and succeeds on retry.
+    sender_ui
+        .request::<p::TimelineSend>(
+            Some(&sender),
+            send(
+                &plain_room,
+                json!({ "msgtype": "m.text", "body": format!("retry {retry_url}") }),
+            ),
+        )
+        .await;
+    until_stored("preview after 429 retry", || {
+        stored(&service, &me, &retry_mxc, &card_thumb)
+    })
+    .await;
+    assert_eq!(retry_attempts.load(Ordering::Relaxed), 2);
+
+    // 8. Redaction removes the preview JSON and all of its pictures.
+    sender_ui
+        .request::<p::TimelineRedact>(
+            Some(&sender),
+            RedactParams {
+                room_id: plain_room.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id: article_item_id,
+                reason: None,
+            },
+        )
+        .await;
+    until_stored("redacted link preview images removed", || {
+        !stored(&service, &me, &article_mxc, &card_thumb)
+            && !stored(&service, &me, &article_mxc, &Format::File)
+            && !stored(&service, &me, &image_only_mxc, &Format::File)
+            && !stored(&service, &me, &video_poster_mxc, &poster_thumb)
+    })
+    .await;
+
+    let total_previews = preview_hits.lock().unwrap().len();
+    let total_media = media_hits.load(Ordering::Relaxed);
+    eprintln!(
+        "MEASURE link previews: {total_previews} /preview_url calls (incl 1 retry), {total_media} media calls"
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(proxy);
+}

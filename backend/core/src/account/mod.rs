@@ -42,6 +42,8 @@ mod notifications;
 mod placement;
 #[cfg(not(target_family = "wasm"))]
 mod prefetch;
+#[cfg(not(target_family = "wasm"))]
+mod prefetch_links;
 mod presence;
 pub use presence::set_in_background;
 pub use stall::came_back;
@@ -2210,10 +2212,18 @@ impl Inner {
                     self.bound(bound).await?.set_room_prefetch(p).await?
                 ))
             }
+            #[cfg(not(target_family = "wasm"))]
+            Request::PrefetchSetLinkPreviews(p) => {
+                op!(reply::<dirac_protocol::PrefetchSetLinkPreviews>(
+                    self.bound(bound).await?.set_link_previews(p).await?
+                ))
+            }
             #[cfg(target_family = "wasm")]
-            Request::PrefetchRoomChoice(_) | Request::PrefetchSetRoomChoice(_) => op!(Err(
-                BackendError::unsupported("the web app does not pre-fetch media")
-            )),
+            Request::PrefetchRoomChoice(_)
+            | Request::PrefetchSetRoomChoice(_)
+            | Request::PrefetchSetLinkPreviews(_) => op!(Err(BackendError::unsupported(
+                "the web app does not pre-fetch media"
+            ))),
             Request::RoomForget(p) => {
                 op!(reply::<RoomForget>(
                     self.bound(bound).await?.forget(p).await?

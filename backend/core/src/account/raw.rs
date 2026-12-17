@@ -262,6 +262,24 @@ impl Active {
         }
         let method = Method::from_bytes(params.method.to_ascii_uppercase().as_bytes())
             .map_err(|_| BackendError::bad_request(format!("unknown method {}", params.method)))?;
+        // A link preview already fetched ahead is answered from the pre-fetch
+        // store without asking the homeserver again.
+        #[cfg(not(target_family = "wasm"))]
+        if method == Method::GET
+            && super::prefetch_links::is_preview_url_path(&params.path)
+            && let Some(query) = params.query.as_deref()
+            && let Some(url) = query
+                .iter()
+                .find(|(k, _)| k == "url")
+                .map(|(_, v)| v.as_str())
+            && let Some(ts) = query
+                .iter()
+                .find(|(k, _)| k == "ts")
+                .and_then(|(_, v)| v.parse::<u64>().ok())
+            && let Some(cached) = self.prefetched_url_preview(url, ts).await
+        {
+            return Ok(cached);
+        }
         let upgraded = (method == Method::POST)
             .then(|| upgraded_room(&params.path))
             .flatten();
