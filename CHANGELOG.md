@@ -7,6 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Spaces pinned to the rail are now kept in your account, so they are pinned on every device. Spaces you had already pinned on a device are added to the account's.
 - On phones, the drawer of the + at the end of the rail no longer lists Add Account among the things you add to the selected account: those now stand together in a card, and Add Account is a button of its own below it.
 - The loading screen has a new layout: the logo, the name and the spinner stand together in the center, and nothing is left at the bottom. The screens that say why Dirac or an account could not start have the same layout.
+- On the share screen, choosing another account no longer makes an account's picture disappear and load again.
 
 ## [v2.0.0-alpha.9] - 2026-12-17
 

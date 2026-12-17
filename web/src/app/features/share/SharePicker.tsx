@@ -272,6 +272,7 @@ export function SharePicker({
   const mobile = screenSize === ScreenSize.Mobile;
   const open = useAccount();
   const openSignIn = useSignIn();
+  const openClient = useMediaClient();
   const streamed = useStreamItems('accounts', {}, undefined);
   const accounts = useMemo(() => loggedInAccounts(streamed), [streamed]);
   const busy = placing !== undefined;
@@ -305,7 +306,10 @@ export function SharePicker({
     onSelectRoom(roomId, isSpace, target);
   };
 
-  const header = (
+  // Drawn within the chosen account's scope (`AccountScope`), and bound to
+  // the open one all the same: what it shows does not change with the choice,
+  // so no picture in it is fetched again through another account.
+  const headerContent = (
     <>
       {accounts.length > 1 && (
         <ShareAccounts
@@ -330,6 +334,13 @@ export function SharePicker({
       )}
       <SharePreview share={share} />
     </>
+  );
+  const header = (
+    <MediaClientProvider value={openClient}>
+      <AccountProvider account={open} signIn={openSignIn}>
+        {headerContent}
+      </AccountProvider>
+    </MediaClientProvider>
   );
 
   const busyCover = busy && (

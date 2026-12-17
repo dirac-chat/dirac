@@ -9,7 +9,7 @@
 //   show a file icon with the name; no broken-image mark anywhere;
 // - choosing the other account lists its rooms and DMs, not the open
 //   one's, and a search typed stays and searches the account chosen, back
-//   and forth;
+//   and forth, with the accounts' pictures on the screen all the while;
 // - dismissing leaves the app where it was, in the account it was in;
 // - picking a room of the other account opens it there with the files and
 //   the text staged in its composer, a draft that was there kept; a share
@@ -27,7 +27,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
+import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -61,6 +61,12 @@ const seed = async () => {
   await other.put(`/profile/${encodeURIComponent(other.userId)}/displayname`, {
     displayname: OTHER_NAME,
   });
+  const givePicture = async (who, color) =>
+    who.put(`/profile/${encodeURIComponent(who.userId)}/avatar_url`, {
+      avatar_url: await who.upload(png(128, color)),
+    });
+  await givePicture(me, [200, 90, 60]);
+  await givePicture(other, [60, 120, 200]);
   const quay = await me.createRoom({ name: QUAY, preset: 'private_chat' });
   const harbor = await other.createRoom({ name: HARBOR, preset: 'private_chat' });
   const dm = await other.createRoom({
@@ -306,6 +312,29 @@ const run = async (page) => {
   // Each account's own rooms, and a search that stays across a change.
   await eventually(async () => (await list()).some((name) => name.includes(QUAY)), PATIENCE);
   assert.ok(!(await list()).some((name) => name.includes(HARBOR)), 'the other account’s room');
+  // Both accounts' pictures are drawn, and from here on in every frame.
+  await page.waitForFunction(
+    () => {
+      const missing = () =>
+        [...document.querySelectorAll('[data-testid="share-account"]')]
+          .filter((one) => !(one.querySelector('img')?.naturalWidth > 0))
+          .map((one) => one.getAttribute('aria-label'));
+      if (document.querySelectorAll('[data-testid="share-account"] img').length < 2) return false;
+      if (missing().length) return false;
+      const watch = { on: true, frames: 0, missing: [] };
+      Object.assign(window, { sharePictures: watch });
+      const look = () => {
+        if (!watch.on) return;
+        watch.frames += 1;
+        watch.missing.push(...missing());
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+      return true;
+    },
+    null,
+    PATIENCE
+  );
   await radio(other.userId).click();
   assert.equal(await radio(other.userId).getAttribute('aria-checked'), 'true');
   assert.equal(await radio(me.userId).getAttribute('aria-checked'), 'false');
@@ -327,6 +356,14 @@ const run = async (page) => {
   console.log(
     'CASE each account lists its own rooms and DMs, a search stays, back and forth: pass'
   );
+  const pictures = await page.evaluate(() => {
+    const watch = Reflect.get(window, 'sharePictures');
+    watch.on = false;
+    return watch;
+  });
+  assert.ok(pictures.frames > 10, `frames watched: ${pictures.frames}`);
+  assert.deepEqual(pictures.missing, [], 'an account’s picture went while the choice changed');
+  console.log(`CASE the accounts' pictures stay in all ${pictures.frames} frames: pass`);
 
   // Dismissed: where it was, in the account it was in.
   await page.getByRole('button', { name: 'Close' }).click();
