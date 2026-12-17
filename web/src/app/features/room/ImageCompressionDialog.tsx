@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Box, Button, Chip, Icon, Icons, Input, Line, Spinner, Text, color, config } from 'folds';
 
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
-import { useObjectURL } from '../../hooks/useObjectURL';
+import { FilePreviewTile } from '../../components/file-preview/FilePreviewTile';
 import { bytesToSize } from '../../utils/common';
 import { getFileName } from '../../utils/fileName';
 import { TUploadItem } from '../../state/room/roomInputDrafts';
@@ -112,7 +112,6 @@ export function ImageCompressionDialog({
   const comp = item.compression!;
   const { category } = comp;
   const typeLabel = CATEGORY_DISPLAY_NAME[category].toLowerCase();
-  const previewUrl = useObjectURL(comp.originalBlob);
 
   // Payload PNGs keep their format and carry their text chunks across.
   const preserve = comp.classification.preserveMetadata === true;
@@ -216,19 +215,7 @@ export function ImageCompressionDialog({
         </Box>
 
         <Box gap="300" alignItems="Center">
-          {previewUrl && (
-            <img
-              src={previewUrl}
-              alt={getFileName(item.originalFile)}
-              style={{
-                width: 72,
-                height: 72,
-                objectFit: 'cover',
-                borderRadius: config.radii.R300,
-                background: color.SurfaceVariant.Container,
-              }}
-            />
-          )}
+          <FilePreviewTile file={comp.originalBlob} testId="compression-preview" />
           <Box grow="Yes" direction="Column" gap="100">
             <Text size="T300" truncate>
               <b>{getFileName(item.originalFile)}</b>

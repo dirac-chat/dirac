@@ -8,6 +8,8 @@ type FilePreviewTileProps = {
   file: File;
   /** The side of the square, in pixels. */
   size?: number;
+  /** The test ID of the square. */
+  testId?: string;
 };
 
 /**
@@ -15,7 +17,11 @@ type FilePreviewTileProps = {
  * quiet placeholder while either is being made, or else its icon and name.
  * Never the webview's broken-image mark.
  */
-export function FilePreviewTile({ file, size = 72 }: FilePreviewTileProps) {
+export function FilePreviewTile({
+  file,
+  size = 72,
+  testId = 'share-preview-tile',
+}: FilePreviewTileProps) {
   const { preview, onError } = useFilePreview(file);
   const video = kindFromType(file.type) === 'video';
   const frame: React.CSSProperties = {
@@ -31,7 +37,7 @@ export function FilePreviewTile({ file, size = 72 }: FilePreviewTileProps) {
 
   if (preview.state === 'image') {
     return (
-      <div style={frame} data-testid="share-preview-tile" data-preview="image">
+      <div style={frame} data-testid={testId} data-preview="image">
         <img
           src={preview.url}
           alt={file.name}
@@ -66,7 +72,7 @@ export function FilePreviewTile({ file, size = 72 }: FilePreviewTileProps) {
         alignItems="Center"
         justifyContent="Center"
         style={frame}
-        data-testid="share-preview-tile"
+        data-testid={testId}
         data-preview="loading"
       >
         <Icon size="200" src={getFileTypeIcon(Icons, file.type)} style={{ opacity: 0.35 }} />
@@ -83,7 +89,7 @@ export function FilePreviewTile({ file, size = 72 }: FilePreviewTileProps) {
       justifyContent="Center"
       gap="100"
       style={{ ...frame, padding: config.space.S100 }}
-      data-testid="share-preview-tile"
+      data-testid={testId}
       data-preview="file"
     >
       <Icon size="200" src={getFileTypeIcon(Icons, video ? 'video' : file.type)} />
