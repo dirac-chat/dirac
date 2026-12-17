@@ -3365,6 +3365,47 @@ async fn a_room_shown_while_a_sync_is_taken_in_is_pending() {
     held.commit();
 }
 
+/// A room not counted yet that a list showed from the SDK's counts keeps
+/// what it showed while the next sync is taken in: it never goes to nothing
+/// in between (a fresh sign-in's list on Continuwuity showed a room's 100
+/// messages and its mention, then nothing, while its syncs came in). A read
+/// the next settled sync brings shows at once.
+#[tokio::test]
+async fn a_room_shown_before_it_is_counted_keeps_its_counts_while_a_sync_is_taken_in() {
+    let mut lab = Lab::new().await;
+    let mut events: Vec<Value> = (0..3).map(|i| lab.message(&format!("$m{i}"))).collect();
+    events.push(lab.mention("$ping"));
+    lab.sync(events, (4, 1)).await;
+    let shown = |lab: &Lab| {
+        let (book, room, rules) = (lab.book.clone(), lab.room(), lab.rules.clone());
+        async move {
+            let counting =
+                tokio::time::timeout(Duration::from_millis(500), book.shown(&room, &rules))
+                    .await
+                    .expect("shown without waiting for the sync");
+            super::as_unread(&rules, &room, &counting)
+        }
+    };
+    let before = shown(&lab).await;
+    assert!(before.messages >= 4 && before.mentions >= 1, "{before:?}");
+    assert!(lab.book.published(&lab.room_id).is_none());
+
+    let held = lab.client.applying_sync().await;
+    assert_eq!(shown(&lab).await, before, "gone while a sync was taken in");
+    held.commit();
+
+    let receipt = lab.receipt("$ping", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    let read = shown(&lab).await;
+    assert!(
+        read.messages == 0 && read.mentions == 0 && !read.dot,
+        "{read:?}"
+    );
+    let held = lab.client.applying_sync().await;
+    assert_eq!(shown(&lab).await, read);
+    held.commit();
+}
+
 /// The account's name in the room is the display name of its member event
 /// there: a message that says it counts as a mention.
 #[tokio::test]

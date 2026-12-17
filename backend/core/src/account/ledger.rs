@@ -82,6 +82,10 @@
 //! asked to count again: there the floor stands until a read, a removal or
 //! the history held back to where the room was read.
 //!
+//! Before a room is first counted, a list shows what the SDK counted from a
+//! settled sync, and the last of that stays while the next sync is taken in
+//! (`Book::shown`): it goes to nothing only when the SDK's counts do.
+//!
 //! # What the user reads here
 //!
 //! A read made on this device clears what it reads the moment it is made,
@@ -1281,6 +1285,10 @@ pub(crate) struct Book {
     pub matcher: Matcher,
     memories: Mutex<HashMap<OwnedRoomId, Arc<tokio::sync::Mutex<Memory>>>>,
     published: Mutex<HashMap<OwnedRoomId, Counting>>,
+    /// What a list showed last of a room nothing is published of yet, from
+    /// the SDK's counts (`Book::shown`): it stays while a sync is being
+    /// taken in, until the SDK's next settled counts or the room's own.
+    guessed: Mutex<HashMap<OwnedRoomId, Counting>>,
     /// A room whose published state changed.
     changed: broadcast::Sender<OwnedRoomId>,
     /// The rules the account counts by, as they change, once the driver
@@ -1405,6 +1413,7 @@ impl Default for Book {
             matcher: Matcher::default(),
             memories: Mutex::default(),
             published: Mutex::default(),
+            guessed: Mutex::default(),
             // At the start of a large account every room is counted at
             // once; a consumer that falls behind starts over.
             changed: broadcast::channel(1024).0,
@@ -1486,13 +1495,21 @@ impl Book {
         });
         if !settled {
             // The room's info may be ahead of its events, or hold a sync of
-            // the run before in part: nothing to go by.
-            return Counting::pending(kind, rules);
+            // the run before in part: nothing new to go by. What the list
+            // showed of the room stays; with nothing shown, nothing yet.
+            let guessed = self.guessed.lock().unwrap().get(room.room_id()).cloned();
+            return match guessed {
+                Some(guessed) => Counting {
+                    kind,
+                    rules: rules.clone(),
+                    ..guessed
+                },
+                None => Counting::pending(kind, rules),
+            };
         }
         let counts = sdk_counts(room);
         let sliding = room.unread_notification_counts();
-        drop(applied);
-        Counting {
+        let guessed = Counting {
             counts,
             kind,
             entries: Arc::default(),
@@ -1520,7 +1537,21 @@ impl Book {
             main_whole: false,
             floor: None,
             attributed_blocked: 0,
+        };
+        // Kept while the lease holds the SDK's state still: a later guess
+        // is made from the same state or a newer one. A publication made
+        // meanwhile goes before it (under the lock it is made under).
+        let published = self.published.lock().unwrap();
+        if let Some(counting) = published.get(room.room_id()) {
+            return counting.clone();
         }
+        self.guessed
+            .lock()
+            .unwrap()
+            .insert(room.room_id().to_owned(), guessed.clone());
+        drop(published);
+        drop(applied);
+        guessed
     }
 
     /// The next notification's `seq`, of a notification of this room.
@@ -1692,6 +1723,7 @@ impl Book {
         self.restored.lock().unwrap().remove(room_id);
         let mut published = self.published.lock().unwrap();
         published.remove(room_id);
+        self.guessed.lock().unwrap().remove(room_id);
         // Under the same lock as a publication queues its record.
         if let Some(checkpoint) = self.checkpoint() {
             checkpoint.remove(room_id);
@@ -2431,6 +2463,8 @@ impl Book {
             #[cfg(test)]
             self.publications.lock().unwrap().push(counting.counts);
             let before = published.insert(room_id.to_owned(), counting.clone());
+            // The room's own count from here: what a list guessed goes.
+            self.guessed.lock().unwrap().remove(room_id);
             // From here the room shows this run's count: the record no more.
             self.restored.lock().unwrap().remove(room_id);
             if let (Some(checkpoint), Some(record)) = (checkpoint, record) {
