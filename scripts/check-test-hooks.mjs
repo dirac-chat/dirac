@@ -46,6 +46,9 @@ export function coreFeatures(tree) {
 
 /** What is wrong with the shipped hosts, one line each; empty when nothing. */
 export async function check(root, tree = cargoTree) {
+  // The first cargo call installs the toolchain where it is missing, which
+  // two at once cannot: they trip over each other's download.
+  if (tree === cargoTree) await execFileAsync('cargo', ['--version'], { cwd: root });
   const results = await Promise.all(
     HOSTS.map(async (host) => {
       const name = host.pkg ?? host.manifest;

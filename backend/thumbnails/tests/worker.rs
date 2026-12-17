@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use dirac_thumbnails::{
     Refusal, WALL_TIME, WORKER, WORKER_MEMORY,
-    start::{Worker, in_worker, in_worker_within},
+    start::{Worker, in_worker},
 };
 use image::{ImageEncoder, Rgb, RgbImage, codecs::jpeg::JpegEncoder, codecs::png::PngEncoder};
 
@@ -202,7 +202,8 @@ async fn a_worker_that_does_not_answer_is_killed_and_gone() {
     );
     let budget = Duration::from_millis(250);
     let started = Instant::now();
-    let refused = in_worker_within(&stuck, &jpeg(64, 64), 600, 800, budget).await;
+    let refused =
+        dirac_thumbnails::start::in_worker_within(&stuck, &jpeg(64, 64), 600, 800, budget).await;
     let took = started.elapsed();
     assert!(matches!(refused, Err(Refusal::Worker(_))), "{refused:?}");
     assert!(
