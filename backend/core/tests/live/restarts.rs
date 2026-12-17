@@ -22,6 +22,9 @@ const AWAY: u64 = 25;
 const FILLERS: usize = 9;
 /// How long catching up may take.
 const CAUGHT_UP: Duration = Duration::from_secs(25);
+/// The accounts of the test of a device started again and again, which no
+/// other test uses (README): the reader's, then the sender's.
+const RESTART_ACCOUNTS: std::ops::Range<usize> = 85..87;
 
 /// A room's messages, notifications and mentions, and whether it is muted.
 type Shown = Option<(u64, u64, u64, bool)>;
@@ -98,8 +101,14 @@ async fn a_device_started_again_and_again_catches_up_every_time() {
         .and_then(|n| n.parse().ok())
         .unwrap_or(3);
     let via = std::env::var("DIRAC_TEST_READER_VIA").unwrap_or_else(|_| homeserver.clone());
-    assert!(accounts.len() >= 22, "this test needs its own accounts");
-    let (reader, sender) = (&accounts[20], &accounts[21]);
+    assert!(
+        accounts.len() >= RESTART_ACCOUNTS.end,
+        "this test needs accounts {RESTART_ACCOUNTS:?}"
+    );
+    let (reader, sender) = (
+        &accounts[RESTART_ACCOUNTS.start],
+        &accounts[RESTART_ACCOUNTS.start + 1],
+    );
     let friend_backend = start(&data_dir("restarts-friend")).await;
     let mut there = Ui::connect(&friend_backend);
     let friend = login(&mut there, &homeserver, sender).await;
