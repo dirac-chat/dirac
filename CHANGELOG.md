@@ -26,6 +26,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With the media pre-fetch on, pictures posted several at a time in rooms you don't have open, or while Dirac was closed or asleep, are now fetched before you open the room too. Before, only the newest message of such a burst was looked at, so some pictures loaded only once the room was opened.
 - The "Compress this image?" sheet shows a picture it can't draw, such as a very large one, as an icon with its name instead of a broken image.
 - A picture your device can't compress, such as a 100-megapixel PNG on a phone, is no longer sent as it is without asking, and "Compress to send" no longer does nothing for it: you are told, and you choose to keep it as it is or remove it. A picture over the server's limit says it can't be sent.
+- A large still picture no longer shows "Preparing animated thumbnail…" on its card, and is no longer read whole to find out that it isn't animated.
 
 ## [v2.0.0-alpha.8] - 2026-12-15
 

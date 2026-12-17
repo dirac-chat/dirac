@@ -174,14 +174,16 @@ const inspectWebp = (bytes: Uint8Array, size: number): AnimatedImageInspection |
     const chunkLength = readUint32LE(bytes, offset + 4);
     const chunkStart = offset + 8;
     const chunkEnd = chunkStart + chunkLength;
-    if (chunkLength > bytes.length - chunkStart) break;
+    // A chunk cut off by the end of what was read (a file's head) still
+    // gives what its first bytes hold.
+    const available = Math.min(chunkLength, bytes.length - chunkStart);
 
-    if (chunkType === 'VP8X' && chunkLength >= 10) {
+    if (chunkType === 'VP8X' && available >= 10) {
       const flags = bytes[chunkStart];
       animated = (flags & 0x02) !== 0;
       width = readUint24LE(bytes, chunkStart + 4) + 1;
       height = readUint24LE(bytes, chunkStart + 7) + 1;
-    } else if (chunkType === 'VP8L' && chunkLength >= 5) {
+    } else if (chunkType === 'VP8L' && available >= 5) {
       const bits =
         bytes[chunkStart + 1] |
         (bytes[chunkStart + 2] << 8) |
@@ -196,6 +198,7 @@ const inspectWebp = (bytes: Uint8Array, size: number): AnimatedImageInspection |
       frameCount += 1;
     }
 
+    if (available < chunkLength) break;
     offset = chunkEnd + (chunkLength % 2);
   }
 
@@ -227,8 +230,10 @@ const inspectAvif = (bytes: Uint8Array, size: number): AnimatedImageInspection |
   };
 };
 
-export const inspectAnimatedImageBytes = (bytes: Uint8Array): AnimatedImageInspection => {
-  const size = bytes.byteLength;
+export const inspectAnimatedImageBytes = (
+  bytes: Uint8Array,
+  size = bytes.byteLength
+): AnimatedImageInspection => {
   const gif = inspectGif(bytes, size);
   if (gif) return gif;
 
@@ -249,8 +254,61 @@ export const inspectAnimatedImageBytes = (bytes: Uint8Array): AnimatedImageInspe
   };
 };
 
-export const inspectAnimatedImageFile = async (file: Blob): Promise<AnimatedImageInspection> =>
-  inspectAnimatedImageBytes(new Uint8Array(await file.arrayBuffer()));
+// What a file's first bytes settle. A PNG's animation control comes before
+// its first image data, and a WebP with an extended header says in it whether
+// it is animated, so a still picture of any size is known from its head. Only
+// a GIF or an animated WebP, whose frames are counted, is read whole.
+const HEAD_BYTES = 64 * 1024;
+
+const readSlice = async (file: Blob, start: number, end: number): Promise<Uint8Array> =>
+  new Uint8Array(await file.slice(start, end).arrayBuffer());
+
+/** A PNG's chunks up to its first image data, read chunk by chunk from the file. */
+const pngHead = async (file: Blob): Promise<Uint8Array | undefined> => {
+  const parts: Uint8Array[] = [PNG_SIGNATURE];
+  let offset = PNG_SIGNATURE.length;
+  let length = offset;
+  while (offset + 8 <= file.size) {
+    // eslint-disable-next-line no-await-in-loop
+    const header = await readSlice(file, offset, offset + 8);
+    const chunkLength = readUint32BE(header, 0);
+    const chunkType = readAscii(header, 4, 4);
+    if (chunkType === 'IDAT' || chunkType === 'IEND') {
+      parts.push(header, new Uint8Array(4));
+      length += 12;
+      break;
+    }
+    // Ancillary chunks before the image are small; a huge one is not read.
+    if (chunkLength > HEAD_BYTES) return undefined;
+    // eslint-disable-next-line no-await-in-loop
+    const chunk = await readSlice(file, offset, offset + 12 + chunkLength);
+    if (chunk.length < 12 + chunkLength) break;
+    parts.push(chunk);
+    length += chunk.length;
+    offset += chunk.length;
+  }
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  parts.forEach((part) => {
+    bytes.set(part, at);
+    at += part.length;
+  });
+  return bytes;
+};
+
+export const inspectAnimatedImageFile = async (file: Blob): Promise<AnimatedImageInspection> => {
+  const head = await readSlice(file, 0, HEAD_BYTES);
+  if (head.length === file.size) return inspectAnimatedImageBytes(head);
+  if (PNG_SIGNATURE.every((value, index) => head[index] === value)) {
+    const chunks = await pngHead(file);
+    if (chunks) return inspectAnimatedImageBytes(chunks, file.size);
+  } else if (readAscii(head, 0, 3) !== 'GIF') {
+    const inspection = inspectAnimatedImageBytes(head, file.size);
+    const isWebp = readAscii(head, 0, 4) === WEBP_RIFF && readAscii(head, 8, 4) === WEBP_WEBP;
+    if (!isWebp || !inspection.animated) return inspection;
+  }
+  return inspectAnimatedImageBytes(new Uint8Array(await file.arrayBuffer()));
+};
 
 export const shouldAttemptAnimatedThumbnailPreparation = (
   inspection: AnimatedImageInspection

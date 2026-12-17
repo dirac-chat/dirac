@@ -35,6 +35,7 @@ import {
 import { useObjectURL } from '../../hooks/useObjectURL';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { useFilePreview } from '../../hooks/useFilePreview';
+import { isRunningAnimatedThumbnailPrep } from '../../utils/media/animatedThumbnailPolicy';
 
 // Six-dot grip in folds' own icon idiom (the 4x4 squares of Icons.VerticalDots,
 // doubled up): the universal "drag me" affordance, which the vertical-dots
@@ -472,11 +473,11 @@ export function UploadCardRenderer({
                 <Text size="T200">{upload.error.message}</Text>
               </UploadCardError>
             )}
-            {(fileItem.animatedThumbnail.status === 'queued' ||
-              fileItem.animatedThumbnail.status === 'detecting' ||
-              fileItem.animatedThumbnail.status === 'generating') && (
-              <Text size="T200">Preparing animated thumbnail...</Text>
-            )}
+            {/* Only for a picture known to be animated: a still one is never prepared. */}
+            {fileItem.animatedImage?.animated &&
+              isRunningAnimatedThumbnailPrep(fileItem.animatedThumbnail) && (
+                <Text size="T200">Preparing animated thumbnail...</Text>
+              )}
             {upload.status === UploadStatus.Idle && fileSizeExceeded && (
               <UploadCardError>
                 <Text size="T200">
