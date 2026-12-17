@@ -310,12 +310,12 @@ export const getMediaCacheStats = (pool: MediaPool): { entries: number; bytes: n
 export const getMediaCacheLimits = (pool: MediaPool): PoolLimits => ({ ...pools[pool].limits });
 
 /**
- * Drops cached entries whose Blob is not currently held by any mounted view
- * (`objectUrls.ts`), freeing memory when the page is hidden without flashing
- * visible media on return.
+ * Drops the cached photos and videos whose Blob no mounted view holds
+ * (`objectUrls.ts`). Avatars, emoji and stickers stay: they are small, and
+ * their views hold them in other ways.
  */
 export const trimUnheldMediaCache = (): void => {
-  ALL_POOLS.forEach((poolName) => {
+  (['thumbnail', 'full'] as const).forEach((poolName) => {
     const p = pools[poolName];
     p.cache.forEach((entry, key) => {
       if (!isBlobHeld(entry.blob)) {
@@ -326,9 +326,18 @@ export const trimUnheldMediaCache = (): void => {
   });
 };
 
+// How long the app stays hidden before its cache is trimmed: a look at
+// another app costs nothing on return.
+export const HIDDEN_TRIM_DELAY_MS = 60_000;
+
+// Only in the apps, whose backend has the files on disk: a browser would have
+// to download them again after every switch of tabs.
 if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  let trimTimer: ReturnType<typeof setTimeout> | undefined;
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') trimUnheldMediaCache();
+    clearTimeout(trimTimer);
+    if (document.visibilityState !== 'hidden' || !nativeMediaBase()) return;
+    trimTimer = setTimeout(trimUnheldMediaCache, HIDDEN_TRIM_DELAY_MS);
   });
 }
 

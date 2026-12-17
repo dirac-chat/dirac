@@ -352,7 +352,13 @@ export const VideoContent = as<'div', VideoContentProps>(
           const video = videoElementRef.current;
           if (!video) return;
           if (!isIntersecting) {
-            if (!video.paused) {
+            // One the user listens to, or watches in a window of its own or
+            // full screen, plays on.
+            const watched =
+              !video.muted ||
+              document.pictureInPictureElement === video ||
+              document.fullscreenElement?.contains(video);
+            if (!video.paused && !watched) {
               pausedByScrollRef.current = true;
               video.pause();
             }
