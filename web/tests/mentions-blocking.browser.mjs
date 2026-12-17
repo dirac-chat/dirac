@@ -145,6 +145,24 @@ try {
     await context.close();
   }
 
+  // An indexed room read to its end while someone was blocked: unblocked,
+  // their oldest mention shows below the others, not held for a page that
+  // never comes.
+  {
+    const { context, page, errors } = await open('indexed&blocking&few');
+    await block(page, [NOISY]);
+    await openMenu(page);
+    await page.getByText('me mention 9', { exact: true }).waitFor();
+    await page.getByText('me mention 1', { exact: true }).waitFor();
+    assert.equal(await page.getByText('me mention 0', { exact: true }).count(), 0);
+    await block(page, []);
+    await page.getByText('me mention 5', { exact: true }).waitFor({ timeout: 10000 });
+    await page.getByText('me mention 0', { exact: true }).waitFor({ timeout: 10000 });
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ case: 'indexed, read to its end, unblocked', passed: true }));
+    await context.close();
+  }
+
   // A page that names an edit of a message elsewhere as changed, with
   // nobody blocked: only that message is read again, and the cards shown
   // go on showing what they say.

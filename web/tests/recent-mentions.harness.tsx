@@ -56,8 +56,8 @@ const globalOnly = (n: number) => params.has('hold') && n === 1;
 // `mentionHarness.block(users)` sets who is blocked from mentioning the user,
 // as another device would: what the backend reads then leaves their mentions
 // out, and each card takes a while to read. The index holds 250 mentions,
-// several pages; a history page asked for down to the scan's top holds
-// nothing new.
+// several pages (ten with `few`, one page); a history page asked for down
+// to the scan's top holds nothing new.
 const blocking = params.has('blocking');
 const NOISY = '@noisy:example.org';
 let blockedNow: string[] = [];
@@ -132,7 +132,7 @@ const indexedEvents: IndexedEvent[] = indexed
       origin_server_ts: 1_700_000_000_000 + i * 1000,
       type: 'm.room.message',
       content:
-        i < (blocking ? 250 : 45)
+        i < (blocking ? (params.has('few') ? 10 : 250) : 45)
           ? {
               msgtype: 'm.text',
               body: `${roomName ? fixtureAlias : 'me'} mention ${i}`,

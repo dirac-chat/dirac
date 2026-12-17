@@ -5,6 +5,7 @@ import {
   FetchMentions,
   MentionScan,
   blockedStamp,
+  blockedUnion,
   emptyScan,
   ScanStep,
   forgetFound,
@@ -382,4 +383,13 @@ test('what a second look finds joins the list down to where it reached, and noth
     whole.found.map((mention) => mention.eventId),
     ['$9', '$1']
   );
+});
+
+test('a range kept while someone was blocked for a while is looked through again once nobody is', () => {
+  // Opened with nobody blocked, someone blocked while it was open, allowed
+  // again elsewhere while it was closed.
+  const kept = blockedUnion(blockedStamp([]), blockedStamp(['@a:x']));
+  assert.equal(unblockedSince(kept, blockedStamp([])), true);
+  assert.equal(blockedUnion(undefined, blockedStamp(['@a:x'])), blockedStamp(['@a:x']));
+  assert.equal(blockedUnion(blockedStamp(['@b:x']), undefined), blockedStamp(['@b:x']));
 });

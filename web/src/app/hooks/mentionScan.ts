@@ -60,6 +60,18 @@ export const blockedStamp = (blocked: readonly string[]): string =>
   JSON.stringify([...blocked].sort());
 
 /**
+ * The stamp of everyone in either stamp: a range looked through while
+ * someone was blocked, even for a while, may lack what they mentioned.
+ */
+export const blockedUnion = (a: string | undefined, b: string | undefined): string | undefined => {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  return blockedStamp([
+    ...new Set([...(JSON.parse(a) as string[]), ...(JSON.parse(b) as string[])]),
+  ]);
+};
+
+/**
  * Whether a range looked through under the stamp `before` may lack mentions
  * that count under `now`: someone blocked then is not any more.
  */

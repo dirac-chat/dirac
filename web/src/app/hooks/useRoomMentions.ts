@@ -5,6 +5,7 @@ import {
   MentionScan,
   ScanStep,
   blockedStamp,
+  blockedUnion,
   emptyScan,
   forgetFound,
   mergeCovered,
@@ -272,10 +273,10 @@ export function useRoomMentions(
     (scan: MentionScan) => {
       // eslint-disable-next-line no-param-reassign
       scan.forName = includeNames ? forNameRef.current : undefined;
-      // A scan begun now is looked through under the list as it is now; one
-      // stamped keeps its stamp until its range is looked through again.
+      // A range is stamped with everyone blocked while it was looked
+      // through or kept, until it is looked through again whole.
       // eslint-disable-next-line no-param-reassign
-      scan.blocked ??= blockedKeyRef.current;
+      scan.blocked = blockedUnion(scan.blocked, blockedKeyRef.current);
       keepScan(key, scan);
     },
     [key, includeNames]
@@ -609,7 +610,13 @@ export function useRoomMentions(
         const scan = scanRef.current;
         const names = indexNamesRef.current;
         if (!scan || names === undefined) return noStep;
-        const oldest = scan.found[scan.found.length - 1]?.ts;
+        // Read to its end before: everything found again is shown.
+        const before = indexSearchRef.current;
+        const exhausted =
+          before.cursors.length > 0 &&
+          before.cursors.every((cursor) => cursor === null) &&
+          before.held.length === 0;
+        const oldest = exhausted ? undefined : scan.found[scan.found.length - 1]?.ts;
         const again = emptyIndexedMentions();
         const found: FoundMention[] = [];
         // Page by page until past the oldest shown, or the end.
@@ -629,15 +636,18 @@ export function useRoomMentions(
             found.push({ eventId: mention.eventId, ts: mention.originServerTs })
           );
           const passed =
-            oldest === undefined ||
-            again.cursors.every(
-              (cursor, i) => cursor === null || (again.reached[i] ?? Infinity) < oldest
-            );
+            !exhausted &&
+            (oldest === undefined ||
+              again.cursors.every(
+                (cursor, i) => cursor === null || (again.reached[i] ?? Infinity) < oldest
+              ));
           if (!step.hasMore || passed) break;
         }
-        // What is older than the list waits, in order, for later pages.
+        // What is older than the list waits, in order, for later pages; it
+        // too was read while its sender was blocked, and is read anew.
         const shown = found.filter((mention) => oldest === undefined || mention.ts >= oldest);
         const later = found.filter((mention) => oldest !== undefined && mention.ts < oldest);
+        later.forEach((mention) => readsRef.current.delete(mention.eventId));
         const byId = new Map(scan.found.map((mention) => [mention.eventId, mention]));
         shown.forEach((mention) => {
           if (byId.has(mention.eventId)) return;
@@ -652,8 +662,9 @@ export function useRoomMentions(
         ].sort((a, b) => b.originServerTs - a.originServerTs);
         indexSearchRef.current = again;
         if (listStamp !== undefined) scan.blocked = listStamp;
-        show(scan);
-        return { moved: true, found: shown.length > 0, hasMore: true };
+        const hasMore = again.cursors.some((cursor) => cursor !== null) || again.held.length > 0;
+        show(scan, { hasMore });
+        return { moved: true, found: shown.length > 0, hasMore };
       }
       const scan = scanRef.current;
       if (!scan || scan.names === undefined) return noStep;
@@ -773,6 +784,9 @@ export function useRoomMentions(
         return sender === undefined || now.has(sender);
       });
       if (ids.length > 0) readSoftly(ids);
+      // The range kept now lacks what they mention: stamped so.
+      const scan = scanRef.current;
+      if (scan && useIndexRef.current === false) keep(scan);
     }
     if ([...before].some((user) => !blockedSet.has(user))) {
       lookAgain().catch(() => undefined);
