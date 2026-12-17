@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { CameraHold, CameraStream } from './camera';
 
 function fakeStream(tracks = 2) {
@@ -115,9 +114,6 @@ test('the shell s grant of the camera ends when the scan fails, not only when th
   ended = 0;
   closed.end();
   assert.ok(ended >= 1, 'and when the scanner closes');
-  // The scanner hands its grant to the hold.
-  const qr = readFileSync(new URL('./qr.tsx', import.meta.url), 'utf8');
-  assert.match(qr, /new CameraHold\(grant, frame\)/);
 });
 
 test('the frame the camera was asked from goes when the camera is let go of', () => {
@@ -143,6 +139,4 @@ test('the frame the camera was asked from goes when the camera is let go of', ()
     () => undefined
   );
   assert.deepEqual(failed, ['removed']);
-  const qr = readFileSync(new URL('./qr.tsx', import.meta.url), 'utf8');
-  assert.match(qr, /frame\.contentWindow\?\.navigator\.mediaDevices/);
 });

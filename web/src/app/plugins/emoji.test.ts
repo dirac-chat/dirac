@@ -7,7 +7,7 @@ import { getEmoticonSearchStr } from './utils';
 // 15.3.2, by the hexcode of its emoji.
 import shortcodes15 from './emoji-shortcodes-15.json';
 
-const sameEmoji = (a: string, b: string) => a.replace(/-FE0F/g, '') === b.replace(/-FE0F/g, '');
+const normHex = (hex: string) => hex.replace(/-FE0F/g, '');
 
 // The names search matches as shortcodes: the one shown and its aliases.
 const shortcodesOf = (emoji: IEmoji): string[] => [emoji.shortcode, ...(emoji.shortcodes ?? [])];
@@ -17,23 +17,32 @@ const searchNames = (emoji: IEmoji): string[] => {
   return Array.isArray(names) ? names : [names];
 };
 
-const finds = (emoji: IEmoji, shortcode: string) => shortcodesOf(emoji).includes(shortcode);
+// Pre-index shortcode -> matching emojis (normalized hexcode + raw hexcode) so checks are O(N).
+const byShortcode = new Map<string, Array<{ norm: string; raw: string }>>();
+for (const emoji of emojis) {
+  const entry = { norm: normHex(emoji.hexcode), raw: emoji.hexcode };
+  for (const code of shortcodesOf(emoji)) {
+    let list = byShortcode.get(code);
+    if (!list) {
+      list = [];
+      byShortcode.set(code, list);
+    }
+    list.push(entry);
+  }
+}
 
-test('every shortcode of the earlier emoji data still finds its emoji', () => {
-  const lost = Object.entries(shortcodes15 as Record<string, string>).filter(
-    ([shortcode, hexcode]) =>
-      !emojis.some((emoji) => sameEmoji(emoji.hexcode, hexcode) && finds(emoji, shortcode))
-  );
+test('every shortcode of the earlier emoji data still finds its emoji and no other', () => {
+  const lost: [string, string][] = [];
+  const moved: string[] = [];
+  for (const [shortcode, hexcode] of Object.entries(shortcodes15 as Record<string, string>)) {
+    const norm = normHex(hexcode);
+    const matches = byShortcode.get(shortcode) ?? [];
+    if (!matches.some((e) => e.norm === norm)) lost.push([shortcode, hexcode]);
+    for (const e of matches) {
+      if (e.norm !== norm) moved.push(`${shortcode}: ${hexcode} -> ${e.raw}`);
+    }
+  }
   assert.deepEqual(lost, []);
-});
-
-test('no shortcode of the earlier emoji data finds a different emoji', () => {
-  const moved = Object.entries(shortcodes15 as Record<string, string>).flatMap(
-    ([shortcode, hexcode]) =>
-      emojis
-        .filter((emoji) => !sameEmoji(emoji.hexcode, hexcode) && finds(emoji, shortcode))
-        .map((emoji) => `${shortcode}: ${hexcode} -> ${emoji.hexcode}`)
-  );
   assert.deepEqual(moved, []);
 });
 

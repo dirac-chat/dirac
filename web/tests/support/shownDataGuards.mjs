@@ -3,6 +3,7 @@
 // --prefix web` (CI's Checks) lints the web client with these rules alone;
 // the full ESLint setup is not part of CI.
 import { createRequire } from 'node:module';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -99,13 +100,35 @@ export const KNOWN = {
   'src/app/hooks/useKeptRead.ts': { [MESSAGES.directQuery]: 1 },
 };
 
-const linter = () =>
-  new ESLint({
+let cachedLinter;
+const linter = () => {
+  cachedLinter ??= new ESLint({
     cwd: webRoot,
     useEslintrc: false,
     allowInlineConfig: false,
     overrideConfig: guardConfig,
   });
+  return cachedLinter;
+};
+
+/**
+ * Cheap literal pre-filter: a file can only trigger one of the four guards if
+ * it contains the literal tokens for at least one rule.
+ */
+const mayViolateGuard = (text) =>
+  (/\.catch\b/.test(text) && /\bset[A-Z]\w*\s*\(\s*\[\s*\]/.test(text)) ||
+  (/\buseMemo\b/.test(text) && /\bset[A-Z]\w*\s*\(/.test(text)) ||
+  text.includes('@tanstack/react-query') ||
+  /\bget(?:Home|Space|Direct)RoomPath\b/.test(text);
+
+const walkTsFiles = (dir, out = []) => {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) walkTsFiles(full, out);
+    else if (entry.isFile() && /\.(?:ts|tsx)$/.test(entry.name)) out.push(full);
+  }
+  return out;
+};
 
 /** Which guard a lint message is from: its own text, without ESLint's prefix. */
 const guardOf = (message) =>
@@ -119,7 +142,10 @@ export const guardText = async (code, filePath = 'src/guarded.tsx') => {
 
 /** Each file of the web client the guards speak of, with what they say. */
 export const guardTree = async () => {
-  const results = await linter().lintFiles(['src/**/*.{ts,tsx}']);
+  const candidates = walkTsFiles(path.join(webRoot, 'src')).filter((file) =>
+    mayViolateGuard(readFileSync(file, 'utf8'))
+  );
+  const results = candidates.length > 0 ? await linter().lintFiles(candidates) : [];
   const found = {};
   results.forEach((result) => {
     if (result.messages.length === 0) return;

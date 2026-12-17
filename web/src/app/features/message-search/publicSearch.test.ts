@@ -158,7 +158,19 @@ test('omits a deleted event even if the homeserver still returns it as a hit', a
   assert.equal(page.count, 6);
 });
 
-test('a look-up that keeps failing leaves the hit as the homeserver gave it, not the page failed', async () => {
+const instantTimers = (t: test.TestContext) => {
+  const orig = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, _ms?: number, ...args: unknown[]) => {
+    queueMicrotask(() => fn(...args));
+    return 0 as unknown as ReturnType<typeof setTimeout>;
+  }) as typeof setTimeout;
+  t.after(() => {
+    globalThis.setTimeout = orig;
+  });
+};
+
+test('a look-up that keeps failing leaves the hit as the homeserver gave it, not the page failed', async (t) => {
+  instantTimers(t);
   const failing = kept('failing');
   const tries: Record<string, number> = {};
   const { command: base } = backend({
@@ -187,7 +199,8 @@ test('a look-up that keeps failing leaves the hit as the homeserver gave it, not
   assert.equal(tries.$failing, 3);
 });
 
-test('a look-up that fails once is tried again and checked', async () => {
+test('a look-up that fails once is tried again and checked', async (t) => {
+  instantTimers(t);
   const stale = kept('stale');
   let failed = false;
   const { command: base } = backend(
@@ -313,7 +326,8 @@ test('an edited text matches as near as the homeserver search would', () => {
   assert.equal(currentTextMatches('灯台の明かり', '明かり'), true);
 });
 
-test('a hit known to have changed stays hidden while it cannot be checked again', async () => {
+test('a hit known to have changed stays hidden while it cannot be checked again', async (t) => {
+  instantTimers(t);
   const { command: base } = backend({ '': { results: [kept('doomed'), kept('kept')] } });
   let offline = false;
   const command = (async (method: string, args: { eventId?: string }) => {

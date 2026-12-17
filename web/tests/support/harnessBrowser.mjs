@@ -1,0 +1,17 @@
+import { chromium, firefox, webkit } from 'playwright-core';
+
+const engines = { chromium, firefox, webkit };
+
+/**
+ * Connects to the shared Playwright BrowserServer launched by
+ * `tests/harness-suites.mjs` when `HARNESS_BROWSER_WS` is set, or launches a
+ * standalone browser when a suite is run directly.
+ */
+export async function openHarnessBrowser(browserName = 'msedge', options = {}) {
+  const engine = engines[browserName] ?? chromium;
+  const ws = process.env.HARNESS_BROWSER_WS;
+  if (ws) return engine.connect(ws);
+  return engines[browserName]
+    ? engine.launch({ headless: true, ...options })
+    : chromium.launch({ channel: browserName, headless: true, ...options });
+}

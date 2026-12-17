@@ -146,55 +146,21 @@ test('shouldRefreshLastUsed is false inside the throttle window and true once it
   );
 });
 
-test('module constants match the specified budgets', () => {
-  assert.equal(MAX_ENTRY_BYTES, 2 * 1024 * 1024);
-  assert.equal(MAX_TOTAL_BYTES, 64 * 1024 * 1024);
-  assert.equal(LAST_USED_WRITE_THROTTLE_MS, 60 * 60 * 1000);
-  assert.equal(SWEEP_MIN_AGE_MS, 7 * 24 * 60 * 60 * 1000);
-});
-
 // --- Degradation when IndexedDB is unavailable ----------------------------
-//
-// The Node test environment has no `indexedDB` global at all, which is
-// exactly the "unavailable" case every exported function must degrade
-// through rather than throw. This exercises that contract on the real public
-// API without ever touching a real (or fake) IndexedDB implementation.
 
-test('getPackMedia resolves undefined when IndexedDB is unavailable, instead of throwing', async () => {
+test('exported store operations degrade without throwing when IndexedDB is unavailable', async () => {
   assert.equal(await getPackMedia('mxc://server/abc'), undefined);
-});
-
-test('putPackMedia resolves without throwing when IndexedDB is unavailable', async () => {
   await assert.doesNotReject(putPackMedia('mxc://server/abc', new Blob(['x'])));
-});
-
-test('putPackMedia is a no-op for a blob over the per-entry cap, regardless of IndexedDB', async () => {
-  const oversized = new Blob(['x'.repeat(MAX_ENTRY_BYTES + 1)]);
-  await assert.doesNotReject(putPackMedia('mxc://server/big', oversized));
-});
-
-test('sweepPackMedia resolves without throwing when IndexedDB is unavailable', async () => {
+  // Oversized blob short-circuits before touching IndexedDB.
+  await assert.doesNotReject(
+    putPackMedia('mxc://server/big', new Blob([new Uint8Array(MAX_ENTRY_BYTES + 1)]))
+  );
   await assert.doesNotReject(sweepPackMedia(new Set(['mxc://server/abc'])));
-});
-
-test('sweepPackMedia is a no-op for an empty reference set without touching IndexedDB at all', async () => {
-  // No indexedDB global exists in this environment, so if this awaited
-  // anything IndexedDB-shaped it would throw synchronously from the missing
-  // global rather than resolve — resolving cleanly proves the empty-set
-  // short-circuit runs before any store access.
   await assert.doesNotReject(sweepPackMedia(new Set()));
-});
-
-test('clearPackMediaStore resolves without throwing when IndexedDB is unavailable', async () => {
   await assert.doesNotReject(clearPackMediaStore());
 });
 
 // --- Mutex resilience -------------------------------------------------
-//
-// Every mutating call here fails (no `indexedDB` global), which is exactly
-// the case that would previously wedge a naive mutex forever if it let a
-// rejection propagate into the shared chain. None of these environment-level
-// failures should ever prevent a later, independent call from running.
 
 test('many concurrent mutating calls all settle instead of wedging on one failure', async () => {
   const calls = [

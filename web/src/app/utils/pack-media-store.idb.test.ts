@@ -189,11 +189,12 @@ test('v1 migration retains blobs and ordinary batched writes do not scan blob re
     return original.apply(this, args);
   };
   try {
+    // 200 entries still span multiple 64-entry batches without burning 8,000 IDB writes.
     await Promise.all(
-      Array.from({ length: 8000 }, (_, i) => mod.putPackMedia(`batch-${i}`, makeBlob(10)))
+      Array.from({ length: 200 }, (_, i) => mod.putPackMedia(`batch-${i}`, makeBlob(10)))
     );
     assert.equal(scans, 0);
-    assert.equal((await mod.getPackMedia('batch-7999'))?.size, 10);
+    assert.equal((await mod.getPackMedia('batch-199'))?.size, 10);
     const db = await new Promise<IDBDatabase>((resolve) => {
       const request = indexedDB.open('dirac-pack-media');
       request.onsuccess = () => resolve(request.result);
@@ -203,7 +204,7 @@ test('v1 migration retains blobs and ordinary batched writes do not scan blob re
       request.onsuccess = () => resolve(request.result);
     });
     db.close();
-    assert.equal(bytes, 80064);
+    assert.equal(bytes, 2064);
   } finally {
     IDBObjectStore.prototype.openCursor = original;
   }

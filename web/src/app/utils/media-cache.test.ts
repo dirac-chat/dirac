@@ -1,26 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as mediaCache from './media-cache';
 
-// The module keeps its cache and generation counter at module scope, so each
-// test gets a fresh instance via a cache-busting query — same approach as
-// src/app/plugins/message-cache.test.ts.
+type MediaCacheModule = typeof mediaCache;
+type MediaPool = mediaCache.MediaPool;
 
-type MediaCacheModule = typeof import('./media-cache');
-type MediaPool = import('./media-cache').MediaPool;
-
-let moduleCase = 0;
 async function loadFresh(
   limits?: Partial<Record<MediaPool, { maxCacheBytes?: number; maxEntryBytes?: number }>>
 ): Promise<MediaCacheModule> {
-  moduleCase += 1;
-  const mod: MediaCacheModule = await import(`./media-cache.ts?case=${moduleCase}`);
+  mediaCache.__resetMediaCacheForTesting();
   if (limits) {
     (Object.keys(limits) as MediaPool[]).forEach((pool) => {
       const poolLimits = limits[pool];
-      if (poolLimits) mod.__setMediaCacheLimitsForTesting(pool, poolLimits);
+      if (poolLimits) mediaCache.__setMediaCacheLimitsForTesting(pool, poolLimits);
     });
   }
-  return mod;
+  return mediaCache;
 }
 
 function makeBlob(bytes: number, tag = 'x'): Blob {

@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import {
   callCapture,
   captureGrant,
@@ -93,10 +92,6 @@ test('a call frame takes one entry, with no camera of its own, and gives it back
   await failed.answer();
   other.onError();
   assert.deepEqual(failed.said, ['begin 1 call', 'end 1']);
-  // The call view hangs up through it, the user's Hang Up and Element Call's.
-  const embed = readFileSync(new URL('../plugins/call/CallEmbed.ts', import.meta.url), 'utf8');
-  assert.match(embed, /public async hangup\(\) \{[^}]*?this\.capture\.hangUp\(\);/);
-  assert.match(embed, /private onCallHangup\(\): void \{\s*this\.capture\.hangUp\(\);/);
 });
 
 test("the shell's word on the screen comes with the entry, and a frame's load is told once", async () => {

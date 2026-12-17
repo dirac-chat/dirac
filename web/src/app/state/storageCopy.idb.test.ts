@@ -46,7 +46,7 @@ const onDisk = (storage: Storage) => ({ ...storage } as Record<string, string>);
 
 const settled = () =>
   new Promise((resolve) => {
-    setTimeout(resolve, 50);
+    setTimeout(resolve, 5);
   });
 const emptied = async () => {
   await settled();
@@ -167,7 +167,7 @@ test('the app starts without the copy when it takes too long, and replaces it', 
     const request = indexedDB.open('dirac-storage-copy');
     request.onsuccess = () => resolve(request.result);
   });
-  const until = Date.now() + 30;
+  const until = Date.now() + 10;
   const values = db.transaction(['values', 'counts'], 'readwrite').objectStore('values');
   const hold = () => {
     if (Date.now() < until) values.get('a').onsuccess = hold;
@@ -178,7 +178,9 @@ test('the app starts without the copy when it takes too long, and replaces it', 
   const slow = run({ a: 'on disk' });
   assert.equal(await copyStorage(slow, 0), false);
   slow.setItem('b', 'while it runs');
-  await settled();
+  await new Promise((resolve) => {
+    setTimeout(resolve, 25);
+  });
   assert.deepEqual(held(slow), { a: 'on disk', b: 'while it runs' });
   const next = run({});
   assert.equal(await copyStorage(next), true);

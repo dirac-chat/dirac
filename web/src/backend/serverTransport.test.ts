@@ -99,7 +99,13 @@ test('a batch from the server reaches the client message by message', () => {
   t.close();
 });
 
-test('a lost socket fails what was on its way, opens again, and the client reopens its streams', async () => {
+const flushMicrotasks = () =>
+  new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+
+test('a lost socket fails what was on its way, opens again, and the client reopens its streams', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   FakeSocket.made = [];
   let reconnected = 0;
   const t = transport(() => {
@@ -125,7 +131,8 @@ test('a lost socket fails what was on its way, opens again, and the client reope
   await assert.rejects(pending, (error: Error & { code?: string }) => error.code === 'network');
   // Asked while the socket is down: sent once it is back.
   const later = client.request('app.state', {});
-  await tick(300);
+  ctx.mock.timers.tick(300);
+  await flushMicrotasks();
   const second = FakeSocket.made[1];
   assert.ok(second, 'the socket is opened again');
   second.open();
@@ -142,7 +149,7 @@ test('a lost socket fails what was on its way, opens again, and the client reope
   second.deliver([
     { t: 'res', id: hello.id, ok: true, result: { protocolVersion: 0, capabilities: [] } },
   ] as Down[]);
-  await tick(0);
+  await Promise.resolve();
   const ups = second.sentUps();
   const resub = ups.find((up) => up.t === 'sub');
   assert.equal(resub.stream, 'accounts');
@@ -157,7 +164,8 @@ test('a lost socket fails what was on its way, opens again, and the client reope
   t.close();
 });
 
-test('a browser the server no longer knows goes to sign in', async () => {
+test('a browser the server no longer knows goes to sign in', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   FakeSocket.made = [];
   let signedOut = 0;
   const t = new ServerTransport({
@@ -170,13 +178,15 @@ test('a browser the server no longer knows goes to sign in', async () => {
   });
   FakeSocket.made[0].open();
   FakeSocket.made[0].drop();
-  await tick(300);
+  ctx.mock.timers.tick(300);
+  await flushMicrotasks();
   assert.equal(signedOut, 1);
   assert.equal(FakeSocket.made.length, 1, 'no new socket is opened');
   t.close();
 });
 
-test('an open page asks after its session now and then, so its cookie is renewed', async () => {
+test('an open page asks after its session now and then, so its cookie is renewed', async (ctx) => {
+  ctx.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   FakeSocket.made = [];
   const asked: string[] = [];
   let signedOut = 0;
@@ -193,12 +203,14 @@ test('an open page asks after its session now and then, so its cookie is renewed
     },
   });
   FakeSocket.made[0].open();
-  await tick(70);
+  ctx.mock.timers.tick(70);
+  await Promise.resolve();
   assert.ok(asked.length >= 2, `asked ${asked.length} times`);
   assert.ok(asked.every((url) => url.endsWith('/session')));
   assert.equal(signedOut, 0);
   t.close();
   const after = asked.length;
-  await tick(50);
+  ctx.mock.timers.tick(50);
+  await Promise.resolve();
   assert.equal(asked.length, after, 'a closed transport stops asking');
 });

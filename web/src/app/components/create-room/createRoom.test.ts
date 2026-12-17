@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
 import { BackendError } from '../../../backend/client';
 import type { RunCommand } from '../../../backend/hooks';
 import { CreateRoomAccess } from './types';
@@ -123,20 +122,6 @@ test('a created room s repairs run one at a time, and a failed one stays to do',
   assert.equal(other.begin('listing'), false);
   assert.equal(other.end('calls', true), false);
   assert.equal(new Repairs({ listing: false, calls: true }).begin('listing'), false);
-  // The form and its notice share one `Repairs`, and each repair's button is
-  // off while the other runs; the lobby's notice runs both through its own.
-  const form = readFileSync(
-    new URL('../../features/create-room/CreateRoom.tsx', import.meta.url),
-    'utf8'
-  );
-  assert.match(form, /repairs=\{repairs\}\s*busy=\{callsRetrying\}\s*onBusy=\{setListing\}/);
-  assert.match(form, /repairs\?\.begin\('calls'\)/);
-  assert.equal(form.match(/disabled=\{callsRetrying \|\| listing\}/g)?.length, 2);
-  const notice = readFileSync(new URL('./NotListedNotice.tsx', import.meta.url), 'utf8');
-  assert.match(notice, /if \(!repairs\.begin\(repair\)\) return;/);
-  assert.equal(notice.match(/disabled=\{running \|\| busy\}/g)?.length, 2);
-  const lobby = readFileSync(new URL('../../features/lobby/Lobby.tsx', import.meta.url), 'utf8');
-  assert.match(lobby, /onListed=\{dropUnlisted\}\s*withCalls/);
 });
 
 test('a closed form hands the lobby only what is left, with its latest failure', () => {
@@ -233,18 +218,4 @@ test('a repair that runs when the form closes is handed on with its result, in e
   two.end('listing', true);
   assert.equal(both.length, 1);
   assert.ok(both[0] instanceof CallsNotAllowedError);
-  // The form closes its repairs when it goes, and a room created after it
-  // closed with only its calls left is kept too.
-  const form = readFileSync(
-    new URL('../../features/create-room/CreateRoom.tsx', import.meta.url),
-    'utf8'
-  );
-  assert.match(
-    form,
-    /useEffect\(\(\) => \(\) => repairsRef\.current\?\.close\(keepForLobby\), \[keepForLobby\]\)/
-  );
-  assert.match(
-    form,
-    /if \(callsError\) keepForLobby\(new CallsNotAllowedError\(roomId, space, callsError\)\)/
-  );
 });

@@ -304,3 +304,10 @@ export const clearMediaCache = (): void => {
   });
   inFlight.clear();
 };
+
+export const __resetMediaCacheForTesting = (): void => {
+  clearMediaCache();
+  (Object.keys(pools) as MediaPool[]).forEach((pool) => {
+    pools[pool].limits = { ...DEFAULT_LIMITS[pool] };
+  });
+};

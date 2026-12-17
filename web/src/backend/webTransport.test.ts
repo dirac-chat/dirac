@@ -324,10 +324,12 @@ function indexFixture(t: TestContext) {
   return { tab, held, pending: () => pending.get(INDEX_LOCK)?.length ?? 0 };
 }
 
-/** Moves the clock on by `ms`, one beat at a time. */
+/** Moves the clock on by `ms`, one heartbeat step at a time. */
 const wait = async (t: TestContext, ms: number) => {
-  for (let passed = 0; passed < ms; passed += 1_000) {
-    t.mock.timers.tick(1_000);
+  for (let passed = 0; passed < ms; ) {
+    const step = Math.min(5_000, ms - passed);
+    t.mock.timers.tick(step);
+    passed += step;
     // eslint-disable-next-line no-await-in-loop
     await flush();
   }
