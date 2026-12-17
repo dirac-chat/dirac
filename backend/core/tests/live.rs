@@ -10992,6 +10992,12 @@ async fn the_member_list_follows_moderation() {
         frank.as_str()
     );
 
+    // Frank can see the new invitation while Grace still sees the kick or
+    // ban. Leaving then succeeds without sending a decline.
+    ui.wait(grace_rooms, "the new invitation on Grace's side", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "invited").then_some(())
+    })
+    .await;
     // Grace turns the invitation down herself: she left, nobody removed her.
     ui.request::<p::RoomLeave>(
         Some(&grace),
