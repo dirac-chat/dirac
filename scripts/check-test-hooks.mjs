@@ -14,9 +14,12 @@
 //
 //     node scripts/check-test-hooks.mjs
 
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const execFileAsync = promisify(execFile);
 
 /** The shipped hosts: the manifest, the package and the target it is built for. */
 export const HOSTS = [
@@ -42,21 +45,23 @@ export function coreFeatures(tree) {
 }
 
 /** What is wrong with the shipped hosts, one line each; empty when nothing. */
-export function check(root, tree = cargoTree) {
-  const problems = [];
-  for (const host of HOSTS) {
-    const name = host.pkg ?? host.manifest;
-    const features = coreFeatures(tree(root, host));
-    if (features === null) problems.push(`${name}: no dirac-core in its dependencies`);
-    else if (features.includes('test-hooks'))
-      problems.push(`${name}: builds dirac-core with test-hooks`);
-  }
-  return problems;
+export async function check(root, tree = cargoTree) {
+  const results = await Promise.all(
+    HOSTS.map(async (host) => {
+      const name = host.pkg ?? host.manifest;
+      const features = coreFeatures(await tree(root, host));
+      if (features === null) return `${name}: no dirac-core in its dependencies`;
+      if (features.includes('test-hooks')) return `${name}: builds dirac-core with test-hooks`;
+      return null;
+    })
+  );
+  return results.filter(Boolean);
 }
 
-function cargoTree(root, host) {
+async function cargoTree(root, host) {
   const args = [
     'tree',
+    '--locked',
     '--manifest-path',
     path.join(root, host.manifest),
     '-e',
@@ -66,15 +71,16 @@ function cargoTree(root, host) {
   ];
   if (host.pkg) args.push('-p', host.pkg);
   if (host.target) args.push('--target', host.target);
-  return execFileSync('cargo', args, {
+  const { stdout } = await execFileAsync('cargo', args, {
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 32 * 1024 * 1024,
   });
+  return stdout;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const problems = check(root);
+  const problems = await check(root);
   for (const problem of problems) console.error(problem);
   if (problems.length) process.exit(1);
   console.log('no shipped host builds dirac-core with test-hooks');

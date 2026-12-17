@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { isTransientFailure, parseArgs, pauseAfter, run } from './retry-on-network.mjs';
@@ -56,34 +53,43 @@ test('the command line takes the attempts, the pause and the command', () => {
   }
 });
 
-// A command that fails with `output` until it has run `failures` times, counting its runs in `counter`.
-const flaky = (counter, failures, output, code = 1) => ({
-  command: process.execPath,
-  args: ['-e', `const fs=require('fs');const n=(fs.existsSync(${JSON.stringify(counter)})?+fs.readFileSync(${JSON.stringify(counter)},'utf8'):0)+1;`
-    + `fs.writeFileSync(${JSON.stringify(counter)},String(n));if(n<=${failures}){process.stderr.write(${JSON.stringify(output)});process.exit(${code})}`],
-});
+// In-process flaky command runner: fails with `output` until it has run `failures` times.
+function flaky(failures, output, code = 1) {
+  let count = 0;
+  return {
+    runs: () => count,
+    exec: async () => {
+      count += 1;
+      if (count <= failures) return { code, signal: null, tail: output };
+      return { code: 0, signal: null, tail: '' };
+    },
+  };
+}
 
-test('retries a transient failure after growing pauses, and nothing else', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'dirac-retry-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const sink = { write: () => true };
+test('retries a transient failure after growing pauses, and nothing else', async () => {
   const warnings = [];
-  const runs = (name) => Number(readFileSync(join(dir, name), 'utf8'));
-
   let pauses = [];
-  const io = { sleep: async (seconds) => { pauses.push(seconds); }, out: sink, err: sink, log: (line) => warnings.push(line) };
-  assert.equal(await run({ attempts: 3, pause: 60, ...flaky(join(dir, 'a'), 2, gradle429) }, io), 0);
-  assert.equal(runs('a'), 3);
+  const io = (exec) => ({
+    sleep: async (seconds) => { pauses.push(seconds); },
+    log: (line) => warnings.push(line),
+    exec,
+  });
+
+  const a = flaky(2, gradle429);
+  assert.equal(await run({ attempts: 3, pause: 60, command: 'gradle', args: [] }, io(a.exec)), 0);
+  assert.equal(a.runs(), 3);
   assert.deepEqual(pauses, [60, 120]);
 
   pauses = [];
-  assert.equal(await run({ attempts: 3, pause: 60, ...flaky(join(dir, 'b'), 5, gradle429, 7) }, io), 7);
-  assert.equal(runs('b'), 3);
+  const b = flaky(5, gradle429, 7);
+  assert.equal(await run({ attempts: 3, pause: 60, command: 'gradle', args: [] }, io(b.exec)), 7);
+  assert.equal(b.runs(), 3);
   assert.deepEqual(pauses, [60, 120]);
 
   pauses = [];
-  assert.equal(await run({ attempts: 3, pause: 60, ...flaky(join(dir, 'c'), 5, 'error[E0308]: mismatched types', 101) }, io), 101);
-  assert.equal(runs('c'), 1);
+  const c = flaky(5, 'error[E0308]: mismatched types', 101);
+  assert.equal(await run({ attempts: 3, pause: 60, command: 'cargo', args: [] }, io(c.exec)), 101);
+  assert.equal(c.runs(), 1);
   assert.deepEqual(pauses, []);
   assert.equal(warnings.length, 4);
   assert.match(warnings[0], /^::warning::.* \(attempt 1 of 3\); running it again in 60 s$/);
@@ -96,16 +102,14 @@ const longLimit = `> Could not resolve com.example.widgets:gizmo-gradle-plugin:4
 BUILD FAILED in 7s
 `;
 
-test('waits out a repository limit of many minutes with the default schedule', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'dirac-retry-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const sink = { write: () => true };
+test('waits out a repository limit of many minutes with the default schedule', async () => {
   const pauses = [];
-  const io = { sleep: async (seconds) => { pauses.push(seconds); }, out: sink, err: sink, log: () => {} };
+  const limit = flaky(5, longLimit);
+  const io = { sleep: async (seconds) => { pauses.push(seconds); }, log: () => {}, exec: limit.exec };
   const { attempts, pause } = parseArgs(['--', 'npx', 'tauri', 'android', 'build']);
   // Limited through five runs, as through the three of the failed release and beyond.
-  assert.equal(await run({ attempts, pause, ...flaky(join(dir, 'limit'), 5, longLimit) }, io), 0);
-  assert.equal(Number(readFileSync(join(dir, 'limit'), 'utf8')), 6);
+  assert.equal(await run({ attempts, pause, command: 'npx', args: [] }, io), 0);
+  assert.equal(limit.runs(), 6);
   assert.deepEqual(pauses, [60, 120, 240, 480, 600]);
   // Well past the seven minutes the limit lasted, waits alone.
   assert.ok(pauses.reduce((a, b) => a + b) >= 20 * 60);

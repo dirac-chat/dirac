@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import test from 'node:test';
@@ -185,14 +185,16 @@ test("SignPath's rules cover the files the workflow sends and hold them to Dirac
 });
 
 // scripts/notarize-macos.sh against stand-ins for Apple's tools.
-function notarize(t, { status = 'Accepted', refuse = '', flags = '0x10000(runtime)', timestamp = true, entitlements = 'com.apple.security.device.camera com.apple.security.device.audio-input' } = {}) {
+function notarize(t, { status = 'Accepted', refuse = '', flags = '0x10000(runtime)', timestamp = true, entitlements = 'com.apple.security.device.camera com.apple.security.device.audio-input', archive } = {}) {
   const dir = scratch(t);
   const [bin, bundle, image] = ['bin', 'bundle', 'image'].map((name) => join(dir, name));
   const log = join(dir, 'log');
   for (const path of [bin, join(bundle, 'dmg'), join(bundle, 'macos'), join(image, 'Dirac.app')]) mkdirSync(path, { recursive: true });
   writeFileSync(join(image, 'Dirac.app/app'), 'app');
   writeFileSync(join(bundle, 'dmg/Dirac_2.0.0_universal.dmg'), 'disk image');
-  execFileSync('tar', ['-czf', join(bundle, 'macos/Dirac.app.tar.gz'), '-C', image, 'Dirac.app']);
+  const tarPath = join(bundle, 'macos/Dirac.app.tar.gz');
+  if (archive) copyFileSync(archive, tarPath);
+  else execFileSync('tar', ['-czf', tarPath, '-C', image, 'Dirac.app']);
   const tool = (name, body) => {
     writeFileSync(join(bin, name), `#!/usr/bin/env bash\nprintf '%s\\n' "${name} $*" | tr '\\n' ' ' >> "${log}"; echo >> "${log}"\n${body}\n`);
     chmodSync(join(bin, name), 0o755);
@@ -233,6 +235,11 @@ test('the disk image is notarized and the app checked in both Mac downloads', { 
 });
 
 test('a Mac release that Apple or macOS would refuse stops there', { skip: process.platform === 'win32' }, (t) => {
+  const shared = scratch(t);
+  mkdirSync(join(shared, 'Dirac.app'), { recursive: true });
+  writeFileSync(join(shared, 'Dirac.app/app'), 'app');
+  const archive = join(shared, 'Dirac.app.tar.gz');
+  execFileSync('tar', ['-czf', archive, '-C', shared, 'Dirac.app']);
   for (const [options, message] of [
     [{ status: 'Invalid' }, /Apple did not notarize the disk image/],
     [{ refuse: '/disk/Dirac.app' }, /The app in the disk image is not signed with the Developer ID of TEAM123456/],
@@ -243,10 +250,10 @@ test('a Mac release that Apple or macOS would refuse stops there', { skip: proce
     [{ timestamp: false }, /has no timestamp/],
     [{ entitlements: 'com.apple.security.device.camera' }, /lacks com\.apple\.security\.device\.audio-input/],
   ]) {
-    const run = notarize(t, options);
+    const run = notarize(t, { ...options, archive });
     assert.notEqual(run.status, 0, JSON.stringify(options));
     assert.match(run.stderr.trim(), message);
+    if (options.status === 'Invalid') assert.ok(run.stdout.includes("Apple's reasons"));
     assert.deepEqual(run.left, []);
   }
-  assert.ok(notarize(t, { status: 'Invalid' }).stdout.includes("Apple's reasons"));
 });

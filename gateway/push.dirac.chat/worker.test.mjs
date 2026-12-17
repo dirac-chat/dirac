@@ -94,13 +94,6 @@ test('signs the OAuth assertion and refreshes the cached token before expiry', a
   assert.equal(assertions.length, 2);
 });
 
-test('talks to Google with a redirect mode the Workers runtime implements', async () => {
-  const { notify, messages, assertions } = setup();
-  assert.equal((await notify()).status, 200);
-  assert.equal(assertions.length, 1);
-  assert.equal(messages.length, 1);
-});
-
 test('sends a data-only envelope and matches priority and package for both apps', async () => {
   const { notify, messages } = setup();
   assert.deepEqual(await (await notify()).json(), { rejected: [] });

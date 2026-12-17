@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -110,7 +110,8 @@ test('passes a build that fits and refuses unapproved inline scripts and oversiz
     writeFileSync(join(dir, 'index.html'), '<script>void 0</script>');
     assert.throws(() => checkWebDist(dir), /index\.html has an inline script without its CSP hash/);
     writeFileSync(join(dir, 'index.html'), '');
-    writeFileSync(join(dir, 'assets/huge.wasm'), Buffer.alloc(FILE_LIMIT + 1));
+    writeFileSync(join(dir, 'assets/huge.wasm'), '');
+    truncateSync(join(dir, 'assets/huge.wasm'), FILE_LIMIT + 1);
     assert.throws(() => checkWebDist(dir), /huge\.wasm is 24\.00 MiB \(25165825 bytes\)/);
   } finally {
     rmSync(dir, { recursive: true });

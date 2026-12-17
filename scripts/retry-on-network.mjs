@@ -79,10 +79,11 @@ export async function run(
     out = process.stdout,
     err = process.stderr,
     log = console.log,
+    exec = runOnce,
   } = {}
 ) {
   for (let attempt = 1; ; attempt += 1) {
-    const { code, signal, tail } = await runOnce(command, args, out, err);
+    const { code, signal, tail } = await exec(command, args, out, err);
     if (code === 0) return 0;
     if (signal || attempt >= attempts || !isTransientFailure(tail)) return code;
     const wait = pauseAfter(attempt, pause);

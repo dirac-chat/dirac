@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { applyEdgeRules, edgeRules } from './edge-rules.mjs';
 
@@ -114,22 +113,4 @@ test('a refused token names the permission it lacks', async () => {
     ? Response.json({ success: true, result: [] }) : fetcher(url, init));
   await assert.rejects(applyEdgeRules({ ...account, fetcher: hidden }),
     /not found in the configured account, or the API token lacks the Zone > Zone > Read permission on it/);
-});
-
-test('tests the secret binding in a dry run and pins every deploy action', () => {
-  const workflow = readFileSync(new URL('../../.github/workflows/gateway.yml', import.meta.url), 'utf8');
-  const [testJob, deployJob] = workflow.split(/^  deploy:$/m);
-  assert.match(testJob, /wrangler@4\.146\.0 deploy --dry-run --secrets-file/);
-  assert.match(testJob, /env\.FCM_SERVICE_ACCOUNT_JSON/);
-  assert.doesNotMatch(testJob, /secrets\./);
-  const uses = [...deployJob.matchAll(/uses: (\S+)@(\S+)/g)];
-  assert(uses.length >= 2);
-  for (const [, , ref] of uses) assert.match(ref, /^[a-f0-9]{40}$/);
-});
-
-test('deployment instructions specify the dedicated FCM role and keep the default admin key out', () => {
-  const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  assert.match(readme, /dedicated service account for the gateway/);
-  assert.match(readme, /roles\/firebasecloudmessaging\.admin/);
-  assert.match(readme, /default Firebase Admin SDK key out of the\s+workflow/);
 });

@@ -17,31 +17,27 @@ function command(program, args) {
   return execFileSync(program, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-function gh(...args) {
-  return command('gh', ['release', ...args]);
-}
-
-function readRelease(repository, tag) {
+function readRelease(repository, tag, run = command) {
   let url;
   try {
     // The CLI can find drafts. Use the REST response for immutability and asset digests.
-    url = JSON.parse(gh('view', tag, '--json', 'apiUrl')).apiUrl;
+    url = JSON.parse(run('gh', ['release', 'view', tag, '--json', 'apiUrl'])).apiUrl;
   } catch (error) {
     if (error.status === 1 && error.stderr?.trim() === 'release not found') return null;
     throw error;
   }
   const releaseId = /\/releases\/([1-9]\d*)$/.exec(url ?? '')?.[1];
   if (!releaseId) throw new Error('GitHub returned an invalid release ID');
-  const state = JSON.parse(command('gh', ['api', `repos/${repository}/releases/${releaseId}`]));
+  const state = JSON.parse(run('gh', ['api', `repos/${repository}/releases/${releaseId}`]));
   if (state.tag_name !== tag || typeof state.draft !== 'boolean' || state.prerelease !== false) {
     throw new Error('GitHub returned an unexpected release state');
   }
   return state;
 }
 
-function checkTag(tag, commit) {
+function checkTag(tag, commit, run = command) {
   const ref = `refs/tags/${tag}`;
-  const lines = command('git', ['ls-remote', '--exit-code', 'origin', ref, `${ref}^{}`]).trimEnd().split('\n');
+  const lines = run('git', ['ls-remote', '--exit-code', 'origin', ref, `${ref}^{}`]).trimEnd().split('\n');
   const refs = new Map(lines.map((line) => {
     const [sha, name] = line.split('\t');
     return [name, sha];
@@ -51,19 +47,19 @@ function checkTag(tag, commit) {
   }
 }
 
-function checkLatest(repository, tag, publishing = false) {
+function checkLatest(repository, tag, publishing = false, run = command) {
   const releases = `repos/${repository}/releases`;
   const body = /\r?\n\r?\n([\s\S]*)$/;
   let response;
   try {
-    response = command('gh', ['api', '--include', `${releases}/latest`]);
+    response = run('gh', ['api', '--include', `${releases}/latest`]);
   } catch (error) {
     const notFound = /^HTTP\/\S+ 404(?: [^\r\n]*)?\r?\n/.test(error.stdout ?? '');
     if (!publishing || error.status !== 1 || !notFound) throw error;
 
     if (JSON.parse(body.exec(error.stdout)?.[1])?.message !== 'Not Found') throw error;
     // Verify access to this repository's releases separately. Drafts may already exist.
-    const list = JSON.parse(command('gh', ['api', '--paginate', `${releases}?per_page=100`]));
+    const list = JSON.parse(run('gh', ['api', '--paginate', `${releases}?per_page=100`]));
     if (!Array.isArray(list) ||
         list.some((release) => typeof release?.draft !== 'boolean' || typeof release.prerelease !== 'boolean')) {
       throw new Error('GitHub returned an invalid release list');
@@ -140,16 +136,17 @@ export function verifyPublishedRelease(state, expected) {
   return { run, artifact };
 }
 
-function deployedInAnEarlierAttempt(repository, run, attempt) {
+function deployedInAnEarlierAttempt(repository, run, attempt, exec = command) {
   if (attempt === '1') return false;
   // GitHub prefixes the reusable job name with the caller job's display name.
-  const completed = command('gh', ['api', '--paginate',
+  const completed = exec('gh', ['api', '--paginate',
     `repos/${repository}/actions/runs/${run}/jobs?filter=all&per_page=100`,
     '--jq', '.jobs[] | select(.name == "Web client / Deploy production" and .conclusion == "success") | .id']);
   return completed.trim() !== '';
 }
 
-async function main([operation, dir, notes], env) {
+export async function runPublication([operation, dir, notes], env, exec = command) {
+  const gh = (...args) => exec('gh', ['release', ...args]);
   const { GITHUB_EVENT_NAME: event, GITHUB_REF_TYPE: refType, GITHUB_REF_NAME: refName, GITHUB_SHA: commit,
     GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: run, GITHUB_RUN_ATTEMPT: attempt,
     GITHUB_OUTPUT: output, WEB_ARTIFACT_ID: artifact } = env;
@@ -159,16 +156,16 @@ async function main([operation, dir, notes], env) {
       typeof tag !== 'string' || tag !== tag.trim() || !isTag(tag) || !sha.test(commit ?? '')) {
     throw new Error('Expected a release version and commit');
   }
-  if (!rehearsal) checkTag(tag, commit);
-  let state = readRelease(repository, tag);
+  if (!rehearsal) checkTag(tag, commit, exec);
+  let state = readRelease(repository, tag, exec);
   if (operation === 'preflight') {
     if (state?.draft === false) {
-      if (rehearsal) checkTag(tag, commit);
+      if (rehearsal) checkTag(tag, commit, exec);
       verifyPublishedRelease(state, { commit });
       console.log(`${tag} is already published with the expected commit and asset digests.`);
       appendFileSync(output, 'build=false\n');
     } else {
-      if (!rehearsal) checkLatest(repository, tag, true);
+      if (!rehearsal) checkLatest(repository, tag, true, exec);
       appendFileSync(output, 'build=true\n');
     }
     return;
@@ -176,9 +173,9 @@ async function main([operation, dir, notes], env) {
   if (!id.test(run ?? '') || !id.test(artifact ?? '')) throw new Error('Expected a run and web artifact ID');
   if (operation === 'deploy') {
     verifyPublishedRelease(state, { commit, run, artifact });
-    checkLatest(repository, tag);
+    checkLatest(repository, tag, false, exec);
     if (!id.test(attempt ?? '')) throw new Error('Expected a run attempt');
-    const alreadyDeployed = deployedInAnEarlierAttempt(repository, run, attempt);
+    const alreadyDeployed = deployedInAnEarlierAttempt(repository, run, attempt, exec);
     appendFileSync(output, `deploy=${!alreadyDeployed}\n`);
     return;
   }
@@ -191,26 +188,26 @@ async function main([operation, dir, notes], env) {
     verifyPublishedRelease(state, expected);
     return;
   }
-  checkLatest(repository, tag, true);
+  checkLatest(repository, tag, true, exec);
   const title = `Dirac ${tag}`;
   const bodyFile = join(env.RUNNER_TEMP, 'dirac-release-notes.md');
   writeFileSync(bodyFile, `${readFileSync(notes, 'utf8').trimEnd()}\n\n${releaseMarker(expected)}\n`);
   if (!state) gh('create', tag, '--verify-tag', '--draft', '--title', title, '--notes-file', bodyFile);
   gh('upload', tag, '--clobber', ...expectedFiles.map((name) => join(dir, name)));
-  state = readRelease(repository, tag);
+  state = readRelease(repository, tag, exec);
   if (state?.draft !== true || hostedDigest(state.assets) !== assets) {
     throw new Error('The uploaded draft asset digests do not match');
   }
-  checkTag(tag, commit);
-  checkLatest(repository, tag, true);
+  checkTag(tag, commit, exec);
+  checkLatest(repository, tag, true, exec);
   gh('edit', tag, '--draft=false', '--latest', '--title', title, '--notes-file', bodyFile);
-  checkTag(tag, commit);
-  verifyPublishedRelease(readRelease(repository, tag), expected);
+  checkTag(tag, commit, exec);
+  verifyPublishedRelease(readRelease(repository, tag, exec), expected);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    await main(process.argv.slice(2), process.env);
+    await runPublication(process.argv.slice(2), process.env);
   } catch (error) {
     console.error(`release-publication: ${error.message}`);
     process.exitCode = 1;

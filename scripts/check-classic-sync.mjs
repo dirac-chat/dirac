@@ -124,7 +124,7 @@ export function withoutRustTests(text) {
 }
 
 /** Build output and installed packages, which a copy without git holds. */
-const UNTRACKED = new Set(['.git', 'node_modules', 'target', 'dist', 'backend-pkg', 'gen']);
+const UNTRACKED = new Set(['.git', 'node_modules', 'target', 'dist', 'backend-pkg', 'gen', 'sdk']);
 
 /** The files under `root`'s roots: git's list, or the directories' contents in a copy without git. */
 function listFiles(root) {
@@ -164,10 +164,13 @@ function listFiles(root) {
  * a named one with exactly its named lines.
  */
 export function findingsIn(file, text) {
+  const gated = GATED.get(file);
+  if (!gated && !text.includes('sync') && !text.includes('startClient') && !text.includes('SyncApi')) {
+    return [];
+  }
   const found = classicSyncRequests(file.endsWith('.rs') ? withoutRustTests(text) : text).map(
     (finding) => ({ file, ...finding }),
   );
-  const gated = GATED.get(file);
   if (!gated) return found;
   if (found.length === gated.lines) return [];
   return found.length > 0

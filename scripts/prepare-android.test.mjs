@@ -384,30 +384,15 @@ test('the revocation hosts are those of the verifier component both lock files p
 
 // MainActivity
 
-test('MainActivity: Back at the root moves the app to the background', (t) => {
+test('MainActivity handles Back, resume, WebView version, notification taps, and insets', (t) => {
   const f = fixture(t);
   prepareAndroid(f.root, 'activity');
   const activity = readFileSync(f.activity, 'utf8');
-  // Where the system would close the activity, the app goes to the
-  // background instead.
+  // Back at root moves to background instead of finishing, ahead of system default.
   assert.match(activity, /moveTaskToBack\(true\)/);
   const back = activity.match(/private val back = object : OnBackPressedCallback\(true\) \{[\s\S]*?\n  \}\n/)?.[0];
   assert.ok(back, 'the Back handler');
   assert.ok(!back.includes('finish'));
-});
-
-test('MainActivity wakes the page directly on resume', (t) => {
-  const f = fixture(t);
-  prepareAndroid(f.root, 'activity');
-  const activity = readFileSync(f.activity, 'utf8');
-  assert.match(activity, /override fun onResume\(\) \{\s+super.onResume\(\)\s+webView\?\.evaluateJavascript\("window.dispatchEvent\(new Event\('dirac-resume'\)/);
-});
-
-test('MainActivity: resolves Back when pressed, ahead of the system default', (t) => {
-  const f = fixture(t);
-  prepareAndroid(f.root, 'activity');
-  const activity = readFileSync(f.activity, 'utf8');
-  assert.match(activity, /val back = object : OnBackPressedCallback\(true\)/);
   assert.match(activity, /handleOnBackPressed\(\)[\s\S]*?evaluateJavascript\("window\.__diracHandleBack/);
   const added = activity.indexOf('addCallback(this, back)');
   const created = activity.indexOf('super.onCreate(savedInstanceState)');
@@ -418,6 +403,28 @@ test('MainActivity: resolves Back when pressed, ahead of the system default', (t
   );
   assert.doesNotMatch(activity, /declaredFields|getDeclaredField/);
   assert.ok(!activity.includes('back.isEnabled'));
+  // Wakes the page directly on resume.
+  assert.match(activity, /override fun onResume\(\) \{\s+super.onResume\(\)\s+webView\?\.evaluateJavascript\("window.dispatchEvent\(new Event\('dirac-resume'\)/);
+  // WebViews below the bundle target get a native update message.
+  assert.match(activity, /WebView\.getCurrentWebViewPackage\(\)\?\.versionName/);
+  assert.match(activity, /major >= 111\) return false/);
+  assert.match(activity, /text = "Update Android System WebView, then reopen Dirac\."/);
+  assert.match(activity, /if \(showWebViewUpdate\(webView\)\) return\s+this\.webView = webView/);
+  // Retains notification taps delivered before the plugins load.
+  assert.match(
+    activity,
+    /override fun onNewIntent\(intent: Intent\) \{[^}]*DiracNotifications\.offerTap\(intent\)\s+super\.onNewIntent\(intent\)/
+  );
+  // The page gets the system bars and the cutout; the keyboard stays the activity's padding.
+  assert.match(activity, /view.setPadding\(0, 0, 0, ime\)/);
+  assert.match(activity, /showInsets\(insets.getInsets\(insetTypes\), ime\)/);
+  assert.match(activity, /bars.bottom - ime/);
+  assert.match(activity, /--android-cutout-bottom-scale/);
+  assert.match(activity, /Type\.systemBars\(\) or WindowInsetsCompat\.Type\.displayCutout\(\)/);
+  assert.match(activity, /--android-inset-\$side/);
+  assert.match(activity, /addDocumentStartJavaScript\(/);
+  assert.match(activity, /evaluateJavascript\(js, null\)/);
+  assert.match(activity, /override fun onWebViewCreate\(webView: WebView\)/);
 });
 
 test('release lint checks platform APIs used by the app and its plugins', (t) => {
@@ -428,43 +435,6 @@ test('release lint checks platform APIs used by the app and its plugins', (t) =>
   const settings = readFileSync(new URL('./android-gradle-settings.gradle', import.meta.url), 'utf8');
   assert.match(settings, /def apiLint = .*fatal \+= "NewApi"/);
   assert.match(settings, /startsWith\(localPlugins\) && !script\.contains\(apiLint\)/);
-});
-
-test('MainActivity: WebViews below the bundle target get a native update message', (t) => {
-  const f = fixture(t);
-  prepareAndroid(f.root, 'activity');
-  const activity = readFileSync(f.activity, 'utf8');
-  assert.match(activity, /WebView\.getCurrentWebViewPackage\(\)\?\.versionName/);
-  assert.match(activity, /major >= 111\) return false/);
-  assert.match(activity, /text = "Update Android System WebView, then reopen Dirac\."/);
-  assert.match(activity, /if \(showWebViewUpdate\(webView\)\) return\s+this\.webView = webView/);
-});
-
-test('MainActivity: retains notification taps delivered before the plugins load', (t) => {
-  const f = fixture(t);
-  prepareAndroid(f.root, 'activity');
-  const activity = readFileSync(f.activity, 'utf8');
-  assert.match(
-    activity,
-    /override fun onNewIntent\(intent: Intent\) \{[^}]*DiracNotifications\.offerTap\(intent\)\s+super\.onNewIntent\(intent\)/
-  );
-});
-
-test('MainActivity: the page gets the system bars and the cutout', (t) => {
-  const f = fixture(t);
-  prepareAndroid(f.root, 'activity');
-  const activity = readFileSync(f.activity, 'utf8');
-  // On every page it loads and whenever they change; the keyboard stays
-  // the activity's padding.
-  assert.match(activity, /view.setPadding\(0, 0, 0, ime\)/);
-  assert.match(activity, /showInsets\(insets.getInsets\(insetTypes\), ime\)/);
-  assert.match(activity, /bars.bottom - ime/);
-  assert.match(activity, /--android-cutout-bottom-scale/);
-  assert.match(activity, /Type\.systemBars\(\) or WindowInsetsCompat\.Type\.displayCutout\(\)/);
-  assert.match(activity, /--android-inset-\$side/);
-  assert.match(activity, /addDocumentStartJavaScript\(/);
-  assert.match(activity, /evaluateJavascript\(js, null\)/);
-  assert.match(activity, /override fun onWebViewCreate\(webView: WebView\)/);
 });
 
 test('MainActivity: seeds the first document and replays insets after navigation', (t) => {
