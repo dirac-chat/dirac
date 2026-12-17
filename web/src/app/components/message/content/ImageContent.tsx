@@ -42,12 +42,18 @@ import {
 } from '../../../utils/matrix';
 import {
   buildMediaCacheKey,
+  cacheMedia,
   getCachedMedia,
   invalidateCachedMedia,
   loadCachedMedia,
   MediaPool,
 } from '../../../utils/media-cache';
 import { imageDecodes, objectUrlAlive, useObjectUrl } from '../../../utils/media/objectUrls';
+import {
+  computeInlinePreviewMaxEdge,
+  downscaleInlineImage,
+  isOversizedInlineImage,
+} from '../../../utils/media/downscaleInlineImage';
 import { useMediaRetry } from '../../../hooks/useMediaRetry';
 import { diagnostics, mediaFailureCause, mediaFailureLasting } from '../../../utils/diagnostics';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
@@ -103,6 +109,9 @@ type ImageContentResolvedSrc = {
   bytes?: number;
   /** Where the bytes are kept in the media cache, to drop them if they do not show. */
   cacheKey?: string;
+  /** Full-resolution media cache key when `blob` is a downscaled inline preview. */
+  originalCacheKey?: string;
+  downscaled?: boolean;
 };
 
 type ImageContentSource = {
@@ -138,23 +147,37 @@ export type ImageContentProps = {
 const ANIMATED_IMAGE_INLINE_SIZE_LIMIT = 8 * 1024 * 1024;
 const ANIMATED_IMAGE_INLINE_PIXEL_LIMIT = 20_000_000;
 
+type DecodedPicture = {
+  blob: Blob;
+  dimensions?: { width: number; height: number };
+};
+
 // The picture each cached Blob was shown as, once it decoded: a tile mounted
 // again (scrolled back to, or remounted by the list) whose bytes are still in
 // the memory cache shows them in its first paint, by the same object URL as
 // before while that lives, instead of a placeholder until they are read again.
-const decodedPictures = new WeakMap<Blob, Blob>();
+const decodedPictures = new WeakMap<Blob, DecodedPicture>();
+
+// The downscaled inline preview produced from a cached full-resolution Blob, so
+// remounting the tile paints the reduced preview on its first frame too.
+const inlinePreviews = new WeakMap<Blob, { blob: Blob; cacheKey: string }>();
 
 /** The picture `cached` shows as; bytes that are no picture are dropped, and fetched again. */
-const decodedPicture = async (cached: Blob, cacheKey: string, mimeType?: string): Promise<Blob> => {
+const decodedPicture = async (
+  cached: Blob,
+  cacheKey: string,
+  mimeType?: string
+): Promise<DecodedPicture> => {
   const known = decodedPictures.get(cached);
   if (known) return known;
   const display = await receivedImage(cached, mimeType);
-  await imageDecodes(display).catch((undecodable) => {
+  const dimensions = await imageDecodes(display).catch((undecodable) => {
     invalidateCachedMedia(cacheKey);
     throw undecodable;
   });
-  decodedPictures.set(cached, display);
-  return display;
+  const result: DecodedPicture = { blob: display, dimensions };
+  decodedPictures.set(cached, result);
+  return result;
 };
 
 export const ImageContent = as<'div', ImageContentProps>(
@@ -197,9 +220,11 @@ export const ImageContent = as<'div', ImageContentProps>(
     const packRef = packDisplay.ref;
     const loadPackDisplay = packDisplay.load;
     const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
+    const rootElementRef = useRef<HTMLDivElement | null>(null);
     const nearViewport = useNearViewport(cachedPack ? null : rootElement);
     const elementRef = useCallback(
       (node: HTMLDivElement | null) => {
+        rootElementRef.current = node;
         setRootElement(node);
         packRef(node);
         if (typeof ref === 'function') ref(node);
@@ -385,8 +410,72 @@ export const ImageContent = as<'div', ImageContentProps>(
         const parsedEncInfo = encInfoKey
           ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
           : undefined;
+        const canDownscaleInline = preferredSource.kind === 'full' && !originalImageIsAnimated;
+        const measuredMaxEdge = rootElementRef.current
+          ? Math.max(rootElementRef.current.clientWidth, rootElementRef.current.clientHeight)
+          : 0;
+        const targetMaxEdge = canDownscaleInline
+          ? computeInlinePreviewMaxEdge(measuredMaxEdge > 0 ? measuredMaxEdge : undefined)
+          : undefined;
+
+        const maybeDownscaleForInline = async (
+          cached: Blob,
+          display: Blob,
+          originalCacheKey: string,
+          previewCacheKey: string | undefined,
+          dimensions?: { width: number; height: number }
+        ): Promise<ImageContentResolvedSrc> => {
+          if (!canDownscaleInline || !previewCacheKey || !targetMaxEdge) {
+            return { blob: display, bytes: display.size, cacheKey: originalCacheKey };
+          }
+          if (dimensions && !isOversizedInlineImage(dimensions.width, dimensions.height)) {
+            return { blob: display, bytes: display.size, cacheKey: originalCacheKey };
+          }
+          const reduced = await downscaleInlineImage(display, {
+            sourceKind: preferredSource.kind,
+            knownAnimated: originalImageIsAnimated,
+            mimeType: preferredSource.mimeType ?? display.type,
+            body,
+            naturalWidth: dimensions?.width,
+            naturalHeight: dimensions?.height,
+            targetMaxEdge,
+          });
+          if (reduced.downscaled) {
+            cacheMedia('thumbnail', previewCacheKey, reduced.blob);
+            inlinePreviews.set(cached, { blob: reduced.blob, cacheKey: previewCacheKey });
+            return {
+              blob: reduced.blob,
+              bytes: reduced.blob.size,
+              cacheKey: previewCacheKey,
+              originalCacheKey,
+              downscaled: true,
+            };
+          }
+          return { blob: display, bytes: display.size, cacheKey: originalCacheKey };
+        };
+
         if (parsedEncInfo && memoryCacheKey) {
           const cacheKey = memoryCacheKey;
+          const previewCacheKey = targetMaxEdge
+            ? buildMediaCacheKey({
+                url: mediaUrl,
+                mimeType: preferredSource.mimeType,
+                encInfo: parsedEncInfo,
+                scope: `inline-preview:${targetMaxEdge}`,
+              })
+            : undefined;
+          if (previewCacheKey) {
+            const cachedPreview = getCachedMedia('thumbnail', previewCacheKey);
+            if (cachedPreview) {
+              return {
+                blob: cachedPreview,
+                bytes: cachedPreview.size,
+                cacheKey: previewCacheKey,
+                originalCacheKey: cacheKey,
+                downscaled: true,
+              };
+            }
+          }
           const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const fileContent = await downloadDecryptedMedia(
               mediaUrl,
@@ -397,17 +486,44 @@ export const ImageContent = as<'div', ImageContentProps>(
             // The webview can't render image/heic; transcode to JPEG for display.
             return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
           });
-          const display = await decodedPicture(cached, cacheKey, preferredSource.mimeType);
-          return { blob: display, bytes: display.size, cacheKey };
+          const { blob: display, dimensions } = await decodedPicture(
+            cached,
+            cacheKey,
+            preferredSource.mimeType
+          );
+          return maybeDownscaleForInline(cached, display, cacheKey, previewCacheKey, dimensions);
         }
         if (memoryCacheKey) {
           const cacheKey = memoryCacheKey;
+          const previewCacheKey = targetMaxEdge
+            ? buildMediaCacheKey({
+                url: mediaUrl,
+                mimeType: preferredSource.mimeType,
+                scope: `inline-preview:${targetMaxEdge}`,
+              })
+            : undefined;
+          if (previewCacheKey) {
+            const cachedPreview = getCachedMedia('thumbnail', previewCacheKey);
+            if (cachedPreview) {
+              return {
+                blob: cachedPreview,
+                bytes: cachedPreview.size,
+                cacheKey: previewCacheKey,
+                originalCacheKey: cacheKey,
+                downscaled: true,
+              };
+            }
+          }
           const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
             return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
           });
-          const display = await decodedPicture(cached, cacheKey, preferredSource.mimeType);
-          return { blob: display, bytes: display.size, cacheKey };
+          const { blob: display, dimensions } = await decodedPicture(
+            cached,
+            cacheKey,
+            preferredSource.mimeType
+          );
+          return maybeDownscaleForInline(cached, display, cacheKey, previewCacheKey, dimensions);
         }
         // Anonymous media: only fetch bytes when we must decode HEIC ourselves;
         // otherwise hand the plain URL straight to the <img>.
@@ -416,14 +532,42 @@ export const ImageContent = as<'div', ImageContentProps>(
             url: mediaUrl,
             mimeType: preferredSource.mimeType,
           });
+          const previewCacheKey = targetMaxEdge
+            ? buildMediaCacheKey({
+                url: mediaUrl,
+                mimeType: preferredSource.mimeType,
+                scope: `inline-preview:${targetMaxEdge}`,
+              })
+            : undefined;
+          if (previewCacheKey) {
+            const cachedPreview = getCachedMedia('thumbnail', previewCacheKey);
+            if (cachedPreview) {
+              return {
+                blob: cachedPreview,
+                bytes: cachedPreview.size,
+                cacheKey: previewCacheKey,
+                originalCacheKey: cacheKey,
+                downscaled: true,
+              };
+            }
+          }
           const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const response = await fetch(mediaUrl);
             return decodeHeicToDisplayBlob(await response.blob());
           });
-          return { blob: display, bytes: display.size, cacheKey };
+          return maybeDownscaleForInline(display, display, cacheKey, previewCacheKey);
         }
         return { src: mediaUrl };
-      }, [mx, mediaUrl, memoryCacheKey, preferredSource, encInfoKey, mediaPool])
+      }, [
+        mx,
+        mediaUrl,
+        memoryCacheKey,
+        preferredSource,
+        encInfoKey,
+        mediaPool,
+        originalImageIsAnimated,
+        body,
+      ])
     );
 
     const reloadSrc = useCallback(() => {
@@ -501,11 +645,35 @@ export const ImageContent = as<'div', ImageContentProps>(
 
     // Shown from the memory cache from the first paint on, while the load
     // that confirms it runs, in a room whose media loads by itself.
-    const cachedPicture = useMemo(() => {
+    const cachedPicture = useMemo<ImageContentResolvedSrc | undefined>(() => {
       if (!autoPlay || cachedPack || awaitingForm || !memoryCacheKey) return undefined;
       const cached = getCachedMedia(mediaPool, memoryCacheKey);
-      return cached && decodedPictures.get(cached);
-    }, [autoPlay, cachedPack, awaitingForm, memoryCacheKey, mediaPool]);
+      if (!cached) return undefined;
+      if (preferredSource.kind === 'full' && !originalImageIsAnimated) {
+        const preview = inlinePreviews.get(cached);
+        if (preview) {
+          return {
+            blob: preview.blob,
+            bytes: preview.blob.size,
+            cacheKey: preview.cacheKey,
+            originalCacheKey: memoryCacheKey,
+            downscaled: true,
+          };
+        }
+      }
+      const decoded = decodedPictures.get(cached);
+      return decoded
+        ? { blob: decoded.blob, bytes: decoded.blob.size, cacheKey: memoryCacheKey }
+        : undefined;
+    }, [
+      autoPlay,
+      cachedPack,
+      awaitingForm,
+      memoryCacheKey,
+      mediaPool,
+      preferredSource.kind,
+      originalImageIsAnimated,
+    ]);
     // The bytes shown: their object URL lives while this picture shows them
     // (`useObjectUrl`), whatever a cache drops meanwhile.
     let currentResolved: ImageContentResolvedSrc | undefined;
@@ -513,11 +681,7 @@ export const ImageContent = as<'div', ImageContentProps>(
       currentResolved = srcState.data;
     } else if (resolved?.key === requestKey) currentResolved = resolved;
     else if (cachedPicture) {
-      currentResolved = {
-        blob: cachedPicture,
-        bytes: cachedPicture.size,
-        cacheKey: memoryCacheKey,
-      };
+      currentResolved = cachedPicture;
     }
     const objectSrc = useObjectUrl(currentResolved?.blob);
     const resolvedSrc = objectSrc ?? currentResolved?.src;
@@ -567,6 +731,12 @@ export const ImageContent = as<'div', ImageContentProps>(
       setError(false);
       setBroken(undefined);
       if (currentResolved?.cacheKey) invalidateCachedMedia(currentResolved.cacheKey);
+      if (
+        currentResolved?.originalCacheKey &&
+        currentResolved.originalCacheKey !== currentResolved.cacheKey
+      ) {
+        invalidateCachedMedia(currentResolved.originalCacheKey);
+      }
       reloadSrc();
     };
     const handleError = (failedSrc: string) => {
@@ -585,6 +755,12 @@ export const ImageContent = as<'div', ImageContentProps>(
       diagnostics.imageBroken(mediaKind, revoked ? 'revoked' : 'undecodable', retry.tries);
       setBroken(failedSrc);
       if (currentResolved?.cacheKey) invalidateCachedMedia(currentResolved.cacheKey);
+      if (
+        currentResolved?.originalCacheKey &&
+        currentResolved.originalCacheKey !== currentResolved.cacheKey
+      ) {
+        invalidateCachedMedia(currentResolved.originalCacheKey);
+      }
       if (!retry.schedule()) setError(true);
     };
     // The picture itself is asked for at once when its thumbnail was asked
@@ -655,6 +831,70 @@ export const ImageContent = as<'div', ImageContentProps>(
       };
     }, [shownUrls, url, useAuthentication, encInfo, mimeType, info, filename, body]);
 
+    const [viewerOriginalBlob, setViewerOriginalBlob] = useState<Blob>();
+    useEffect(() => {
+      if (
+        !viewer ||
+        onImageViewerOpen ||
+        onImageViewerRequest ||
+        !currentResolved?.downscaled ||
+        !currentResolved.originalCacheKey
+      ) {
+        setViewerOriginalBlob(undefined);
+        return undefined;
+      }
+      const origKey = currentResolved.originalCacheKey;
+      const parsedEncInfo = encInfoKey
+        ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
+        : undefined;
+      let cancelled = false;
+      (async () => {
+        try {
+          const originalMediaUrl = mxcUrlToHttp(shownUrls, url, useAuthentication);
+          if (!originalMediaUrl) return;
+          const loaded =
+            getCachedMedia('full', origKey) ??
+            (await loadCachedMedia('full', origKey, async () => {
+              if (parsedEncInfo) {
+                const fileContent = await downloadDecryptedMedia(
+                  originalMediaUrl,
+                  mimeType ?? FALLBACK_MIMETYPE,
+                  parsedEncInfo,
+                  mx.getAccessToken()
+                );
+                return maybeDecodeHeicForDisplay(fileContent, mimeType);
+              }
+              if (useAuthentication || isAppMediaUrl(originalMediaUrl)) {
+                const fileContent = await downloadMedia(originalMediaUrl, mx.getAccessToken());
+                return maybeDecodeHeicForDisplay(fileContent, mimeType);
+              }
+              const response = await fetch(originalMediaUrl);
+              return decodeHeicToDisplayBlob(await response.blob());
+            }));
+          const display = await receivedImage(loaded, mimeType);
+          if (!cancelled) setViewerOriginalBlob(display);
+        } catch {
+          /* Keep showing the already-loaded preview if full original cannot be reloaded. */
+        }
+      })();
+      return () => {
+        cancelled = true;
+      };
+    }, [
+      viewer,
+      onImageViewerOpen,
+      onImageViewerRequest,
+      currentResolved?.downscaled,
+      currentResolved?.originalCacheKey,
+      shownUrls,
+      url,
+      useAuthentication,
+      encInfoKey,
+      mimeType,
+      mx,
+    ]);
+    const viewerOriginalSrc = useObjectUrl(viewer ? viewerOriginalBlob : undefined);
+
     return (
       <Box
         className={classNames(css.RelativeBase, className)}
@@ -668,7 +908,7 @@ export const ImageContent = as<'div', ImageContentProps>(
         {typeof srcForCurrent === 'string' && !onImageViewerOpen && !onImageViewerRequest && (
           <AttachmentViewerOverlay open={viewer} requestClose={() => setViewer(false)}>
             {renderViewer({
-              src: srcForCurrent,
+              src: viewerOriginalSrc ?? srcForCurrent,
               alt: body,
               requestClose: () => setViewer(false),
               original,

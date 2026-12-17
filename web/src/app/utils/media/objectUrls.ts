@@ -75,18 +75,25 @@ export const holdObjectUrl = (url: string): (() => void) => {
   };
 };
 
+export type DecodedImageDimensions = {
+  width: number;
+  height: number;
+};
+
 /**
  * Rejects when the page cannot draw `blob` as a picture (bytes cut short, or
  * no picture at all), so that a view never shows a broken image: it is
  * decoded once off screen, by the very URL a view shows it by, whose decoded
- * picture the browser then keeps for that view.
+ * picture the browser then keeps for that view. Returns the decoded natural
+ * dimensions when available.
  */
-export const imageDecodes = async (blob: Blob): Promise<void> => {
-  if (typeof Image === 'undefined') return;
+export const imageDecodes = async (blob: Blob): Promise<DecodedImageDimensions | undefined> => {
+  if (typeof Image === 'undefined') return undefined;
   const image = new Image();
   image.src = objectUrlFor(blob);
   try {
     await image.decode();
+    return { width: image.naturalWidth, height: image.naturalHeight };
   } catch {
     throw new Error('Image could not be decoded');
   }
