@@ -21,7 +21,7 @@ pub const THREAD_STACK: usize = 8 * 1024 * 1024;
 #[cfg(not(debug_assertions))]
 pub const THREAD_STACK: usize = 4 * 1024 * 1024;
 
-/// Maximum number of blocking threads kept in the pool. Idle blocking threads
+/// Maximum number of blocking threads kept in the pool of an app. Idle blocking threads
 /// exit after [`BLOCKING_KEEP_ALIVE`], so a generous ceiling avoids queuing
 /// under multi-account SQLite bursts or open modal dialogs at zero steady-state
 /// memory cost.
@@ -37,23 +37,46 @@ fn worker_threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 4))
 }
 
-/// A builder for the runtime, with threads of `stack` bytes. Only tests
-/// pass anything but [`THREAD_STACK`].
+/// A builder for an app's runtime, with threads of `stack` bytes: one
+/// person's accounts, so a few workers do. Only tests pass anything but
+/// [`THREAD_STACK`].
 pub fn builder(stack: usize) -> tokio::runtime::Builder {
-    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    let mut builder = server_builder(stack);
     builder
-        .enable_all()
         .worker_threads(worker_threads())
         .max_blocking_threads(MAX_BLOCKING_THREADS)
-        .thread_keep_alive(BLOCKING_KEEP_ALIVE)
-        .thread_name("dirac-worker")
-        .thread_stack_size(stack);
+        .thread_keep_alive(BLOCKING_KEEP_ALIVE);
     builder
 }
 
-/// The runtime a native host runs the backend on.
+/// A builder for the self-hosted server's runtime: it serves several
+/// people, so it keeps Tokio's defaults (a worker for each core, up to 512
+/// blocking threads), only with the stack the backend needs.
+pub fn server_builder(stack: usize) -> tokio::runtime::Builder {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder
+        .enable_all()
+        .thread_name("dirac-worker")
+        .thread_stack_size(stack);
+    #[cfg(target_pointer_width = "32")]
+    builder.max_blocking_threads(MAX_BLOCKING_THREADS_32_BIT);
+    builder
+}
+
+/// At most this many blocking threads at once where addresses are 32 bits
+/// wide: together they reserve no more address space than Tokio's default
+/// of 512 threads of 2 MiB.
+#[cfg(target_pointer_width = "32")]
+const MAX_BLOCKING_THREADS_32_BIT: usize = 128;
+
+/// The runtime a native app runs the backend on.
 pub fn runtime() -> io::Result<tokio::runtime::Runtime> {
     builder(THREAD_STACK).build()
+}
+
+/// The runtime the self-hosted server runs the backend on.
+pub fn server_runtime() -> io::Result<tokio::runtime::Runtime> {
+    server_builder(THREAD_STACK).build()
 }
 
 /// The lowest and highest address of the calling thread's stack, where the
@@ -82,6 +105,45 @@ pub fn thread_stack() -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The self-hosted server serves several people: a worker for each core
+    /// and more blocking work at once than one person's app needs.
+    #[test]
+    fn the_server_runtime_is_not_held_to_an_apps_limits() {
+        use std::sync::{Arc, Condvar, Mutex};
+        let runtime = server_runtime().unwrap();
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        assert_eq!(runtime.metrics().num_workers(), cores);
+        // Twice an app's ceiling of blocking threads, all running at once.
+        let together = 2 * MAX_BLOCKING_THREADS + 1;
+        let met = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let all_met = runtime.block_on(async {
+            let tasks: Vec<_> = (0..together)
+                .map(|_| {
+                    let met = met.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let (count, arrived) = &*met;
+                        let mut count = count.lock().unwrap();
+                        *count += 1;
+                        arrived.notify_all();
+                        let (count, timeout) = arrived
+                            .wait_timeout_while(count, std::time::Duration::from_secs(10), |n| {
+                                *n < together
+                            })
+                            .unwrap();
+                        drop(count);
+                        !timeout.timed_out()
+                    })
+                })
+                .collect();
+            let mut all = true;
+            for task in tasks {
+                all &= task.await.unwrap();
+            }
+            all
+        });
+        assert!(all_met, "blocking work waited for a free thread");
+    }
 
     /// The runtime's workers and blocking threads have the stack it says.
     #[test]

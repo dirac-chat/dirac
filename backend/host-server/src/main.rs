@@ -54,7 +54,7 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
-    let runtime = match dirac_core::runtime::runtime() {
+    let runtime = match dirac_core::runtime::server_runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("dirac-server: could not start the runtime: {error}");
