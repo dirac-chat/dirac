@@ -35,9 +35,8 @@ unicode-normalization = "0.1"
 # The SDK's own; streamed bodies on the web too, for a call's avatars, read
 # only up to their limit.
 reqwest = { version = "0.13.5", default-features = false, features = ["stream"] }
-# Which characters of a message are emoji (`account/emoji.rs`): the crates the
+# Which characters of a message are emoji (`account/emoji.rs`): the crate the
 # SDK already brings.
-emojis = { version = "0.9.1", default-features = false }
 unicode-segmentation = "1"
 # Hashes: of a download's parts (`account/download.rs`, native only), and of
 # the user ID that names a call membership record (`account/membership.rs`).

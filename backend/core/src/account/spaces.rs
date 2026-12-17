@@ -99,7 +99,7 @@ fn is_joined_space(room: &Room) -> bool {
 
 impl Active {
     pub(super) async fn spaces_stream(&self, emitter: &Emitter) -> Result<()> {
-        let mut updates = self.client.subscribe_to_all_room_updates();
+        let mut updates = self.client.subscribe_to_all_room_updates_shared();
         // Before the snapshot, so that a membership changed on this device
         // while it is taken is not missed.
         let mut memberships = self.client.room_info_notable_update_receiver();

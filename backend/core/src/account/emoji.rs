@@ -144,7 +144,7 @@ fn emoji_key(text: &str) -> Option<String> {
     if bare.is_empty() {
         return None;
     }
-    let known = emojis::get(text).is_some() || emojis::get(&bare).is_some();
+    let known = matrix_sdk_ui::emoji::is_emoji(text) || matrix_sdk_ui::emoji::is_emoji(&bare);
     // Emoji newer than the table: pictographs from the block the newest
     // emoji are given in, alone or joined into a sequence.
     let newer = || {

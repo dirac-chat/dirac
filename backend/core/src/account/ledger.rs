@@ -1372,7 +1372,7 @@ pub(crate) struct Book {
 /// The rooms the syncs of this run brought (`Book::fresh`).
 #[derive(Default)]
 struct Fresh {
-    brought: Option<broadcast::Receiver<RoomUpdates>>,
+    brought: Option<broadcast::Receiver<Arc<RoomUpdates>>>,
     rooms: HashSet<OwnedRoomId>,
     /// Some were missed: every room counts as brought.
     all: bool,
@@ -1387,7 +1387,7 @@ impl Fresh {
         };
         loop {
             match brought.try_recv() {
-                Ok(updates) => self.rooms.extend(updates.joined.into_keys()),
+                Ok(updates) => self.rooms.extend(updates.joined.keys().cloned()),
                 Err(broadcast::error::TryRecvError::Lagged(_)) => self.all = true,
                 Err(_) => return,
             }
@@ -2017,7 +2017,7 @@ impl Book {
         if self.checkpoint().is_some() {
             return;
         }
-        self.fresh.lock().unwrap().brought = Some(client.subscribe_to_all_room_updates());
+        self.fresh.lock().unwrap().brought = Some(client.subscribe_to_all_room_updates_shared());
         self.strict.store(true, std::sync::atomic::Ordering::SeqCst);
         *self.checkpoint.lock().unwrap() = Some(Arc::new(Checkpoint::new(client.clone())));
     }
@@ -3599,7 +3599,7 @@ const COUNTS_AT_ONCE: usize = 4;
 /// something that may change its unread state comes in, for as long as the
 /// account runs. `updates` is subscribed to before the sync starts, so that
 /// no sync is missed.
-pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
+pub(super) async fn book_task(active: Arc<Active>, updates: broadcast::Receiver<Arc<RoomUpdates>>) {
     use matrix_sdk_ui::room_list_service::RoomListLoadingState;
     let mut loading = active.room_list.loading_state();
     let loaded = async move {
@@ -3640,7 +3640,7 @@ pub(super) struct Driver {
 /// sampled meanwhile, as counts ask for them.
 pub(super) async fn drive(
     driver: Driver,
-    updates: broadcast::Receiver<RoomUpdates>,
+    updates: broadcast::Receiver<Arc<RoomUpdates>>,
     on_sync: impl Fn(&RoomUpdates) + SendOutsideWasm + SyncOutsideWasm + 'static,
     loaded: impl std::future::Future<Output = ()> + SendOutsideWasm + 'static,
 ) {

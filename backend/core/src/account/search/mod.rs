@@ -2508,7 +2508,7 @@ impl SearchIndex {
 /// second reading of sealed events, the drainer of redaction targets and
 /// what follows the account's memberships. `updates` is subscribed before
 /// the sync starts, so that nothing it brings is missed.
-pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdates>) {
+pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<Arc<RoomUpdates>>) {
     // Every redaction the SDK sends withholds its room from the moment it
     // goes, whatever sent it; its answer is taken in below.
     let (unknown, answered) = tokio::sync::mpsc::unbounded_channel();
@@ -3160,7 +3160,7 @@ async fn memberships(active: Arc<Active>) {
 /// which leaves out more, never less.
 async fn feeding<T>(
     feed: &Feed,
-    updates: broadcast::Receiver<RoomUpdates>,
+    updates: broadcast::Receiver<Arc<RoomUpdates>>,
     search: &SearchIndex,
     me: &OwnedUserId,
     seen: impl Fn() -> (u64, Choice),
@@ -3183,7 +3183,7 @@ struct Feed {
 /// One sync's updates, with the cut and the account's choice to index they
 /// were received under.
 struct Received {
-    updates: RoomUpdates,
+    updates: Arc<RoomUpdates>,
     /// The rooms left, for a sync past the limit whose `updates` were let
     /// go.
     left: Vec<String>,
@@ -3261,7 +3261,7 @@ fn redactions_of(updates: &RoomUpdates, me: &OwnedUserId) -> Vec<Change> {
 /// whatever becomes of the rest.
 async fn drain(
     feed: &Feed,
-    mut updates: broadcast::Receiver<RoomUpdates>,
+    mut updates: broadcast::Receiver<Arc<RoomUpdates>>,
     search: &SearchIndex,
     me: &OwnedUserId,
     seen: impl Fn() -> (u64, Choice),
@@ -3300,7 +3300,7 @@ async fn drain(
                         }
                         _ => queue.push_back(Received {
                             left,
-                            updates: RoomUpdates::default(),
+                            updates: Arc::new(RoomUpdates::default()),
                             seen,
                             choice,
                             overflow: true,
@@ -3391,7 +3391,7 @@ async fn take_in(active: &Arc<Active>, feed: &Feed) {
                         .map(ToString::to_string),
                 );
             }
-            for (room_id, update) in updates.joined {
+            for (room_id, update) in &updates.joined {
                 let room_id = room_id.as_str();
                 let picked = search.is_picked(room_id);
                 let taken = enabled
@@ -4626,7 +4626,7 @@ mod tests {
         let feed = Feed::default();
         let syncs = async {
             for _ in 0..50 {
-                sync.send(RoomUpdates::default()).unwrap();
+                sync.send(Arc::new(RoomUpdates::default())).unwrap();
                 tokio::task::yield_now().await;
             }
             drop(sync);
@@ -4724,7 +4724,7 @@ mod tests {
                 );
             }
             Received {
-                updates,
+                updates: Arc::new(updates),
                 left: Vec::new(),
                 seen,
                 choice: Choice::Known(1),
@@ -4778,7 +4778,7 @@ mod tests {
         let (opened, opening) = oneshot::channel::<()>();
         let syncs = async {
             for _ in 0..10 {
-                sender.send(RoomUpdates::default()).unwrap();
+                sender.send(Arc::new(RoomUpdates::default())).unwrap();
                 tokio::task::yield_now().await;
             }
             opened.send(()).unwrap();

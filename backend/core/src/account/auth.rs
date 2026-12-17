@@ -3953,7 +3953,7 @@ impl Inner {
         // is announced.
         active.keep(spawn(super::ledger::book_task(
             active.clone(),
-            client.subscribe_to_all_room_updates(),
+            client.subscribe_to_all_room_updates_shared(),
         )));
         active.elsewhere.follow(&client).await;
         active.follow_blocked_mentions();
@@ -3973,10 +3973,10 @@ impl Inner {
             Arc::downgrade(&active),
             active.rings.clone(),
         )));
-        super::search::start(&active, client.subscribe_to_all_room_updates());
+        super::search::start(&active, client.subscribe_to_all_room_updates_shared());
         active.keep(spawn(super::recency::recency_task(
             active.clone(),
-            client.subscribe_to_all_room_updates(),
+            client.subscribe_to_all_room_updates_shared(),
         )));
         #[cfg(not(target_family = "wasm"))]
         {
@@ -3995,7 +3995,7 @@ impl Inner {
             active.keep(spawn(super::prefetch_gaps::gaps_task(
                 active.clone(),
                 service,
-                client.subscribe_to_all_room_updates(),
+                client.subscribe_to_all_room_updates_shared(),
             )));
         }
         let mut background = self.background.subscribe();

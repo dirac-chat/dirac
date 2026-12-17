@@ -180,7 +180,7 @@ impl Lab {
             user_id: self.client.user_id().unwrap().to_owned(),
             rules: rules_rx,
         };
-        let updates = self.client.subscribe_to_all_room_updates();
+        let updates = self.client.subscribe_to_all_room_updates_shared();
         (
             rules,
             tokio::spawn(async move {
@@ -692,14 +692,18 @@ impl Lab {
     }
 
     /// The syncs from here on, for `note_threads`.
-    fn drive_updates(&self) -> tokio::sync::broadcast::Receiver<matrix_sdk::sync::RoomUpdates> {
-        self.client.subscribe_to_all_room_updates()
+    fn drive_updates(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<std::sync::Arc<matrix_sdk::sync::RoomUpdates>> {
+        self.client.subscribe_to_all_room_updates_shared()
     }
 
     /// What the driver does with each sync's receipts.
     fn note_threads(
         &self,
-        mut updates: tokio::sync::broadcast::Receiver<matrix_sdk::sync::RoomUpdates>,
+        mut updates: tokio::sync::broadcast::Receiver<
+            std::sync::Arc<matrix_sdk::sync::RoomUpdates>,
+        >,
     ) {
         while let Ok(update) = updates.try_recv() {
             for (room_id, update) in &update.joined {
@@ -3243,7 +3247,7 @@ async fn state_sent_again_keeps_the_name_and_power_levels() {
     let me = lab.client.user_id().unwrap().to_owned();
     let room_id = lab.room_id.clone();
     let book = lab.book.clone();
-    let mut updates = lab.client.subscribe_to_all_room_updates();
+    let mut updates = lab.client.subscribe_to_all_room_updates_shared();
     lab.count().await;
     book.matcher.power(&lab.room()).await;
     assert!(book.matcher.knows(&room_id));

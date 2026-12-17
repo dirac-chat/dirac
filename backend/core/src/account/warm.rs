@@ -150,7 +150,7 @@ pub(super) async fn warm_task(active: Arc<Active>) {
             return;
         }
     }
-    let mut updates = active.client.subscribe_to_all_room_updates();
+    let mut updates = active.client.subscribe_to_all_room_updates_shared();
     // The list grows in steps after its first answer, and readying a room
     // subscribes to it, which cancels the request that would grow the list:
     // readying waits for the whole list, or for `LIST_PATIENCE`.
@@ -222,9 +222,9 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         let gapped: Vec<_> = match update {
             Ok(updates) => updates
                 .joined
-                .into_iter()
+                .iter()
                 .filter(|(_, update)| update.timeline.limited)
-                .map(|(room_id, _)| room_id)
+                .map(|(room_id, _)| room_id.clone())
                 .collect(),
             // What was missed may have had gaps anywhere.
             Err(RecvError::Lagged(_)) => active.timelines.live_rooms().await,

@@ -2136,7 +2136,7 @@ impl Active {
         const LAST_RETRY: Duration = Duration::from_secs(300);
         let user_id = user_id(&params.user_id)?;
         let own = self.client.user_id().map(ToOwned::to_owned);
-        let mut updates = self.client.subscribe_to_all_room_updates();
+        let mut updates = self.client.subscribe_to_all_room_updates_shared();
         // The account's own joins and leaves, also those a sync does not
         // bring (a leave found by reconciling the room list).
         let mut memberships = self.client.room_info_notable_update_receiver();

@@ -1032,7 +1032,7 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
 /// invitation the sync brings, a moment after it did.
 pub(super) async fn doubt_task(active: Arc<Active>) {
     let mut updates = active.client.room_info_notable_update_receiver();
-    let mut synced = active.client.subscribe_to_all_room_updates();
+    let mut synced = active.client.subscribe_to_all_room_updates_shared();
     let mut asked = HashSet::new();
     let mut states = active.sync.state();
     let mut offline = matches!(states.get(), SyncState::Offline);
@@ -1132,7 +1132,7 @@ pub(super) async fn own_membership_task(active: Arc<Active>) {
         }
     }
 
-    let mut updates = active.client.subscribe_to_all_room_updates();
+    let mut updates = active.client.subscribe_to_all_room_updates_shared();
     loop {
         // Every room first, and again after falling behind the updates; a
         // whole member list each, so not while the user writes or sends.

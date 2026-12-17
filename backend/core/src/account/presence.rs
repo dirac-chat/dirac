@@ -1857,7 +1857,7 @@ pub(crate) async fn check_task(active: Arc<Active>) {
 /// that just came from them.
 pub(crate) async fn activity_task(active: Arc<Active>) {
     let presence = &active.presence;
-    let mut updates = active.client.subscribe_to_all_room_updates();
+    let mut updates = active.client.subscribe_to_all_room_updates_shared();
     loop {
         match updates.recv().await {
             Ok(updates) => {

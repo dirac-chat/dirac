@@ -273,7 +273,7 @@ fn sweep(client: &Client, schedule: &mut Schedule) {
 pub(crate) async fn run(
     client: Client,
     conditions: Arc<dyn Conditions>,
-    mut updates: tokio::sync::broadcast::Receiver<matrix_sdk::sync::RoomUpdates>,
+    mut updates: tokio::sync::broadcast::Receiver<Arc<matrix_sdk::sync::RoomUpdates>>,
     mut sweeps: mpsc::UnboundedReceiver<()>,
     limits: Limits,
 ) {
@@ -334,7 +334,7 @@ pub(crate) async fn run(
                     for room_id in update.left.keys() {
                         schedule.forget(room_id);
                     }
-                    for (room_id, update) in update.joined {
+                    for (room_id, update) in &update.joined {
                         if !update.timeline.limited {
                             continue;
                         }
@@ -346,9 +346,9 @@ pub(crate) async fn run(
                             .map(|ts| u64::from(ts.get()))
                             .max();
                         let activity = newest
-                            .unwrap_or_else(|| activity_of(client.get_room(&room_id).as_ref()));
+                            .unwrap_or_else(|| activity_of(client.get_room(room_id).as_ref()));
                         tracing::debug!(room = %room_id, "a sync left something out");
-                        schedule.mark(room_id, activity, 1);
+                        schedule.mark(room_id.clone(), activity, 1);
                     }
                 }
                 Err(RecvError::Lagged(_)) => if enabled { sweep(&client, &mut schedule) },
@@ -519,7 +519,7 @@ impl Conditions for OfAccount {
 pub(super) async fn gaps_task(
     active: Arc<Active>,
     service: Arc<Service>,
-    updates: tokio::sync::broadcast::Receiver<matrix_sdk::sync::RoomUpdates>,
+    updates: tokio::sync::broadcast::Receiver<Arc<matrix_sdk::sync::RoomUpdates>>,
 ) {
     let client = active.client.clone();
     let Some(account) = client.user_id().map(ToString::to_string) else {
@@ -827,7 +827,7 @@ mod tests {
             let run = matrix_sdk::executor::AbortOnDrop::new(matrix_sdk::executor::spawn(run(
                 client.clone(),
                 fake.clone(),
-                client.subscribe_to_all_room_updates(),
+                client.subscribe_to_all_room_updates_shared(),
                 sweeps,
                 limits,
             )));

@@ -387,7 +387,7 @@ fn timeline_values(events: &[TimelineEvent]) -> Vec<Value> {
 /// Keeps every room's record as the sync brings events.
 pub(super) async fn recency_task(
     active: Arc<Active>,
-    mut updates: broadcast::Receiver<RoomUpdates>,
+    mut updates: broadcast::Receiver<Arc<RoomUpdates>>,
 ) {
     active.prune_recency().await;
     loop {
