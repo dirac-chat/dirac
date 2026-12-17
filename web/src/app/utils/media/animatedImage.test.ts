@@ -29,8 +29,8 @@ const ihdr = (width: number, height: number) =>
 
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
-// Image data large enough that reading it whole would show.
-const IMAGE_BYTES = 8 * 1024 * 1024;
+// Image data large enough that reading it whole would show (> 128 KiB head read).
+const IMAGE_BYTES = 512 * 1024;
 
 /** A file that counts the bytes read from it, and refuses to be read whole. */
 const countedFile = (parts: Uint8Array[]) => {

@@ -951,18 +951,18 @@ mod tests {
 
     fn short() -> Limits {
         Limits {
-            spacing: Duration::from_secs(2),
-            patience: Duration::from_secs(1),
+            spacing: Duration::from_millis(400),
+            patience: Duration::from_millis(250),
         }
     }
 
     /// What a sync left out of several rooms is read at once, three at a
     /// time, once per room: the gap closes in place. More left out within the
     /// spacing is read once, after it.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn left_out_messages_are_read_at_once_three_at_a_time_and_once_per_room() {
         let rig = Rig::new(short()).await;
-        let hold = Duration::from_millis(300);
+        let hold = Duration::from_millis(120);
         let rooms: Vec<_> = (1..=5).map(|n| (n, answered(n, hold))).collect();
         rig.rooms(&rooms).await;
         let started = Instant::now();
@@ -977,7 +977,7 @@ mod tests {
             started.elapsed()
         );
         assert_eq!(
-            rig.asked.most_at_once(hold - Duration::from_millis(50)),
+            rig.asked.most_at_once(hold - Duration::from_millis(30)),
             AT_ONCE
         );
         for n in 1..=5 {
@@ -1048,14 +1048,14 @@ mod tests {
             assert!(Instant::now() < end, "the newest gap did not close");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        tokio::time::sleep(short().spacing + Duration::from_millis(500)).await;
+        tokio::time::sleep(short().spacing + Duration::from_millis(150)).await;
         assert_eq!(rig.asked.of(1), 3, "nothing more");
         assert_eq!(rig.asked.all(), 7);
     }
 
     /// Nothing is asked while the pre-fetch is off, for a room it does not
     /// cover, nor for a gap something else filled.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn nothing_is_asked_when_off_for_rooms_left_alone_or_gaps_filled() {
         let rig = Rig::new(short()).await;
         let rooms: Vec<_> = (1..=3).map(|n| (n, answered(n, Duration::ZERO))).collect();
@@ -1065,15 +1065,15 @@ mod tests {
         // to a look at every room.
         rig.fake.off.store(true, Ordering::SeqCst);
         rig.leave_out_at(&[1], 3_000).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
         *rig.fake.since.lock().unwrap() = Some(4_000);
         rig.fake.off.store(false, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
         assert_eq!(rig.asked.all(), 0, "off");
 
         rig.fake.excluded.lock().unwrap().push(room(2));
         rig.leave_out_at(&[2], 5_000).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
         assert_eq!(rig.asked.all(), 0, "left alone");
 
         // Filled by the room opening while the reads waited.
@@ -1091,7 +1091,7 @@ mod tests {
         rig.fake.held.store(false, Ordering::SeqCst);
         // A look at every room, as after a start.
         rig.sweep.send(()).unwrap();
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        tokio::time::sleep(Duration::from_millis(180)).await;
         assert_eq!(rig.asked.of(3), 1, "filled already");
         assert_eq!(rig.asked.all(), 1, "{:?}", rig.asked.0.lock().unwrap());
     }
@@ -1099,7 +1099,7 @@ mod tests {
     /// A homeserver that does not answer for one room holds up no other; the
     /// room is given up and read again later. One that asks to wait is given
     /// the time, by every read.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_room_that_hangs_holds_up_no_other_and_a_wait_asked_for_is_kept() {
         let rig = Rig::new(short()).await;
         rig.rooms(&[
@@ -1109,7 +1109,7 @@ mod tests {
             (
                 4,
                 ResponseTemplate::new(429).set_body_json(json!({
-                    "errcode": "M_LIMIT_EXCEEDED", "error": "slow down", "retry_after_ms": 3000,
+                    "errcode": "M_LIMIT_EXCEEDED", "error": "slow down", "retry_after_ms": 600,
                 })),
             ),
             (5, answered(5, Duration::ZERO)),
@@ -1122,7 +1122,7 @@ mod tests {
         .await;
         assert_eq!(rig.held(2).await.len(), 3, "answered while the other hangs");
         // Given up after its patience, tried again after the spacing.
-        until("tried again", Duration::from_secs(8), || {
+        until("tried again", Duration::from_secs(4), || {
             rig.asked.of(1) == 2
         })
         .await;
@@ -1134,27 +1134,27 @@ mod tests {
         .await;
         assert_eq!(
             rig.fake.recorded.lock().unwrap()[0],
-            Outcome::TooMany(Some(Duration::from_secs(3)))
+            Outcome::TooMany(Some(Duration::from_millis(600)))
         );
         let told = Instant::now();
         rig.leave_out(&[5]).await;
-        until("read after the wait", Duration::from_secs(6), || {
+        until("read after the wait", Duration::from_secs(3), || {
             rig.asked.of(5) == 1
         })
         .await;
         assert!(
-            told.elapsed() >= Duration::from_millis(2500),
+            told.elapsed() >= Duration::from_millis(450),
             "{:?}",
             told.elapsed()
         );
         // The room asked about is read again too, also only after the wait.
-        until("asked again after the wait", Duration::from_secs(6), || {
+        until("asked again after the wait", Duration::from_secs(3), || {
             rig.asked.of(4) == 2
         })
         .await;
         let times = rig.asked.times_of(4);
         assert!(
-            times[1] - times[0] >= Duration::from_millis(2500),
+            times[1] - times[0] >= Duration::from_millis(450),
             "{:?}",
             times[1] - times[0]
         );

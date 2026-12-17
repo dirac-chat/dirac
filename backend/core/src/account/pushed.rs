@@ -5065,7 +5065,7 @@ mod tests {
     /// message asks nothing about the sender's setting, and a mention asks
     /// once, briefly; a homeserver that never answers leaves the setting
     /// last known to decide, and the push is told within its time.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stalled_setting_never_holds_up_a_push() {
         let (account, active, dir, log) = crate::account::auth::tests::signed_in(|received| {
             let path = received.path.as_str();
@@ -5088,7 +5088,7 @@ mod tests {
             } else if received.method == "GET"
                 && path.contains("/account_data/chat.dirac.blocked_mentions.v1.")
             {
-                std::thread::sleep(Duration::from_secs(12));
+                std::thread::sleep(Duration::from_millis(800));
                 Some((404, json!({ "errcode": "M_NOT_FOUND", "error": "none" })))
             } else {
                 None
@@ -5135,7 +5135,7 @@ mod tests {
     /// kept from an earlier push: the setting that push brought is not
     /// taken for the account's now. Blocked on another device meanwhile,
     /// the sender's mention is told as an ordinary message (here: not).
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_small_sync_does_not_go_by_an_earlier_push_s_data() {
         use std::sync::atomic::AtomicBool;
         let key = super::super::blocked_mentions::event_type_for(BLOCK_WRITER);

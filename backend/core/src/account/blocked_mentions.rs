@@ -192,9 +192,15 @@ pub(crate) struct ForPush {
 }
 
 /// The longest a push asks the homeserver for one sender's setting.
+#[cfg(not(test))]
 const LOOKUP_PATIENCE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+const LOOKUP_PATIENCE: Duration = Duration::from_millis(250);
 /// What a push keeps of its time, after a lookup, to tell what it decided.
+#[cfg(not(test))]
 const LOOKUP_RESERVE: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const LOOKUP_RESERVE: Duration = Duration::from_millis(200);
 
 /// What `client`'s store holds for `event_type`: whether it blocks, for a
 /// valid entry.
@@ -1022,7 +1028,7 @@ mod tests {
 
     /// The task that settles a conflict asks a few times, then lets the
     /// sync's value hold, against a homeserver that fails each time.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failing_homeserver_never_leaves_a_write_waiting_for_good() {
         let key = event_type_for("@spammer:example.org");
         let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -1059,7 +1065,7 @@ mod tests {
     }
 
     /// The rules always get the newest set, whoever publishes last.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_rules_never_go_back_to_an_older_set() {
         let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
         let store = &active.blocked_mentions;
@@ -1081,7 +1087,7 @@ mod tests {
     /// A push whose small sync did not bring the account's data asks the
     /// homeserver once and briefly, and a homeserver that does not answer
     /// leaves the last known setting to decide, well within the push's time.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stalled_lookup_ends_within_the_push_s_time() {
         let sender = matrix_sdk::ruma::user_id!("@writer:example.org");
         let (account, active, dir, log) = crate::account::auth::tests::signed_in(|request| {
@@ -1090,7 +1096,7 @@ mod tests {
                     .path
                     .contains("/account_data/chat.dirac.blocked_mentions.v1."))
             .then(|| {
-                std::thread::sleep(Duration::from_secs(12));
+                std::thread::sleep(Duration::from_millis(800));
                 (404, json!({ "errcode": "M_NOT_FOUND", "error": "none" }))
             })
         })
@@ -1098,7 +1104,7 @@ mod tests {
         let started = Instant::now();
         let push = ForPush {
             current: false,
-            deadline: started + Duration::from_secs(10),
+            deadline: started + Duration::from_secs(2),
         };
         for last_known in [false, true] {
             let blocked =
@@ -1106,7 +1112,7 @@ mod tests {
             assert_eq!(blocked, last_known);
         }
         assert!(
-            started.elapsed() < Duration::from_secs(8),
+            started.elapsed() < Duration::from_secs(2),
             "{:?}",
             started.elapsed()
         );
@@ -1123,7 +1129,7 @@ mod tests {
         // Nearly out of time: not asked at all.
         let late = ForPush {
             current: false,
-            deadline: Instant::now() + Duration::from_secs(1),
+            deadline: Instant::now() + Duration::from_millis(100),
         };
         assert!(blocked_for_push(&active.client, &active.user_id, sender, true, late).await);
         assert_eq!(

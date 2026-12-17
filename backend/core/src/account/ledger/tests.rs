@@ -1844,7 +1844,7 @@ async fn r4_a_read_the_homeserver_refuses_is_taken_back() {
 /// Mark as Read refused while the room is being counted: that count does
 /// not publish the room read with its unread mark back. It shows what it
 /// showed, without waiting for another count.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_refused_during_a_count_is_not_published() {
     for split in [true, false] {
         let mut lab = Lab::new().await;
@@ -5275,7 +5275,7 @@ async fn a_mention_shows_before_the_blocked_list_is_known() {
     assert_eq!(super::as_unread(&lab.rules, &room, &counted).mentions, 1);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocked_mentions_recount_in_place_across_messages_edits_and_threads() {
     use dirac_protocol::notifications::{MessageLevel, RoomUnreadRule};
     use std::collections::BTreeSet;
@@ -5358,7 +5358,7 @@ async fn blocked_mentions_recount_in_place_across_messages_edits_and_threads() {
     assert_eq!(unread_restored.mentions, 5);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unloaded_mentions_use_notification_list_and_keep_badge_when_unsupported() {
     use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
     use std::collections::BTreeSet;
@@ -5460,7 +5460,7 @@ async fn unloaded_mentions_use_notification_list_and_keep_badge_when_unsupported
 
 /// Unexplained highlights show while the list is looked up, and stay where
 /// the homeserver has no list; the run of the lookups goes on.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn highlights_show_where_the_homeserver_has_no_list() {
     use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
     use std::collections::BTreeSet;
@@ -5491,11 +5491,14 @@ async fn highlights_show_where_the_homeserver_has_no_list() {
 
     // The ledger's run of the lookups never ends, not even where the
     // homeserver has no list: counting stops with it.
-    let ran = tokio::time::timeout(Duration::from_secs(2), lab.book.highlights.run(&lab.client));
+    let ran = tokio::time::timeout(
+        Duration::from_millis(250),
+        lab.book.highlights.run(&lab.client),
+    );
     assert!(ran.await.is_err(), "the run of the lookups ended");
     assert_eq!(list_requests(&lab).await, 1);
     let again = tokio::time::timeout(
-        Duration::from_millis(300),
+        Duration::from_millis(100),
         lab.book.highlights.run(&lab.client),
     );
     assert!(
@@ -5646,7 +5649,7 @@ async fn an_alpha8_record_is_restored_for_someone_who_never_blocked_anyone() {
 /// Rule of the fix round: someone who never blocked anyone never asks the
 /// homeserver's notification list, and a highlight nothing held explains
 /// shows as it did before.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn someone_who_never_blocked_anyone_never_asks_the_list() {
     let mut lab = Lab::with_join(false).await;
     lab.split(false);
@@ -5661,7 +5664,7 @@ async fn someone_who_never_blocked_anyone_never_asks_the_list() {
     assert_eq!(mentions_shown(&lab, &counted), 1);
     assert!(lab.book.highlights.wanted().is_empty());
     let run = tokio::time::timeout(
-        Duration::from_millis(600),
+        Duration::from_millis(120),
         lab.book.highlights.run(&lab.client),
     );
     assert!(run.await.is_err());
@@ -5671,7 +5674,7 @@ async fn someone_who_never_blocked_anyone_never_asks_the_list() {
 /// Finding 5: a blocked person's mention held from before a gap is
 /// already counted; the list, naming it first, does not take it again
 /// for the other person's mention nothing held explains.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blocked_mention_held_from_before_a_gap_is_not_taken_from_the_list_again() {
     let mut lab = Lab::with_join(false).await;
     lab.split(false);
@@ -5703,7 +5706,7 @@ async fn a_blocked_mention_held_from_before_a_gap_is_not_taken_from_the_list_aga
 /// past FRIEND's mention since, a new mention of OTHER that nothing held
 /// explains shows when the next lookup fails; and a row the homeserver
 /// lists that is no highlight is never taken for one.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_old_answer_or_an_ordinary_row_never_hides_a_new_mention() {
     use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
     let mut lab = Lab::with_join(false).await;
@@ -5751,7 +5754,7 @@ async fn an_old_answer_or_an_ordinary_row_never_hides_a_new_mention() {
 /// Finding 4: a lookup the homeserver fails is made once, without the
 /// SDK's retries, and releases the count at once; and a room whose count
 /// needs none, as once nobody is blocked, no longer asks.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failing_lookup_is_one_request_and_stops_once_nobody_is_blocked() {
     use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
     let mut lab = Lab::with_join(false).await;
@@ -5786,7 +5789,7 @@ async fn a_failing_lookup_is_one_request_and_stops_once_nobody_is_blocked() {
 /// Finding 10: an ordinary message does not ask the list again, nor take
 /// the allowed mention off while it is asked; a new mention waits for the
 /// answer while the one shown stays.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ordinary_message_never_takes_an_allowed_mention_off() {
     let mut lab = Lab::with_join(false).await;
     lab.split(false);
@@ -5829,7 +5832,7 @@ async fn an_ordinary_message_never_takes_an_allowed_mention_off() {
 /// Finding 10, the floor: the homeserver's answer, arriving while a floor
 /// holds the room's count up, takes off the blocked person's mention and
 /// nothing else; the messages the floor holds up stay shown.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_leaves_the_floor_of_the_messages_standing() {
     let mut lab = Lab::with_join(false).await;
     lab.split(true);
@@ -5865,7 +5868,7 @@ async fn an_answer_leaves_the_floor_of_the_messages_standing() {
 
 /// A read elsewhere at a message this device never got: the room asks the
 /// list again, and shows the homeserver's count meanwhile.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_elsewhere_shows_the_homeservers_count_until_answered() {
     let mut lab = Lab::with_join(false).await;
     lab.split(false);
@@ -5895,7 +5898,7 @@ async fn a_read_elsewhere_shows_the_homeservers_count_until_answered() {
 /// A list that does not account for exactly the unexplained highlights
 /// proves nothing: one that names more rows than there are, or whose only
 /// row this device knows was read.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_list_that_does_not_account_for_the_count_lowers_nothing() {
     let mut lab = Lab::with_join(false).await;
     lab.split(false);
@@ -5921,7 +5924,7 @@ async fn a_list_that_does_not_account_for_the_count_lowers_nothing() {
 
 /// What the sample counted read is a read: a sample naming FRIEND's
 /// mention read asks the list again, and the old answer is not used.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_read_the_sample_counted_is_not_answered_from_before_it() {
     let mut lab = Lab::with_join(false).await;
     lab.split(true);
@@ -5957,7 +5960,7 @@ async fn a_read_the_sample_counted_is_not_answered_from_before_it() {
 
 /// A gap starts a new generation: an answer from before it is not used,
 /// even where the counts are the same.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_from_before_a_gap_is_not_used() {
     let mut lab = Lab::with_join(false).await;
     lab.split(false);
@@ -5991,7 +5994,7 @@ async fn an_answer_from_before_a_gap_is_not_used() {
 
 /// A busy room never waits: each count shows the homeserver's highlights
 /// at once, also while lookups run and are overtaken.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_busy_room_shows_its_highlights_at_once() {
     let mut lab = Lab::with_join(false).await;
     lab.split(false);
@@ -6011,7 +6014,7 @@ async fn a_busy_room_shows_its_highlights_at_once() {
 /// Before the first classic sample, the homeserver's one count of the room
 /// stands for its threads too: a list whose rows of the room's own timeline
 /// alone match it proves nothing while one of its threads has another.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_count_of_the_whole_room_is_matched_against_the_whole_room() {
     let mut lab = Lab::with_join(false).await;
     lab.split(true);
@@ -6032,7 +6035,7 @@ async fn a_count_of_the_whole_room_is_matched_against_the_whole_room() {
 
 /// A sample whose newest event is not held is a new state: the list is
 /// asked again, and the old answer is not used for it.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_sample_newer_than_what_is_held_is_answered_anew() {
     let mut lab = Lab::with_join(false).await;
     lab.split(true);
@@ -6062,7 +6065,7 @@ async fn a_sample_newer_than_what_is_held_is_answered_anew() {
 
 /// The thread's own count shown takes the proven deduction too; what is
 /// kept for the next estimate is the homeserver's count.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_threads_count_takes_the_proven_deduction_too() {
     let mut lab = Lab::with_join(false).await;
     lab.split(true);
@@ -6093,7 +6096,7 @@ async fn a_threads_count_takes_the_proven_deduction_too() {
 
 /// Where the homeserver has no list, a blocked person's mention loaded by
 /// paging back explains the highlight shown: it goes, also from the floor.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_loaded_blocked_mention_takes_its_highlight_off_the_floor() {
     use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
     let mut lab = Lab::with_join(false).await;

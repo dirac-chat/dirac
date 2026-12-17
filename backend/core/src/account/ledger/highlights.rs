@@ -37,9 +37,15 @@ const MAX_PAGES: usize = 5;
 /// How many items each page asks for.
 const PAGE_LIMIT: u32 = 100;
 /// Short coalescing window so multiple rooms waking together share one lookup.
+#[cfg(not(test))]
 const GATHER: Duration = Duration::from_millis(250);
+#[cfg(test)]
+const GATHER: Duration = Duration::from_millis(20);
 /// Minimum interval between lookups.
+#[cfg(not(test))]
 const BETWEEN: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const BETWEEN: Duration = Duration::from_millis(80);
 /// Maximum backoff after failed lookups.
 const BACKOFF_AT_MOST: Duration = Duration::from_secs(60);
 /// The longest a whole lookup, every page of it, may take.

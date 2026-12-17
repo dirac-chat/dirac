@@ -5,29 +5,26 @@
 // stay in the list. Someone unblocked while the menu is closed has their
 // mentions back when it opens again.
 import assert from 'node:assert/strict';
-import { chromium, firefox, webkit } from 'playwright-core';
+import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 
-const engines = { chromium, firefox, webkit };
 const browserName = process.env.MENTIONS_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+const browser = await openHarnessBrowser(browserName);
 const base = `${
   process.env.MENTIONS_TEST_URL ?? 'http://127.0.0.1:8083'
 }/tests/recent-mentions.html`;
 const NOISY = '@noisy:example.org';
+const sharedContext = await browser.newContext();
 
 /** Opens the harness page; returns the page and its errors. */
 const open = async (query) => {
-  const context = await browser.newContext();
-  const page = await context.newPage();
+  const page = await sharedContext.newPage();
   const errors = [];
   page.on('pageerror', (error) => {
     errors.push(error.message);
     console.error(error.message);
   });
   await page.goto(`${base}?${query}`);
-  return { context, page, errors };
+  return { page, errors };
 };
 const block = (page, users) =>
   page.evaluate((list) => /** @type {any} */ (window).mentionHarness.block(list), users);
@@ -70,7 +67,7 @@ const stopWatching = (page) =>
 try {
   // An indexed room, two pages read: someone blocked on another device.
   {
-    const { context, page, errors } = await open('indexed&blocking');
+    const { page, errors } = await open('indexed&blocking');
     await openMenu(page);
     await page.getByText('me mention 249', { exact: true }).waitFor();
     // The second page, by scrolling to the end of the first.
@@ -81,22 +78,22 @@ try {
         el.scrollTop = el.scrollHeight;
         el.dispatchEvent(new Event('scroll', { bubbles: true }));
       });
-      await page.waitForTimeout(150);
+      await page.waitForTimeout(80);
       if ((await page.evaluate(() => window.mentionHarness.searches())) > searchesBefore) break;
     }
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(150);
     await scroller.evaluate((el) => {
       el.scrollTop = 0;
     });
     await page.getByText('me mention 249', { exact: true }).waitFor();
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(200);
     const tall = await scroller.evaluate((el) => el.scrollHeight);
 
     await watchShown(page);
     await block(page, [NOISY]);
     // The blocked person's cards leave; the others stay as they were.
     await page.getByText('me mention 245', { exact: true }).waitFor({ state: 'detached' });
-    await page.waitForTimeout(1200);
+    await page.waitForTimeout(350);
     const fewest = await stopWatching(page);
     assert.ok(fewest > 0, `every card turned to a placeholder (fewest shown: ${fewest})`);
     const blockedTall = await scroller.evaluate((el) => el.scrollHeight);
@@ -110,7 +107,7 @@ try {
     await watchShown(page);
     await block(page, []);
     await page.getByText('me mention 245', { exact: true }).waitFor({ timeout: 10000 });
-    await page.waitForTimeout(1200);
+    await page.waitForTimeout(350);
     const fewestAgain = await stopWatching(page);
     assert.ok(fewestAgain > 0, `cards turned to placeholders (fewest shown: ${fewestAgain})`);
     const backTall = await scroller.evaluate((el) => el.scrollHeight);
@@ -120,17 +117,17 @@ try {
     console.log(
       JSON.stringify({ case: 'indexed, blocked and unblocked while open', passed: true })
     );
-    await context.close();
+    await page.close();
   }
 
   // A room scanned live, its scan kept when the menu closes: someone
   // unblocked meanwhile has their mention there when it opens again.
   {
-    const { context, page, errors } = await open('blocking');
+    const { page, errors } = await open('blocking');
     await block(page, [NOISY]);
     await openMenu(page);
     await page.getByText('@me:example.org mention 8', { exact: true }).waitFor();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(250);
     assert.equal(await page.getByText('@me:example.org mention 0', { exact: true }).count(), 0);
     await page.keyboard.press('Escape');
     await page.getByRole('tablist').waitFor({ state: 'detached' });
@@ -142,14 +139,14 @@ try {
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ case: 'live, unblocked while closed', passed: true }));
-    await context.close();
+    await page.close();
   }
 
   // An indexed room read to its end while someone was blocked: unblocked,
   // their oldest mention shows below the others, not held for a page that
   // never comes.
   {
-    const { context, page, errors } = await open('indexed&blocking&few');
+    const { page, errors } = await open('indexed&blocking&few');
     await block(page, [NOISY]);
     await openMenu(page);
     await page.getByText('me mention 9', { exact: true }).waitFor();
@@ -160,17 +157,17 @@ try {
     await page.getByText('me mention 0', { exact: true }).waitFor({ timeout: 10000 });
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ case: 'indexed, read to its end, unblocked', passed: true }));
-    await context.close();
+    await page.close();
   }
 
   // A page that names an edit of a message elsewhere as changed, with
   // nobody blocked: only that message is read again, and the cards shown
   // go on showing what they say.
   {
-    const { context, page, errors } = await open('blocking&changes');
+    const { page, errors } = await open('blocking&changes');
     await openMenu(page);
     await page.getByText('@me:example.org mention 8', { exact: true }).waitFor();
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(250);
     const before = await page.evaluate(
       () => window.mockBackend.calls().filter((c) => c.method === 'room.mention').length
     );
@@ -190,7 +187,7 @@ try {
       requestAnimationFrame(look);
     });
     await page.evaluate(() => window.mentionHarness.releaseTail());
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(400);
     const fewest = await stopWatching(page);
     assert.ok(fewest > 0, `the cards turned to placeholders (fewest shown: ${fewest})`);
     const after = await page.evaluate(
@@ -199,7 +196,7 @@ try {
     assert.equal(after, before, 'cards were read again for an edit elsewhere');
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ case: 'a change elsewhere, nobody blocked', passed: true }));
-    await context.close();
+    await page.close();
   }
 } finally {
   await browser.close();

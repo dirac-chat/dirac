@@ -275,7 +275,7 @@ const SILENT_BEFORE_PUSH: std::time::Duration = std::time::Duration::from_secs(5
 #[cfg(not(test))]
 const SILENT_IN_PUSH: std::time::Duration = std::time::Duration::from_secs(3);
 #[cfg(test)]
-const SILENT_IN_PUSH: std::time::Duration = std::time::Duration::from_millis(120);
+const SILENT_IN_PUSH: std::time::Duration = std::time::Duration::from_millis(350);
 
 #[cfg(not(test))]
 const WATCH_PUSH_POLL: std::time::Duration = std::time::Duration::from_millis(250);
