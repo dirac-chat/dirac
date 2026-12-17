@@ -113,7 +113,7 @@ export function desktopUpdateTile(
     return {
       state: 'downloading',
       title: 'Updating',
-      detail: `Downloading Dirac ${version}`,
+      detail: `Installing Dirac ${version}`,
       busy: true,
       urgent: false,
     };

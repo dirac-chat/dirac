@@ -102,7 +102,7 @@ test("the desktop app's update shows while its updater knows of one not installe
   );
   assert.equal(downloading?.state, 'downloading');
   assert.equal(downloading?.busy, true);
-  assert.equal(downloading?.detail, 'Downloading Dirac 2.1.0');
+  assert.equal(downloading?.detail, 'Installing Dirac 2.1.0');
   assert.equal(downloading?.onClick, undefined);
 
   // Installed for the next start: the tile stays, and a click restarts.

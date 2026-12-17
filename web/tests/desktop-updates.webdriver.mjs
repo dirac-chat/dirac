@@ -424,7 +424,7 @@ try {
   await ui.box(AVAILABLE);
   await ui.answer(AVAILABLE, true);
   await itemSays(DOWNLOADING, false);
-  if (signedIn) await tileSays('downloading', 'Updating. Downloading Dirac 99.0.0');
+  if (signedIn) await tileSays('downloading', 'Updating. Installing Dirac 99.0.0');
   feed.release();
   await ui.box(LOSES);
   await ui.answer(LOSES, false);
