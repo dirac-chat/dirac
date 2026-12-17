@@ -1,0 +1,356 @@
+// Shares from other apps into the Android app with two accounts signed in,
+// with the intents Android itself delivers:
+// - running, a HEIC picture (`ACTION_SEND`): the share screen starts with
+//   both accounts, the open one chosen, and draws the picture; the other
+//   account and its room are picked, the app opens that room in that
+//   account with the picture staged, and it is sent from there as a JPEG;
+// - from a cold start, a PNG: picked for the first account's room, it is
+//   sent from that account, by its copy, with its name;
+// - while the app is in the background, two files chosen in the system's
+//   Files app and shared from there (`ACTION_SEND_MULTIPLE`): both arrive in
+//   the room and account picked;
+// and nothing lands in a room that was not picked.
+//
+// It needs the test app (`chat.dirac.dev`, WebView debugging on) installed
+// and started with fresh data on the device adb sees (ANDROID_SERIAL picks
+// one), the homeserver reachable from it (`adb reverse`) and two accounts.
+// ANDROID_TEST_SCREENSHOTS names a directory for captures.
+
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { _android as android } from 'playwright-core';
+import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
+import { androidDevices } from './support/androidDevice.mjs';
+
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 2) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
+const serial = process.env.ANDROID_SERIAL;
+const shots = process.env.ANDROID_TEST_SCREENSHOTS;
+const PATIENCE = { timeout: 90_000 };
+// A picture drawn for the tests (a gradient), no camera, no metadata.
+const heic = readFileSync(new URL('./fixtures/share/gradient.heic', import.meta.url));
+const tag = Date.now().toString(36).slice(-5);
+const QUAY = `Quay ${tag}`;
+const HARBOR = `Harbor ${tag}`;
+const FOLDER = `/sdcard/Pictures/dirac-share-${tag}`;
+
+const me = await device(homeserver, accounts[0]);
+const other = await device(homeserver, accounts[1]);
+await me.put(`/profile/${encodeURIComponent(me.userId)}/displayname`, { displayname: 'Juniper' });
+await other.put(`/profile/${encodeURIComponent(other.userId)}/displayname`, {
+  displayname: 'Kestrel',
+});
+const quay = await me.createRoom({ name: QUAY, preset: 'private_chat' });
+const harbor = await other.createRoom({ name: HARBOR, preset: 'private_chat' });
+
+const phones = await androidDevices(android);
+const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
+if (!phone) throw new Error(serial ? `no Android device ${serial}` : 'no Android device');
+await phone.shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`).catch(() => undefined);
+const errors = [];
+const attach = async () => {
+  const page = await (await phone.webView({ pkg })).page();
+  page.on('pageerror', (error) => errors.push(error.message));
+  // Asked once per account; on a start by a share it waits behind the share
+  // screen, and is answered once that is gone.
+  await page.addLocatorHandler(
+    page.getByText('Load media automatically on mobile data?'),
+    async () => {
+      if (await page.getByTestId('share-accounts').isVisible()) return;
+      // The share screen may come up over it meanwhile (and hide it from the
+      // accessibility tree): then it is answered later.
+      await page
+        .getByRole('button', { name: 'Always', exact: true })
+        .click({ timeout: 3000 })
+        .catch(() => undefined);
+    },
+    { noWaitAfter: true }
+  );
+  return page;
+};
+let page = await attach();
+
+const shell = async (command) => (await phone.shell(command)).toString();
+const capture = async (name) => {
+  if (!shots) return;
+  writeFileSync(`${shots}/${name}.png`, await phone.screenshot());
+};
+
+/** A file put in the device's pictures, and its address in the media store. */
+const putPicture = async (bytes, path) => {
+  await phone.push(bytes, path);
+  await shell(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${path}`);
+  const name = path.split('/').pop();
+  const id = await eventually(async () => {
+    const found = await shell(
+      `content query --uri content://media/external/file --projection _id --where "_display_name='${name}'"`
+    );
+    return /_id=(\d+)/.exec(found)?.[1];
+  });
+  return `content://media/external/file/${id}`;
+};
+const sendIntent = (uri, type) =>
+  shell(
+    `am start -a android.intent.action.SEND -d ${uri} -t ${type} --eu android.intent.extra.STREAM ${uri} --grant-read-uri-permission -p ${pkg}`
+  );
+
+/** What the screen shows, as the system's accessibility dump has it. */
+const screen = async () => {
+  await shell('uiautomator dump /sdcard/dirac-share-ui.xml');
+  const xml = await shell('cat /sdcard/dirac-share-ui.xml');
+  return [...xml.matchAll(/<node [^>]*>/g)].map(([node]) => {
+    const attr = (name) => new RegExp(`${name}="([^"]*)"`).exec(node)?.[1] ?? '';
+    const [x1, y1, x2, y2] = attr('bounds').match(/\d+/g).map(Number);
+    return {
+      text: attr('text'),
+      desc: attr('content-desc'),
+      id: attr('resource-id'),
+      center: [Math.round((x1 + x2) / 2), Math.round((y1 + y2) / 2)],
+    };
+  });
+};
+const findOnScreen = (check) =>
+  eventually(async () => (await screen()).find(check), { timeout: 30_000, every: 1000 });
+
+const run = async () => {
+  const shareRow = () => page.getByTestId('share-accounts');
+  const radio = (userId) => shareRow().locator(`[data-account="${userId}"]`);
+  const openAccount = () => page.evaluate(() => document.documentElement.dataset.account);
+  const opened = async (account, roomId) => {
+    await page.waitForFunction((id) => document.documentElement.dataset.account === id, account, {
+      ...PATIENCE,
+    });
+    await page.waitForFunction(
+      (id) => decodeURIComponent(location.href).includes(id),
+      roomId,
+      PATIENCE
+    );
+  };
+  const pick = async (account, roomId) => {
+    await radio(account).click();
+    assert.equal(await radio(account).getAttribute('aria-checked'), 'true');
+    // In the share screen: the app behind it lists rooms of its own.
+    const picker = shareRow().locator('xpath=ancestor::*[.//input][1]');
+    await picker.locator(`[data-room-id="${roomId}"]`).click(PATIENCE);
+    await shareRow().waitFor({ state: 'detached', ...PATIENCE });
+    await opened(account, roomId);
+  };
+  const messages = async (who, roomId) =>
+    (await who.latest(roomId, 30)).filter(
+      (event) => event.type === 'm.room.message' && event.sender === who.userId
+    );
+  const board = () => page.getByTestId('upload-board');
+  const drawnCards = async (count) =>
+    eventually(async () => {
+      const drawn = await board()
+        .getByTestId('upload-card-preview')
+        .evaluateAll((all) => all.map((img) => img.complete && img.naturalWidth > 0));
+      return drawn.length === count && drawn.every(Boolean) ? drawn : undefined;
+    }, PATIENCE);
+
+  // Both accounts signed in, the first one open.
+  await goOnUnverified(page);
+  await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+  await page.evaluate((hash) => {
+    window.location.hash = hash;
+  }, `#/login/${encodeURIComponent(homeserver)}/`);
+  await page.waitForFunction(
+    (hs) =>
+      Array.from(document.querySelectorAll('input')).some((input) => input.value === hs) &&
+      !document.body.innerText.includes('Looking for homeserver'),
+    homeserver,
+    PATIENCE
+  );
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.waitForFunction((id) => document.documentElement.dataset.account === id, me.userId, {
+    ...PATIENCE,
+  });
+  const addAccount = page.getByTestId('add-account');
+  const signInThere = async ({ user, password }) => {
+    await page.evaluate((server) => {
+      window.location.hash = `#/home/?addAccount=1&addAccountServer=${encodeURIComponent(server)}`;
+    }, homeserver);
+    await addAccount.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+    await page.waitForFunction(
+      () => !document.body.innerText.includes('Looking for homeserver'),
+      undefined,
+      PATIENCE
+    );
+    await addAccount.locator('input[name="usernameInput"]').fill(user);
+    await addAccount.locator('input[name="passwordInput"]').fill(password);
+    await addAccount.getByRole('button', { name: 'Login', exact: true }).click();
+  };
+  await signInThere(accounts[1]);
+  await addAccount.waitFor({ ...PATIENCE, state: 'detached' });
+  await page.waitForFunction(
+    (id) => document.documentElement.dataset.account === id,
+    other.userId,
+    PATIENCE
+  );
+  // Back to the first: signing in to it again switches to it.
+  await signInThere(accounts[0]);
+  const alreadyIn = page.getByTestId('already-signed-in-notice');
+  await alreadyIn.getByRole('button', { name: 'OK' }).click(PATIENCE);
+  await page.waitForFunction((id) => document.documentElement.dataset.account === id, me.userId, {
+    ...PATIENCE,
+  });
+  await page.getByText(QUAY).first().waitFor(PATIENCE);
+  console.log('signed in: two accounts, the first open');
+
+  // Running: a HEIC, for the other account's room.
+  const heicUri = await putPicture(heic, `${FOLDER}-a/gradient.heic`);
+  console.log(`share intent: ${(await sendIntent(heicUri, 'image/heic')).trim()}`);
+  await shareRow().waitFor(PATIENCE);
+  assert.equal(await radio(me.userId).getAttribute('aria-checked'), 'true');
+  assert.equal(await radio(other.userId).getAttribute('aria-checked'), 'false');
+  assert.equal(await page.getByTestId('share-account-label').innerText(), 'Share as Juniper');
+  const tile = page.getByTestId('share-preview-tile').first();
+  await eventually(async () => (await tile.getAttribute('data-preview')) === 'image', PATIENCE);
+  const drawn = await tile
+    .locator('img')
+    .evaluate((img) => img.complete && img.naturalWidth > 0 && img.naturalWidth <= 320);
+  assert.ok(drawn, 'the HEIC is not drawn small');
+  await capture('android-share-running');
+  await pick(other.userId, harbor);
+  await board().getByText('Converted HEIC').waitFor(PATIENCE);
+  await drawnCards(1);
+  await sleep(1500);
+  await capture('android-share-placed');
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+  await composer.click();
+  await page.keyboard.type('shared while running');
+  await page.keyboard.press('Enter');
+  const warm = await eventually(async () => {
+    const found = (await messages(other, harbor)).filter(
+      (event) => event.content.msgtype === 'm.image'
+    );
+    return found.length === 1 ? found[0] : undefined;
+  }, PATIENCE);
+  assert.equal(warm.content.info?.mimetype, 'image/jpeg', JSON.stringify(warm.content));
+  assert.equal((await messages(me, quay)).length, 0, 'something landed in the first account');
+  console.log('CASE running, one HEIC, the other account picked: sent there as a JPEG: pass');
+
+  // A cold start by a share: a PNG, for the first account's room.
+  const picture = png(64, [40, 110, 170]);
+  const pngName = `dirac-share-${tag}.png`;
+  const pngUri = await putPicture(picture, `${FOLDER}-b/${pngName}`);
+  await shell(`am force-stop ${pkg}`);
+  console.log(`cold share intent: ${(await sendIntent(pngUri, 'image/png')).trim()}`);
+  page = await attach();
+  await shareRow().waitFor(PATIENCE);
+  // The account the app opens in (the one it was left in) is chosen.
+  assert.equal(await radio(other.userId).getAttribute('aria-checked'), 'true');
+  await capture('android-share-cold');
+  await pick(me.userId, quay);
+  await board().getByText(pngName).waitFor(PATIENCE);
+  await page.locator('[data-editable-name="RoomInput"]').click();
+  await page.keyboard.type('shared from a cold start');
+  await page.keyboard.press('Enter');
+  const cold = await eventually(async () => {
+    const found = (await messages(me, quay)).filter((event) => event.content.msgtype === 'm.image');
+    return found.length === 1 ? found[0] : undefined;
+  }, PATIENCE);
+  assert.equal(cold.content.filename ?? cold.content.body, pngName, JSON.stringify(cold.content));
+  assert.equal(cold.content.info?.size, picture.length);
+  assert.equal(
+    (await messages(other, harbor)).filter((event) => event.content.msgtype === 'm.image').length,
+    1,
+    'the cold share landed in the other account too'
+  );
+  console.log('CASE cold start, one PNG, the first account picked: sent there as it was: pass');
+
+  // In the background: two files shared from the Files app.
+  const secondPng = png(48, [170, 80, 40]);
+  await putPicture(heic, `${FOLDER}-c/c-gradient.heic`);
+  await putPicture(secondPng, `${FOLDER}-c/c-square.png`);
+  const folder = encodeURIComponent(`primary:${FOLDER.replace('/sdcard/', '')}-c`);
+  await shell(
+    `am start -a android.intent.action.VIEW -t vnd.android.document/directory -d content://com.android.externalstorage.documents/document/${folder}`
+  );
+  const first = await findOnScreen((node) => node.text === 'c-gradient.heic');
+  const second = await findOnScreen((node) => node.text === 'c-square.png');
+  // Held, the first is selected; a tap adds the second.
+  await shell(`input swipe ${first.center.join(' ')} ${first.center.join(' ')} 900`);
+  await findOnScreen((node) => node.text === '1 selected');
+  await shell(`input tap ${second.center.join(' ')}`);
+  await findOnScreen((node) => node.text === '2 selected');
+  const shareAction = await findOnScreen((node) => node.desc === 'Share');
+  await shell(`input tap ${shareAction.center.join(' ')}`);
+  const target = await findOnScreen((node) => node.text === 'Dirac Dev');
+  await capture('android-share-files-chooser');
+  await shell(`input tap ${target.center.join(' ')}`);
+  await shareRow().waitFor(PATIENCE);
+  assert.equal(await radio(me.userId).getAttribute('aria-checked'), 'true');
+  await eventually(
+    async () => (await page.getByTestId('share-preview-tile').count()) === 2,
+    PATIENCE
+  );
+  // Both drawn: the HEIC decoded small, the PNG as it is.
+  await eventually(
+    async () =>
+      (
+        await page
+          .getByTestId('share-preview-tile')
+          .evaluateAll((all) =>
+            all.map(
+              (tile) =>
+                tile.getAttribute('data-preview') === 'image' &&
+                tile.querySelector('img')?.complete &&
+                tile.querySelector('img').naturalWidth > 0
+            )
+          )
+      ).every(Boolean),
+    PATIENCE
+  );
+  await sleep(500);
+  await capture('android-share-two-files');
+  await pick(other.userId, harbor);
+  await board().getByText('c-square.png').waitFor(PATIENCE);
+  await board().getByText('Converted HEIC').waitFor(PATIENCE);
+  await drawnCards(2);
+  // Sent as the composer sends: the files and the words with them.
+  await page.locator('[data-editable-name="RoomInput"]').click();
+  await page.keyboard.press('Enter');
+  const both = await eventually(async () => {
+    const found = (await messages(other, harbor)).filter(
+      (event) => event.content.msgtype === 'm.image'
+    );
+    return found.length === 3 ? found : undefined;
+  }, PATIENCE);
+  const types = both
+    .filter((event) => event.event_id !== warm.event_id)
+    .map((event) => event.content.info?.mimetype)
+    .sort();
+  assert.deepEqual(types, ['image/jpeg', 'image/png']);
+  assert.equal(
+    (await messages(me, quay)).filter((event) => event.content.msgtype === 'm.image').length,
+    1,
+    'the two files landed in the first account too'
+  );
+  assert.equal(await openAccount(), other.userId);
+  console.log('CASE in the background, two files from the Files app, the other account: pass');
+};
+
+try {
+  await run();
+  assert.deepEqual(errors, []);
+  console.log('android share steps: ok');
+} catch (error) {
+  await capture('android-share-failure').catch(() => {});
+  throw error;
+} finally {
+  await shell(`rm -rf ${FOLDER}-a ${FOLDER}-b ${FOLDER}-c /sdcard/dirac-share-ui.xml`).catch(
+    () => {}
+  );
+  await shell('am force-stop com.android.documentsui').catch(() => {});
+  await sleep(100);
+  await phone.close().catch(() => {});
+}
