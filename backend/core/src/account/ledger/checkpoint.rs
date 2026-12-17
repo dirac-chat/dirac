@@ -46,7 +46,7 @@ use matrix_sdk::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Counting, Parts, Through, samples::Slot};
+use super::{ByThread, Counting, Parts, Through, samples::Slot};
 use crate::account::unread::{Counted, Counts, RoomKind, Rules, Unknown};
 
 /// The form of a record and the meaning of the counts in it: a record of
@@ -213,6 +213,8 @@ pub(crate) struct Stamp<'a> {
     pub membership: &'a Seen,
     pub policy: Policy,
     pub parts: Option<Parts>,
+    /// The threads' part of the count as the homeserver counted it.
+    pub by_thread: &'a ByThread,
     pub server_read: &'a HashSet<OwnedEventId>,
     pub receipts: &'a BTreeSet<Slot>,
     pub marked_unread: bool,
@@ -275,8 +277,8 @@ impl Record {
             pending: counting.pending,
             unknown: pair(counting.unknown),
             unknown_threads: pair(counting.unknown_threads),
-            unknown_by_thread: counting
-                .unknown_by_thread
+            unknown_by_thread: stamp
+                .by_thread
                 .iter()
                 .map(|(root, beyond)| (root.clone(), pair(*beyond)))
                 .collect(),

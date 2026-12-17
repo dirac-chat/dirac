@@ -5503,6 +5503,17 @@ async fn highlights_show_where_the_homeserver_has_no_list() {
 /// first: `(event, sender, ts, highlight)`. A row that is no highlight is
 /// what a homeserver that ignores `only=highlight` lists.
 async fn list_highlights(lab: &Lab, rows: &[(&str, &str, u64, bool)]) {
+    list_highlights_in(lab, rows, &[], 5).await;
+}
+
+/// The same, with the thread of each row named in `roots` (`(event,
+/// root)`), answered before lists mounted at a lower `priority`.
+async fn list_highlights_in(
+    lab: &Lab,
+    rows: &[(&str, &str, u64, bool)],
+    roots: &[(&str, &str)],
+    priority: u8,
+) {
     use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
     let notifications: Vec<Value> = rows
         .iter()
@@ -5512,6 +5523,10 @@ async fn list_highlights(lab: &Lab, rows: &[(&str, &str, u64, bool)]) {
             } else {
                 json!(["notify"])
             };
+            let mut content = json!({ "msgtype": "m.text", "body": "hi" });
+            if let Some((_, root)) = roots.iter().find(|(event, _)| event == id) {
+                content["m.relates_to"] = json!({ "rel_type": "m.thread", "event_id": root });
+            }
             json!({
                 "room_id": lab.room_id,
                 "read": false,
@@ -5522,7 +5537,7 @@ async fn list_highlights(lab: &Lab, rows: &[(&str, &str, u64, bool)]) {
                     "event_id": id,
                     "sender": sender,
                     "origin_server_ts": ts,
-                    "content": { "msgtype": "m.text", "body": "hi" }
+                    "content": content,
                 }
             })
         })
@@ -5532,6 +5547,7 @@ async fn list_highlights(lab: &Lab, rows: &[(&str, &str, u64, bool)]) {
         .respond_with(
             ResponseTemplate::new(200).set_body_json(json!({ "notifications": notifications })),
         )
+        .with_priority(priority)
         .mount(lab.server.server())
         .await;
 }
@@ -5978,4 +5994,124 @@ async fn a_busy_room_shows_its_highlights_at_once() {
         assert!(!counted.provisional);
         lab.book.highlights.fetch_now(&lab.client).await;
     }
+}
+
+// The final check of the second round: lowered only on full proof.
+
+/// Before the first classic sample, the homeserver's one count of the room
+/// stands for its threads too: a list whose rows of the room's own timeline
+/// alone match it proves nothing while one of its threads has another.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_count_of_the_whole_room_is_matched_against_the_whole_room() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    blocking_friend(&mut lab);
+    lab.sync(vec![], (1, 1)).await;
+    list_highlights_in(
+        &lab,
+        &[("$b", FRIEND, 9, true), ("$a", OTHER, 5, true)],
+        &[("$a", "$thread")],
+        5,
+    )
+    .await;
+    lab.count().await;
+    lab.book.highlights.fetch_now(&lab.client).await;
+    let counted = lab.count().await;
+    assert_eq!(mentions_shown(&lab, &counted), 1, "{counted:?}");
+}
+
+/// A sample whose newest event is not held is a new state: the list is
+/// asked again, and the old answer is not used for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sample_newer_than_what_is_held_is_answered_anew() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    blocking_friend(&mut lab);
+    let one = lab.message_from(
+        OTHER,
+        "$one",
+        json!({ "msgtype": "m.text", "body": "plain" }),
+    );
+    lab.sync(vec![one], (2, 1)).await;
+    lab.sample("$one", Some((2, 1)), json!({}), vec![]).await;
+    list_highlights(&lab, &[("$b", FRIEND, 9, true)]).await;
+    lab.count().await;
+    lab.book.highlights.fetch_now(&lab.client).await;
+    assert_eq!(mentions_shown(&lab, &lab.count().await), 0, "FRIEND's");
+
+    // FRIEND's redacted, OTHER's came: the running sync says nothing of
+    // it, two samples name OTHER's as the newest.
+    lab.sample("$a", Some((2, 1)), json!({}), vec![]).await;
+    lab.sample("$a", Some((2, 1)), json!({}), vec![]).await;
+    list_highlights_in(&lab, &[("$a", OTHER, 10, true)], &[], 1).await;
+    let counted = lab.count().await;
+    assert_eq!(mentions_shown(&lab, &counted), 1, "{counted:?}");
+    lab.book.highlights.fetch_now(&lab.client).await;
+    assert_eq!(mentions_shown(&lab, &lab.count().await), 1, "OTHER's");
+}
+
+/// The thread's own count shown takes the proven deduction too; what is
+/// kept for the next estimate is the homeserver's count.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_threads_count_takes_the_proven_deduction_too() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    blocking_friend(&mut lab);
+    let main = lab.message("$main");
+    let receipt = lab.receipt("$main", Some("main"));
+    lab.sync_with(vec![main], (1, 1), None, Some(receipt.clone()))
+        .await;
+    lab.count().await;
+    lab.sample(
+        "$main",
+        Some((0, 0)),
+        json!({ "$unseen": [1, 1] }),
+        vec![receipt],
+    )
+    .await;
+    list_highlights_in(&lab, &[("$u", FRIEND, 9, true)], &[("$u", "$unseen")], 5).await;
+    lab.count().await;
+    lab.book.highlights.fetch_now(&lab.client).await;
+    let counted = lab.count().await;
+    assert_eq!(counted.unknown.highlight, 0, "{counted:?}");
+    assert_eq!(
+        counted.unknown_by_thread[&id("$unseen")].highlight,
+        0,
+        "{counted:?}"
+    );
+}
+
+/// Where the homeserver has no list, a blocked person's mention loaded by
+/// paging back explains the highlight shown: it goes, also from the floor.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loaded_blocked_mention_takes_its_highlight_off_the_floor() {
+    use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
+    let mut lab = Lab::with_join(false).await;
+    lab.split(false);
+    blocking_friend(&mut lab);
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path("/_matrix/client/v3/notifications"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "errcode": "M_UNRECOGNIZED",
+            "error": "Unrecognized request"
+        })))
+        .mount(lab.server.server())
+        .await;
+    let plain = lab.message_from(
+        OTHER,
+        "$plain",
+        json!({ "msgtype": "m.text", "body": "plain" }),
+    );
+    lab.sync(vec![plain], (2, 1)).await;
+    lab.count().await;
+    lab.book.highlights.fetch_now(&lab.client).await;
+    assert_eq!(mentions_shown(&lab, &lab.count().await), 1, "shown");
+
+    // FRIEND's mention the homeserver counted comes in: no more counted.
+    let blocked = lab.mention("$b");
+    lab.sync(vec![blocked], (2, 1)).await;
+    let counted = lab.count().await;
+    assert!(ids(&counted).iter().any(|id| id == "$b"), "{counted:?}");
+    assert_eq!(counted.unknown.highlight, 0, "{counted:?}");
+    assert_eq!(mentions_shown(&lab, &counted), 0, "{counted:?}");
 }

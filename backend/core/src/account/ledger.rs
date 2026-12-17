@@ -194,6 +194,9 @@ pub(crate) struct Memory {
     last: Option<Parts>,
     /// The threads' part of `last`, thread by thread.
     last_by_thread: ByThread,
+    /// The threads' part of the last count as the homeserver counted it,
+    /// before any proven deduction: what the record keeps.
+    counted_by_thread: ByThread,
     /// The account's membership the room is counted in
     /// (`Membership::follow`).
     membership: Option<Seen>,
@@ -2330,6 +2333,7 @@ impl Book {
                         membership,
                         policy: Policy::of(rules, room_id, name, own),
                         parts: memory.last,
+                        by_thread: &memory.counted_by_thread,
                         server_read: &server_read,
                         receipts: &counting.receipts,
                         marked_unread: counting
@@ -3168,6 +3172,7 @@ impl Book {
                 .collect()
         };
 
+        let mut shown_by_thread = by_thread.clone();
         // Lowered only on proof: the homeserver's list, for the room as it is
         // now, accounting for every highlight nothing held explains. Nothing
         // waits for it.
@@ -3191,6 +3196,20 @@ impl Book {
             // the sample counted, how many highlights nothing held explains
             // in each scope, and the last gap. A message that is no
             // highlight changes none of it.
+            // The room's own timeline counted alone: by a classic sample of a
+            // homeserver that counts threads apart. Its count from a sync,
+            // or one kept from before, may stand for the threads too.
+            let split = self.samples.splits();
+            let main_alone = split
+                && agrees
+                && !own_sync
+                && sample.as_ref().is_some_and(|sample| sample.main.is_some());
+            // The newest event the sample counted, where it is not held: a
+            // state the events held do not show.
+            let unheld_head = sample
+                .as_ref()
+                .and_then(|sample| sample.head.as_ref())
+                .filter(|head| !walk.holds_from(head));
             let key = {
                 let mut hasher = DefaultHasher::new();
                 let mut read_there: Vec<&OwnedEventId> = server_read.iter().collect();
@@ -3207,6 +3226,8 @@ impl Book {
                     read_there,
                     sample.as_ref().map(|sample| &sample.receipts),
                     run_start,
+                    unheld_head,
+                    (split, main_alone),
                     parts.main.highlight,
                     parts.threads.highlight,
                     threads,
@@ -3235,8 +3256,7 @@ impl Book {
                     })
                     .map(|entry| entry.event_id.clone())
                     .collect();
-                let split = self.samples.splits();
-                let context = |scope| AttributionContext {
+                let context = |scope, split| AttributionContext {
                     rules,
                     scope,
                     split,
@@ -3244,26 +3264,37 @@ impl Book {
                     held_all: &held_all,
                     held_sealed: &held_sealed,
                 };
-                if parts.main.highlight > 0
-                    && let Some(blocked) =
-                        proven_blocked(&entries, parts.main.highlight, &context(None))
+                let main = parts.main.highlight;
+                // A count that may stand for the threads too proves only
+                // where the room's rows and its own timeline's agree.
+                let main_blocked = if !split || main_alone {
+                    proven_blocked(&entries, main, &context(None, split))
+                } else {
+                    proven_blocked(&entries, main, &context(None, true))
+                        .filter(|_| proven_blocked(&entries, main, &context(None, false)).is_some())
+                };
+                if main > 0
+                    && let Some(blocked) = main_blocked
                 {
                     parts.main.highlight -= blocked;
                     attributed_blocked += blocked;
                 }
-                // Thread by thread; what is stored thread by thread stays as
-                // the homeserver counted it.
+                // Thread by thread, shown so; what is kept for the next
+                // estimate and the record is as the homeserver counted it.
                 if split {
                     for (root, unknown) in &by_thread {
                         if unknown.highlight == 0 {
                             continue;
                         }
                         if let Some(blocked) =
-                            proven_blocked(&entries, unknown.highlight, &context(Some(root)))
+                            proven_blocked(&entries, unknown.highlight, &context(Some(root), true))
                         {
                             let blocked = blocked.min(parts.threads.highlight);
                             parts.threads.highlight -= blocked;
                             attributed_blocked += blocked;
+                            if let Some(shown) = shown_by_thread.get_mut(root) {
+                                shown.highlight -= blocked.min(shown.highlight);
+                            }
                         }
                     }
                 }
@@ -3336,6 +3367,7 @@ impl Book {
         if !provisional {
             memory.frontier = None;
         }
+        memory.counted_by_thread = by_thread;
         let mut counting = Counting {
             counts,
             kind,
@@ -3343,7 +3375,7 @@ impl Book {
             pending,
             unknown: parts.total(),
             unknown_threads: parts.threads,
-            unknown_by_thread: Arc::new(by_thread),
+            unknown_by_thread: Arc::new(shown_by_thread),
             server,
             latest_unread: walk.latest_unread.unwrap_or(false),
             notifying: Arc::new(notifying),
@@ -3884,9 +3916,31 @@ fn floor_of(before: Option<&Counting>, counting: &Counting, room_id: &str) -> Op
     let newly_blocked = counting
         .attributed_blocked
         .saturating_sub(before.attributed_blocked);
+    // So do those a blocked person's mention loaded since stands for (paged
+    // back: its push action a highlight, and no mention here), as far as
+    // the unexplained highlights went down; one that came new takes none.
+    let replaced = if rules.has_blocked_mentions() {
+        let held_before: HashSet<&OwnedEventId> = before.entries.iter().map(|e| &e.id).collect();
+        let loaded: u32 = counting
+            .entries
+            .iter()
+            .filter(|entry| !held_before.contains(&entry.id))
+            .map(|entry| entry.pushed.mentions.saturating_sub(entry.counts.mentions))
+            .sum();
+        loaded.min(
+            before
+                .unknown
+                .highlight
+                .saturating_sub(counting.unknown.highlight),
+        )
+    } else {
+        0
+    };
     let unknown_kept = Unknown {
         total: unknown.total,
-        highlight: unknown.highlight.saturating_sub(newly_blocked),
+        highlight: unknown
+            .highlight
+            .saturating_sub(newly_blocked.saturating_add(replaced)),
     };
     // A floor from before the room's own timeline was counted one by one may
     // hold up an estimate of it.
