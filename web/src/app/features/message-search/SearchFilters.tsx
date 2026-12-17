@@ -49,7 +49,7 @@ import { DebounceOptions, useDebounce } from '../../hooks/useDebounce';
 import { VirtualTile } from '../../components/virtualizer';
 import { stopPropagation } from '../../utils/keyboard';
 import { getEmoticonSearchStr } from '../../plugins/utils';
-import { emojis, IEmoji } from '../../plugins/emoji';
+import { IEmoji, useEmojiCatalog } from '../../plugins/emoji';
 import { matchQuery, normalize } from '../../utils/AsyncSearch';
 import {
   CustomEmojiAlias,
@@ -64,9 +64,11 @@ import { TimeZone, parseDateTimeLocal, timeDateAndTime } from '../../utils/time'
 import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
-import { FILTER_NAMES } from './filterValues';
+import { FILTER_NAMES, HAS_OPTIONS } from './filterValues';
 import { SearchFieldText } from './searchField.css';
 import { userIdName } from '../../hooks/useMembers';
+
+export { HAS_OPTIONS };
 
 /**
  * People the pickers offer besides those this device's index knows: the
@@ -370,17 +372,6 @@ function ReactionGlyph({
 
   return <Text size="T200">{reaction.reactionUnicode ?? 'reaction'}</Text>;
 }
-
-export const HAS_OPTIONS = [
-  { key: 'url', label: 'URL' },
-  { key: 'image', label: 'Image Attachment' },
-  { key: 'video', label: 'Video Attachment' },
-  { key: 'audio', label: 'Audio Attachment' },
-  { key: 'file', label: 'File Attachment' },
-  { key: 'poll', label: 'Poll' },
-  { key: 'sticker', label: 'Sticker' },
-  { key: 'location', label: 'Location' },
-] as const;
 
 type SelectRoomButtonProps = {
   roomList: string[];
@@ -1146,6 +1137,7 @@ export function ReactionFilterButton({
   const media = useMediaClient();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const emojiCatalog = useEmojiCatalog(!!menuAnchor);
   const [reactionQuery, setReactionQuery] = useState('');
   const [reactorQuery, setReactorQuery] = useState('');
   const [customReactionOptions, setCustomReactionOptions, stamp, failReactions, reactionsFailed] =
@@ -1265,10 +1257,10 @@ export function ReactionFilterButton({
 
   const unicodeReactionOptions = useMemo(() => {
     const trimmedQuery = reactionQuery.trim();
-    if (!trimmedQuery) return [];
+    if (!trimmedQuery || !emojiCatalog) return [];
 
     const normalizedQuery = normalize(trimmedQuery, SEARCH_OPTS.normalizeOptions);
-    const filtered = emojis.filter((emoji) => {
+    const filtered = emojiCatalog.emojis.filter((emoji) => {
       const targets = getEmoticonSearchStr(emoji, trimmedQuery);
       const list = Array.isArray(targets) ? targets : [targets];
       return list.some((target) =>
@@ -1281,7 +1273,7 @@ export function ReactionFilterButton({
     });
     const ordered = orderSearchItems(trimmedQuery, filtered, getEmoticonSearchStr, SEARCH_OPTS);
     return ordered.slice(0, 12).map(createUnicodeReactionOption);
-  }, [reactionQuery]);
+  }, [reactionQuery, emojiCatalog]);
 
   const reactionOptions = useMemo(() => {
     const optionMap = new Map<string, ReactionOption>();

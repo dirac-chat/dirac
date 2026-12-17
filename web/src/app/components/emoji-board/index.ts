@@ -1,2 +1,2 @@
-export * from './EmojiBoard';
+export { EmojiBoard } from './LazyEmojiBoard';
 export * from './types';

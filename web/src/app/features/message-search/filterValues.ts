@@ -31,6 +31,17 @@ export const FILTER_PARAMS = [
   'beforeTs',
 ] as const;
 
+export const HAS_OPTIONS = [
+  { key: 'url', label: 'URL' },
+  { key: 'image', label: 'Image Attachment' },
+  { key: 'video', label: 'Video Attachment' },
+  { key: 'audio', label: 'Audio Attachment' },
+  { key: 'file', label: 'File Attachment' },
+  { key: 'poll', label: 'Poll' },
+  { key: 'sticker', label: 'Sticker' },
+  { key: 'location', label: 'Location' },
+] as const;
+
 /** What a search keeps of its filters, read from its address. */
 export type SearchFilterValues = {
   senders?: string[];

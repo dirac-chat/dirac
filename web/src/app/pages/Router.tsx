@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import {
   Outlet,
   Route,
@@ -43,8 +43,6 @@ import { EntryOwner, switchState, switchedOwner } from '../state/accountSwitch';
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
 import { HomeCreateRoom } from './client/home/CreateRoom';
-import { HomeSearch } from './client/home/Search';
-import { SpaceSearch } from './client/space/Search';
 import { DirectCreate } from './client/direct';
 import { Create } from './client/create';
 import { Invites, Notifications } from './client/inbox';
@@ -94,6 +92,13 @@ import {
   PanelErrorBoundary,
   RouteErrorScreen,
 } from '../components/error-boundary';
+
+const HomeSearch = lazy(() =>
+  import('./client/home/Search').then((module) => ({ default: module.HomeSearch }))
+);
+const SpaceSearch = lazy(() =>
+  import('./client/space/Search').then((module) => ({ default: module.SpaceSearch }))
+);
 
 export const createRouter = (
   clientConfig: ClientConfig,
@@ -327,7 +332,14 @@ export const createRouter = (
         >
           {mobile ? null : <Route index element={<WelcomePage />} />}
           <Route path={_CREATE_PATH} element={<HomeCreateRoom />} />
-          <Route path={_SEARCH_PATH} element={<HomeSearch />} />
+          <Route
+            path={_SEARCH_PATH}
+            element={
+              <Suspense fallback={null}>
+                <HomeSearch />
+              </Suspense>
+            }
+          />
           <Route path={_JOIN_PATH} loader={aliasLoader} element={null} />
           <Route path={_NOTIFICATIONS_PATH} element={<Notifications />} />
           <Route path={_INVITES_PATH} element={<Invites />} />
@@ -368,7 +380,14 @@ export const createRouter = (
             />
           )}
           <Route path={_LOBBY_PATH} element={<Lobby />} />
-          <Route path={_SEARCH_PATH} element={<SpaceSearch />} />
+          <Route
+            path={_SEARCH_PATH}
+            element={
+              <Suspense fallback={null}>
+                <SpaceSearch />
+              </Suspense>
+            }
+          />
           <Route path={_ROOM_PATH} element={<Room scope="space" />} />
         </Route>
         <Route path={CREATE_PATH} element={<Create />} />

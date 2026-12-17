@@ -1,4 +1,4 @@
-import React, { ReactNode } from 'react';
+import React, { ReactNode, Suspense } from 'react';
 import { Modal, Overlay, OverlayBackdrop } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import { OverlayCenter } from '../OverlayCenter';
@@ -35,40 +35,44 @@ export function AttachmentViewerOverlay({
 
   if (fullScreen) {
     return open ? (
-      <FullScreenView
-        scope="attachment-viewer"
-        label="Attachment"
-        variant="Surface"
-        requestClose={requestClose}
-        manageHistory={false}
-      >
-        {children}
-      </FullScreenView>
+      <Suspense fallback={null}>
+        <FullScreenView
+          scope="attachment-viewer"
+          label="Attachment"
+          variant="Surface"
+          requestClose={requestClose}
+          manageHistory={false}
+        >
+          {children}
+        </FullScreenView>
+      </Suspense>
     ) : null;
   }
 
   return (
-    <Overlay open={open} backdrop={<OverlayBackdrop />} className={AttachmentViewerOverlayRoot}>
-      <OverlayCenter>
-        <FocusTrap
-          focusTrapOptions={{
-            initialFocus: false,
-            onDeactivate: requestClose,
-            // No "outside" exists when the viewer fills the viewport, and we
-            // don't want an edge tap to count as one on touch devices.
-            clickOutsideDeactivates: !fullScreen,
-            escapeDeactivates: stopPropagation,
-          }}
-        >
-          <Modal
-            className={ModalWide}
-            size="500"
-            onContextMenu={(evt: React.MouseEvent<HTMLDivElement>) => evt.stopPropagation()}
+    <Suspense fallback={null}>
+      <Overlay open={open} backdrop={<OverlayBackdrop />} className={AttachmentViewerOverlayRoot}>
+        <OverlayCenter>
+          <FocusTrap
+            focusTrapOptions={{
+              initialFocus: false,
+              onDeactivate: requestClose,
+              // No "outside" exists when the viewer fills the viewport, and we
+              // don't want an edge tap to count as one on touch devices.
+              clickOutsideDeactivates: !fullScreen,
+              escapeDeactivates: stopPropagation,
+            }}
           >
-            {children}
-          </Modal>
-        </FocusTrap>
-      </OverlayCenter>
-    </Overlay>
+            <Modal
+              className={ModalWide}
+              size="500"
+              onContextMenu={(evt: React.MouseEvent<HTMLDivElement>) => evt.stopPropagation()}
+            >
+              {children}
+            </Modal>
+          </FocusTrap>
+        </OverlayCenter>
+      </Overlay>
+    </Suspense>
   );
 }

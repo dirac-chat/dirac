@@ -35,20 +35,9 @@ import { LogoutDialog } from '../../components/LogoutDialog';
 import { isDesktopApp } from '../../utils/desktop';
 import { useSettingsNavigation } from '../../hooks/useSettingsNavigation';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
+import { SettingsPages } from './settingsPages';
 
-export enum SettingsPages {
-  GeneralPage,
-  DesktopPage,
-  MessagesPage,
-  MediaUploadsPage,
-  SearchPage,
-  EmojisStickersPage,
-  AccountPage,
-  NotificationPage,
-  DevicesPage,
-  AboutPage,
-  DeveloperToolsPage,
-}
+export { SettingsPages };
 
 type SettingsMenuItem = {
   page: SettingsPages;
@@ -121,7 +110,7 @@ const useSettingsMenuItems = (includeDesktop: boolean): SettingsMenuItem[] =>
     [includeDesktop]
   );
 
-type SettingsProps = {
+export type SettingsProps = {
   initialPage?: SettingsPages;
   requestClose: () => void;
 };

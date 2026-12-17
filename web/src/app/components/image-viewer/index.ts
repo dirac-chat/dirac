@@ -1,1 +1,2 @@
-export * from './ImageViewer';
+export * from './types';
+export { ImageViewer } from './LazyImageViewer';

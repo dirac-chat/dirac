@@ -11,6 +11,10 @@ import buildConfig from './build.config.ts';
 import { withLegacyJwt } from './element-call/inject.mjs';
 import { effectiveHeaders } from './deploymentHeaders.mjs';
 import { PROTOCOL_VERSION } from './src/backend/protocol.gen.ts';
+import {
+  compileEmojiCatalog,
+  compileEmojiShortcodes,
+} from './src/app/plugins/emojiDataBuilder.mjs';
 
 // Each target keeps its path below the matched base: `stripBase` drops the
 // leading directories so the files land where the app asks for them.
@@ -135,6 +139,39 @@ const buildCommit = getBuildCommit();
 // fills in for workers; a `define` reaches only pages there.
 const builtAt = Date.now();
 process.env.VITE_BUILD_TIME = String(builtAt);
+
+function compiledEmojiData() {
+  const shortcodesPath = path
+    .resolve('src/app/plugins/emoji-shortcodes.data.ts')
+    .split(path.sep)
+    .join('/');
+  const catalogPath = path
+    .resolve('src/app/plugins/emoji-catalog.data.ts')
+    .split(path.sep)
+    .join('/');
+  let shortcodesCode;
+  let catalogCode;
+  return {
+    name: 'dirac-compiled-emoji-data',
+    enforce: 'pre',
+    load(id) {
+      const cleanId = id.split('?')[0].split(path.sep).join('/');
+      if (cleanId === shortcodesPath) {
+        shortcodesCode ??= `export const compiledEmojiShortcodes = JSON.parse(${JSON.stringify(
+          JSON.stringify(compileEmojiShortcodes())
+        )});`;
+        return shortcodesCode;
+      }
+      if (cleanId === catalogPath) {
+        catalogCode ??= `export const compiledEmojiCatalog = JSON.parse(${JSON.stringify(
+          JSON.stringify(compileEmojiCatalog())
+        )});`;
+        return catalogCode;
+      }
+      return null;
+    },
+  };
+}
 
 function webBuildMetadata() {
   return {
@@ -267,6 +304,7 @@ export default defineConfig(({ mode }) => ({
     allowedHosts: ['localhost', '127.0.0.1'],
   },
   plugins: [
+    compiledEmojiData(),
     deploymentHeaders(),
     ...(!appBuild ? [webBuildMetadata()] : []),
     perfDumpEndpoint(),

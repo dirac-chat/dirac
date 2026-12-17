@@ -9,7 +9,8 @@ import { UseAsyncSearchOptions, useAsyncSearch } from '../../../hooks/useAsyncSe
 import { onTabPress } from '../../../utils/keyboard';
 import { createEmoticonElement, moveCursor, replaceWithElement } from '../utils';
 import { useRelevantPacks } from '../../../hooks/usePacks';
-import { IEmoji, emojis } from '../../../plugins/emoji';
+import { IEmoji } from '../../../plugins/emoji';
+import { emojis } from '../../../plugins/emoji-catalog';
 import { useKeyDown } from '../../../hooks/useKeyDown';
 import { ImageUsage, PackImageReader } from '../../../plugins/custom-emoji';
 import { getEmoticonSearchStr } from '../../../plugins/utils';
@@ -19,7 +20,7 @@ type EmoticonCompleteHandler = (key: string, shortcode: string) => void;
 
 type EmoticonSearchItem = PackImageReader | IEmoji;
 
-type EmoticonAutocompleteProps = {
+export type EmoticonAutocompleteProps = {
   /** The room whose packs, and whose spaces' packs, are offered. */
   roomId?: string;
   editor: Editor;

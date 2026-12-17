@@ -1,8 +1,6 @@
+import { useEffect, useState } from 'react';
 import { CompactEmoji, fromUnicodeToHexcode } from 'emojibase';
-import emojisData from 'emojibase-data/en/compact.json';
-import joypixels from 'emojibase-data/en/shortcodes/joypixels.json';
-import emojibase from 'emojibase-data/en/shortcodes/emojibase.json';
-import emojiVersions from 'emojibase-data/versions/emoji.json';
+import { compiledEmojiShortcodes } from './emoji-shortcodes.data';
 
 export type IEmoji = CompactEmoji & {
   shortcode: string;
@@ -25,145 +23,223 @@ export type IEmojiGroup = {
   emojis: IEmoji[];
 };
 
-/**
- * Shortcodes emojibase-data 18 renamed, kept as search aliases so that a name
- * people learned still finds its emoji. The new name is the one shown.
- * plugins/emoji.test.ts fails if a shortcode of an earlier release no longer
- * finds its emoji, which is when this list needs another entry.
- */
-const RENAMED_SHORTCODES: Record<string, string[]> = {
-  '1F6B6-200D-27A1-FE0F': ['person_walking_right'],
-  '1F6B6-200D-2640-FE0F-200D-27A1-FE0F': ['woman_walking_right'],
-  '1F6B6-200D-2642-FE0F-200D-27A1-FE0F': ['man_walking_right'],
-  '1F9CE-200D-27A1-FE0F': ['person_kneeling_right'],
-  '1F9CE-200D-2640-FE0F-200D-27A1-FE0F': ['woman_kneeling_right'],
-  '1F9CE-200D-2642-FE0F-200D-27A1-FE0F': ['man_kneeling_right'],
-  '1F9D1-200D-1F9AF-200D-27A1-FE0F': ['person_with_white_cane_right'],
-  '1F468-200D-1F9AF-200D-27A1-FE0F': ['man_with_white_cane_right'],
-  '1F469-200D-1F9AF-200D-27A1-FE0F': ['woman_with_white_cane_right'],
-  '1F9D1-200D-1F9BC-200D-27A1-FE0F': ['person_in_motorized_wheelchair_right'],
-  '1F468-200D-1F9BC-200D-27A1-FE0F': ['man_in_motorized_wheelchair_right'],
-  '1F469-200D-1F9BC-200D-27A1-FE0F': ['woman_in_motorized_wheelchair_right'],
-  '1F9D1-200D-1F9BD-200D-27A1-FE0F': ['person_in_manual_wheelchair_right'],
-  '1F468-200D-1F9BD-200D-27A1-FE0F': ['man_in_manual_wheelchair_right'],
-  '1F469-200D-1F9BD-200D-27A1-FE0F': ['woman_in_manual_wheelchair_right'],
-  '1F3C3-200D-27A1-FE0F': ['person_running_right'],
-  '1F3C3-200D-2640-FE0F-200D-27A1-FE0F': ['woman_running_right'],
-  '1F3C3-200D-2642-FE0F-200D-27A1-FE0F': ['man_running_right'],
-  '1F9D1-200D-1F9D1-200D-1F9D2': ['family_aac'],
-  '1F9D1-200D-1F9D1-200D-1F9D2-200D-1F9D2': ['family_aacc'],
-  '1F9D1-200D-1F9D2': ['family_ac'],
-  '1F9D1-200D-1F9D2-200D-1F9D2': ['family_acc'],
+export type EmojiCatalog = {
+  emojis: IEmoji[];
+  emojiGroups: IEmojiGroup[];
+  nativeEmojiByKey: Map<string, IEmoji>;
 };
 
-export const getShortcodesFor = (hexcode: string): string[] | string | undefined =>
-  joypixels[hexcode] || emojibase[hexcode];
+const TONE_SUFFIX: Record<string, string> = {
+  '1F3FB': '_tone1',
+  '1F3FC': '_tone2',
+  '1F3FD': '_tone3',
+  '1F3FE': '_tone4',
+  '1F3FF': '_tone5',
+};
+
+const TONE_RE = /-(1F3F[B-F])\b/g;
 
 export const getShortcodeFor = (hexcode: string): string | undefined => {
-  const shortcode = joypixels[hexcode] || emojibase[hexcode];
-  return Array.isArray(shortcode) ? shortcode[0] : shortcode;
+  const { b, t, e } = compiledEmojiShortcodes;
+  const direct = b[hexcode] ?? e[hexcode];
+  if (direct) return direct;
+
+  const tones: string[] = [];
+  const stripped = hexcode.replace(TONE_RE, (_, tone: string) => {
+    tones.push(TONE_SUFFIX[tone]);
+    return '';
+  });
+  if (tones.length === 0) return undefined;
+
+  const template = t[stripped];
+  if (template) {
+    let out = template.replace('$1', tones[0] ?? '');
+    if (tones[1]) out = out.replace('$2', tones[1]);
+    return out;
+  }
+
+  const base = b[stripped] ?? b[`${stripped}-FE0F`] ?? b[stripped.replace('-200D-', '-FE0F-200D-')];
+  return base ? `${base}${tones.join('')}` : undefined;
 };
 
 export const getHexcodeForEmoji = fromUnicodeToHexcode;
 
-/**
- * The newest emoji release the bundled font draws (`Twemoji.Mozilla.v15.1.0`,
- * `src/index.css`). Emoji the data knows from later releases would show as
- * a box with their code, so the board leaves them out, skin tones included.
- */
-const FONT_EMOJI_VERSION = 15.1;
-const undrawable = new Set(
-  Object.entries(emojiVersions as Record<string, string[]>)
-    .filter(([version]) => Number(version) > FONT_EMOJI_VERSION)
-    .flatMap(([, hexcodes]) => hexcodes)
-);
-/** Whether the bundled font draws the emoji (by its hexcode). */
-export const isDrawnEmoji = (hexcode: string): boolean => !undrawable.has(hexcode);
+// --- Lazy full catalog cache ---
+let loadedCatalog: EmojiCatalog | undefined;
+let catalogPromise: Promise<EmojiCatalog> | undefined;
 
-export const emojiGroups: IEmojiGroup[] = [
-  {
-    id: EmojiGroupId.People,
-    order: 0,
-    emojis: [],
-  },
-  {
-    id: EmojiGroupId.Nature,
-    order: 1,
-    emojis: [],
-  },
-  {
-    id: EmojiGroupId.Food,
-    order: 2,
-    emojis: [],
-  },
-  {
-    id: EmojiGroupId.Activity,
-    order: 3,
-    emojis: [],
-  },
-  {
-    id: EmojiGroupId.Travel,
-    order: 4,
-    emojis: [],
-  },
-  {
-    id: EmojiGroupId.Object,
-    order: 5,
-    emojis: [],
-  },
-  {
-    id: EmojiGroupId.Symbol,
-    order: 6,
-    emojis: [],
-  },
-  {
-    id: EmojiGroupId.Flag,
-    order: 7,
-    emojis: [],
-  },
-];
+/** Registers the full catalog once its lazy chunk has been evaluated. */
+export const registerEmojiCatalog = (catalog: EmojiCatalog): void => {
+  loadedCatalog = catalog;
+};
 
-export const emojis: IEmoji[] = [];
+/** Returns the full catalog synchronously if its lazy chunk is already loaded. */
+export const getLoadedEmojiCatalog = (): EmojiCatalog | undefined => loadedCatalog;
 
-function addEmojiToGroup(groupIndex: number, emoji: IEmoji) {
-  emojiGroups[groupIndex].emojis.push(emoji);
-}
-
-function getGroupIndex(emoji: IEmoji): number | undefined {
-  if (emoji.group === 0 || emoji.group === 1) return 0;
-  if (emoji.group === 3) return 1;
-  if (emoji.group === 4) return 2;
-  if (emoji.group === 6) return 3;
-  if (emoji.group === 5) return 4;
-  if (emoji.group === 7) return 5;
-  if (emoji.group === 8 || typeof emoji.group === 'undefined') return 6;
-  if (emoji.group === 9) return 7;
-  return undefined;
-}
-
-emojisData.forEach((data) => {
-  if (!isDrawnEmoji(data.hexcode)) return;
-  const emoji = data.skins
-    ? { ...data, skins: data.skins.filter((skin) => isDrawnEmoji(skin.hexcode)) }
-    : data;
-  const myShortCodes = getShortcodesFor(emoji.hexcode);
-  if (!myShortCodes) return;
-  if (Array.isArray(myShortCodes) && myShortCodes.length === 0) return;
-
-  const shortcode = Array.isArray(myShortCodes) ? myShortCodes[0] : myShortCodes;
-  const aliases = RENAMED_SHORTCODES[emoji.hexcode];
-  let shortcodes = Array.isArray(myShortCodes) ? myShortCodes : emoji.shortcodes;
-  if (aliases) shortcodes = [...(shortcodes ?? [shortcode]), ...aliases];
-
-  const em: IEmoji = {
-    ...emoji,
-    shortcode,
-    shortcodes,
-  };
-
-  const groupIndex = getGroupIndex(em);
-  if (groupIndex !== undefined) {
-    addEmojiToGroup(groupIndex, em);
-    emojis.push(em);
+/** Loads the full emoji catalog chunk on demand, caching it for instant reuse. */
+export const loadEmojiCatalog = (): Promise<EmojiCatalog> => {
+  if (loadedCatalog) return Promise.resolve(loadedCatalog);
+  if (!catalogPromise) {
+    catalogPromise = import('./emoji-catalog')
+      .then((mod) => {
+        const catalog: EmojiCatalog = {
+          emojis: mod.emojis,
+          emojiGroups: mod.emojiGroups,
+          nativeEmojiByKey: mod.nativeEmojiByKey,
+        };
+        loadedCatalog = catalog;
+        return catalog;
+      })
+      .catch((error) => {
+        catalogPromise = undefined;
+        throw error;
+      });
   }
-});
+  return catalogPromise;
+};
+
+/**
+ * React hook for on-demand consumers of the full emoji catalog. Returns the
+ * cached catalog immediately when already loaded; otherwise triggers a single
+ * lazy load when `enabled` becomes true and keeps the loaded value.
+ */
+export const useEmojiCatalog = (enabled = true): EmojiCatalog | undefined => {
+  const [catalog, setCatalog] = useState<EmojiCatalog | undefined>(() => loadedCatalog);
+
+  useEffect(() => {
+    if (!enabled || catalog) return undefined;
+    if (loadedCatalog) {
+      setCatalog(loadedCatalog);
+      return undefined;
+    }
+    let cancelled = false;
+    loadEmojiCatalog()
+      .then((loaded) => {
+        if (!cancelled) setCatalog(loaded);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, catalog]);
+
+  return catalog ?? loadedCatalog;
+};
+
+// --- Lightweight synchronous lookup for recent emoji before catalog loads ---
+type BaseRecentEntry = {
+  hexcode: string;
+  uniHex: string;
+  shortcode: string;
+  hasSkins: boolean;
+};
+
+let recentIndex: Map<string, BaseRecentEntry> | undefined;
+
+const unicodeToHex = (value: string): string =>
+  Array.from(value, (ch) =>
+    (ch.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')
+  ).join('-');
+
+const hexToUnicode = (hex: string): string =>
+  String.fromCodePoint(...hex.split('-').map((part) => Number.parseInt(part, 16)));
+
+const getRecentIndex = (): Map<string, BaseRecentEntry> => {
+  if (recentIndex) return recentIndex;
+  const { b, x, f, k } = compiledEmojiShortcodes;
+  const excluded = new Set(x);
+  const needsTrailingFe0f = new Set(f);
+  const withSkins = new Set(k);
+  const index = new Map<string, BaseRecentEntry>();
+
+  Object.entries(b).forEach(([hexcode, shortcode]) => {
+    if (excluded.has(hexcode)) return;
+    const uniHex = needsTrailingFe0f.has(hexcode) ? `${hexcode}-FE0F` : hexcode;
+    const normHex = uniHex.replace(/-FE0F/g, '');
+    index.set(normHex, {
+      hexcode,
+      uniHex,
+      shortcode,
+      hasSkins: withSkins.has(hexcode),
+    });
+  });
+
+  recentIndex = index;
+  return index;
+};
+
+const lightEmojiCache = new Map<string, IEmoji>();
+
+const makeLightEmoji = (hexcode: string, uniHex: string, shortcode: string): IEmoji => {
+  const cached = lightEmojiCache.get(uniHex);
+  if (cached) return cached;
+  const entry: IEmoji = {
+    hexcode,
+    unicode: hexToUnicode(uniHex),
+    label: shortcode.replace(/_/g, ' '),
+    shortcode,
+  };
+  lightEmojiCache.set(uniHex, entry);
+  return entry;
+};
+
+/**
+ * Resolves a normalized native emoji key (without U+FE0F) synchronously.
+ * Uses the full catalog entry when loaded, otherwise resolves from the
+ * compact startup shortcode table with identical canonical unicode & shortcode.
+ */
+export const lookupRecentNativeEmoji = (normalizedKey: string): IEmoji | undefined => {
+  if (!normalizedKey) return undefined;
+  if (loadedCatalog) return loadedCatalog.nativeEmojiByKey.get(normalizedKey);
+
+  const normHex = unicodeToHex(normalizedKey);
+  const index = getRecentIndex();
+
+  const base = index.get(normHex);
+  if (base) return makeLightEmoji(base.hexcode, base.uniHex, base.shortcode);
+
+  const { m, s } = compiledEmojiShortcodes;
+  const special = s[normHex];
+  if (special) return makeLightEmoji(special[0], special[0], special[1]);
+
+  const tones: string[] = [];
+  const stripped = normHex.replace(TONE_RE, (_, tone: string) => {
+    tones.push(tone);
+    return '';
+  });
+  if (tones.length === 0) return undefined;
+
+  if (tones.length === 1) {
+    const skinBase = index.get(stripped);
+    if (skinBase && skinBase.hasSkins) {
+      const baseParts = skinBase.uniHex.split('-');
+      const skinParts = normHex.split('-');
+      const reconstructed: string[] = [];
+      for (let i = 0; i < baseParts.length; i += 1) {
+        const part = baseParts[i];
+        if (part === 'FE0F') {
+          if (!(i === 1 && skinParts[1] === tones[0])) reconstructed.push('FE0F');
+        } else {
+          reconstructed.push(part);
+          if (i === 0) reconstructed.push(tones[0]);
+        }
+      }
+      const uniHex = reconstructed.join('-');
+      // Only match when the tone appeared at the standard base position.
+      if (uniHex.replace(/-FE0F/g, '') === normHex) {
+        return makeLightEmoji(uniHex, uniHex, skinBase.shortcode);
+      }
+    }
+  }
+
+  const multi = m[stripped];
+  if (multi && tones.length === 2) {
+    const [shortcode, template] = multi;
+    const uniHex = template.replace('$1', tones[0]).replace('$2', tones[1]);
+    if (uniHex.replace(/-FE0F/g, '') === normHex) {
+      return makeLightEmoji(uniHex, uniHex, shortcode);
+    }
+  }
+
+  return undefined;
+};

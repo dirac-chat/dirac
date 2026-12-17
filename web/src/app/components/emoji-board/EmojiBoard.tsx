@@ -18,7 +18,8 @@ import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
 } from '../drawer/focusTrap';
-import { IEmoji, emojiGroups, emojis } from '../../plugins/emoji';
+import { IEmoji } from '../../plugins/emoji';
+import { emojiGroups, emojis } from '../../plugins/emoji-catalog';
 import { useEmojiGroupLabels } from './useEmojiGroupLabels';
 import { useEmojiGroupIcons } from './useEmojiGroupIcons';
 import { preventScrollWithArrowKey, stopPropagation } from '../../utils/keyboard';
@@ -335,7 +336,7 @@ const SEARCH_OPTIONS: UseAsyncSearchOptions = {
 
 const VIRTUAL_OVER_SCAN = 2;
 
-type EmojiBoardProps = {
+export type EmojiBoardProps = {
   tab?: EmojiBoardTab;
   onTabChange?: (tab: EmojiBoardTab) => void;
   /** The room whose packs, and whose spaces' packs, are offered. */

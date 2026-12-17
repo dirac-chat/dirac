@@ -1,4 +1,13 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Box, Line, Spinner, config } from 'folds';
 import { useAtom, useAtomValue } from 'jotai';
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -35,13 +44,16 @@ import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useAccount, useStreamItems, useStreamStatus } from '../../../backend/hooks';
 import { getSpacePath } from '../../pages/pathUtils';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
-import { SearchColumn } from './side-search/SearchColumn';
 import {
   RoomWidthContext,
   sideSearchFits,
   useSideSearch,
   withoutSideSearch,
 } from './side-search/sideSearch';
+
+const SearchColumn = lazy(() =>
+  import('./side-search/SearchColumn').then((module) => ({ default: module.SearchColumn }))
+);
 
 /**
  * The calls repair of a room created in no space whose form was closed
@@ -195,7 +207,9 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
             <>
               <Line variant="Background" direction="Vertical" size="300" />
               <PanelErrorBoundary label="Search" resetKeys={[roomId]}>
-                <SearchColumn room={room} />
+                <Suspense fallback={null}>
+                  <SearchColumn room={room} />
+                </Suspense>
               </PanelErrorBoundary>
             </>
           )}

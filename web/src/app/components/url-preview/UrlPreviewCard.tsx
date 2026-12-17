@@ -63,7 +63,7 @@ import * as css from './UrlPreviewCard.css';
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { downloadMedia, mxcUrlToHttp, tokenForSameOrigin } from '../../utils/matrix';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
-import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer';
+import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer';
 import { AttachmentViewerOverlay } from '../attachment-viewer';
 import * as mediaCss from '../media/media.css';
 import { loopsByRestart, notePause, notePlay, restartVideo } from '../../utils/media/videoLoop';

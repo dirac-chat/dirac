@@ -1,4 +1,4 @@
-import React, { ReactNode } from 'react';
+import React, { ReactNode, Suspense } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { Modal, Overlay, OverlayBackdrop } from 'folds';
 import { OverlayCenter } from './OverlayCenter';
@@ -71,7 +71,9 @@ function SettingsModalContent({ requestClose, children }: SettingsModalProps) {
 export function SettingsModal({ requestClose, children }: SettingsModalProps) {
   return (
     <DialogErrorBoundary label="Settings" onClose={requestClose}>
-      <SettingsModalContent requestClose={requestClose}>{children}</SettingsModalContent>
+      <Suspense fallback={null}>
+        <SettingsModalContent requestClose={requestClose}>{children}</SettingsModalContent>
+      </Suspense>
     </DialogErrorBoundary>
   );
 }
