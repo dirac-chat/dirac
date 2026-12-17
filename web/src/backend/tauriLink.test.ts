@@ -549,3 +549,87 @@ test('native away pauses the next take until resume, even without visibilitychan
   await turn();
   assert.equal(host.taken, 2);
 });
+
+test('an acknowledged command on a lost link fails right away and clears waiting', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const host = new Host();
+  host.quietFirst = true;
+  let releaseTake: (() => void) | undefined;
+  const realFetch = host.fetch;
+  let holdFirstConnection = true;
+  host.fetch = async (url, init) => {
+    const parsed = new URL(String(url));
+    if (holdFirstConnection && parsed.searchParams.get('connection') === '1') {
+      const prompt = parsed.searchParams.get('prompt') === '1';
+      if (!prompt) {
+        return new Promise((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        });
+      }
+      await new Promise<void>((resolve) => {
+        releaseTake = resolve;
+      });
+      holdFirstConnection = false;
+      return new Response('"lost"', { status: 410 });
+    }
+    return realFetch(url, init);
+  };
+  const { transport, received } = open(host);
+  await turn();
+  transport.send(req(1));
+  await turn();
+  // Batch 1 is already acknowledged by invoke('send'), so inFlight is empty,
+  // while req(1) still awaits its reply from the now-doomed first connection.
+  assert.equal(host.handled.length, 1);
+  assert.ok(releaseTake);
+  host.prompts = 0;
+  releaseTake();
+  await turn();
+  assert.deepEqual(answered(received), [1]);
+  const one = received.find((down) => down.t === 'res' && down.id === 1) as {
+    ok: boolean;
+    error?: { code: string };
+  };
+  assert.equal(one.ok, false);
+  assert.equal(one.error?.code, 'timeout');
+  // Reconnect must not keep prompt=1 stuck for an already-lost command.
+  t.mock.timers.tick(1000);
+  await turn();
+  assert.equal(host.connections, 2);
+  assert.equal(host.prompts, 0);
+});
+
+test('a send refused because another page replaced it closes instead of flushing more batches', async () => {
+  const host = new Host();
+  let sends = 0;
+  let rejectFirst!: (error: unknown) => void;
+  const realInvoke = host.invoke;
+  host.invoke = (async (cmd: string, args?: Record<string, unknown>) => {
+    if (cmd.endsWith('|connect')) return realInvoke(cmd, args);
+    sends += 1;
+    if (sends === 1) {
+      return new Promise((_, reject) => {
+        rejectFirst = reject;
+      });
+    }
+    return undefined;
+  }) as typeof realInvoke;
+  let signal: AbortSignal | undefined;
+  host.fetch = async (_, init) => {
+    signal = init?.signal ?? undefined;
+    return new Promise(() => {});
+  };
+  const { transport, received } = open(host);
+  await turn();
+  transport.send(req(1));
+  await turn();
+  // Queued behind batch 1 while batch 1 is in flight.
+  transport.send(req(2));
+  rejectFirst('the page that sent this has been replaced');
+  await turn();
+  assert.equal(sends, 1);
+  assert.equal(signal?.aborted, true);
+  assert.deepEqual(answered(received), [1]);
+});

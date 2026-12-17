@@ -202,20 +202,36 @@ const nativeCall = <T>(cmd: string, payload: Record<string, unknown>, signal: Ab
         __TAURI_INTERNALS__: {
           transformCallback: (handler: (value: unknown) => void, once: boolean) => number;
           unregisterCallback: (id: number) => void;
-          ipc: (message: object) => void;
+          ipc?: (message: object) => void;
+          invoke: Invoke;
         };
       }
     ).__TAURI_INTERNALS__;
-    const callback = api.transformCallback((value) => resolve(value as T), true);
-    const error = api.transformCallback(reject, true);
-    signal.addEventListener(
-      'abort',
-      () => {
-        api.unregisterCallback(callback);
-        api.unregisterCallback(error);
-      },
-      { once: true }
-    );
+    if (typeof api.ipc !== 'function') {
+      api.invoke<T>(cmd, payload).then(resolve, reject);
+      return;
+    }
+    let callback = 0;
+    let error = 0;
+    const unregister = () => {
+      api.unregisterCallback(callback);
+      api.unregisterCallback(error);
+    };
+    callback = api.transformCallback((value) => {
+      signal.removeEventListener('abort', unregister);
+      unregister();
+      resolve(value as T);
+    }, true);
+    error = api.transformCallback((reason) => {
+      signal.removeEventListener('abort', unregister);
+      unregister();
+      reject(reason);
+    }, true);
+    if (signal.aborted) {
+      unregister();
+      return;
+    }
+    signal.addEventListener('abort', unregister, { once: true });
     api.ipc({ cmd, payload, callback, error });
   });
 
@@ -522,6 +538,7 @@ export class TauriTransport implements Transport {
           once: true,
         });
       });
+      cancelled.catch(() => undefined);
       try {
         // eslint-disable-next-line no-await-in-loop
         const response = await Promise.race([
@@ -563,6 +580,8 @@ export class TauriTransport implements Transport {
         this.acknowledged(taken.up);
         this.takeIn(taken);
       } catch {
+        clearTimeout(timer);
+        if (this.taking === taking) this.taking = undefined;
         if (this.link !== link) return;
         if (!taking.refresh) {
           this.takeFailures += 1;
@@ -574,7 +593,7 @@ export class TauriTransport implements Transport {
         }
       } finally {
         clearTimeout(timer);
-        this.taking = undefined;
+        if (this.taking === taking) this.taking = undefined;
       }
     }
   }
@@ -629,10 +648,14 @@ export class TauriTransport implements Transport {
     if (batch) {
       batch.cancel?.();
       clearTimeout(batch.timer);
-      batch.messages.forEach((up) => {
-        if (up.t === 'req') this.fail(up, 'unknown');
-      });
     }
+    const queued = new Set(this.queue.flatMap((up) => (up.t === 'req' ? [up.id] : [])));
+    Array.from(this.waiting).forEach((id) => {
+      if (!queued.has(id)) {
+        this.waiting.delete(id);
+        this.onMessage({ t: 'res', id, ok: false, error: this.failError('unknown') });
+      }
+    });
     if (this.retries > 0) setBridgeFault('nothing');
     this.retry();
   }
@@ -700,7 +723,12 @@ export class TauriTransport implements Transport {
         clearTimeout(batch.timer);
         this.inFlight = undefined;
         this.sendStalled = false;
-        batch.messages.forEach((up) => this.fail(up, sendings === 1 ? String(error) : 'unknown'));
+        const message = String(error);
+        batch.messages.forEach((up) => this.fail(up, sendings === 1 ? message : 'unknown'));
+        if (message === 'the page that sent this has been replaced') {
+          this.close();
+          return;
+        }
         this.flush();
       }
     );
@@ -723,21 +751,25 @@ export class TauriTransport implements Transport {
     queue.forEach((up) => this.fail(up, message));
   }
 
-  /**
-   * Answers what the backend will not: a command fails (`timeout` when it
-   * may have run), a stream ends.
-   */
-  private fail(up: Up, message: string) {
-    const unknown = message === 'unknown';
-    if (up.t === 'req') this.waiting.delete(up.id);
-    if (up.t === 'sub') this.calls.delete(up.id);
-    const error = unknown
+  // eslint-disable-next-line class-methods-use-this
+  private failError(message: string) {
+    return message === 'unknown'
       ? {
           code: 'timeout' as const,
           message:
             'Dirac lost touch with its backend while this was on its way. It may or may not have been done.',
         }
       : { code: 'internal' as const, message };
+  }
+
+  /**
+   * Answers what the backend will not: a command fails (`timeout` when it
+   * may have run), a stream ends.
+   */
+  private fail(up: Up, message: string) {
+    if (up.t === 'req') this.waiting.delete(up.id);
+    if (up.t === 'sub') this.calls.delete(up.id);
+    const error = this.failError(message);
     if (up.t === 'req') this.onMessage({ t: 'res', id: up.id, ok: false, error });
     else if (up.t === 'sub') this.onMessage({ t: 'end', sub: up.id, error });
   }

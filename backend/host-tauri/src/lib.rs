@@ -256,6 +256,7 @@ impl HostState {
         // The window reloaded: what the old page had open goes.
         if let Some(old) = old {
             old.connection.close();
+            old.link.close();
         }
         Ok(Linked {
             connection: number,
@@ -282,6 +283,7 @@ impl HostState {
         self.saves.drop_window(label);
         if let Some(old) = old {
             old.connection.close();
+            old.link.close();
         }
     }
 
@@ -614,6 +616,10 @@ fn off_screen() -> bool {
     }
 }
 
+fn take_method_allowed(method: &tauri::http::Method) -> bool {
+    *method == tauri::http::Method::GET
+}
+
 fn take_link<R: Runtime>(
     app: &tauri::AppHandle<R>,
     label: &str,
@@ -638,6 +644,7 @@ fn take_link<R: Runtime>(
             .status(status)
             .header(tauri::http::header::CONTENT_TYPE, "application/json")
             .header(tauri::http::header::CACHE_CONTROL, "no-store")
+            .header(tauri::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff")
             .body(body.into_bytes())
             .unwrap();
         if let Some(origin) = &origin {
@@ -650,6 +657,15 @@ fn take_link<R: Runtime>(
             403,
             "\"only the app's own page takes its messages\"".into(),
         ));
+        return;
+    }
+    if !take_method_allowed(request.method()) {
+        let mut response = answer(405, "\"only GET takes messages\"".into());
+        response.headers_mut().insert(
+            tauri::http::header::ALLOW,
+            tauri::http::HeaderValue::from_static("GET"),
+        );
+        responder.respond(response);
         return;
     }
     let (Some(number), Some(key), Some(after)) = (
@@ -677,9 +693,10 @@ fn take_link<R: Runtime>(
     };
     // Calls and pending commands need replies even while off screen.
     let prompt = link::query_number(query, "prompt") == Some(1);
+    let wait = link::wait_for(prompt);
     let held = move || !prompt && off_screen();
     tauri::async_runtime::spawn(async move {
-        let response = match link.take(after, link::WAIT, held, link::screen()).await {
+        let response = match link.take(after, wait, held, link::screen()).await {
             link::Taken::Messages(mut json) => {
                 if off_screen() {
                     json.pop();
@@ -688,6 +705,7 @@ fn take_link<R: Runtime>(
                 answer(200, json)
             }
             link::Taken::Lost => answer(410, "\"messages were lost\"".into()),
+            link::Taken::Closed => answer(409, "\"the connection is gone\"".into()),
         };
         responder.respond(response);
     });
@@ -1844,6 +1862,63 @@ mod tests {
         assert!(state.connection("main", second.connection).is_err());
         assert!(state.link("main", second.connection, &second.key).is_none());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn replacing_or_disconnecting_wakes_a_waiting_take() {
+        let (state, dir) = state();
+        let backend = Backend::start(state.host.clone()).await.unwrap();
+        let screen = Arc::new(link::Screen::new());
+
+        let first_link = Arc::new(link::Link::new());
+        state.attach(
+            "main",
+            backend.connect(Arc::new(|_| {})),
+            first_link.clone(),
+        );
+        let waiting_first = tokio::spawn({
+            let link = first_link.clone();
+            let screen = screen.clone();
+            async move { link.take(0, link::WAIT, || false, &screen).await }
+        });
+        tokio::task::yield_now().await;
+
+        let second_link = Arc::new(link::Link::new());
+        state.attach(
+            "main",
+            backend.connect(Arc::new(|_| {})),
+            second_link.clone(),
+        );
+        let first_outcome =
+            tokio::time::timeout(std::time::Duration::from_millis(200), waiting_first)
+                .await
+                .expect("replacing the connection did not wake the old waiting take")
+                .unwrap();
+        assert_eq!(first_outcome, link::Taken::Closed);
+
+        let waiting_second = tokio::spawn({
+            let link = second_link.clone();
+            let screen = screen.clone();
+            async move { link.take(0, link::WAIT, || true, &screen).await }
+        });
+        tokio::task::yield_now().await;
+
+        state.disconnect("main");
+        let second_outcome =
+            tokio::time::timeout(std::time::Duration::from_millis(200), waiting_second)
+                .await
+                .expect("disconnecting did not wake the held waiting take")
+                .unwrap();
+        assert_eq!(second_outcome, link::Taken::Closed);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_get_requests_may_take_messages() {
+        assert!(take_method_allowed(&tauri::http::Method::GET));
+        assert!(!take_method_allowed(&tauri::http::Method::HEAD));
+        assert!(!take_method_allowed(&tauri::http::Method::POST));
+        assert!(!take_method_allowed(&tauri::http::Method::OPTIONS));
     }
 
     #[tokio::test]

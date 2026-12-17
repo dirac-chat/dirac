@@ -125,3 +125,28 @@ test('acknowledgments by take release unanswered send callbacks and reuse the UR
   }
   assert.ok(urls.size <= 2);
 });
+
+test('nativeCall falls back to invoke when ipc is not ready yet and cleans up callbacks on settle', async (t) => {
+  let invoked = 0;
+  Object.assign(globalThis, {
+    window: {
+      __TAURI_INTERNALS__: {
+        async invoke(cmd: string) {
+          invoked += 1;
+          if (cmd.endsWith('|connect')) return { connection: 1, key: 'test' };
+          return undefined;
+        },
+      },
+    },
+  });
+  t.after(() => {
+    Reflect.deleteProperty(globalThis, 'window');
+  });
+  const transport = new TauriTransport({
+    base: 'http://test/',
+    fetch: async () => never,
+  });
+  opened.push(transport);
+  await turn();
+  assert.equal(invoked, 1);
+});

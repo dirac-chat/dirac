@@ -40,6 +40,17 @@ pub(crate) const WAIT: Duration = if cfg!(target_os = "android") {
     Duration::from_secs(50)
 };
 
+/// How long a prompt request (a command waiting or a call open) waits at
+/// most: safely within the page's 30 s reply deadline (`REPLY_MS`) on
+/// desktop too, so a quiet long command (such as SSO) or call never falsely
+/// raises a fault while a stalled request still recovers before 60 s.
+pub(crate) const PROMPT_WAIT: Duration = Duration::from_secs(25);
+
+/// How long a request for messages waits when none is there.
+pub(crate) fn wait_for(prompt: bool) -> Duration {
+    if prompt { WAIT.min(PROMPT_WAIT) } else { WAIT }
+}
+
 /// How many messages at most go to the page in one answer.
 const BATCH: usize = 512;
 
@@ -63,6 +74,8 @@ pub(crate) enum Taken {
     /// Messages after the one named were dropped (`KEPT_BYTES`), or the
     /// page names one it cannot have: it has to connect again.
     Lost,
+    /// The window reloaded, closed, or was replaced by a newer connection.
+    Closed,
 }
 
 #[derive(Default)]
@@ -76,6 +89,8 @@ struct Down {
     kept_bytes: usize,
     /// Messages were dropped: the page has to connect again.
     lost: bool,
+    /// The connection was replaced or disconnected.
+    closed: bool,
 }
 
 /// Wakes the requests held while the app was off screen, once it is back.
@@ -108,6 +123,8 @@ pub(crate) struct Link {
     down: Mutex<Down>,
     /// Wakes the request that waits for messages.
     arrived: Notify,
+    /// Wakes requests held off screen when this connection ends.
+    closed: Notify,
     /// The number of the last batch from the page that was handled.
     up: Mutex<u64>,
     /// The same, for answers, which must not wait on a batch being handled.
@@ -122,9 +139,23 @@ impl Link {
                 ..Down::default()
             }),
             arrived: Notify::new(),
+            closed: Notify::new(),
             up: Mutex::new(0),
             up_done: AtomicU64::new(0),
         }
+    }
+
+    /// Ends the link when its window reloaded, closed, or was replaced:
+    /// wakes any waiting request and drops kept messages at once.
+    pub(crate) fn close(&self) {
+        {
+            let mut down = self.down.lock().unwrap();
+            down.closed = true;
+            down.kept.clear();
+            down.kept_bytes = 0;
+        }
+        self.arrived.notify_waiters();
+        self.closed.notify_waiters();
     }
 
     /// Keeps a message for the page.
@@ -159,7 +190,7 @@ impl Link {
         };
         {
             let mut down = self.down.lock().unwrap();
-            if down.lost {
+            if down.lost || down.closed {
                 return;
             }
             let number = down.next;
@@ -191,16 +222,28 @@ impl Link {
         held: impl Fn() -> bool,
         screen: &Screen,
     ) -> Taken {
-        // Registered before looking, so that a message pushed or a return
-        // in between still wakes the wait.
+        // Registered before looking, so that a message pushed, a close, or a
+        // return in between still wakes the wait.
         let arrived = self.arrived.notified();
         tokio::pin!(arrived);
         arrived.as_mut().enable();
+        let closed = self.closed.notified();
+        tokio::pin!(closed);
+        closed.as_mut().enable();
         let back = screen.back.notified();
         tokio::pin!(back);
         back.as_mut().enable();
+        if self.down.lock().unwrap().closed {
+            return Taken::Closed;
+        }
         if held() {
-            let _ = tokio::time::timeout(wait, back).await;
+            let _ = tokio::time::timeout(wait, async {
+                tokio::select! {
+                    () = back => {}
+                    () = closed => {}
+                }
+            })
+            .await;
             return self.ready(after, true).unwrap_or(Taken::Lost);
         }
         if let Some(taken) = self.ready(after, false) {
@@ -213,6 +256,9 @@ impl Link {
     /// What `take` answers now, if it has something, or `always`.
     fn ready(&self, after: u64, always: bool) -> Option<Taken> {
         let mut down = self.down.lock().unwrap();
+        if down.closed {
+            return Some(Taken::Closed);
+        }
         if down.lost || after >= down.next {
             return Some(Taken::Lost);
         }
@@ -299,6 +345,7 @@ mod tests {
         match taken {
             Taken::Messages(json) => serde_json::from_str(&json).unwrap(),
             Taken::Lost => panic!("lost"),
+            Taken::Closed => panic!("closed"),
         }
     }
 
@@ -433,5 +480,54 @@ mod tests {
         assert_eq!(query_number(query, "connection"), Some(7));
         assert_eq!(query_text(query, "key"), Some("k-1"));
         assert_eq!(query_number(query, "missing"), None);
+    }
+
+    #[test]
+    fn prompt_wait_fits_within_the_pages_reply_deadline() {
+        assert!(wait_for(true) < Duration::from_secs(30));
+        assert_eq!(wait_for(true), PROMPT_WAIT);
+        #[cfg(not(target_os = "android"))]
+        assert_eq!(wait_for(false), Duration::from_secs(50));
+    }
+
+    #[tokio::test]
+    async fn closing_a_link_wakes_waiting_takes_and_drops_kept_messages() {
+        let link = std::sync::Arc::new(Link::new());
+        let screen = std::sync::Arc::new(Screen::new());
+        link.push("\"kept\"".into());
+        assert!(link.down.lock().unwrap().kept_bytes > 0);
+
+        let on_screen = tokio::spawn({
+            let (link, screen) = (link.clone(), screen.clone());
+            async move { link.take(1, WAIT, || false, &screen).await }
+        });
+        let off_screen = tokio::spawn({
+            let (link, screen) = (link.clone(), screen.clone());
+            async move { link.take(1, WAIT, || true, &screen).await }
+        });
+        tokio::task::yield_now().await;
+
+        link.close();
+        assert_eq!(link.down.lock().unwrap().kept_bytes, 0);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_millis(200), on_screen)
+                .await
+                .expect("on-screen take did not wake on close")
+                .unwrap(),
+            Taken::Closed
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_millis(200), off_screen)
+                .await
+                .expect("off-screen take did not wake on close")
+                .unwrap(),
+            Taken::Closed
+        );
+        link.push("\"after-close\"".into());
+        assert_eq!(link.down.lock().unwrap().kept_bytes, 0);
+        assert_eq!(
+            link.take(0, Duration::ZERO, || false, &screen).await,
+            Taken::Closed
+        );
     }
 }
