@@ -1056,6 +1056,13 @@ impl Active {
         #[cfg(not(target_family = "wasm"))]
         self.pusher.pushed();
         self.pushes.load_unread().await;
+        // What it finds out of the sender's setting holds for all of it, the
+        // kept events read after it included.
+        let _handoff = push
+            .event_id
+            .as_deref()
+            .and_then(|id| OwnedEventId::try_from(id).ok())
+            .map(|id| self.pushes.lookups.enter(&id));
         let handling = self.handle_pushed(push, deadline);
         // A browser keeps connections of its own.
         #[cfg(target_family = "wasm")]
@@ -1086,8 +1093,14 @@ impl Active {
         let (sender, done) = tokio::sync::oneshot::channel::<()>();
         let active = self.clone();
         let pushed = push.event_id.clone();
+        // The push's lookups hold for as long as these readings run.
+        let handoff = pushed
+            .as_deref()
+            .and_then(|id| OwnedEventId::try_from(id).ok())
+            .map(|id| self.pushes.lookups.enter(&id));
         self.tasks.spawn_tracked(async move {
             let _done = sender;
+            let _handoff = handoff;
             let mut readable = active.readable_kept().await;
             let kept = active.pushes.kept_of(|_| true);
             // Fetching an event this device has the key of asks for no other
@@ -1102,7 +1115,7 @@ impl Active {
                 readable = active.readable_kept().await;
             }
             for kept in readable {
-                reread(&active, &kept, None).await;
+                reread(&active, &kept, Some(deadline)).await;
             }
         });
         let patience = deadline
@@ -1164,8 +1177,6 @@ impl Active {
             return failed(ErrorCode::BadRequest, "a push for an event names its room");
         };
         let place = self.pushes.order.admit(Some(room_id.clone()));
-        // What it finds out of the sender's setting holds for all of it.
-        let _handoff = self.pushes.lookups.enter(&event_id);
         if let Some(outcome) = self
             .told_already(&event_id, &room_id, &place, deadline)
             .await
@@ -3052,8 +3063,9 @@ async fn reread(active: &Arc<Active>, kept: &Kept, by: Option<Instant>) {
     }
     let pushes = &active.pushes;
     let id = &kept.event_id;
+    let patient = Instant::now() + REFETCH_PATIENCE;
     if !pushes
-        .until(Instant::now() + REFETCH_PATIENCE, || {
+        .until(by.map_or(patient, |by| by.min(patient)), || {
             pushes.rereading.lock().unwrap().insert(id.clone())
         })
         .await
@@ -5124,6 +5136,135 @@ mod tests {
         );
         assert_eq!(account_data_asked(&log), 1);
         assert_eq!(told.lock().unwrap().len(), 1);
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A room key for `room_id`, here as an import brings it: its session.
+    async fn import_a_room_key(active: &Active, room_id: &str) -> String {
+        use matrix_sdk_base::crypto::{
+            olm::ExportedRoomKey,
+            vodozemac::{
+                Curve25519PublicKey, Curve25519SecretKey,
+                megolm::{GroupSession, InboundGroupSession, SessionConfig},
+            },
+        };
+        let session = GroupSession::new(SessionConfig::version_1());
+        let mut inbound =
+            InboundGroupSession::new(&session.session_key(), SessionConfig::version_1());
+        let sender_key = Curve25519PublicKey::from(&Curve25519SecretKey::new());
+        let key: ExportedRoomKey = serde_json::from_value(json!({
+            "algorithm": "m.megolm.v1.aes-sha2",
+            "room_id": room_id,
+            "sender_key": sender_key.to_base64(),
+            "session_id": session.session_id(),
+            "session_key": inbound.export_at(0).unwrap().to_base64(),
+            "sender_claimed_keys": {},
+            "forwarding_curve25519_key_chain": [],
+        }))
+        .unwrap();
+        let export =
+            matrix_sdk_base::crypto::encrypt_room_key_export(&[key], "passphrase", 1).unwrap();
+        active
+            .client
+            .encryption()
+            .import_room_keys_from_string(export, "passphrase")
+            .await
+            .unwrap();
+        session.session_id()
+    }
+
+    /// A push reads the kept events whose keys are here within its own
+    /// time: one whose fetch takes longer is left for the next push or key,
+    /// not told by the push's reading after the push is done with. (The
+    /// account's own reading of what is kept, when its sync starts or a key
+    /// arrives, has no deadline.)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_kept_events_a_push_reads_keep_to_its_deadline() {
+        let (account, active, dir, _log) = crate::account::auth::tests::signed_in(|received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": BLOCK_ROOM })))
+            } else if path.ends_with("/sync") {
+                Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
+            } else if received.method == "GET"
+                && (path.contains("/context/") || path.contains("/event/"))
+            {
+                let id = path
+                    .split('/')
+                    .find(|part| part.starts_with('$') || part.starts_with("%24"))
+                    .unwrap()
+                    .split('?')
+                    .next()
+                    .unwrap()
+                    .replace("%24", "$");
+                if id == "$late" {
+                    std::thread::sleep(Duration::from_millis(1600));
+                }
+                let event = pushed_message(&id, id == "$late");
+                Some((
+                    200,
+                    if path.contains("/context/") {
+                        json!({
+                            "event": event,
+                            "events_before": [], "events_after": [], "state": [],
+                        })
+                    } else {
+                        event
+                    },
+                ))
+            } else if received.method == "GET"
+                && path.contains("/account_data/chat.dirac.blocked_mentions.v1.")
+            {
+                Some((200, json!({ "user_id": BLOCK_WRITER, "blocked": false })))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room_id = room_id!("!hall:example.org");
+        active.client.join_room_by_id(room_id).await.unwrap();
+        // The account's own reading of what is kept, at each start of its
+        // sync, stays out of it.
+        active.sync.stop().await;
+        let session = import_a_room_key(&active, BLOCK_ROOM).await;
+        // Its arrival woke the reading of what was kept then: nothing.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let late = OwnedEventId::try_from("$late").unwrap();
+        active
+            .pushes
+            .keep_unread(Kept {
+                room_id: room_id.to_owned(),
+                event_id: late.clone(),
+                shown: true,
+                session_id: Some(session),
+            })
+            .await;
+        let (_notifier, told) = notifier(&active);
+
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        active
+            .read_kept(&pushed(BLOCK_ROOM, "$plain"), deadline)
+            .await;
+        assert!(Instant::now() <= deadline + Duration::from_millis(100));
+        // Its fetch has answered by now.
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        let told: Vec<_> = told
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|n| n.event_id.clone())
+            .collect();
+        assert!(
+            !told.contains(&"$late".to_owned()),
+            "told after the push: {told:?}"
+        );
+        assert!(
+            active.pushes.kept(&late).is_some(),
+            "left for the next push or key"
+        );
 
         account.shutdown().await;
         drop((account, active));

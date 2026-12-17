@@ -22,6 +22,7 @@ use dirac_protocol::{
     BackendError,
     notifications::{BlockedMentions, SetBlockedMentionParams},
 };
+use futures_util::{FutureExt as _, future::Shared};
 use matrix_sdk::{
     Client,
     config::RequestConfig,
@@ -194,19 +195,44 @@ pub(crate) struct ForPush {
     pub lookups: Option<Lookups>,
 }
 
-/// What one push found out of the settings it needed, by key: `Some` what
-/// decided, `None` asked without an answer. A later small sync that brings
-/// the account's data replaces it.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Lookups(Arc<std::sync::Mutex<HashMap<String, Option<bool>>>>);
+/// What one push finds out of the settings it needs, by key: each lookup
+/// shared from the moment it is sent, so that everything judging the push's
+/// event (a kept event read again, a replay) asks once and goes by the one
+/// answer. `Some` what decided, `None` asked without an answer. A later
+/// small sync that brings the account's data replaces it.
+#[derive(Clone, Default)]
+pub(crate) struct Lookups(Arc<Mutex<HashMap<String, Lookup>>>);
+
+/// A lookup under way or done. It runs in a task of its own: whoever stops
+/// waiting for it leaves it to the others.
+type Lookup = Shared<matrix_sdk::BoxFuture<'static, Option<bool>>>;
+
+impl std::fmt::Debug for Lookups {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let keys = self.0.lock().unwrap().keys().cloned().collect::<Vec<_>>();
+        f.debug_tuple("Lookups").field(&keys).finish()
+    }
+}
 
 impl Lookups {
-    fn get(&self, event_type: &str) -> Option<Option<bool>> {
-        self.0.lock().unwrap().get(event_type).copied()
+    /// The lookup of `event_type`, the one under way or done, else the one
+    /// `start` sends now.
+    fn shared(&self, event_type: &str, start: impl FnOnce() -> Lookup) -> Lookup {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(event_type.to_owned())
+            .or_insert_with(start)
+            .clone()
     }
 
     fn set(&self, event_type: &str, found: Option<bool>) {
-        self.0.lock().unwrap().insert(event_type.to_owned(), found);
+        let done: matrix_sdk::BoxFuture<'static, Option<bool>> =
+            Box::pin(std::future::ready(found));
+        self.0
+            .lock()
+            .unwrap()
+            .insert(event_type.to_owned(), done.shared());
     }
 }
 
@@ -281,6 +307,16 @@ async fn look_up(client: &Client, own: &UserId, event_type: &str, patience: Dura
     }
 }
 
+/// What the homeserver says of `event_type`: `Some` whether it blocks, `None`
+/// without an answer (`look_up`).
+async fn ask(client: &Client, own: &UserId, event_type: &str, patience: Duration) -> Option<bool> {
+    match look_up(client, own, event_type, patience).await {
+        Looked::Entry(entry) => Some(entry.blocked()),
+        Looked::Missing => Some(false),
+        Looked::Unknown => None,
+    }
+}
+
 /// Whether `sender` is blocked from mentioning the account, for a push whose
 /// outcome depends on it. `rules_from` is the client whose account data the
 /// push goes by (its notification client after its small sync, or this
@@ -305,20 +341,31 @@ pub(crate) async fn blocked_for_push(
         }
         return blocked;
     }
-    let found = match push.lookups.as_ref().and_then(|l| l.get(&event_type)) {
-        Some(found) => found,
-        None => {
-            let patience = patience_before(push.deadline, LOOKUP_PATIENCE);
-            let found = match look_up(rules_from, own_user_id, &event_type, patience).await {
-                Looked::Entry(entry) => Some(entry.blocked()),
-                Looked::Missing => Some(false),
-                Looked::Unknown => None,
-            };
-            if let Some(lookups) = &push.lookups {
-                lookups.set(&event_type, found);
+    let patience = patience_before(push.deadline, LOOKUP_PATIENCE);
+    let found = match &push.lookups {
+        Some(lookups) => {
+            let lookup = lookups.shared(&event_type, || {
+                let (client, own, event_type) = (
+                    rules_from.clone(),
+                    own_user_id.to_owned(),
+                    event_type.clone(),
+                );
+                let sent = spawn(async move { ask(&client, &own, &event_type, patience).await });
+                let lookup: matrix_sdk::BoxFuture<'static, Option<bool>> =
+                    Box::pin(async move { sent.await.ok().flatten() });
+                lookup.shared()
+            });
+            // One sent by a push with more time left than this one's is
+            // waited for no longer than this one could have.
+            match lookup.peek() {
+                Some(found) => *found,
+                None => matrix_sdk::timeout::timeout(lookup, patience)
+                    .await
+                    .ok()
+                    .flatten(),
             }
-            found
         }
+        None => ask(rules_from, own_user_id, &event_type, patience).await,
     };
     found.unwrap_or_else(|| stored.unwrap_or(last_known))
 }
@@ -1233,6 +1280,61 @@ mod tests {
             1,
             "sent again over the new connections"
         );
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A push whose event is judged twice at once (a kept event read again
+    /// in the background, and a replay of the same event): the setting is
+    /// asked for once, while the first lookup is still under way, and both go
+    /// by its answer. One that stops waiting leaves the lookup to the other.
+    /// Another event's push asks for itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lookup_under_way_is_shared_by_the_push_s_judgements() {
+        let sender = matrix_sdk::ruma::user_id!("@writer:example.org");
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|request| {
+            (request.method == "GET"
+                && request
+                    .path
+                    .contains("/account_data/chat.dirac.blocked_mentions.v1."))
+            .then(|| {
+                std::thread::sleep(Duration::from_millis(60));
+                (
+                    200,
+                    json!({ "user_id": "@writer:example.org", "blocked": true }),
+                )
+            })
+        })
+        .await;
+        let push = ForPush {
+            current: false,
+            deadline: Instant::now() + Duration::from_secs(5),
+            lookups: Some(Lookups::default()),
+        };
+        let (first, second) = tokio::join!(
+            blocked_for_push(&active.client, &active.user_id, sender, false, &push),
+            blocked_for_push(&active.client, &active.user_id, sender, false, &push),
+        );
+        assert!(first && second);
+        assert_eq!(lookups_asked(&log), 1);
+
+        // The first judgement of another event's push stops waiting once
+        // its lookup is sent; the second still gets its answer.
+        let other = ForPush {
+            lookups: Some(Lookups::default()),
+            ..push.clone()
+        };
+        let stopped = tokio::time::timeout(
+            Duration::from_millis(30),
+            blocked_for_push(&active.client, &active.user_id, sender, false, &other),
+        )
+        .await;
+        assert!(stopped.is_err());
+        assert!(blocked_for_push(&active.client, &active.user_id, sender, false, &other).await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(lookups_asked(&log), 2, "one for each event's push");
+
         account.shutdown().await;
         drop((account, active));
         std::fs::remove_dir_all(dir).unwrap();
