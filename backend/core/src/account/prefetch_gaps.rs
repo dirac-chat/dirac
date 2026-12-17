@@ -1120,7 +1120,15 @@ mod tests {
             rig.asked.of(2) == 1 && rig.asked.of(3) == 1
         })
         .await;
-        assert_eq!(rig.held(2).await.len(), 3, "answered while the other hangs");
+        // Asked is not yet kept: the answer is written a moment later.
+        let late = tokio::time::Instant::now() + Duration::from_secs(5);
+        while rig.held(2).await.len() != 3 {
+            assert!(
+                tokio::time::Instant::now() < late,
+                "answered while the other hangs"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         // Given up after its patience, tried again after the spacing.
         until("tried again", Duration::from_secs(4), || {
             rig.asked.of(1) == 2
