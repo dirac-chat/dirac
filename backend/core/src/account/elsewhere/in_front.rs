@@ -13,7 +13,7 @@
 //! nothing of the next message, and the others tell it after their wait.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -63,6 +63,11 @@ const WRITE_PATIENCE: Duration = Duration::from_secs(10);
 const ROOMS_KEPT: usize = 8;
 const EVENTS_KEPT: usize = 16;
 
+/// How many messages this device knows it took up, the newest: more than
+/// come while the announcements wait for a sender's devices, behind which
+/// each message comes a second time.
+const TAKEN_KEPT: usize = 1024;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(in crate::account) struct Content {
     #[serde(default)]
@@ -102,6 +107,9 @@ pub(super) struct InFront {
     /// written.
     said: u64,
     written: u64,
+    /// The messages this device took up to tell (`Active::tell_in_front`):
+    /// each once, however many ways it comes.
+    taken: VecDeque<OwnedEventId>,
 }
 
 /// Whether the event rings: a call does on every device.
@@ -127,6 +135,28 @@ impl InFront {
         self.windows.values().any(|window| {
             window.room_id == room_id && now.saturating_sub(window.at) < WORD.as_millis() as u64
         })
+    }
+
+    /// Takes the message up to tell, unless it was already.
+    fn take_up(&mut self, event_id: &EventId) -> bool {
+        if self.taken.iter().any(|id| id == event_id) {
+            return false;
+        }
+        self.taken.push_back(event_id.to_owned());
+        if self.taken.len() > TAKEN_KEPT {
+            self.taken.pop_front();
+        }
+        true
+    }
+
+    /// This device says that the user has the event in front of them, if a
+    /// window still shows its room; says whether.
+    fn say_seen(&mut self, room_id: &RoomId, event_id: &EventId, now: u64) -> bool {
+        let shows = self.shows(room_id, now);
+        if shows {
+            self.say(room_id, Some(event_id), now);
+        }
+        shows
     }
 
     /// This device says that the user has the room in front of them, and
@@ -421,34 +451,43 @@ impl Active {
         Ok(())
     }
 
+    /// Whether a window here has the room in front of the user.
+    pub(in crate::account) fn in_front_here(&self, room_id: &RoomId) -> bool {
+        self.elsewhere.in_front_here(room_id, now_ms())
+    }
+
     /// A message that notifies came in a room that is in front of the user
     /// in a window here: the account's other devices are told, unless its
-    /// read tells them. Not for a call: it rings everywhere.
+    /// read tells them; once, however many ways it comes. Not for a call:
+    /// it rings everywhere.
     pub(in crate::account) fn tell_in_front(self: &Arc<Self>, room: &Room, event: &TimelineEvent) {
-        let shown = |active: &Active| {
-            let state = active.elsewhere.state.lock().unwrap();
-            state.in_front.shows(room.room_id(), now_ms())
-        };
-        if !shown(self) {
-            return;
-        }
         let Some(event_id) = event.event_id().map(ToOwned::to_owned) else {
             return;
         };
         if rings(event) {
             return;
         }
+        {
+            let mut state = self.elsewhere.state.lock().unwrap();
+            let front = &mut state.in_front;
+            if !front.shows(room.room_id(), now_ms()) || !front.take_up(&event_id) {
+                return;
+            }
+        }
         let (active, room, event) = (self.clone(), room.clone(), event.clone());
-        spawn(async move {
+        // Ends with the account.
+        self.tasks.spawn_tracked(async move {
             let deadline = Instant::now() + READ_PATIENCE;
             if active.until_read(&room, &event, deadline, &|| false).await {
                 return;
             }
             {
                 let mut state = active.elsewhere.state.lock().unwrap();
-                state
-                    .in_front
-                    .say(room.room_id(), Some(&event_id), now_ms());
+                let now = now_ms();
+                // The user turned away meanwhile: the other devices tell it.
+                if !state.in_front.say_seen(room.room_id(), &event_id, now) {
+                    return;
+                }
             }
             active.elsewhere.write(&active.client).await;
         });
@@ -572,6 +611,33 @@ mod tests {
         assert_eq!(front.told.rooms.len(), ROOMS_KEPT);
         front.trim(NOW + 11 * MINUTE);
         assert!(front.told.rooms.is_empty());
+    }
+
+    /// A message is taken up to tell once, however many ways it comes; one
+    /// of long ago is forgotten.
+    #[test]
+    fn a_message_is_taken_up_once() {
+        let mut front = front("HERE");
+        assert!(front.take_up(event_id!("$a")));
+        assert!(!front.take_up(event_id!("$a")), "again");
+        for i in 0..TAKEN_KEPT {
+            front.take_up(&EventId::parse(format!("$e{i}")).unwrap());
+        }
+        assert!(front.take_up(event_id!("$a")), "forgotten");
+    }
+
+    /// A message the user turned away from before it was told is not said to
+    /// be in front of them.
+    #[test]
+    fn a_message_turned_away_from_is_not_said() {
+        let hall = room_id!("!hall:example.org");
+        let mut front = front("HERE");
+        show(&mut front, "1", hall, NOW);
+        assert!(front.say_seen(hall, event_id!("$a"), NOW));
+        front.windows.remove("1");
+        assert!(!front.say_seen(hall, event_id!("$b"), NOW + 250));
+        assert_eq!(front.told.rooms[hall].events, [event_id!("$a")]);
+        assert_eq!(front.said, 1, "nothing more to write");
     }
 
     /// A call is told everywhere, whatever is in front of the user.

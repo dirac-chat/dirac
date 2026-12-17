@@ -300,16 +300,65 @@ pub(super) async fn announce_task(
     handle: matrix_sdk::event_handler::EventHandlerHandle,
 ) {
     let _guard = active.client.event_handler_drop_guard(handle);
-    while let Some(Live { rooms, removed }) = live.recv().await {
-        // Deleted: whatever was told of it goes, in this run or an earlier
-        // one, before anything else of the sync is told.
-        for (room_id, event_id) in removed {
-            active.withdraw_deleted(&room_id, &event_id).await;
+    // What comes in a room in front of the user here is told to the
+    // account's other devices as each sync brings it, not behind what is
+    // announced before it, which can wait seconds for a sender's devices.
+    let (queued, mut queue) = tokio::sync::mpsc::unbounded_channel();
+    let taking = async {
+        // Ends with the syncs, and the announcements after what is queued.
+        let queued = queued;
+        while let Some(live) = live.recv().await {
+            // The names the rules read may have changed with these rooms:
+            // the sync task forgets them too, but this may come first.
+            super::unread::forget_renamed(&active, &live.rooms);
+            tell_in_front_as_it_comes(&active, &live.rooms);
+            if queued.send(live).is_err() {
+                return;
+            }
         }
-        // The names the rules read may have changed with these rooms: the
-        // sync task forgets them too, but this may come first.
-        super::unread::forget_renamed(&active, &rooms);
-        announce(&active, &rooms).await;
+    };
+    let announcing = async {
+        while let Some(Live { rooms, removed }) = queue.recv().await {
+            // Deleted: whatever was told of it goes, in this run or an
+            // earlier one, before anything else of the sync is told.
+            for (room_id, event_id) in removed {
+                active.withdraw_deleted(&room_id, &event_id).await;
+            }
+            announce(&active, &rooms).await;
+        }
+    };
+    futures_util::future::join(taking, announcing).await;
+}
+
+/// Of what a sync brought in the rooms a window here has in front of the
+/// user, the messages that notify are told to the account's other devices
+/// (`Active::tell_in_front`), each room apart. One whose key has not come is
+/// told once it has (`announce`).
+fn tell_in_front_as_it_comes(active: &Arc<Active>, rooms: &RoomUpdates) {
+    for (room_id, update) in &rooms.joined {
+        if update.timeline.events.is_empty() || !active.in_front_here(room_id) {
+            continue;
+        }
+        let Some(room) = active.client.get_room(room_id) else {
+            continue;
+        };
+        let events: Vec<TimelineEvent> = update
+            .timeline
+            .events
+            .iter()
+            .filter(|event| !is_sealed(event))
+            .cloned()
+            .collect();
+        let telling = active.clone();
+        // Ends with the account.
+        active.tasks.spawn_tracked(async move {
+            let active = telling;
+            for event in &events {
+                if notifies(&active, &room, event).await {
+                    active.tell_in_front(&room, event);
+                }
+            }
+        });
     }
 }
 
@@ -373,9 +422,6 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                         }
                         None => None,
                     };
-                    if notification.is_some() {
-                        active.tell_in_front(&room, &event);
-                    }
                     let notification = match (notification, active.waits_elsewhere(room.room_id()))
                     {
                         (Some(_), Some(waiting))
@@ -437,7 +483,6 @@ async fn announce_readable(active: &Arc<Active>, room: &Room, event: &TimelineEv
         judged_unless_unheard(active, event, None);
         return;
     };
-    active.tell_in_front(room, event);
     // The user may be reading the room on another device: told only once its
     // read had a moment to come, apart, so that no other room waits.
     if let Some(waiting) = active.waits_elsewhere(room.room_id()) {
@@ -708,14 +753,28 @@ fn judged(active: &Active, event: &TimelineEvent) {
     active.pushes.wake();
 }
 
-/// What to tell the user about an event, if it notifies by the rules.
+/// What to tell the user about an event the sync brought, if it notifies by
+/// the rules. Where a window here has its room in front of the user, the
+/// account's other devices are told as soon as it is known to notify
+/// (`Active::tell_in_front`): before the sender's devices are asked for,
+/// which can take seconds (`shield_known`), and they wait for no longer.
 pub(super) async fn notice(
-    active: &Active,
+    active: &Arc<Active>,
     room: &Room,
     event: &TimelineEvent,
 ) -> Option<Notification> {
+    let notification = unshielded(active, room, event, &active.client, None).await?;
+    active.tell_in_front(room, event);
     let info = event.encryption_info().cloned();
-    notice_with(active, room, event, info.as_deref()).await
+    Some(shielded(active, room, info.as_deref(), notification).await)
+}
+
+/// Whether an event the sync brought notifies by the rules, as `notice`
+/// finds it before it asks for anything.
+async fn notifies(active: &Active, room: &Room, event: &TimelineEvent) -> bool {
+    unshielded(active, room, event, &active.client, None)
+        .await
+        .is_some()
 }
 
 /// What the timeline warns about the sender of an event, if anything: by
@@ -792,18 +851,9 @@ async fn shield_known(
     }
 }
 
-/// `notice`, with how the event was encrypted given apart: what a fetched
-/// event carries beside its JSON.
-pub(super) async fn notice_with(
-    active: &Active,
-    room: &Room,
-    event: &TimelineEvent,
-    info: Option<&EncryptionInfo>,
-) -> Option<Notification> {
-    notice_by(active, room, event, info, &active.client, None).await
-}
-
-/// `notice_with`, with the account's push rules and blocked-mentions account
+/// What to tell the user about an event, if it notifies by the rules, with
+/// how it was encrypted given apart (what a fetched event carries beside its
+/// JSON), and the account's push rules and blocked-mentions account
 /// data as `rules_from` holds them (a push's small sync has them as they are
 /// now): a room another app muted or a sender whose mentions were blocked
 /// elsewhere holds even while the main sync is stopped.
@@ -817,6 +867,19 @@ pub(super) async fn notice_by(
     room: &Room,
     event: &TimelineEvent,
     info: Option<&EncryptionInfo>,
+    rules_from: &matrix_sdk::Client,
+    for_push: Option<super::blocked_mentions::ForPush>,
+) -> Option<Notification> {
+    let notification = unshielded(active, room, event, rules_from, for_push).await?;
+    Some(shielded(active, room, info, notification).await)
+}
+
+/// `notice_by` but for what the timeline warns about the sender, which may
+/// ask the homeserver (`shielded`): all that the event tells.
+async fn unshielded(
+    active: &Active,
+    room: &Room,
+    event: &TimelineEvent,
     rules_from: &matrix_sdk::Client,
     for_push: Option<super::blocked_mentions::ForPush>,
 ) -> Option<Notification> {
@@ -935,33 +998,42 @@ pub(super) async fn notice_by(
         .ok()
         .flatten()
         .and_then(|member| member.display_name().map(str::to_owned));
-    // A message the timeline would warn about says nothing of itself here.
-    let shield = shield_known(active, room, &parsed.sender, info).await;
     Some(Notification {
         room_id: room.room_id().to_string(),
         event_id: parsed.event_id,
         sender: parsed.sender.to_string(),
         sender_name,
         event_type: parsed.event_type,
-        content: if shield.is_some() {
-            serde_json::json!({})
-        } else {
-            parsed.content
-        },
+        content: parsed.content,
         sound: effect.sound,
         highlight: effect.ping,
-        // Which keyword matched would say what the message says.
-        matched: if shield.is_some() {
-            None
-        } else {
-            effect.matched
-        },
+        matched: effect.matched,
         ts: parsed.origin_server_ts.as_u64(),
-        shield,
+        shield: None,
         seq: None,
         room_name: room_name(room),
         text: String::new(),
     })
+}
+
+/// A message the timeline would warn about says nothing of itself here, nor
+/// which keyword it matched, which would say what it says.
+async fn shielded(
+    active: &Active,
+    room: &Room,
+    info: Option<&EncryptionInfo>,
+    mut notification: Notification,
+) -> Notification {
+    let Ok(sender) = matrix_sdk::ruma::UserId::parse(notification.sender.as_str()) else {
+        return notification;
+    };
+    let shield = shield_known(active, room, &sender, info).await;
+    if shield.is_some() {
+        notification.content = serde_json::json!({});
+        notification.matched = None;
+    }
+    notification.shield = shield;
+    notification
 }
 
 /// Whether two effects tell the same: neither notifies, or both do alike.

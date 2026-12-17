@@ -16,6 +16,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac uses significantly less memory on desktop and Android by fixing retained video, audio, PDF, upload, and image-decoder buffers, deferring off-screen media and YouTube embeds until needed, tightening database and media caches, and trimming memory when hidden or backgrounded.
 - Smaller desktop, Android, and web builds with faster initial page load.
 - Someone who types for a while no longer disappears from the room and the room list after five seconds: they are shown for as long as their homeserver says they are typing, go at once when their message arrives, and in the room stay a moment after they stop so the line does not vanish just before their message. Drop Typing Status keeps them hidden until they start typing anew.
+- While an encrypted chat is open in front of you on one device, your other devices stay silent for what comes in it also when that device first has to look up who sent it. Before, on a slow homeserver, a phone or another computer could alert for someone's first messages there, and for those right after them.
 
 ## [v2.0.0-alpha.9] - 2026-12-17
 

@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::support::{Proxy, Verdict};
 // The apps' runtime, as for every test here (not the crate of the same name).
 use super::tokio;
 
@@ -643,6 +644,104 @@ async fn a_pushed_device_is_silent_for_what_is_in_front_of_the_user_on_another()
         assert_eq!(outcome, PushOutcome::Notified, "{what}: left");
         n.ack(&mut ui).await;
     }
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop((ui, active_ui, sender_ui));
+    for backend in [backend, active, sender] {
+        backend.shutdown().await;
+    }
+    for dir in &dirs {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// The same while the device in front waits for the sender's devices, which
+/// it asks the homeserver for before it shows the first message of theirs
+/// that notifies, when it does not know them yet: it says at once all the
+/// same that this message came in front of the user, and the next, which
+/// comes while it waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pushed_device_is_silent_for_what_is_in_front_while_the_senders_devices_are_asked_for() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let _turn = TURN.lock().await;
+    // The sender's devices, asked for by the device in front, come much
+    // later than it waits for them.
+    let slow: Arc<std::sync::Mutex<Option<String>>> = Default::default();
+    let held = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let proxy = Proxy::start(&homeserver, {
+        let (slow, held) = (slow.clone(), held.clone());
+        move |request| {
+            let asks = slow.lock().unwrap().as_ref().is_some_and(|user| {
+                request.path.ends_with("/keys/query")
+                    && request.body["device_keys"].get(user).is_some()
+            });
+            if asks {
+                held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Verdict::Hold(Duration::from_secs(30))
+            } else {
+                Verdict::Forward
+            }
+        }
+    })
+    .await;
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let dirs = ["asked-phone", "asked-there", "asked-kim"].map(data_dir);
+    let (backend, host) = start_with_host(&dirs[0]).await;
+    let active = start(&dirs[1]).await;
+    let sender = start(&dirs[2]).await;
+    let (mut ui, mut active_ui, mut sender_ui) = (
+        Ui::connect(&backend),
+        Ui::connect(&active),
+        Ui::connect(&sender),
+    );
+    let me = login(&mut ui, &homeserver, &accounts[5]).await;
+    assert_eq!(login(&mut active_ui, &proxy.url, &accounts[5]).await, me);
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    *slow.lock().unwrap() = Some(kim.clone());
+    set_token(&mut ui, &me, &format!("{run}-key")).await;
+    let tag = kept_tag(&mut ui, &host, &me).await;
+    let mut n = notifier(&mut ui, &me).await;
+    // A room, not a direct chat: its first message notifies nobody.
+    let room = talk(&mut sender_ui, &kim, &mut ui, &me, false, true).await;
+    knows(&mut active_ui, &me, &room).await;
+    knows(&mut ui, &me, &room).await;
+    until_sync(&mut ui, &me, "running").await;
+    settle(&mut ui, Duration::from_secs(1)).await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &me, "idle").await;
+
+    let root = send(&mut sender_ui, &kim, &room, text("the start of it")).await;
+    push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, &room, &root)).await;
+    in_front(&mut active_ui, &me, Some(&room)).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for threaded in [false, true] {
+        let content = mention(&format!("threaded {threaded}"), &me);
+        let id = if threaded {
+            answer(&mut sender_ui, &kim, &room, &root, content).await
+        } else {
+            send(&mut sender_ui, &kim, &room, content).await
+        };
+        let came = Instant::now();
+        let outcome =
+            push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, &room, &id)).await;
+        eprintln!("threaded {threaded}: the push takes {:?}", came.elapsed());
+        assert_eq!(outcome, PushOutcome::Nothing, "threaded {threaded}");
+        assert!(!told(ui.replica(n.told), &[&room]).contains(&id));
+    }
+    assert!(
+        held.load(std::sync::atomic::Ordering::SeqCst) > 0,
+        "the device in front asked for the sender's devices"
+    );
+    *slow.lock().unwrap() = None;
+    in_front(&mut active_ui, &me, None).await;
+    let left = send(&mut sender_ui, &kim, &room, mention("gone?", &me)).await;
+    let outcome = push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, &room, &left)).await;
+    assert_eq!(outcome, PushOutcome::Notified, "left");
+    n.ack(&mut ui).await;
 
     ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
         .await;
