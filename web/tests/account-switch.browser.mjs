@@ -231,7 +231,7 @@ const sampleSwitch = async (page, run, arg) => {
           bar: decodeURIComponent(location.hash.replace(/^#/, '')),
           usable: !document.querySelector('[data-testid="client-layout"]')?.closest('[inert]'),
           loading:
-            (document.body.textContent ?? '').includes('Heating up') ||
+            !!document.querySelector('[data-testid="splash-brand"]') ||
             !!document.querySelector('[data-testid="client-restarting"]'),
           layout: !!layout,
           rail: visible('[data-testid="client-rail"] button'),
