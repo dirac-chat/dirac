@@ -554,13 +554,17 @@ fn probe<R: Runtime>(
     Ok(())
 }
 
+/// Where what the page keeps across a restart waits for the next start,
+/// found once as the app starts ([`carry_file`]).
+struct RestartCarry(Option<PathBuf>);
+
 /// Where what the page keeps across a restart waits for the next start.
+/// Never asked of `app.path()` while a command runs: on Android that asks
+/// the activity's looper and waits for it, and a page that loads meanwhile
+/// holds the looper waiting for the command (see `take_carry`).
 fn carry_file<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<PathBuf> {
-    use tauri::Manager;
-    app.path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| dir.join("restart-carry.json"))
+    app.try_state::<RestartCarry>()
+        .and_then(|carry| carry.0.clone())
 }
 
 /// Restarts the app for a window whose way to the backend stopped
@@ -595,9 +599,13 @@ async fn restart<R: Runtime>(
     }
 }
 
-/// What the page kept across a restart (`restart`), once.
+/// What the page kept across a restart (`restart`), once. Every page asks
+/// as it starts. A command that is not `async` runs under Tauri's lock of
+/// its plugins, which Android's looper takes for each page that starts or
+/// finishes loading: one that waited on the looper there (as `app.path()`
+/// does on Android) held the app still for good, with a blank page.
 #[tauri::command]
-fn take_carry<R: Runtime>(app: tauri::AppHandle<R>) -> Option<String> {
+async fn take_carry<R: Runtime>(app: tauri::AppHandle<R>) -> Option<String> {
     let file = carry_file(&app)?;
     let carry = std::fs::read_to_string(&file).ok();
     let _ = std::fs::remove_file(&file);
@@ -1411,6 +1419,12 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             let shares = cfg!(target_os = "android")
                 .then(|| app.path().app_cache_dir().map(|dir| dir.join("shares")))
                 .transpose()?;
+            app.manage(RestartCarry(
+                app.path()
+                    .app_data_dir()
+                    .ok()
+                    .map(|dir| dir.join("restart-carry.json")),
+            ));
             let state = HostState::new(process, downloads, shares);
             state.saves.clean();
             app.manage(state);

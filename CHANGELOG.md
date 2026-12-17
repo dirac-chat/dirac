@@ -26,6 +26,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The "Compress this image?" sheet shows a picture it can't draw, such as a very large one, as an icon with its name instead of a broken image.
 - A picture your device can't compress, such as a 100-megapixel PNG on a phone, is no longer sent as it is without asking, and "Compress to send" no longer does nothing for it: you are told, and you choose to keep it as it is or remove it. A picture over the server's limit says it can't be sent.
 - A large still picture no longer shows "Preparing animated thumbnail…" on its card, and is no longer read whole to find out that it isn't animated.
+- On Android, Dirac could now and then freeze as it opened or reloaded its screen: the screen stayed blank, or kept showing what was there before, and nothing answered until the app was closed. Since 2.0.0-alpha.8.
 
 ## [v2.0.0-alpha.8] - 2026-12-15
 
