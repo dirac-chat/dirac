@@ -304,6 +304,21 @@ mod win {
         }
     }
 
+    // SAFETY: the handle is only closed, once, by whoever owns the lock.
+    unsafe impl Send for InstallLock {}
+
+    /// The lock this window holds, given up (and its file deleted) before
+    /// `RunOnce` is forgotten: a power cut after that leaves nothing behind,
+    /// and one before it leaves `RunOnce`, whose `--repair` takes the lock
+    /// again and removes it.
+    static LOCK: Mutex<Option<InstallLock>> = Mutex::new(None);
+
+    fn release_lock() {
+        if let Ok(mut lock) = LOCK.lock() {
+            lock.take();
+        }
+    }
+
     impl Drop for InstallLock {
         fn drop(&mut self) {
             let _ = unsafe { CloseHandle(self.0) };
@@ -447,9 +462,12 @@ mod win {
             repair(&options.app);
             return;
         }
-        let Some(_lock) = options.app.parent().and_then(InstallLock::acquire) else {
+        let Some(lock) = options.app.parent().and_then(InstallLock::acquire) else {
             return;
         };
+        if let Ok(mut held) = LOCK.lock() {
+            *held = Some(lock);
+        }
         let Some(painter) = Painter::new(options.dark) else {
             return;
         };
@@ -493,7 +511,7 @@ mod win {
                 std::thread::sleep(Duration::from_millis(200));
             }
         };
-        let Some(_lock) = lock else {
+        let Some(lock) = lock else {
             keep_repair_for_next_logon(dir);
             return;
         };
@@ -501,6 +519,7 @@ mod win {
         if mark_matches(app, None) {
             let _ = std::fs::remove_file(aside_path(app));
             let _ = std::fs::remove_file(done_path(app));
+            drop(lock);
             forget_repair();
             return;
         }
@@ -509,11 +528,13 @@ mod win {
         if aside.is_file() {
             if put_back(app) {
                 restore_helper(dir);
+                drop(lock);
                 forget_repair();
             } else {
                 keep_repair_for_next_logon(dir);
             }
         } else {
+            drop(lock);
             forget_repair();
         }
     }
@@ -599,6 +620,7 @@ mod win {
                 test_pause("before-cleanup");
                 let _ = std::fs::remove_file(aside_path(app));
                 let _ = std::fs::remove_file(done_path(app));
+                release_lock();
                 forget_repair();
                 test_pause("after-cleanup");
                 set(|shared| shared.installing = false);
@@ -617,6 +639,7 @@ mod win {
             if let Some(dir) = app.parent() {
                 restore_helper(dir);
             }
+            release_lock();
             forget_repair();
             set(|shared| shared.installing = false);
             if let Some(event) = started_event {
