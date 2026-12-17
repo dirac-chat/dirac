@@ -1,5 +1,9 @@
-import { useEffect, useState } from 'react';
-import { observeIntersection, packScrollRoot } from '../utils/media/packMediaVisibility';
+import { useLayoutEffect, useState } from 'react';
+import {
+  nearViewportArea,
+  observeIntersection,
+  withinMargin,
+} from '../utils/media/packMediaVisibility';
 
 export const NEAR_VIEWPORT_MARGIN = '800px 0px';
 
@@ -8,6 +12,12 @@ export const NEAR_VIEWPORT_MARGIN = '800px 0px';
  * immediately when `IntersectionObserver` is unavailable, such as in jsdom or
  * Node unit tests). Never flips back to `false` while mounted, so media that
  * has started loading or been shown is never unloaded off-screen.
+ *
+ * Measured once before the first paint, so that a tile mounted where it can
+ * be seen (or again, scrolled back to) loads at once, as it did before it was
+ * gated, instead of waiting a frame for the observer's first answer. An
+ * ancestor that clips the tile, such as a strip of pictures that scrolls
+ * sideways, is measured in its place (see `nearViewportArea`).
  */
 export const useNearViewport = (
   element: Element | null,
@@ -15,12 +25,16 @@ export const useNearViewport = (
 ): boolean => {
   const [near, setNear] = useState(() => typeof IntersectionObserver === 'undefined');
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (near || !element) return undefined;
-    const root = packScrollRoot(element);
+    const { root, target } = nearViewportArea(element);
+    if (withinMargin(target, root, margin)) {
+      setNear(true);
+      return undefined;
+    }
     return observeIntersection(
       root,
-      element,
+      target,
       (isIntersecting) => {
         if (isIntersecting) setNear(true);
       },

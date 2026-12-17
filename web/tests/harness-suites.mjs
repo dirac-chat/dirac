@@ -34,6 +34,7 @@ const SUITES = {
   'mobile-surfaces': { prefix: 'MOBILE_SURFACES', html: ['tests/mobile-surfaces.html'] },
   'search-settings': { prefix: 'SEARCH_SETTINGS', html: ['tests/search-settings.html'] },
   'pack-media': { prefix: 'PACK', html: ['tests/pack-media.html'] },
+  'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
   'settings-navigation': {
     prefix: 'SETTINGS_NAV',
     html: ['tests/settings-navigation.html'],

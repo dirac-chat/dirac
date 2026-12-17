@@ -224,3 +224,35 @@ test('prefetch and playback observers have independent callbacks on the same ele
     stopNear();
   });
 });
+
+test('two subscribers on one element and margin both hear it, and one leaving keeps the other', () => {
+  withFakeIntersectionObserver(() => {
+    const root = fakeElement();
+    const target = fakeElement();
+    const calls: string[] = [];
+    const stopFirst = observeIntersection(root, target, (on) => calls.push(`first ${on}`));
+    observeIntersection(root, target, (on) => calls.push(`second ${on}`));
+    assert.equal(FakeIntersectionObserver.instances.length, 1);
+    const [observer] = FakeIntersectionObserver.instances;
+    observer.trigger(target, true);
+    assert.deepEqual(calls, ['first true', 'second true']);
+    stopFirst();
+    assert.ok(observer.observed.has(target));
+    assert.equal(observer.disconnected, false);
+    observer.trigger(target, false);
+    assert.deepEqual(calls, ['first true', 'second true', 'second false']);
+  });
+});
+
+test('a subscriber joining a target observed already hears what the observer last said', async () => {
+  const calls: boolean[] = [];
+  withFakeIntersectionObserver(() => {
+    const root = fakeElement();
+    const target = fakeElement();
+    observeIntersection(root, target, () => undefined);
+    FakeIntersectionObserver.instances[0].trigger(target, true);
+    observeIntersection(root, target, (on) => calls.push(on));
+  });
+  await Promise.resolve();
+  assert.deepEqual(calls, [true]);
+});

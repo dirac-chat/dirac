@@ -42,6 +42,7 @@ import {
 } from '../../../utils/matrix';
 import {
   buildMediaCacheKey,
+  getCachedMedia,
   invalidateCachedMedia,
   loadCachedMedia,
   MediaPool,
@@ -136,6 +137,25 @@ export type ImageContentProps = {
 
 const ANIMATED_IMAGE_INLINE_SIZE_LIMIT = 8 * 1024 * 1024;
 const ANIMATED_IMAGE_INLINE_PIXEL_LIMIT = 20_000_000;
+
+// The picture each cached Blob was shown as, once it decoded: a tile mounted
+// again (scrolled back to, or remounted by the list) whose bytes are still in
+// the memory cache shows them in its first paint, by the same object URL as
+// before while that lives, instead of a placeholder until they are read again.
+const decodedPictures = new WeakMap<Blob, Blob>();
+
+/** The picture `cached` shows as; bytes that are no picture are dropped, and fetched again. */
+const decodedPicture = async (cached: Blob, cacheKey: string, mimeType?: string): Promise<Blob> => {
+  const known = decodedPictures.get(cached);
+  if (known) return known;
+  const display = await receivedImage(cached, mimeType);
+  await imageDecodes(display).catch((undecodable) => {
+    invalidateCachedMedia(cacheKey);
+    throw undecodable;
+  });
+  decodedPictures.set(cached, display);
+  return display;
+};
 
 export const ImageContent = as<'div', ImageContentProps>(
   (
@@ -330,26 +350,43 @@ export const ImageContent = as<'div', ImageContentProps>(
     // Kept as its own pool so a burst of one kind can never evict the other.
     const mediaPool: MediaPool = preferredSource.kind === 'thumbnail' ? 'thumbnail' : 'full';
 
-    const [srcState, loadSrc] = useAsyncCallback(
-      useCallback(async (): Promise<ImageContentResolvedSrc> => {
-        const mediaUrl = mxcUrlToHttp(
+    const mediaUrl = useMemo(
+      () =>
+        mxcUrlToHttp(
           shownUrls,
           preferredSource.url,
           useAuthentication,
           preferredSource.width,
           preferredSource.height,
           preferredSource.resizeMethod
-        );
+        ),
+      [shownUrls, preferredSource, useAuthentication]
+    );
+    // Where the memory cache keeps this picture's bytes, for the sources it
+    // keeps them for.
+    const memoryCacheKey = useMemo(() => {
+      if (!mediaUrl) return undefined;
+      if (encInfoKey) {
+        return buildMediaCacheKey({
+          url: mediaUrl,
+          mimeType: preferredSource.mimeType,
+          encInfo: JSON.parse(encInfoKey) as EncryptedAttachmentInfo,
+        });
+      }
+      if (useAuthentication || isAppMediaUrl(mediaUrl)) {
+        return buildMediaCacheKey({ url: mediaUrl, mimeType: preferredSource.mimeType });
+      }
+      return undefined;
+    }, [mediaUrl, encInfoKey, preferredSource.mimeType, useAuthentication]);
+
+    const [srcState, loadSrc] = useAsyncCallback(
+      useCallback(async (): Promise<ImageContentResolvedSrc> => {
         if (!mediaUrl) throw new Error('Invalid media URL');
         const parsedEncInfo = encInfoKey
           ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
           : undefined;
-        if (parsedEncInfo) {
-          const cacheKey = buildMediaCacheKey({
-            url: mediaUrl,
-            mimeType: preferredSource.mimeType,
-            encInfo: parsedEncInfo,
-          });
+        if (parsedEncInfo && memoryCacheKey) {
+          const cacheKey = memoryCacheKey;
           const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const fileContent = await downloadDecryptedMedia(
               mediaUrl,
@@ -360,29 +397,16 @@ export const ImageContent = as<'div', ImageContentProps>(
             // The webview can't render image/heic; transcode to JPEG for display.
             return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
           });
-          const display = await receivedImage(cached, preferredSource.mimeType);
-          // Bytes that are no picture are dropped, and fetched again.
-          await imageDecodes(display).catch((undecodable) => {
-            invalidateCachedMedia(cacheKey);
-            throw undecodable;
-          });
+          const display = await decodedPicture(cached, cacheKey, preferredSource.mimeType);
           return { blob: display, bytes: display.size, cacheKey };
         }
-        if (useAuthentication || isAppMediaUrl(mediaUrl)) {
-          const cacheKey = buildMediaCacheKey({
-            url: mediaUrl,
-            mimeType: preferredSource.mimeType,
-          });
+        if (memoryCacheKey) {
+          const cacheKey = memoryCacheKey;
           const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
             return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
           });
-          const display = await receivedImage(cached, preferredSource.mimeType);
-          // Bytes that are no picture are dropped, and fetched again.
-          await imageDecodes(display).catch((undecodable) => {
-            invalidateCachedMedia(cacheKey);
-            throw undecodable;
-          });
+          const display = await decodedPicture(cached, cacheKey, preferredSource.mimeType);
           return { blob: display, bytes: display.size, cacheKey };
         }
         // Anonymous media: only fetch bytes when we must decode HEIC ourselves;
@@ -399,7 +423,7 @@ export const ImageContent = as<'div', ImageContentProps>(
           return { blob: display, bytes: display.size, cacheKey };
         }
         return { src: mediaUrl };
-      }, [mx, shownUrls, preferredSource, useAuthentication, encInfoKey, mediaPool])
+      }, [mx, mediaUrl, memoryCacheKey, preferredSource, encInfoKey, mediaPool])
     );
 
     const reloadSrc = useCallback(() => {
@@ -475,12 +499,26 @@ export const ImageContent = as<'div', ImageContentProps>(
       });
     }, [srcState, pendingKey, mediaKind]);
 
+    // Shown from the memory cache from the first paint on, while the load
+    // that confirms it runs, in a room whose media loads by itself.
+    const cachedPicture = useMemo(() => {
+      if (!autoPlay || cachedPack || awaitingForm || !memoryCacheKey) return undefined;
+      const cached = getCachedMedia(mediaPool, memoryCacheKey);
+      return cached && decodedPictures.get(cached);
+    }, [autoPlay, cachedPack, awaitingForm, memoryCacheKey, mediaPool]);
     // The bytes shown: their object URL lives while this picture shows them
     // (`useObjectUrl`), whatever a cache drops meanwhile.
     let currentResolved: ImageContentResolvedSrc | undefined;
     if (pendingKey === requestKey && srcState.status === AsyncStatus.Success) {
       currentResolved = srcState.data;
     } else if (resolved?.key === requestKey) currentResolved = resolved;
+    else if (cachedPicture) {
+      currentResolved = {
+        blob: cachedPicture,
+        bytes: cachedPicture.size,
+        cacheKey: memoryCacheKey,
+      };
+    }
     const objectSrc = useObjectUrl(currentResolved?.blob);
     const resolvedSrc = objectSrc ?? currentResolved?.src;
     const requestInFlight =
