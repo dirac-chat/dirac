@@ -6137,6 +6137,18 @@ async fn a_loaded_blocked_mention_takes_its_highlight_off_the_floor() {
 /// room, and the next sync brings no room.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_count_skipped_while_a_sync_is_applied_in_part_is_made_once_it_is_whole() {
+    count_skipped_in_part(true).await;
+}
+
+/// The same before the room list has loaded, for a room a consumer asked for
+/// and whose first count was the skipped one: nothing is published of it yet,
+/// and it is counted all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_count_skipped_before_the_room_list_loads_is_made_once_the_sync_is_whole() {
+    count_skipped_in_part(false).await;
+}
+
+async fn count_skipped_in_part(list_loaded: bool) {
     let mut lab = Lab::with_join(false).await;
     lab.split(false);
     let other_room = owned_room_id!("!other:example.org");
@@ -6173,7 +6185,11 @@ async fn a_count_skipped_while_a_sync_is_applied_in_part_is_made_once_it_is_whol
         .mount()
         .await;
     lab.client.sync_once(SyncSettings::default()).await.unwrap();
-    let _driver = lab.drive();
+    let _driver = lab.drive_until(async move {
+        if !list_loaded {
+            std::future::pending::<()>().await;
+        }
+    });
     let highlights = |lab: &Lab| {
         lab.book
             .published(&lab.room_id)
@@ -6188,7 +6204,8 @@ async fn a_count_skipped_while_a_sync_is_applied_in_part_is_made_once_it_is_whol
         .await
         .unwrap_or_else(|_| panic!("{what}"));
     };
-    until(&lab, "counted at first", &|lab| highlights(lab) == Some(0)).await;
+    let first = list_loaded.then_some(0);
+    until(&lab, "counted at first", &|lab| highlights(lab) == first).await;
 
     // A reader holds the other room's events: the next sync cannot reach
     // them.
@@ -6249,9 +6266,13 @@ async fn a_count_skipped_while_a_sync_is_applied_in_part_is_made_once_it_is_whol
     let state = *lab.client.sync_applied().borrow();
     assert_eq!(state.unrecovered, 1, "{state:?}");
     // Something has the room counted meanwhile (a sample, an answer of the
-    // list, the room's info): the count finds the sync in part and
-    // publishes nothing.
-    let _ = lab.book.again.send(lab.room_id.clone());
+    // list, the room's info; a consumer, where nothing is published yet):
+    // the count finds the sync in part and publishes nothing.
+    if list_loaded {
+        let _ = lab.book.again.send(lab.room_id.clone());
+    } else {
+        lab.count().await;
+    }
     until(&lab, "no count skipped", &|lab| {
         lab.book
             .skipped_unsettled
@@ -6259,7 +6280,7 @@ async fn a_count_skipped_while_a_sync_is_applied_in_part_is_made_once_it_is_whol
             > 0
     })
     .await;
-    assert_eq!(highlights(&lab), Some(0));
+    assert_eq!(highlights(&lab), first);
     release.send(()).unwrap();
     reader.await.unwrap();
 

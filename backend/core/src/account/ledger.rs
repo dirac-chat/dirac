@@ -49,8 +49,8 @@
 //! counted by rules that have since changed publishes nothing. A count
 //! taken while a sync is applied in part publishes nothing either: what was
 //! published stays, and the room is counted again as soon as the SDK has
-//! applied that sync whole, whether or not the next one brings it. Every room is counted once the room list has loaded,
-//! and again whenever something that may change it comes in; a room asked
+//! applied that sync whole, whether or not the next one brings it. Every
+//! room is counted once the room list has loaded, and again whenever something that may change it comes in; a room asked
 //! for before is counted then.
 //!
 //! # What was shown stays
@@ -1310,6 +1310,9 @@ pub(crate) struct Book {
     /// nothing: counted again once the SDK has applied it whole
     /// (`Book::take_unsettled`), whether or not a later sync brings them.
     unsettled: Mutex<HashSet<OwnedRoomId>>,
+    /// Those of them a consumer asked for and nothing is published of yet:
+    /// the driver counts them also before the room list has loaded.
+    owed: Mutex<HashSet<OwnedRoomId>>,
     /// Where each room's published state is kept on the device, once the
     /// account restored it (`restore`).
     checkpoint: Mutex<Option<Arc<Checkpoint>>>,
@@ -1415,6 +1418,7 @@ impl Default for Book {
             server_read: Mutex::default(),
             again: broadcast::channel(1024).0,
             unsettled: Mutex::default(),
+            owed: Mutex::default(),
             checkpoint: Mutex::default(),
             restored: Mutex::default(),
             fresh: Mutex::default(),
@@ -2168,6 +2172,9 @@ impl Book {
     /// applied, so it may have done so already: then at once.
     fn count_once_settled(&self, room: &Room) {
         let room_id = room.room_id();
+        if self.published(room_id).is_none() {
+            self.owed.lock().unwrap().insert(room_id.to_owned());
+        }
         self.unsettled.lock().unwrap().insert(room_id.to_owned());
         if room.client().sync_applied().borrow().settled()
             && self.unsettled.lock().unwrap().remove(room_id)
@@ -3807,8 +3814,12 @@ pub(super) async fn drive(
             }
             if !*opened.borrow() {
                 // Before the room list has loaded, only rooms a consumer
-                // asked for are kept current.
-                rooms.retain(|room_id| book.published(room_id).is_some());
+                // asked for are kept current, and those whose first count
+                // a sync applied in part stopped are counted.
+                rooms.retain(|room_id| {
+                    let owed = book.owed.lock().unwrap().remove(room_id);
+                    owed || book.published(room_id).is_some()
+                });
                 all = false;
             }
             if all {
