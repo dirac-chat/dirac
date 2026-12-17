@@ -36,6 +36,12 @@
 //! for none (`Order`), what a count asks the homeserver goes over a
 //! connection of its own (`checking_client`), and what it takes down leaves
 //! what was told since (`ReadElsewhere::through`).
+//!
+//! In a browser no push reaches the account (`Backend::push` is native
+//! only), but a sync's event whose key comes late is told and read again
+//! here all the same: what only a push uses is compiled there, and left out
+//! of the build by the linker.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -1031,6 +1037,7 @@ impl Active {
         push: &Push,
         deadline: Instant,
     ) -> PushOutcome {
+        #[cfg(not(target_family = "wasm"))]
         self.pusher.pushed();
         self.pushes.load_unread().await;
         let handling = self.handle_pushed(push, deadline);

@@ -17,7 +17,6 @@ use std::{
 };
 
 use dirac_protocol::verification::{Verification, VerificationPhase};
-#[cfg(not(target_family = "wasm"))]
 use matrix_sdk::ruma::UserId;
 use matrix_sdk::{
     Client,
@@ -35,7 +34,6 @@ use matrix_sdk::{
     sleep::sleep,
 };
 use serde::{Deserialize, Serialize};
-#[cfg(not(target_family = "wasm"))]
 use tokio::sync::watch;
 
 use super::{Flow, Verifications, expiry, now};
@@ -295,7 +293,6 @@ impl Verifications {
 
     /// Whether a request of another device of the account is kept that can be
     /// answered still, shown or not.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn keeps_open_request(&self) -> bool {
         self.pending
             .lock()
@@ -308,7 +305,6 @@ impl Verifications {
     /// is `own`, waits for an answer to, as the UIs show it. A request of
     /// another user is none of these, though it can come from device to
     /// device too.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn asked_by_own_device(&self, own: &UserId) -> Option<String> {
         self.state
             .borrow()
@@ -323,7 +319,6 @@ impl Verifications {
     }
 
     /// Told of each change of what the UIs are shown.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn changes(&self) -> watch::Receiver<Option<Verification>> {
         self.state.subscribe()
     }

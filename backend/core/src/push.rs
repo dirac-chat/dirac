@@ -7,7 +7,6 @@
 //! the account's own on this install, which the gateway hands back with
 //! every push and which is all that names the account in one.
 
-#[cfg(not(target_family = "wasm"))]
 use dirac_protocol::BackendError;
 
 /// The push gateway's notify URL: where the homeserver posts each push of
@@ -29,7 +28,6 @@ pub(crate) fn overrides_allowed() -> bool {
 }
 
 /// One push, as the gateway handed it over.
-#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Push {
     /// The tag of the pusher it came through: names the account.
@@ -59,7 +57,6 @@ pub const PUSH_BUDGET: std::time::Duration = std::time::Duration::from_secs(40);
 /// What handling a push came to. Only `Notified`, `Cleared`, `Nothing` and
 /// `UnknownAccount` mean the push is done with; after `Failed` it is handed
 /// over again later.
-#[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum PushOutcome {
     /// A notification went out on the account's `notifications` stream, and

@@ -425,10 +425,7 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                         return;
                     }
                 }
-                #[cfg(not(target_family = "wasm"))]
                 active.tell_sealed(&room, &sealed).await;
-                #[cfg(target_family = "wasm")]
-                let _ = sealed;
             });
         }
     }
@@ -1084,14 +1081,12 @@ impl Told {
     }
 
     /// The notification that went out for the event, if it is still kept.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn sent(&self, id: &str) -> Option<&Notification> {
         self.sent.iter().rev().find(|n| n.event_id == id)
     }
 
     /// Puts `notification` in place of the one kept for its event: what
     /// its event says now, to send again.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn resend(&mut self, notification: Notification) {
         if self.sent(&notification.event_id).is_none() {
             // No longer kept (many went out since): kept again.
@@ -1204,7 +1199,6 @@ pub(crate) fn tell(active: &Active, mut notification: Notification, readable: bo
 
 /// Sends a notification told before again, as it is: an invitation a push
 /// told, for a push handed over again before a notifier acknowledged it.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn tell_again(active: &Active, notification: Notification) -> Telling {
     let Ok(id) = OwnedEventId::try_from(notification.event_id.as_str()) else {
         return Telling::Already;
@@ -1221,7 +1215,6 @@ pub(crate) fn tell_again(active: &Active, notification: Notification) -> Telling
 
 /// Notes that an event told unread was read and does not notify: it is
 /// told no more. Says whether it had been told unread.
-#[cfg(not(target_family = "wasm"))]
 pub(crate) fn settle(active: &Active, id: &OwnedEventId) -> bool {
     let mut told = active.told.lock().unwrap();
     told.told.insert(id.clone());
@@ -1236,7 +1229,6 @@ pub(crate) fn settle(active: &Active, id: &OwnedEventId) -> bool {
 /// of would notify by the rules, at that level. Whether it mentions the
 /// user is not known, so it never pings. With the push rules as
 /// `rules_from` holds them (`notice_by`).
-#[cfg(not(target_family = "wasm"))]
 pub(super) async fn notice_unreadable_by(
     active: &Active,
     room: &Room,
@@ -1954,10 +1946,7 @@ impl Active {
         // sync, which no first sync must hold up. Listened to before the
         // first value goes out, so that nothing sent meanwhile is missed.
         let mut feed = self.notifications.subscribe();
-        #[cfg(not(target_family = "wasm"))]
         let _acknowledges = (params.acknowledges == Some(true)).then(|| self.pushes.acknowledger());
-        #[cfg(target_family = "wasm")]
-        let _ = params;
         emitter.snap(&None::<Notification>);
         loop {
             match feed.recv().await {

@@ -1990,20 +1990,18 @@ async fn erase_stored(
             .await
             .context("removing the account's idle")?;
         #[cfg(not(target_family = "wasm"))]
-        {
-            host.remove(&super::pushers::record_key(slot))
-                .await
-                .context("removing the push tag")?;
-            host.remove(&super::pushed::unread_key(slot))
-                .await
-                .context("removing the events told unread")?;
-            host.remove(&super::pushed::early_key(slot))
-                .await
-                .context("removing the deletions owed")?;
-        }
+        host.remove(&super::pushers::record_key(slot))
+            .await
+            .context("removing the push tag")?;
+        host.remove(&super::pushed::unread_key(slot))
+            .await
+            .context("removing the events told unread")?;
         host.remove(&super::pushed::posted_key(slot))
             .await
             .context("removing the notifications told")?;
+        host.remove(&super::pushed::early_key(slot))
+            .await
+            .context("removing the deletions owed")?;
         host.remove(&super::elsewhere::wrote_key(slot))
             .await
             .context("removing the reads written here")?;
@@ -3979,18 +3977,15 @@ impl Inner {
             active.clone(),
             client.subscribe_to_all_room_updates_shared(),
         )));
-        #[cfg(not(target_family = "wasm"))]
-        {
-            // Before the sync, which may bring the keys it waits for.
-            active.keep(spawn(super::pushed::unread_task(active.clone())));
-            active.keep(spawn(super::pushed::posted_task(active.clone())));
-            active.keep(spawn(super::pushed::withdrawn_task(active.clone())));
-            active.keep(spawn(super::pushed::posted_deletions_task(active.clone())));
-        }
+        // Before the sync, which may bring the keys it waits for.
+        active.keep(spawn(super::pushed::unread_task(active.clone())));
+        active.keep(spawn(super::pushed::posted_task(active.clone())));
+        active.keep(spawn(super::pushed::withdrawn_task(active.clone())));
         active.keep(spawn(super::pushed::read_by_sync_task(
             active.clone(),
             client.subscribe_to_all_room_updates(),
         )));
+        active.keep(spawn(super::pushed::posted_deletions_task(active.clone())));
         #[cfg(not(target_family = "wasm"))]
         if let Some(service) = active.prefetch.clone() {
             active.keep(spawn(super::prefetch_gaps::gaps_task(

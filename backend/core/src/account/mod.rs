@@ -52,10 +52,6 @@ mod presence;
 pub use presence::set_in_background;
 pub use stall::came_back;
 mod profile;
-#[cfg(not(target_family = "wasm"))]
-pub(crate) mod pushed;
-#[cfg(target_family = "wasm")]
-#[path = "pushed_wasm.rs"]
 pub(crate) mod pushed;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod pushers;
@@ -2397,10 +2393,7 @@ impl Inner {
                 ))
             }
             Request::NotificationsAck(p) => op!({
-                #[cfg(not(target_family = "wasm"))]
                 self.bound(bound).await?.pushes.ack(p);
-                #[cfg(target_family = "wasm")]
-                let _ = (self.bound(bound).await?, p);
                 reply::<NotificationsAck>(())
             }),
             Request::AccountSetData(p) => op!(reply::<AccountSetData>(

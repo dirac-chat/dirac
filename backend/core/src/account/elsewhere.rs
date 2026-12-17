@@ -19,7 +19,6 @@ use std::{
     time::Duration,
 };
 
-#[cfg(not(target_family = "wasm"))]
 use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
 use matrix_sdk::{
     Room,
@@ -239,7 +238,6 @@ impl Elsewhere {
     }
 
     /// Whether this device wrote the read of this event.
-    #[cfg(not(target_family = "wasm"))]
     fn mine(&self, event_id: &EventId) -> bool {
         self.state
             .lock()
@@ -252,7 +250,6 @@ impl Elsewhere {
     /// Whether the account's receipts in the room, as `room` holds them
     /// (the notification client's), say that the user was there on another
     /// device lately; `None` where it holds none.
-    #[cfg(not(target_family = "wasm"))]
     pub(super) async fn lately_by_receipts(&self, room: &Room) -> Option<bool> {
         let mut held = Vec::new();
         for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
@@ -273,7 +270,6 @@ impl Elsewhere {
 
     /// Whether one of these receipts of the account, with when, says that
     /// the user was there on another device lately.
-    #[cfg(not(target_family = "wasm"))]
     pub(super) async fn lately_by(&self, receipts: &[(OwnedEventId, u64)]) -> bool {
         self.load(&mut *self.loaded.lock().await).await;
         let now = now_ms();
@@ -372,7 +368,6 @@ impl Order {
     }
 
     /// Waits until no entry is under way, for `patience` at most.
-    #[cfg(not(target_family = "wasm"))]
     pub(super) async fn quiet(&self, patience: Duration) {
         let _ = matrix_sdk::timeout::timeout(
             async {
