@@ -4981,11 +4981,14 @@ mod tests {
         let (kept, active) = (told.clone(), active.clone());
         tokio::spawn(async move {
             while let Ok(notification) = feed.recv().await {
+                // Kept before it is acknowledged: the push is done with
+                // once it is, and the test then reads what was told.
+                let event_id = notification.event_id.clone();
+                kept.lock().unwrap().push(notification);
                 active.pushes.ack(AckParams {
-                    event_ids: vec![notification.event_id.clone()],
+                    event_ids: vec![event_id],
                     read_elsewhere: Vec::new(),
                 });
-                kept.lock().unwrap().push(notification);
             }
         });
         (notifier, told)
