@@ -15,6 +15,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     fmt::Write as _,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use dirac_protocol::{
@@ -24,13 +25,13 @@ use dirac_protocol::{
 use matrix_sdk::{
     Client,
     config::RequestConfig,
-    event_handler::RawEvent,
     executor::spawn,
     ruma::{
         OwnedUserId, UserId,
         api::client::config::get_global_account_data,
         events::{AnyGlobalAccountDataEvent, GlobalAccountDataEventType},
         serde::Raw,
+        time::Instant,
     },
 };
 use serde_json::{Map, Value};
@@ -67,7 +68,7 @@ fn is_valid_hash(suffix: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ParsedEntry {
     /// Entry with a validated `user_id` matching the type's hash suffix.
     Known { user_id: String, blocked: bool },
@@ -76,27 +77,59 @@ pub(crate) enum ParsedEntry {
     OffByHash(String),
 }
 
-/// Parses one global account-data event `(event_type, content)`.
-/// Returns `None` for unrelated event types or malformed/mismatched entries.
+impl ParsedEntry {
+    fn blocked(&self) -> bool {
+        matches!(self, Self::Known { blocked: true, .. })
+    }
+}
+
+/// Parses the content of one global account-data event of `event_type`.
+/// Returns `None` for unrelated event types or malformed/mismatched entries:
+/// a `user_id` that is there but is no valid ID of this key says nothing,
+/// not even an off.
 pub(crate) fn parse_entry(event_type: &str, content: &Value) -> Option<ParsedEntry> {
     let suffix = event_type.strip_prefix(TYPE_PREFIX)?;
     if !is_valid_hash(suffix) {
         return None;
     }
     let blocked = content.get("blocked").and_then(Value::as_bool)?;
-    if let Some(user_id) = content.get("user_id").and_then(Value::as_str) {
-        if OwnedUserId::try_from(user_id).is_err() || user_hash(user_id) != suffix {
-            return None;
+    match content.get("user_id") {
+        Some(Value::String(user_id)) => {
+            if OwnedUserId::try_from(user_id.as_str()).is_err() || user_hash(user_id) != suffix {
+                return None;
+            }
+            Some(ParsedEntry::Known {
+                user_id: user_id.clone(),
+                blocked,
+            })
         }
-        return Some(ParsedEntry::Known {
-            user_id: user_id.to_owned(),
-            blocked,
-        });
+        Some(_) => None,
+        None if !blocked => Some(ParsedEntry::OffByHash(suffix.to_owned())),
+        None => None,
     }
-    if !blocked {
-        return Some(ParsedEntry::OffByHash(suffix.to_owned()));
+}
+
+/// Parses raw event content of `event_type`.
+fn parse_raw<T>(event_type: &str, raw: &Raw<T>) -> Option<ParsedEntry> {
+    let content = serde_json::from_str::<Value>(raw.json().get()).ok()?;
+    parse_entry(event_type, &content)
+}
+
+/// The type of a raw global account-data event, read without the rest of it.
+fn type_of(raw: &Raw<AnyGlobalAccountDataEvent>) -> Option<String> {
+    raw.get_field::<String>("type").ok().flatten()
+}
+
+/// The content of a raw global account-data event of ours: only parsed for
+/// the types of this list.
+fn entry_of(raw: &Raw<AnyGlobalAccountDataEvent>) -> Option<(String, ParsedEntry)> {
+    let event_type = type_of(raw)?;
+    if !event_type.starts_with(TYPE_PREFIX) {
+        return None;
     }
-    None
+    let content = raw.get_field::<Value>("content").ok().flatten()?;
+    let entry = parse_entry(&event_type, &content)?;
+    Some((event_type, entry))
 }
 
 fn apply_parsed(users: &mut BTreeSet<String>, entry: ParsedEntry) -> bool {
@@ -126,26 +159,15 @@ pub(crate) struct Stored {
 }
 
 /// Reads all blocked-mention entries currently in `client`'s state store.
+/// Only the type of each event is read; the content only of ours.
 pub(crate) async fn load_stored(client: &Client) -> Stored {
     let mut users = BTreeSet::new();
     let Ok(events) = client.state_store().get_account_data_events().await else {
         return Stored { users, any: false };
     };
     let any = !events.is_empty();
-    for raw in events {
-        let Ok(value) = serde_json::from_str::<Value>(raw.json().get()) else {
-            continue;
-        };
-        let Some(key) = value.get("type").and_then(Value::as_str) else {
-            continue;
-        };
-        if !key.starts_with(TYPE_PREFIX) {
-            continue;
-        }
-        let Some(content) = value.get("content") else {
-            continue;
-        };
-        if let Some(entry) = parse_entry(key, content) {
+    for raw in &events {
+        if let Some((_, entry)) = entry_of(raw) {
             apply_parsed(&mut users, entry);
         }
     }
@@ -155,65 +177,132 @@ pub(crate) async fn load_stored(client: &Client) -> Stored {
 /// How long a fresh sign-in waits at most for the account's data before its
 /// counts show mentions all the same: a homeserver that sent none would
 /// otherwise hold them back for good.
-const KNOWN_AT_THE_LATEST: std::time::Duration = std::time::Duration::from_secs(10);
+const KNOWN_AT_THE_LATEST: Duration = Duration::from_secs(10);
 
-/// Checks whether `sender` is blocked from mentioning in `rules_from` (typically
-/// a push's notification client after its small sync).
-///
-/// When `fresh_sync` is `false` (the small sync did not deliver the room and
-/// the event was fetched directly), performs a single fast GET of the
-/// per-sender account-data key so a recent change on another device still
-/// holds. On 404 it returns `false`; on a network error it falls back to
-/// `fallback`.
-pub(crate) async fn is_blocked_in(
-    rules_from: &Client,
-    own_user_id: &UserId,
-    sender: &UserId,
-    fallback: &BTreeSet<String>,
-    fresh_sync: bool,
-) -> bool {
-    let key = event_type_for(sender.as_str());
-    let event_type = GlobalAccountDataEventType::from(key.as_str());
-    if let Ok(Some(raw)) = rules_from
+/// How a push decides whether the sender of what it tells is blocked from
+/// mentioning the account (`notice_by`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ForPush {
+    /// The push's own small sync brought the account's global account data
+    /// as it is now: what its client holds decides, and no entry is no
+    /// block.
+    pub current: bool,
+    /// By when the push must be done with: a lookup ends well before.
+    pub deadline: Instant,
+}
+
+/// The longest a push asks the homeserver for one sender's setting.
+const LOOKUP_PATIENCE: Duration = Duration::from_secs(3);
+/// What a push keeps of its time, after a lookup, to tell what it decided.
+const LOOKUP_RESERVE: Duration = Duration::from_secs(2);
+
+/// What `client`'s store holds for `event_type`: whether it blocks, for a
+/// valid entry.
+async fn stored_entry(client: &Client, event_type: &str) -> Option<bool> {
+    let raw = client
         .account()
-        .account_data_raw(event_type.clone())
+        .account_data_raw(GlobalAccountDataEventType::from(event_type))
         .await
-        && let Ok(value) = serde_json::from_str::<Value>(raw.json().get())
-    {
-        let content = value.get("content").unwrap_or(&value);
-        if let Some(entry) = parse_entry(&key, content) {
-            return matches!(entry, ParsedEntry::Known { blocked: true, .. });
-        }
+        .ok()??;
+    parse_raw(event_type, &raw).map(|entry| entry.blocked())
+}
+
+/// What the homeserver answered for one key.
+#[derive(Debug, PartialEq, Eq)]
+enum Looked {
+    Entry(ParsedEntry),
+    /// It has none: nobody of that key was ever blocked.
+    Missing,
+    /// No answer to go by: an error, a malformed entry, no time.
+    Unknown,
+}
+
+/// Asks the homeserver once for `event_type`, without retries, and gives up
+/// after `patience`.
+async fn look_up(client: &Client, own: &UserId, event_type: &str, patience: Duration) -> Looked {
+    if patience.is_zero() {
+        return Looked::Unknown;
     }
-    if fresh_sync {
-        // The initial small sync requested global account data; absence of
-        // this key in that fresh sync means the sender is not blocked.
-        return false;
-    }
-    // No fresh small sync: ask the homeserver directly for this sender's key.
-    let request = get_global_account_data::v3::Request::new(own_user_id.to_owned(), event_type);
-    match rules_from
+    let request = get_global_account_data::v3::Request::new(
+        own.to_owned(),
+        GlobalAccountDataEventType::from(event_type),
+    );
+    let sent = client
         .send(request)
-        .with_request_config(RequestConfig::short_retry())
-        .await
-    {
-        Ok(response) => {
-            if let Ok(content) = serde_json::from_str::<Value>(response.account_data.json().get())
-                && let Some(entry) = parse_entry(&key, &content)
-            {
-                return matches!(entry, ParsedEntry::Known { blocked: true, .. });
-            }
-            false
-        }
-        Err(error)
+        .with_request_config(RequestConfig::new().disable_retry().timeout(patience));
+    match matrix_sdk::timeout::timeout(sent.into_future(), patience).await {
+        Ok(Ok(response)) => match parse_raw(event_type, &response.account_data) {
+            Some(entry) => Looked::Entry(entry),
+            None => Looked::Unknown,
+        },
+        Ok(Err(error))
             if error
                 .as_client_api_error()
                 .is_some_and(|e| e.status_code.as_u16() == 404) =>
         {
-            false
+            Looked::Missing
         }
-        Err(_) => fallback.contains(sender.as_str()),
+        Ok(Err(_)) | Err(_) => Looked::Unknown,
     }
+}
+
+/// Whether `sender` is blocked from mentioning the account, for a push whose
+/// outcome depends on it. `rules_from` is the client whose account data the
+/// push goes by (its notification client after its small sync, or this
+/// device's); `last_known`, what this device's rules say.
+///
+/// Without its small sync's account data, the push asks the homeserver once,
+/// briefly and within what is left of its time; failing that, the setting
+/// last known here decides.
+pub(crate) async fn blocked_for_push(
+    rules_from: &Client,
+    own_user_id: &UserId,
+    sender: &UserId,
+    last_known: bool,
+    push: ForPush,
+) -> bool {
+    let event_type = event_type_for(sender.as_str());
+    let stored = stored_entry(rules_from, &event_type).await;
+    if push.current {
+        return stored.unwrap_or(false);
+    }
+    let left = push
+        .deadline
+        .saturating_duration_since(Instant::now())
+        .saturating_sub(LOOKUP_RESERVE);
+    match look_up(
+        rules_from,
+        own_user_id,
+        &event_type,
+        LOOKUP_PATIENCE.min(left),
+    )
+    .await
+    {
+        Looked::Entry(entry) => entry.blocked(),
+        Looked::Missing => false,
+        Looked::Unknown => stored.unwrap_or(last_known),
+    }
+}
+
+/// A write of this device the homeserver confirmed, whose sync echo has not
+/// come yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Pending {
+    blocked: bool,
+    /// Which write of this device it is: a later one replaces it.
+    write: u64,
+}
+
+/// A sync that brought the opposite of a write still waiting for its echo:
+/// an older sync, or another device's later write. Settled by asking the
+/// homeserver (`settle_conflict`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Conflict {
+    event_type: String,
+    /// The write it disagrees with.
+    write: u64,
+    /// What the sync brought: what holds should the homeserver never answer.
+    synced: ParsedEntry,
 }
 
 struct State {
@@ -221,15 +310,24 @@ struct State {
     /// Writes this device confirmed on the homeserver whose sync echo has not
     /// yet arrived, keyed by event type. Guards against an older in-flight sync
     /// response temporarily reverting a just-confirmed write.
-    pending: HashMap<String, bool>,
+    pending: HashMap<String, Pending>,
+    /// Counts this device's writes.
+    writes: u64,
 }
 
 /// Account-owned blocked-mentions state, kept current by sync and local writes.
 pub(crate) struct BlockedMentionsStore {
+    /// Every change is published under it, so that a later set never goes
+    /// out before an earlier one.
     state: Mutex<State>,
     write_lock: AsyncMutex<()>,
     tx: watch::Sender<Arc<BTreeSet<String>>>,
 }
+
+/// How often a conflict is asked about before what the sync brought holds.
+const SETTLE_TRIES: u32 = 6;
+/// The wait before the first retry; doubled each time.
+const SETTLE_BACKOFF: Duration = Duration::from_secs(if cfg!(test) { 0 } else { 2 });
 
 impl BlockedMentionsStore {
     pub(crate) fn new(initial: BTreeSet<String>) -> Self {
@@ -239,14 +337,15 @@ impl BlockedMentionsStore {
             state: Mutex::new(State {
                 users: initial,
                 pending: HashMap::new(),
+                writes: 0,
             }),
             write_lock: AsyncMutex::new(()),
             tx,
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn snapshot(&self) -> Arc<BTreeSet<String>> {
+    /// The set as last published.
+    pub(crate) fn current(&self) -> Arc<BTreeSet<String>> {
         self.tx.borrow().clone()
     }
 
@@ -254,102 +353,116 @@ impl BlockedMentionsStore {
         self.tx.subscribe()
     }
 
-    /// Applies an event arriving from sync. Returns `Some((event_type, new_set))`
-    /// when the effective set changed, or `Err(event_type)` when a conflicting
-    /// event arrived while a local write was still waiting for its sync echo
-    /// (caller resolves by fetching the single key from the homeserver).
-    fn apply_sync(
-        &self,
-        event_type: &str,
-        content: &Value,
-    ) -> std::result::Result<Option<Arc<BTreeSet<String>>>, String> {
-        let Some(entry) = parse_entry(event_type, content) else {
-            return Ok(None);
-        };
-        let incoming_blocked = matches!(entry, ParsedEntry::Known { blocked: true, .. });
-        let mut state = self.state.lock().unwrap();
-        if let Some(&expected) = state.pending.get(event_type) {
-            if incoming_blocked == expected {
-                state.pending.remove(event_type);
-                return Ok(None);
-            }
-            // Might be an older in-flight sync from before our PUT, or a real
-            // opposite write from another device right after ours: let the
-            // caller verify once with GET.
-            return Err(event_type.to_owned());
-        }
-        if !apply_parsed(&mut state.users, entry) {
-            return Ok(None);
-        }
-        let next = Arc::new(state.users.clone());
-        drop(state);
-        self.tx.send_replace(next.clone());
-        Ok(Some(next))
+    /// Publishes `state.users`; called with the state locked.
+    fn publish(&self, state: &State) {
+        self.tx.send_replace(Arc::new(state.users.clone()));
     }
 
-    /// Applies an authoritative value fetched directly from the homeserver
-    /// (resolving a pending-echo conflict).
-    fn apply_authoritative(
-        &self,
-        event_type: &str,
-        content: Option<&Value>,
-    ) -> Option<Arc<BTreeSet<String>>> {
-        let mut state = self.state.lock().unwrap();
-        state.pending.remove(event_type);
-        let changed = match content.and_then(|c| parse_entry(event_type, c)) {
-            Some(entry) => apply_parsed(&mut state.users, entry),
-            None => {
-                if let Some(suffix) = event_type.strip_prefix(TYPE_PREFIX) {
-                    apply_parsed(&mut state.users, ParsedEntry::OffByHash(suffix.to_owned()))
-                } else {
-                    false
-                }
-            }
+    /// Applies an event arriving from sync. Returns whether the effective set
+    /// changed, or the conflict when the event disagrees with a local write
+    /// still waiting for its sync echo (`settle_conflict`).
+    fn apply_sync(&self, event_type: &str, content: &Value) -> std::result::Result<bool, Conflict> {
+        let Some(entry) = parse_entry(event_type, content) else {
+            return Ok(false);
         };
-        if !changed {
-            return None;
+        let mut state = self.state.lock().unwrap();
+        if let Some(pending) = state.pending.get(event_type).copied() {
+            if entry.blocked() == pending.blocked {
+                state.pending.remove(event_type);
+                return Ok(false);
+            }
+            // Might be an older in-flight sync from before our PUT, or a real
+            // opposite write from another device right after ours: settled by
+            // asking the homeserver.
+            return Err(Conflict {
+                event_type: event_type.to_owned(),
+                write: pending.write,
+                synced: entry,
+            });
         }
-        let next = Arc::new(state.users.clone());
-        drop(state);
-        self.tx.send_replace(next.clone());
-        Some(next)
+        if !apply_parsed(&mut state.users, entry) {
+            return Ok(false);
+        }
+        self.publish(&state);
+        Ok(true)
+    }
+
+    /// Settles `conflict` by what the homeserver answered (`None`: it has no
+    /// such entry). Nothing changes when a later write of this device took
+    /// the place of the one in conflict, or its echo came meanwhile: that is
+    /// newer than the answer. Returns whether the set changed.
+    fn apply_authoritative(&self, conflict: &Conflict, answer: Option<ParsedEntry>) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.pending.get(&conflict.event_type).map(|p| p.write) != Some(conflict.write) {
+            return false;
+        }
+        state.pending.remove(&conflict.event_type);
+        let entry = match answer {
+            Some(entry) => entry,
+            None => match conflict.event_type.strip_prefix(TYPE_PREFIX) {
+                Some(suffix) => ParsedEntry::OffByHash(suffix.to_owned()),
+                None => return false,
+            },
+        };
+        if !apply_parsed(&mut state.users, entry) {
+            return false;
+        }
+        self.publish(&state);
+        true
+    }
+
+    /// The homeserver could not be asked about `conflict` in time: what the
+    /// sync brought holds, unless a later write of this device or its echo
+    /// settled it meanwhile. No device keeps waiting for an echo that a
+    /// homeserver which merged the two writes never sends.
+    fn give_up(&self, conflict: &Conflict) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.pending.get(&conflict.event_type).map(|p| p.write) != Some(conflict.write) {
+            return false;
+        }
+        state.pending.remove(&conflict.event_type);
+        if !apply_parsed(&mut state.users, conflict.synced.clone()) {
+            return false;
+        }
+        self.publish(&state);
+        true
+    }
+
+    /// Whether `conflict` still waits to be settled.
+    fn unsettled(&self, conflict: &Conflict) -> bool {
+        let state = self.state.lock().unwrap();
+        state.pending.get(&conflict.event_type).map(|p| p.write) == Some(conflict.write)
     }
 
     /// Takes in the entries a state store holds, as on a fresh sign-in once
     /// its first sync's account data is stored: those a local write since
     /// turned off stay off.
-    fn absorb_stored(&self, stored: BTreeSet<String>) -> Arc<BTreeSet<String>> {
+    fn absorb_stored(&self, stored: BTreeSet<String>) {
         let mut state = self.state.lock().unwrap();
         for user_id in stored {
-            let turned_off = state.pending.get(&event_type_for(&user_id)) == Some(&false);
+            let turned_off = state
+                .pending
+                .get(&event_type_for(&user_id))
+                .is_some_and(|p| !p.blocked);
             if !turned_off {
                 state.users.insert(user_id);
             }
         }
-        let next = Arc::new(state.users.clone());
-        drop(state);
-        self.tx.send_replace(next.clone());
-        next
+        self.publish(&state);
     }
 
     /// Records a write confirmed by the homeserver.
-    fn record_confirmed(
-        &self,
-        event_type: String,
-        user_id: String,
-        blocked: bool,
-    ) -> Arc<BTreeSet<String>> {
+    fn record_confirmed(&self, event_type: String, user_id: String, blocked: bool) {
         let mut state = self.state.lock().unwrap();
-        state.pending.insert(event_type, blocked);
+        state.writes += 1;
+        let write = state.writes;
+        state.pending.insert(event_type, Pending { blocked, write });
         if blocked {
             state.users.insert(user_id);
         } else {
             state.users.remove(&user_id);
         }
-        let next = Arc::new(state.users.clone());
-        drop(state);
-        self.tx.send_replace(next.clone());
-        next
+        self.publish(&state);
     }
 }
 
@@ -370,8 +483,10 @@ impl Active {
                 }
             });
         }
+        // Raw: the SDK does not parse every event of the account's data for
+        // it, nor does this, past the type of those not of the list.
         self.client
-            .add_event_handler(move |_: AnyGlobalAccountDataEvent, raw: RawEvent| {
+            .add_event_handler(move |raw: Raw<AnyGlobalAccountDataEvent>| {
                 let weak = weak.clone();
                 async move {
                     let Some(active) = weak.upgrade() else {
@@ -380,65 +495,72 @@ impl Active {
                     // The first account data of a fresh sign-in: the sync
                     // that brought it is stored whole, list and all.
                     active.know_blocked_mentions().await;
-                    let Ok(event) = serde_json::from_str::<Value>(raw.get()) else {
-                        return;
-                    };
-                    let Some(event_type) = event.get("type").and_then(Value::as_str) else {
+                    let Some(event_type) = type_of(&raw) else {
                         return;
                     };
                     if !event_type.starts_with(TYPE_PREFIX) {
                         return;
                     }
-                    let Some(content) = event.get("content") else {
+                    let Some(content) = raw.get_field::<Value>("content").ok().flatten() else {
                         return;
                     };
-                    match active.blocked_mentions.apply_sync(event_type, content) {
-                        Ok(Some(next)) => active.publish_blocked_mentions(next),
-                        Ok(None) => {}
-                        Err(conflict_type) => {
+                    match active.blocked_mentions.apply_sync(&event_type, &content) {
+                        Ok(true) => active.publish_blocked_mentions(),
+                        Ok(false) => {}
+                        Err(conflict) => {
                             let active = active.clone();
-                            spawn(async move {
-                                let request = get_global_account_data::v3::Request::new(
-                                    active.user_id.clone(),
-                                    GlobalAccountDataEventType::from(conflict_type.as_str()),
-                                );
-                                match active
-                                    .client
-                                    .send(request)
-                                    .with_request_config(RequestConfig::short_retry())
-                                    .await
-                                {
-                                    Ok(response) => {
-                                        let content = serde_json::from_str::<Value>(
-                                            response.account_data.json().get(),
-                                        )
-                                        .ok();
-                                        if let Some(next) = active
-                                            .blocked_mentions
-                                            .apply_authoritative(&conflict_type, content.as_ref())
-                                        {
-                                            active.publish_blocked_mentions(next);
-                                        }
-                                    }
-                                    Err(error)
-                                        if error
-                                            .as_client_api_error()
-                                            .is_some_and(|e| e.status_code.as_u16() == 404) =>
-                                    {
-                                        if let Some(next) = active
-                                            .blocked_mentions
-                                            .apply_authoritative(&conflict_type, None)
-                                        {
-                                            active.publish_blocked_mentions(next);
-                                        }
-                                    }
-                                    Err(_) => {}
-                                }
-                            });
+                            spawn(async move { active.settle_conflict(conflict).await });
                         }
                     }
                 }
             });
+    }
+
+    /// Asks the homeserver what holds for a key a sync and a write of this
+    /// device disagree on, a few times at growing intervals while it fails;
+    /// after that, what the sync brought holds.
+    async fn settle_conflict(self: Arc<Self>, conflict: Conflict) {
+        let mut backoff = SETTLE_BACKOFF;
+        for attempt in 0..SETTLE_TRIES {
+            if attempt > 0 {
+                matrix_sdk::sleep::sleep(backoff).await;
+                backoff *= 2;
+            }
+            if !self.blocked_mentions.unsettled(&conflict) {
+                return;
+            }
+            let request = get_global_account_data::v3::Request::new(
+                self.user_id.clone(),
+                GlobalAccountDataEventType::from(conflict.event_type.as_str()),
+            );
+            let answer = match self
+                .client
+                .send(request)
+                .with_request_config(RequestConfig::short_retry())
+                .await
+            {
+                Ok(response) => match parse_raw(&conflict.event_type, &response.account_data) {
+                    Some(entry) => Some(entry),
+                    // Malformed: says nothing of anyone; asked again.
+                    None => continue,
+                },
+                Err(error)
+                    if error
+                        .as_client_api_error()
+                        .is_some_and(|e| e.status_code.as_u16() == 404) =>
+                {
+                    None
+                }
+                Err(_) => continue,
+            };
+            if self.blocked_mentions.apply_authoritative(&conflict, answer) {
+                self.publish_blocked_mentions();
+            }
+            return;
+        }
+        if self.blocked_mentions.give_up(&conflict) {
+            self.publish_blocked_mentions();
+        }
     }
 
     /// Once on a fresh sign-in: takes in the list as the store holds it and
@@ -448,21 +570,25 @@ impl Active {
             return;
         }
         let stored = load_stored(&self.client).await;
-        let next = self.blocked_mentions.absorb_stored(stored.users);
+        self.blocked_mentions.absorb_stored(stored.users);
         let mut guard = self.rules_lock.lock().unwrap();
         let current = self.unread_rules.borrow().clone();
         if current.blocked_known() {
             return;
         }
-        self.unread_rules
-            .send_replace(Arc::new(current.with_blocked_mentions(next)));
+        self.unread_rules.send_replace(Arc::new(
+            current.with_blocked_mentions(self.blocked_mentions.current()),
+        ));
         *guard += 1;
     }
 
-    /// Publishes an updated blocked-mentions set into `unread_rules` without
-    /// altering this device's local `UnreadRules`.
-    pub(super) fn publish_blocked_mentions(&self, blocked: Arc<BTreeSet<String>>) {
+    /// Publishes the blocked-mentions set as it is now into `unread_rules`
+    /// without altering this device's local `UnreadRules`. Always the set as
+    /// it is when the rules are locked: a caller that comes late publishes
+    /// nothing older than what went out before it.
+    pub(super) fn publish_blocked_mentions(&self) {
         let mut guard = self.rules_lock.lock().unwrap();
+        let blocked = self.blocked_mentions.current();
         let current = self.unread_rules.borrow().clone();
         if current.blocked_mentions() == &blocked {
             return;
@@ -493,7 +619,8 @@ impl Active {
 
         let _write_guard = self.blocked_mentions.write_lock.lock().await;
 
-        // Preserve any unknown fields already stored on this event.
+        // Preserve any unknown fields already stored on this event: the
+        // store gives its content.
         let mut object = self
             .client
             .account()
@@ -501,15 +628,8 @@ impl Active {
             .await
             .ok()
             .flatten()
-            .and_then(|raw| serde_json::from_str::<Value>(raw.json().get()).ok())
-            .and_then(|value| {
-                value
-                    .get("content")
-                    .and_then(Value::as_object)
-                    .or_else(|| value.as_object())
-                    .cloned()
-            })
-            .unwrap_or_else(Map::new);
+            .and_then(|raw| serde_json::from_str::<Map<String, Value>>(raw.json().get()).ok())
+            .unwrap_or_default();
         object.insert("user_id".to_owned(), Value::String(user_id.to_string()));
         object.insert("blocked".to_owned(), Value::Bool(params.blocked));
         let content_value = Value::Object(object);
@@ -525,12 +645,12 @@ impl Active {
             .await
             .context("saving blocked mentions setting")?;
 
-        let next = self.blocked_mentions.record_confirmed(
+        self.blocked_mentions.record_confirmed(
             event_type.clone(),
             user_id.to_string(),
             params.blocked,
         );
-        self.publish_blocked_mentions(next);
+        self.publish_blocked_mentions();
         let _ = self
             .account_data_written
             .send((None, event_type, content_value));
@@ -627,34 +747,244 @@ mod tests {
     }
 
     #[test]
+    fn a_user_id_that_is_there_but_invalid_says_nothing() {
+        let key = event_type_for("@spammer:example.org");
+        // Not a string: no off by hash, which would clear a real block.
+        for user_id in [
+            json!(5),
+            json!(null),
+            json!({}),
+            json!(["@spammer:example.org"]),
+        ] {
+            assert_eq!(
+                parse_entry(&key, &json!({ "user_id": user_id, "blocked": false })),
+                None,
+                "{user_id}"
+            );
+        }
+    }
+
+    #[test]
+    fn content_is_read_as_the_store_gives_it() {
+        // The SDK gives an event's content: a field of it named `content`
+        // is only an unknown field.
+        let key = event_type_for("@spammer:example.org");
+        let raw: Raw<Value> = Raw::new(&json!({
+            "user_id": "@spammer:example.org", "blocked": true, "content": {},
+        }))
+        .unwrap();
+        assert_eq!(
+            parse_raw(&key, &raw),
+            Some(ParsedEntry::Known {
+                user_id: "@spammer:example.org".to_owned(),
+                blocked: true,
+            })
+        );
+    }
+
+    #[test]
+    fn only_entries_of_the_list_are_parsed() {
+        let key = event_type_for("@spammer:example.org");
+        let ours: Raw<AnyGlobalAccountDataEvent> = Raw::from_json_string(
+            json!({ "type": key, "content": { "user_id": "@spammer:example.org", "blocked": true } })
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            entry_of(&ours).map(|(_, entry)| entry.blocked()),
+            Some(true)
+        );
+        let other: Raw<AnyGlobalAccountDataEvent> = Raw::from_json_string(
+            json!({ "type": "m.direct", "content": { "@a:example.org": ["!r:example.org"] } })
+                .to_string(),
+        )
+        .unwrap();
+        assert_eq!(entry_of(&other), None);
+    }
+
+    fn entry(blocked: bool) -> Value {
+        json!({ "user_id": "@spammer:example.org", "blocked": blocked })
+    }
+
+    #[test]
     fn store_guards_pending_write_against_stale_sync() {
         let store = BlockedMentionsStore::new(BTreeSet::new());
         let key = event_type_for("@spammer:example.org");
         store.record_confirmed(key.clone(), "@spammer:example.org".to_owned(), true);
-        assert!(store.snapshot().contains("@spammer:example.org"));
+        assert!(store.current().contains("@spammer:example.org"));
 
         // An older sync carrying blocked=false does not immediately revert; it
-        // flags a conflict for authoritative GET verification.
-        let res = store.apply_sync(
-            &key,
-            &json!({ "user_id": "@spammer:example.org", "blocked": false }),
-        );
-        assert_eq!(res, Err(key.clone()));
-        assert!(store.snapshot().contains("@spammer:example.org"));
+        // flags a conflict to settle by asking the homeserver.
+        let conflict = store.apply_sync(&key, &entry(false)).unwrap_err();
+        assert_eq!(conflict.event_type, key);
+        assert!(store.current().contains("@spammer:example.org"));
 
-        // Matching echo clears pending cleanly.
-        let res = store.apply_sync(
-            &key,
-            &json!({ "user_id": "@spammer:example.org", "blocked": true }),
-        );
-        assert_eq!(res, Ok(None));
+        // Matching echo clears pending cleanly, and the conflict with it.
+        assert_eq!(store.apply_sync(&key, &entry(true)), Ok(false));
+        assert!(!store.unsettled(&conflict));
 
         // Subsequent remote unblock applies immediately.
-        let res = store.apply_sync(
-            &key,
-            &json!({ "user_id": "@spammer:example.org", "blocked": false }),
+        assert_eq!(store.apply_sync(&key, &entry(false)), Ok(true));
+        assert!(!store.current().contains("@spammer:example.org"));
+    }
+
+    /// An answer read before a later write of this device arrives after it:
+    /// the later write stands.
+    #[test]
+    fn an_answer_older_than_a_later_write_is_dropped() {
+        let store = BlockedMentionsStore::new(BTreeSet::new());
+        let key = event_type_for("@spammer:example.org");
+        let user = "@spammer:example.org".to_owned();
+        store.record_confirmed(key.clone(), user.clone(), true);
+        let conflict = store.apply_sync(&key, &entry(false)).unwrap_err();
+        // Meanwhile: unblocked and blocked again here.
+        store.record_confirmed(key.clone(), user.clone(), false);
+        store.record_confirmed(key.clone(), user.clone(), true);
+        // The answer to the first conflict says unblocked, as it was then.
+        let answer = parse_entry(&key, &entry(false));
+        assert!(!store.apply_authoritative(&conflict, answer));
+        assert!(store.current().contains(&user), "the later block was lost");
+        // Its echo still comes, and settles it.
+        assert_eq!(store.apply_sync(&key, &entry(true)), Ok(false));
+        assert!(store.state.lock().unwrap().pending.is_empty());
+    }
+
+    /// A homeserver that merged two opposite writes sends one echo, the
+    /// other device's; the homeserver cannot be asked: what the sync brought
+    /// holds once asking is given up, and nothing waits for an echo for good.
+    #[test]
+    fn a_conflict_that_cannot_be_asked_about_ends_with_what_the_sync_brought() {
+        let store = BlockedMentionsStore::new(BTreeSet::new());
+        let key = event_type_for("@spammer:example.org");
+        let user = "@spammer:example.org".to_owned();
+        store.record_confirmed(key.clone(), user.clone(), true);
+        let conflict = store.apply_sync(&key, &entry(false)).unwrap_err();
+        assert!(store.unsettled(&conflict));
+        assert!(store.give_up(&conflict));
+        assert!(!store.current().contains(&user));
+        assert!(store.state.lock().unwrap().pending.is_empty());
+        // Later syncs apply as they come.
+        assert_eq!(store.apply_sync(&key, &entry(true)), Ok(true));
+        assert!(store.current().contains(&user));
+    }
+
+    /// The task that settles a conflict asks a few times, then lets the
+    /// sync's value hold, against a homeserver that fails each time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failing_homeserver_never_leaves_a_write_waiting_for_good() {
+        let key = event_type_for("@spammer:example.org");
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let asked = asked.clone();
+            move |request| {
+                (request.method == "GET"
+                    && request
+                        .path
+                        .contains("/account_data/chat.dirac.blocked_mentions.v1."))
+                .then(|| {
+                    asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    (400, json!({ "errcode": "M_UNKNOWN", "error": "not now" }))
+                })
+            }
+        })
+        .await;
+        let user = "@spammer:example.org".to_owned();
+        active
+            .blocked_mentions
+            .record_confirmed(key.clone(), user.clone(), true);
+        active.publish_blocked_mentions();
+        let conflict = active
+            .blocked_mentions
+            .apply_sync(&key, &entry(false))
+            .unwrap_err();
+        active.clone().settle_conflict(conflict).await;
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        assert!(!active.blocked_mentions.current().contains(&user));
+        assert!(!active.rules().is_mention_blocked(&user));
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The rules always get the newest set, whoever publishes last.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_rules_never_go_back_to_an_older_set() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let store = &active.blocked_mentions;
+        let first = "@first:example.org".to_owned();
+        let second = "@second:example.org".to_owned();
+        store.record_confirmed(event_type_for(&first), first.clone(), true);
+        store.record_confirmed(event_type_for(&second), second.clone(), true);
+        // The later change published first; the earlier one's caller after.
+        active.publish_blocked_mentions();
+        active.publish_blocked_mentions();
+        let rules = active.rules();
+        assert!(rules.is_mention_blocked(&first) && rules.is_mention_blocked(&second));
+        assert_eq!(*store.subscribe().borrow().clone(), [first, second].into());
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A push whose small sync did not bring the account's data asks the
+    /// homeserver once and briefly, and a homeserver that does not answer
+    /// leaves the last known setting to decide, well within the push's time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stalled_lookup_ends_within_the_push_s_time() {
+        let sender = matrix_sdk::ruma::user_id!("@writer:example.org");
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|request| {
+            (request.method == "GET"
+                && request
+                    .path
+                    .contains("/account_data/chat.dirac.blocked_mentions.v1."))
+            .then(|| {
+                std::thread::sleep(Duration::from_secs(12));
+                (404, json!({ "errcode": "M_NOT_FOUND", "error": "none" }))
+            })
+        })
+        .await;
+        let started = Instant::now();
+        let push = ForPush {
+            current: false,
+            deadline: started + Duration::from_secs(10),
+        };
+        for last_known in [false, true] {
+            let blocked =
+                blocked_for_push(&active.client, &active.user_id, sender, last_known, push).await;
+            assert_eq!(blocked, last_known);
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "{:?}",
+            started.elapsed()
         );
-        assert!(matches!(res, Ok(Some(set)) if !set.contains("@spammer:example.org")));
-        assert!(!store.snapshot().contains("@spammer:example.org"));
+        let asked = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| {
+                line.starts_with("GET ")
+                    && line.contains("/account_data/chat.dirac.blocked_mentions.v1.")
+            })
+            .count();
+        assert_eq!(asked, 2, "asked once each, without retries");
+        // Nearly out of time: not asked at all.
+        let late = ForPush {
+            current: false,
+            deadline: Instant::now() + Duration::from_secs(1),
+        };
+        assert!(blocked_for_push(&active.client, &active.user_id, sender, true, late).await);
+        assert_eq!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|line| line.starts_with("GET ")
+                    && line.contains("/account_data/chat.dirac.blocked_mentions.v1."))
+                .count(),
+            2
+        );
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -5,7 +5,7 @@
 use dirac_protocol::{
     BackendError, ErrorCode, RawRequestParams,
     notifications::{
-        CanDeliverParams, ListNotificationsParams, ListedNotification, MuteRoomParams,
+        CanDeliverParams, Deliverable, ListNotificationsParams, ListedNotification, MuteRoomParams,
         Notification, NotificationsPage, NotificationsParams, StillUnreadParams,
     },
     timeline::Shield,
@@ -802,16 +802,17 @@ pub(super) async fn notice_with(
 /// now): a room another app muted or a sender whose mentions were blocked
 /// elsewhere holds even while the main sync is stopped.
 ///
-/// `push_fresh_sync`: `None` for the live main-client path; `Some(true)` when
-/// `rules_from` just ran a small sync with account data; `Some(false)` when
-/// the push fell back to fetching the event without a fresh small sync.
+/// `for_push`: `None` for the live main-client path; for a push, whether its
+/// small sync brought the account's data and by when it must be done. Only
+/// where blocking the sender changes what is told is the setting looked up
+/// (`blocked_mentions::blocked_for_push`).
 pub(super) async fn notice_by(
     active: &Active,
     room: &Room,
     event: &TimelineEvent,
     info: Option<&EncryptionInfo>,
     rules_from: &matrix_sdk::Client,
-    push_fresh_sync: Option<bool>,
+    for_push: Option<super::blocked_mentions::ForPush>,
 ) -> Option<Notification> {
     let parsed: Event = event.raw().deserialize_as_unchecked().ok()?;
     // The creation of a room makes it unread, but tells the user nothing.
@@ -844,26 +845,7 @@ pub(super) async fn notice_by(
     {
         return None;
     }
-    let mut rules = active.rules();
-    if let Some(fresh_sync) = push_fresh_sync {
-        let blocked = super::blocked_mentions::is_blocked_in(
-            rules_from,
-            &active.user_id,
-            &parsed.sender,
-            rules.blocked_mentions(),
-            fresh_sync,
-        )
-        .await;
-        if blocked != rules.is_mention_blocked(parsed.sender.as_str()) {
-            let mut set = (**rules.blocked_mentions()).clone();
-            if blocked {
-                set.insert(parsed.sender.to_string());
-            } else {
-                set.remove(parsed.sender.as_str());
-            }
-            rules = Arc::new(rules.with_blocked_mentions(Arc::new(set)));
-        }
-    }
+    let rules = active.rules();
     let name = active.book.matcher.name(room).await;
     let me = Me {
         user_id: &active.user_id,
@@ -910,13 +892,34 @@ pub(super) async fn notice_by(
         direct: room.is_direct().await.unwrap_or(false),
         encrypted: room.encryption_state().is_encrypted(),
     };
-    let effect = matching::effect(
-        &rules,
-        room.room_id(),
-        kind,
-        parsed.sender.as_str(),
-        &traits,
-    );
+    let sender = parsed.sender.as_str();
+    let mut effect = matching::effect(&rules, room.room_id(), kind, sender, &traits);
+    if let Some(push) = for_push {
+        // What it would tell with the sender's setting the other way: only
+        // if that differs is the setting looked up.
+        let known = rules.is_mention_blocked(sender);
+        let mut set = (**rules.blocked_mentions()).clone();
+        if known {
+            set.remove(sender);
+        } else {
+            set.insert(sender.to_owned());
+        }
+        let toggled = rules.with_blocked_mentions(Arc::new(set));
+        let other = matching::effect(&toggled, room.room_id(), kind, sender, &traits);
+        if !told_alike(&effect, &other)
+            && super::blocked_mentions::blocked_for_push(
+                rules_from,
+                &active.user_id,
+                &parsed.sender,
+                known,
+                push,
+            )
+            .await
+                != known
+        {
+            effect = other;
+        }
+    }
     if !effect.notify {
         return None;
     }
@@ -953,6 +956,15 @@ pub(super) async fn notice_by(
         room_name: room_name(room),
         text: String::new(),
     })
+}
+
+/// Whether two effects tell the same: neither notifies, or both do alike.
+fn told_alike(one: &matching::Effect, other: &matching::Effect) -> bool {
+    (!one.notify && !other.notify)
+        || (one.notify == other.notify
+            && one.sound == other.sound
+            && one.ping == other.ping
+            && one.matched == other.matched)
 }
 
 /// The room's name as the SDK computed it, if it did and the room has one.
@@ -1526,26 +1538,21 @@ impl Active {
     }
 
     /// A page can wait for room metadata and then for other tabs before it
-    /// delivers. Check the current membership and receipts at that point.
-    pub(super) async fn can_deliver(&self, params: CanDeliverParams) -> bool {
-        let Ok(room_id) = RoomId::parse(params.room_id) else {
-            return false;
-        };
-        let Ok(event_id) = OwnedEventId::try_from(params.event_id) else {
-            return false;
-        };
-        let Some(room) = self.client.get_room(&room_id) else {
-            return false;
-        };
+    /// delivers. Check the current membership and receipts at that point,
+    /// and what the alert may still say (`Deliverable`).
+    pub(super) async fn can_deliver(&self, params: CanDeliverParams) -> Option<Deliverable> {
+        let room_id = RoomId::parse(params.room_id).ok()?;
+        let event_id = OwnedEventId::try_from(params.event_id).ok()?;
+        let room = self.client.get_room(&room_id)?;
         if room.state() != RoomState::Joined {
-            return false;
+            return None;
         }
         let event = match crate::util::room_event_cache(&room).await {
             Some((cache, _handles)) => cache.find_event(&event_id).await.ok().flatten(),
             None => None,
         };
         if event.as_ref().is_some_and(is_redacted) {
-            return false;
+            return None;
         }
         // Nothing of someone the account ignores, also ignored since the
         // event arrived (on any device). The cache is emptied when the
@@ -1562,21 +1569,23 @@ impl Active {
                 .await
             {
                 // Deleted since, as the homeserver has it now.
-                Ok(event) if is_redacted(&event) => return false,
+                Ok(event) if is_redacted(&event) => return None,
                 Ok(event) => event.sender(),
                 // Not given, or not known now: the cache was emptied, most
                 // likely by a change of the ignore list, and nothing tells
                 // what the banner may show.
-                Err(_) => return false,
+                Err(_) => return None,
             },
         };
+        let mut deliverable = Deliverable::default();
         if let Some(sender) = &sender {
             if self.client.is_user_ignored(sender).await {
-                return false;
+                return None;
             }
             // If the sender's mentions were blocked while this alert waited to
-            // deliver, drop it unless an ordinary message in this room still
-            // notifies (edits never notify as ordinary messages).
+            // deliver, it goes as an ordinary message of this room would,
+            // or not at all where such a message does not notify (edits
+            // never notify as ordinary messages).
             let rules = self.rules();
             if rules.is_mention_blocked(sender.as_str()) {
                 let is_edit = event
@@ -1589,7 +1598,7 @@ impl Active {
                     })
                     .is_some_and(|c| super::unread::edited(&c).is_some());
                 if is_edit {
-                    return false;
+                    return None;
                 }
                 let kind = RoomKind {
                     direct: room.is_direct().await.unwrap_or(false),
@@ -1606,14 +1615,17 @@ impl Active {
                     },
                 );
                 if !ordinary.notify {
-                    return false;
+                    return None;
                 }
+                deliverable.ordinary_sound = Some(ordinary.sound);
             }
         }
         let links = event.as_ref().map(Links::of_event);
-        !notification_id_was_read(&room, &event_id, links.as_ref(), None, DELIVERY_READ_CHUNKS)
-            .await
-            && room.state() == RoomState::Joined
+        let unread =
+            !notification_id_was_read(&room, &event_id, links.as_ref(), None, DELIVERY_READ_CHUNKS)
+                .await
+                && room.state() == RoomState::Joined;
+        unread.then_some(deliverable)
     }
 
     /// A page of the homeserver's record of notifications.
@@ -1953,7 +1965,11 @@ mod tests {
     /// asked.
     #[tokio::test(flavor = "multi_thread")]
     async fn no_banner_for_someone_ignored_meanwhile() {
-        use dirac_protocol::notifications::CanDeliverParams;
+        use std::{collections::BTreeSet, sync::Arc};
+
+        use dirac_protocol::notifications::{
+            CanDeliverParams, Deliverable, MessageLevel, UnreadRules,
+        };
         use matrix_sdk::ruma::{events::GlobalAccountDataEventType, user_id};
 
         const ROOM: &str = "!hall:example.org";
@@ -2026,14 +2042,55 @@ mod tests {
                 event_id: event_id.to_owned(),
             })
         };
-        assert!(!can("$refused").await, "the homeserver no longer gives it");
-        assert!(!can("$given").await, "its sender is ignored");
         assert!(
-            !can("$deleted").await,
+            can("$refused").await.is_none(),
+            "the homeserver no longer gives it"
+        );
+        assert!(can("$given").await.is_none(), "its sender is ignored");
+        assert!(
+            can("$deleted").await.is_none(),
             "deleted since, as the homeserver says"
         );
-        assert!(!can("$unreachable").await, "nothing tells what it may show");
-        assert!(can("$friendly").await, "someone else's is shown");
+        assert!(
+            can("$unreachable").await.is_none(),
+            "nothing tells what it may show"
+        );
+        assert_eq!(
+            can("$friendly").await,
+            Some(Deliverable::default()),
+            "someone else's is shown as it was told"
+        );
+
+        // Its sender's mentions blocked while it waited: it goes as an
+        // ordinary message of the room goes now, with that sound or none,
+        // and not at all where such a message does not notify.
+        let block = |rules: UnreadRules| {
+            let blocked = Arc::new(BTreeSet::from(["@friend:example.org".to_owned()]));
+            active.unread_rules.send_replace(Arc::new(
+                crate::account::unread::Rules::new_with_blocked(rules, blocked),
+            ));
+        };
+        block(UnreadRules::default());
+        assert_eq!(
+            can("$friendly").await,
+            None,
+            "an ordinary message only shows unread"
+        );
+        for (level, sound) in [
+            (MessageLevel::NotifyLoud, true),
+            (MessageLevel::NotifySilent, false),
+        ] {
+            let mut rules = UnreadRules::default();
+            rules.defaults.room = level;
+            block(rules);
+            assert_eq!(
+                can("$friendly").await,
+                Some(Deliverable {
+                    ordinary_sound: Some(sound),
+                }),
+                "{level:?}"
+            );
+        }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

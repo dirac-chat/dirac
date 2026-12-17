@@ -96,6 +96,20 @@ pub struct CanDeliverParams {
     pub event_id: String,
 }
 
+/// What a tab may deliver of a live alert now (`notifications.canDeliver`);
+/// nothing at all is `null`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Deliverable {
+    /// Set when the sender's mentions were blocked since the alert was told:
+    /// it goes out as an ordinary message of its room, without what named
+    /// the user, and with a sound or without, as such a message does there
+    /// now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ordinary_sound: Option<bool>,
+}
+
 /// Which room a window has in front of the user: shown, in focus, and
 /// somebody at it.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

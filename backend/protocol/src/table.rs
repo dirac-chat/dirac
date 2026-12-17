@@ -396,7 +396,7 @@ commands! {
     "notifications.stillUnread" => NotificationsStillUnread(StillUnreadParams) -> Vec<bool>, Account;
     /// Whether a pending alert's room is still joined and the event has
     /// not been read or redacted since sync announced it.
-    "notifications.canDeliver" => NotificationsCanDeliver(CanDeliverParams) -> bool, Account;
+    "notifications.canDeliver" => NotificationsCanDeliver(CanDeliverParams) -> Option<Deliverable>, Account;
     /// The room a window has in front of the user. The window says it when
     /// it changes and every half minute while it holds (it counts for little
     /// longer), and takes it back when it ends. The account's other devices

@@ -20,7 +20,6 @@ import {
 } from '../../utils/desktop';
 import { useSetting } from '../../state/hooks/settings';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
-import { useBlockedMentions } from '../../hooks/useBlockedMentions';
 import { settingsAtom } from '../../state/settings';
 import { useSwitchAccount } from '../../hooks/useSwitchAccount';
 import { useOpenVerification } from '../../hooks/useOpenVerification';
@@ -428,7 +427,6 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
   }, []);
 
   const ignoredUsers = useIgnoredUsers();
-  const blockedMentions = useBlockedMentions();
   const current = {
     shown,
     selectedRoomId,
@@ -437,7 +435,6 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
     notificationSound,
     notify,
     ignoredUsers,
-    blockedMentions,
   };
   const stateRef = useRef(current);
   stateRef.current = current;
@@ -476,14 +473,24 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
         if (!alive()) return;
         // The account may have read the message or left its room while this
         // tab was waiting for room metadata or a delivery claim.
-        if (!(await command('notifications.canDeliver', { roomId, eventId }))) return true;
+        const deliverable = await command('notifications.canDeliver', { roomId, eventId });
+        if (!deliverable) return true;
         const room = rooms.get(roomId);
         if (!alive() || room?.membership !== 'joined') return;
         const now = stateRef.current;
         // Nor from someone the account ignored meanwhile, on any device.
         if (now.ignoredUsers.includes(notification.sender)) return true;
-        // Nor a mention alert queued before the sender's mentions were blocked.
-        if (notification.matched && now.blockedMentions.includes(notification.sender)) return true;
+        // Its sender's mentions blocked since it was told: it goes as an
+        // ordinary message of its room goes now, banner and sound alike.
+        const alert: BackendNotification =
+          deliverable.ordinarySound === undefined
+            ? notification
+            : {
+                ...notification,
+                matched: undefined,
+                highlight: false,
+                sound: deliverable.ordinarySound,
+              };
         if (
           now.shown &&
           document.hasFocus() &&
@@ -497,7 +504,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
           !already.desktopDeliveredAt &&
           !deliveryLedger.hasDesktopDelivered(eventId)
             ? now
-                .notify(notification, room.name, roomAvatarMxc(room, room.isDirect), room.isDirect)
+                .notify(alert, room.name, roomAvatarMxc(room, room.isDirect), room.isDirect)
                 .then((delivered) => {
                   if (!delivered) return false;
                   const at = Date.now();
@@ -511,7 +518,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
                 })
             : undefined;
         const sound =
-          notification.sound &&
+          alert.sound &&
           now.notificationSound &&
           !already.soundDeliveredAt &&
           !deliveryLedger.hasSoundDelivered(eventId)

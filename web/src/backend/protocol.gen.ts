@@ -451,6 +451,19 @@ export type DeletionLook = "underWay" | "deleted" | "open" | "sessionEnded" | "u
 export type DeletionState = "underWay" | "notKnown" | "confirmed" | "onProviderPage";
 
 /**
+ * What a tab may deliver of a live alert now (`notifications.canDeliver`);
+ * nothing at all is `null`.
+ */
+export type Deliverable = {
+/**
+ * Set when the sender's mentions were blocked since the alert was told:
+ * it goes out as an ordinary message of its room, without what named
+ * the user, and with a sound or without, as such a message does there
+ * now.
+ */
+ordinarySound?: boolean, };
+
+/**
  * One device of the account.
  */
 export type Device = { deviceId: string, displayName?: string,
@@ -3791,7 +3804,7 @@ export interface Commands {
   'rooms.markRead': { params: MarkRoomsReadParams; result: Array<string> };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
   'notifications.stillUnread': { params: StillUnreadParams; result: Array<boolean> };
-  'notifications.canDeliver': { params: CanDeliverParams; result: boolean };
+  'notifications.canDeliver': { params: CanDeliverParams; result: Deliverable | null };
   'notifications.inFront': { params: InFrontParams; result: null };
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };

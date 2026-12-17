@@ -78,6 +78,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
+    blocked_mentions::ForPush,
     ledger::{Judged, held_notification_was_read, notification_id_was_read, notification_judged},
     notification_text::message_text,
     notifications::{
@@ -292,6 +293,9 @@ pub(crate) struct Pushes {
     /// The client that checks what was read of what was told
     /// (`checking_client`), made for the first check.
     checking: tokio::sync::OnceCell<Arc<NotificationClient>>,
+    /// The global account data the notification client's small syncs
+    /// brought (`fetch_fresh`).
+    data_seen: DataSeen,
     /// The pushes under way, in the order they were handed over.
     order: Arc<Order>,
     read_elsewhere: broadcast::Sender<ReadElsewhere>,
@@ -354,6 +358,37 @@ pub(crate) struct Pushes {
 /// How many invitations told by a push are kept to tell again.
 const INVITES_KEPT: usize = 64;
 
+/// Counts the global account-data events the notification client's small
+/// syncs brought, from the first fetch that gave a room of its (the only way
+/// to its client) on.
+#[derive(Default)]
+struct DataSeen {
+    count: Arc<AtomicU64>,
+    watched: std::sync::OnceLock<()>,
+}
+
+impl DataSeen {
+    /// Counts from now on what `client`'s syncs bring, once.
+    fn watch(&self, client: &matrix_sdk::Client) {
+        self.watched.get_or_init(|| {
+            let count = self.count.clone();
+            client.add_event_handler(
+                move |_: Raw<matrix_sdk::ruma::events::AnyGlobalAccountDataEvent>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    async {}
+                },
+            );
+        });
+    }
+
+    /// The count so far, once counted.
+    fn mark(&self) -> Option<u64> {
+        self.watched
+            .get()
+            .map(|()| self.count.load(Ordering::SeqCst))
+    }
+}
+
 /// A subscriber that acknowledges, for as long as it is held.
 pub(crate) struct Acknowledger(Arc<AtomicUsize>);
 
@@ -370,6 +405,7 @@ impl Pushes {
             slot,
             client: Default::default(),
             checking: Default::default(),
+            data_seen: Default::default(),
             order: Default::default(),
             // A clear can take down an event in each room it leaves.
             read_elsewhere: broadcast::channel(256).0,
@@ -1067,6 +1103,10 @@ enum Fresh {
         /// The room as the notification client's small sync has it now:
         /// the account's receipts and marker there.
         fresh: Option<Room>,
+        /// This fetch's small sync brought the account's global data: what
+        /// `fresh`'s client holds of it is as it is now. A room the
+        /// notification client kept from an earlier push says nothing of it.
+        current: bool,
     },
     Redacted,
     /// From someone ignored.
@@ -1270,7 +1310,7 @@ impl Active {
         let event = event_id.clone();
         // The push keeps its place until the fetch ends.
         self.tasks.spawn_tracked(async move {
-            let _ = sender.send(active.fetch_pushed(&room, &event, &place).await);
+            let _ = sender.send(active.fetch_pushed(&room, &event, &place, deadline).await);
             drop(place);
             // After it, so that it holds up nothing.
             active.tidy().await;
@@ -1414,7 +1454,9 @@ impl Active {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let replayed = match self.invitation_again(id).await {
             Some(replayed) => Ok(replayed),
-            None => matrix_sdk::timeout::timeout(self.replay(id, &room_id), remaining).await,
+            None => {
+                matrix_sdk::timeout::timeout(self.replay(id, &room_id, deadline), remaining).await
+            }
         };
         match replayed {
             Ok(Ok(Replayed::Told)) => Some(self.acknowledged(id, deadline).await),
@@ -1440,6 +1482,7 @@ impl Active {
         &self,
         id: &OwnedEventId,
         room_id: &OwnedRoomId,
+        deadline: Instant,
     ) -> Result<Replayed, PushOutcome> {
         let known = self.client.get_room(room_id);
         let cache = match &known {
@@ -1452,13 +1495,14 @@ impl Active {
             return Ok(Replayed::Withdraw);
         }
         // One at a time with the fetches and clears.
-        let (raw, info, room, fresh) = match self.fetch_fresh(room_id, id).await {
+        let (raw, info, room, fresh, current) = match self.fetch_fresh(room_id, id).await {
             Fresh::Event {
                 raw,
                 info,
                 room,
                 fresh,
-            } => (raw, info, room, fresh),
+                current,
+            } => (raw, info, room, fresh, current),
             // Written down first, as for a first push: what told it is
             // gone once this retry is settled.
             Fresh::Redacted => {
@@ -1518,7 +1562,7 @@ impl Active {
                 &event,
                 info.as_deref(),
                 &rules_from,
-                Some(fresh.is_some()),
+                Some(ForPush { current, deadline }),
             )
             .await
             .map(|now| (now, true))
@@ -2322,6 +2366,7 @@ impl Active {
         room_id: &OwnedRoomId,
         event_id: &OwnedEventId,
         place: &Place,
+        deadline: Instant,
     ) -> Fetched {
         let read_by = Instant::now() + READ_WAIT;
         // Told by the sync, or an earlier push, while this one waited.
@@ -2332,13 +2377,14 @@ impl Active {
         // Judged and told in the order the pushes of the room were handed
         // over: after those before it, which fetched at the same time.
         place.turn(None).await;
-        let (raw, info, room, fresh) = match fresh {
+        let (raw, info, room, fresh, current) = match fresh {
             Fresh::Event {
                 raw,
                 info,
                 room,
                 fresh,
-            } => (raw, info, room, fresh),
+                current,
+            } => (raw, info, room, fresh, current),
             Fresh::Redacted => {
                 self.told.lock().unwrap().redacted.insert(event_id.clone());
                 // What was told of its edits goes with it.
@@ -2420,7 +2466,7 @@ impl Active {
             &event,
             info.as_deref(),
             &rules_from,
-            Some(fresh.is_some()),
+            Some(ForPush { current, deadline }),
         )
         .await
         {
@@ -2525,6 +2571,10 @@ impl Active {
             Ok(client) => client,
             Err(outcome) => return Fresh::Failed(outcome),
         };
+        // Whether this fetch's small sync brings the account's data: a room
+        // it did not have, or account data counted meanwhile.
+        let had_room = client.get_room(room_id).is_some();
+        let seen = self.pushes.data_seen.mark();
         let fetched = match client.get_notification(room_id, event_id).await {
             Ok(NotificationStatus::Event(item)) => match item.raw_event {
                 RawNotificationEvent::Timeline(raw) => Some((raw, item.encryption_info)),
@@ -2581,11 +2631,21 @@ impl Active {
         let Some(room) = room_of(self, &client, room_id) else {
             return Fresh::Failed(failed(ErrorCode::NotFound, "the room is not known"));
         };
+        let fresh = client.get_room(room_id);
+        if let Some(fresh) = &fresh {
+            self.pushes.data_seen.watch(&fresh.client());
+        }
+        let current = fresh.is_some()
+            && (!had_room
+                || seen.is_some_and(|seen| {
+                    self.pushes.data_seen.mark().is_some_and(|now| now > seen)
+                }));
         Fresh::Event {
             raw,
             info,
             room,
-            fresh: client.get_room(room_id),
+            fresh,
+            current,
         }
     }
 
@@ -2929,6 +2989,8 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> Reread {
     }
     // Fetched again, never decrypted from what was kept: what the event is
     // now (redacted, say) decides.
+    // The lookup of a blocked sender's setting ends within the same time.
+    let fetched_by = Instant::now() + REFETCH_PATIENCE;
     let fetch = active.fetch_fresh(&kept.room_id, &kept.event_id);
     let fetched = matrix_sdk::timeout::timeout(fetch, REFETCH_PATIENCE).await;
     let take_down = || {
@@ -2940,13 +3002,20 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> Reread {
         }
         Reread::Settled
     };
-    let (event, info, room, fresh) = match fetched {
+    let (event, info, room, fresh, current) = match fetched {
         Ok(Fresh::Event {
             raw,
             info,
             room,
             fresh,
-        }) => (TimelineEvent::from_plaintext(raw), info, room, fresh),
+            current,
+        }) => (
+            TimelineEvent::from_plaintext(raw),
+            info,
+            room,
+            fresh,
+            current,
+        ),
         // Taken back meanwhile, its sender ignored, or gone: nothing is
         // told of it, whatever its key. A deletion is written down first,
         // or the event is tried again later.
@@ -2993,7 +3062,10 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> Reread {
         &event,
         info.as_deref(),
         &rules_from,
-        Some(fresh.is_some()),
+        Some(ForPush {
+            current,
+            deadline: fetched_by,
+        }),
     )
     .await
     {
@@ -3027,7 +3099,8 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> Reread {
                     if acked || !pushes.acknowledged_by_anyone() {
                         return Reread::Settled;
                     }
-                    match active.replay(&kept.event_id, &kept.room_id).await {
+                    let by = Instant::now() + REFETCH_PATIENCE;
+                    match active.replay(&kept.event_id, &kept.room_id, by).await {
                         Ok(Replayed::Told) => Reread::Told,
                         Ok(Replayed::Nothing) => Reread::Settled,
                         Ok(Replayed::Withdraw) => take_down(),
@@ -4893,6 +4966,221 @@ mod tests {
             Some(PushOutcome::Nothing)
         );
         assert!(std::fs::read_to_string(&file).unwrap().contains("$acked"));
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Acknowledges every notification told, as a notifier does, and keeps
+    /// them for the test.
+    fn notifier(active: &Arc<Active>) -> (Acknowledger, Arc<Mutex<Vec<Notification>>>) {
+        let notifier = active.pushes.acknowledger();
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let mut feed = active.notifications.subscribe();
+        let (kept, active) = (told.clone(), active.clone());
+        tokio::spawn(async move {
+            while let Ok(notification) = feed.recv().await {
+                active.pushes.ack(AckParams {
+                    event_ids: vec![notification.event_id.clone()],
+                    read_elsewhere: Vec::new(),
+                });
+                kept.lock().unwrap().push(notification);
+            }
+        });
+        (notifier, told)
+    }
+
+    fn pushed(room_id: &str, event_id: &str) -> crate::push::Push {
+        crate::push::Push {
+            tag: "test".to_owned(),
+            room_id: Some(room_id.to_owned()),
+            event_id: Some(event_id.to_owned()),
+            unread: None,
+            high_priority: false,
+        }
+    }
+
+    const BLOCK_ROOM: &str = "!hall:example.org";
+    const BLOCK_WRITER: &str = "@writer:example.org";
+
+    fn pushed_message(id: &str, mention: bool) -> serde_json::Value {
+        let mut content = json!({ "msgtype": "m.text", "body": "hello there" });
+        if mention {
+            content["m.mentions"] = json!({ "user_ids": ["@me:example.org"] });
+        }
+        json!({
+            "type": "m.room.message", "event_id": id, "room_id": BLOCK_ROOM,
+            "sender": BLOCK_WRITER, "origin_server_ts": 2, "content": content,
+        })
+    }
+
+    fn account_data_asked(log: &crate::account::fake::Log) -> usize {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|line| {
+                line.starts_with("GET ")
+                    && line.contains("/account_data/chat.dirac.blocked_mentions.v1.")
+            })
+            .count()
+    }
+
+    /// With the app closed and the push's small sync failing: an ordinary
+    /// message asks nothing about the sender's setting, and a mention asks
+    /// once, briefly; a homeserver that never answers leaves the setting
+    /// last known to decide, and the push is told within its time.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stalled_setting_never_holds_up_a_push() {
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": BLOCK_ROOM })))
+            } else if path.ends_with("/sync") {
+                Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
+            } else if received.method == "GET" && path.contains("/context/") {
+                let id = path.rsplit('/').next().unwrap().replace("%24", "$");
+                Some((
+                    200,
+                    json!({
+                        "event": pushed_message(&id, id.contains("mention")),
+                        "events_before": [], "events_after": [], "state": [],
+                    }),
+                ))
+            } else if received.method == "GET" && path.contains("/event/") {
+                let id = path.rsplit('/').next().unwrap().replace("%24", "$");
+                Some((200, pushed_message(&id, id.contains("mention"))))
+            } else if received.method == "GET"
+                && path.contains("/account_data/chat.dirac.blocked_mentions.v1.")
+            {
+                std::thread::sleep(Duration::from_secs(12));
+                Some((404, json!({ "errcode": "M_NOT_FOUND", "error": "none" })))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room_id = room_id!("!hall:example.org");
+        active.client.join_room_by_id(room_id).await.unwrap();
+        let (_notifier, told) = notifier(&active);
+
+        let outcome = active
+            .handle_push(
+                &pushed(BLOCK_ROOM, "$plain"),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
+        assert_eq!(outcome, PushOutcome::Nothing);
+        assert_eq!(account_data_asked(&log), 0, "asked for an ordinary message");
+
+        let started = Instant::now();
+        let outcome = active
+            .handle_push(
+                &pushed(BLOCK_ROOM, "$mention"),
+                started + Duration::from_secs(10),
+            )
+            .await;
+        assert_eq!(outcome, PushOutcome::Notified, "{:?}", started.elapsed());
+        assert!(started.elapsed() < Duration::from_secs(9));
+        assert_eq!(account_data_asked(&log), 1, "asked once, without retries");
+        let told = told.lock().unwrap().clone();
+        assert_eq!(told.len(), 1);
+        assert!(
+            told[0].matched.is_some(),
+            "told as a mention: {:?}",
+            told[0]
+        );
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A push whose small sync fails, in a room the notification client
+    /// kept from an earlier push: the setting that push brought is not
+    /// taken for the account's now. Blocked on another device meanwhile,
+    /// the sender's mention is told as an ordinary message (here: not).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_small_sync_does_not_go_by_an_earlier_push_s_data() {
+        use std::sync::atomic::AtomicBool;
+        let key = super::super::blocked_mentions::event_type_for(BLOCK_WRITER);
+        let sync_fails = Arc::new(AtomicBool::new(false));
+        let blocked = Arc::new(AtomicBool::new(false));
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in({
+            let (sync_fails, blocked) = (sync_fails.clone(), blocked.clone());
+            move |received| {
+                let path = received.path.as_str();
+                let entry = json!({ "user_id": BLOCK_WRITER, "blocked": blocked.load(Ordering::SeqCst) });
+                if received.method == "POST" && path.contains("/join") {
+                    Some((200, json!({ "room_id": BLOCK_ROOM })))
+                } else if path.ends_with("/sync") && received.body["conn_id"] == "notifications" {
+                    if sync_fails.load(Ordering::SeqCst) {
+                        return Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })));
+                    }
+                    Some((
+                        200,
+                        json!({
+                            "pos": "1",
+                            "rooms": { BLOCK_ROOM: { "initial": true, "timeline": [pushed_message("$first", true)] } },
+                            "extensions": { "account_data": { "global": [
+                                { "type": key, "content": entry },
+                            ] } },
+                        }),
+                    ))
+                } else if path.ends_with("/sync") {
+                    Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
+                } else if received.method == "GET" && path.contains("/context/") {
+                    let id = path.rsplit('/').next().unwrap().replace("%24", "$");
+                    Some((
+                        200,
+                        json!({
+                            "event": pushed_message(&id, true),
+                            "events_before": [], "events_after": [], "state": [],
+                        }),
+                    ))
+                } else if received.method == "GET" && path.contains("/event/") {
+                    let id = path.rsplit('/').next().unwrap().replace("%24", "$");
+                    Some((200, pushed_message(&id, true)))
+                } else if received.method == "GET" && path.contains("/account_data/chat.dirac.blocked_mentions.v1.") {
+                    Some((200, entry))
+                } else {
+                    None
+                }
+            }
+        })
+        .await;
+        let room_id = room_id!("!hall:example.org");
+        active.client.join_room_by_id(room_id).await.unwrap();
+        let (_notifier, told) = notifier(&active);
+
+        // Allowed, as the small sync brings it: told as a mention, without
+        // asking.
+        let outcome = active
+            .handle_push(
+                &pushed(BLOCK_ROOM, "$first"),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
+        assert_eq!(outcome, PushOutcome::Notified);
+        assert_eq!(account_data_asked(&log), 0, "the small sync said it");
+
+        // Blocked on another device; this push's small sync fails.
+        blocked.store(true, Ordering::SeqCst);
+        sync_fails.store(true, Ordering::SeqCst);
+        let outcome = active
+            .handle_push(
+                &pushed(BLOCK_ROOM, "$second"),
+                Instant::now() + Duration::from_secs(10),
+            )
+            .await;
+        assert_eq!(
+            outcome,
+            PushOutcome::Nothing,
+            "told: {:?}",
+            told.lock().unwrap()
+        );
+        assert_eq!(account_data_asked(&log), 1);
+        assert_eq!(told.lock().unwrap().len(), 1);
 
         account.shutdown().await;
         drop((account, active));
