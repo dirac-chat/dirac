@@ -75,6 +75,7 @@ mod spaces;
 mod stall;
 mod threads;
 mod timeline;
+mod typers;
 mod typing;
 mod uia;
 mod unread;
@@ -412,7 +413,7 @@ pub(crate) struct Active {
     /// The `threads` streams that run.
     pub thread_listings: threads::Listings,
     /// Who is typing in each room, as the sync last said.
-    pub typing_now: room::TypingNow,
+    pub typing_now: typers::TypingNow,
     /// Who owns this device's call membership in each room.
     pub memberships: Arc<membership::Memberships>,
     /// The calls that ring the account.

@@ -14,6 +14,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room opened, or open when the page was reloaded, no longer shows only its newest message under gray placeholders until you go to another room and back: its earlier messages load by themselves again.
 - Dirac uses significantly less memory on desktop and Android by fixing retained video, audio, PDF, upload, and image-decoder buffers, deferring off-screen media and YouTube embeds until needed, tightening database and media caches, and trimming memory when hidden or backgrounded.
 - Smaller desktop, Android, and web builds with faster initial page load.
+- Someone who types for a while no longer disappears from the room and the room list after five seconds: they are shown for as long as their homeserver says they are typing, go at once when their message arrives, and in the room stay a moment after they stop so the line does not vanish just before their message. Drop Typing Status keeps them hidden until they start typing anew.
 
 ## [v2.0.0-alpha.9] - 2026-12-17
 

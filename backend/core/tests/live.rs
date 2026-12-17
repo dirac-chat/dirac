@@ -15442,7 +15442,7 @@ async fn streams_opened_again_keep_what_they_showed() {
     .await;
     let typing = ui.subscribe::<p::Typing>(Some(&grace), room()).await;
     ui.wait(typing, "Frank typing", |r| {
-        (r.value == json!([frank])).then_some(())
+        (r.value["typing"] == json!([frank])).then_some(())
     })
     .await;
 
@@ -15480,7 +15480,7 @@ async fn streams_opened_again_keep_what_they_showed() {
     .await;
     // Who is typing, as the sync last said, at once.
     let typing = ui.subscribe::<p::Typing>(Some(&grace), room()).await;
-    assert_eq!(ui.replica(typing).value, json!([frank]));
+    assert_eq!(ui.replica(typing).value["typing"], json!([frank]));
     assert_eq!(ui.replica(typing).partials, 0);
     ui.request::<p::RoomSetTyping>(
         Some(&frank),
@@ -17639,33 +17639,145 @@ async fn typing_shows_for_every_room() {
     })
     .await;
 
-    // Someone whose "stopped typing" never comes is not shown for good: they
-    // go a few seconds after they started, although the homeserver still
-    // has them typing for half a minute.
-    ui.request::<p::RawRequest>(
-        Some(&max),
-        RawRequestParams {
-            method: "PUT".to_owned(),
-            path: format!("/_matrix/client/v3/rooms/{room_id}/typing/{max}"),
-            query: None,
-            body: Some(json!({ "typing": true, "timeout": 30_000 })),
-        },
-    )
-    .await;
+    // Someone who goes on typing stays shown for as long as the homeserver
+    // names them, in the room and in its row: their client renews a notice
+    // of 30 seconds every 15, which Synapse answers with no event at all.
+    let raw_typing = |typing: bool| RawRequestParams {
+        method: "PUT".to_owned(),
+        path: format!("/_matrix/client/v3/rooms/{room_id}/typing/{max}"),
+        query: None,
+        body: Some(if typing {
+            json!({ "typing": true, "timeout": 30_000 })
+        } else {
+            json!({ "typing": false })
+        }),
+    };
+    let in_room = ui
+        .subscribe::<p::Typing>(
+            Some(&lena),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    let shown_in = |r: &Replica, typing: &[&str], stopped: &[&str]| {
+        r.value == json!({ "typing": typing, "stopped": stopped })
+    };
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
     ui.wait(typing, "the other member typing again", |r| {
         r.keyed.get(&room_id).map(|_| ())
     })
     .await;
+    ui.wait(in_room, "the other member typing in the room", |r| {
+        shown_in(r, &[&max], &[]).then_some(())
+    })
+    .await;
     let shown = std::time::Instant::now();
-    ui.wait(typing, "the typing to expire", |r| {
+    for renewal in 1..=3u32 {
+        let lost = ui
+            .done_within(
+                (std::time::Duration::from_secs(15) * renewal).saturating_sub(shown.elapsed()),
+                "the typing to stay",
+                |ui| {
+                    let row = ui.replica(typing).keyed.contains_key(&room_id);
+                    let room = shown_in(ui.replica(in_room), &[&max], &[]);
+                    (!row || !room).then_some((row, room))
+                },
+            )
+            .await;
+        assert_eq!(lost, None, "lost after {:?} (row, room)", shown.elapsed());
+        if renewal < 3 {
+            ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+                .await;
+        }
+    }
+    assert!(shown.elapsed() > std::time::Duration::from_secs(44));
+
+    // Stopped: the row lets go at once, the room holds them for a moment.
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
+        .await;
+    ui.wait(in_room, "the room holding the stopped typer", |r| {
+        shown_in(r, &[], &[&max]).then_some(())
+    })
+    .await;
+    let stopped = std::time::Instant::now();
+    ui.wait(typing, "the row letting go", |r| {
         (!r.keyed.contains_key(&room_id)).then_some(())
     })
     .await;
+    // Typing again within that moment makes them typing again.
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    ui.wait(in_room, "typing again", |r| {
+        shown_in(r, &[&max], &[]).then_some(())
+    })
+    .await;
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
+        .await;
+    ui.wait(in_room, "the room holding the stopped typer again", |r| {
+        shown_in(r, &[], &[&max]).then_some(())
+    })
+    .await;
+    let stopped_again = std::time::Instant::now();
+    ui.wait(in_room, "the room letting go", |r| {
+        shown_in(r, &[], &[]).then_some(())
+    })
+    .await;
     assert!(
-        shown.elapsed() < std::time::Duration::from_secs(15),
-        "shown for {:?}",
-        shown.elapsed()
+        stopped_again.elapsed() > std::time::Duration::from_secs(4)
+            && stopped.elapsed() < std::time::Duration::from_secs(20),
+        "held for {:?}",
+        stopped_again.elapsed()
     );
+
+    // A message ends the typing at once in both, with no stop sent; the
+    // stop that follows it does not show them again.
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    ui.wait(typing, "typing before the message", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.wait(in_room, "typing in the room before the message", |r| {
+        shown_in(r, &[&max], &[]).then_some(())
+    })
+    .await;
+    let sent = std::time::Instant::now();
+    ui.request::<p::TimelineSend>(
+        Some(&max),
+        SendParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: true,
+            content: json!({ "msgtype": "m.text", "body": "done" }),
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    ui.wait(typing, "the row ended by the message", |r| {
+        (!r.keyed.contains_key(&room_id)).then_some(())
+    })
+    .await;
+    ui.wait(in_room, "the room ended by the message", |r| {
+        shown_in(r, &[], &[]).then_some(())
+    })
+    .await;
+    assert!(
+        sent.elapsed() < std::time::Duration::from_secs(10),
+        "ended after {:?}",
+        sent.elapsed()
+    );
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
+        .await;
+    let again = ui
+        .done_within(std::time::Duration::from_secs(3), "shown again", |ui| {
+            (!shown_in(ui.replica(in_room), &[], &[])).then_some(())
+        })
+        .await;
+    assert_eq!(again, None, "{:?}", ui.replica(in_room).value);
     ui.request::<p::RoomSetTyping>(Some(&lena), set_typing(false))
         .await;
 

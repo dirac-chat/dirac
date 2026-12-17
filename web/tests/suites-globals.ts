@@ -98,6 +98,8 @@ declare global {
     sendTxnIds: (string | undefined)[];
     sendMethods: string[];
     typingRequests: { at: number; typing: boolean }[];
+    typingSamples: { at: number; room: boolean; row: boolean }[];
+    typingSampler: ReturnType<typeof setInterval>;
     holdRoomVia: any;
     logout: any;
     lookedUp: any;

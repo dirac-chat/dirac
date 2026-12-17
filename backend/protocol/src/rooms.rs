@@ -669,6 +669,19 @@ pub struct TypingParams {
     pub typing: bool,
 }
 
+/// Who a room shows typing, without the account itself.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TypingShown {
+    /// Named by the homeserver's latest typing notice, less those a message
+    /// of theirs ended since.
+    pub typing: Vec<String>,
+    /// No longer named, still shown for a moment so that the line does not
+    /// vanish just before their message arrives.
+    pub stopped: Vec<String>,
+}
+
 /// The users typing in one room, without the account itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]

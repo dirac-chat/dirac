@@ -3777,6 +3777,7 @@ impl Inner {
             .build()
             .await
             .context("setting up sync")?;
+        let sync = Arc::new(sync);
         let room_list = sync
             .room_list_service()
             .all_rooms()
@@ -3808,7 +3809,7 @@ impl Inner {
         ));
         let active = Arc::new(Active {
             client: client.clone(),
-            sync: Arc::new(sync),
+            sync: sync.clone(),
             room_list,
             user_id: user_id.clone(),
             sign_in: sign_in.clone(),
@@ -3864,7 +3865,7 @@ impl Inner {
             calls: Default::default(),
             kept_threads: Default::default(),
             thread_listings: Default::default(),
-            typing_now: super::room::TypingNow::listen(&client, user_id.clone()),
+            typing_now: super::typers::TypingNow::listen(&client, user_id.clone(), &sync),
             memberships: Arc::new(super::membership::Memberships::new(
                 super::membership::Record::new(
                     self.host.clone(),

@@ -11,7 +11,8 @@ use dirac_protocol::{
         GetStateParams, GetStatesParams, HistoryShare, InviteResult, JoinParams,
         ListAccountDataParams, Member, MemberActionParams, MemberParams, RoomDetails, RoomIdResult,
         RoomParams, RoomStateEvent, RoomStateParams, RoomStates, RoomTyping, RowRule,
-        SetAccountDataParams, SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
+        SetAccountDataParams, SetStateParams, TypingParams, TypingShown, UserParams, UserRooms,
+        UsersParams,
     },
 };
 use futures_util::StreamExt;
@@ -30,7 +31,6 @@ use matrix_sdk::{
             GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
             fully_read::FullyReadEventContent,
             room::{member::MembershipState, power_levels::UserPowerLevel},
-            typing::SyncTypingEvent,
         },
         room_version_rules::RoomVersionRules,
         serde::Raw,
@@ -290,8 +290,6 @@ const STATE_REFETCH_AFTER_MS: u64 = 30_000;
 /// How long what the homeserver said about a room's state is used without
 /// asking again.
 const STATE_CACHE_MS: u64 = 60_000;
-/// How long someone is shown as typing in a room's row after they started.
-const TYPING_SHOWN_FOR_MS: u64 = 5_000;
 /// How long a `roomState` stream waits before it asks the homeserver again
 /// for state it could not get, after each failure in a row.
 const STATE_RETRY_MS: &[u64] = &[2_000, 5_000, 15_000, 30_000, 60_000];
@@ -301,73 +299,10 @@ fn state_retry_at(now: u64, failures: usize) -> u64 {
     now + STATE_RETRY_MS[failures.min(STATE_RETRY_MS.len() - 1)]
 }
 
-/// How long what the sync last said of who is typing in a room counts as
-/// known: a room that left the sync's window hears no more of it.
-const TYPING_KNOWN_FOR_MS: u64 = 30_000;
-
-/// Who is typing in a room, each with when this run first saw them typing,
-/// and when the sync last said.
-type TypingOf = (Vec<(String, u64)>, u64);
-
-/// Who the sync last said is typing in each room, without the account
-/// itself: what a typing stream starts from. A room the sync said nothing
-/// of in this run is not there.
-pub(crate) struct TypingNow {
-    rooms: Arc<std::sync::Mutex<HashMap<OwnedRoomId, TypingOf>>>,
-    _guard: matrix_sdk::event_handler::EventHandlerDropGuard,
-}
-
-impl TypingNow {
-    /// Follows the typing the sync brings for as long as it is kept.
-    pub(crate) fn listen(client: &Client, own_user_id: OwnedUserId) -> Self {
-        let rooms: Arc<std::sync::Mutex<HashMap<OwnedRoomId, TypingOf>>> = Default::default();
-        let held = rooms.clone();
-        let handle = client.add_event_handler(move |event: SyncTypingEvent, room: Room| {
-            let held = held.clone();
-            let own_user_id = own_user_id.clone();
-            async move {
-                let at = u64::from(MilliSecondsSinceUnixEpoch::now().0);
-                let users: Vec<String> = event
-                    .content
-                    .user_ids
-                    .into_iter()
-                    .filter(|user_id| *user_id != own_user_id)
-                    .map(|user_id| user_id.to_string())
-                    .collect();
-                let mut rooms = held.lock().unwrap();
-                let (typing, said) = rooms.entry(room.room_id().to_owned()).or_default();
-                *said = at;
-                typing.retain(|(user_id, _)| users.contains(user_id));
-                for user_id in users {
-                    if !typing.iter().any(|(known, _)| *known == user_id) {
-                        typing.push((user_id, at));
-                    }
-                }
-            }
-        });
-        Self {
-            rooms,
-            _guard: client.event_handler_drop_guard(handle),
-        }
-    }
-
-    /// Who is typing in a room, if the sync said so lately: someone said
-    /// to be typing long ago may have stopped unheard.
-    fn of(&self, room_id: &RoomId) -> Option<Vec<(String, u64)>> {
-        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
-        let rooms = self.rooms.lock().unwrap();
-        let (typing, said) = rooms.get(room_id)?;
-        (typing.is_empty() || now.saturating_sub(*said) < TYPING_KNOWN_FOR_MS)
-            .then(|| typing.clone())
-    }
-
-    fn all(&self) -> Vec<(OwnedRoomId, Vec<(String, u64)>)> {
-        self.rooms
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(room_id, (typing, _))| (room_id.clone(), typing.clone()))
-            .collect()
+fn typing_shown(shown: &super::typers::Shown) -> TypingShown {
+    TypingShown {
+        typing: shown.typing.clone(),
+        stopped: shown.stopped.clone(),
     }
 }
 
@@ -1041,118 +976,39 @@ impl Active {
 
     pub(super) async fn typing_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
         let room = self.room(&params.room_id)?;
-        let (_guard, mut typing) = room.subscribe_to_typing_notifications();
-        // Who is typing now, as the sync last said; partial while it has
-        // said nothing of the room in this run, so the UI keeps what it
-        // shows until it does.
-        match self.typing_now.of(room.room_id()) {
-            Some(users) => emitter.snap(
-                &users
-                    .into_iter()
-                    .map(|(user_id, _)| user_id)
-                    .collect::<Vec<_>>(),
-            ),
-            None => emitter.snap_partial(&Vec::<String>::new()),
+        let room_id = room.room_id().as_str();
+        let mut changed = self.typing_now.subscribe();
+        // Partial while the sync has said nothing of the room in this run,
+        // so the UI keeps what it shows until it does.
+        let mut shown = self.typing_now.shown(room_id);
+        match &shown {
+            Some(now) => emitter.snap(&typing_shown(now)),
+            None => emitter.snap_partial(&TypingShown::default()),
         }
-        loop {
-            match typing.recv().await {
-                Ok(users) => {
-                    emitter.snap(&users.iter().map(|u| u.to_string()).collect::<Vec<_>>());
-                }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => return Ok(()),
+        while changed.changed().await.is_ok() {
+            let now = self.typing_now.shown(room_id);
+            if let Some(now) = now.filter(|now| shown.as_ref() != Some(now)) {
+                emitter.snap(&typing_shown(&now));
+                shown = Some(now);
             }
         }
+        Ok(())
     }
 
     pub(super) async fn typing_rooms_stream(&self, emitter: &Emitter) -> Result<()> {
-        let (sender, mut typing) = mpsc::unbounded_channel();
-        let own_user_id = self.user_id.clone();
-        let handle = self
-            .client
-            .add_event_handler(move |event: SyncTypingEvent, room: Room| {
-                let sender = sender.clone();
-                let own_user_id = own_user_id.clone();
-                async move {
-                    let user_ids: Vec<String> = event
-                        .content
-                        .user_ids
-                        .into_iter()
-                        .filter(|user_id| *user_id != own_user_id)
-                        .map(|user_id| user_id.to_string())
-                        .collect();
-                    // Fails only once the stream is gone.
-                    let _ = sender.send((room.room_id().to_string(), user_ids));
-                }
-            });
-        let _guard = self.client.event_handler_drop_guard(handle);
-        // Who is typing in each room, with when they started. Someone is shown
-        // for a few seconds after they start, even if the event that says
-        // they stopped never comes (a room that left the sliding sync window,
-        // a sync that restarted).
-        // It starts from who the sync last said is typing, with when they
-        // started, so a stream opened again shows what the last one did.
-        let now = || u64::from(MilliSecondsSinceUnixEpoch::now().0);
-        let at = now();
-        let mut rooms: HashMap<String, Vec<(String, u64)>> = self
-            .typing_now
-            .all()
-            .into_iter()
-            .map(|(room_id, mut typing)| {
-                typing.retain(|(_, started)| started + TYPING_SHOWN_FOR_MS > at);
-                (room_id.to_string(), typing)
-            })
-            .filter(|(_, typing)| !typing.is_empty())
-            .collect();
+        let mut changed = self.typing_now.subscribe();
+        let rooms = || {
+            self.typing_now
+                .typing_rooms()
+                .into_iter()
+                .map(|(room_id, user_ids)| (room_id.clone(), RoomTyping { room_id, user_ids }))
+        };
         let mut differ = KeyedDiffer::new();
-        let first: Vec<(String, RoomTyping)> = rooms
-            .iter()
-            .map(|(room_id, typing)| {
-                let room = RoomTyping {
-                    room_id: room_id.clone(),
-                    user_ids: typing.iter().map(|(user_id, _)| user_id.clone()).collect(),
-                };
-                (room_id.clone(), room)
-            })
-            .collect();
+        let first: Vec<(String, RoomTyping)> = rooms().collect();
         differ.reset(first.clone());
         emitter.snap(&first.into_iter().map(|(_, room)| room).collect::<Vec<_>>());
-        loop {
-            let expiry = rooms
-                .values()
-                .flatten()
-                .map(|(_, started)| started + TYPING_SHOWN_FOR_MS)
-                .min();
-            let wait = expiry.map(|at| Duration::from_millis(at.saturating_sub(now())));
-            tokio::select! {
-                received = typing.recv() => {
-                    let Some((room_id, user_ids)) = received else {
-                        break;
-                    };
-                    let at = now();
-                    let typing = rooms.entry(room_id.clone()).or_default();
-                    typing.retain(|(user_id, _)| user_ids.contains(user_id));
-                    for user_id in user_ids {
-                        if !typing.iter().any(|(known, _)| *known == user_id) {
-                            typing.push((user_id, at));
-                        }
-                    }
-                }
-                () = sleep(wait.unwrap_or_default()), if wait.is_some() => {
-                    let at = now();
-                    for typing in rooms.values_mut() {
-                        typing.retain(|(_, started)| started + TYPING_SHOWN_FOR_MS > at);
-                    }
-                }
-            }
-            rooms.retain(|_, typing| !typing.is_empty());
-            let ops = differ.update(rooms.iter().map(|(room_id, typing)| {
-                let room = RoomTyping {
-                    room_id: room_id.clone(),
-                    user_ids: typing.iter().map(|(user_id, _)| user_id.clone()).collect(),
-                };
-                (room_id.clone(), room)
-            }));
+        while changed.changed().await.is_ok() {
+            let ops = differ.update(rooms());
             if !ops.is_empty() {
                 emitter.diff(&ops);
             }

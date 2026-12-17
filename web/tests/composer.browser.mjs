@@ -589,29 +589,98 @@ const run = async (page) => {
   );
   await page.keyboard.press('Backspace');
 
-  // Someone else's notice is shown for 5 seconds at most, also when their
-  // homeserver would keep it for long (v1.9.3's rule).
-  await friend.put(
-    `/rooms/${encodeURIComponent(workshop)}/typing/${encodeURIComponent(friend.userId)}`,
-    { typing: true, timeout: 60_000 }
-  );
-  const typingLine = page.getByText('is typing...');
-  await typingLine.waitFor(PATIENCE);
-  const shownAt = Date.now();
-  await typingLine.waitFor({ state: 'detached', timeout: 15_000 });
-  const hiddenAfter = Date.now() - shownAt;
-  assert.ok(hiddenAfter < 7000, `someone else's typing was shown ${hiddenAfter} ms`);
-  const stillTyping = await friend.get(
-    `/sync?timeout=0&filter=${encodeURIComponent(
-      JSON.stringify({ room: { rooms: [workshop], timeline: { limit: 0 }, state: { types: [] } } })
-    )}`
-  );
-  const serverSays = stillTyping.rooms?.join?.[workshop]?.ephemeral?.events?.find(
-    (event) => event.type === 'm.typing'
-  )?.content.user_ids;
-  // The control: the homeserver still says so.
-  assert.ok(serverSays?.includes(friend.userId), `the homeserver ended it: ${serverSays}`);
-  await friend.setTyping(workshop, false);
+  // Someone else who goes on typing is shown for as long as their
+  // homeserver says so, in the open room and in another room's row, with no
+  // gap: their client renews a notice of 30 seconds every 15, which Synapse
+  // answers with no event at all. Once they stop, the row lets go at once
+  // and the room a moment later; in a second round their message ends it.
+  const bench = await me.createRoom({ name: 'Bench', preset: 'public_chat' });
+  await friend.join(bench);
+  const benchRow = page.locator(`[data-room-id="${bench}"]`);
+  await benchRow.waitFor(PATIENCE);
+  const renew = (roomId, typing) =>
+    friend.put(
+      `/rooms/${encodeURIComponent(roomId)}/typing/${encodeURIComponent(friend.userId)}`,
+      typing ? { typing: true, timeout: 30_000 } : { typing: false }
+    );
+  // What the page shows, looked at every 100 ms by the page itself.
+  const sampleTyping = () =>
+    page.evaluate((benchId) => {
+      window.typingSamples = [];
+      window.typingSampler = setInterval(() => {
+        const room = !!document.querySelector('[data-testid="room-view-typing"]');
+        const row = !!document.querySelector(
+          `[data-room-id="${benchId}"] [data-testid="room-typing"]`
+        );
+        window.typingSamples.push({ at: Date.now(), room, row });
+      }, 100);
+    }, bench);
+  const samplesSince = (from) =>
+    page.evaluate((since) => {
+      clearInterval(window.typingSampler);
+      return window.typingSamples.filter(({ at }) => at >= since);
+    }, from);
+  // When the first look that found nothing came, and how many did.
+  const gaps = (samples, key) => {
+    const missing = samples.filter((sample) => !sample[key]);
+    return missing.length === 0
+      ? 'none'
+      : `${missing.length} looks from ${missing[0].at - samples[0].at} ms on`;
+  };
+  const typingLine = page.getByTestId('room-view-typing');
+  const benchTyping = benchRow.getByTestId('room-typing');
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  for (const ending of ['stop', 'message']) {
+    await renew(workshop, true);
+    await renew(bench, true);
+    await typingLine.waitFor(PATIENCE);
+    await benchTyping.waitFor(PATIENCE);
+    const shownFrom = Date.now();
+    await sampleTyping();
+    for (let renewal = 1; renewal <= 2; renewal += 1) {
+      await wait(15_000 - (Date.now() - shownFrom - (renewal - 1) * 15_000));
+      await renew(workshop, true);
+      await renew(bench, true);
+    }
+    await wait(38_000 - (Date.now() - shownFrom));
+    const samples = await samplesSince(shownFrom);
+    assert.ok(samples.length > 300, `too few samples: ${samples.length}`);
+    const span = samples[samples.length - 1].at - samples[0].at;
+    assert.ok(span > 35_000, `looked for only ${span} ms`);
+    assert.deepEqual(
+      { room: gaps(samples, 'room'), row: gaps(samples, 'row') },
+      { room: 'none', row: 'none' },
+      `the typing was lost (${ending})`
+    );
+    if (ending === 'stop') {
+      const stoppedAt = Date.now();
+      await renew(bench, false);
+      await renew(workshop, false);
+      await benchTyping.waitFor({ state: 'detached', ...PATIENCE });
+      const rowAfter = Date.now() - stoppedAt;
+      await typingLine.waitFor({ state: 'detached', ...PATIENCE });
+      const roomAfter = Date.now() - stoppedAt;
+      assert.ok(rowAfter < 4000, `the row showed a stopped typer ${rowAfter} ms`);
+      assert.ok(
+        roomAfter >= 4000 && roomAfter < 12_000,
+        `the room let go of a stopped typer after ${roomAfter} ms, not after a moment`
+      );
+    } else {
+      // No stop is sent: the message alone ends it, at once.
+      const body = `all done ${crypto.randomUUID().slice(0, 6)}`;
+      await friend.send(workshop, body);
+      await message(body).waitFor(PATIENCE);
+      const sentAt = Date.now();
+      await typingLine.waitFor({ state: 'detached', timeout: 2000 });
+      assert.ok(Date.now() - sentAt < 2000, 'the message did not end the typing at once');
+      // The stop that follows does not show them again for a moment.
+      await renew(workshop, false);
+      await renew(bench, false);
+      await wait(1500);
+      assert.equal(await typingLine.count(), 0, 'the stop after the message showed them again');
+      await benchTyping.waitFor({ state: 'detached', ...PATIENCE });
+    }
+  }
   done.typing = true;
 
   // Hide Activity must cancel a renewal already scheduled by an earlier key.

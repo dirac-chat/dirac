@@ -5,11 +5,12 @@ import { TypingIndicator } from '../../components/typing-indicator';
 import * as css from './RoomViewTyping.css';
 import { UserAvatar } from '../../components/user-avatar';
 import { useAccount } from '../../../backend/hooks';
-import { useTypingUsers } from '../../hooks/useTypingUsers';
+import { useRoomTyping } from '../../hooks/useTypingUsers';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
+import { Dropped, dropAll, followDropped, typingLine } from '../../hooks/typingDropped';
 
-const NOBODY: string[] = [];
+const NOBODY_DROPPED: Dropped = new Map();
 
 export type RoomViewTypingProps = {
   roomId: string;
@@ -18,15 +19,16 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
   ({ className, roomId, ...props }, ref) => {
     const account = useAccount();
     const mediaUrl = useMediaUrl();
-    const typing = useTypingUsers(roomId);
+    const shown = useRoomTyping(roomId);
+    // Some homeservers never time a typing notice out, so the user can
+    // dismiss the ones shown now. Someone the homeserver names anew shows
+    // again.
+    const [dropped, setDropped] = useState<Dropped>(NOBODY_DROPPED);
+    const typing = typingLine(shown, dropped).filter((userId) => userId !== account);
     // Re-renders when a typing user's member entry arrives or changes.
     const memberOf = useMembersOf(roomId, typing);
-    // Some homeservers never time a typing notice out, so the user can
-    // dismiss the ones shown now. A notice that arrives later shows again.
-    const [dropped, setDropped] = useState<string[]>(NOBODY);
 
     const typingUsers = typing
-      .filter((userId) => userId !== account && !dropped.includes(userId))
       .map((userId) => {
         const member = memberOf(userId);
         return {
@@ -37,13 +39,9 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
       })
       .reverse();
 
-    // A user who stopped typing is no longer dropped.
     useEffect(() => {
-      setDropped((current) => {
-        const next = current.filter((userId) => typing.includes(userId));
-        return next.length === current.length ? current : next;
-      });
-    }, [typing]);
+      setDropped((current) => followDropped(current, shown));
+    }, [shown]);
 
     if (typingUsers.length === 0) {
       return null;
@@ -52,13 +50,14 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
     const typingNames = typingUsers.map((u) => u.name);
 
     const handleDropAll = () => {
-      setDropped(typing);
+      setDropped(dropAll(shown));
     };
 
     return (
       <div style={{ position: 'relative' }}>
         <Box
           className={classNames(css.RoomViewTyping, className)}
+          data-testid="room-view-typing"
           alignItems="Center"
           gap="400"
           {...props}

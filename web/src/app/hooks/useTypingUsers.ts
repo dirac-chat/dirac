@@ -1,46 +1,24 @@
-import { useEffect, useReducer, useState } from 'react';
 import { useAccount, useStreamValue } from '../../backend/hooks';
+import type { TypingShown } from '../../backend/protocol.gen';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
-import { TypingSince, followTyping, nextLapse, shownTyping } from './typingShown';
 
-const NOBODY: string[] = [];
+const NOBODY: TypingShown = { typing: [], stopped: [] };
 
 /**
- * The users shown typing in a room: those the homeserver says are typing,
- * each for at most `TYPING_SHOWN_MS` after they started. Nobody while the
- * user hides activity, as in v1.9.3.
+ * Who the room shows typing, as the backend decides it: those the homeserver
+ * names until a message of theirs, then for a moment those it stopped naming.
+ * Nobody while the user hides activity, as in v1.9.3.
  */
-export const useTypingUsers = (roomId: string): string[] => {
+export const useRoomTyping = (roomId: string): TypingShown => {
   const account = useAccount();
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const typing = useStreamValue('typing', { roomId }, account) ?? NOBODY;
-  const [since, setSince] = useState<{ roomId: string; since: TypingSince }>({
-    roomId,
-    since: new Map(),
-  });
-  const [ticks, tick] = useReducer((count: number) => count + 1, 0);
+  return hideActivity ? NOBODY : typing;
+};
 
-  useEffect(() => {
-    setSince((current) => ({
-      roomId,
-      since: followTyping(
-        current.roomId === roomId ? current.since : new Map(),
-        typing,
-        Date.now()
-      ),
-    }));
-  }, [roomId, typing]);
-
-  // Renders again when the next one lapses.
-  useEffect(() => {
-    const now = Date.now();
-    const lapse = nextLapse(since.since, now);
-    if (lapse === undefined) return undefined;
-    const timer = setTimeout(tick, lapse - now);
-    return () => clearTimeout(timer);
-  }, [since, ticks]);
-
-  if (hideActivity || since.roomId !== roomId) return NOBODY;
-  return shownTyping(since.since, typing, Date.now());
+/** The users shown typing in a room, the typing first. */
+export const useTypingUsers = (roomId: string): string[] => {
+  const { typing, stopped } = useRoomTyping(roomId);
+  return stopped.length === 0 ? typing : [...typing, ...stopped];
 };

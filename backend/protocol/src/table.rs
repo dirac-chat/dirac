@@ -823,9 +823,11 @@ streams! {
     /// Every state event of one type in a room. For a type the sync does
     /// not carry, the snapshot is partial until the homeserver answered.
     "roomState" => RoomState(RoomStateParams) -> Shape::Keyed { key: "stateKey" }, RoomStateEvent, Account;
-    /// The users typing in a room, without the account itself. Partial
-    /// until the backend heard of the room's typing.
-    "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
+    /// Who the room shows typing, without the account itself: for as long
+    /// as the homeserver names them, until a message of theirs, and for a
+    /// moment after the homeserver stopped naming them. Partial until the
+    /// backend heard of the room's typing.
+    "typing" => Typing(RoomParams) -> Shape::Value, TypingShown, Account;
     /// What the room's queue waits for before it tries again; `null` while
     /// it is not stopped. `timeline.retry` starts it at once.
     "sendQueueWait" => SendQueueWaitStream(RoomParams) -> Shape::Value, Option<SendQueueWait>, Account;
