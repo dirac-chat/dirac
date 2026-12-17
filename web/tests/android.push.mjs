@@ -15,7 +15,8 @@
 // - a person blocked from mentioning the account (on another device, while
 //   the app is closed): their mention shows nothing and no red count, while
 //   another person's mention is told; in a direct chat their message is told
-//   as an ordinary one; once allowed again their mention is told again
+//   as an ordinary one; once allowed again their mention is told again,
+//   also when the setting cannot be read then, without waiting for it
 //   (ANDROID_TEST_BLOCKED_MENTIONS=only runs this case alone);
 // - an encrypted message the phone cannot read: told without its text;
 // - with ANDROID_TEST_SENDER (the built `push_test_sender` example of
@@ -259,12 +260,16 @@ const awake = () => {
 };
 
 /**
- * Between the phone and the homeserver: passes everything on, thumbnails
- * only after `wait`, so that a picture comes well after its message.
+ * Between the phone and the homeserver: passes everything on, as `route`
+ * says for each request: at once (0), after so many milliseconds, never
+ * ('stall', until the proxy closes) or refused ('fail', with a 400 the
+ * client does not try again). `counted` counts the late, stalled and
+ * refused ones.
  */
-const latePictures = async (wait) => {
+const between = async (route) => {
   const target = new URL(homeserver);
-  const counted = { late: 0 };
+  const counted = { late: 0, stalled: 0, failed: 0 };
+  const stalled = new Set();
   const server = createServer((request, response) => {
     const pass = () => {
       const onward = httpRequest(
@@ -284,9 +289,20 @@ const latePictures = async (wait) => {
       response.on('close', () => onward.destroy());
       request.pipe(onward);
     };
-    if (request.url.includes('/media/thumbnail/')) {
+    const way = route(request);
+    if (way === 'stall') {
+      counted.stalled += 1;
+      stalled.add(response);
+      response.on('close', () => stalled.delete(response));
+    } else if (way === 'fail') {
+      counted.failed += 1;
+      request.resume();
+      response
+        .writeHead(400, { 'content-type': 'application/json' })
+        .end('{"errcode":"M_UNKNOWN","error":"refused by the test"}');
+    } else if (way > 0) {
       counted.late += 1;
-      setTimeout(pass, wait);
+      setTimeout(pass, way);
     } else pass();
   });
   await new Promise((resolve) => {
@@ -299,11 +315,16 @@ const latePictures = async (wait) => {
     counted,
     close: () => {
       adb('reverse', `tcp:${reversePort}`, `tcp:${reversePort}`);
+      stalled.forEach((response) => response.destroy());
       server.close();
       server.closeAllConnections();
     },
   };
 };
+
+/** `between`, with thumbnails only after `wait`: a picture comes well after its message. */
+const latePictures = (wait) =>
+  between((request) => (request.url.includes('/media/thumbnail/') ? wait : 0));
 
 /**
  * Between the sender and the homeserver: passes everything on, except that
@@ -1117,6 +1138,35 @@ const cases = async (holder, sender) => {
       throw error;
     });
     passed('allowed again: the mention is told, and both count red');
+
+    // The setting cannot be read: the small sync of the push fails and the
+    // account's data never answers. The mention is told, as the last known
+    // setting says, and the push is not held up waiting for it.
+    await closeIfRunning();
+    const stalling = await between((request) => {
+      if (request.url.includes('/account_data/chat.dirac.blocked_mentions.v1.')) return 'stall';
+      if (/\/sync(\?|$)/.test(request.url)) return 'fail';
+      return 0;
+    });
+    try {
+      const sent = Date.now();
+      await writer.sendEvent(scree, 'm.room.message', mentionOf('anyone at the cairn?'));
+      const stalledShown = await shown(
+        'a mention while the setting stalls',
+        saying('anyone at the cairn?')
+      );
+      const took = Date.now() - sent;
+      assert.match(stalledShown, /channel=messages_mentions/);
+      assert.ok(stalling.counted.stalled > 0, 'the setting was not asked for');
+      assert.ok(took < 30_000, `the push waited for the setting: ${took} ms`);
+      passed(
+        `blocked mention: a setting that does not answer holds nothing up (${Math.round(
+          took / 1000
+        )} s, ${stalling.counted.stalled} stalled)`
+      );
+    } finally {
+      stalling.close();
+    }
     await Promise.all(
       [scree, ridge].map(async (room) =>
         mine.readUpTo(room, (await writer.latest(room, 1))[0].event_id)
