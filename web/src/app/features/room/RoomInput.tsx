@@ -425,6 +425,15 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     );
 
     const findUploadItem = useCallback((id: string) => stagedUpload(id)?.item, [stagedUpload]);
+    // `handleRemoveUpload` comes later and needs the compression's items.
+    const removeUploadRef = useRef<(upload: TUploadContent) => void>(() => undefined);
+    const removeUploadItem = useCallback(
+      (id: string) => {
+        const item = findUploadItem(id);
+        if (item) removeUploadRef.current(item.file);
+      },
+      [findUploadItem]
+    );
     const {
       buildItems: buildUploadItems,
       toggleVariant: toggleCompressionVariant,
@@ -434,6 +443,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       selectedFiles,
       findItem: findUploadItem,
       replaceUploadItem,
+      removeItem: removeUploadItem,
     });
 
     const handleFiles = useCallback(
@@ -665,6 +675,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       },
       [setSelectedFiles]
     );
+
+    removeUploadRef.current = handleRemoveUpload;
 
     const handleCancelUpload = (uploads: Upload[]) => {
       uploads.forEach((upload) => {

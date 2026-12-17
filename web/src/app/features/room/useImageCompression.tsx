@@ -29,6 +29,7 @@ type UseImageCompressionParams = {
   selectedFiles: TUploadItem[];
   findItem: (itemId: string) => TUploadItem | undefined;
   replaceUploadItem: (itemId: string, replace: (item: TUploadItem) => TUploadItem) => void;
+  removeItem: (itemId: string) => void;
 };
 
 const idleAnimatedThumbnail = () => ({ status: 'idle' as const });
@@ -47,6 +48,7 @@ export const useImageCompression = ({
   selectedFiles,
   findItem,
   replaceUploadItem,
+  removeItem,
 }: UseImageCompressionParams) => {
   const [settings] = useSetting(settingsAtom, 'imageCompression');
   const [, setSettings] = useSetting(settingsAtom, 'imageCompression');
@@ -103,14 +105,11 @@ export const useImageCompression = ({
         activateVariant(id, 'original');
         return;
       }
-      if (decision.zone === 'auto') {
-        if (comp.status === 'ready') {
-          activateVariant(id, comp.gainOk ? 'compressed' : 'original');
-        } else if (comp.status === 'failed') {
-          activateVariant(id, 'original');
-        }
+      if (decision.zone === 'auto' && comp.status === 'ready') {
+        activateVariant(id, comp.gainOk ? 'compressed' : 'original');
       }
-      // ask → handled by the dialog queue
+      // ask, and a compression that failed → handled by the dialog queue: the
+      // user is told and chooses, the original never goes in its place unasked.
     },
     [findItem, activateVariant]
   );
@@ -189,7 +188,10 @@ export const useImageCompression = ({
         const accepted = acceptOnReadyRef.current.delete(id);
         const result = findItem(id)?.compression;
         if (!result?.held) return;
-        if (result.classification.format === 'heic' || accepted) {
+        const isHeic = result.classification.format === 'heic';
+        // The dialog says it failed and asks what to do instead.
+        if (result.status === 'failed' && !isHeic) return;
+        if (isHeic || accepted) {
           const useCompressed =
             result.status === 'ready' && (result.classification.format === 'heic' || result.gainOk);
           activateVariant(id, useCompressed ? 'compressed' : 'original');
@@ -366,9 +368,18 @@ export const useImageCompression = ({
         activateVariant(id, 'compressed');
         return;
       }
+      // The card says why it can't be compressed instead of offering it.
+      if (comp.status === 'failed') return;
+      // Still compressing after the user first said "Not now": held again,
+      // the trial's end stages the compressed picture (or says it failed).
       acceptOnReadyRef.current.add(id);
+      if (!comp.held) {
+        replaceUploadItem(id, (it) =>
+          it.compression ? { ...it, compression: { ...it.compression, held: true } } : it
+        );
+      }
     },
-    [findItem, activateVariant]
+    [findItem, activateVariant, replaceUploadItem]
   );
 
   // --- dialog wiring ---
@@ -435,6 +446,7 @@ export const useImageCompression = ({
       compression?.held &&
       compression.classification.format !== 'heic' &&
       (acceptOnReadyRef.current.has(id) ||
+        compression.status === 'failed' ||
         evaluateCompression(compression.classification, settings).zone === 'ask')
   );
   const [dialogItem] = askQueue;
@@ -463,6 +475,10 @@ export const useImageCompression = ({
           setCategoryThreshold(dialogComp.category, { autoAboveMib: mib })
         }
         onChangeTransparentMode={(mode) => retrialTransparent(dialogItem.id, mode)}
+        onRemove={() => {
+          acceptOnReadyRef.current.delete(dialogItem.id);
+          removeItem(dialogItem.id);
+        }}
         onRequestClose={() => declineCurrent(dialogItem.id)}
       />
     ) : null;

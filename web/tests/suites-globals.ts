@@ -118,6 +118,7 @@ declare global {
     releaseVia: any;
     releaseThumbnail?: () => void;
     releaseImageTrial?: () => void;
+    restoreDecode: () => void;
     releaseWorkerLock: any;
     removals: any;
     removed: any;

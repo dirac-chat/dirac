@@ -450,16 +450,20 @@ export function UploadCardRenderer({
                 )}
               </Box>
             )}
-            {upload.status === UploadStatus.Idle && fileSizeExceeded && compression && !held && (
-              <Chip
-                as="button"
-                variant="Primary"
-                radii="Pill"
-                onClick={() => onRescueCompression?.(fileItem.id)}
-              >
-                <Text size="B300">Compress to send</Text>
-              </Chip>
-            )}
+            {upload.status === UploadStatus.Idle &&
+              fileSizeExceeded &&
+              compression &&
+              !held &&
+              compression.status !== 'failed' && (
+                <Chip
+                  as="button"
+                  variant="Primary"
+                  radii="Pill"
+                  onClick={() => onRescueCompression?.(fileItem.id)}
+                >
+                  <Text size="B300">Compress to send</Text>
+                </Chip>
+              )}
             {upload.status === UploadStatus.Loading && (
               <UploadCardProgress sentBytes={upload.progress.loaded} totalBytes={file.size} />
             )}
@@ -479,6 +483,7 @@ export function UploadCardRenderer({
                   The file size exceeds the limit. Maximum allowed size is{' '}
                   <b>{bytesToSize(allowSize)}</b>, but the uploaded file is{' '}
                   <b>{bytesToSize(file.size)}</b>.
+                  {compression?.status === 'failed' && ' This device can’t compress it.'}
                 </Text>
               </UploadCardError>
             )}

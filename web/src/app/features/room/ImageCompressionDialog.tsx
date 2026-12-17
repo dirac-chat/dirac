@@ -4,6 +4,7 @@ import { Box, Button, Chip, Icon, Icons, Input, Line, Spinner, Text, color, conf
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { FilePreviewTile } from '../../components/file-preview/FilePreviewTile';
 import { bytesToSize } from '../../utils/common';
+import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { getFileName } from '../../utils/fileName';
 import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { autoLimitSeedMib } from '../../utils/media/compression/heuristic';
@@ -84,6 +85,7 @@ type ImageCompressionDialogProps = {
   onSetAskThreshold: (mib: number) => void;
   onSetAutoThreshold: (mib: number) => void;
   onChangeTransparentMode: (mode: TransparentMode) => void;
+  onRemove: () => void;
   onRequestClose: () => void;
 };
 
@@ -107,8 +109,11 @@ export function ImageCompressionDialog({
   onSetAskThreshold,
   onSetAutoThreshold,
   onChangeTransparentMode,
+  onRemove,
   onRequestClose,
 }: ImageCompressionDialogProps) {
+  const mediaConfig = useMediaConfig();
+  const allowSize = mediaConfig['m.upload.size'] || Infinity;
   const comp = item.compression!;
   const { category } = comp;
   const typeLabel = CATEGORY_DISPLAY_NAME[category].toLowerCase();
@@ -138,6 +143,8 @@ export function ImageCompressionDialog({
   const ready = comp.status === 'ready';
   const failed = comp.status === 'failed';
   const optimized = ready && !comp.gainOk;
+  // Same comparison as the upload card's size error.
+  const overLimit = comp.originalSize >= allowSize;
 
   // Show the planned transformation right away; swap in the real result (which
   // may differ slightly, e.g. exact resized dims) once the trial finishes.
@@ -245,12 +252,24 @@ export function ImageCompressionDialog({
               )}
               {failed && (
                 <Text size="T200" style={{ color: color.Critical.Main }}>
-                  Couldn’t compress — sending original.
+                  This device can’t compress it.
                 </Text>
               )}
             </Box>
           </Box>
         </Box>
+
+        {failed && (
+          <Text size="T300" data-testid="compression-failed">
+            {overLimit
+              ? `It can’t be made smaller here, and at ${bytesToSize(
+                  comp.originalSize
+                )} it is over the server’s limit of ${bytesToSize(
+                  allowSize
+                )}, so it can’t be sent as it is.`
+              : 'It can’t be made smaller here. You can keep it as it is, or remove it.'}
+          </Text>
+        )}
 
         {preservedLabels.length > 0 && (
           <Box
@@ -314,105 +333,127 @@ export function ImageCompressionDialog({
           </Box>
         </details>
 
-        <Box direction="Column" gap="200">
-          <Button
-            variant="Primary"
-            radii="300"
-            onClick={handleCompressOnce}
-            before={submitting && working ? <Spinner size="100" variant="Primary" /> : undefined}
-          >
-            <Text size="B400">Compress — ask again next time</Text>
-          </Button>
-          <Button variant="Primary" fill="Soft" radii="300" onClick={handleAlways}>
-            <Text size="B400">{`Always compress ${typeLabel} over ${autoLimit} MiB — don’t ask`}</Text>
-          </Button>
-          <Button variant="Secondary" fill="Soft" radii="300" onClick={onDeclineOnce}>
-            <Text size="B400">Not now — ask me next time</Text>
-          </Button>
-          <Button variant="Secondary" fill="None" radii="300" onClick={onDisableCategory}>
-            <Text size="B400">{`Don’t ask again for ${typeLabel} images`}</Text>
-          </Button>
-          {askAgainDisabled && (
-            <Text size="T200" priority="300">
-              {`“Compress — ask again” is off: your auto rule (over ${autoLimit} MiB) already covers this image.`}
-            </Text>
-          )}
-        </Box>
+        {failed ? (
+          <Box direction="Column" gap="200">
+            {!overLimit && (
+              <Button variant="Primary" radii="300" onClick={onDeclineOnce}>
+                <Text size="B400">Keep it as it is</Text>
+              </Button>
+            )}
+            <Button
+              variant={overLimit ? 'Primary' : 'Secondary'}
+              fill={overLimit ? 'Solid' : 'Soft'}
+              radii="300"
+              onClick={onRemove}
+            >
+              <Text size="B400">Remove it</Text>
+            </Button>
+          </Box>
+        ) : (
+          <Box direction="Column" gap="200">
+            <Button
+              variant="Primary"
+              radii="300"
+              onClick={handleCompressOnce}
+              before={submitting && working ? <Spinner size="100" variant="Primary" /> : undefined}
+            >
+              <Text size="B400">Compress — ask again next time</Text>
+            </Button>
+            <Button variant="Primary" fill="Soft" radii="300" onClick={handleAlways}>
+              <Text size="B400">{`Always compress ${typeLabel} over ${autoLimit} MiB — don’t ask`}</Text>
+            </Button>
+            <Button variant="Secondary" fill="Soft" radii="300" onClick={onDeclineOnce}>
+              <Text size="B400">Not now — ask me next time</Text>
+            </Button>
+            <Button variant="Secondary" fill="None" radii="300" onClick={onDisableCategory}>
+              <Text size="B400">{`Don’t ask again for ${typeLabel} images`}</Text>
+            </Button>
+            {askAgainDisabled && (
+              <Text size="T200" priority="300">
+                {`“Compress — ask again” is off: your auto rule (over ${autoLimit} MiB) already covers this image.`}
+              </Text>
+            )}
+          </Box>
+        )}
 
-        <Box direction="Column" gap="200">
-          <Chip
-            variant="SurfaceVariant"
-            radii="Pill"
-            onClick={() => setShowAdvanced((v) => !v)}
-            before={<Icon size="100" src={showAdvanced ? Icons.ChevronTop : Icons.ChevronBottom} />}
-          >
-            <Text size="B300">Advanced</Text>
-          </Chip>
-          {showAdvanced && (
-            <Box direction="Column" gap="300">
-              <Box direction="Column" gap="100">
-                <Text size="T200" priority="300">
-                  Ask above (MiB)
-                </Text>
-                <Input
-                  type="number"
-                  variant="Secondary"
-                  radii="300"
-                  defaultValue={String(askThreshold)}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                    const v = Number(e.target.value);
-                    if (!Number.isNaN(v) && v > 0) {
-                      setAskThreshold(v);
-                      onSetAskThreshold(v);
-                    }
-                  }}
-                />
-              </Box>
-              <Box direction="Column" gap="100">
-                <Text size="T200" priority="300">
-                  Always compress above (MiB)
-                </Text>
-                <Input
-                  type="number"
-                  variant="Secondary"
-                  radii="300"
-                  defaultValue={String(autoLimit)}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                    const v = Number(e.target.value);
-                    if (!Number.isNaN(v) && v > 0) {
-                      setAutoLimit(v);
-                      setAutoEdited(true);
-                      onSetAutoThreshold(v);
-                    }
-                  }}
-                />
-              </Box>
-              {category === 'transparent' && (
+        {!failed && (
+          <Box direction="Column" gap="200">
+            <Chip
+              variant="SurfaceVariant"
+              radii="Pill"
+              onClick={() => setShowAdvanced((v) => !v)}
+              before={
+                <Icon size="100" src={showAdvanced ? Icons.ChevronTop : Icons.ChevronBottom} />
+              }
+            >
+              <Text size="B300">Advanced</Text>
+            </Chip>
+            {showAdvanced && (
+              <Box direction="Column" gap="300">
                 <Box direction="Column" gap="100">
                   <Text size="T200" priority="300">
-                    Transparent strategy
+                    Ask above (MiB)
                   </Text>
-                  <Box gap="100" wrap="Wrap">
-                    {(
-                      (preserve
-                        ? ['png', 'quantize']
-                        : ['png', 'quantize', 'webp']) as TransparentMode[]
-                    ).map((mode) => (
-                      <Chip
-                        key={mode}
-                        variant={transparentMode === mode ? 'Primary' : 'SurfaceVariant'}
-                        radii="Pill"
-                        onClick={() => handleTransparentMode(mode)}
-                      >
-                        <Text size="B300">{TRANSPARENT_MODE_LABEL[mode]}</Text>
-                      </Chip>
-                    ))}
-                  </Box>
+                  <Input
+                    type="number"
+                    variant="Secondary"
+                    radii="300"
+                    defaultValue={String(askThreshold)}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                      const v = Number(e.target.value);
+                      if (!Number.isNaN(v) && v > 0) {
+                        setAskThreshold(v);
+                        onSetAskThreshold(v);
+                      }
+                    }}
+                  />
                 </Box>
-              )}
-            </Box>
-          )}
-        </Box>
+                <Box direction="Column" gap="100">
+                  <Text size="T200" priority="300">
+                    Always compress above (MiB)
+                  </Text>
+                  <Input
+                    type="number"
+                    variant="Secondary"
+                    radii="300"
+                    defaultValue={String(autoLimit)}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                      const v = Number(e.target.value);
+                      if (!Number.isNaN(v) && v > 0) {
+                        setAutoLimit(v);
+                        setAutoEdited(true);
+                        onSetAutoThreshold(v);
+                      }
+                    }}
+                  />
+                </Box>
+                {category === 'transparent' && (
+                  <Box direction="Column" gap="100">
+                    <Text size="T200" priority="300">
+                      Transparent strategy
+                    </Text>
+                    <Box gap="100" wrap="Wrap">
+                      {(
+                        (preserve
+                          ? ['png', 'quantize']
+                          : ['png', 'quantize', 'webp']) as TransparentMode[]
+                      ).map((mode) => (
+                        <Chip
+                          key={mode}
+                          variant={transparentMode === mode ? 'Primary' : 'SurfaceVariant'}
+                          radii="Pill"
+                          onClick={() => handleTransparentMode(mode)}
+                        >
+                          <Text size="B300">{TRANSPARENT_MODE_LABEL[mode]}</Text>
+                        </Chip>
+                      ))}
+                    </Box>
+                  </Box>
+                )}
+              </Box>
+            )}
+          </Box>
+        )}
 
         <Line variant="SurfaceVariant" size="300" />
         <Box alignItems="Center" gap="200">

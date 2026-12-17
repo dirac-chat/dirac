@@ -1026,8 +1026,44 @@ const run = async (page) => {
   await prompt.waitFor({ state: 'detached', ...PATIENCE });
   const afterChoice = await nextSent(submit);
   assert.equal(afterChoice.content.body, 'compression-choice.png');
-  await compression('off');
   done.compressionFollowsDraft = true;
+
+  // A picture this device can't compress (its decoder refuses it, as a
+  // phone's refuses a 100-megapixel PNG) is not sent in its place unasked,
+  // not even with compression on automatic: the sheet says so and offers to
+  // keep it as it is or to remove it, and nothing that would compress it.
+  await compression('auto');
+  await page.evaluate(() => {
+    const decode = window.createImageBitmap;
+    window.createImageBitmap = () =>
+      Promise.reject(new DOMException('The source image could not be decoded.'));
+    window.restoreDecode = () => {
+      window.createImageBitmap = decode;
+    };
+  });
+  const cantCompress = page.getByTestId('compression-failed');
+  const answerCantCompress = async (name, answer) => {
+    await attach(name);
+    await prompt.waitFor(PATIENCE);
+    await cantCompress.waitFor(PATIENCE);
+    assert.match(await cantCompress.innerText(), /You can keep it as it is, or remove it/);
+    assert.equal(
+      await page.getByRole('button', { name: /^Compress|^Always compress/ }).count(),
+      0,
+      'a compression that failed is offered'
+    );
+    await page.getByRole('button', { name: answer, exact: true }).click(PATIENCE);
+    await prompt.waitFor({ state: 'detached', ...PATIENCE });
+  };
+  await answerCantCompress('uncompressible-removed.png', 'Remove it');
+  await board.getByText('uncompressible-removed.png').waitFor({ state: 'detached', ...PATIENCE });
+  await answerCantCompress('uncompressible-kept.png', 'Keep it as it is');
+  const keptAsItIs = await nextSent(submit);
+  assert.equal(keptAsItIs.content.body, 'uncompressible-kept.png');
+  assert.equal(keptAsItIs.content.info?.mimetype, 'image/png');
+  await page.evaluate(() => window.restoreDecode());
+  await compression('off');
+  done.uncompressibleIsAsked = true;
 
   // Reload with pending text records. Undo the new one into its main
   // composer with the slash command intact, and the old one into its thread
