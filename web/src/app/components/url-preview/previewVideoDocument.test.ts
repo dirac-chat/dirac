@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import parse from 'html-dom-parser';
+import { htmlToDOM as parse } from 'html-react-parser';
 import { isTag, isText } from 'domhandler';
 import { buildPreviewVideoDocument } from './previewVideoDocument';
 

@@ -24,13 +24,20 @@ import { Drawer } from '../drawer/Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
 
-type LeaveRoomPromptProps = {
+export type LeavePromptProps = {
   roomId: string;
   onDone: () => void;
   onCancel: () => void;
 };
-export function LeaveRoomPrompt({ roomId, onDone, onCancel }: LeaveRoomPromptProps) {
+
+export function LeavePrompt({
+  kind,
+  roomId,
+  onDone,
+  onCancel,
+}: LeavePromptProps & { kind: 'room' | 'space' }) {
   const command = useCommand();
+  const title = kind === 'space' ? 'Leave Space' : 'Leave Room';
 
   const screenSize = useScreenSizeContext();
   const useDrawer = screenSize === ScreenSize.Mobile || mobileOrTablet();
@@ -60,7 +67,7 @@ export function LeaveRoomPrompt({ roomId, onDone, onCancel }: LeaveRoomPromptPro
         size="500"
       >
         <Box grow="Yes">
-          <Text size="H4">Leave Room</Text>
+          <Text size="H4">{title}</Text>
         </Box>
         <IconButton size="300" onClick={onCancel} radii="300">
           <Icon src={Icons.Cross} />
@@ -68,10 +75,10 @@ export function LeaveRoomPrompt({ roomId, onDone, onCancel }: LeaveRoomPromptPro
       </Header>
       <Box style={{ padding: config.space.S400 }} direction="Column" gap="400">
         <Box direction="Column" gap="200">
-          <Text priority="400">Are you sure you want to leave this room?</Text>
+          <Text priority="400">{`Are you sure you want to leave this ${kind}?`}</Text>
           {leaveState.status === AsyncStatus.Error && (
             <Text style={{ color: color.Critical.Main }} size="T300">
-              Failed to leave room! {leaveState.error.message}
+              {`Failed to leave ${kind}! ${leaveState.error.message}`}
             </Text>
           )}
         </Box>
@@ -98,7 +105,7 @@ export function LeaveRoomPrompt({ roomId, onDone, onCancel }: LeaveRoomPromptPro
 
   if (useDrawer) {
     return (
-      <Drawer open requestClose={onCancel} scope="leave-room" label="Leave Room">
+      <Drawer open requestClose={onCancel} scope={`leave-${kind}`} label={title}>
         {content}
       </Drawer>
     );
@@ -120,4 +127,8 @@ export function LeaveRoomPrompt({ roomId, onDone, onCancel }: LeaveRoomPromptPro
       </OverlayCenter>
     </Overlay>
   );
+}
+
+export function LeaveRoomPrompt(props: LeavePromptProps) {
+  return <LeavePrompt kind="room" {...props} />;
 }

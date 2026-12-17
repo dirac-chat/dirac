@@ -53,7 +53,6 @@ const copyFiles = {
     {
       src: [
         'node_modules/pdfjs-dist/wasm/{openjpeg,jbig2}.wasm',
-        'node_modules/pdfjs-dist/wasm/{openjpeg,jbig2}_nowasm_fallback.js',
         'node_modules/pdfjs-dist/wasm/qcms_bg.wasm',
         'node_modules/pdfjs-dist/wasm/LICENSE_{,PDFJS_}{OPENJPEG,JBIG2,QCMS}',
       ],
@@ -105,11 +104,6 @@ const copyFiles = {
     {
       src: 'public/res/android/*',
       dest: 'public/android',
-      rename: { stripBase: true },
-    },
-    {
-      src: 'public/locales/*',
-      dest: 'public/locales',
       rename: { stripBase: true },
     },
   ],
@@ -318,7 +312,7 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     outDir: 'dist',
-    sourcemap: true,
+    sourcemap: mode === 'profiling' || process.env.DIRAC_SOURCEMAP === '1',
     // Keep function names readable in profiler attribution for profiling builds.
     minify: mode === 'profiling' ? false : 'esbuild',
     copyPublicDir: false,

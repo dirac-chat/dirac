@@ -1,8 +1,4 @@
-import {
-  EncryptedAttachmentInfo,
-  decryptAttachment,
-  encryptAttachment,
-} from 'browser-encrypt-attachment';
+import { EncryptedAttachmentInfo, decryptAttachment } from 'browser-encrypt-attachment';
 import {
   MEDIA_TOO_LARGE,
   MediaTooLargeError,
@@ -15,8 +11,7 @@ import {
   servedType,
   readWithin,
 } from './media/mediaClient';
-import { IImageInfo, IThumbnailContent, IVideoInfo } from '../../types/matrix/common';
-import { getFileName } from './fileName';
+import { IImageInfo, IVideoInfo } from '../../types/matrix/common';
 import { BackendError } from '../../backend/client';
 
 export { MediaTooLargeError };
@@ -56,53 +51,6 @@ export const getVideoInfo = (video: HTMLVideoElement, fileOrBlob: File | Blob): 
   info.mimetype = fileOrBlob.type;
   info.size = fileOrBlob.size;
   return info;
-};
-
-export const getThumbnailContent = (thumbnailInfo: {
-  thumbnail: File | Blob;
-  encInfo: EncryptedAttachmentInfo | undefined;
-  mxc: string;
-  width: number;
-  height: number;
-}): IThumbnailContent => {
-  const { thumbnail, encInfo, mxc, width, height } = thumbnailInfo;
-
-  const content: IThumbnailContent = {
-    thumbnail_info: {
-      mimetype: thumbnail.type,
-      size: thumbnail.size,
-      w: width,
-      h: height,
-    },
-  };
-  if (encInfo) {
-    content.thumbnail_file = {
-      ...encInfo,
-      url: mxc,
-    };
-  } else {
-    content.thumbnail_url = mxc;
-  }
-  return content;
-};
-
-export const encryptFile = async (
-  file: File | Blob
-): Promise<{
-  encInfo: EncryptedAttachmentInfo;
-  file: File;
-  originalFile: File | Blob;
-}> => {
-  const dataBuffer = await file.arrayBuffer();
-  const encryptedAttachment = await encryptAttachment(dataBuffer);
-  const encFile = new File([encryptedAttachment.data], getFileName(file), {
-    type: file.type,
-  });
-  return {
-    encInfo: encryptedAttachment.info,
-    file: encFile,
-    originalFile: file,
-  };
 };
 
 export const decryptFile = async (

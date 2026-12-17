@@ -1,6 +1,6 @@
 /* eslint-disable no-param-reassign */
 import { Descendant, Text } from 'slate';
-import parse from 'html-dom-parser';
+import { htmlToDOM as parse } from 'html-react-parser';
 import { ChildNode, Element, isText, isTag } from 'domhandler';
 
 import { sanitizeCustomHtml } from '../../utils/sanitize';

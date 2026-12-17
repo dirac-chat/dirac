@@ -66,7 +66,6 @@ import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer';
 import { AttachmentViewerOverlay } from '../attachment-viewer';
 import * as mediaCss from '../media/media.css';
-import i18n from '../../i18n';
 import { loopsByRestart, notePause, notePlay, restartVideo } from '../../utils/media/videoLoop';
 import { settingsAtom } from '../../state/settings';
 import { useSetting, useTimeZone } from '../../state/hooks/settings';
@@ -261,7 +260,7 @@ function parseFxTwitterProfile(payload: unknown, fallbackHandle: string): Twitte
 // only, e.g. `pt` from `pt-BR`), falling back to English. fxTwitter translates a tweet
 // when this differs from the tweet's own language and leaves it untouched otherwise.
 function getPreviewTargetLang(): string {
-  const lng = (i18n.resolvedLanguage || i18n.language || 'en').toLowerCase();
+  const lng = (navigator.language || 'en').toLowerCase();
   return lng.split('-')[0] || 'en';
 }
 

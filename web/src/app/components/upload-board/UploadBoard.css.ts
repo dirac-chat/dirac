@@ -27,7 +27,7 @@ export const UploadBoardContainer = style([
 // wins on small viewports, where the share comes out below it — so nothing
 // changes there.
 const UPLOAD_BOARD_FLOOR_PX = 450;
-export const UPLOAD_BOARD_TIMELINE_SHARE = 0.6;
+const UPLOAD_BOARD_TIMELINE_SHARE = 0.6;
 
 export const UploadBoard = style({
   maxWidth: toRem(400),

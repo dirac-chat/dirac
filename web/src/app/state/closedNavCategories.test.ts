@@ -1,11 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore } from 'jotai';
-import { enableMapSet } from 'immer';
 import { makeClosedNavCategoriesAtom } from './closedNavCategories';
-
-// As the app does at start.
-enableMapSet();
 
 const withStorage = (t: TestContext, items: Record<string, string>) => {
   const store = new Map(Object.entries(items));

@@ -1,6 +1,7 @@
-import React, { FormEventHandler, useEffect, useState } from 'react';
-import ReCAPTCHA from 'react-google-recaptcha';
+import React, { FormEventHandler, Suspense, lazy, useEffect, useState } from 'react';
 import { Box, Button, Input, Spinner, Text, color } from 'folds';
+
+const ReCAPTCHA = lazy(() => import('react-google-recaptcha'));
 import { PasswordInput } from '../password-input';
 import { inAppUnavailable, isTauriApp, openExternalUrl, pageInApp } from '../../utils/desktop';
 import { useLaunchProxy } from '../../hooks/useLaunchProxy';
@@ -349,12 +350,14 @@ function RecaptchaStep({ question }: { question: UiaQuestion }) {
     <Box direction="Column" gap="400">
       <Text size="T300">Please check the box below to proceed.</Text>
       <Failure text={failureOf(question)} />
-      <ReCAPTCHA
-        sitekey={publicKey}
-        onChange={(response) => {
-          if (response) question.answer({ stage: 'm.login.recaptcha', response });
-        }}
-      />
+      <Suspense fallback={<Spinner size="200" variant="Secondary" />}>
+        <ReCAPTCHA
+          sitekey={publicKey}
+          onChange={(response) => {
+            if (response) question.answer({ stage: 'm.login.recaptcha', response });
+          }}
+        />
+      </Suspense>
       {question.busy && <Spinner size="200" variant="Secondary" />}
     </Box>
   );

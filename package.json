@@ -27,9 +27,6 @@
     "suzu-shii"
   ],
   "license": "AGPL-3.0-only",
-  "dependencies": {
-    "@tauri-apps/api": "2.12.5"
-  },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.6",
     "smol-toml": "1.9.1"

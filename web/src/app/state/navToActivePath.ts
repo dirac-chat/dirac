@@ -1,5 +1,4 @@
 import { WritableAtom, atom } from 'jotai';
-import { produce } from 'immer';
 import { Path, parsePath } from 'react-router-dom';
 import { toCurrentAppPath } from '../pages/pathCompat';
 import {
@@ -75,21 +74,15 @@ export const makeNavToActivePathAtom = (userId: string): NavToActivePathAtom => 
     (get) => get(baseNavToActivePathAtom),
     (get, set, action) => {
       if (action.type === 'DELETE') {
-        set(
-          baseNavToActivePathAtom,
-          produce(get(baseNavToActivePathAtom), (draft) => {
-            draft.delete(action.navId);
-          })
-        );
+        const next = new Map(get(baseNavToActivePathAtom));
+        next.delete(action.navId);
+        set(baseNavToActivePathAtom, next);
         return;
       }
       if (action.type === 'PUT') {
-        set(
-          baseNavToActivePathAtom,
-          produce(get(baseNavToActivePathAtom), (draft) => {
-            draft.set(action.navId, action.path);
-          })
-        );
+        const next = new Map(get(baseNavToActivePathAtom));
+        next.set(action.navId, action.path);
+        set(baseNavToActivePathAtom, next);
       }
     }
   );

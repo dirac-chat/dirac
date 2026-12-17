@@ -1,5 +1,4 @@
 import { WritableAtom, atom } from 'jotai';
-import { produce } from 'immer';
 import {
   atomWithLocalStorage,
   getLocalStorageItem,
@@ -51,24 +50,19 @@ export const makeSpaceRoomsAtom = (userId: string): SpaceRoomsAtom => {
       const current = get(baseSpaceRoomsAtom);
       const { type, roomIds } = action;
 
-      if (type === 'DELETE' && roomIds.find((roomId) => current.has(roomId))) {
-        set(
-          baseSpaceRoomsAtom,
-          produce(current, (draft) => {
-            roomIds.forEach((roomId) => draft.delete(roomId));
-          })
-        );
+      if (type === 'DELETE' && roomIds.some((roomId) => current.has(roomId))) {
+        const next = new Set(current);
+        roomIds.forEach((roomId) => next.delete(roomId));
+        set(baseSpaceRoomsAtom, next);
         return;
       }
       if (type === 'PUT') {
         const newEntries = roomIds.filter((roomId) => !current.has(roomId));
-        if (newEntries.length > 0)
-          set(
-            baseSpaceRoomsAtom,
-            produce(current, (draft) => {
-              newEntries.forEach((roomId) => draft.add(roomId));
-            })
-          );
+        if (newEntries.length > 0) {
+          const next = new Set(current);
+          newEntries.forEach((roomId) => next.add(roomId));
+          set(baseSpaceRoomsAtom, next);
+        }
       }
     }
   );

@@ -1,7 +1,6 @@
 /* eslint-disable react/no-array-index-key */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Badge, Box, Button, Chip, config, Icon, Icons, Menu, Spinner, Text } from 'folds';
-import { produce } from 'immer';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../styles.css';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -81,19 +80,16 @@ export function PermissionGroups({
       const type = StateEvent.RoomPowerLevels;
       const [stored] = await command('room.getState', { roomId, type, stateKey: '' });
       const storedContent = (stored as { content?: IPowerLevels } | undefined)?.content ?? {};
-      const editedPowerLevels = produce(storedContent, (draftPowerLevels) => {
-        permissionGroups.forEach((group) =>
-          group.items.forEach((item) => {
-            const power = getPermissionPower(powerLevels, item.location);
-            applyPermissionPower(draftPowerLevels, item.location, power);
-          })
-        );
-        permissionUpdate.forEach((power, location) =>
-          applyPermissionPower(draftPowerLevels, location, power)
-        );
-
-        return draftPowerLevels;
-      });
+      const editedPowerLevels = structuredClone(storedContent);
+      permissionGroups.forEach((group) =>
+        group.items.forEach((item) => {
+          const power = getPermissionPower(powerLevels, item.location);
+          applyPermissionPower(editedPowerLevels, item.location, power);
+        })
+      );
+      permissionUpdate.forEach((power, location) =>
+        applyPermissionPower(editedPowerLevels, location, power)
+      );
       await command('room.setState', {
         roomId,
         type,

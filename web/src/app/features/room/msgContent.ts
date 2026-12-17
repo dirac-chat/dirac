@@ -1,10 +1,15 @@
 /* eslint-disable no-console */
 
-import to from 'await-to-js';
 import {
   MATRIX_BLUR_HASH_PROPERTY_NAME,
   MATRIX_SPOILER_PROPERTY_NAME,
 } from '../../../types/matrix/common';
+
+const to = <T>(promise: Promise<T>): Promise<[unknown, undefined] | [null, T]> =>
+  promise.then(
+    (data): [null, T] => [null, data],
+    (err): [unknown, undefined] => [err, undefined]
+  );
 import {
   getImageFileUrl,
   getThumbnail,

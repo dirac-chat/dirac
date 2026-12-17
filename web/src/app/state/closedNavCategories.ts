@@ -1,10 +1,6 @@
-import { WritableAtom, atom } from 'jotai';
-import { produce } from 'immer';
-import {
-  atomWithLocalStorage,
-  getLocalStorageItem,
-  setLocalStorageItem,
-} from './utils/atomWithLocalStorage';
+import { WritableAtom } from 'jotai';
+import { getLocalStorageItem, setLocalStorageItem } from './utils/atomWithLocalStorage';
+import { makeLocalStorageSetAtom } from './utils/localStorageSetAtom';
 
 const CLOSED_NAV_CATEGORY = 'closedNavCategories';
 
@@ -49,51 +45,27 @@ export type ClosedNavCategoriesAtom = WritableAtom<
 >;
 
 export const makeClosedNavCategoriesAtom = (userId: string): ClosedNavCategoriesAtom => {
-  const storeKey = `${CLOSED_NAV_CATEGORY}${userId}`;
   const markKey = `${MERGED_MARK}${userId}`;
 
-  const baseClosedNavCategoriesAtom = atomWithLocalStorage<Set<string>>(
-    storeKey,
-    (key) => {
-      const arrayValue = getLocalStorageItem<string[]>(key, []);
-      if (getLocalStorageItem<boolean>(markKey, false)) return new Set(arrayValue);
-      // Written before the merge: taken over once, and kept as it is now.
-      const closed = mergedIntoHome(arrayValue);
-      setLocalStorageItem(key, Array.from(closed));
-      setLocalStorageItem(markKey, true);
-      return closed;
-    },
-    (key, value) => {
-      const arrayValue = Array.from(value);
-      setLocalStorageItem(key, arrayValue);
-      setLocalStorageItem(markKey, true);
+  return makeLocalStorageSetAtom<ClosedNavCategoriesAction>(
+    `${CLOSED_NAV_CATEGORY}${userId}`,
+    (action) => action.categoryId,
+    {
+      getItem: (key) => {
+        const arrayValue = getLocalStorageItem<string[]>(key, []);
+        if (getLocalStorageItem<boolean>(markKey, false)) return new Set(arrayValue);
+        // Written before the merge: taken over once, and kept as it is now.
+        const closed = mergedIntoHome(arrayValue);
+        setLocalStorageItem(key, Array.from(closed));
+        setLocalStorageItem(markKey, true);
+        return closed;
+      },
+      setItem: (key, value) => {
+        setLocalStorageItem(key, Array.from(value));
+        setLocalStorageItem(markKey, true);
+      },
     }
   );
-
-  const closedNavCategoriesAtom = atom<Set<string>, [ClosedNavCategoriesAction], undefined>(
-    (get) => get(baseClosedNavCategoriesAtom),
-    (get, set, action) => {
-      if (action.type === 'DELETE') {
-        set(
-          baseClosedNavCategoriesAtom,
-          produce(get(baseClosedNavCategoriesAtom), (draft) => {
-            draft.delete(action.categoryId);
-          })
-        );
-        return;
-      }
-      if (action.type === 'PUT') {
-        set(
-          baseClosedNavCategoriesAtom,
-          produce(get(baseClosedNavCategoriesAtom), (draft) => {
-            draft.add(action.categoryId);
-          })
-        );
-      }
-    }
-  );
-
-  return closedNavCategoriesAtom;
 };
 
 export const makeNavCategoryId = (...args: string[]): string => args.join('|');

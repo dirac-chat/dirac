@@ -3,10 +3,7 @@
 import { whenStorageIsWhole } from './app/state/storageCopy';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { enableMapSet } from 'immer';
 import { configClass, varsClass } from 'folds';
-
-enableMapSet();
 
 import { trimTrailingSlash } from './app/utils/common';
 import { nativeHostAvailable } from './backend/tauriTransport';
@@ -15,8 +12,6 @@ import { revalidateRestoredSso } from './app/pages/auth/authHistory';
 import { handleAndroidBack } from './app/pages/client/androidBack';
 import App from './app/pages/App';
 
-// import i18n (needs to be bundled ;))
-import './app/i18n';
 import { AppErrorBoundary } from './app/components/error-boundary';
 import { setUpdateReload, startWebUpdateChecks } from './app/state/webUpdate';
 import { carryOverAndReload, restoreCarriedOver } from './app/state/updateCarry';

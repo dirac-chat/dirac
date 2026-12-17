@@ -1,9 +1,14 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { Suspense, useEffect, useMemo } from 'react';
 import { Provider as JotaiProvider, getDefaultStore } from 'jotai';
 import { OverlayContainerProvider, PopOutContainerProvider, TooltipContainerProvider } from 'folds';
 import { RouterProvider } from 'react-router-dom';
 import { QueryClientProvider } from '@tanstack/react-query';
-import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
+
+const ReactQueryDevtools = import.meta.env.DEV
+  ? React.lazy(() =>
+      import('@tanstack/react-query-devtools').then((m) => ({ default: m.ReactQueryDevtools }))
+    )
+  : null;
 
 import { ClientConfigLoader } from '../components/ClientConfigLoader';
 import { ClientConfig, ClientConfigProvider, clientDisplayName } from '../hooks/useClientConfig';
@@ -114,9 +119,13 @@ function App() {
                           </BackendLoader>
                         </BelowTopBanner>
                       </JotaiProvider>
-                      {/* Devtools self-disable in prod; also hide the floating
+                      {/* Devtools only load in dev; also hide the floating
                           panel on phones/tablets where it just covers the UI. */}
-                      {!mobileOrTablet() && <ReactQueryDevtools initialIsOpen={false} />}
+                      {import.meta.env.DEV && ReactQueryDevtools && !mobileOrTablet() && (
+                        <Suspense fallback={null}>
+                          <ReactQueryDevtools initialIsOpen={false} />
+                        </Suspense>
+                      )}
                     </QueryClientProvider>
                   </ClientConfigProvider>
                 )}

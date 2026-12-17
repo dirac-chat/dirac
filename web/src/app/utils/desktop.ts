@@ -134,8 +134,14 @@ export const saveFile = async (
     }
   }
 
-  const FileSaver = (await import('file-saver')).default;
-  FileSaver.saveAs(receivedBlob(await toBlob(data), 'download'), filename);
+  const blob = receivedBlob(await toBlob(data), 'download');
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  link.rel = 'noopener';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 40_000);
   return true;
 };
 

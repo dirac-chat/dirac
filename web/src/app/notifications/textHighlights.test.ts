@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import parse from 'html-dom-parser';
+import { htmlToDOM as parse } from 'html-react-parser';
 import { ChildNode, Text, isText, hasChildren } from 'domhandler';
 import { textHighlightRanges, htmlTextHighlightRanges, searchTextRanges, HighlightTerm } from './textHighlights';
 import { matchesRecentMention, hasExplicitUserMention } from './mentions';

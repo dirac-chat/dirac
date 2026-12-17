@@ -6,7 +6,6 @@
 // useImageCompression). EXIF orientation is baked implicitly: drawing through a
 // canvas drops all metadata, and createImageBitmap applies orientation first.
 
-import * as UPNG from 'upng-js';
 import { decodeHeicToImageBitmap } from '../codecs/heicCodec';
 import {
   JPEG_DOWNSCALE_LONG_EDGE,
@@ -144,6 +143,8 @@ export const compressStillImage = async (
         if (!ctx) throw new Error('Failed to acquire 2D canvas context');
         const colors = options.quantizeColors ?? TRANSPARENT_QUANTIZE_DEFAULT_COLORS;
         const imageData = ctx.getImageData(0, 0, fit.width, fit.height);
+        const upngModule = await import('upng-js');
+        const UPNG = ('default' in upngModule ? upngModule.default : upngModule) as typeof upngModule;
         const png = UPNG.encode([imageData.data.buffer], fit.width, fit.height, colors);
         blob = new Blob([png], { type: 'image/png' });
         action.formatTo = 'png';

@@ -1,4 +1,3 @@
-import { produce } from 'immer';
 import { atom } from 'jotai';
 import { RoomToUnread, UnreadInfo, Unread } from '../../../types/matrix/room';
 import { getAllParents } from '../../utils/room';
@@ -43,8 +42,8 @@ const putUnreadInfo = (
   allParents.forEach((parentId) => {
     const oldParentUnread = roomToUnread.get(parentId) ?? { highlight: 0, total: 0, from: null };
     roomToUnread.set(parentId, {
-      highlight: (oldParentUnread.highlight += newH),
-      total: (oldParentUnread.total += newT),
+      highlight: oldParentUnread.highlight + newH,
+      total: oldParentUnread.total + newT,
       from: new Set([...(oldParentUnread.from ?? []), unreadInfo.roomId]),
     });
   });
@@ -123,29 +122,15 @@ export const roomToUnreadAtom = atom<RoomToUnread, [RoomToUnreadAction], undefin
         // like total & highlight
         return;
       }
-      set(
-        baseRoomToUnread,
-        produce(get(baseRoomToUnread), (draftRoomToUnread) =>
-          putUnreadInfo(
-            draftRoomToUnread,
-            getAllParents(get(roomToParentsAtom), unreadInfo.roomId),
-            unreadInfo
-          )
-        )
-      );
+      const next = new Map(get(baseRoomToUnread));
+      putUnreadInfo(next, getAllParents(get(roomToParentsAtom), unreadInfo.roomId), unreadInfo);
+      set(baseRoomToUnread, next);
       return;
     }
     if (action.type === 'DELETE' && get(baseRoomToUnread).has(action.roomId)) {
-      set(
-        baseRoomToUnread,
-        produce(get(baseRoomToUnread), (draftRoomToUnread) =>
-          deleteUnreadInfo(
-            draftRoomToUnread,
-            getAllParents(get(roomToParentsAtom), action.roomId),
-            action.roomId
-          )
-        )
-      );
+      const next = new Map(get(baseRoomToUnread));
+      deleteUnreadInfo(next, getAllParents(get(roomToParentsAtom), action.roomId), action.roomId);
+      set(baseRoomToUnread, next);
     }
   }
 );
