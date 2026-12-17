@@ -6,6 +6,8 @@
 //   account with the picture staged, and it is sent from there as a JPEG;
 // - from a cold start, a PNG: picked for the first account's room, it is
 //   sent from that account, by its copy, with its name;
+// - a video: the share screen and its card in the composer show a picture
+//   from it, not a black box;
 // - while the app is in the background, two files chosen in the system's
 //   Files app and shared from there (`ACTION_SEND_MULTIPLE`): both arrive in
 //   the room and account picked;
@@ -36,6 +38,8 @@ const shots = process.env.ANDROID_TEST_SCREENSHOTS;
 const PATIENCE = { timeout: 90_000 };
 // A picture drawn for the tests (a gradient), no camera, no metadata.
 const heic = readFileSync(new URL('./fixtures/share/gradient.heic', import.meta.url));
+// A test pattern, two seconds, no sound.
+const clip = readFileSync(new URL('./fixtures/share/pattern.mp4', import.meta.url));
 const tag = Date.now().toString(36).slice(-5);
 const QUAY = `Quay ${tag}`;
 const HARBOR = `Harbor ${tag}`;
@@ -289,6 +293,46 @@ const run = async () => {
     'the cold share landed in the other account too'
   );
   console.log('CASE cold start, one PNG, the first account picked: sent there as it was: pass');
+
+  // A video: the share screen and the card it waits on both show a picture
+  // from it, not the black box Android draws for a video that never played.
+  const clipName = `pattern-${tag}.mp4`;
+  const clipUri = await putPicture(clip, `${FOLDER}-v/${clipName}`);
+  await sendIntent(clipUri, 'video/mp4');
+  await shareRow().waitFor(PATIENCE);
+  const clipTile = page.getByTestId('share-preview-tile').first();
+  await eventually(async () => (await clipTile.getAttribute('data-preview')) === 'image', PATIENCE);
+  await capture('android-share-video');
+  await pick(me.userId, quay);
+  await board().getByText(clipName).waitFor(PATIENCE);
+  await drawnCards(1);
+  const brightness = await board()
+    .getByTestId('upload-card-preview')
+    .evaluate((img) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 16;
+      canvas.height = 16;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, 16, 16);
+      const { data } = ctx.getImageData(0, 0, 16, 16);
+      return data.reduce((sum, value, at) => (at % 4 === 3 ? sum : sum + value), 0) / (16 * 16 * 3);
+    });
+  assert.ok(brightness > 40, `the video's picture is black: ${brightness}`);
+  await sleep(500);
+  await capture('android-share-video-card');
+  await page.locator('[data-editable-name="RoomInput"]').click();
+  await page.keyboard.press('Enter');
+  await eventually(
+    async () =>
+      (await messages(me, quay)).filter((event) => event.content.msgtype === 'm.video').length ===
+      1,
+    PATIENCE
+  );
+  console.log(
+    `CASE a video: a picture from it on the share screen and on its card (brightness ${Math.round(
+      brightness
+    )}), sent: pass`
+  );
 
   // In the background: two files shared from the Files app.
   const secondPng = png(48, [170, 80, 40]);

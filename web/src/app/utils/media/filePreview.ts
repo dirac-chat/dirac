@@ -72,7 +72,7 @@ const crossOriginFor = (url: string): string | null =>
   /^(blob|data):/i.test(url) ? null : 'anonymous';
 
 /**
- * A small JPEG of a video's first frame, or a rejection when the webview
+ * A small JPEG of a frame near a video's start, or a rejection when the webview
  * can't give one soon.
  */
 export const videoStill = (url: string, maxSize = PREVIEW_SIZE): Promise<Blob> =>
@@ -99,13 +99,19 @@ export const videoStill = (url: string, maxSize = PREVIEW_SIZE): Promise<Blob> =
     const crossOrigin = crossOriginFor(url);
     if (crossOrigin) video.crossOrigin = crossOrigin;
     video.addEventListener('error', () => finish(undefined, new Error('the video did not load')));
-    video.addEventListener('loadeddata', () => {
-      // A frame a little in: the very first is often black.
+    let asked = false;
+    video.addEventListener('loadedmetadata', () => {
+      asked = true;
+      // A frame a little in: the very first is often black. Android loads no
+      // frame of a video that neither plays nor is moved, whatever `preload`
+      // says, so one whose length is not known is played (muted) for its first.
       const at = Number.isFinite(video.duration) ? Math.min(0.5, video.duration / 2) : 0;
       if (at > 0) video.currentTime = at;
-      else video.dispatchEvent(new Event('seeked'));
+      else video.play().catch(() => undefined);
     });
-    video.addEventListener('seeked', () => {
+    const draw = () => {
+      if (settled || !asked || video.seeking) return;
+      if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
       const { videoWidth, videoHeight } = video;
       if (!videoWidth || !videoHeight) {
         finish(undefined, new Error('the video has no picture'));
@@ -130,6 +136,7 @@ export const videoStill = (url: string, maxSize = PREVIEW_SIZE): Promise<Blob> =
       } catch (error) {
         finish(undefined, error instanceof Error ? error : new Error(String(error)));
       }
-    });
+    };
+    ['loadeddata', 'seeked', 'canplay'].forEach((name) => video.addEventListener(name, draw));
     video.src = url;
   });

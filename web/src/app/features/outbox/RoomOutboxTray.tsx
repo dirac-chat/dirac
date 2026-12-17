@@ -4,7 +4,7 @@ import classNames from 'classnames';
 import { Badge, Box, Icon, IconButton, Icons, ProgressBar, Scroll, Spinner, Text } from 'folds';
 
 import * as css from './RoomOutboxTray.css';
-import { useObjectURL } from '../../hooks/useObjectURL';
+import { useFilePreview } from '../../hooks/useFilePreview';
 import {
   MediaOutboxEntry,
   OutboxEntry,
@@ -38,24 +38,16 @@ type OutboxThumbProps = {
 };
 function OutboxThumb({ item }: OutboxThumbProps) {
   const { originalFile, metadata } = item;
-  const fileUrl = useObjectURL(originalFile);
+  const { preview, onError } = useFilePreview(originalFile);
   const spoiler = metadata.markedAsSpoiler;
 
-  if (fileUrl && originalFile.type.startsWith('image')) {
+  if (preview.state === 'image') {
     return (
       <img
         className={classNames(css.OutboxThumb, spoiler && css.OutboxSpoilerThumb)}
-        src={fileUrl}
+        src={preview.url}
         alt={fileName(originalFile)}
-      />
-    );
-  }
-  if (fileUrl && originalFile.type.startsWith('video')) {
-    return (
-      // eslint-disable-next-line jsx-a11y/media-has-caption
-      <video
-        className={classNames(css.OutboxThumb, spoiler && css.OutboxSpoilerThumb)}
-        src={fileUrl}
+        onError={onError}
       />
     );
   }

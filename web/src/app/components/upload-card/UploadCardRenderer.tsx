@@ -32,7 +32,6 @@ import {
   TUploadItem,
   TUploadMetadata,
 } from '../../state/room/roomInputDrafts';
-import { useObjectURL } from '../../hooks/useObjectURL';
 import { useMediaConfig } from '../../hooks/useMediaConfig';
 import { useFilePreview } from '../../hooks/useFilePreview';
 import { isRunningAnimatedThumbnailPrep } from '../../utils/media/animatedThumbnailPolicy';
@@ -95,24 +94,27 @@ function MediaPreview({ fileItem, onSpoiler, children }: MediaPreviewProps) {
   );
 }
 
-type PreviewImageProps = {
+type PreviewMediaProps = {
   fileItem: TUploadItem;
   onSpoiler: (marked: boolean) => void;
 };
 /**
- * The picture of a staged image: drawn from the file, or for a HEIC (which
- * the webview can't draw) decoded small first, with a quiet placeholder
- * meanwhile. A picture that can't be drawn shows none, never a broken one:
- * the card names the file above it.
+ * The picture of a staged image or video: an image drawn from the file, or
+ * for a HEIC (which the webview can't draw) decoded small first; a video's
+ * still (Android draws nothing of a video that has not played). A quiet
+ * placeholder shows meanwhile. What can't be drawn shows no picture, never a
+ * broken one: the card names the file above it.
  */
-function PreviewImage({ fileItem, onSpoiler }: PreviewImageProps) {
+function PreviewMedia({ fileItem, onSpoiler }: PreviewMediaProps) {
   const { originalFile, metadata } = fileItem;
   const { preview, onError } = useFilePreview(originalFile, 640);
-  if (preview.state === 'none') return null;
+  const video = originalFile.type.startsWith('video');
+  // A video without a still can be marked as a spoiler all the same.
+  if (preview.state === 'none' && !video) return null;
 
   return (
     <MediaPreview fileItem={fileItem} onSpoiler={onSpoiler}>
-      {preview.state === 'image' ? (
+      {preview.state === 'image' && (
         <img
           style={{
             objectFit: 'contain',
@@ -126,7 +128,34 @@ function PreviewImage({ fileItem, onSpoiler }: PreviewImageProps) {
           onError={onError}
           data-testid="upload-card-preview"
         />
-      ) : (
+      )}
+      {preview.state === 'image' && video && (
+        <Box
+          alignItems="Center"
+          justifyContent="Center"
+          aria-hidden
+          style={{
+            position: 'absolute',
+            inset: 0,
+            color: 'white',
+            filter: 'drop-shadow(0 0 3px rgba(0, 0, 0, 0.6))',
+            pointerEvents: 'none',
+          }}
+        >
+          <Icon size="400" src={Icons.Play} filled />
+        </Box>
+      )}
+      {preview.state === 'none' && (
+        <Box
+          alignItems="Center"
+          justifyContent="Center"
+          style={{ width: '100%', height: toRem(152), color: 'white' }}
+          data-testid="upload-card-no-preview"
+        >
+          <Icon size="400" src={Icons.VideoCamera} />
+        </Box>
+      )}
+      {preview.state === 'loading' && (
         <Box
           alignItems="Center"
           justifyContent="Center"
@@ -138,27 +167,6 @@ function PreviewImage({ fileItem, onSpoiler }: PreviewImageProps) {
         </Box>
       )}
     </MediaPreview>
-  );
-}
-
-type PreviewVideoProps = {
-  fileItem: TUploadItem;
-};
-function PreviewVideo({ fileItem }: PreviewVideoProps) {
-  const { originalFile, metadata } = fileItem;
-  const fileUrl = useObjectURL(originalFile);
-
-  return (
-    // eslint-disable-next-line jsx-a11y/media-has-caption
-    <video
-      style={{
-        objectFit: 'contain',
-        width: '100%',
-        height: toRem(152),
-        filter: metadata.markedAsSpoiler ? 'blur(44px)' : undefined,
-      }}
-      src={fileUrl}
-    />
   );
 }
 
@@ -383,13 +391,9 @@ export function UploadCardRenderer({
         bottom={
           <>
             {(fileItem.originalFile.type.startsWith('image') ||
+              fileItem.originalFile.type.startsWith('video') ||
               compression?.classification.format === 'heic') && (
-              <PreviewImage fileItem={fileItem} onSpoiler={handleSpoiler} />
-            )}
-            {fileItem.originalFile.type.startsWith('video') && (
-              <MediaPreview fileItem={fileItem} onSpoiler={handleSpoiler}>
-                <PreviewVideo fileItem={fileItem} />
-              </MediaPreview>
+              <PreviewMedia fileItem={fileItem} onSpoiler={handleSpoiler} />
             )}
             {upload.status === UploadStatus.Idle && !fileSizeExceeded && !held && (
               <Text size="T200" priority="300">
