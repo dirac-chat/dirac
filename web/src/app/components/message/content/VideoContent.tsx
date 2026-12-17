@@ -212,12 +212,12 @@ export const VideoContent = as<'div', VideoContentProps>(
     const handleRetry = () => {
       setError(false);
       setPendingKey(requestKey);
-      loadSrc();
+      loadSrc().catch(() => undefined);
     };
 
     const loadCurrentSrc = useCallback(() => {
       setPendingKey(requestKey);
-      loadSrc();
+      loadSrc().catch(() => undefined);
     }, [requestKey, loadSrc]);
 
     useEffect(() => {
