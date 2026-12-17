@@ -7,6 +7,6 @@ export const as = <DefaultType extends ElementType, ExtraProps = object>(
     ref: RefOfType<DefaultType>
   ) => ReactElement | null
 ) =>
-  forwardRef(fc) as unknown as <T extends ElementType = DefaultType>(
+  forwardRef(fc as never) as unknown as <T extends ElementType = DefaultType>(
     props: AsOutProps<T, ExtraProps>
   ) => ReturnType<typeof fc>;

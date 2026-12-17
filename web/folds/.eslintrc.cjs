@@ -1,4 +1,5 @@
 module.exports = {
+  root: true,
   env: {
     browser: true,
     es2021: true,
@@ -14,7 +15,6 @@ module.exports = {
     "plugin:@typescript-eslint/recommended",
     "airbnb",
     "prettier",
-    "plugin:storybook/recommended",
   ],
   parser: "@typescript-eslint/parser",
   parserOptions: {

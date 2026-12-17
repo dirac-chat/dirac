@@ -7,17 +7,10 @@ Folds is the design system made for Cinny matrix client.
 
 ## Local development
 
-Execute the following commands to start a development server:
+To build the package into `dist`:
 
 ```
-npm ci # Install all dependencies
-npm run storybook # Serve a development version
-```
-
-To build the package:
-
-```
-npm run build # Build package into dist directory
+npm run build
 ```
 
 ### Icons

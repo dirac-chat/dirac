@@ -23,7 +23,6 @@ export * from "./overlay";
 export * from "./pop-out";
 export * from "./portal";
 export * from "./progress-bar";
-export * from "./radio-button";
 export * from "./scroll";
 export * from "./spinner";
 export * from "./switch";

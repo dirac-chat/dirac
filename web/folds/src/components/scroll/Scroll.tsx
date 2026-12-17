@@ -8,7 +8,7 @@ export const Scroll = as<"div", css.ScrollVariants>(
     { as: AsScroll = "div", className, variant, visibility, hideTrack, size, direction, ...props },
     ref
   ) => {
-    const scrollLocalRef = useRef<HTMLDivElement>();
+    const scrollLocalRef = useRef<HTMLDivElement | null>(null);
 
     useLayoutEffect(() => {
       if (scrollLocalRef.current) {

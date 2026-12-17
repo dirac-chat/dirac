@@ -2,12 +2,11 @@ import { resolve } from "path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { vanillaExtractPlugin } from "@vanilla-extract/vite-plugin";
-import dts from "vite-plugin-dts";
 import pkg from "./package.json";
 
 export default defineConfig({
   appType: "custom",
-  plugins: [vanillaExtractPlugin(), react(), dts()],
+  plugins: [vanillaExtractPlugin(), react()],
   build: {
     lib: {
       entry: resolve(__dirname, "src/index.ts"),
@@ -17,7 +16,7 @@ export default defineConfig({
     },
     minify: false,
     outDir: "dist",
-    sourcemap: true,
+    sourcemap: false,
     copyPublicDir: false,
     rollupOptions: {
       external: [...Object.keys(pkg.peerDependencies), "react/jsx-runtime"],

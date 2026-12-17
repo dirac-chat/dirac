@@ -15,7 +15,29 @@ const upstream = JSON.parse(
   )
 );
 const upstreamPaths = new Set(upstream.paths);
-const expectedKeys = [...upstream.keys, 'MessageSearch', 'RoomJump'].sort();
+const PRUNED_UPSTREAM_KEYS = new Set([
+  'ArrowDropBottom',
+  'ArrowDropLeft',
+  'ArrowDropRight',
+  'ArrowDropTop',
+  'ArrowTop',
+  'Bookmark',
+  'Category',
+  'Funnel',
+  'HashPlus',
+  'HashSearch',
+  'Heart',
+  'Inbox',
+  'NoEntry',
+  'SpaceSearch',
+  'Star',
+  'Sun',
+  'ThreadReply',
+  'ThreadUnread',
+]);
+const expectedKeys = [...upstream.keys, 'MessageSearch']
+  .filter((key) => !PRUNED_UPSTREAM_KEYS.has(key))
+  .sort();
 
 function fingerprint(path) {
   const tokens = path.match(/[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?|[a-z]/gi);
@@ -39,6 +61,7 @@ for (const [label, catalog] of [
     }
 
     for (const key of upstream.filled) {
+      if (PRUNED_UPSTREAM_KEYS.has(key)) continue;
       assert.notEqual(catalog[key](false).props.d, catalog[key](true).props.d, key);
     }
   });

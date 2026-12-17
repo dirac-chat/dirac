@@ -23,10 +23,10 @@ export declare const Avatar: import("@vanilla-extract/recipes").RuntimeFn<{
         };
     };
     radii: {
+        "400": string;
         Inherit: string;
         "0": string;
         "300": string;
-        "400": string;
         "500": string;
         Pill: string;
     };

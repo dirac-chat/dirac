@@ -6,6 +6,6 @@ export declare type OverlayProps = {
     container?: Element | DocumentFragment;
     backdrop?: ReactNode;
 };
-export declare const Overlay: <T extends React.ElementType<any> = "div">(props: import("..").AsOutProps<T, OverlayProps>) => React.ReactElement<any, string | React.JSXElementConstructor<any>> | null;
-export declare const OverlayBackdrop: <T extends React.ElementType<any> = "div">(props: import("..").AsOutProps<T, object>) => React.ReactElement<any, string | React.JSXElementConstructor<any>> | null;
-export declare const OverlayCenter: <T extends React.ElementType<any> = "div">(props: import("..").AsOutProps<T, object>) => React.ReactElement<any, string | React.JSXElementConstructor<any>> | null;
+export declare const Overlay: <T extends React.ElementType<any, keyof React.JSX.IntrinsicElements> = "div">(props: import("..").AsOutProps<T, OverlayProps>) => React.ReactElement<unknown, string | React.JSXElementConstructor<any>> | null;
+export declare const OverlayBackdrop: <T extends React.ElementType<any, keyof React.JSX.IntrinsicElements> = "div">(props: import("..").AsOutProps<T, object>) => React.ReactElement<unknown, string | React.JSXElementConstructor<any>> | null;
+export declare const OverlayCenter: <T extends React.ElementType<any, keyof React.JSX.IntrinsicElements> = "div">(props: import("..").AsOutProps<T, object>) => React.ReactElement<unknown, string | React.JSXElementConstructor<any>> | null;

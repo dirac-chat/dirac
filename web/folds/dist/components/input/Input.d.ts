@@ -12,7 +12,7 @@ declare type PlaceholderFieldProps = {
  * attribute for assistive technology and gives it the class
  * `placeholderInputClass`, which leaves it unpainted.
  */
-export declare function PlaceholderField({ placeholder, className, style, children }: PlaceholderFieldProps): JSX.Element;
+export declare function PlaceholderField({ placeholder, className, style, children }: PlaceholderFieldProps): React.JSX.Element;
 export declare const placeholderInputClass: string;
 export declare const Input: React.ForwardRefExoticComponent<Omit<React.AllHTMLAttributes<HTMLInputElement>, "size"> & {
     before?: ReactNode;

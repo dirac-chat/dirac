@@ -1,5 +1,5 @@
 import React from "react";
-export declare const Box: <T extends React.ElementType<any> = "div">(props: Omit<React.PropsWithChildren<React.ComponentPropsWithRef<T>>, "as"> & {
+export declare const Box: <T extends React.ElementType<any, keyof React.JSX.IntrinsicElements> = "div">(props: Omit<React.PropsWithChildren<React.ComponentPropsWithRef<T>>, "as"> & {
     display?: "Flex" | "InlineFlex" | undefined;
     direction?: "Inherit" | "Row" | "RowReverse" | "Column" | "ColumnReverse" | undefined;
     wrap?: "Inherit" | "NoWrap" | "Wrap" | "WrapReverse" | undefined;
@@ -13,4 +13,4 @@ export declare const Box: <T extends React.ElementType<any> = "div">(props: Omit
     grow?: "No" | "Yes" | undefined;
     shrink?: "No" | "Yes" | undefined;
     basis?: "No" | "Yes" | undefined;
-} & import("..").AsProp<T>) => React.ReactElement<any, string | React.JSXElementConstructor<any>> | null;
+} & import("..").AsProp<T>) => React.ReactElement<unknown, string | React.JSXElementConstructor<any>> | null;

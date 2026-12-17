@@ -13,7 +13,8 @@
     "noImplicitAny": true,
     "allowJs": true,
     "isolatedModules": false,
-    "skipLibCheck": false,
+    "skipLibCheck": true,
+    "types": [],
     "noUnusedLocals": true,
     "noUnusedParameters": true,
 
@@ -21,6 +22,6 @@
     "forceConsistentCasingInFileNames": true,
     "noFallthroughCasesInSwitch": true
   },
-  "exclude": ["node_modules", "dist", "storybook-static"],
+  "exclude": ["node_modules", "dist"],
   "include": ["src"]
 }

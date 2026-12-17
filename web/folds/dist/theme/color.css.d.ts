@@ -88,3 +88,8 @@ export declare const color: {
 };
 export declare const lightTheme = "light-theme";
 export declare const darkTheme = "dark-theme";
+export declare const criticalFill: {
+    Main: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+    MainHover: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+    MainActive: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
+};
