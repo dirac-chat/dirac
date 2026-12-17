@@ -189,6 +189,9 @@ pub(crate) struct Process {
     /// A desktop whose build does not encrypt here yet
     /// (`store_key::ENCRYPTS_HERE`), with no `secrets`.
     not_yet: bool,
+    /// In-memory cache of recently served media bodies, shared across the
+    /// process so background grace and OS memory-trim hooks can clear it.
+    pub(crate) media: crate::media::Cache,
     #[cfg(any(target_os = "android", test))]
     pub(crate) background: Mutex<Background>,
 }
@@ -247,8 +250,11 @@ impl Process {
 
     /// The backend on a host made elsewhere.
     pub(crate) fn with_host(host: DirHost, root: PathBuf) -> Self {
+        let host = Arc::new(host);
+        let media = crate::media::Cache::default();
+        media.follow(&host);
         Self {
-            host: Arc::new(host),
+            host,
             root,
             backend: OnceCell::new(),
             unusable: None,
@@ -260,8 +266,24 @@ impl Process {
             page_storage: OnceCell::new(),
             page_journal: OnceCell::new(),
             not_yet: false,
+            media,
             #[cfg(any(target_os = "android", test))]
             background: Mutex::default(),
+        }
+    }
+
+    /// Clears idle media cache entries and asks the backend to release
+    /// inactive timelines and cached room state. Safe to call from any thread
+    /// (including desktop tray hide and Android `onTrimMemory`).
+    pub(crate) fn trim_memory(&self) {
+        self.media.clear_idle();
+        if let Some(backend) = self.backend.get().cloned() {
+            tauri::async_runtime::spawn(async move {
+                backend.trim_memory().await;
+                crate::trim_allocator();
+            });
+        } else {
+            crate::trim_allocator();
         }
     }
 
@@ -578,15 +600,24 @@ impl Process {
         let generation = background.generation;
         background.timer = Some(tauri::async_runtime::spawn(async move {
             tokio::time::sleep(BACKGROUND_GRACE).await;
-            let mut background = process.background.lock().unwrap();
-            if background.generation != generation {
-                return;
+            let backend = {
+                let mut background = process.background.lock().unwrap();
+                if background.generation != generation {
+                    return;
+                }
+                background.timer = None;
+                background.paused = true;
+                let backend = process.backend.get().cloned();
+                if let Some(backend) = &backend {
+                    backend.set_background(true);
+                }
+                backend
+            };
+            process.media.clear_idle();
+            if let Some(backend) = backend {
+                backend.trim_memory().await;
             }
-            background.timer = None;
-            background.paused = true;
-            if let Some(backend) = process.backend.get() {
-                backend.set_background(true);
-            }
+            crate::trim_allocator();
         }));
     }
 

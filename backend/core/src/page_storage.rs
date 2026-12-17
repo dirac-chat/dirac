@@ -39,6 +39,8 @@ impl PageStorage {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
+             PRAGMA cache_size = -256;
+             PRAGMA journal_size_limit = 2097152;
              CREATE TABLE IF NOT EXISTS items (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);",
         )
         .map_err(|e| format!("could not open the page's storage: {e}"))?;

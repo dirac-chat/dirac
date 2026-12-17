@@ -215,6 +215,8 @@ pub struct Index {
     /// the sync brought before the backend knew the choice was read under
     /// it, unless it changed since.
     opened_choice: u64,
+    /// Whether bulk history backfill wrote pages since the last memory shrink.
+    backfill_dirty: bool,
 }
 
 /// How many requests go by between two prunings of the sealed events, which
@@ -297,6 +299,11 @@ impl Index {
         let _: String =
             conn.query_row(&format!("PRAGMA journal_mode = {mode}"), [], |r| r.get(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        #[cfg(target_os = "android")]
+        const CACHE_SIZE_KIB: i64 = -512;
+        #[cfg(not(target_os = "android"))]
+        const CACHE_SIZE_KIB: i64 = -1024;
+        conn.pragma_update(None, "cache_size", CACHE_SIZE_KIB)?;
         conn.pragma_update(None, "foreign_keys", "OFF")?;
         // What is deleted is overwritten, not just let go (see `scrub`).
         conn.pragma_update(None, "secure_delete", "ON")?;
@@ -304,6 +311,7 @@ impl Index {
             conn,
             since_pruned: 0,
             opened_choice: 0,
+            backfill_dirty: false,
         };
         index.migrate()?;
         index.read_live_gaps_again()?;
@@ -505,6 +513,9 @@ impl Index {
                 seen,
                 choice,
             } => {
+                if progress.is_some() {
+                    self.backfill_dirty = true;
+                }
                 self.apply_in(&changes, &heads, progress.as_ref(), &joined, seen, choice)?;
                 Reply::Done
             }
@@ -564,7 +575,14 @@ impl Index {
                 self.add_gap(&room_id, token.as_deref(), &brought)?;
                 Reply::Done
             }
-            Op::NextJob { now } => Reply::Job(self.next_job(now)?),
+            Op::NextJob { now } => {
+                let job = self.next_job(now)?;
+                if job.is_none() && self.backfill_dirty {
+                    self.shrink_memory();
+                    self.backfill_dirty = false;
+                }
+                Reply::Job(job)
+            }
             Op::JobFailed {
                 room_id,
                 error,
@@ -621,6 +639,11 @@ impl Index {
             // The owner closes the index by dropping it.
             Op::Close => Reply::Done,
         })
+    }
+
+    /// Asks SQLite to release as much cached page memory as it can.
+    pub fn shrink_memory(&self) {
+        let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
     }
 
     fn meta(&self, key: &str) -> Result<Option<String>> {

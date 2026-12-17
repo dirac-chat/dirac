@@ -468,7 +468,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.equal(readFileSync(join(f.root, 'app/proguard-dirac-backend.pro'), 'utf8'), DIRAC_BACKEND_RULES);
   const natives = readFileSync(new URL('../backend/host-tauri/src/android.rs', import.meta.url), 'utf8');
   const externals = [...kotlin.matchAll(/external fun (\w+)\(/g)].map((m) => m[1]);
-  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativeCloseRenewals', 'nativePush', 'nativeCatchUp', 'nativeSetPushToken']);
+  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativeCloseRenewals', 'nativeTrimMemory', 'nativePush', 'nativeCatchUp', 'nativeSetPushToken']);
   for (const name of externals) {
     assert.match(natives, new RegExp(`fn Java_chat_dirac_backend_DiracBackend_${name}<`), name);
   }
@@ -494,6 +494,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.match(manifest.match(/<application[^>]*>/)[0], /android:name="chat\.dirac\.backend\.DiracApplication"/);
   assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/DiracApplication.kt'), 'utf8'), DIRAC_APPLICATION);
   assert.match(DIRAC_APPLICATION, /registerActivityLifecycleCallbacks\(Activities\)/);
+  assert.match(DIRAC_APPLICATION, /override fun onTrimMemory\(level: Int\)[\s\S]*TRIM_MEMORY_UI_HIDDEN[\s\S]*DiracBackend\.trimMemory\(\)/);
   // A second activity in a process that had one starts over in a new one,
   // through an activity in a process of its own that shows nothing.
   assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/Restart.kt'), 'utf8'), RESTART);

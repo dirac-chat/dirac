@@ -390,6 +390,7 @@ fn index_thread(
     let (closed_tx, closed) = oneshot::channel();
     std::thread::Builder::new()
         .name("search-index".to_owned())
+        .stack_size(1024 * 1024)
         .spawn(move || {
             let mut opened = if fresh {
                 remove_index_files(&path).map_err(|e| e.to_string())
@@ -405,7 +406,25 @@ fn index_thread(
             }
             match opened {
                 Ok(mut index) => {
-                    for (op, reply) in received {
+                    let mut dirty = false;
+                    loop {
+                        let next = if dirty {
+                            match received.recv_timeout(IDLE) {
+                                Ok(item) => item,
+                                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                    index.shrink_memory();
+                                    dirty = false;
+                                    continue;
+                                }
+                                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                            }
+                        } else {
+                            match received.recv() {
+                                Ok(item) => item,
+                                Err(_) => break,
+                            }
+                        };
+                        let (op, reply) = next;
                         // Its caller stopped waiting, and took it as failed:
                         // it is not run later behind its back. (Closing is
                         // run whatever happens.)
@@ -413,6 +432,7 @@ fn index_thread(
                             continue;
                         }
                         let _ = reply.send(index.handle(op).map_err(|e| e.to_string()));
+                        dirty = true;
                     }
                     if let Err(error) = index.tidy() {
                         tracing::warn!(%error, "could not tidy the search index");

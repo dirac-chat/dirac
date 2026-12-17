@@ -180,11 +180,27 @@ object DiracBackend {
     }
   }
 
+  // The system asked the app to release memory it can rebuild
+  // (DiracApplication.onTrimMemory): clears idle media bodies and inactive
+  // timelines without disturbing open streams. Does nothing if the native
+  // library has not been loaded yet.
+  @JvmStatic
+  internal fun trimMemory() {
+    if (!loaded) return
+    try {
+      nativeTrimMemory()
+    } catch (error: Throwable) {
+      Log.e(TAG, "the backend could not trim its memory", error)
+    }
+  }
+
   @JvmStatic private external fun nativeStart(context: Context, dataDir: String): Boolean
 
   @JvmStatic private external fun nativeOnScreen(on: Boolean)
 
   @JvmStatic private external fun nativeCloseRenewals(budgetMs: Long)
+
+  @JvmStatic private external fun nativeTrimMemory()
 
   @JvmStatic private external fun nativePush(
     tag: String,
@@ -207,6 +223,7 @@ export const DIRAC_APPLICATION = `package chat.dirac.backend
 
 import android.app.Activity
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.os.Bundle
 
 // The app's process may outlive its window: Android starts it for a push
@@ -218,6 +235,13 @@ class DiracApplication : Application() {
   override fun onCreate() {
     super.onCreate()
     registerActivityLifecycleCallbacks(Activities)
+  }
+
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+      DiracBackend.trimMemory()
+    }
   }
 }
 

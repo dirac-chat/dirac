@@ -1029,10 +1029,13 @@ impl Active {
                     .collect()
             })
             .unwrap_or_default();
-        self.state_cache
-            .lock()
-            .unwrap()
-            .insert(key, (now, events.clone(), answered.is_some()));
+        insert_state(
+            &mut self.state_cache.lock().unwrap(),
+            key,
+            now,
+            events.clone(),
+            answered.is_some(),
+        );
         Ok(events)
     }
 
@@ -2037,9 +2040,12 @@ impl Active {
                             .collect()
                     })
                     .unwrap_or_default();
-                self.state_cache.lock().unwrap().insert(
+                insert_state(
+                    &mut self.state_cache.lock().unwrap(),
                     (id.clone(), event_type.clone()),
-                    (now, events.clone(), true),
+                    now,
+                    events.clone(),
+                    true,
                 );
                 found.push(RoomStates { room_id, events });
             }
@@ -3201,4 +3207,63 @@ impl MutualRoute {
         from: "batch_token",
         next: "next_batch_token",
     };
+}
+
+/// How many fetched room-state entries `Active::state_cache` keeps at most.
+const STATE_CACHE_MAX: usize = 64;
+
+/// Inserts a fetched state entry, pruning expired entries (`> STATE_CACHE_MS * 2`)
+/// and evicting the oldest entries if the cache exceeds [`STATE_CACHE_MAX`].
+fn insert_state(
+    cache: &mut super::StateCache,
+    key: (OwnedRoomId, String),
+    now: u64,
+    events: Vec<Value>,
+    answered: bool,
+) {
+    let max_age = STATE_CACHE_MS.saturating_mul(2);
+    cache.retain(|_, (fetched, _, _)| now.saturating_sub(*fetched) <= max_age);
+    cache.insert(key, (now, events, answered));
+    while cache.len() > STATE_CACHE_MAX {
+        let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, (fetched, _, _))| *fetched)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        cache.remove(&oldest);
+    }
+}
+
+#[cfg(test)]
+mod state_cache_tests {
+    use super::*;
+
+    fn key(n: usize) -> (OwnedRoomId, String) {
+        (
+            OwnedRoomId::try_from(format!("!room{n}:example.org").as_str()).unwrap(),
+            "m.room.tombstone".to_owned(),
+        )
+    }
+
+    #[test]
+    fn prunes_expired_and_caps_at_max() {
+        let mut cache = super::super::StateCache::new();
+        let t0 = 1_000_000u64;
+        insert_state(&mut cache, key(0), t0, Vec::new(), true);
+        // Past 2 * STATE_CACHE_MS: pruned on next insert.
+        let t_later = t0 + STATE_CACHE_MS * 2 + 1;
+        insert_state(&mut cache, key(1), t_later, Vec::new(), true);
+        assert!(!cache.contains_key(&key(0)));
+        assert!(cache.contains_key(&key(1)));
+
+        // Exceeding STATE_CACHE_MAX evicts the oldest entries.
+        for i in 2..=(STATE_CACHE_MAX + 10) {
+            insert_state(&mut cache, key(i), t_later + i as u64, Vec::new(), true);
+        }
+        assert_eq!(cache.len(), STATE_CACHE_MAX);
+        assert!(!cache.contains_key(&key(1)));
+        assert!(cache.contains_key(&key(STATE_CACHE_MAX + 10)));
+    }
 }

@@ -633,12 +633,32 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
 fn enable_media(window: &tauri::WebviewWindow) {
     #[cfg(target_os = "linux")]
     if let Err(err) = window.with_webview(|webview| {
-        use webkit2gtk::{SettingsExt, WebViewExt};
-        let Some(settings) = webview.inner().settings() else {
+        use webkit2gtk::{
+            CacheModel, MemoryPressureSettings, SettingsExt, WebContextExt, WebViewExt,
+            WebsiteDataManager,
+        };
+        let inner = webview.inner();
+        if let Some(context) = inner.context() {
+            context.set_cache_model(CacheModel::DocumentViewer);
+        }
+        // Bound WebKit's network-process memory pressure thresholds without
+        // ever killing the process (`kill_threshold = 0.0`).
+        let mut pressure = MemoryPressureSettings::new();
+        pressure.set_memory_limit(384);
+        pressure.set_strict_threshold(0.85);
+        pressure.set_conservative_threshold(0.65);
+        pressure.set_poll_interval(15.0);
+        pressure.set_kill_threshold(0.0);
+        WebsiteDataManager::set_memory_pressure_settings(&mut pressure);
+
+        let Some(settings) = inner.settings() else {
             return;
         };
         settings.set_enable_media_stream(true);
         settings.set_enable_webrtc(true);
+        settings.set_enable_page_cache(false);
+        settings.set_enable_offline_web_application_cache(false);
+        settings.set_enable_dns_prefetching(false);
         // The desktop suite has no camera or microphone: WebKit's own fake
         // ones stand in, in debug builds only.
         #[cfg(debug_assertions)]
@@ -1258,6 +1278,7 @@ pub fn surface_main_window(app: &AppHandle) -> tauri::Result<()> {
 fn hide_main_window(app: &AppHandle, state: &DesktopState) -> tauri::Result<()> {
     let window = main_window(app)?;
     window.hide()?;
+    dirac_host_tauri::trim_memory();
 
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Accessory)?;

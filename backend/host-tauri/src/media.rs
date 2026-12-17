@@ -21,8 +21,11 @@ use std::{
     collections::{HashMap, VecDeque},
     future::Future,
     panic::AssertUnwindSafe,
-    sync::{Arc, LazyLock, Mutex},
-    time::Duration,
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -44,9 +47,25 @@ use tauri::http::{Request, Response, header};
 
 /// Bodies kept in memory for the requests that come in a row for one
 /// file, as a video's do while it plays and seeks.
+#[cfg(target_os = "android")]
+const CACHED_BODIES: usize = 3;
+#[cfg(not(target_os = "android"))]
 const CACHED_BODIES: usize = 4;
 /// At most this many bytes are kept in all among those bodies.
-const CACHED_BYTES: usize = 256 * 1024 * 1024;
+#[cfg(target_os = "android")]
+const CACHED_BYTES: usize = 24 * 1024 * 1024;
+#[cfg(not(target_os = "android"))]
+const CACHED_BYTES: usize = 40 * 1024 * 1024;
+/// How long an idle cached body stays in `entries` before eviction.
+#[cfg(target_os = "android")]
+const ENTRY_IDLE_TTL: Duration = Duration::from_secs(30);
+#[cfg(not(target_os = "android"))]
+const ENTRY_IDLE_TTL: Duration = Duration::from_secs(60);
+/// How long an idle `large` body stays in memory before eviction.
+#[cfg(target_os = "android")]
+const LARGE_IDLE_TTL: Duration = Duration::from_secs(90);
+#[cfg(not(target_os = "android"))]
+const LARGE_IDLE_TTL: Duration = Duration::from_secs(300);
 /// Bodies larger than this are kept apart, the latest one only. The SDK's
 /// media cache keeps files up to this size, so a smaller body that drops out
 /// of the few kept here comes back quickly; a larger one is fetched from the
@@ -181,11 +200,15 @@ impl std::ops::Deref for Cache {
 }
 
 pub(crate) struct Kept {
-    entries: Mutex<VecDeque<(String, Body)>>,
-    large: Mutex<Option<(String, Body)>>,
+    entries: Mutex<VecDeque<(String, Body, Instant)>>,
+    large: Mutex<Option<(String, Body, Instant)>>,
     /// Requests for a file that is already being fetched wait for that
     /// fetch instead of starting their own.
     pending: Mutex<HashMap<String, Arc<Pending>>>,
+    /// Whether a delayed eviction task is currently running for this cache.
+    sweeping: AtomicBool,
+    entry_ttl: Duration,
+    large_ttl: Duration,
     abandoned_after: Duration,
     deadline: Option<Duration>,
 }
@@ -196,6 +219,9 @@ impl Default for Kept {
             entries: Default::default(),
             large: Default::default(),
             pending: Default::default(),
+            sweeping: AtomicBool::new(false),
+            entry_ttl: ENTRY_IDLE_TTL,
+            large_ttl: LARGE_IDLE_TTL,
             abandoned_after: ABANDONED_AFTER,
             deadline: READ_DEADLINE,
         }
@@ -285,18 +311,105 @@ impl Cache {
         }))
     }
 
+    #[cfg(test)]
+    fn with_ttls(entry_ttl: Duration, large_ttl: Duration) -> Self {
+        Self(Arc::new(Kept {
+            entry_ttl,
+            large_ttl,
+            ..Kept::default()
+        }))
+    }
+
     pub(crate) fn get(&self, key: &str) -> Option<Body> {
-        if let Some((k, body)) = &*self.large.lock().unwrap()
-            && k == key
+        let now = Instant::now();
+        let mut dropped_large = None;
         {
-            return Some(body.clone());
+            let mut large = self.large.lock().unwrap();
+            if let Some((k, body, last_access)) = large.as_mut() {
+                if now.saturating_duration_since(*last_access) > self.large_ttl {
+                    dropped_large = large.take();
+                } else if k == key {
+                    *last_access = now;
+                    return Some(body.clone());
+                }
+            }
         }
-        let mut entries = self.entries.lock().unwrap();
-        let index = entries.iter().position(|(k, _)| k == key)?;
-        let entry = entries.remove(index)?;
-        let body = entry.1.clone();
-        entries.push_front(entry);
-        Some(body)
+        if dropped_large.is_some() {
+            drop(dropped_large);
+            crate::trim_allocator();
+        }
+        let mut dropped_entries = Vec::new();
+        let hit = {
+            let mut entries = self.entries.lock().unwrap();
+            while let Some((_, _, last_access)) = entries.back() {
+                if now.saturating_duration_since(*last_access) > self.entry_ttl {
+                    if let Some(expired) = entries.pop_back() {
+                        dropped_entries.push(expired);
+                    }
+                } else {
+                    break;
+                }
+            }
+            entries
+                .iter()
+                .position(|(k, _, _)| k == key)
+                .and_then(|index| {
+                    let mut entry = entries.remove(index)?;
+                    entry.2 = now;
+                    let body = entry.1.clone();
+                    entries.push_front(entry);
+                    Some(body)
+                })
+        };
+        drop(dropped_entries);
+        hit
+    }
+
+    fn put(&self, key: String, body: Body) {
+        self.0.put_body(key, body);
+        self.schedule_sweep();
+    }
+
+    /// Spawns a single lightweight delayed eviction task while the cache holds
+    /// any entries, so idle large bodies are reclaimed promptly without
+    /// waiting for the next media request.
+    fn schedule_sweep(&self) {
+        if self
+            .sweeping
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.sweeping.store(false, Ordering::Release);
+            return;
+        };
+        let weak = Arc::downgrade(&self.0);
+        handle.spawn(async move {
+            loop {
+                let Some(kept) = weak.upgrade() else {
+                    return;
+                };
+                kept.evict_expired();
+                if let Some(wait) = kept.next_expiry() {
+                    drop(kept);
+                    tokio::time::sleep(wait.max(Duration::from_millis(10))).await;
+                    continue;
+                }
+                kept.sweeping.store(false, Ordering::Release);
+                // Guard against a concurrent `put` right before clearing `sweeping`.
+                if kept.next_expiry().is_some()
+                    && kept
+                        .sweeping
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    continue;
+                }
+                return;
+            }
+        });
     }
 
     /// The body at `key`: kept, being fetched, or fetched now with `fetch`.
@@ -401,10 +514,32 @@ impl Kept {
             parse(path, query)
                 .is_ok_and(|media| media.account == account && mxc_of(&media.request.source) == uri)
         };
-        self.entries.lock().unwrap().retain(|(k, _)| !of(k));
-        let mut large = self.large.lock().unwrap();
-        if large.as_ref().is_some_and(|(k, _)| of(k)) {
-            *large = None;
+        let mut dropped_entries = Vec::new();
+        {
+            let mut entries = self.entries.lock().unwrap();
+            let mut i = 0;
+            while i < entries.len() {
+                if of(&entries[i].0) {
+                    if let Some(removed) = entries.remove(i) {
+                        dropped_entries.push(removed);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        drop(dropped_entries);
+        let dropped_large = {
+            let mut large = self.large.lock().unwrap();
+            if large.as_ref().is_some_and(|(k, _, _)| of(k)) {
+                large.take()
+            } else {
+                None
+            }
+        };
+        if dropped_large.is_some() {
+            drop(dropped_large);
+            crate::trim_allocator();
         }
     }
 
@@ -421,26 +556,130 @@ impl Kept {
                     .is_some_and(|first| percent_decode_str(first).decode_utf8_lossy() == account)
         };
         self.pending.lock().unwrap().retain(|k, _| !of(k));
-        self.entries.lock().unwrap().retain(|(k, _)| !of(k));
-        let mut large = self.large.lock().unwrap();
-        if large.as_ref().is_some_and(|(k, _)| of(k)) {
-            *large = None;
+        let mut dropped_entries = Vec::new();
+        {
+            let mut entries = self.entries.lock().unwrap();
+            let mut i = 0;
+            while i < entries.len() {
+                if of(&entries[i].0) {
+                    if let Some(removed) = entries.remove(i) {
+                        dropped_entries.push(removed);
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        drop(dropped_entries);
+        let dropped_large = {
+            let mut large = self.large.lock().unwrap();
+            if large.as_ref().is_some_and(|(k, _, _)| of(k)) {
+                large.take()
+            } else {
+                None
+            }
+        };
+        if dropped_large.is_some() {
+            drop(dropped_large);
+            crate::trim_allocator();
         }
     }
 
-    fn put(&self, key: String, body: Body) {
-        if body.len() > LARGE_BODY {
-            *self.large.lock().unwrap() = Some((key, body));
+    /// Drops every cached body (used when the app goes to background or the OS
+    /// asks to trim memory). Fetches currently in flight are left untouched.
+    pub(crate) fn clear_idle(&self) {
+        let entries = std::mem::take(&mut *self.entries.lock().unwrap());
+        let large = self.large.lock().unwrap().take();
+        let had_any = !entries.is_empty() || large.is_some();
+        drop(entries);
+        drop(large);
+        if had_any {
+            crate::trim_allocator();
+        }
+    }
+
+    /// Evicts entries whose idle TTL has elapsed.
+    pub(crate) fn evict_expired(&self) {
+        let now = Instant::now();
+        let dropped_large = {
+            let mut large = self.large.lock().unwrap();
+            if large
+                .as_ref()
+                .is_some_and(|(_, _, at)| now.saturating_duration_since(*at) > self.large_ttl)
+            {
+                large.take()
+            } else {
+                None
+            }
+        };
+        let mut dropped_entries = Vec::new();
+        {
+            let mut entries = self.entries.lock().unwrap();
+            while let Some((_, _, at)) = entries.back() {
+                if now.saturating_duration_since(*at) > self.entry_ttl {
+                    if let Some(expired) = entries.pop_back() {
+                        dropped_entries.push(expired);
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        drop(dropped_entries);
+        if dropped_large.is_some() {
+            drop(dropped_large);
+            crate::trim_allocator();
+        }
+    }
+
+    fn next_expiry(&self) -> Option<Duration> {
+        let now = Instant::now();
+        let large_wait = self.large.lock().unwrap().as_ref().map(|(_, _, at)| {
+            self.large_ttl
+                .saturating_sub(now.saturating_duration_since(*at))
+        });
+        let entry_wait = self.entries.lock().unwrap().back().map(|(_, _, at)| {
+            self.entry_ttl
+                .saturating_sub(now.saturating_duration_since(*at))
+        });
+        match (large_wait, entry_wait) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    fn put_body(&self, key: String, body: Body) {
+        let now = Instant::now();
+        if body.len() > LARGE_BODY || body.len() > CACHED_BYTES {
+            let previous = self.large.lock().unwrap().replace((key, body, now));
+            if previous.is_some() {
+                drop(previous);
+                crate::trim_allocator();
+            }
             return;
         }
-        let mut entries = self.entries.lock().unwrap();
-        entries.retain(|(k, _)| *k != key);
-        entries.push_front((key, body));
-        entries.truncate(CACHED_BODIES);
-        // The oldest go until the rest fit.
-        while entries.iter().map(|(_, b)| b.len()).sum::<usize>() > CACHED_BYTES {
-            entries.pop_back();
+        let mut dropped = Vec::new();
+        {
+            let mut entries = self.entries.lock().unwrap();
+            entries.retain(|(k, _, _)| *k != key);
+            entries.push_front((key, body, now));
+            while entries.len() > CACHED_BODIES {
+                if let Some(old) = entries.pop_back() {
+                    dropped.push(old);
+                }
+            }
+            // The oldest go until the rest fit.
+            while entries.iter().map(|(_, b, _)| b.len()).sum::<usize>() > CACHED_BYTES {
+                if let Some(old) = entries.pop_back() {
+                    dropped.push(old);
+                } else {
+                    break;
+                }
+            }
         }
+        drop(dropped);
     }
 }
 
@@ -2295,5 +2534,23 @@ mod tests {
             failure_status(&BackendError::new(ErrorCode::Network, "offline")),
             502
         );
+    }
+
+    #[tokio::test]
+    async fn idle_cached_bodies_expire_and_clear_idle_empties_cache() {
+        let cache = Cache::with_ttls(Duration::from_millis(40), Duration::from_millis(60));
+        cache.put("/pic".to_owned(), Arc::new(vec![1; 16]));
+        cache.put("/vid".to_owned(), Arc::new(vec![2; LARGE_BODY + 1]));
+        assert!(cache.get("/pic").is_some());
+        assert!(cache.get("/vid").is_some());
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(cache.get("/pic").is_none());
+        assert!(cache.get("/vid").is_none());
+
+        cache.put("/pic2".to_owned(), Arc::new(vec![3; 16]));
+        cache.put("/vid2".to_owned(), Arc::new(vec![4; LARGE_BODY + 1]));
+        cache.clear_idle();
+        assert!(cache.get("/pic2").is_none());
+        assert!(cache.get("/vid2").is_none());
     }
 }

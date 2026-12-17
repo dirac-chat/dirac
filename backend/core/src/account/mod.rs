@@ -566,6 +566,20 @@ impl Active {
         self.tasks.stop();
     }
 
+    /// Releases inactive timelines and cached room state to reclaim memory
+    /// when the app is in the background or under memory pressure. Open
+    /// streams stay untouched.
+    pub(super) async fn trim_memory(&self) {
+        if let Some(rooms) = self.timelines.trim_inactive().await {
+            let refs: Vec<&RoomId> = rooms.iter().map(OwnedRoomId::as_ref).collect();
+            self.sync
+                .room_list_service()
+                .set_room_subscriptions(&refs)
+                .await;
+        }
+        self.state_cache.lock().unwrap().clear();
+    }
+
     /// Stops the account's tasks, and waits for what is changing its
     /// membership to finish: a check recording the homeserver's answer and
     /// what follows it, a join, a leave or a forget. None started from
@@ -1124,6 +1138,18 @@ impl AccountBackend {
             *current = background;
             changed
         });
+    }
+
+    /// Releases cached timelines and room state not currently shown. Open
+    /// streams stay untouched.
+    pub async fn trim_memory(&self) {
+        let active = match &*self.inner.phase.borrow() {
+            Phase::Active(active) => Some(active.clone()),
+            _ => None,
+        };
+        if let Some(active) = active {
+            active.trim_memory().await;
+        }
     }
 
     /// Handles a push for the account, if it is still signed in as

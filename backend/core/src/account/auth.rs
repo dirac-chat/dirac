@@ -869,8 +869,25 @@ pub(crate) fn store_config(
     host: &dyn Host,
     location: impl AsRef<std::path::Path>,
 ) -> matrix_sdk::SqliteStoreConfig {
+    #[cfg(target_os = "android")]
+    const POOL_MAX_SIZE: usize = 2;
+    #[cfg(not(target_os = "android"))]
+    const POOL_MAX_SIZE: usize = 4;
+    #[cfg(target_os = "android")]
+    const CACHE_SIZE: u32 = 256 * 1024;
+    #[cfg(not(target_os = "android"))]
+    const CACHE_SIZE: u32 = 512 * 1024;
+    #[cfg(target_os = "android")]
+    const JOURNAL_SIZE_LIMIT: u32 = 2 * 1024 * 1024;
+    #[cfg(not(target_os = "android"))]
+    const JOURNAL_SIZE_LIMIT: u32 = 4 * 1024 * 1024;
+
     let key = host.store_key().map(|key| key.sdk_stores());
-    let config = matrix_sdk::SqliteStoreConfig::new(location).database_key(key.as_deref());
+    let config = matrix_sdk::SqliteStoreConfig::new(location)
+        .pool_max_size(POOL_MAX_SIZE)
+        .cache_size(CACHE_SIZE)
+        .journal_size_limit(JOURNAL_SIZE_LIMIT)
+        .database_key(key.as_deref());
     match &key {
         Some(key) if host.stores_seal_values() => config.key(Some(&key[..])),
         _ => config,

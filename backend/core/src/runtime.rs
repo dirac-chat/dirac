@@ -11,16 +11,31 @@
 //! The browser runs the backend on its own stack (1 MiB, set by the linker)
 //! and never uses this.
 
-use std::io;
+use std::{io, time::Duration};
 
 /// The stack of each thread of the runtime, its blocking threads included.
+/// Debug builds keep 8 MiB for unoptimized SDK frames; release builds use
+/// 4 MiB, which is still twice Tokio's default.
+#[cfg(debug_assertions)]
 pub const THREAD_STACK: usize = 8 * 1024 * 1024;
+#[cfg(not(debug_assertions))]
+pub const THREAD_STACK: usize = 4 * 1024 * 1024;
 
-/// At most this many blocking threads at once where addresses are 32 bits
-/// wide (Android's armv7): together they reserve no more address space
-/// than Tokio's default of 512 threads of 2 MiB.
-#[cfg(target_pointer_width = "32")]
-const MAX_BLOCKING_THREADS: usize = 128;
+/// Maximum number of blocking threads kept in the pool. Idle blocking threads
+/// exit after [`BLOCKING_KEEP_ALIVE`], so a generous ceiling avoids queuing
+/// under multi-account SQLite bursts or open modal dialogs at zero steady-state
+/// memory cost.
+#[cfg(target_os = "android")]
+const MAX_BLOCKING_THREADS: usize = 16;
+#[cfg(not(target_os = "android"))]
+const MAX_BLOCKING_THREADS: usize = 32;
+
+/// How long an idle blocking thread stays alive before exiting.
+const BLOCKING_KEEP_ALIVE: Duration = Duration::from_secs(10);
+
+fn worker_threads() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 4))
+}
 
 /// A builder for the runtime, with threads of `stack` bytes. Only tests
 /// pass anything but [`THREAD_STACK`].
@@ -28,10 +43,11 @@ pub fn builder(stack: usize) -> tokio::runtime::Builder {
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     builder
         .enable_all()
+        .worker_threads(worker_threads())
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
+        .thread_keep_alive(BLOCKING_KEEP_ALIVE)
         .thread_name("dirac-worker")
         .thread_stack_size(stack);
-    #[cfg(target_pointer_width = "32")]
-    builder.max_blocking_threads(MAX_BLOCKING_THREADS);
     builder
 }
 

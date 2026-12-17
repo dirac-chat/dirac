@@ -530,6 +530,22 @@ impl Backend {
         }
     }
 
+    /// Releases cached timelines and room state not currently shown, for every
+    /// account. Open streams stay untouched.
+    pub async fn trim_memory(&self) {
+        let accounts: Vec<_> = self
+            .inner
+            .accounts
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        for account in accounts {
+            account.trim_memory().await;
+        }
+    }
+
     /// Hands the backend this device's push token, or says it has none
     /// (`push.setToken`): what the host calls when the platform gives it a
     /// token, a new one, or takes it away. It is kept for the next start,

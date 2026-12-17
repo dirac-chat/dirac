@@ -1018,7 +1018,12 @@ fn finish_carrying_over(dir: &Path) -> Result<(), String> {
 }
 
 fn set_up(db: &Connection) -> rusqlite::Result<()> {
-    db.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+    db.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA cache_size = -512;
+         PRAGMA journal_size_limit = 2097152;",
+    )?;
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version > SCHEMA {
         return Err(rusqlite::Error::SqliteFailure(

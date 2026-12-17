@@ -453,8 +453,7 @@ impl HostState {
     }
 
     fn new(process: Arc<process::Process>, downloads: PathBuf, shares: Option<PathBuf>) -> Self {
-        let media = media::Cache::default();
-        media.follow(&process.host);
+        let media = process.media.clone();
         Self {
             host: process.host.clone(),
             process,
@@ -1221,6 +1220,46 @@ pub fn run_as_thumbnail_worker() {
     }
 }
 
+/// Configures glibc's allocator on Linux to limit per-thread arena growth and
+/// return larger allocations directly to the OS. Call once at startup before
+/// spawning worker threads.
+pub fn tune_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        static TUNED: std::sync::Once = std::sync::Once::new();
+        TUNED.call_once(|| {
+            // SAFETY: `mallopt` is thread-safe with valid glibc constants and
+            // takes plain integer parameters; best-effort return value ignored.
+            unsafe {
+                libc::mallopt(libc::M_ARENA_MAX, 2);
+                libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024);
+            }
+        });
+    }
+}
+
+/// Asks glibc on Linux to return free heap pages back to the OS.
+pub fn trim_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: `malloc_trim(0)` is safe to call from any thread in glibc.
+        unsafe {
+            libc::malloc_trim(0);
+        }
+    }
+}
+
+/// Clears idle cached media bodies, drops inactive timelines and cached room
+/// state, and asks the allocator to return freed pages to the OS. Open streams
+/// stay untouched.
+pub fn trim_memory() {
+    if let Some(process) = process::current() {
+        process.trim_memory();
+    } else {
+        trim_allocator();
+    }
+}
+
 /// Gives Tauri the backend's runtime, whose threads have the stack the
 /// backend needs, instead of the default one Tauri would make. The app
 /// calls it first thing, before it builds anything of Tauri's: once Tauri
@@ -1229,6 +1268,7 @@ pub fn run_as_thumbnail_worker() {
 /// makes the runtime and gives it to Tauri before any call returns; the
 /// others wait for that, then do nothing.
 pub fn install_runtime() {
+    tune_allocator();
     RUNTIME.get_or_init(|| {
         let runtime = dirac_core::runtime::runtime().expect("the backend's runtime starts");
         tauri::async_runtime::set(runtime.handle().clone());

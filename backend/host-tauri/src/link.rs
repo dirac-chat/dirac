@@ -56,12 +56,18 @@ const BATCH: usize = 512;
 
 /// How many bytes of messages one answer carries at most, unless a single
 /// message is larger.
+#[cfg(target_os = "android")]
+const BATCH_BYTES: usize = 2 << 20;
+#[cfg(not(target_os = "android"))]
 const BATCH_BYTES: usize = 4 << 20;
 
 /// How many bytes of messages are kept for a page that does not take them.
 /// Past that, they are dropped and the page has to connect again (its
 /// streams then start over); a page that takes its messages never gets
 /// near it.
+#[cfg(target_os = "android")]
+const KEPT_BYTES: usize = 16 << 20;
+#[cfg(not(target_os = "android"))]
 const KEPT_BYTES: usize = 64 << 20;
 
 /// What a request for messages gets.

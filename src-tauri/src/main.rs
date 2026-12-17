@@ -40,8 +40,9 @@ fn main() {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     dirac_host_tauri::run_as_thumbnail_worker();
 
-    // Before anything of Tauri's: its tasks and the backend's run on the
-    // backend's runtime.
+    // Before spawning any runtime or Tauri threads: bound glibc arena growth on
+    // Linux, then install the backend's runtime.
+    dirac_host_tauri::tune_allocator();
     dirac_host_tauri::install_runtime();
 
     tracing_subscriber::fmt()

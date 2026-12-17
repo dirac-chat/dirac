@@ -80,7 +80,15 @@ const READ_ORDER_PAGES: usize = 5;
 const READ_ORDER_PAGE: u32 = 100;
 /// How many timelines stay built after their last stream closed. Reopening
 /// one of them is instant.
+#[cfg(target_family = "wasm")]
 const KEPT: usize = 16;
+#[cfg(all(not(target_family = "wasm"), target_os = "android"))]
+const KEPT: usize = 2;
+#[cfg(all(not(target_family = "wasm"), not(target_os = "android")))]
+const KEPT: usize = 4;
+/// A closed timeline with more items than this (from scrollback) is dropped
+/// immediately so the SDK's `auto_shrink_if_no_subscribers` reclaims history.
+const MAX_KEPT_ITEMS: usize = 150;
 /// How many sent events' JSON is remembered for their local echoes.
 const REMEMBERED: usize = 64;
 /// How long an edit waits for the homeserver, and for the message it edits
@@ -110,7 +118,7 @@ type Built = (Key, Arc<SdkTimeline>);
 #[derive(Default)]
 pub(crate) struct Timelines {
     /// The timelines built, least recently used first.
-    built: tokio::sync::Mutex<VecDeque<Built>>,
+    built: Arc<tokio::sync::Mutex<VecDeque<Built>>>,
     /// Distinguishes item IDs from different builds of a timeline.
     next_instance: AtomicU64,
     /// The JSON of events this device sent, by transaction ID, for showing
@@ -244,6 +252,23 @@ impl Timelines {
             .map(|(_, timeline)| timeline.clone())
     }
 
+    /// Drops every built timeline that no open stream or command holds.
+    /// Returns the rooms that still have a built timeline when anything was
+    /// dropped, so the caller can update room subscriptions.
+    pub(super) async fn trim_inactive(&self) -> Option<Vec<OwnedRoomId>> {
+        let mut built = self.built.lock().await;
+        let before = built.len();
+        built.retain(|(_, timeline)| Arc::strong_count(timeline) > 1);
+        if built.len() == before {
+            return None;
+        }
+        let mut rooms: Vec<OwnedRoomId> =
+            built.iter().map(|(key, ..)| key.room_id.clone()).collect();
+        rooms.sort();
+        rooms.dedup();
+        Some(rooms)
+    }
+
     /// The rooms that have a built live timeline.
     pub(super) async fn live_rooms(&self) -> Vec<OwnedRoomId> {
         let mut rooms: Vec<_> = self
@@ -339,6 +364,78 @@ impl Timelines {
             .iter()
             .find(|(id, _)| id == txn_id)
             .map(|(_, c)| c.clone())
+    }
+}
+
+/// Replaces the sync service's room subscriptions with the rooms that still
+/// have a built timeline.
+async fn update_room_subscriptions(
+    built: &VecDeque<Built>,
+    sync: &matrix_sdk_ui::sync_service::SyncService,
+) {
+    let mut rooms: Vec<&matrix_sdk::ruma::RoomId> =
+        built.iter().map(|(key, ..)| &*key.room_id).collect();
+    rooms.sort();
+    rooms.dedup();
+    sync.room_list_service()
+        .set_room_subscriptions(&rooms)
+        .await;
+}
+
+/// Drops a closed stream's timeline from `Timelines::built` when it should not
+/// stay cached: `Focus::Event` / `Focus::Pinned` timelines, or any timeline
+/// that has grown past [`MAX_KEPT_ITEMS`] from scrollback so the SDK's
+/// `auto_shrink_if_no_subscribers` reclaims paginated history.
+struct ReleaseOnClose {
+    built: Arc<tokio::sync::Mutex<VecDeque<Built>>>,
+    sync: Arc<matrix_sdk_ui::sync_service::SyncService>,
+    key: Key,
+    timeline: Option<Arc<SdkTimeline>>,
+}
+
+impl ReleaseOnClose {
+    fn timeline(&self) -> &Arc<SdkTimeline> {
+        self.timeline
+            .as_ref()
+            .expect("timeline is present until drop")
+    }
+}
+
+impl Drop for ReleaseOnClose {
+    fn drop(&mut self) {
+        let Some(timeline) = self.timeline.take() else {
+            return;
+        };
+        let weak = Arc::downgrade(&timeline);
+        drop(timeline);
+        #[cfg(not(target_family = "wasm"))]
+        if tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let built = self.built.clone();
+        let sync = self.sync.clone();
+        let key = self.key.clone();
+        matrix_sdk::executor::spawn(async move {
+            let drop_for_size = match weak.upgrade() {
+                Some(tl) => tl.items().await.len() > MAX_KEPT_ITEMS,
+                None => return,
+            };
+            let should_drop =
+                matches!(key.focus, Focus::Event { .. } | Focus::Pinned) || drop_for_size;
+            if !should_drop {
+                return;
+            }
+            let mut built = built.lock().await;
+            let before = built.len();
+            built.retain(|(k, tl)| {
+                !(k == &key
+                    && std::ptr::eq(weak.as_ptr(), Arc::as_ptr(tl))
+                    && Arc::strong_count(tl) == 1)
+            });
+            if built.len() != before {
+                update_room_subscriptions(&built, &sync).await;
+            }
+        });
     }
 }
 
@@ -1450,14 +1547,7 @@ impl Active {
         // SDK has only lazily loaded members, and Element Call ignores call
         // members it has no room membership for. The call replaces the whole
         // set, so it names every room that still has a timeline.
-        let mut rooms: Vec<&matrix_sdk::ruma::RoomId> =
-            built.iter().map(|(key, ..)| &*key.room_id).collect();
-        rooms.sort();
-        rooms.dedup();
-        self.sync
-            .room_list_service()
-            .set_room_subscriptions(&rooms)
-            .await;
+        update_room_subscriptions(&built, &self.sync).await;
         Ok(timeline)
     }
 
@@ -1482,6 +1572,17 @@ impl Active {
         let timeline = self
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
+        let release = ReleaseOnClose {
+            built: self.timelines.built.clone(),
+            sync: self.sync.clone(),
+            key: Key {
+                room_id: room.room_id().to_owned(),
+                focus: params.focus.clone(),
+                show_hidden: params.show_hidden,
+            },
+            timeline: Some(timeline),
+        };
+        let timeline = release.timeline();
         let mut rules = self.unread_rules.subscribe();
         let mut renamed = self.book.matcher.renamed();
         let mut refreshed = self.book.matcher.refreshed();
