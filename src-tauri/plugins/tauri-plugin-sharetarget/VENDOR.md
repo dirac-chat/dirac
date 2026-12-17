@@ -46,7 +46,9 @@ changes that are specific to dirac and that we want under our own build:
 - **JS side.** We don't vendor the upstream `tauri-plugin-sharetarget-api` npm
   package; the (small) JS bridge lives in the web client at
   `web/src/app/utils/shareTarget.ts`.
-- **build.rs.** Dropped `ios_path` (no iOS sources in this vendored copy).
+- **build.rs.** Dropped `ios_path` (no iOS sources in this vendored copy), and
+  `remove_listener` is among the commands (and in the default permissions), so
+  the page can give its `share-available` listener back when it unmounts.
 
 The page never reads a shared `content://` URI itself: `copyShare` copies the
 stream into the app's cache, where the backend takes it by ID. Nor does the

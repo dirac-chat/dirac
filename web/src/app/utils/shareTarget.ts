@@ -60,7 +60,14 @@ export const listenShareAvailable = async (callback: () => void): Promise<() => 
   const listener: PluginListener = await addPluginListener('sharetarget', 'share-available', () =>
     callback()
   );
-  return () => listener.unregister();
+  return () => {
+    // Refused, the listener stays registered: harmless, as a drain for an
+    // account no longer on screen does nothing. Only logged.
+    listener.unregister().catch((err) => {
+      // eslint-disable-next-line no-console
+      console.warn('[sharetarget] could not remove the listener', err);
+    });
+  };
 };
 
 // Copying a content:// stream goes through another app's ContentProvider,
