@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 type MessageCacheModule = typeof import('./message-cache');
 
 const CACHE_KEY = 'dirac_message_cache';
-const MAX_CACHE_SIZE = 2000;
+const MAX_CACHE_SIZE = 5000;
 const ME = '@me:example.org';
 
 let stored: string | null = null;
@@ -341,6 +341,21 @@ test('a throwing setItem evicts half, retries once, and never propagates', async
   assert.doesNotThrow(() => runIdle());
   assert.equal(setItemCalls, 4);
   assert.deepEqual(storedKeys().sort(), ['$d', '$d2', '$old-6', '$old-7', '$old-8', '$old-9']);
+});
+
+// The homeserver no longer has these texts: what is cut here is gone.
+test('a long text is kept whole, also when it is read back and written again', async () => {
+  const long = 'x'.repeat(20_000);
+  const first = await loadFresh();
+  first.cacheMessage(ME, '$long', long, '@eve:example.org', 1);
+  runIdle();
+  const persisted = stored;
+  const second = await loadFresh();
+  stored = persisted;
+  second.cacheMessage(ME, '$next', 'next', '@eve:example.org', 2);
+  runIdle();
+  assert.equal(second.getCachedMessage(ME, '$long')?.body, long);
+  assert.deepEqual(storedKeys().sort(), ['$long', '$next']);
 });
 
 test('keeps only the newest entries once over capacity', async () => {
@@ -700,16 +715,6 @@ test('clearMessageCache also cancels a pending timer flush', async () => {
   } finally {
     timers.restore();
   }
-});
-
-test('cacheMessage truncates oversized bodies to 2048 characters', async () => {
-  const { cacheMessage, getCachedMessage, flushMessageCache } = await loadFresh();
-  const longBody = 'a'.repeat(5000);
-  cacheMessage(ME, '$long', longBody, '@me:example.org', 10);
-  assert.equal(getCachedMessage(ME, '$long')?.body.length, 2048);
-  flushMessageCache();
-  const persisted = JSON.parse(stored ?? '{}') as Record<string, { body: string }>;
-  assert.equal(persisted[`${ME}|$long`]?.body.length, 2048);
 });
 
 // Sanity check on the harness itself: cancelIdleCallback must really remove
