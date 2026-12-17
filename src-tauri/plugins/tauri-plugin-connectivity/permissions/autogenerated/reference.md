@@ -6,6 +6,7 @@ Default permissions for the plugin
 
 - `allow-is-metered`
 - `allow-registerListener`
+- `allow-remove-listener`
 
 ## Permission Table
 
@@ -64,6 +65,32 @@ Enables the registerListener command without any pre-configured scope.
 <td>
 
 Denies the registerListener command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`connectivity:allow-remove-listener`
+
+</td>
+<td>
+
+Enables the remove_listener command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`connectivity:deny-remove-listener`
+
+</td>
+<td>
+
+Denies the remove_listener command without any pre-configured scope.
 
 </td>
 </tr>

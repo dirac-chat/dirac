@@ -13,6 +13,7 @@ What the app's page may ask of its notifications
 - `allow-open-settings`
 - `allow-request-permission`
 - `allow-registerListener`
+- `allow-remove-listener`
 
 ## Permission Table
 
@@ -97,6 +98,32 @@ Enables the registerListener command without any pre-configured scope.
 <td>
 
 Denies the registerListener command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`notifier:allow-remove-listener`
+
+</td>
+<td>
+
+Enables the remove_listener command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`notifier:deny-remove-listener`
+
+</td>
+<td>
+
+Denies the remove_listener command without any pre-configured scope.
 
 </td>
 </tr>

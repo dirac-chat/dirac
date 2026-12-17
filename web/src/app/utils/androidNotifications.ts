@@ -73,13 +73,20 @@ export const openAndroidNotificationSettings = (): Promise<void> =>
 export const takeNotificationTap = async (): Promise<NotificationTap | undefined> =>
   (await invoke<{ tap?: NotificationTap }>('plugin:notifier|take_tap')).tap;
 
+/** Stops a tap listener; a refusal leaves it registered, which is only logged. */
+const removeTapListener = (listener: PluginListener) =>
+  listener.unregister().catch((error) => {
+    // eslint-disable-next-line no-console
+    console.warn('could not stop listening for notification taps:', error);
+  });
+
 /** Calls `handler` when the user taps a notification; the tap is then taken with `takeNotificationTap`. */
 export const onNotificationTap = (handler: () => void): (() => void) => {
   let listener: PluginListener | undefined;
   let stopped = false;
   addPluginListener('notifier', 'tap', handler).then(
     (added) => {
-      if (stopped) added.unregister();
+      if (stopped) removeTapListener(added);
       else listener = added;
     },
     (error) => {
@@ -89,6 +96,6 @@ export const onNotificationTap = (handler: () => void): (() => void) => {
   );
   return () => {
     stopped = true;
-    listener?.unregister();
+    if (listener) removeTapListener(listener);
   };
 };

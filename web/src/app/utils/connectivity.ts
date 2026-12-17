@@ -45,5 +45,10 @@ export const listenMeteredChanged = async (
     'metered-changed',
     (payload) => callback(payload?.metered === true)
   );
-  return () => listener.unregister();
+  return () => {
+    listener.unregister().catch((err) => {
+      // eslint-disable-next-line no-console
+      console.warn('[connectivity] could not remove the listener', err);
+    });
+  };
 };
