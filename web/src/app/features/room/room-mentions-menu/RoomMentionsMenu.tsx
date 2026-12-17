@@ -163,12 +163,19 @@ function MentionCard({ eventId, readMention, readStands, renderer, onOpen }: Men
     promise.then(
       (item) =>
         current && setRead({ eventId, source: readMention, promise, item: item ?? undefined }),
-      () => current && setRead({ eventId, source: readMention, promise, item: null })
+      () =>
+        current &&
+        // A failed read again leaves what the card showed, while that stands.
+        setRead((was) =>
+          was?.eventId === eventId && readStands(eventId, was.promise)
+            ? was
+            : { eventId, source: readMention, promise, item: null }
+        )
     );
     return () => {
       current = false;
     };
-  }, [eventId, readMention]);
+  }, [eventId, readMention, readStands]);
   // What was read for another event, or before the card was to read again,
   // is never shown.
   const item =

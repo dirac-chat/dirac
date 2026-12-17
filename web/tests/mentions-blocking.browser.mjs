@@ -144,6 +144,45 @@ try {
     console.log(JSON.stringify({ case: 'live, unblocked while closed', passed: true }));
     await context.close();
   }
+
+  // A page that names an edit of a message elsewhere as changed, with
+  // nobody blocked: only that message is read again, and the cards shown
+  // go on showing what they say.
+  {
+    const { context, page, errors } = await open('blocking&changes');
+    await openMenu(page);
+    await page.getByText('@me:example.org mention 8', { exact: true }).waitFor();
+    await page.waitForTimeout(800);
+    const before = await page.evaluate(
+      () => window.mockBackend.calls().filter((c) => c.method === 'room.mention').length
+    );
+    await page.evaluate(() => {
+      const w = /** @type {any} */ (window);
+      w.fewestShown = Infinity;
+      w.watching = true;
+      const look = () => {
+        if (!w.watching) return;
+        const shown = Array.from(document.querySelectorAll('*')).filter(
+          (el) =>
+            el.childElementCount === 0 && /^@me:example.org mention \d+$/.test(el.textContent ?? '')
+        ).length;
+        w.fewestShown = Math.min(w.fewestShown, shown);
+        requestAnimationFrame(look);
+      };
+      requestAnimationFrame(look);
+    });
+    await page.evaluate(() => window.mentionHarness.releaseTail());
+    await page.waitForTimeout(1500);
+    const fewest = await stopWatching(page);
+    assert.ok(fewest > 0, `the cards turned to placeholders (fewest shown: ${fewest})`);
+    const after = await page.evaluate(
+      () => window.mockBackend.calls().filter((c) => c.method === 'room.mention').length
+    );
+    assert.equal(after, before, 'cards were read again for an edit elsewhere');
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ case: 'a change elsewhere, nobody blocked', passed: true }));
+    await context.close();
+  }
 } finally {
   await browser.close();
 }

@@ -301,24 +301,51 @@ export function useRoomMentions(
   // Who sent each card read, once it answered.
   const sendersRef = useRef(new Map<string, string>());
   const [readVersion, setReadVersion] = useState(0);
+  // Reads a card goes on showing while it is read again (`readSoftly`):
+  // until the new read answers, and after it failed.
+  const softRef = useRef(new Map<string, Promise<EventItem | null>>());
+  /** Drops the reads of these cards: they show nothing until read again. */
   const readAgain = useCallback((eventIds: string[] | 'all') => {
-    if (eventIds === 'all') readsRef.current.clear();
-    else eventIds.forEach((eventId) => readsRef.current.delete(eventId));
+    if (eventIds === 'all') {
+      readsRef.current.clear();
+      softRef.current.clear();
+    } else {
+      eventIds.forEach((eventId) => {
+        readsRef.current.delete(eventId);
+        softRef.current.delete(eventId);
+      });
+    }
+    setReadVersion((version) => version + 1);
+  }, []);
+  /**
+   * Reads these cards again while each goes on showing what it has, until
+   * the new read answers; a failed read leaves it as it was.
+   */
+  const readSoftly = useCallback((eventIds: string[]) => {
+    eventIds.forEach((eventId) => {
+      const read = readsRef.current.get(eventId);
+      if (!read) return;
+      if (!softRef.current.has(eventId)) softRef.current.set(eventId, read);
+      readsRef.current.delete(eventId);
+    });
     setReadVersion((version) => version + 1);
   }, []);
   const readStands = useCallback(
-    (eventId: string, read: Promise<EventItem | null>) => readsRef.current.get(eventId) === read,
+    (eventId: string, read: Promise<EventItem | null>) =>
+      readsRef.current.get(eventId) === read || softRef.current.get(eventId) === read,
     []
   );
-  const seenChangesRef = useRef(0);
 
   const show = useCallback(
     (scan: MentionScan, extra: Partial<RoomMentionsState> = {}) => {
       if (!activeRef.current) return;
-      if (scan.changes !== seenChangesRef.current) {
-        // A page said what was found may read differently.
-        seenChangesRef.current = scan.changes;
-        readAgain('all');
+      const changed = scan.changedIds;
+      if (changed && changed.length > 0) {
+        // A page said these may read differently (deleted or edited): those
+        // cards are read again, at once.
+        // eslint-disable-next-line no-param-reassign
+        scan.changedIds = undefined;
+        readAgain(changed);
       }
       setState((current) => ({
         ...current,
@@ -486,6 +513,7 @@ export function useRoomMentions(
             // shown as nothing, kept in the list, and read again when the
             // index's state changes.
             readsRef.current.delete(eventId);
+            softRef.current.delete(eventId);
             return null;
           }
           if (item) {
@@ -493,6 +521,7 @@ export function useRoomMentions(
             return item;
           }
           // No mention any more: it leaves the list, and what is kept.
+          softRef.current.delete(eventId);
           loadedRef.current = loadedRef.current.filter((found) => found.eventId !== eventId);
           const scan = scanRef.current;
           if (scan) {
@@ -664,6 +693,11 @@ export function useRoomMentions(
           readsRef.current.delete(eventId);
         };
         mergeCovered(next, again.found);
+        // What the second look found changed since is read again too, those
+        // cards alone (`show`).
+        if (again.changedIds?.length) {
+          next.changedIds = [...(next.changedIds ?? []), ...again.changedIds];
+        }
         next.found.forEach((mention) => joined(mention.eventId));
         if (covered && listStamp !== undefined) next.blocked = listStamp;
         scanRef.current = next;
@@ -738,12 +772,12 @@ export function useRoomMentions(
         const sender = sendersRef.current.get(eventId);
         return sender === undefined || now.has(sender);
       });
-      if (ids.length > 0) readAgain(ids);
+      if (ids.length > 0) readSoftly(ids);
     }
     if ([...before].some((user) => !blockedSet.has(user))) {
       lookAgain().catch(() => undefined);
     }
-  }, [blockedKnown, blockedSet, keep, readAgain, lookAgain]);
+  }, [blockedKnown, blockedSet, keep, readSoftly, lookAgain]);
 
   const stopAutoScan = useCallback(() => {
     autoScanRef.current = false;
@@ -793,7 +827,6 @@ export function useRoomMentions(
     if (cached) keepScan(key, cached);
     forNameRef.current = includeNames ? nameRef.current ?? cached?.forName : undefined;
     scanRef.current = cached ? { ...cached } : undefined;
-    seenChangesRef.current = cached?.changes ?? 0;
     readsRef.current.clear();
     sendersRef.current.clear();
     loadedRef.current = [];

@@ -697,7 +697,16 @@ pub(crate) struct SdkTargets {
     read: Mutex<BTreeMap<u64, RedactionTarget>>,
     /// Writes of `QUEUED` one at a time, in the order of the changes.
     writing: tokio::sync::Mutex<()>,
+    /// The deletions of events this run applied to the index (which keeps
+    /// them, and never takes such an event in again): a page read again
+    /// that says the same is not recorded again, so what is shown is not
+    /// withheld anew for nothing. At most [`APPLIED_KEPT`]; past that it
+    /// starts over, which only records some again.
+    applied: Mutex<HashSet<(OwnedRoomId, OwnedEventId)>>,
 }
+
+/// How many applied deletions [`SdkTargets`] remembers.
+const APPLIED_KEPT: usize = 50_000;
 
 #[derive(Default)]
 struct Waiting {
@@ -744,6 +753,7 @@ impl SdkTargets {
             waiting: Mutex::default(),
             read: Mutex::default(),
             writing: tokio::sync::Mutex::new(()),
+            applied: Mutex::default(),
         }
     }
 
@@ -1124,6 +1134,14 @@ impl TargetStore for SdkTargets {
             for event_id in event_ids {
                 match OwnedEventId::try_from(event_id.as_str()) {
                     Ok(event_id) => {
+                        if self
+                            .applied
+                            .lock()
+                            .unwrap()
+                            .contains(&(room_id.clone(), event_id.clone()))
+                        {
+                            continue;
+                        }
                         write
                             .events
                             .entry(room_id.clone())
@@ -1203,6 +1221,19 @@ impl TargetStore for SdkTargets {
         if let Err(error) = applied {
             self.read.lock().unwrap().extend(done);
             return Err(error);
+        }
+        {
+            let mut kept = self.applied.lock().unwrap();
+            for target in done.values() {
+                if let (Some(room_id), RedactionTargetKind::Event(event_id)) =
+                    (&target.room_id, &target.kind)
+                {
+                    if kept.len() >= APPLIED_KEPT {
+                        kept.clear();
+                    }
+                    kept.insert((room_id.clone(), event_id.clone()));
+                }
+            }
         }
         self.revision.widen();
         Ok(())
@@ -1478,6 +1509,34 @@ mod tests {
     /// index applied the very target it names, which the SDK wrote from
     /// the sync: then its room is released, and stays released at the next
     /// start. A target of another event leaves it waiting.
+    /// A page read again that says what this run already applied (an
+    /// unblock's second look at a room's history meets old deletions)
+    /// withholds nothing anew: what is shown stays.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_deletion_applied_already_is_not_recorded_again() {
+        let dir = temp_dir("targets-applied-again");
+        let client = super::super::tests::stored_client(&dir.join("state")).await;
+        let revision = Arc::new(Revision::new());
+        let targets = SdkTargets::new(revision.clone(), client);
+        targets.load().await.unwrap();
+        targets.queue_known().await.unwrap();
+        targets.record("!a:x", &ids(&["$1"])).await.unwrap();
+        let read = targets.read(10).await.unwrap();
+        targets.acknowledge(read.last().unwrap().seq).await.unwrap();
+        assert!(targets.pending_rooms().unwrap().is_empty());
+        let narrowed = revision.narrowings();
+        targets.record("!a:x", &ids(&["$1"])).await.unwrap();
+        assert_eq!(revision.narrowings(), narrowed, "withheld anew");
+        assert!(targets.pending_rooms().unwrap().is_empty());
+        assert!(targets.read(10).await.unwrap().is_empty());
+        // Another deletion is recorded, and withholds its room.
+        targets.record("!a:x", &ids(&["$1", "$2"])).await.unwrap();
+        assert!(revision.narrowings() > narrowed);
+        assert_eq!(targets.read(10).await.unwrap().len(), 1);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test]
     async fn an_own_redaction_waits_until_its_own_target_is_applied() {

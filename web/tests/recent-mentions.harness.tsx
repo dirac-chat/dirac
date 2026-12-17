@@ -64,6 +64,14 @@ let blockedNow: string[] = [];
 const noisy = (n: number) => blocking && n % 5 === 0;
 const shut = (sender: string) => blockedNow.includes(sender);
 let searches = 0;
+// With `?changes` the history goes on below the first page, and the page
+// after it, held until `mentionHarness.releaseTail()`, finds nothing and
+// names an edit of a message elsewhere as changed.
+const changesTail = params.has('changes');
+let releaseTail: (() => void) | undefined;
+const tailHeld = new Promise<void>((resolve) => {
+  releaseTail = resolve;
+});
 const roomId = '!mentions:example.org';
 const backend = new MockBackend({
   account: '@me:example.org',
@@ -208,6 +216,17 @@ const indexedItem = (eventId: string): EventItem | undefined => {
 };
 backend.handle('room.mentions', async (params) => {
   if (offline) throw new Error('The homeserver cannot be reached.');
+  if (changesTail && params.from === 'older') {
+    await tailHeld;
+    return {
+      found: [],
+      scanned: 5,
+      undecryptable: 0,
+      reached: false,
+      changed: ['$elsewhere'],
+      names: params.names ? ['Me', 'me'] : [],
+    };
+  }
   if (blocking && params.until !== undefined) {
     return {
       found: [],
@@ -227,6 +246,7 @@ backend.handle('room.mentions', async (params) => {
     undecryptable: 0,
     newest: history[0].eventId,
     oldestTs: history[history.length - 1].ts,
+    ...(changesTail && params.until === undefined ? { end: 'older' } : {}),
     reached: params.until !== undefined,
     changed: [],
     names: params.names ? (roomName ? namesNow() : ['Me', 'me']) : [],
@@ -279,6 +299,8 @@ Object.assign(window, {
       blockedNow = users;
       blockedList.set({ users });
     },
+    /** Answers the held page below the first (`?changes`). */
+    releaseTail: () => releaseTail?.(),
     /** How many pages of the index were asked for. */
     searches: () => searches,
     /** How many history pages are waiting to be answered. */

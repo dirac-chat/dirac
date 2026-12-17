@@ -32,6 +32,11 @@ export type MentionScan = {
   /** Counts the pages that said what was found may read differently now. */
   changes: number;
   /**
+   * What those pages named (deleted or edited) and the list has not read
+   * again yet: read again, those cards alone, then cleared.
+   */
+  changedIds?: string[];
+  /**
    * The user's room nickname the scan looked for, `''` for none; unset for
    * a scan without names, or one whose name was not known.
    */
@@ -105,8 +110,12 @@ export const takePage = (scan: MentionScan, page: Mentions): void => {
     // eslint-disable-next-line no-param-reassign
     scan.found = Array.from(byId.values()).sort(byNewest);
   }
-  // eslint-disable-next-line no-param-reassign
-  if (page.changed.length > 0) scan.changes += 1;
+  if (page.changed.length > 0) {
+    // eslint-disable-next-line no-param-reassign
+    scan.changes += 1;
+    // eslint-disable-next-line no-param-reassign
+    scan.changedIds = [...(scan.changedIds ?? []), ...page.changed];
+  }
   // eslint-disable-next-line no-param-reassign
   scan.scanned += page.scanned;
   // eslint-disable-next-line no-param-reassign
