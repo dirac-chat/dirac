@@ -1,13 +1,15 @@
-import React, { lazy, useMemo } from 'react';
+import React, { ComponentProps, useMemo } from 'react';
 import { SettingsModal } from '../../components/SettingsModal';
+import { lazyPart } from '../../components/lazy-part';
 import { useCloseSpaceSettings, useSpaceSettingsState } from '../../state/hooks/spaceSettings';
 import { SpaceSettingsState } from '../../state/spaceSettings';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { SettingsRoomProvider } from '../common-settings/settingsRoom';
+import type { SpaceSettings as SpaceSettingsComponent } from './SpaceSettings';
 
-const SpaceSettings = lazy(() =>
-  import('./SpaceSettings').then((module) => ({ default: module.SpaceSettings }))
+const SpaceSettings = lazyPart<ComponentProps<typeof SpaceSettingsComponent>>(() =>
+  import('./SpaceSettings').then((module) => module.SpaceSettings)
 );
 
 type RenderSettingsProps = {

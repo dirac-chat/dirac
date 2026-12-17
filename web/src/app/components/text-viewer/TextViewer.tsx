@@ -1,12 +1,17 @@
 /* eslint-disable jsx-a11y/no-noninteractive-element-interactions */
-import React, { ComponentProps, HTMLAttributes, Suspense, forwardRef, lazy } from 'react';
+import React, { ComponentProps, HTMLAttributes, Suspense, forwardRef } from 'react';
 import classNames from 'classnames';
 import { Box, Chip, Header, Icon, IconButton, Icons, Scroll, Text, as } from 'folds';
 import { ErrorBoundary } from 'react-error-boundary';
 import * as css from './TextViewer.css';
 import { copyToClipboard } from '../../utils/dom';
 
-const ReactPrism = lazy(() => import('../../plugins/react-prism/ReactPrism'));
+import { LazyPartCatcher, lazyPart } from '../lazy-part';
+import type ReactPrismComponent from '../../plugins/react-prism/ReactPrism';
+
+const ReactPrism = lazyPart<ComponentProps<typeof ReactPrismComponent>>(() =>
+  import('../../plugins/react-prism/ReactPrism').then((module) => module.default)
+);
 
 type TextViewerContentProps = {
   text: string;
@@ -23,9 +28,12 @@ export const TextViewerContent = forwardRef<HTMLPreElement, TextViewerContentPro
       ref={ref}
     >
       <ErrorBoundary fallback={<code>{text}</code>}>
-        <Suspense fallback={<code>{text}</code>}>
-          <ReactPrism key={text}>{(codeRef) => <code ref={codeRef}>{text}</code>}</ReactPrism>
-        </Suspense>
+        {/* Without the highlighter's code the text shows plain; the next view loads it again. */}
+        <LazyPartCatcher fallback={() => <code>{text}</code>}>
+          <Suspense fallback={<code>{text}</code>}>
+            <ReactPrism key={text}>{(codeRef) => <code ref={codeRef}>{text}</code>}</ReactPrism>
+          </Suspense>
+        </LazyPartCatcher>
       </ErrorBoundary>
     </Text>
   )

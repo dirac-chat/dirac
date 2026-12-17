@@ -1,7 +1,6 @@
-import React, { FormEventHandler, Suspense, lazy, useEffect, useState } from 'react';
+import React, { ComponentProps, FormEventHandler, Suspense, useEffect, useState } from 'react';
 import { Box, Button, Input, Spinner, Text, color } from 'folds';
-
-const ReCAPTCHA = lazy(() => import('react-google-recaptcha'));
+import type ReCAPTCHAComponent from 'react-google-recaptcha';
 import { PasswordInput } from '../password-input';
 import { inAppUnavailable, isTauriApp, openExternalUrl, pageInApp } from '../../utils/desktop';
 import { useLaunchProxy } from '../../hooks/useLaunchProxy';
@@ -9,6 +8,11 @@ import { ProxyChoice } from '../ProxyChoice';
 import type { UiaQuestion } from './useUia';
 import { TERMS_UNAVAILABLE, termsPolicies } from './terms';
 import { desktopTabHost, serverHostAvailable } from '../../../backend/serverHost';
+import { LazyPartBoundary, lazyPart } from '../lazy-part';
+
+const ReCAPTCHA = lazyPart<ComponentProps<typeof ReCAPTCHAComponent>>(() =>
+  import('react-google-recaptcha').then((module) => module.default)
+);
 
 const STAGE_NAMES: Record<string, string> = {
   'm.login.sso': 'single sign-on',
@@ -350,14 +354,16 @@ function RecaptchaStep({ question }: { question: UiaQuestion }) {
     <Box direction="Column" gap="400">
       <Text size="T300">Please check the box below to proceed.</Text>
       <Failure text={failureOf(question)} />
-      <Suspense fallback={<Spinner size="200" variant="Secondary" />}>
-        <ReCAPTCHA
-          sitekey={publicKey}
-          onChange={(response) => {
-            if (response) question.answer({ stage: 'm.login.recaptcha', response });
-          }}
-        />
-      </Suspense>
+      <LazyPartBoundary label="The CAPTCHA" show="message">
+        <Suspense fallback={<Spinner size="200" variant="Secondary" />}>
+          <ReCAPTCHA
+            sitekey={publicKey}
+            onChange={(response) => {
+              if (response) question.answer({ stage: 'm.login.recaptcha', response });
+            }}
+          />
+        </Suspense>
+      </LazyPartBoundary>
       {question.busy && <Spinner size="200" variant="Secondary" />}
     </Box>
   );

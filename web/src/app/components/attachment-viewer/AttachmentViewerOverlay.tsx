@@ -1,4 +1,4 @@
-import React, { ReactNode, Suspense } from 'react';
+import React, { ReactNode, Suspense, useRef } from 'react';
 import { Modal, Overlay, OverlayBackdrop } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import { OverlayCenter } from '../OverlayCenter';
@@ -25,6 +25,9 @@ type AttachmentViewerOverlayProps = {
  * centered modal, no surrounding scrim border to accidentally tap, dismissed only
  * via the in-viewer close control or the Android back button (wired up by each
  * viewer through useModalHistoryClose).
+ *
+ * The frame shows at once, before a viewer's code has loaded, and Escape or a
+ * click outside closes it while it waits.
  */
 export function AttachmentViewerOverlay({
   open,
@@ -32,47 +35,49 @@ export function AttachmentViewerOverlay({
   children,
 }: AttachmentViewerOverlayProps) {
   const fullScreen = useMediaQuery(ATTACHMENT_VIEWER_FULLSCREEN_QUERY);
+  const frameRef = useRef<HTMLDivElement>(null);
 
   if (fullScreen) {
     return open ? (
-      <Suspense fallback={null}>
-        <FullScreenView
-          scope="attachment-viewer"
-          label="Attachment"
-          variant="Surface"
-          requestClose={requestClose}
-          manageHistory={false}
-        >
-          {children}
-        </FullScreenView>
-      </Suspense>
+      <FullScreenView
+        scope="attachment-viewer"
+        label="Attachment"
+        variant="Surface"
+        requestClose={requestClose}
+        manageHistory={false}
+      >
+        <Suspense fallback={null}>{children}</Suspense>
+      </FullScreenView>
     ) : null;
   }
 
   return (
-    <Suspense fallback={null}>
-      <Overlay open={open} backdrop={<OverlayBackdrop />} className={AttachmentViewerOverlayRoot}>
-        <OverlayCenter>
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              onDeactivate: requestClose,
-              // No "outside" exists when the viewer fills the viewport, and we
-              // don't want an edge tap to count as one on touch devices.
-              clickOutsideDeactivates: !fullScreen,
-              escapeDeactivates: stopPropagation,
-            }}
+    <Overlay open={open} backdrop={<OverlayBackdrop />} className={AttachmentViewerOverlayRoot}>
+      <OverlayCenter>
+        <FocusTrap
+          focusTrapOptions={{
+            initialFocus: false,
+            onDeactivate: requestClose,
+            // No "outside" exists when the viewer fills the viewport, and we
+            // don't want an edge tap to count as one on touch devices.
+            clickOutsideDeactivates: !fullScreen,
+            escapeDeactivates: stopPropagation,
+            // While a viewer's code loads the frame is empty, and focus-trap
+            // throws on activate without a tabbable node: the frame holds focus.
+            fallbackFocus: () => frameRef.current as HTMLDivElement,
+          }}
+        >
+          <Modal
+            ref={frameRef}
+            tabIndex={-1}
+            className={ModalWide}
+            size="500"
+            onContextMenu={(evt: React.MouseEvent<HTMLDivElement>) => evt.stopPropagation()}
           >
-            <Modal
-              className={ModalWide}
-              size="500"
-              onContextMenu={(evt: React.MouseEvent<HTMLDivElement>) => evt.stopPropagation()}
-            >
-              {children}
-            </Modal>
-          </FocusTrap>
-        </OverlayCenter>
-      </Overlay>
-    </Suspense>
+            <Suspense fallback={null}>{children}</Suspense>
+          </Modal>
+        </FocusTrap>
+      </OverlayCenter>
+    </Overlay>
   );
 }

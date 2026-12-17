@@ -1,13 +1,15 @@
-import React, { lazy, useMemo } from 'react';
+import React, { ComponentProps, useMemo } from 'react';
 import { SettingsModal } from '../../components/SettingsModal';
+import { lazyPart } from '../../components/lazy-part';
 import { useCloseRoomSettings, useRoomSettingsState } from '../../state/hooks/roomSettings';
 import { RoomSettingsState } from '../../state/roomSettings';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { SettingsRoomProvider } from '../common-settings/settingsRoom';
+import type { RoomSettings as RoomSettingsComponent } from './RoomSettings';
 
-const RoomSettings = lazy(() =>
-  import('./RoomSettings').then((module) => ({ default: module.RoomSettings }))
+const RoomSettings = lazyPart<ComponentProps<typeof RoomSettingsComponent>>(() =>
+  import('./RoomSettings').then((module) => module.RoomSettings)
 );
 
 type RenderSettingsProps = {

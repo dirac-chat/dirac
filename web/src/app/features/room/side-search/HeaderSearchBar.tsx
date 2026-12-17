@@ -1,9 +1,9 @@
 import classNames from 'classnames';
 import React, {
+  ComponentProps,
   FocusEvent,
   KeyboardEvent,
   Suspense,
-  lazy,
   useEffect,
   useMemo,
   useRef,
@@ -62,6 +62,8 @@ import {
   useSideSearchRooms,
   withoutSideSearch,
 } from './sideSearch';
+import type { HeaderSearchBarMenu as HeaderSearchBarMenuComponent } from './HeaderSearchBarMenu';
+import { LazyPartBoundary, lazyPart } from '../../../components/lazy-part';
 
 /** What of the address the bar edits before a search is sent: its scope, filters and order. */
 const DRAFT_PARAMS = ['rooms', 'global', 'order', ...FILTER_PARAMS];
@@ -84,8 +86,8 @@ type HeaderSearchBarProps = {
   onDone?: () => void;
 };
 
-const HeaderSearchBarMenu = lazy(() =>
-  import('./HeaderSearchBarMenu').then((module) => ({ default: module.HeaderSearchBarMenu }))
+const HeaderSearchBarMenu = lazyPart<ComponentProps<typeof HeaderSearchBarMenuComponent>>(() =>
+  import('./HeaderSearchBarMenu').then((module) => module.HeaderSearchBarMenu)
 );
 
 /**
@@ -503,27 +505,31 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
         </IconButton>
       )}
       {anchor && (
-        <Suspense fallback={null}>
-          <HeaderSearchBarMenu
-            anchor={anchor}
-            popRef={popRef}
-            roomId={room.roomId}
-            roomName={roomName}
-            everywhere={everywhere}
-            inSpace={!!space}
-            scope={scope}
-            roomList={roomList}
-            pickedRooms={pickedRooms}
-            filters={filters}
-            order={order}
-            timeZone={timeZone}
-            shortDate={shortDate}
-            onMenuKeyDown={onMenuKeyDown}
-            setScope={setScope}
-            set={set}
-            submit={submit}
-          />
-        </Suspense>
+        // Filters that could not be loaded stay closed and say so; the bar
+        // stays, and opening the filters again loads them again.
+        <LazyPartBoundary label="Search filters" onFailed={() => setAnchor(undefined)}>
+          <Suspense fallback={null}>
+            <HeaderSearchBarMenu
+              anchor={anchor}
+              popRef={popRef}
+              roomId={room.roomId}
+              roomName={roomName}
+              everywhere={everywhere}
+              inSpace={!!space}
+              scope={scope}
+              roomList={roomList}
+              pickedRooms={pickedRooms}
+              filters={filters}
+              order={order}
+              timeZone={timeZone}
+              shortDate={shortDate}
+              onMenuKeyDown={onMenuKeyDown}
+              setScope={setScope}
+              set={set}
+              submit={submit}
+            />
+          </Suspense>
+        </LazyPartBoundary>
       )}
     </Box>
   );

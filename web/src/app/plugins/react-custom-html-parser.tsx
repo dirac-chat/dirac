@@ -1,10 +1,10 @@
 /* eslint-disable jsx-a11y/alt-text */
 import React, {
+  ComponentProps,
   ComponentPropsWithoutRef,
   ReactEventHandler,
   ReactNode,
   Suspense,
-  lazy,
   useMemo,
   useState,
 } from 'react';
@@ -40,9 +40,11 @@ import {
 import { onEnterOrSpace } from '../utils/keyboard';
 import { copyToClipboard, tryDecodeURIComponent } from '../utils/dom';
 import { useTimeoutToggle } from '../hooks/useTimeoutToggle';
+import { LazyPartCatcher, lazyPart } from '../components/lazy-part';
+import type { NotificationPrism } from './react-prism/ReactPrism';
 
-const ReactPrism = lazy(() =>
-  import('./react-prism/ReactPrism').then((module) => ({ default: module.NotificationPrism }))
+const ReactPrism = lazyPart<ComponentProps<typeof NotificationPrism>>(() =>
+  import('./react-prism/ReactPrism').then((module) => module.NotificationPrism)
 );
 
 const EMOJI_REG_G = new RegExp(`${URL_NEG_LB}(${EMOJI_PATTERN})`, 'g');
@@ -399,14 +401,17 @@ export const getHtmlParser = (
     );
     return (
       <ErrorBoundary fallback={fallback}>
-        <Suspense fallback={fallback}>
-          <ReactPrism
-            code={code}
-            codeProps={{ ...props, className: lang }}
-            renderText={renderPlainText}
-            highlightRegex={params.highlightRegex}
-          />
-        </Suspense>
+        {/* Without the highlighter's code the block shows plain; the next block loads it again. */}
+        <LazyPartCatcher fallback={() => fallback}>
+          <Suspense fallback={fallback}>
+            <ReactPrism
+              code={code}
+              codeProps={{ ...props, className: lang }}
+              renderText={renderPlainText}
+              highlightRegex={params.highlightRegex}
+            />
+          </Suspense>
+        </LazyPartCatcher>
       </ErrorBoundary>
     );
   };

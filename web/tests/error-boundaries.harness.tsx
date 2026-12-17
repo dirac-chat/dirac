@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { Suspense, useState } from 'react';
+import { useAtomValue } from 'jotai';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter, RouterProvider, createMemoryRouter, useNavigate } from 'react-router-dom';
 import { configClass, varsClass } from 'folds';
@@ -13,6 +14,8 @@ import {
   RouteErrorScreen,
   TimelineEventErrorBoundary,
 } from '../src/app/components/error-boundary';
+import { LazyPartBoundary, lazyPart } from '../src/app/components/lazy-part';
+import { noticesAtom } from '../src/app/state/notices';
 
 document.body.classList.add(configClass, varsClass);
 document.documentElement.classList.add(LightTheme.id);
@@ -148,6 +151,53 @@ function RouteBomb() {
   );
 }
 
+// The suite fails this chunk's requests while it is "offline".
+const LazyPartTarget = lazyPart<{ text: string }>(() =>
+  import('./support/lazyPartTarget').then((module) => module.LazyPartTarget)
+);
+const LazyPanelTarget = lazyPart<{ text: string }>(() =>
+  import('./support/lazyPartTarget').then((module) => module.LazyPartTarget)
+);
+
+function LazyParts() {
+  const [open, setOpen] = useState(false);
+  const [panel, setPanel] = useState(false);
+  const notices = useAtomValue(noticesAtom);
+  return (
+    <section>
+      <button type="button" onClick={() => setOpen((value) => !value)}>
+        Toggle lazy part
+      </button>
+      <button type="button" onClick={() => setPanel(true)}>
+        Open lazy panel
+      </button>
+      <output data-testid="lazy-open">{open ? 'open' : 'closed'}</output>
+      <span>Beside the lazy part</span>
+      {open && (
+        <LazyPartBoundary label="The test part" onFailed={() => setOpen(false)}>
+          <Suspense fallback={null}>
+            <LazyPartTarget text="Lazy part content" />
+          </Suspense>
+        </LazyPartBoundary>
+      )}
+      {panel && (
+        <div style={{ height: 240, display: 'flex' }}>
+          <LazyPartBoundary label="The test panel" show="message" onClose={() => setPanel(false)}>
+            <Suspense fallback={null}>
+              <LazyPanelTarget text="Lazy panel content" />
+            </Suspense>
+          </LazyPartBoundary>
+        </div>
+      )}
+      <ul data-testid="notices">
+        {notices.map((notice) => (
+          <li key={notice.id}>{notice.message}</li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 const routeRouter = createMemoryRouter([
   { path: '/', element: <RouteBomb />, errorElement: <RouteErrorScreen /> },
 ]);
@@ -158,6 +208,7 @@ createRoot(document.getElementById('root')!).render(
       <Panels />
       <Dialogs />
       <Timeline />
+      <LazyParts />
     </MemoryRouter>
     <div data-testid="route-area" style={{ height: 320, display: 'flex' }}>
       <RouterProvider router={routeRouter} />

@@ -95,6 +95,42 @@ try {
   assert.equal(await page.getByText('Unexpected Application Error!').count(), 0);
   assert.equal(await text('Sibling survives').isVisible(), true);
 
+  // A part whose code failed to load takes only itself off the screen, and
+  // loads again on the next try once the connection is back.
+  let offline = true;
+  let chunkRequests = 0;
+  await page.route(/lazyPartTarget[^/]*\.js(\?.*)?$/, (route) => {
+    chunkRequests += 1;
+    return offline ? route.abort('internetdisconnected') : route.continue();
+  });
+  await button('Toggle lazy part').click();
+  await page
+    .getByTestId('notices')
+    .getByText("The test part couldn't be loaded. Check your connection and try again.")
+    .waitFor();
+  assert.equal(await page.getByTestId('lazy-open').textContent(), 'closed');
+  assert.equal(await text('Beside the lazy part').isVisible(), true);
+  assert.equal(await text('Sibling survives').isVisible(), true);
+  assert.equal(await text('First event').isVisible(), true);
+  assert.ok(chunkRequests >= 1, 'the part asked for its code');
+
+  await button('Open lazy panel').click();
+  await text("The test panel couldn't be loaded").waitFor();
+  assert.equal(await text('Beside the lazy part').isVisible(), true);
+
+  offline = false;
+  const failedRequests = chunkRequests;
+  await button('Toggle lazy part').click();
+  await text('Lazy part content').waitFor();
+  assert.ok(chunkRequests > failedRequests, 'the next try asked for the code again');
+  await page
+    .getByRole('alert')
+    .filter({ hasText: 'The test panel' })
+    .getByRole('button', { name: 'Try again' })
+    .click();
+  await text('Lazy panel content').waitFor();
+  assert.equal(await text("The test panel couldn't be loaded").count(), 0);
+
   // React re-reports errors caught by boundaries in development; only the
   // harness's own explosions (including `throw null`) may appear, and focus-trap must never throw.
   assert.deepEqual(
@@ -102,7 +138,9 @@ try {
     [],
     'unexpected page errors'
   );
-  console.log('Error boundary panel, dialog, timeline, route, and focus-trap checks passed.');
+  console.log(
+    'Error boundary panel, dialog, timeline, route, focus-trap, and lazy part load checks passed.'
+  );
 } finally {
   await browser.close();
 }

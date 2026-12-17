@@ -1,4 +1,4 @@
-import React, { ReactNode, Suspense } from 'react';
+import React, { ReactNode, Suspense, useRef } from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import { Modal, Overlay, OverlayBackdrop } from 'folds';
 import { OverlayCenter } from './OverlayCenter';
@@ -11,6 +11,7 @@ import {
 import { useHasOpenDrawer } from './drawer/useHasOpenDrawer';
 import { FullScreenView } from './FullScreenView';
 import { DialogErrorBoundary } from './error-boundary';
+import { LazyPartBoundary } from './lazy-part';
 
 type SettingsModalProps = {
   requestClose: () => void;
@@ -21,6 +22,14 @@ function SettingsModalContent({ requestClose, children }: SettingsModalProps) {
   const hasOpenDrawer = useHasOpenDrawer();
   const screenSize = useScreenSizeContext();
   const fullScreen = screenSize === ScreenSize.Mobile;
+  const frameRef = useRef<HTMLDivElement>(null);
+  // The settings' code loads on first use: the frame shows at once, and a
+  // load that failed says so in it, with Try again.
+  const content = (
+    <LazyPartBoundary label="Settings" show="message" onClose={requestClose}>
+      <Suspense fallback={null}>{children}</Suspense>
+    </LazyPartBoundary>
+  );
 
   if (fullScreen) {
     return (
@@ -30,7 +39,7 @@ function SettingsModalContent({ requestClose, children }: SettingsModalProps) {
         requestClose={requestClose}
         manageHistory={false}
       >
-        {children}
+        {content}
       </FullScreenView>
     );
   }
@@ -46,10 +55,13 @@ function SettingsModalContent({ requestClose, children }: SettingsModalProps) {
             allowOutsideClick: drawerAwareAllowOutsideClick,
             onDeactivate: requestClose,
             escapeDeactivates: stopPropagation,
+            // focus-trap throws on activate without a tabbable node, as while
+            // the settings load: the frame holds focus then.
+            fallbackFocus: () => frameRef.current as HTMLDivElement,
           }}
         >
-          <Modal size="500" variant="Background">
-            {children}
+          <Modal ref={frameRef} tabIndex={-1} size="500" variant="Background">
+            {content}
           </Modal>
         </FocusTrap>
       </OverlayCenter>
@@ -71,9 +83,7 @@ function SettingsModalContent({ requestClose, children }: SettingsModalProps) {
 export function SettingsModal({ requestClose, children }: SettingsModalProps) {
   return (
     <DialogErrorBoundary label="Settings" onClose={requestClose}>
-      <Suspense fallback={null}>
-        <SettingsModalContent requestClose={requestClose}>{children}</SettingsModalContent>
-      </Suspense>
+      <SettingsModalContent requestClose={requestClose}>{children}</SettingsModalContent>
     </DialogErrorBoundary>
   );
 }
