@@ -45,6 +45,7 @@ fn main() -> std::process::ExitCode {
                 "info,matrix_sdk=warn,matrix_sdk_ui=warn,matrix_sdk_crypto=warn".into()
             }),
         )
+        .with_writer(|| dirac_core::log_redact::Redacting(std::io::stderr()))
         .init();
     let config = match Config::from_env() {
         Ok(config) => config,

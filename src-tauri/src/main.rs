@@ -50,7 +50,7 @@ fn main() {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-        .with_writer(std::io::stderr)
+        .with_writer(|| dirac_host_tauri::Redacting(std::io::stderr()))
         .init();
 
     // `mut` is only needed on desktop (the proxy below).

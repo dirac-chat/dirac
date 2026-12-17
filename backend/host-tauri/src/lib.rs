@@ -73,6 +73,7 @@ pub const NAME: &str = "dirac-host-tauri";
 pub const MEDIA_SCHEME: &str = "dirac-media";
 
 pub use dirac_core::came_back;
+pub use dirac_core::log_redact::Redacting;
 pub use dirac_core::protocol;
 pub use store_key::Encryption;
 

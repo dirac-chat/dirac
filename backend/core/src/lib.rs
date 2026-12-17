@@ -18,6 +18,7 @@ pub mod app;
 pub mod conn;
 pub mod error;
 pub mod host;
+pub mod log_redact;
 #[cfg(not(target_family = "wasm"))]
 pub mod page_journal;
 #[cfg(not(target_family = "wasm"))]
