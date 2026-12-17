@@ -621,7 +621,13 @@ fn start(
             queued_previews.remove(store_key);
             continue;
         }
-        running.push(fetch(active.clone(), service.clone(), job, permit));
+        running.push(fetch(
+            active.clone(),
+            service.clone(),
+            homeserver.clone(),
+            job,
+            permit,
+        ));
     }
     while !full.is_empty() && FULL_AT_ONCE - homeserver.full.available_permits() < files_at_once {
         let Ok(permit) = homeserver.full.clone().try_acquire_owned() else {
@@ -632,13 +638,20 @@ fn start(
         if service.is_never(active.user_id.as_str(), job.room_id.as_str()) {
             continue;
         }
-        running.push(fetch(active.clone(), service.clone(), job, permit));
+        running.push(fetch(
+            active.clone(),
+            service.clone(),
+            homeserver.clone(),
+            job,
+            permit,
+        ));
     }
 }
 
 fn fetch(
     active: Arc<Active>,
     service: Arc<Service>,
+    homeserver: Arc<Homeserver>,
     job: Job,
     permit: OwnedSemaphorePermit,
 ) -> BoxFuture<'static, (Job, Fetched, Flight)> {
@@ -647,6 +660,7 @@ fn fetch(
     Box::pin(in_own_task(async move {
         let fetched = fetch_one(&active, &service, &job).await;
         drop(permit);
+        homeserver.changed.notify_waiters();
         (job, fetched, flight)
     }))
 }
@@ -1044,14 +1058,14 @@ async fn sticker_heard(
         event_ts: u64::from(event.origin_server_ts.get()),
         weight,
     };
-    let limit = settings.picture_limit.unwrap_or(u64::MAX);
-    vec![base.job(
-        Pool::Full,
-        event.content.source.clone().into(),
-        None,
+    let source: MediaSource = event.content.source.clone().into();
+    picture_jobs(
+        &base,
+        &source,
+        event.content.info.thumbnail_source.clone(),
         event.content.info.size.map(u64::from),
-        limit,
-    )]
+        &settings,
+    )
 }
 
 /// What hears the events of an account: from sync, and those a sync left out
@@ -1599,6 +1613,33 @@ impl Active {
             (_, None) => Some(cached.body.to_vec()),
             (false, Some(_)) => None,
         })
+    }
+
+    /// A thumbnail of an encrypted picture already made and kept on disk,
+    /// without starting a worker or waiting on a fetch (for `kept_media`).
+    pub(super) async fn kept_made_thumbnail(
+        &self,
+        request: &matrix_sdk::media::MediaRequestParameters,
+    ) -> Option<Vec<u8>> {
+        let (MediaSource::Encrypted(file), MediaFormat::Thumbnail(_)) =
+            (&request.source, &request.format)
+        else {
+            return None;
+        };
+        let service = self.prefetch.clone()?;
+        match stored_format(&request.format) {
+            Format::Thumbnail {
+                crop: false,
+                width,
+                height,
+            } if width <= TIMELINE_THUMBNAIL.0 && height <= TIMELINE_THUMBNAIL.1 => {}
+            _ => return None,
+        }
+        let account = self.user_id.to_string();
+        let address = generated_address(file);
+        kept_thumbnail(&service, &account, &address, file)
+            .await
+            .flatten()
     }
 
     /// A thumbnail of an encrypted picture, which its homeserver cannot

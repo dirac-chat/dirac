@@ -15,6 +15,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With the media pre-fetch on, pictures in link previews are fetched ahead of opening a room too, within the same storage and network limits, and only where link previews and automatic media loading are switched on (including your choice for encrypted rooms).
 - When someone joined or left a room while Dirac was loading its member list, the member list could keep showing them as invited, or as still in the room, until the next change in the room, and an encrypted message sent meanwhile could leave out a member who had joined, in a room whose history only members see, or still go to one who had left. Dirac now loads the list again in that case.
 - After a restart or a delayed sync, Dirac checks for changes to room membership before sharing encryption keys. Someone who left no longer gets a key because an old join arrived late.
+- Dirac now loads a room's member list again if someone joins or leaves while it is loading. Before, the list could stay out of date, so a new member might be unable to read encrypted messages, or someone who had left might still receive encryption keys.
+- With the media pre-fetch on, stickers and the picture viewer's thumbnail strip now use the thumbnails already kept on your device instead of fetching them again from the homeserver.
 
 ## [v2.0.0-alpha.8] - 2026-12-15
 

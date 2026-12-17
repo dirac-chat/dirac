@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventBody, EventItem, TimelineItem } from '../../../backend/protocol.gen';
-import { downloadOf, galleryHolds, timelineImages, timelineImageOf } from './timelineImages';
+import {
+  downloadOf,
+  galleryHolds,
+  galleryThumbnailSize,
+  timelineImages,
+  timelineImageOf,
+} from './timelineImages';
 
 const NOON = new Date(2026, 0, 15, 12, 0, 0).getTime();
 
@@ -81,4 +87,24 @@ test("the viewer's Download saves the picture that was sent", () => {
   assert.equal(download.body, 'sky.heic');
   assert.equal(download.size, 1234);
   assert.equal(download.kind, 'image');
+});
+
+test('gallery strip requests explicit thumbnails as files and originals at 192x192 scale', () => {
+  // Explicit thumbnails (plain or encrypted) match ImageContent's Format::File.
+  assert.equal(galleryThumbnailSize(true, false, false), undefined);
+  assert.equal(galleryThumbnailSize(true, false, true), undefined);
+  assert.equal(galleryThumbnailSize(true, true, true), undefined);
+  // Plain originals without an explicit thumbnail use 192x192 scale.
+  assert.deepEqual(galleryThumbnailSize(false, false, false), {
+    width: 192,
+    height: 192,
+    resizeMethod: 'scale',
+  });
+  // Encrypted originals use 192x192 scale only when the host makes thumbnails locally.
+  assert.equal(galleryThumbnailSize(false, true, false), undefined);
+  assert.deepEqual(galleryThumbnailSize(false, true, true), {
+    width: 192,
+    height: 192,
+    resizeMethod: 'scale',
+  });
 });

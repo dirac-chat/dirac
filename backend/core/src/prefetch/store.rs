@@ -825,17 +825,35 @@ fn find(
     let (method, width, height) = format.columns();
     let row = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
     match method {
-        Some("scale") => db
-            .query_row(
+        Some("scale") => {
+            if let Some(hit) = db
+                .query_row(
+                    "SELECT id, file, encrypted FROM entry
+                     WHERE account = ?1 AND mxc = ?2 AND method = 'scale'
+                       AND width >= ?3 AND height >= ?4
+                     ORDER BY width * height LIMIT 1",
+                    params![account, mxc, width, height],
+                    row,
+                )
+                .optional()
+                .map_err(sql)?
+            {
+                return Ok(Some(hit));
+            }
+            // An event's own `thumbnail_url` or poster is stored as a whole
+            // file in `Pool::Thumb`; answer any `scale` thumbnail request for
+            // it (e.g. the image viewer's gallery strip) without hitting the
+            // homeserver again. Never fall back to `Pool::Full`.
+            db.query_row(
                 "SELECT id, file, encrypted FROM entry
-                 WHERE account = ?1 AND mxc = ?2 AND method = 'scale'
-                   AND width >= ?3 AND height >= ?4
-                 ORDER BY width * height LIMIT 1",
-                params![account, mxc, width, height],
+                 WHERE account = ?1 AND mxc = ?2 AND pool = ?3 AND method IS NULL
+                   AND width = 0 AND height = 0",
+                params![account, mxc, Pool::Thumb as i64],
                 row,
             )
             .optional()
-            .map_err(sql),
+            .map_err(sql)
+        }
         _ => db
             .query_row(
                 "SELECT id, file, encrypted FROM entry
@@ -1625,6 +1643,37 @@ mod tests {
             assert!(opened.as_ref().err().unwrap().contains("cannot encrypt"));
         }
         drop(opened);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_explicit_thumbnail_in_thumb_pool_answers_scale_requests() {
+        let dir = dir();
+        let key = StoreKey::generate().unwrap();
+        let store = Store::open_for_tests(&dir, &key, Budgets::new(1000 * MB, 0)).unwrap();
+        let explicit = meta(Pool::Thumb, "!r:x", "$1", "mxc://x/explicit-thumb", 1);
+        store.put(&explicit, b"thumb-bytes", 1).unwrap();
+        let full_only = meta(Pool::Full, "!r:x", "$2", "mxc://x/full-only", 2);
+        store.put(&full_only, b"full-bytes", 2).unwrap();
+
+        let gallery = Format::Thumbnail {
+            crop: false,
+            width: 192,
+            height: 192,
+        };
+        let got = store
+            .get("@me:example.org", "mxc://x/explicit-thumb", &gallery, 3)
+            .unwrap()
+            .expect("explicit thumbnail in Pool::Thumb answers scale request");
+        assert_eq!(got.body.as_slice(), b"thumb-bytes");
+        assert!(
+            store
+                .get("@me:example.org", "mxc://x/full-only", &gallery, 4)
+                .unwrap()
+                .is_none(),
+            "Pool::Full originals must not be served for scale thumbnail requests"
+        );
+        drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

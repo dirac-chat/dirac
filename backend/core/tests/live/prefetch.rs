@@ -14,6 +14,9 @@ use super::*;
 /// theirs (`PRESENCE_ACCOUNTS`), and a Dirac signed in here tells presence
 /// and joins rooms, so these tests keep to accounts of their own.
 const PREFETCH_ACCOUNTS: std::ops::Range<usize> = 34..39;
+/// Of the busy room alone: its rooms are full of pictures, which another
+/// test signing in to one of its accounts would fetch, and count.
+const BUSY_ACCOUNTS: std::ops::Range<usize> = 76..81;
 use dirac_core::{
     host::Host as _,
     prefetch::{Format, Pool, Service, Settings, meter::Period, thumbnail as worker},
@@ -2268,8 +2271,18 @@ async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
         stored(&service, &me, &enc_mxc, &card_thumb)
     })
     .await;
+    // The card's other sizes are fetched ahead too: count once none is under
+    // way any more.
+    let mut enc_media_hits = media_hits.load(Ordering::Relaxed);
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let now = media_hits.load(Ordering::Relaxed);
+        if now == enc_media_hits {
+            break;
+        }
+        enc_media_hits = now;
+    }
     let enc_preview_hits = preview_hits.lock().unwrap().len();
-    let enc_media_hits = media_hits.load(Ordering::Relaxed);
     let enc_answer = ui
         .request::<p::RawRequest>(
             Some(&me),
@@ -2343,6 +2356,850 @@ async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
     let total_media = media_hits.load(Ordering::Relaxed);
     eprintln!(
         "MEASURE link previews: {total_previews} /preview_url calls (incl 1 retry), {total_media} media calls"
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(proxy);
+}
+
+/// Uploads a PNG directly via `OtherClient`.
+async fn upload_other(writer: &OtherClient, bytes: Vec<u8>) -> String {
+    let answer = json_of(
+        writer
+            .http
+            .post(format!("{}/_matrix/media/v3/upload", writer.homeserver))
+            .bearer_auth(&writer.token)
+            .header("Content-Type", "image/png")
+            .body(bytes)
+            .send()
+            .await
+            .expect("the writer can upload"),
+    )
+    .await;
+    answer["content_uri"]
+        .as_str()
+        .expect("upload returns content_uri")
+        .to_owned()
+}
+
+/// Joins `room_id` via `OtherClient`.
+async fn join_other(writer: &OtherClient, room_id: &str) {
+    json_of(
+        writer
+            .http
+            .post(format!(
+                "{}/_matrix/client/v3/rooms/{room_id}/join",
+                writer.homeserver
+            ))
+            .bearer_auth(&writer.token)
+            .header("Content-Type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("the writer can join"),
+    )
+    .await;
+}
+
+/// Invites `user_id` to `room_id` via `OtherClient`.
+async fn invite_other(writer: &OtherClient, room_id: &str, user_id: &str) {
+    json_of(
+        writer
+            .http
+            .post(format!(
+                "{}/_matrix/client/v3/rooms/{room_id}/invite",
+                writer.homeserver
+            ))
+            .bearer_auth(&writer.token)
+            .header("Content-Type", "application/json")
+            .body(json!({ "user_id": user_id }).to_string())
+            .send()
+            .await
+            .expect("the writer can invite"),
+    )
+    .await;
+}
+
+/// Creates a plain room via `OtherClient` inviting `invitees`, returns room ID.
+async fn create_room_other(writer: &OtherClient, name: &str, invitees: &[&str]) -> String {
+    let answer = json_of(
+        writer
+            .http
+            .post(format!(
+                "{}/_matrix/client/v3/createRoom",
+                writer.homeserver
+            ))
+            .bearer_auth(&writer.token)
+            .header("Content-Type", "application/json")
+            .body(
+                json!({
+                    "name": name,
+                    "invite": invitees,
+                })
+                .to_string(),
+            )
+            .send()
+            .await
+            .expect("the writer can create room"),
+    )
+    .await;
+    answer["room_id"]
+        .as_str()
+        .expect("createRoom returns room_id")
+        .to_owned()
+}
+
+/// Reproduces a busy room with many concurrent posters, attachments with and
+/// without explicit thumbnails, stickers, replies, threads, text close behind,
+/// and other rooms alongside.
+///
+/// Phase 1 (room subscribed in the background, within `KEPT = 16`): every
+/// attachment, sticker, reply image, and thread image is pre-fetched ahead and
+/// served from the pre-fetch store with zero homeserver media requests across
+/// every DPR/width the timeline asks for (`300x400`, `375x500`, `450x600`,
+/// `600x800`), the gallery strip (`192x192` + explicit `thumbnail_url` +
+/// full), replies, and threads.
+///
+/// Phase 2 (room pushed out of `KEPT = 16` by opening 17 other rooms alongside
+/// so sliding sync's list `timeline_limit = 1` applies): measures and reports
+/// the exact share of pictures missed because of `timeline_limit = 1`, while
+/// verifying that 100% of pictures that DID arrive are served from cache with
+/// zero homeserver hits when the room opens.
+#[tokio::test(flavor = "multi_thread")]
+async fn busy_room_prefetch_and_cache_serving() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= BUSY_ACCOUNTS.end,
+        "this test needs accounts {BUSY_ACCOUNTS:?}"
+    );
+
+    let media_hits = Arc::new(AtomicUsize::new(0));
+    let proxy = {
+        let media_hits = media_hits.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.path.contains("/media/") {
+                media_hits.fetch_add(1, Ordering::Relaxed);
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+
+    // Four distinct posters posting concurrently via raw HTTP (`OtherClient`)
+    // plus one full SDK client (`sender_ui`) for encrypted attachments.
+    let mut posters = Vec::new();
+    for idx in 1..5 {
+        posters.push(OtherClient::login(&homeserver, &accounts[BUSY_ACCOUNTS.start + idx]).await);
+    }
+    let sender_dir = data_dir("prefetch-busy-sender");
+    let (sender_backend, sender_host) = start_with_host(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let sender = login(
+        &mut sender_ui,
+        &homeserver,
+        &accounts[BUSY_ACCOUNTS.start + 1],
+    )
+    .await;
+
+    let dir = data_dir("prefetch-busy");
+    let (backend, _host, service) = start_prefetching(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[BUSY_ACCOUNTS.start]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+
+    // Create the busy plain room and invite `me` + all other posters.
+    let busy_room = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({ "name": "Busy 113-member repro" }),
+    )
+    .await;
+    for poster in posters.iter().skip(1) {
+        invite_other(&posters[0], &busy_room, &poster.user_id).await;
+        join_other(poster, &busy_room).await;
+    }
+
+    // Create an encrypted room alongside.
+    let secret_room = joined_from_invitation(
+        &mut sender_ui,
+        &mut ui,
+        (&sender, &me),
+        rooms,
+        json!({
+            "name": "Busy Secret",
+            "initial_state": [{
+                "type": "m.room.encryption", "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    let sender_secret_tl = sender_ui
+        .subscribe::<p::Timeline>(Some(&sender), live_timeline(&secret_room))
+        .await;
+
+    // Create 18 other rooms alongside (used in Phase 1 as background noise and
+    // in Phase 2 to push `busy_room` out of `KEPT = 16`).
+    let mut other_rooms = Vec::new();
+    for n in 0..18 {
+        let room_id = create_room_other(&posters[0], &format!("Other {n}"), &[&me]).await;
+        ui.request::<p::RoomJoin>(
+            Some(&me),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: vec![],
+            },
+        )
+        .await;
+        other_rooms.push(room_id);
+    }
+
+    // Open `busy_room` and `secret_room` once, then switch away to `other_rooms[0]`
+    // so both stay subscribed in `KEPT = 16` while the user looks elsewhere.
+    let busy_tl = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&busy_room))
+        .await;
+    let secret_tl = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&secret_room))
+        .await;
+    ui.unsubscribe(busy_tl);
+    ui.unsubscribe(secret_tl);
+    let other_tl = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&other_rooms[0]))
+        .await;
+
+    // --- Phase 1: Busy room subscribed in background (timeline_limit = 20) ---
+    // Upload all media up front so the concurrent posting wave hits tightly.
+    let img_with_thumb_full = upload_other(&posters[0], png(640, 480, 1)).await;
+    let img_with_thumb_thumb = upload_other(&posters[0], png(160, 120, 2)).await;
+    let img_no_thumb = upload_other(&posters[1], png(1200, 900, 3)).await;
+    let sticker_with_thumb_full = upload_other(&posters[2], png(256, 256, 4)).await;
+    let sticker_with_thumb_thumb = upload_other(&posters[2], png(128, 128, 5)).await;
+    let sticker_no_thumb = upload_other(&posters[3], png(512, 512, 6)).await;
+    let reply_img = upload_other(&posters[0], png(800, 600, 7)).await;
+    let thread_img_with_thumb_full = upload_other(&posters[1], png(640, 480, 8)).await;
+    let thread_img_with_thumb_thumb = upload_other(&posters[1], png(160, 120, 9)).await;
+    let thread_img_no_thumb = upload_other(&posters[2], png(1024, 768, 10)).await;
+
+    // Post root messages for the reply and thread first.
+    let root_reply_id = json_of(
+        posters[0]
+            .http
+            .put(format!(
+                "{}/_matrix/client/v3/rooms/{busy_room}/send/m.room.message/busy-reply-root",
+                posters[0].homeserver
+            ))
+            .bearer_auth(&posters[0].token)
+            .header("Content-Type", "application/json")
+            .body(json!({ "msgtype": "m.text", "body": "reply root" }).to_string())
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await["event_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let root_thread_id = json_of(
+        posters[1]
+            .http
+            .put(format!(
+                "{}/_matrix/client/v3/rooms/{busy_room}/send/m.room.message/busy-thread-root",
+                posters[1].homeserver
+            ))
+            .bearer_auth(&posters[1].token)
+            .header("Content-Type", "application/json")
+            .body(json!({ "msgtype": "m.text", "body": "thread root" }).to_string())
+            .send()
+            .await
+            .unwrap(),
+    )
+    .await["event_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Concurrent multi-poster wave: images (with/without thumb), stickers
+    // (with/without thumb), reply with image, thread replies with images, plus
+    // text close behind AND messages in other rooms alongside.
+    let f1 = put_event(
+        &posters[0],
+        &busy_room,
+        "m.room.message",
+        "p1-img-thumb",
+        json!({
+            "msgtype": "m.image", "body": "with_thumb.png", "url": img_with_thumb_full,
+            "info": {
+                "mimetype": "image/png", "w": 640, "h": 480,
+                "thumbnail_url": img_with_thumb_thumb,
+                "thumbnail_info": { "mimetype": "image/png", "w": 160, "h": 120 },
+            },
+        }),
+    );
+    let f2 = put_event(
+        &posters[1],
+        &busy_room,
+        "m.room.message",
+        "p1-img-bare",
+        json!({
+            "msgtype": "m.image", "body": "bare.png", "url": img_no_thumb,
+            "info": { "mimetype": "image/png", "w": 1200, "h": 900 },
+        }),
+    );
+    let f3 = put_event(
+        &posters[2],
+        &busy_room,
+        "m.sticker",
+        "p1-sticker-thumb",
+        json!({
+            "body": "sticker_thumb", "url": sticker_with_thumb_full,
+            "info": {
+                "mimetype": "image/png", "w": 256, "h": 256,
+                "thumbnail_url": sticker_with_thumb_thumb,
+                "thumbnail_info": { "mimetype": "image/png", "w": 128, "h": 128 },
+            },
+        }),
+    );
+    let f4 = put_event(
+        &posters[3],
+        &busy_room,
+        "m.sticker",
+        "p1-sticker-bare",
+        json!({
+            "body": "sticker_bare", "url": sticker_no_thumb,
+            "info": { "mimetype": "image/png", "w": 512, "h": 512 },
+        }),
+    );
+    let f5 = put_event(
+        &posters[0],
+        &busy_room,
+        "m.room.message",
+        "p1-reply-img",
+        json!({
+            "msgtype": "m.image", "body": "reply_pic.png", "url": reply_img,
+            "info": { "mimetype": "image/png", "w": 800, "h": 600 },
+            "m.relates_to": { "m.in_reply_to": { "event_id": root_reply_id } },
+        }),
+    );
+    let f6 = put_event(
+        &posters[1],
+        &busy_room,
+        "m.room.message",
+        "p1-thread-img-thumb",
+        json!({
+            "msgtype": "m.image", "body": "thread_thumb.png", "url": thread_img_with_thumb_full,
+            "info": {
+                "mimetype": "image/png", "w": 640, "h": 480,
+                "thumbnail_url": thread_img_with_thumb_thumb,
+                "thumbnail_info": { "mimetype": "image/png", "w": 160, "h": 120 },
+            },
+            "m.relates_to": {
+                "rel_type": "m.thread",
+                "event_id": root_thread_id,
+                "is_falling_back": true,
+                "m.in_reply_to": { "event_id": root_thread_id },
+            },
+        }),
+    );
+    let f7 = put_event(
+        &posters[2],
+        &busy_room,
+        "m.room.message",
+        "p1-thread-img-bare",
+        json!({
+            "msgtype": "m.image", "body": "thread_bare.png", "url": thread_img_no_thumb,
+            "info": { "mimetype": "image/png", "w": 1024, "h": 768 },
+            "m.relates_to": {
+                "rel_type": "m.thread",
+                "event_id": root_thread_id,
+                "is_falling_back": true,
+                "m.in_reply_to": { "event_id": root_thread_id },
+            },
+        }),
+    );
+    let f8 = put_event(
+        &posters[3],
+        &busy_room,
+        "m.room.message",
+        "p1-text-behind-1",
+        json!({ "msgtype": "m.text", "body": "chatting right behind 1" }),
+    );
+    let f9 = put_event(
+        &posters[0],
+        &busy_room,
+        "m.room.message",
+        "p1-text-behind-2",
+        json!({ "msgtype": "m.text", "body": "chatting right behind 2" }),
+    );
+    let f10 = put_event(
+        &posters[1],
+        &other_rooms[1],
+        "m.room.message",
+        "p1-other-room",
+        json!({ "msgtype": "m.text", "body": "noise in another room" }),
+    );
+    let _ = tokio::join!(f1, f2, f3, f4, f5, f6, f7, f8, f9, f10);
+
+    // Also send an encrypted picture with explicit thumbnail in `secret_room`.
+    sender_host.put_file("busy-enc", png(320, 240, 20));
+    sender_host.put_file("busy-enc-thumb", png(80, 60, 21));
+    sender_ui
+        .request::<p::TimelineSendAttachment>(
+            Some(&sender),
+            SendAttachmentParams {
+                room_id: secret_room.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                file: FileRef {
+                    id: "busy-enc".to_owned(),
+                },
+                filename: "busy-enc.png".to_owned(),
+                mime_type: "image/png".to_owned(),
+                content: json!({ "info": { "w": 320, "h": 240 } }),
+                thumbnail: Some(AttachmentThumbnail {
+                    file: FileRef {
+                        id: "busy-enc-thumb".to_owned(),
+                    },
+                    mime_type: "image/png".to_owned(),
+                    width: 80,
+                    height: 60,
+                }),
+                reply_to: None,
+                txn_id: None,
+                direct: None,
+            },
+        )
+        .await;
+    let (enc_file_json, enc_thumb_json) = sender_ui
+        .wait(sender_secret_tl, "encrypted busy picture sent", |r| {
+            let item = r.list.iter().find(|item| {
+                item["body"]["content"]["body"] == "busy-enc.png" && item["eventId"].is_string()
+            })?;
+            let content = &item["body"]["content"];
+            Some((
+                content["file"].clone(),
+                content["info"]["thumbnail_file"].clone(),
+            ))
+        })
+        .await;
+    let enc_file_url = enc_file_json["url"].as_str().unwrap().to_owned();
+    let enc_thumb_url = enc_thumb_json["url"].as_str().unwrap().to_owned();
+
+    // Wait for every Phase 1 item to be pre-fetched.
+    for (label, mxc, fmt) in [
+        (
+            "img_with_thumb thumb",
+            img_with_thumb_thumb.as_str(),
+            Format::File,
+        ),
+        (
+            "img_with_thumb full",
+            img_with_thumb_full.as_str(),
+            Format::File,
+        ),
+        ("img_no_thumb thumb", img_no_thumb.as_str(), TIMELINE),
+        ("img_no_thumb full", img_no_thumb.as_str(), Format::File),
+        (
+            "sticker_with_thumb thumb",
+            sticker_with_thumb_thumb.as_str(),
+            Format::File,
+        ),
+        (
+            "sticker_with_thumb full",
+            sticker_with_thumb_full.as_str(),
+            Format::File,
+        ),
+        (
+            "sticker_no_thumb thumb",
+            sticker_no_thumb.as_str(),
+            TIMELINE,
+        ),
+        (
+            "sticker_no_thumb full",
+            sticker_no_thumb.as_str(),
+            Format::File,
+        ),
+        ("reply_img thumb", reply_img.as_str(), TIMELINE),
+        ("reply_img full", reply_img.as_str(), Format::File),
+        (
+            "thread_img_with_thumb thumb",
+            thread_img_with_thumb_thumb.as_str(),
+            Format::File,
+        ),
+        (
+            "thread_img_with_thumb full",
+            thread_img_with_thumb_full.as_str(),
+            Format::File,
+        ),
+        (
+            "thread_img_no_thumb thumb",
+            thread_img_no_thumb.as_str(),
+            TIMELINE,
+        ),
+        (
+            "thread_img_no_thumb full",
+            thread_img_no_thumb.as_str(),
+            Format::File,
+        ),
+        ("enc_thumb", enc_thumb_url.as_str(), Format::File),
+        ("enc_file", enc_file_url.as_str(), Format::File),
+    ] {
+        until_stored(label, || stored(&service, &me, mxc, &fmt)).await;
+    }
+
+    // Now simulate opening the room, thread, and gallery across EVERY DPR/width
+    // the page asks for: ZERO media requests may reach the homeserver!
+    let hits_before_reads = media_hits.load(Ordering::Relaxed);
+    let mut read_count = 0usize;
+    let scale_sizes = [
+        (192u32, 192u32),
+        (300, 400),
+        (375, 500),
+        (450, 600),
+        (600, 800),
+    ];
+
+    // Plain images & stickers without explicit thumbnail: every timeline DPR +
+    // gallery 192x192 + viewer File.
+    for mxc in [
+        &img_no_thumb,
+        &sticker_no_thumb,
+        &reply_img,
+        &thread_img_no_thumb,
+    ] {
+        for &(w, h) in &scale_sizes {
+            let req = MediaRequestParameters {
+                source: MediaSource::Plain(mxc.as_str().into()),
+                format: MediaFormat::Thumbnail(matrix_sdk::media::MediaThumbnailSettings::new(
+                    w.into(),
+                    h.into(),
+                )),
+            };
+            let body = backend.media_content(&me, &req).await.unwrap();
+            assert!(!body.is_empty(), "{mxc} {w}x{h}");
+            read_count += 1;
+        }
+        let full = backend
+            .media_content(
+                &me,
+                &MediaRequestParameters {
+                    source: MediaSource::Plain(mxc.as_str().into()),
+                    format: MediaFormat::File,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!full.is_empty(), "{mxc} File");
+        read_count += 1;
+    }
+
+    // Plain images & stickers WITH explicit thumbnail_url: timeline reads
+    // thumbnail_url as File, gallery strip historically asked thumbnail_url as
+    // 192x192 scale, and viewer reads full as File.
+    for (thumb, full) in [
+        (&img_with_thumb_thumb, &img_with_thumb_full),
+        (&sticker_with_thumb_thumb, &sticker_with_thumb_full),
+        (&thread_img_with_thumb_thumb, &thread_img_with_thumb_full),
+    ] {
+        let t_file = backend
+            .media_content(
+                &me,
+                &MediaRequestParameters {
+                    source: MediaSource::Plain(thumb.as_str().into()),
+                    format: MediaFormat::File,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!t_file.is_empty());
+        read_count += 1;
+
+        let t_gallery = backend
+            .media_content(
+                &me,
+                &MediaRequestParameters {
+                    source: MediaSource::Plain(thumb.as_str().into()),
+                    format: MediaFormat::Thumbnail(matrix_sdk::media::MediaThumbnailSettings::new(
+                        192u32.into(),
+                        192u32.into(),
+                    )),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!t_gallery.is_empty());
+        read_count += 1;
+
+        let f_file = backend
+            .media_content(
+                &me,
+                &MediaRequestParameters {
+                    source: MediaSource::Plain(full.as_str().into()),
+                    format: MediaFormat::File,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!f_file.is_empty());
+        read_count += 1;
+    }
+
+    // Encrypted attachment (thumbnail_file + file).
+    for enc_json in [&enc_thumb_json, &enc_file_json] {
+        let req = MediaRequestParameters {
+            source: MediaSource::Encrypted(Box::new(
+                serde_json::from_value(enc_json.clone()).unwrap(),
+            )),
+            format: MediaFormat::File,
+        };
+        let body = backend.media_content(&me, &req).await.unwrap();
+        assert!(!body.is_empty());
+        read_count += 1;
+    }
+
+    let phase1_misses = media_hits.load(Ordering::Relaxed) - hits_before_reads;
+    eprintln!(
+        "MEASURE Phase 1 (subscribed busy room): {read_count} page reads, {phase1_misses} homeserver hits"
+    );
+    assert_eq!(
+        phase1_misses, 0,
+        "every Phase 1 pre-fetched picture/sticker/reply/thread/gallery read must hit the cache"
+    );
+
+    // --- Phase 2: Push `busy_room` out of `KEPT = 16` by opening 17 other rooms ---
+    ui.unsubscribe(other_tl);
+    for other_id in other_rooms.iter().take(17) {
+        let sub = ui
+            .subscribe::<p::Timeline>(Some(&me), live_timeline(other_id))
+            .await;
+        ui.unsubscribe(sub);
+    }
+    // Give sliding sync one cycle to apply the updated `set_room_subscriptions`.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    // Wave A: 10 pictures (5 with explicit thumbnails, 5 without) posted by
+    // concurrent posters with text sent concurrently right behind each one.
+    let mut wave_a: Vec<(String, Option<String>)> = Vec::new();
+    for n in 0..10u8 {
+        let poster = &posters[(n as usize) % posters.len()];
+        let full = upload_other(poster, png(320, 240, 100 + n)).await;
+        let thumb = if n % 2 == 0 {
+            Some(upload_other(poster, png(80, 60, 120 + n)).await)
+        } else {
+            None
+        };
+        wave_a.push((full, thumb));
+    }
+    for (n, (full, thumb)) in wave_a.iter().enumerate() {
+        let pic_poster = &posters[n % posters.len()];
+        let txt_poster = &posters[(n + 1) % posters.len()];
+        let pic_content = match thumb {
+            Some(t) => json!({
+                "msgtype": "m.image", "body": format!("wa_{n}.png"), "url": full,
+                "info": {
+                    "mimetype": "image/png", "w": 320, "h": 240,
+                    "thumbnail_url": t,
+                    "thumbnail_info": { "mimetype": "image/png", "w": 80, "h": 60 },
+                },
+            }),
+            None => json!({
+                "msgtype": "m.image", "body": format!("wa_{n}.png"), "url": full,
+                "info": { "mimetype": "image/png", "w": 320, "h": 240 },
+            }),
+        };
+        // Send the picture and text close behind (concurrently / back-to-back).
+        let pic_txn = format!("wa-pic-{n}");
+        let p_fut = put_event(
+            pic_poster,
+            &busy_room,
+            "m.room.message",
+            &pic_txn,
+            pic_content,
+        );
+        let t_fut = async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            put_event(
+                txt_poster,
+                &busy_room,
+                "m.room.message",
+                &format!("wa-txt-{n}"),
+                json!({ "msgtype": "m.text", "body": format!("reply right behind {n}") }),
+            )
+            .await;
+        };
+        let _ = tokio::join!(p_fut, t_fut);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+
+    // Wave B: 2 bursts of 5 concurrent pictures (10 pictures total, no text).
+    let mut wave_b: Vec<String> = Vec::new();
+    for n in 0..10u8 {
+        let poster = &posters[(n as usize) % posters.len()];
+        wave_b.push(upload_other(poster, png(320, 240, 150 + n)).await);
+    }
+    for (chunk_idx, chunk) in wave_b.chunks(5).enumerate() {
+        let futs = chunk.iter().enumerate().map(|(i, full)| {
+            let poster = &posters[(chunk_idx * 5 + i) % posters.len()];
+            let room_id = busy_room.clone();
+            let txn = format!("wb-pic-{chunk_idx}-{i}");
+            let body = format!("wb_{chunk_idx}_{i}.png");
+            let full = full.clone();
+            async move {
+                put_event(
+                    poster,
+                    &room_id,
+                    "m.room.message",
+                    &txn,
+                    json!({
+                        "msgtype": "m.image", "body": body, "url": full,
+                        "info": { "mimetype": "image/png", "w": 320, "h": 240 },
+                    }),
+                )
+                .await;
+            }
+        });
+        futures_util::future::join_all(futs).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    // Wait for pre-fetch of everything sync delivered to finish.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    let mut wave_a_kept = 0usize;
+    let mut wave_a_served_hits = 0usize;
+    for (full, thumb) in &wave_a {
+        let has_full = stored(&service, &me, full, &Format::File);
+        if has_full {
+            wave_a_kept += 1;
+            let before = media_hits.load(Ordering::Relaxed);
+            match thumb {
+                Some(t) => {
+                    let _ = backend
+                        .media_content(
+                            &me,
+                            &MediaRequestParameters {
+                                source: MediaSource::Plain(t.as_str().into()),
+                                format: MediaFormat::File,
+                            },
+                        )
+                        .await
+                        .unwrap();
+                    let _ = backend
+                        .media_content(
+                            &me,
+                            &MediaRequestParameters {
+                                source: MediaSource::Plain(t.as_str().into()),
+                                format: MediaFormat::Thumbnail(
+                                    matrix_sdk::media::MediaThumbnailSettings::new(
+                                        192u32.into(),
+                                        192u32.into(),
+                                    ),
+                                ),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                }
+                None => {
+                    let _ = backend
+                        .media_content(
+                            &me,
+                            &MediaRequestParameters {
+                                source: MediaSource::Plain(full.as_str().into()),
+                                format: MediaFormat::Thumbnail(
+                                    matrix_sdk::media::MediaThumbnailSettings::new(
+                                        450u32.into(),
+                                        600u32.into(),
+                                    ),
+                                ),
+                            },
+                        )
+                        .await
+                        .unwrap();
+                }
+            }
+            let _ = backend
+                .media_content(
+                    &me,
+                    &MediaRequestParameters {
+                        source: MediaSource::Plain(full.as_str().into()),
+                        format: MediaFormat::File,
+                    },
+                )
+                .await
+                .unwrap();
+            if media_hits.load(Ordering::Relaxed) == before {
+                wave_a_served_hits += 1;
+            }
+        }
+    }
+    let mut wave_b_kept = 0usize;
+    let mut wave_b_served_hits = 0usize;
+    for full in &wave_b {
+        if stored(&service, &me, full, &Format::File) {
+            wave_b_kept += 1;
+            let before = media_hits.load(Ordering::Relaxed);
+            let _ = backend
+                .media_content(
+                    &me,
+                    &MediaRequestParameters {
+                        source: MediaSource::Plain(full.as_str().into()),
+                        format: MediaFormat::Thumbnail(
+                            matrix_sdk::media::MediaThumbnailSettings::new(
+                                300u32.into(),
+                                400u32.into(),
+                            ),
+                        ),
+                    },
+                )
+                .await
+                .unwrap();
+            let _ = backend
+                .media_content(
+                    &me,
+                    &MediaRequestParameters {
+                        source: MediaSource::Plain(full.as_str().into()),
+                        format: MediaFormat::File,
+                    },
+                )
+                .await
+                .unwrap();
+            if media_hits.load(Ordering::Relaxed) == before {
+                wave_b_served_hits += 1;
+            }
+        }
+    }
+
+    let total_sent = wave_a.len() + wave_b.len();
+    let total_kept = wave_a_kept + wave_b_kept;
+    let total_missed = total_sent - total_kept;
+    eprintln!(
+        "MEASURE Phase 2 (unsubscribed, timeline_limit=1): \
+         wave A (text close behind) {wave_a_kept}/{} kept ({} missed), \
+         wave B (bursts of 5) {wave_b_kept}/{} kept ({} missed), \
+         total missed {total_missed}/{total_sent} ({:.0}%), \
+         served from cache with 0 HS hits: A {wave_a_served_hits}/{wave_a_kept}, B {wave_b_served_hits}/{wave_b_kept}",
+        wave_a.len(),
+        wave_a.len() - wave_a_kept,
+        wave_b.len(),
+        wave_b.len() - wave_b_kept,
+        (total_missed as f64 / total_sent as f64) * 100.0,
+    );
+    assert_eq!(
+        wave_a_served_hits, wave_a_kept,
+        "every kept wave A picture must be served from cache"
+    );
+    assert_eq!(
+        wave_b_served_hits, wave_b_kept,
+        "every kept wave B picture must be served from cache"
     );
 
     drop(ui);

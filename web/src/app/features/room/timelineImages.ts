@@ -109,6 +109,30 @@ export const galleryHolds = (
 };
 
 /**
+ * Thumbnail dimensions to request for a gallery strip candidate.
+ *
+ * - Explicit thumbnails (`thumbnail_url` / `thumbnail_file`) are fetched as
+ *   `Format::File` (no resize params), matching `ImageContent` so the timeline,
+ *   the in-memory media cache and the pre-fetch store share the exact entry.
+ * - Plain originals without an explicit thumbnail ask for `192x192 scale`,
+ *   which hits the pre-fetch's `600x800 scale` thumbnail.
+ * - Encrypted originals without an explicit thumbnail ask for `192x192 scale`
+ *   when the host makes thumbnails locally (falling back to the file if none
+ *   was made), else `Format::File`.
+ */
+export const galleryThumbnailSize = (
+  explicitThumbnail: boolean,
+  encrypted: boolean,
+  thumbnailsMadeHere: boolean
+): { width: number; height: number; resizeMethod: 'scale' } | undefined => {
+  if (explicitThumbnail) return undefined;
+  if (!encrypted || thumbnailsMadeHere) {
+    return { width: 192, height: 192, resizeMethod: 'scale' };
+  }
+  return undefined;
+};
+
+/**
  * What the viewer's Download saves of a picture: the file that was sent, not
  * what the viewer shows (a thumbnail, or a JPEG made from a HEIC picture).
  * `src` is the address of that file.

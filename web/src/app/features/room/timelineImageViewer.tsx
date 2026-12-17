@@ -13,6 +13,7 @@ import { oneAtATime } from '../../components/image-viewer/galleryThumbnails';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { useMediaAuthentication } from '../../hooks/useMediaAuthentication';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
+import { usePrefetchMakesThumbnails } from '../../hooks/usePrefetchMakesThumbnails';
 import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../utils/matrix';
 import { buildMediaCacheKey, loadCachedMedia, MediaPool } from '../../utils/media-cache';
 import {
@@ -28,7 +29,13 @@ import { StartDownloadParams } from '../../hooks/useMediaDownload';
 import { hiddenMediaKey, hiddenUserMediaKey, revealedMediaKey } from '../../state/hiddenMedia';
 import { useHiddenMediaAtom, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 import { resolveMediaVisibility } from '../../state/mediaVisibility';
-import { TimelineImage, downloadOf, galleryHolds, timelineImages } from './timelineImages';
+import {
+  TimelineImage,
+  downloadOf,
+  galleryHolds,
+  galleryThumbnailSize,
+  timelineImages,
+} from './timelineImages';
 import {
   ViewerState,
   ViewerTarget,
@@ -190,6 +197,7 @@ export const useTimelineImageViewer = (
 ): TimelineImageViewer => {
   const mx = useMediaClient();
   const useAuthentication = useMediaAuthentication();
+  const thumbnailsMadeHere = usePrefetchMakesThumbnails();
   const ignoredUserList = useIgnoredUsers();
   const ignoredUsers = useMemo(() => new Set(ignoredUserList), [ignoredUserList]);
   const ignoredUsersRef = useRef<ReadonlySet<string>>(ignoredUsers);
@@ -219,13 +227,16 @@ export const useTimelineImageViewer = (
       encInfo: EncryptedAttachmentInfo | undefined,
       mimeType: string | undefined,
       thumbnail: boolean,
-      eventId: string
+      eventId: string,
+      explicitThumbnail = false
     ): Promise<ImageViewerResolvedImage> => {
       // Named as the timeline names it, so that both share what is loaded.
-      const address =
-        thumbnail && !encInfo
-          ? mxcUrlToHttp(mx, matrixUrl, useAuthentication, 192, 192, 'scale')
-          : mxcUrlToHttp(mx, matrixUrl, useAuthentication);
+      const size = thumbnail
+        ? galleryThumbnailSize(explicitThumbnail, !!encInfo, thumbnailsMadeHere === true)
+        : undefined;
+      const address = size
+        ? mxcUrlToHttp(mx, matrixUrl, useAuthentication, size.width, size.height, size.resizeMethod)
+        : mxcUrlToHttp(mx, matrixUrl, useAuthentication);
       const mediaUrl = address && mediaShownFor(address, { roomId, eventId });
       if (!mediaUrl) throw new Error('Invalid media URL');
       const maxBytes = thumbnail ? PREVIEW_LIMIT : undefined;
@@ -276,7 +287,7 @@ export const useTimelineImageViewer = (
       }
       return { src: mediaUrl, ownedSrc: false };
     },
-    [mx, useAuthentication, roomId]
+    [mx, useAuthentication, roomId, thumbnailsMadeHere]
   );
 
   // Encrypted originals are large: the strip loads them one at a time, and
@@ -294,22 +305,24 @@ export const useTimelineImageViewer = (
         url: string;
         encInfo?: EncryptedAttachmentInfo;
         mimeType?: string;
+        explicitThumbnail: boolean;
       }> = [];
       const seen = new Set<string>();
       const add = (
         url: string | undefined,
-        encInfo?: EncryptedAttachmentInfo,
-        mimeType?: string
+        encInfo: EncryptedAttachmentInfo | undefined,
+        mimeType: string | undefined,
+        explicitThumbnail: boolean
       ) => {
         if (!url) return;
         const key = `${url}|${encInfo ? 'enc' : 'plain'}|${mimeType ?? ''}`;
         if (seen.has(key)) return;
         seen.add(key);
-        candidates.push({ url, encInfo, mimeType });
+        candidates.push({ url, encInfo, mimeType, explicitThumbnail });
       };
-      add(image.thumbnailEncInfo?.url, image.thumbnailEncInfo, image.thumbnailMimeType);
-      add(image.thumbnailUrl, undefined, image.thumbnailMimeType);
-      add(image.url, image.encInfo, image.mimeType);
+      add(image.thumbnailEncInfo?.url, image.thumbnailEncInfo, image.thumbnailMimeType, true);
+      add(image.thumbnailUrl, undefined, image.thumbnailMimeType, true);
+      add(image.url, image.encInfo, image.mimeType, false);
 
       return candidates.reduce<Promise<ImageViewerResolvedImage | null>>(
         async (previous, candidate) => {
@@ -322,7 +335,8 @@ export const useTimelineImageViewer = (
               candidate.encInfo,
               candidate.mimeType,
               true,
-              image.eventId
+              image.eventId,
+              candidate.explicitThumbnail
             );
           const original = candidate.url === image.url && !!candidate.encInfo;
           try {

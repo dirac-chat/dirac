@@ -105,6 +105,10 @@ impl Active {
         &self,
         request: &MediaRequestParameters,
     ) -> Result<Option<Vec<u8>>> {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(thumbnail) = self.kept_made_thumbnail(request).await {
+            return Ok(Some(thumbnail));
+        }
         let request = &as_served(request);
         #[cfg(not(target_family = "wasm"))]
         if let Some(body) = self.prefetched(request).await? {
