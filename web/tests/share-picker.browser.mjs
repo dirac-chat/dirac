@@ -166,10 +166,11 @@ const run = async (page) => {
   const accountsRow = page.getByTestId('share-accounts');
   const radio = (userId) => accountsRow.locator(`[data-account="${userId}"]`);
   const label = page.getByTestId('share-account-label');
+  // The share screen: the nearest box around the row that holds the search
+  // too (the app behind it lists rooms of its own).
+  const picker = accountsRow.locator('xpath=ancestor::*[.//input][1]');
   const list = () =>
-    page.evaluate(() =>
-      [...document.querySelectorAll('[data-room-id]')].map((element) => element.textContent)
-    );
+    picker.locator('[data-room-id]').evaluateAll((all) => all.map((one) => one.textContent));
   const tiles = page.getByTestId('share-preview-tile');
   const searchInput = page.getByPlaceholder('Share to room or DM…');
 
@@ -250,7 +251,11 @@ const run = async (page) => {
   assert.equal(await radio(other.userId).getAttribute('aria-label'), OTHER_NAME);
   await eventually(async () => (await label.innerText()) === `Share as ${OPEN_NAME}`, PATIENCE);
   const box = await radio(other.userId).boundingBox();
-  assert.ok(box.width >= 44 && box.height >= 44, `touch target ${box.width}x${box.height}`);
+  // 44 CSS pixels, give or take the rounding of rem units.
+  assert.ok(
+    Math.round(box.width) >= 44 && Math.round(box.height) >= 44,
+    `touch target ${box.width}x${box.height}`
+  );
   console.log('CASE the row of accounts, the open one chosen: pass');
 
   await eventually(
@@ -269,6 +274,7 @@ const run = async (page) => {
     })
   );
   const byName = new Map(previews.map((one) => [one.name, one]));
+  console.log(`previews: ${JSON.stringify(previews)}`);
   for (const name of ['gradient.heic', 'IMG_0002', 'photo.bin']) {
     const one = byName.get(name);
     assert.equal(one?.kind, 'image', `${name}: ${JSON.stringify(one)}`);
@@ -306,7 +312,7 @@ const run = async (page) => {
   assert.equal(await label.innerText(), `Share as ${OTHER_NAME}`);
   await eventually(async () => (await list()).some((name) => name.includes(HARBOR)), PATIENCE);
   await eventually(
-    async () => (await page.locator(`[data-room-id="${dm}"]`).count()) === 1,
+    async () => (await picker.locator(`[data-room-id="${dm}"]`).count()) === 1,
     PATIENCE
   );
   assert.ok(!(await list()).some((name) => name.includes(QUAY)), 'the open account’s room');
@@ -337,13 +343,15 @@ const run = async (page) => {
   assert.equal(await radio(me.userId).getAttribute('aria-checked'), 'true');
   await radio(other.userId).click();
   await eventually(
-    async () => (await page.locator(`[data-room-id="${harbor}"]`).count()) === 1,
+    async () => (await picker.locator(`[data-room-id="${harbor}"]`).count()) === 1,
     PATIENCE
   );
   const second = await makeFiles(page, ['unknown']);
   await page.evaluate(
     ([room, files]) => {
-      document.querySelector(`[data-room-id="${room}"]`).click();
+      let box = document.querySelector('[data-testid="share-accounts"]');
+      while (box && !box.querySelector('input')) box = box.parentElement;
+      box.querySelector(`[data-room-id="${room}"]`).click();
       window.diracTestShare(files, 'second share');
     },
     [harbor, second]
@@ -395,7 +403,10 @@ const run = async (page) => {
   );
 
   // Sent from that account, the HEIC as a JPEG.
-  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  // Sent as the composer sends: the files and the words with them.
+  await composer.click();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
   const sent = await eventually(async () => {
     const events = (await other.latest(harbor, 20)).filter(
       (event) => event.type === 'm.room.message' && event.sender === other.userId
@@ -445,7 +456,8 @@ const run = async (page) => {
     async () => (await radio(other.userId).getAttribute('data-usable')) === 'false',
     { timeout: 120_000 }
   );
-  await radio(other.userId).click();
+  // A tap still reaches it (aria-disabled), and says why it is not taken.
+  await radio(other.userId).click({ force: true });
   assert.equal(await radio(other.userId).getAttribute('aria-checked'), 'false');
   assert.equal(await radio(me.userId).getAttribute('aria-checked'), 'true');
   assert.equal(await label.innerText(), `${OTHER_NAME} is signed out`);

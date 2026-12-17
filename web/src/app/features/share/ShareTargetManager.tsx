@@ -292,13 +292,21 @@ export function ShareTargetManager() {
   const [choice, setChoice] = useState<{ share: PendingShare; account: string }>();
   const shown = placing?.share ?? current;
   const chosen = choice && choice.share === shown ? choice.account : undefined;
-  const dropCurrent = useCallback(() => {
+  /**
+   * Dismisses one share: the one a picker shows, never whichever is newest.
+   * Giving back the picker's history entry before a pick closes it too, and a
+   * share that arrived meanwhile must stay for the next picker.
+   */
+  const dropShare = useCallback((share: PendingShare) => {
     // A pick on its way to another account is not dismissed: the picker
     // closes once it is placed, or shows why it could not be.
-    if (!current || placing?.share === current) return;
-    if (placeError?.share === current) placeError = undefined;
-    removePending(current);
-  }, [current]);
+    if (placing?.share === share) return;
+    if (placeError?.share === share) placeError = undefined;
+    removePending(share);
+  }, []);
+  const dropShown = useCallback(() => {
+    if (shown) dropShare(shown);
+  }, [shown, dropShare]);
 
   /** Opens `target`'s room and stages the share there, once it is open. */
   const placeInAccount = useCallback(
@@ -358,19 +366,20 @@ export function ShareTargetManager() {
         return;
       }
       if (!rooms.get(roomId)) {
-        dropCurrent();
+        dropShare(current);
         return;
       }
       if (placeError?.share === current) placeError = undefined;
       const mount = shareMount;
-      stageShareToRoom(store, account, roomId, current, signIn);
+      const picked = current;
+      stageShareToRoom(store, account, roomId, picked, signIn);
       navigateAfterModalHistory(() => {
         if (shareAccount !== account || shareMount !== mount) return;
         navigateRoom(roomId);
-        dropCurrent();
+        dropShare(picked);
       });
     },
-    [account, rooms, store, current, signIn, navigateRoom, dropCurrent, placeInAccount]
+    [account, rooms, store, current, signIn, navigateRoom, dropShare, placeInAccount]
   );
 
   const handleChoose = useCallback(
@@ -389,7 +398,7 @@ export function ShareTargetManager() {
     <SharePicker
       key={keyOf(shown)}
       share={shown}
-      requestClose={dropCurrent}
+      requestClose={dropShown}
       onSelectRoom={handleSelectRoom}
       chosen={chosen}
       onChoose={handleChoose}

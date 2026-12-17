@@ -33,6 +33,7 @@ import { normalize } from '../../utils/AsyncSearch';
 import { guessBestParent } from '../../utils/bestParent';
 import {
   useAccount,
+  useHeldStreamItems,
   useReplica,
   useSignIn,
   useStreamItems,
@@ -210,7 +211,8 @@ const useRoomLists = (summaries: readonly RoomSummary[]) => {
   const boundDirects = useAtomValue(mDirectAtom);
   const boundJoined = useAtomValue(allRoomsAtom);
   const boundUnread = useAtomValue(roomToUnreadAtom);
-  const spaces = useStreamItems('spaces', {}, account);
+  // Another account's spaces, as the rail holds them: nothing is opened here.
+  const spaces = useHeldStreamItems('spaces', {}, account, !own);
   const other = useMemo(() => {
     if (own) return undefined;
     const roomToParents = roomToParentsOf(spaces);

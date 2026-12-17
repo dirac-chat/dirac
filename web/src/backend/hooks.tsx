@@ -224,6 +224,36 @@ export const useStreamItems = <S extends KeyedStream>(
   return useSyncExternalStore(store.subscribe, store.all);
 };
 
+const NO_ITEMS: ReadonlyArray<never> = [];
+const NO_SUBSCRIPTION = () => () => undefined;
+
+/**
+ * Every item of a keyed stream that something else keeps open (the rail
+ * keeps every signed-in account's rooms and spaces), read without opening
+ * it: nothing when `held` is false.
+ */
+export const useHeldStreamItems = <S extends KeyedStream>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined,
+  held: boolean
+): ReadonlyArray<ItemOf<S>> => {
+  const replica = useReplica();
+  const signIn = useSignInOf(account);
+  const paramsKey = stableKey(params);
+  const store = useMemo(
+    () =>
+      held
+        ? (replica.store(stream, params, account, signIn) as unknown as KeyedStore<ItemOf<S>>)
+        : undefined,
+    // The parameters are compared by content: callers build them inline.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [replica, stream, paramsKey, account, signIn, held]
+  );
+  const getNone = useCallback(() => NO_ITEMS, []);
+  return useSyncExternalStore(store?.subscribe ?? NO_SUBSCRIPTION, store?.all ?? getNone);
+};
+
 /**
  * Every item of one keyed stream opened once per set of parameters: one list
  * per set, in the order the sets were given. For reading the same thing from
