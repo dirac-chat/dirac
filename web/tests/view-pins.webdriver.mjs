@@ -88,16 +88,15 @@ const clickText = async (css, text) => {
   await session.click(elementId(element));
 };
 
-/** Whether the space's tile shows on B's group: collapsed, only when pinned. */
-const SHOWN = `
-  const tile = document.querySelector(arguments[0]);
-  return !!tile && !tile.closest('[inert]') && tile.offsetHeight > 0;`;
-const windowShows = () => js(SHOWN, tile);
+/**
+ * Whether B's group has the space pinned (`data-pinned`, the rail's own
+ * pins). Its tile alone says less: a collapsed group also keeps the open
+ * space and one with unread messages.
+ */
+const PINNED = `return !!document.querySelector(arguments[0] + '[data-pinned]');`;
+const windowShows = () => js(PINNED, tile);
 const tabShows = (page) =>
-  page.evaluate((css) => {
-    const found = document.querySelector(css);
-    return !!found && !found.closest('[inert]') && found.offsetHeight > 0;
-  }, tile);
+  page.evaluate((css) => !!document.querySelector(`${css}[data-pinned]`), tile);
 
 /** Collapses B's group in the window. */
 const collapseInWindow = async () => {
