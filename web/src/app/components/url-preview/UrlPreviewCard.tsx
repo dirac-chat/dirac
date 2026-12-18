@@ -82,6 +82,7 @@ import {
   getTwitterProfileHandle,
   getTwitterStatusApiUrl,
   isTwitterUrl,
+  onTweetMediaHost,
   sharedTwitterLookup,
   tweetMediaUrl,
 } from './twitterUrl';
@@ -1050,6 +1051,13 @@ function PreviewVideoFrame({
     accessToken
   );
   const videoKey = `${video.playback} ${video.type} ${video.url}`;
+  // A video elsewhere on the web than X's own hosts (or this page's server)
+  // is at a host the linked page chose, which would see every reader who
+  // only scrolls past it: nothing asks it before the reader presses play.
+  const pressFirst =
+    video.playback === 'controls' && !isAppMediaUrl(video.url) && !onTweetMediaHost(video.url);
+  const [pressedFor, setPressedFor] = useState<string | null>(null);
+  const pressed = pressedFor === videoKey;
   const [kept, setKept] = useState<{ key: string; poster: string | null } | null>(null);
   let chosen: { key: string; poster: string | null } | null = null;
   if (kept?.key === videoKey) chosen = kept;
@@ -1067,10 +1075,10 @@ function PreviewVideoFrame({
     return () => window.clearTimeout(wait);
   }, [kept, videoKey, poster]);
   const player = useMemo(
-    () => (chosen ? previewVideoDocument(video, chosen.poster) : null),
+    () => (chosen ? previewVideoDocument(video, chosen.poster, pressFirst && pressed) : null),
     // The document follows the video and the still image it was made with.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [videoKey, chosen?.poster]
+    [videoKey, chosen?.poster, pressFirst && pressed]
   );
   const frameRef = useRef<HTMLIFrameElement>(null);
   const failedRef = useRef(onFailed);
@@ -1108,6 +1116,61 @@ function PreviewVideoFrame({
         onError={() => failedRef.current()}
         style={previewVideoFrameStyle(maxHeight)}
       />
+    );
+  }
+  if (pressFirst && !pressed) {
+    // Only a picture the page fetched itself (the homeserver's copy, as a
+    // data: URL) or one on X's own hosts: never one the linked page chose.
+    const still =
+      poster && (poster.startsWith('data:') || onTweetMediaHost(poster)) ? poster : null;
+    return (
+      <button
+        type="button"
+        aria-label="Play video"
+        onClick={() => setPressedFor(videoKey)}
+        style={{
+          ...previewVideoFrameStyle(maxHeight),
+          position: 'relative',
+          display: 'block',
+          padding: 0,
+          overflow: 'hidden',
+          cursor: 'pointer',
+        }}
+      >
+        {still && (
+          <img
+            src={still}
+            alt=""
+            style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+          />
+        )}
+        <span
+          aria-hidden
+          style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            background: 'rgba(0, 0, 0, 0.25)',
+          }}
+        >
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '56px',
+              height: '40px',
+              borderRadius: '10px',
+              backgroundColor: 'rgba(20, 20, 20, 0.85)',
+              color: '#fff',
+            }}
+          >
+            <Icon size="400" src={Icons.Play} filled />
+          </span>
+        </span>
+      </button>
     );
   }
   // The player's place, black as the player is, while its picture comes.

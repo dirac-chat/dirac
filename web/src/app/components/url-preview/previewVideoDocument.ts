@@ -24,13 +24,16 @@ export const PREVIEW_VIDEO_FAILED = 'dirac-preview-video-failed';
 
 // The page cannot look into the frame: the frame says so when its video
 // could not be fetched or played, and the card shows its picture instead.
-const failedScript = `const video = document.querySelector('video');
-const failed = () => parent.postMessage('${PREVIEW_VIDEO_FAILED}', '*');
-video.addEventListener('error', failed);
-video.querySelector('source').addEventListener('error', failed);`;
+// In a block of its own: the restart script's names share the frame's scope.
+const failedScript = `{
+  const media = document.querySelector('video');
+  const failed = () => parent.postMessage('${PREVIEW_VIDEO_FAILED}', '*');
+  media.addEventListener('error', failed);
+  media.querySelector('source').addEventListener('error', failed);
+}`;
 
 // As the restart script's, in the native policies too.
-const failedScriptHash = 'sha256-trYmntFA3vPB5R4UAW+qgvboiJnb8yFRVZ5QzpQnvLI=';
+const failedScriptHash = 'sha256-g1L26j8c/vbN5VrILKhV49k76Fkon5ZfmBUE3YodTZI=';
 
 const escapeAttribute = (value: string): string =>
   value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -105,7 +108,15 @@ export const previewPoster = (poster: unknown): string | null => {
   return webUrl(poster)?.href ?? null;
 };
 
-export function previewVideoDocument(video: PreviewVideo, poster: string | null = null) {
+/**
+ * The player's page. `started`: the reader pressed play on a video that is
+ * loaded only then, which plays at once, with its controls.
+ */
+export function previewVideoDocument(
+  video: PreviewVideo,
+  poster: string | null = null,
+  started = false
+) {
   const { playback } = video;
   const autoplay = playback !== 'controls';
   const restart = playback === 'restart';
@@ -113,14 +124,15 @@ export function previewVideoDocument(video: PreviewVideo, poster: string | null 
   const scriptSource = restart
     ? `'${failedScriptHash}' '${restartScriptHash}'`
     : `'${failedScriptHash}'`;
-  const videoAttributes = autoplay ? 'autoplay muted playsinline' : 'controls playsinline';
+  let videoAttributes = autoplay ? 'autoplay muted playsinline' : 'controls playsinline';
+  if (!autoplay && started) videoAttributes = 'controls autoplay playsinline';
   const posterAttribute = still ? ` poster="${escapeAttribute(still)}"` : '';
   return {
     // The sandbox's automatic features flag is lifted by allow-scripts.
     // The frame CSP still limits script execution independently, to the
     // fixed scripts here; the frame's origin stays opaque.
     sandbox: 'allow-scripts',
-    allow: `${autoplay ? 'autoplay *; ' : ''}fullscreen *; picture-in-picture *`,
+    allow: `${autoplay || started ? 'autoplay *; ' : ''}fullscreen *; picture-in-picture *`,
     srcDoc: `<!doctype html>
       <html>
         <head>
