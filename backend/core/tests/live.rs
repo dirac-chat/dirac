@@ -13553,34 +13553,40 @@ async fn an_edited_message_keeps_what_it_said_before() {
             },
         )
         .await;
-    // A homeserver that bundles a message's latest edit with it (Synapse)
-    // shows the message edited; one that does not (Tuwunel, Continuwuity)
-    // shows what it first said, with no versions to show, since the focused
-    // timeline holds none of its edits.
-    let focused_text = ui
-        .wait(focused, "the message in the focused timeline", |r| {
-            messages(&r.list)
-                .iter()
-                .find(|(item, _)| item["eventId"] == message_id.as_str())
-                .map(|(_, text)| text.to_string())
-        })
-        .await;
-    let bundled = focused_text == "last draft";
-    if bundled {
-        ui.wait(focused, "the versions in the focused timeline", |r| {
-            messages(&r.list)
-                .iter()
-                .find(|(item, text)| {
-                    *text == "last draft"
-                        && bodies(item) == ["first draft", "second draft", "final draft"]
-                })
-                .map(|_| ())
-        })
-        .await;
-    } else {
-        assert_eq!(focused_text, "first draft");
-        eprintln!("this homeserver bundles no edit with the focused message");
-    }
+    // The message reads as edited on every homeserver: one that bundles a
+    // message's latest edit with it (Synapse) gives it with the message,
+    // and where one does not (Tuwunel, Continuwuity) the room's event cache
+    // has it.
+    ui.wait(focused, "the message edited in the focused timeline", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, text)| {
+                item["eventId"] == message_id.as_str()
+                    && *text == "last draft"
+                    && item["edited"] == true
+            })
+            .map(|_| ())
+    })
+    .await;
+    let bundled = raw_get(
+        &mut ui,
+        &kim,
+        format!("/_matrix/client/v3/rooms/{room_id}/event/{message_id}"),
+    )
+    .await
+    .pointer("/unsigned/m.relations/m.replace")
+    .is_some();
+    // Its earlier versions come from the room's event cache either way.
+    ui.wait(focused, "the versions in the focused timeline", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, text)| {
+                *text == "last draft"
+                    && bodies(item) == ["first draft", "second draft", "final draft"]
+            })
+            .map(|_| ())
+    })
+    .await;
 
     // A version deleted since is not shown any more, in either timeline:
     // the focused one has no item that changes with it.
@@ -13625,14 +13631,12 @@ async fn an_edited_message_keeps_what_it_said_before() {
         without_deleted,
     )
     .await;
-    if bundled {
-        ui.wait(
-            focused,
-            "the focused timeline's versions without the deleted one",
-            without_deleted,
-        )
-        .await;
-    }
+    ui.wait(
+        focused,
+        "the focused timeline's versions without the deleted one",
+        without_deleted,
+    )
+    .await;
 
     // A version deleted just after a focused timeline read the versions is
     // not shown either: the timeline listened for deletions before it read.
@@ -15324,6 +15328,37 @@ async fn a_time_finds_the_first_event_sent_from_then() {
     assert_eq!(body_of(&back), "first, revised");
     assert!(back.edited);
 
+    // A newer edit from elsewhere, past this device's send queue, is what
+    // the message says from then on, however it is shown.
+    send_elsewhere(
+        &homeserver,
+        &accounts[6],
+        &room_id,
+        json!({
+            "msgtype": "m.text",
+            "body": "* first, from elsewhere",
+            "m.new_content": { "msgtype": "m.text", "body": "first, from elsewhere" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": first },
+        }),
+    )
+    .await;
+    let elsewhere = |r: &support::Replica| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, text)| {
+                item["eventId"] == first.as_str() && *text == "first, from elsewhere"
+            })
+            .then_some(())
+    };
+    ui.wait(timeline, "the newer edit in the room", elsewhere)
+        .await;
+    ui.wait(focused, "the newer edit, opened at the message", elsewhere)
+        .await;
+    let newer = ui
+        .request::<p::EventItemGet>(Some(&ivan), item_of(&first))
+        .await;
+    assert_eq!(body_of(&newer), "first, from elsewhere");
+
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -15972,6 +16007,108 @@ async fn a_thread_root_removed_later_reads_as_removed() {
     new_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&new_dir);
+}
+
+/// An edit of the account's own reply that the send queue holds reads in
+/// the room's list of threads at once, as in the reply's timeline, while the
+/// homeserver has not taken it yet, and after it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_edit_reads_in_the_thread_list_at_once() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    const HELD: &str = "(held) the answer, revised";
+    let held_at = Arc::new(std::sync::Mutex::new(None::<std::time::Instant>));
+    let proxy = {
+        let held_at = held_at.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method == "PUT"
+                && seen.path.contains("/send/m.room.message/")
+                && seen.body.pointer("/m.new_content/body") == Some(&json!(HELD))
+            {
+                held_at
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(std::time::Instant::now);
+                return Verdict::Hold(std::time::Duration::from_secs(20));
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+    let dir = data_dir("thread-queued-edit");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let room_id = new_room(&mut ui, &me, "Answers").await;
+    let (root, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "a question").await;
+    let (reply, _) = say_in(
+        &mut ui,
+        &me,
+        &room_id,
+        Focus::Thread {
+            root_id: root.clone(),
+        },
+        "the answer",
+    )
+    .await;
+    let threads = ui
+        .subscribe::<p::Threads>(
+            Some(&me),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    ui.wait(threads, "the reply in the list", |r| {
+        (summary_text(&r.keyed.get(&root)?["latest"]) == Some("the answer")).then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineSend>(
+        Some(&me),
+        SendParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            content: json!({
+                "msgtype": "m.text",
+                "body": format!("* {HELD}"),
+                "m.new_content": { "msgtype": "m.text", "body": HELD },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": reply },
+            }),
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    ui.wait(threads, "the queued edit in the list", |r| {
+        (summary_text(&r.keyed.get(&root)?["latest"]) == Some(HELD)).then_some(())
+    })
+    .await;
+    // Shown before the edit reached the homeserver, or while it was held.
+    let held_at = *held_at.lock().unwrap();
+    assert!(
+        held_at.is_none_or(|at| at.elapsed() < std::time::Duration::from_secs(15)),
+        "the list waited for the homeserver"
+    );
+    // Taken by the homeserver, it still reads so, and never as before.
+    let mut went_back = false;
+    ui.done_within(
+        std::time::Duration::from_secs(30),
+        "the edit to be taken",
+        |ui| {
+            went_back |= summary_text(&ui.replica(threads).keyed[&root]["latest"]) != Some(HELD);
+            None::<()>
+        },
+    )
+    .await;
+    assert!(!went_back, "the list read the reply as before its edit");
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A thread's latest reply reads as its newest edit, also when the device
@@ -26656,6 +26793,50 @@ async fn indexed_count(ui: &mut Ui, account: &str, filter: &p::search::SearchFil
     ui.request::<p::SearchCount>(Some(account), filter.clone())
         .await
         .count
+}
+
+/// Sends `content` as a message of `account` to `room_id` from another
+/// device, which logs in for it.
+async fn send_elsewhere(homeserver: &str, account: &TestAccount, room_id: &str, content: Value) {
+    let http = matrix_sdk::reqwest::Client::new();
+    let session = http
+        .post(format!("{homeserver}/_matrix/client/v3/login"))
+        .header("Content-Type", "application/json")
+        .body(
+            json!({
+                "type": "m.login.password",
+                "identifier": { "type": "m.id.user", "user": account.user },
+                "password": account.password,
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let session: Value = serde_json::from_slice(&session).unwrap();
+    let token = session["access_token"]
+        .as_str()
+        .expect("a session elsewhere");
+    let answer = http
+        .put(format!(
+            "{homeserver}/_matrix/client/v3/rooms/{}/send/m.room.message/elsewhere-{}",
+            urlencoding(room_id),
+            dirac_core::util::random_id()
+        ))
+        .bearer_auth(token)
+        .header("Content-Type", "application/json")
+        .body(content.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        answer.status().is_success(),
+        "sent elsewhere: {}",
+        answer.status()
+    );
 }
 
 /// Writes a new encrypted room of `total` messages ("<name> entry <n>") as

@@ -16,7 +16,7 @@
 //! it never goes out in a later session.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -28,8 +28,8 @@ use futures_util::{StreamExt, stream::FuturesUnordered};
 use matrix_sdk::{
     Client, Room,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId,
-        api::error::ErrorKind,
+        EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId,
+        TransactionId, api::error::ErrorKind,
     },
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
     sleep::sleep,
@@ -41,7 +41,10 @@ use tokio::sync::{broadcast::error::RecvError, watch};
 
 use dirac_protocol::{BackendError, ErrorCode, rooms::RoomParams, timeline::SendQueueWait};
 
-use super::{Active, timeline::EditTarget};
+use super::{
+    Active,
+    timeline::{EditTarget, edits_known_here},
+};
 use crate::{conn::Emitter, error::Result, util::raw_value};
 
 /// What may start the queue, and what may add to it.
@@ -373,12 +376,49 @@ pub(super) fn edit_of(content: &Value) -> Option<(String, Value)> {
 pub(super) struct Queued {
     pub events: Vec<(String, Value)>,
     pub redactions: Vec<(String, String)>,
-    pub edits: Vec<(EditTarget, Option<String>, Value)>,
+    /// By room: what each edits, the transaction ID of its own request,
+    /// and its new content.
+    pub edits: Vec<(OwnedRoomId, EditTarget, Option<String>, Value)>,
+}
+
+/// Forgets the edit sent with `txn_id` a while after the room's event
+/// cache holds it as `event_id`, or after two minutes: what the message
+/// says is then the homeserver's to tell. Each view stops using it as soon
+/// as its own copy of the message has it back; the wait is for a timeline
+/// that has not taken the cache's copy in yet.
+async fn forget_once_held(
+    active: &std::sync::Weak<Active>,
+    room_id: &RoomId,
+    txn_id: &TransactionId,
+    event_id: &EventId,
+) {
+    const STEP: std::time::Duration = std::time::Duration::from_millis(500);
+    // The account is held only while looking, so that signing out or
+    // closing never waits for this.
+    let held = async |active: &Active| {
+        let room = active.client.get_room(room_id)?;
+        let (cache, _handles) = crate::util::room_event_cache(&room).await?;
+        cache.find_event(event_id).await.ok().flatten().map(|_| ())
+    };
+    for _ in 0..240 {
+        let Some(active) = active.upgrade() else {
+            return;
+        };
+        if held(&active).await.is_some() {
+            break;
+        }
+        drop(active);
+        matrix_sdk::sleep::sleep(STEP).await;
+    }
+    matrix_sdk::sleep::sleep(std::time::Duration::from_secs(30)).await;
+    if let Some(active) = active.upgrade() {
+        active.timelines.drop_queued_edit(txn_id.as_str());
+    }
 }
 
 /// The edits waiting in the queue for a message being sent when the last
 /// run ended: they go out once it is sent.
-async fn waiting_edits(client: &Client) -> Vec<(EditTarget, Option<String>, Value)> {
+async fn waiting_edits(client: &Client) -> Vec<(OwnedRoomId, EditTarget, Option<String>, Value)> {
     let store = client.state_store();
     let rooms = match store.load_rooms_with_unsent_requests().await {
         Ok(rooms) => rooms,
@@ -405,7 +445,7 @@ async fn waiting_edits(client: &Client) -> Vec<(EditTarget, Option<String>, Valu
                 Some(event_id) => EditTarget::Event(event_id.to_string()),
                 None => EditTarget::Sent(request.parent_transaction_id.to_string()),
             };
-            edits.push((target, None, content));
+            edits.push((room_id.clone(), target, None, content));
         }
     }
     edits
@@ -435,7 +475,10 @@ pub(super) async fn prepare(client: &Client) -> Queued {
         ..Queued::default()
     };
     let mut dropped = 0;
-    for echo in echoes.into_values().flatten() {
+    for (room_id, echo) in echoes
+        .into_iter()
+        .flat_map(|(room_id, echoes)| echoes.into_iter().map(move |echo| (room_id.clone(), echo)))
+    {
         let handle = match &echo.content {
             LocalEchoContent::Event { send_handle, .. }
             | LocalEchoContent::React { send_handle, .. }
@@ -449,6 +492,7 @@ pub(super) async fn prepare(client: &Client) -> Queued {
         } else if let Some(content) = echo_content(&echo) {
             if let Some((target, new_content)) = edit_of(&content) {
                 kept.edits.push((
+                    room_id.clone(),
                     EditTarget::Event(target),
                     Some(echo.transaction_id.to_string()),
                     new_content,
@@ -736,14 +780,31 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         }
                         if let Some(content) = echo_content(&echo) {
                             if let Some((target, new_content)) = edit_of(&content) {
+                                let known = match active.client.get_room(&update.room_id) {
+                                    Some(room) => edits_known_here(&room, &target).await,
+                                    None => HashSet::new(),
+                                };
                                 active.timelines.queue_edit(
                                     EditTarget::Event(target),
                                     Some(echo.transaction_id.to_string()),
                                     new_content,
+                                    known,
                                 );
                             }
                             active.timelines.remember(echo.transaction_id.as_str(), content);
                         }
+                    }
+                    RoomSendQueueUpdate::SendError { transaction_id, is_recoverable, .. } => {
+                        if !is_recoverable {
+                            active
+                                .timelines
+                                .queued_edit_failed(transaction_id.as_str(), true);
+                        }
+                    }
+                    RoomSendQueueUpdate::RetryEvent { transaction_id } => {
+                        active
+                            .timelines
+                            .queued_edit_failed(transaction_id.as_str(), false);
                     }
                     RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
                         active.timelines.drop_queued_edit(transaction_id.as_str());
@@ -768,9 +829,20 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     }
                     RoomSendQueueUpdate::SentEvent { transaction_id, event_id } => {
                         failures.remove(&update.room_id);
-                        active
+                        // An edit kept for the message by its transaction
+                        // goes by its event ID now; a sent edit is forgotten
+                        // once the room's events hold it.
+                        if active
                             .timelines
-                            .queued_edit_sent(transaction_id.as_str(), event_id.as_str());
+                            .message_sent(transaction_id.as_str(), event_id.as_str())
+                        {
+                            let active = Arc::downgrade(&active);
+                            let room_id = update.room_id.clone();
+                            let (txn_id, event_id) = (transaction_id.clone(), event_id.clone());
+                            matrix_sdk::executor::spawn(async move {
+                                forget_once_held(&active, &room_id, &txn_id, &event_id).await;
+                            });
+                        }
                         if redactions.remove(&transaction_id).is_some() {
                             active
                                 .search_redaction_accepted(transaction_id.as_str())

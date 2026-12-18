@@ -279,6 +279,49 @@ fn edits_with_bundled(event: &Value, held: Vec<Value>, gone: &HashSet<OwnedEvent
         .collect()
 }
 
+/// The edits of the account's own messages that the send queue holds, which
+/// they read as here as in their timeline (see `Timelines::queued_content`).
+pub(super) struct QueuedEdits<'a>(
+    pub(super) Option<&'a super::timeline::Timelines>,
+    pub(super) Option<&'a str>,
+);
+
+impl QueuedEdits<'_> {
+    /// `summary`, with the queued edit of the account's own message.
+    fn summary(&self, event: &Value, edits: &[Value]) -> EventSummary {
+        let mut shown = summary(event, edits);
+        if let (Some(timelines), Some(own)) = (self.0, self.1)
+            && !removed(event)
+            && event.get("sender").and_then(Value::as_str) == Some(own)
+        {
+            let known: Vec<super::timeline::KnownEdit> = edits
+                .iter()
+                .filter(|edit| edit.get("sender") == event.get("sender"))
+                .filter_map(|edit| {
+                    Some((
+                        edit.get("event_id")?.as_str()?.to_owned(),
+                        edit.get("origin_server_ts").and_then(Value::as_u64),
+                        edit.pointer("/content/m.new_content").cloned(),
+                    ))
+                })
+                .collect();
+            if let Some(content) = timelines.queued_content(
+                event.get("event_id").and_then(Value::as_str),
+                event
+                    .pointer("/unsigned/transaction_id")
+                    .and_then(Value::as_str),
+                &known,
+                false,
+            ) {
+                let mut edited = event.clone();
+                edited["content"] = content;
+                shown.body = body_from_raw(&edited);
+            }
+        }
+        shown
+    }
+}
+
 /// An event reduced for the list, as its latest edit reads: the newest of
 /// its edits, whether the event cache holds it or the homeserver bundled it.
 fn summary(event: &Value, edits: &[Value]) -> EventSummary {
@@ -650,6 +693,7 @@ async fn refresh(
     known: &mut Known,
     gone: &HashSet<OwnedEventId>,
     jobs: &mut Vec<Job>,
+    queued: &QueuedEdits<'_>,
 ) {
     // The root: the event cache's copy, or the homeserver's.
     let mut root = cache.find_event(root_id).await.ok().flatten();
@@ -740,8 +784,8 @@ async fn refresh(
         .collect();
     known.shown = Some(RoomThread {
         root_id: root_id.to_string(),
-        root: root.map(|json| summary(&json, &root_edits)),
-        latest: summary(&latest, &latest_edits),
+        root: root.map(|json| queued.summary(&json, &root_edits)),
+        latest: queued.summary(&latest, &latest_edits),
         ts,
         unread: ThreadUnread::default(),
     });
@@ -892,6 +936,7 @@ async fn queue_update(
 impl Active {
     pub(super) async fn threads_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
         let room = self.room(&params.room_id)?;
+        let queued_edits = QueuedEdits(Some(&self.timelines), Some(self.user_id.as_str()));
         let Some((cache, _handles)) = room_event_cache(&room).await else {
             // Nothing is known here: what the UI shows stays.
             emitter.snap_partial(&Vec::<RoomThread>::new());
@@ -938,6 +983,7 @@ impl Active {
             hidden
         };
         let mut ignore_changes = self.client.subscribe_to_ignore_user_list_changes();
+        let mut queued_changed = self.timelines.queued_changed.subscribe();
         // What is asked of the homeserver, beside the stream: each in a task
         // of its own, since the stream waits for the event cache meanwhile.
         let mut asked = FuturesUnordered::new();
@@ -959,7 +1005,16 @@ impl Active {
         }
         let removed_now = hidden(&gone, &queued);
         for (root_id, known) in threads.iter_mut() {
-            refresh(&room, &cache, root_id, known, &removed_now, &mut jobs).await;
+            refresh(
+                &room,
+                &cache,
+                root_id,
+                known,
+                &removed_now,
+                &mut jobs,
+                &queued_edits,
+            )
+            .await;
         }
         // What is unread, thread by thread, from the room's own count:
         // looked at again whenever the room's count may have changed.
@@ -1060,6 +1115,19 @@ impl Active {
                         }
                     }
                 }
+                // An edit of the account's own message reads in the list at
+                // once, as in its timeline, until the homeserver's copy of
+                // it or a newer one is known.
+                changed = queued_changed.recv() => match changed {
+                    Ok(event_id) => {
+                        if let Ok(event_id) = EventId::parse(&event_id) {
+                            changes.dirty.extend(owner(threads, &event_id));
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => changes.dirty.extend(threads.keys().cloned()),
+                    // Only with the account, which ends the stream.
+                    Err(RecvError::Closed) => return Ok(()),
+                },
                 // A homeserver can leave out what ignored users wrote: a
                 // thread with nothing else had no reply to show until now.
                 Some(_) = ignore_changes.next() => {
@@ -1077,6 +1145,7 @@ impl Active {
                         changes.dirty.extend(owner(threads, &redacts));
                         queued.insert(transaction_id, redacts);
                     }
+
                     // What a canceled deletion hid is no longer shown
                     // anywhere the list could name it: every thread is
                     // looked at again.
@@ -1159,7 +1228,16 @@ impl Active {
                 if let Some(root) = listing.remove(&root_id) {
                     take_root(known, root);
                 }
-                refresh(&room, &cache, &root_id, known, &removed_now, &mut jobs).await;
+                refresh(
+                    &room,
+                    &cache,
+                    &root_id,
+                    known,
+                    &removed_now,
+                    &mut jobs,
+                    &queued_edits,
+                )
+                .await;
             }
             // A reply that came, went or became readable can change what is
             // unread before the room is touched.
@@ -1786,6 +1864,7 @@ mod tests {
                 &mut known,
                 &HashSet::new(),
                 &mut jobs,
+                &super::QueuedEdits(None, None),
             )
             .await;
             let edits_asked = jobs.iter().any(

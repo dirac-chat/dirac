@@ -192,9 +192,9 @@ pub(crate) struct Timelines {
     /// edit, newest last: shown on that message until the homeserver gives
     /// an edit of it back. See [`Timelines::queued_edit`].
     queued_edits: Mutex<VecDeque<QueuedEdit>>,
-    /// The event IDs the homeserver gave the queued edits it took, by the
-    /// transaction ID they were sent with.
-    sent_edits: Mutex<VecDeque<(String, String)>>,
+    /// The messages whose queued edit was kept or forgotten, by event ID:
+    /// lists that show them outside a timeline read them again.
+    pub(super) queued_changed: QueuedChanged,
     /// The send queue's handles of the events this device queued lately,
     /// with their rooms, for calling one back before its local echo is in a
     /// timeline.
@@ -226,12 +226,67 @@ pub(super) enum EditTarget {
 }
 
 /// An edit in the send queue: what it edits, the transaction ID of its own
-/// request once it has one, and the new content.
+/// request once it has one, and the new content. It is what the message
+/// says until an edit of it comes that was not known here when it was
+/// saved: this one back from the homeserver, or a newer one from anywhere.
 #[derive(Clone)]
-struct QueuedEdit {
+pub(super) struct QueuedEdit {
     target: EditTarget,
     request: Option<String>,
     content: Value,
+    /// Refused by the homeserver for good: the message shows what others
+    /// see while the queue keeps it, to be tried again or canceled.
+    failed: bool,
+    /// When it was saved, by this device's clock.
+    saved_at: u64,
+    /// The edits of the message known here when it was saved.
+    known_before: HashSet<String>,
+    /// What the earlier edits of the message this device queued said, which
+    /// this one replaced: one of them coming back is no newer edit.
+    earlier_contents: Vec<Value>,
+}
+
+/// Tells of the messages whose queued edit changed, by event ID.
+pub(crate) struct QueuedChanged(tokio::sync::broadcast::Sender<String>);
+
+impl Default for QueuedChanged {
+    fn default() -> Self {
+        Self(tokio::sync::broadcast::channel(64).0)
+    }
+}
+
+impl std::ops::Deref for QueuedChanged {
+    type Target = tokio::sync::broadcast::Sender<String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// How far behind the homeserver's this device's clock may be: an edit sent
+/// longer than this before a queued one was saved is an older one, though
+/// only now known here.
+const CLOCK_SLACK_MS: u64 = 5 * 60 * 1000;
+
+/// An edit of a message known here: its event ID, when it was sent, and
+/// its new content.
+pub(super) type KnownEdit = (String, Option<u64>, Option<Value>);
+
+/// The edits of a message the room's event cache holds.
+pub(super) async fn edits_known_here(room: &matrix_sdk::Room, event_id: &str) -> HashSet<String> {
+    let Ok(event_id) = EventId::parse(event_id) else {
+        return HashSet::new();
+    };
+    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+        return HashSet::new();
+    };
+    cache
+        .find_event_relations(&event_id, Some(vec![RelationType::Replacement]))
+        .await
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|edit| edit.event_id().map(|id| id.to_string()))
+        .collect()
 }
 
 /// A room's turn to write its read marker, holding the marker this run
@@ -421,58 +476,118 @@ impl Timelines {
     }
 
     /// Keeps the content of an edit the send queue holds, in place of an
-    /// earlier one of the same message.
-    pub(super) fn queue_edit(&self, target: EditTarget, request: Option<String>, content: Value) {
+    /// earlier one of the same message. `known_before`: the edits of the
+    /// message known here now.
+    pub(super) fn queue_edit(
+        &self,
+        target: EditTarget,
+        request: Option<String>,
+        content: Value,
+        known_before: HashSet<String>,
+    ) {
         let mut edits = self.queued_edits.lock().unwrap();
-        edits.retain(|edit| edit.target != target);
+        let mut known_before = known_before;
+        let mut earlier_contents = Vec::new();
+        if let Some(at) = edits.iter().position(|edit| edit.target == target)
+            && let Some(replaced) = edits.remove(at)
+        {
+            known_before.extend(replaced.known_before);
+            earlier_contents = replaced.earlier_contents;
+            if replaced.content != content {
+                earlier_contents.push(replaced.content);
+            }
+        }
         if edits.len() >= REMEMBERED {
             edits.pop_front();
+        }
+        if let EditTarget::Event(event_id) = &target {
+            let _ = self.queued_changed.send(event_id.clone());
         }
         edits.push_back(QueuedEdit {
             target,
             request,
             content,
+            failed: false,
+            saved_at: now_ms(),
+            known_before,
+            earlier_contents,
         });
     }
 
-    /// Notes the event ID the homeserver gave the edit sent with this
-    /// transaction ID.
-    pub(super) fn queued_edit_sent(&self, request: &str, event_id: &str) {
-        let mut sent = self.sent_edits.lock().unwrap();
-        if sent.len() >= REMEMBERED {
-            sent.pop_front();
+    /// Notes that the message sent with this transaction ID has this event
+    /// ID: an edit kept for it by its transaction ID is kept by its event
+    /// ID from now on. Returns whether an edit sent with this transaction ID
+    /// is kept.
+    pub(super) fn message_sent(&self, txn_id: &str, event_id: &str) -> bool {
+        let mut edits = self.queued_edits.lock().unwrap();
+        for edit in edits.iter_mut() {
+            if edit.target == EditTarget::Sent(txn_id.to_owned()) {
+                edit.target = EditTarget::Event(event_id.to_owned());
+                let _ = self.queued_changed.send(event_id.to_owned());
+            }
         }
-        sent.push_back((request.to_owned(), event_id.to_owned()));
+        edits
+            .iter()
+            .any(|edit| edit.request.as_deref() == Some(txn_id))
     }
 
-    /// The queued edit of a message read on its own, outside a timeline,
-    /// by its event ID or the transaction ID it was sent with: its content,
-    /// and the event ID of the edit once it is sent.
-    fn queued_edit_of_event(
+    /// Notes whether the homeserver refused the edit sent with this
+    /// transaction ID for good.
+    pub(super) fn queued_edit_failed(&self, request: &str, failed: bool) {
+        for edit in self.queued_edits.lock().unwrap().iter_mut() {
+            if edit.request.as_deref() == Some(request) {
+                edit.failed = failed;
+                if let EditTarget::Event(event_id) = &edit.target {
+                    let _ = self.queued_changed.send(event_id.clone());
+                }
+            }
+        }
+    }
+
+    /// The content of the queued edit of the account's own message, by its
+    /// event ID or the transaction ID it was sent with, while it is what
+    /// the message says: none of `known` came since it was saved, but for
+    /// earlier edits of this device's. One that came is this edit back from
+    /// the homeserver or a newer one, and the edit is not used. `forget`:
+    /// the caller shows what came instead (a timeline whose item has the
+    /// homeserver's edit), and the edit is forgotten. Others only pass it
+    /// by: the event cache has the edit back before the timeline does, and
+    /// forgetting it then would show the message as it was until then.
+    pub(super) fn queued_content(
         &self,
-        event_id: &str,
+        event_id: Option<&str>,
         transaction_id: Option<&str>,
-    ) -> Option<(Value, Option<String>)> {
-        let edits = self.queued_edits.lock().unwrap();
-        let find = |target: EditTarget| {
-            edits
-                .iter()
-                .rev()
-                .find(|edit| edit.target == target)
-                .map(|edit| {
-                    let sent_as = edit.request.as_deref().and_then(|request| {
-                        self.sent_edits
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .find(|(txn, _)| txn == request)
-                            .map(|(_, event_id)| event_id.clone())
-                    });
-                    (edit.content.clone(), sent_as)
-                })
+        known: &[KnownEdit],
+        forget: bool,
+    ) -> Option<Value> {
+        let mut edits = self.queued_edits.lock().unwrap();
+        let position = |target: EditTarget| edits.iter().rposition(|edit| edit.target == target);
+        let at = event_id
+            .and_then(|id| position(EditTarget::Event(id.to_owned())))
+            .or_else(|| {
+                transaction_id.and_then(|txn| position(EditTarget::Sent(txn.to_owned())))
+            })?;
+        let superseded = {
+            let edit = &edits[at];
+            known.iter().any(|(id, ts, content)| {
+                if edit.known_before.contains(id) {
+                    return false;
+                }
+                match content {
+                    Some(content) if *content == edit.content => true,
+                    Some(content) if edit.earlier_contents.contains(content) => false,
+                    _ => ts.is_none_or(|ts| ts.saturating_add(CLOCK_SLACK_MS) >= edit.saved_at),
+                }
+            })
         };
-        find(EditTarget::Event(event_id.to_owned()))
-            .or_else(|| transaction_id.and_then(|txn| find(EditTarget::Sent(txn.to_owned()))))
+        if superseded {
+            if forget {
+                edits.remove(at);
+            }
+            return None;
+        }
+        let edit = &edits[at];
+        (!edit.failed).then(|| edit.content.clone())
     }
 
     /// Forgets the edit of this message that the queue did not take.
@@ -496,7 +611,9 @@ impl Timelines {
 
     /// Keeps again an edit taken back by `forget_queued_edit`.
     fn restore_queued_edit(&self, edit: QueuedEdit) {
-        self.queue_edit(edit.target, edit.request, edit.content);
+        let mut edits = self.queued_edits.lock().unwrap();
+        edits.retain(|kept| kept.target != edit.target);
+        edits.push_back(edit);
     }
 
     /// Forgets the content remembered for this transaction ID.
@@ -504,25 +621,29 @@ impl Timelines {
         self.sent.lock().unwrap().retain(|(id, _)| id != txn_id);
     }
 
-    /// Forgets the edit sent with this transaction ID, which the queue
-    /// dropped.
+    /// Forgets the edit sent with this transaction ID: the queue dropped it,
+    /// or it is known here as the homeserver has it.
     pub(super) fn drop_queued_edit(&self, request: &str) {
-        self.queued_edits
-            .lock()
-            .unwrap()
-            .retain(|edit| edit.request.as_deref() != Some(request));
+        self.queued_edits.lock().unwrap().retain(|edit| {
+            let dropped = edit.request.as_deref() == Some(request);
+            if dropped && let EditTarget::Event(event_id) = &edit.target {
+                let _ = self.queued_changed.send(event_id.clone());
+            }
+            !dropped
+        });
     }
 
     /// The content of an edit of the account's own message that the send
-    /// queue holds, or held while the message was on its way, and that the
-    /// homeserver has not given back: what the message shows meanwhile. The
+    /// queue holds, or held while the message was on its way, while it is
+    /// what the message says (see [`QueuedEdit`]): what the item shows. The
     /// SDK shows such an edit on its own item, but the JSON this backend
     /// shows comes from the homeserver, and the message would say what it
     /// said before until the edit comes back. Not one the homeserver
     /// refused for good: the message then shows what others see.
-    fn queued_edit(&self, item: &EventTimelineItem) -> Option<Value> {
+    /// `newest`: the newest edit the event cache holds of it, where newer
+    /// than the item's.
+    fn queued_edit(&self, item: &EventTimelineItem, newest: Option<&Newest>) -> Option<Value> {
         if !item.is_own()
-            || item.latest_edit_json().is_some()
             || matches!(
                 item.edit_send_state(),
                 Some(EventSendState::SendingFailed {
@@ -533,20 +654,27 @@ impl Timelines {
         {
             return None;
         }
-        let edits = self.queued_edits.lock().unwrap();
-        let find = |target: EditTarget| {
-            edits
-                .iter()
-                .rev()
-                .find(|edit| edit.target == target)
-                .map(|edit| edit.content.clone())
-        };
-        item.event_id()
-            .and_then(|id| find(EditTarget::Event(id.to_string())))
-            .or_else(|| {
-                item.sent_transaction_id()
-                    .and_then(|txn| find(EditTarget::Sent(txn.to_string())))
-            })
+        let mut known: Vec<KnownEdit> = Vec::new();
+        if let Some(id) = latest_edit_id(item) {
+            let content = item
+                .latest_edit_json()
+                .and_then(raw_value)
+                .and_then(|edit| edit.pointer("/content/m.new_content").cloned());
+            known.push((id.to_string(), latest_edit_ts(item), content));
+        }
+        if let Some(newest) = newest {
+            known.push((
+                newest.edit_id.to_string(),
+                Some(newest.ts),
+                Some(newest.content.clone()),
+            ));
+        }
+        self.queued_content(
+            item.event_id().map(|id| id.as_str()),
+            item.sent_transaction_id().map(|txn| txn.as_str()),
+            &known,
+            true,
+        )
     }
 
     fn keep_handle(&self, room_id: &RoomId, handle: &matrix_sdk::send_queue::SendHandle) {
@@ -816,8 +944,66 @@ fn shown_content(item: &EventTimelineItem) -> Option<Value> {
 
 /// What edited messages said before their latest edit, by event ID: the
 /// latest edit it was looked up for, the contents, oldest first, and the
-/// earlier edits they came from.
-type Earlier = HashMap<OwnedEventId, (OwnedEventId, Vec<Json>, Vec<OwnedEventId>)>;
+/// earlier edits they came from. A timeline opened at an event also keeps,
+/// in `newest`, the newest edit the room's event cache holds of each of its
+/// messages where that is newer than the one the SDK gave the item (a
+/// homeserver that bundles no edit with the events it gives).
+#[derive(Default)]
+struct Earlier {
+    versions: HashMap<OwnedEventId, (OwnedEventId, Vec<Json>, Vec<OwnedEventId>)>,
+    newest: HashMap<OwnedEventId, Option<Newest>>,
+}
+
+/// The newest edit of a message the room's event cache holds: its event
+/// ID, when it was sent, and the new content.
+#[derive(Clone)]
+struct Newest {
+    edit_id: OwnedEventId,
+    ts: u64,
+    content: Value,
+}
+
+impl Earlier {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// The newest edit of the message the event cache holds, if newer than
+    /// the one the SDK gave the item.
+    fn newest_of(&self, item: &EventTimelineItem) -> Option<&Newest> {
+        self.newest.get(item.event_id()?)?.as_ref()
+    }
+}
+
+impl std::ops::Deref for Earlier {
+    type Target = HashMap<OwnedEventId, (OwnedEventId, Vec<Json>, Vec<OwnedEventId>)>;
+    fn deref(&self) -> &Self::Target {
+        &self.versions
+    }
+}
+
+impl std::ops::DerefMut for Earlier {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.versions
+    }
+}
+
+/// The latest edit of an item as the SDK gave it, or the newer one the
+/// event cache holds (see [`Earlier`]).
+fn effective_edit_id(item: &EventTimelineItem, earlier: &Earlier) -> Option<OwnedEventId> {
+    earlier
+        .newest_of(item)
+        .map(|newest| newest.edit_id.clone())
+        .or_else(|| latest_edit_id(item))
+}
+
+/// When the latest edit the SDK gave an item was sent.
+fn latest_edit_ts(item: &EventTimelineItem) -> Option<u64> {
+    item.latest_edit_json()?
+        .get_field::<u64>("origin_server_ts")
+        .ok()
+        .flatten()
+}
 
 /// The event ID of the latest edit of a message.
 fn latest_edit_id(item: &EventTimelineItem) -> Option<OwnedEventId> {
@@ -857,7 +1043,8 @@ fn earlier_naming(earlier: &Earlier, redacted: Option<&HashSet<String>>) -> Hash
 
 /// What a message said before its latest edit, as `look_up_earlier` found.
 fn previous_contents(item: &EventTimelineItem, earlier: &Earlier) -> Vec<Json> {
-    let (Some(event_id), Some(edit_id)) = (item.event_id(), latest_edit_id(item)) else {
+    let (Some(event_id), Some(edit_id)) = (item.event_id(), effective_edit_id(item, earlier))
+    else {
         return Vec::new();
     };
     earlier
@@ -870,23 +1057,62 @@ fn previous_contents(item: &EventTimelineItem, earlier: &Earlier) -> Vec<Json> {
 /// Finds what the edited messages among the items said before their latest
 /// edit: the original content, and the earlier edits by the same sender
 /// that the room's event cache holds. A message is looked up once for each
-/// latest edit it gets. Returns the messages it looked up.
+/// latest edit it gets. With `newest_too` (a timeline opened at an event,
+/// whose items the SDK built from what the homeserver gave, with no edit
+/// where it bundled none), every message is looked up once, and its newest
+/// edit in the event cache is kept when the SDK did not give the item that
+/// one. Returns the messages whose rows change.
 async fn look_up_earlier(
     room: &matrix_sdk::Room,
     items: &eyeball_im::Vector<Arc<SdkItem>>,
     earlier: &mut Earlier,
     recheck: &HashSet<OwnedEventId>,
+    newest_too: bool,
 ) -> HashSet<OwnedEventId> {
     let mut looked_up = HashSet::new();
     let mut cache = None;
     for event in items.iter().filter_map(|item| item.as_event()) {
-        let (Some(event_id), Some(edit_id)) = (event.event_id(), latest_edit_id(event)) else {
+        let Some(event_id) = event.event_id() else {
+            continue;
+        };
+        let sdk_edit = latest_edit_id(event);
+        let rechecked = recheck.contains(event_id);
+        if newest_too
+            && (rechecked
+                || !earlier.newest.contains_key(event_id)
+                || earlier.newest.get(event_id).is_some_and(|newest| {
+                    newest
+                        .as_ref()
+                        .is_some_and(|newest| Some(&newest.edit_id) == sdk_edit.as_ref())
+                }))
+        {
+            if cache.is_none() {
+                cache = Some(crate::util::room_event_cache(room).await);
+            }
+            let found = match &cache {
+                Some(Some((cache, _))) => newest_held(cache, event).await,
+                _ => None,
+            };
+            let before = earlier
+                .newest
+                .get(event_id)
+                .and_then(|newest| newest.as_ref().map(|newest| newest.edit_id.clone()));
+            let newer = found.filter(|found| {
+                Some(&found.edit_id) != sdk_edit.as_ref()
+                    && latest_edit_ts(event).is_none_or(|ts| found.ts > ts)
+            });
+            if newer.as_ref().map(|newest| &newest.edit_id) != before.as_ref() {
+                looked_up.insert(event_id.to_owned());
+            }
+            earlier.newest.insert(event_id.to_owned(), newer);
+        }
+        let Some(edit_id) = effective_edit_id(event, earlier) else {
             continue;
         };
         if earlier
             .get(event_id)
             .is_some_and(|(seen, _, _)| *seen == edit_id)
-            && !recheck.contains(event_id)
+            && !rechecked
         {
             continue;
         }
@@ -936,14 +1162,65 @@ async fn look_up_earlier(
         looked_up.insert(event_id.to_owned());
     }
     // Messages that left the timeline are forgotten, now and then.
-    if earlier.len() > 2 * items.len() + 64 {
+    if earlier.len() + earlier.newest.len() > 2 * items.len() + 64 {
         let shown: HashSet<OwnedEventId> = items
             .iter()
             .filter_map(|item| Some(item.as_event()?.event_id()?.to_owned()))
             .collect();
         earlier.retain(|event_id, _| shown.contains(event_id));
+        earlier
+            .newest
+            .retain(|event_id, _| shown.contains(event_id));
     }
     looked_up
+}
+
+/// The newest edit of `event` the room's event cache holds: by the same
+/// sender, of the message's own type, not deleted.
+async fn newest_held(
+    cache: &matrix_sdk::event_cache::RoomEventCache,
+    event: &EventTimelineItem,
+) -> Option<Newest> {
+    let event_id = event.event_id()?;
+    let original = event.original_json().and_then(raw_value)?;
+    let relations = cache
+        .find_event_relations(event_id, Some(vec![RelationType::Replacement]))
+        .await
+        .unwrap_or_default();
+    relations
+        .iter()
+        .filter_map(|edit| raw_value(edit.raw()))
+        .filter(|edit| {
+            edit["sender"] == original["sender"]
+                && edit["type"] == original["type"]
+                && edit.pointer("/content/m.relates_to/rel_type") == Some(&json!("m.replace"))
+                && edit
+                    .pointer("/content/m.relates_to/event_id")
+                    .and_then(Value::as_str)
+                    == Some(event_id.as_str())
+        })
+        .filter_map(|edit| {
+            Some(Newest {
+                edit_id: OwnedEventId::try_from(edit["event_id"].as_str()?).ok()?,
+                ts: edit["origin_server_ts"].as_u64()?,
+                content: edit.pointer("/content/m.new_content")?.clone(),
+            })
+        })
+        .max_by_key(|newest| newest.ts)
+}
+
+/// The events a change of the room's event cache brings that edit another:
+/// the events they edit.
+fn edited_by(diffs: &[VectorDiff<TimelineEvent>]) -> HashSet<OwnedEventId> {
+    diffs
+        .iter()
+        .flat_map(cache_diff_events)
+        .filter_map(|event| raw_value(event.raw()))
+        .filter(|raw| raw.pointer("/content/m.relates_to/rel_type") == Some(&json!("m.replace")))
+        .filter_map(|raw| {
+            OwnedEventId::try_from(raw.pointer("/content/m.relates_to/event_id")?.as_str()?).ok()
+        })
+        .collect()
 }
 
 /// Whose poll it is, and whose ends close it.
@@ -1428,9 +1705,11 @@ impl Active {
         let txn_id = item.transaction_id().map(|t| t.to_string());
         // An edit still on its way shows at once. A local echo has no JSON
         // of its own; what was sent is remembered.
-        let raw = self
-            .timelines
-            .queued_edit(item)
+        let newest = earlier.newest_of(item);
+        let queued = self.timelines.queued_edit(item, newest);
+        let edited_here = queued.is_some() || newest.is_some();
+        let raw = queued
+            .or_else(|| newest.map(|newest| newest.content.clone()))
             .or_else(|| shown_content(item))
             .or_else(|| {
                 txn_id
@@ -1488,7 +1767,7 @@ impl Active {
             ts: item.timestamp().0.into(),
             is_own: item.is_own(),
             editable: editable(item),
-            edited: content.as_message().is_some_and(|m| m.is_edited()),
+            edited: edited_here || content.as_message().is_some_and(|m| m.is_edited()),
             previous_contents: previous_contents(item, earlier),
             can_reply: item.can_be_replied_to(),
             highlighted: item.is_highlighted(),
@@ -1783,6 +2062,10 @@ impl Active {
         };
         let mut marks = marks_now().await;
         let mut earlier = Earlier::new();
+        // A timeline opened at an event (or at the pins) holds what the
+        // homeserver gave with each event, which may bundle no edit: the
+        // newest one the room's event cache holds is shown instead.
+        let newest_too = matches!(params.focus, Focus::Event { .. } | Focus::Pinned);
         // An earlier version deleted shows in the room's event cache, also
         // when the timeline has no item that changes with it (a timeline
         // focused on an event, an edit it never loaded): the messages that
@@ -1837,6 +2120,7 @@ impl Active {
             .then(|| CatchUp::start(&self.client, room.room_id(), Retry::new(self.reached())));
         let _showing = self.timelines.shown.show(room.room_id(), &params.focus);
         let mut gaps_changed = self.timelines.gaps_changed.subscribe();
+        let mut queued_changed = self.timelines.queued_changed.subscribe();
         let (mut items, mut diffs) = timeline.subscribe().await;
         let inner_gaps = || async {
             match &gapped {
@@ -1902,7 +2186,8 @@ impl Active {
                 .map(|item| self.item(item, &marks, &earlier, &gaps))
                 .collect::<Vec<_>>(),
         );
-        let looked_up = look_up_earlier(&room, &items, &mut earlier, &HashSet::new()).await;
+        let looked_up =
+            look_up_earlier(&room, &items, &mut earlier, &HashSet::new(), newest_too).await;
         self.send_earlier(emitter, &items, &looked_up, &marks, &earlier, &gaps);
         // A version the cache knew deleted as the stream started listening is
         // read again, whatever the lookup found.
@@ -1918,7 +2203,8 @@ impl Active {
             earlier_naming(&earlier, Some(&deleted))
         };
         if !recheck.is_empty() {
-            let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
+            let looked_up =
+                look_up_earlier(&room, &items, &mut earlier, &recheck, newest_too).await;
             self.send_earlier(emitter, &items, &looked_up, &marks, &earlier, &gaps);
         }
         #[cfg(feature = "test-hooks")]
@@ -1956,14 +2242,25 @@ impl Active {
                                 .filter_map(|event| raw_value(event.raw()))
                                 .filter_map(|raw| redacted_by(&raw).map(str::to_owned))
                                 .collect();
-                            if redacted.is_empty() {
+                            // An edit that came, from any device, is the
+                            // newest of its message there.
+                            let edited = if newest_too {
+                                edited_by(&update.diffs)
+                            } else {
+                                HashSet::new()
+                            };
+                            if redacted.is_empty() && edited.is_empty() {
                                 continue;
                             }
-                            earlier_naming(&earlier, Some(&redacted))
+                            let mut recheck = earlier_naming(&earlier, Some(&redacted));
+                            recheck.extend(edited);
+                            recheck
                         }
                         Ok(_) => continue,
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                            earlier_naming(&earlier, None)
+                            let mut recheck = earlier_naming(&earlier, None);
+                            recheck.extend(earlier.newest.keys().cloned());
+                            recheck
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                             cache_updates = None;
@@ -1971,7 +2268,7 @@ impl Active {
                         }
                     };
                     if !recheck.is_empty() {
-                        let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
+                        let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck, newest_too).await;
                         self.send_earlier(emitter, &items, &looked_up, &marks, &earlier, &gaps);
                     }
                     false
@@ -2036,8 +2333,25 @@ impl Active {
                     ops.extend(self.gap_marks(&items, &gaps, &now, &sent, &marks, &earlier));
                     gaps = now;
                     emitter.diff(&ops);
-                    let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
+                    let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck, newest_too).await;
                     self.send_earlier(emitter, &items, &looked_up, &marks, &earlier, &gaps);
+                    false
+                }
+                changed = queued_changed.recv() => {
+                    // A queued edit kept or forgotten: its message reads
+                    // again, in place.
+                    let changed: HashSet<OwnedEventId> = match changed {
+                        Ok(event_id) => {
+                            OwnedEventId::try_from(event_id).into_iter().collect()
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => items
+                            .iter()
+                            .filter_map(|item| Some(item.as_event()?.event_id()?.to_owned()))
+                            .collect(),
+                        // Only with the account, which ends the stream.
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
+                    };
+                    self.send_earlier(emitter, &items, &changed, &marks, &earlier, &gaps);
                     false
                 }
                 changed = gaps_changed.recv() => {
@@ -2852,7 +3166,7 @@ impl Active {
             let followed = match replaced {
                 Ok(false) => {
                     self.timelines
-                        .queue_edit(sent.clone(), None, content.clone());
+                        .queue_edit(sent.clone(), None, content.clone(), HashSet::new());
                     async {
                         handle
                             .edit_raw(to_raw(&content)?, event_type.clone())
@@ -2929,15 +3243,16 @@ impl Active {
         let current = self.find(&timeline, &params.item_id).await.ok();
         if current
             .as_ref()
-            .is_some_and(|item| self.timelines.queued_edit(item).is_some())
+            .is_some_and(|item| self.timelines.queued_edit(item, None).is_some())
         {
             let _queueing = self.queue_gate.queueing().await?;
             cancel.check()?;
             // Known before the queue has it, as above.
             let edited = EditTarget::Event(target.to_string());
             let earlier = self.timelines.queued_edit_of(&edited);
+            let known = edits_known_here(timeline.room(), target.as_str()).await;
             self.timelines
-                .queue_edit(edited.clone(), None, params.content.clone());
+                .queue_edit(edited.clone(), None, params.content.clone(), known.clone());
             let queued = async {
                 timeline
                     .room()
@@ -2953,6 +3268,7 @@ impl Active {
                         edited,
                         Some(handle.transaction_id().to_string()),
                         params.content,
+                        known,
                     );
                     return Ok(Edited { event_id: None });
                 }
@@ -3745,6 +4061,17 @@ impl Active {
         id: &EventId,
         fresh: bool,
     ) -> Result<(TimelineEvent, Value, Option<Value>, bool)> {
+        let (event, raw, shown, checked, _) = self.with_edits(room, id, fresh).await?;
+        Ok((event, raw, shown, checked))
+    }
+
+    /// As [`Self::with_latest_edit`], and the edits known here.
+    async fn with_edits(
+        &self,
+        room: &matrix_sdk::Room,
+        id: &EventId,
+        fresh: bool,
+    ) -> Result<(TimelineEvent, Value, Option<Value>, bool, Vec<KnownEdit>)> {
         let cache = if fresh {
             None
         } else {
@@ -3828,7 +4155,18 @@ impl Active {
             None => false,
         };
         let shown = super::mentions::latest_content(&raw, &copies);
-        Ok((event, raw, shown, checked))
+        let known = copies
+            .iter()
+            .filter(|copy| copy["sender"] == raw["sender"])
+            .filter_map(|copy| {
+                Some((
+                    copy["event_id"].as_str()?.to_owned(),
+                    copy["origin_server_ts"].as_u64(),
+                    copy.pointer("/content/m.new_content").cloned(),
+                ))
+            })
+            .collect();
+        Ok((event, raw, shown, checked, known))
     }
 
     /// One event as a timeline shows it, as it reads after its latest edit;
@@ -3836,7 +4174,7 @@ impl Active {
     pub(super) async fn one_event_item(&self, params: EventParams) -> Result<EventItem> {
         let room = self.room(&params.room_id)?;
         let id = event_id(&params.event_id)?;
-        let (event, raw, shown, _) = self.with_latest_edit(&room, &id, params.fresh).await?;
+        let (event, raw, shown, _, edits) = self.with_edits(&room, &id, params.fresh).await?;
         // Nothing of a user the account ignores: their message cannot be
         // loaded, as the homeserver no longer gives it (a pinned message, a
         // quote in a search result).
@@ -3853,41 +4191,23 @@ impl Active {
         };
         // An edit of the account's own that the send queue holds reads as
         // in the timeline, until the edit itself is known here.
-        let shown = match self.queued_edit_unknown(&room, &id, &raw).await {
-            Some(queued) => Some(queued),
-            None => shown,
-        };
+        let own = raw["sender"].as_str() == self.client.user_id().map(|user| user.as_str());
+        let queued = own
+            .then(|| {
+                self.timelines.queued_content(
+                    Some(id.as_str()),
+                    raw.pointer("/unsigned/transaction_id")
+                        .and_then(Value::as_str),
+                    &edits,
+                    false,
+                )
+            })
+            .flatten();
+        let shown = queued.or(shown);
         let edited = shown.is_some();
         self.loose_item(&room, event, shown, edited)
             .await
             .ok_or_else(|| BackendError::internal("the event cannot be shown"))
-    }
-
-    /// The content of the queued edit of the account's own message `raw`
-    /// while the edit is not known here: not sent yet, or sent and not in
-    /// this device's copies of the room.
-    async fn queued_edit_unknown(
-        &self,
-        room: &matrix_sdk::Room,
-        id: &EventId,
-        raw: &Value,
-    ) -> Option<Value> {
-        if raw["sender"].as_str() != self.client.user_id().map(|user| user.as_str()) {
-            return None;
-        }
-        let (content, sent_as) = self.timelines.queued_edit_of_event(
-            id.as_str(),
-            raw.pointer("/unsigned/transaction_id")
-                .and_then(Value::as_str),
-        )?;
-        let known = match sent_as.and_then(|sent| EventId::parse(sent).ok()) {
-            Some(sent) => match crate::util::room_event_cache(room).await {
-                Some((cache, _handles)) => cache.find_event(&sent).await.ok().flatten().is_some(),
-                None => false,
-            },
-            None => false,
-        };
-        (!known).then_some(content)
     }
 
     /// An event as a timeline shows it, for a list of events that is not a
