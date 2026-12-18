@@ -202,7 +202,12 @@ function ImportKeys({ file, onDone }: ImportKeysProps) {
       async (passphrase) => {
         // A staged file is used once, so every attempt hands it over again.
         const ref = await backend.stage(file, account);
-        return backend.request('crypto.importKeys', { passphrase, file: ref }, account);
+        try {
+          return await backend.request('crypto.importKeys', { passphrase, file: ref }, account);
+        } finally {
+          // Gone if the import took it; dropped if it failed before.
+          backend.discard(ref, account);
+        }
       },
       [backend, account, file]
     )

@@ -1,5 +1,6 @@
 // What a browser contacts while it uses a Dirac server (backend/host-server):
-// nothing but that server. The browser runs behind a recording proxy (loopback
+// never the homeserver, which only the server asks. The browser runs behind a
+// recording proxy (loopback
 // included) and every frame records its WebRTC, through a whole session:
 // signing in to the server, adding an account by password and by single
 // sign-on, rooms, pictures, avatars, uploads, a download, link previews, a
@@ -7,11 +8,14 @@
 // a server whose calls are off refuses, and one whose calls go through it
 // carries: then the call's media must flow through the server's TURN relay
 // only). Every host other than the server's
-// own address is a finding; the suite lists them all, with what the page
-// links to elsewhere, and fails on any, save the provider's page in the
-// single sign-on step, which the page says leaves the server. The server's
-// Content Security Policy is checked too: the browser itself refuses what a
-// page or a worker asks of another host. Last, the account has a phone, and
+// own address is listed, with what the page links to elsewhere; the suite
+// fails on the homeserver (or the front before it), save the provider's page
+// in the single sign-on step, which the page says leaves the server. What a
+// link preview shows from elsewhere on the web (YouTube's player, a picture)
+// loads as in the desktop app's window, and YouTube's player is asked for
+// only once its play button is pressed. The server's Content Security
+// Policy is checked too: the browser itself refuses what a page or a worker
+// asks of the homeserver. Last, the account has a phone, and
 // asking its other devices to verify wakes it through Dirac's push gateway:
 // the Dirac server asks the gateway, through the proxy it is set to use (a
 // second recorder), and the browser does not.
@@ -347,6 +351,31 @@ const run = async () => {
     await send('https://www.youtube.com/watch?v=aBcDeFgHiJk');
     await send('https://x.com/someone/status/1234567890123456789');
     await sleep(3000);
+    // YouTube's player: not asked for before its play button, then framed
+    // from www.youtube-nocookie.com, which the page's policy allows.
+    const player = () =>
+      recorder.seen.some((entry) => entry.target === 'www.youtube-nocookie.com:443');
+    assert.ok(!player(), "YouTube's player was asked for before the click");
+    const refused = [];
+    const hear = (message) => {
+      if (/Content Security Policy/i.test(message.text())) refused.push(message.text());
+    };
+    page.on('console', hear);
+    await page
+      .getByTestId('timeline')
+      .getByRole('button', { name: /^Play / })
+      .first()
+      .click(PATIENCE);
+    const src = await page
+      .getByTestId('timeline')
+      .locator('iframe[src^="https://www.youtube-nocookie.com/embed/aBcDeFgHiJk?"]')
+      .first()
+      .getAttribute('src', PATIENCE);
+    assert.ok(src?.includes('autoplay=1'), String(src));
+    await eventually(async () => player(), PATIENCE);
+    await sleep(1000);
+    page.off('console', hear);
+    assert.deepEqual(refused, [], "the page's policy refused YouTube's player");
   });
 
   await step(page, 'a location', async () => {
@@ -400,9 +429,12 @@ const run = async () => {
     await page.keyboard.press('Escape');
   });
 
-  await step(page, 'the browser itself refuses other hosts', async () => {
+  await step(page, 'the browser itself refuses the homeserver', async () => {
     // The server's Content Security Policy: what the page, or a worker it
-    // starts, asks of another host never leaves the browser.
+    // starts, asks of the homeserver never leaves the browser.
+    // (Pictures and videos may load from anywhere, as in the desktop app's
+    // window, for what link previews show; the app loads the homeserver's
+    // media through the server, which every other step checks.)
     const refused = await page.evaluate(async (elsewhere) => {
       const outcome = (promise) =>
         promise.then(
@@ -428,12 +460,6 @@ const run = async () => {
         } catch {
           done('refused');
         }
-      });
-      await new Promise((done) => {
-        const image = new Image();
-        image.onload = done;
-        image.onerror = done;
-        image.src = `${elsewhere}?picture`;
       });
       return { fetched, worker, socket };
     }, `${frontUrl}/_matrix/client/versions`);
@@ -616,10 +642,17 @@ const ownRelay = (url) =>
   typeof url === 'string' && new RegExp(`^turns?:${own.hostname.replace(/\./g, '\\.')}:`).test(url);
 const relayed = (local) =>
   local?.type === 'relay' || (Boolean(local?.relayProtocol) && ownRelay(local?.url));
+// The homeserver, as the app knows it (the front) and behind it.
+const homeserverTargets = new Set(
+  [homeserver, frontUrl, rtcUrl].map((url) => {
+    const u = new URL(url);
+    return `${u.hostname}:${u.port || (u.protocol === 'https:' ? '443' : '80')}`;
+  })
+);
 const leaks = [
   ...new Set(
     recorder.seen
-      .filter((entry) => !ownTargets.has(entry.target))
+      .filter((entry) => homeserverTargets.has(entry.target))
       .filter((entry) => !(entry.phase === SSO && entry.target === gateTarget))
       .map((entry) => `${entry.target} in ${entry.phase}`)
   ),
@@ -675,6 +708,6 @@ if (callMode === 'relay') {
 console.log(`calls: ${callMode}; known, by the owner's choice:`);
 known.forEach((entry) => console.log(`  ${entry}`));
 const unfinished = findings.steps.filter((s) => !s.done).map((s) => s.name);
-assert.deepEqual(leaks, [], 'the browser contacted something other than the Dirac server');
+assert.deepEqual(leaks, [], 'the browser contacted the homeserver');
 assert.deepEqual(unfinished, [], 'steps that did not finish');
 console.log('server-traffic: all cases passed');

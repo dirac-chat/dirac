@@ -19,6 +19,19 @@ video.addEventListener('ended', () => {
 // The native CSP also needs this hash because srcdoc inherits the page's policy.
 const restartScriptHash = 'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU=';
 
+/** What a player tells the page when its video cannot be played. */
+export const PREVIEW_VIDEO_FAILED = 'dirac-preview-video-failed';
+
+// The page cannot look into the frame: the frame says so when its video
+// could not be fetched or played, and the card shows its picture instead.
+const failedScript = `const video = document.querySelector('video');
+const failed = () => parent.postMessage('${PREVIEW_VIDEO_FAILED}', '*');
+video.addEventListener('error', failed);
+video.querySelector('source').addEventListener('error', failed);`;
+
+// As the restart script's, in the native policies too.
+const failedScriptHash = 'sha256-trYmntFA3vPB5R4UAW+qgvboiJnb8yFRVZ5QzpQnvLI=';
+
 const escapeAttribute = (value: string): string =>
   value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -41,6 +54,27 @@ export type PreviewVideo = {
   playback: Playback;
 };
 
+// The type of a video file by its name, for an address given without one.
+const videoTypesByExtension: Record<string, string> = {
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  webm: 'video/webm',
+  ogv: 'video/ogg',
+  mov: 'video/quicktime',
+};
+
+const typeByName = (url: URL): string | null => {
+  const extension = url.pathname.match(/\.([a-z0-9]+)$/i)?.[1]?.toLowerCase();
+  return (extension && videoTypesByExtension[extension]) || null;
+};
+
+/**
+ * The video a link preview can play, or `null` where there is none: only a
+ * video file gets a player. A page's `og:video` is often a page of a player
+ * of its own (`text/html`, as YouTube's and Vimeo's are) or Flash, which
+ * no `<video>` can play: those, and an address given without a type that
+ * does not name a video file, show the card's picture instead.
+ */
 export function parsePreviewVideo(
   videoUrl: unknown,
   videoType: unknown,
@@ -50,8 +84,14 @@ export function parsePreviewVideo(
   // as on the hosted app.
   const url = webUrl(videoUrl);
   if (!url) return null;
-  const type = (typeof videoType === 'string' && videoType.trim()) || 'video/mp4';
-  return { url: url.href, type, playback };
+  const given = typeof videoType === 'string' ? videoType.trim() : '';
+  if (given) {
+    return /^video\/[\w.+-]+(\s*;.*)?$/i.test(given)
+      ? { url: url.href, type: given, playback }
+      : null;
+  }
+  const type = typeByName(url);
+  return type ? { url: url.href, type, playback } : null;
 }
 
 /**
@@ -70,13 +110,16 @@ export function previewVideoDocument(video: PreviewVideo, poster: string | null 
   const autoplay = playback !== 'controls';
   const restart = playback === 'restart';
   const still = previewPoster(poster);
-  const scriptSource = restart ? `'${restartScriptHash}'` : "'none'";
+  const scriptSource = restart
+    ? `'${failedScriptHash}' '${restartScriptHash}'`
+    : `'${failedScriptHash}'`;
   const videoAttributes = autoplay ? 'autoplay muted playsinline' : 'controls playsinline';
   const posterAttribute = still ? ` poster="${escapeAttribute(still)}"` : '';
   return {
     // The sandbox's automatic features flag is lifted by allow-scripts.
-    // The frame CSP still limits script execution independently.
-    sandbox: autoplay ? 'allow-scripts' : '',
+    // The frame CSP still limits script execution independently, to the
+    // fixed scripts here; the frame's origin stays opaque.
+    sandbox: 'allow-scripts',
     allow: `${autoplay ? 'autoplay *; ' : ''}fullscreen *; picture-in-picture *`,
     srcDoc: `<!doctype html>
       <html>
@@ -94,6 +137,7 @@ export function previewVideoDocument(video: PreviewVideo, poster: string | null 
     }${posterAttribute} name="media">
             <source src="${escapeAttribute(video.url)}" type="${escapeAttribute(video.type)}">
           </video>
+          <script>${failedScript}</script>
           ${restart ? `<script>${restartScript}</script>` : ''}
         </body>
       </html>`,

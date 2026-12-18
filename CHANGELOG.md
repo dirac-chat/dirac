@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Videos in link previews play in browser tabs of the desktop app and of a Dirac server as in the app's window: a YouTube link shows its play button and plays in the card, and a page's own video plays in its preview (a server's tab still never contacts your homeserver; YouTube's player loads only once you press play). No preview shows a video player that can never start anymore: a page whose video is a player page of its own, or a file that cannot be loaded, shows its picture instead.
 - A large picture in a room no longer stays blurry after the window is made wider, moved to a sharper screen, or zoomed: it is redrawn at the new size once the window settles, without disappearing in between.
 - On phones, a picture viewer or Settings opened while its part of the app is still loading now has a close button, and Back closes it. Before, a slow connection could leave a blank screen with no way out but to restart; Back now also closes Settings when they could not be loaded.
 - Sign-in, registration, and password reset have a new layout, with the homeserver and sign-in options together and a compact view on phones.
@@ -15,14 +16,17 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A thread whose only mention is from someone whose mentions you blocked no longer shows a red badge after Dirac restarts without a connection.
 - A room's unread count no longer stays out of date when a sync was interrupted halfway and the next one did not include that room.
 - A room opened, or open when the page was reloaded, no longer shows only its newest message under gray placeholders until you go to another room and back: its earlier messages load by themselves again.
+- When a room's earlier messages cannot be loaded (offline, or the homeserver refuses), the room says so above them with a button to try again, and no longer asks for them over and over: it tries again after a growing pause, as soon as you scroll, or when the connection comes back.
 - Right after signing in, a room's unread count and mention badge no longer vanish for a moment while new messages are coming in.
 - Dirac uses significantly less memory on desktop and Android by fixing retained video, audio, PDF, upload, and image-decoder buffers, deferring off-screen media and YouTube embeds until needed, tightening database and media caches, and trimming memory when hidden or backgrounded.
 - Smaller desktop, Android, and web builds with faster initial page load.
 - Someone who types for a while no longer disappears from the room and the room list after five seconds: they are shown for as long as their homeserver says they are typing, go at once when their message arrives, and in the room stay a moment after they stop so the line does not vanish just before their message. Drop Typing Status keeps them hidden until they start typing anew.
 - While an encrypted chat is open in front of you on one device, your other devices stay silent for what comes in it also when that device first has to look up who sent it. Before, on a slow homeserver, a phone or another computer could alert for someone's first messages there, and for those right after them.
+- On desktop and Android, a file whose sending you cancel, or that fails to send, no longer stays in memory until the window is closed or reloaded, and a large file being attached is held in memory once, at its own size, instead of in a buffer that could grow to twice that. Files a test build left behind in the app's cache while attaching them are removed when Dirac starts.
 - After someone is blocked from mentioning you, or allowed again, on another device, a notification on Android no longer goes by the old setting, and a mention arrives without the extra few seconds' delay it could take.
 - On the sign-in page and in Add Account, changing or clearing the homeserver address now holds Login until the address shown is found. Before, pressing Login right after typing a new address could send your username and password to the homeserver shown before.
 - In the light theme, the fields of the sign-in pages and Add Account stand out more clearly from the page.
+- Choosing another homeserver while signing in, registering, resetting a password or adding an account keeps what you typed in the form instead of emptying it. Your password is still sent only when you press the button, and only to the homeserver shown.
 
 ## [v2.0.0-alpha.9] - 2026-12-17
 

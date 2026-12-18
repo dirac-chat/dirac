@@ -1,7 +1,7 @@
 /* eslint-disable no-console */
-import { backendRuns } from '../../host/ways';
 import { useEffect } from 'react';
 import { useStore } from 'jotai';
+import { backendRuns } from '../../host/ways';
 
 import {
   useAccount,
@@ -13,7 +13,6 @@ import {
 import { isHostFile } from '../../../backend/hostFile';
 import { BackendError } from '../../../backend/client';
 import {
-  FileRef,
   Focus,
   JsonValue,
   SendAttachmentParams,
@@ -50,6 +49,7 @@ import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
 import { useAppBackend } from '../../components/BackendLoader';
 import { directRetryDelay } from './directRetry';
+import { StagedAttachment, StagedFiles, stageAttachment } from './stagedFiles';
 import {
   parkEntries,
   sessionRefused,
@@ -378,14 +378,17 @@ export function OutboxManager() {
       const { file } = item;
       const mimeType = file.type || 'application/octet-stream';
       const { thumbnail } = prepared;
-      type Staged = { file: FileRef; thumbnail?: FileRef };
+      type Staged = StagedAttachment;
+      // What this event staged and no command took is dropped once it is
+      // handed over, withdrawn or failed, and before it is staged again.
+      const files = new StagedFiles({
+        stage: (blob) => backend.stage(blob, account),
+        discard: (ref) => backend.discard(ref, account),
+      });
       /** Stages the file and its thumbnail for one call: the backend takes what it is given. */
-      const stage = async (): Promise<Staged | undefined> => {
-        const stagedFile = await backend.stage(file, account);
-        if (!wanted()) return undefined;
-        const stagedThumbnail = thumbnail && (await backend.stage(thumbnail.blob, account));
-        if (!wanted()) return undefined;
-        return { file: stagedFile, thumbnail: stagedThumbnail };
+      const stage = (): Promise<Staged | undefined> => {
+        files.release();
+        return stageAttachment(files, file, thumbnail?.blob, wanted);
       };
       const paramsOf = (staged: Staged): SendAttachmentParams => ({
         roomId: entry.roomId,
@@ -437,9 +440,9 @@ export function OutboxManager() {
           }
         }
       };
-      const staged = await stage();
-      if (!staged) return false;
       try {
+        const staged = await stage();
+        if (!staged) return false;
         if (backendRuns() === 'page' && file.size > DIRECT_BYTES) {
           if (!(await direct(staged))) return false;
         } else {
@@ -458,6 +461,8 @@ export function OutboxManager() {
         // A direct upload the card canceled.
         if (isCancelled(error) && !wanted()) return false;
         throw error;
+      } finally {
+        files.release();
       }
       if (withdrawn()) callBack(entry, focus, txnId);
       return wanted();

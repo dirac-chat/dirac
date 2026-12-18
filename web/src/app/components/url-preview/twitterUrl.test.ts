@@ -176,13 +176,13 @@ test('a page of a Dirac server asks its own server for tweets and their media', 
         'https://video.twimg.com/a/b.mp4'
       )}`
     );
-    // Anywhere else, nothing: the server does not fetch it and the page may not.
+    // Anywhere else, the address itself, as in the desktop window.
     [
       'https://example.org/a.jpg',
       'http://pbs.twimg.com/media/a.jpg',
       'https://pbs.twimg.com:8443/media/a.jpg',
       'https://www.youtube.com/watch?v=x',
       'not an address',
-    ].forEach((elsewhere) => assert.equal(tweetMediaUrl(elsewhere), '', elsewhere));
+    ].forEach((elsewhere) => assert.equal(tweetMediaUrl(elsewhere), elsewhere, elsewhere));
   });
 });

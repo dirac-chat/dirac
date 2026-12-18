@@ -10,10 +10,10 @@ import { test } from 'node:test';
 import {
   HOSTS,
   SERVED,
-  callModePolicy,
   definition,
   differencesFor,
   hostHeaders,
+  hostPolicy,
   policy,
   policyText,
   servedHeaders,
@@ -34,8 +34,7 @@ const KINDS = [
   'notFramed',
   'callFrameFramesItself',
   'tauriHashesItself',
-  'lessReferrer',
-  'noDnsPrefetch',
+  'noHomeserver',
   'ownerCallMode',
 ];
 
@@ -92,8 +91,8 @@ test('no view is stricter than the window without an entry that says why', () =>
   );
   for (const host of HOSTS) {
     for (const page of ['app', 'call']) {
-      for (const mode of page === 'call' ? [undefined, 'off', 'relayed'] : [undefined]) {
-        const sent = new Map([...policy(host, page), ...callModePolicy(host, mode, 'wss://x')]);
+      for (const mode of page === 'call' ? ['off', 'relayed', 'open'] : [undefined]) {
+        const sent = new Map([...policy(host, page), ...hostPolicy(host, page, mode, 'wss://x')]);
         const explained = new Set(
           differencesFor(host, page, mode)
             .filter((entry) => entry.directive)
@@ -131,8 +130,13 @@ test('every difference has a known kind, a host and something it changes', () =>
     callFrameFramesItself: (e) =>
       e.page === 'call' && e.directive === 'frame-src' && !e.hosts.includes('window'),
     tauriHashesItself: (e) => e.directive === 'script-src' && e.omit && e.hosts.join() === 'window',
-    lessReferrer: (e) => e.header === 'Referrer-Policy',
-    noDnsPrefetch: (e) => e.header === 'X-DNS-Prefetch-Control' && e.value === 'off',
+    // The one thing a server's tab must not do: contact the homeserver.
+    noHomeserver: (e) =>
+      e.page === 'app' &&
+      e.mode === undefined &&
+      e.directive === 'connect-src' &&
+      e.hosts.join() === 'server' &&
+      ["'self'", '$socket'].every((source) => e.sources.includes(source)),
     ownerCallMode: (e) =>
       e.page === 'call' &&
       e.mode !== undefined &&
@@ -144,11 +148,15 @@ test('every difference has a known kind, a host and something it changes', () =>
   );
 });
 
-test('a server adds headers only from the definition', () => {
-  assert.deepEqual(hostHeaders('web'), []);
-  assert.deepEqual(hostHeaders('window'), []);
-  assert.deepEqual(
-    hostHeaders('server').map(([name]) => name),
-    ['Referrer-Policy', 'X-DNS-Prefetch-Control'],
+test('a host adds nothing but the definition, and a desktop tab nothing at all', () => {
+  HOSTS.forEach((host) => assert.deepEqual(hostHeaders(host), [], host));
+  for (const mode of ['off', 'relayed', 'open']) {
+    assert.deepEqual(hostPolicy('desktopTab', 'app', undefined), new Map());
+    assert.deepEqual(hostPolicy('web', 'call', mode), new Map());
+  }
+  // A server's pages connect to the server alone.
+  assert.equal(
+    policyText(hostPolicy('server', 'app', undefined, 'wss://dirac.example.org')),
+    "connect-src 'self' blob: data: wss://dirac.example.org",
   );
 });

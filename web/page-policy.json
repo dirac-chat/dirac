@@ -21,7 +21,10 @@
       "'sha256-B+iDkjtToTdGUxd7UWZ2Ic1mDvZV7o0bsft1RAr3Rak='",
       "'sha256-VB8Mmbg37ze3ynceLyFzMc5PT7nPi8duHjcLjvtZOnI='"
     ],
-    "previewPlayer": ["'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU='"],
+    "previewPlayer": [
+      "'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU='",
+      "'sha256-trYmntFA3vPB5R4UAW+qgvboiJnb8yFRVZ5QzpQnvLI='"
+    ],
     "callScripts": [
       "'sha256-pQY0fuQAnnVQH5nQfjo80rzGkQzeN3JeAtAJ+1KcD4k='",
       "'sha256-3042zLa3JXvrJe/2n8P/XpIKwqBdNTu7fwbLZUNrzZQ='"
@@ -36,8 +39,7 @@
   "kinds": {
     "notFramed": "Another site may not show the client in a frame of its own. No feature frames the app's page; the window is never framed at all.",
     "tauriHashesItself": "Tauri adds the hash of every inline script of a page it serves itself (scripts/tauri-csp.mjs models it), so the window lists only the hashes of what Tauri cannot see.",
-    "lessReferrer": "Pages send other sites less of their own address. A frame or request that needs a referrer sets its own (the referrerpolicy attribute), which this does not override.",
-    "noDnsPrefetch": "The browser does not look names up ahead of a click. Every link and resource still loads when used.",
+    "noHomeserver": "A Dirac server's pages connect to the server alone, so that the browser never asks the homeserver, the one thing a server's tab must not do: everything an account does goes through the server, and so does what the page would otherwise fetch from elsewhere (FxTwitter's answers for link previews). Pictures, videos and frames load from where they are, as in the window.",
     "ownerCallMode": "The server's owner chose how calls go (DIRAC_SERVER_CALLS): with relay, Element Call's frame reaches the call service through the server, which the frame's script does anyway; with off, the call view says calls are off on this server, and why. A desktop tab's calls go through the app as its window's go out of it.",
     "callFrameFramesItself": "Element Call's frame shows no frame but its own pages: a served copy of it may frame those alone. The window sends one policy with every page it serves, Element Call's included, so its copy has the app page's list."
   },
@@ -71,16 +73,11 @@
       "kind": "tauriHashesItself"
     },
     {
-      "hosts": ["server", "desktopTab"],
-      "header": "Referrer-Policy",
-      "value": "same-origin",
-      "kind": "lessReferrer"
-    },
-    {
-      "hosts": ["server", "desktopTab"],
-      "header": "X-DNS-Prefetch-Control",
-      "value": "off",
-      "kind": "noDnsPrefetch"
+      "hosts": ["server"],
+      "page": "app",
+      "directive": "connect-src",
+      "sources": ["'self'", "blob:", "data:", "$socket"],
+      "kind": "noHomeserver"
     },
     {
       "hosts": ["server"],

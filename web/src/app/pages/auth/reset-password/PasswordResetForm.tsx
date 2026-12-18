@@ -30,6 +30,7 @@ import {
 } from '../../../components/uia';
 import { BackendError } from '../../../../backend/client';
 import { useAuthFlow } from '../authFlow';
+import { useKeptFields } from '../keptFields';
 
 export function ResetPasswordComplete({ email }: { email?: string }) {
   const server = useAuthServer();
@@ -122,6 +123,9 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
   // `useAsyncCallback` commits `AsyncStatus.Loading`.
   const submittingRef = useRef(false);
 
+  // What was typed stays when another homeserver is picked.
+  const keepFields = useKeptFields();
+
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
     if (submittingRef.current || resetPending) return;
@@ -154,7 +158,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
   };
 
   return (
-    <Box as="form" onSubmit={handleSubmit} direction="Inherit" gap="400">
+    <Box as="form" ref={keepFields} onSubmit={handleSubmit} direction="Inherit" gap="400">
       <Text size="T300" priority="400">
         Homeserver <strong>{server}</strong> will send you an email to let you reset your password.
       </Text>

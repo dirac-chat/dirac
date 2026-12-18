@@ -189,6 +189,17 @@ export const backendRuns = (): 'app' | 'server' | 'page' => {
 };
 
 /**
+ * What fetches what other sites answer for the page (FxTwitter's posts and
+ * their pictures and videos): the page itself, as in the apps' window and
+ * the web client, or on a page of a Dirac server the server, whose pages
+ * connect to it alone so that the browser never asks the homeserver
+ * (page-policy.json, `noHomeserver`). A browser tab of the desktop app
+ * fetches them itself, as the app's window does.
+ */
+export const otherSitesFetchedBy = (): 'page' | 'server' =>
+  serverHostAvailable() && !desktopTabHost() ? 'server' : 'page';
+
+/**
  * Which program keeps this page's sessions, and so what the homeserver
  * calls the device and what a lost connection is to: the Android app; the
  * desktop app, for its window and its browser tabs alike; a Dirac server;

@@ -1,5 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { stageNative } from '../../backend/tauriTransport';
+import { discardNative, stageNative } from '../../backend/tauriTransport';
 
 /**
  * Saving files in the desktop and mobile apps. The page names what to save
@@ -94,8 +94,13 @@ export const nativeSaveBytes = async (
   destination: NativeDestination,
   secret = false
 ): Promise<NativeSaved> => {
-  const { id } = await stageNative(data);
-  return saveStaged(id, name, destination, secret);
+  const staged = await stageNative(data);
+  try {
+    return await saveStaged(staged.id, name, destination, secret);
+  } finally {
+    // Gone once the save took it; dropped if it was refused before.
+    discardNative(staged);
+  }
 };
 
 /**
@@ -110,6 +115,11 @@ export const nativeSaveMade = async (
   name: string
 ): Promise<NativeSaved> => {
   const file = await invoke<{ id: string }>(`${PLUGIN}|reserve_file`);
-  await make(file);
-  return saveStaged(file.id, name, 'ask', true);
+  try {
+    await make(file);
+    return await saveStaged(file.id, name, 'ask', true);
+  } finally {
+    // What the backend made goes with the save, or with its failure.
+    discardNative(file);
+  }
 };

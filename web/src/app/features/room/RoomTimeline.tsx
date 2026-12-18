@@ -106,6 +106,7 @@ import {
   useStreamValue,
 } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
+import { LoadFailure, loadFailure, loadWaiting, MOST_TIMER_MS } from './timelineLoadRetry';
 import { OwnPermissions } from '../../hooks/useRoomDetails';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
@@ -1547,28 +1548,96 @@ export function RoomTimeline({
   const atStartRef = useRef(atStart);
   atStartRef.current = atStart;
 
+  // When the user last scrolled the timeline themselves (wheel, touch, its
+  // scrollbar, keys pressed in it: what can move it), and where the view
+  // last was at the bottom.
+  const scrollInputAtRef = useRef(-Infinity);
+
+  // A load that failed is not asked again by itself before its wait
+  // (`loadFailure`) is over: what asks for more (the view not
+  // filled, the end of the window near) asks again as soon as the last
+  // request ends, and would otherwise ask the homeserver without pause
+  // while it refuses. The user scrolling, new rows, or the connection coming
+  // back end the wait. What is shown stays; older events that failed say so
+  // above it (`backFailedFor`).
+  const backFailureRef = useRef<LoadFailure<typeof params>>(undefined);
+  const forwardFailureRef = useRef<LoadFailure<typeof params>>(undefined);
+  const [backFailedFor, setBackFailedFor] = useState<typeof params>();
+  // Bumped when a wait is over, so that what asks for more asks again.
+  const [loadRetry, setLoadRetry] = useState(0);
+  const retryTimersRef = useRef<{ back?: number; forward?: number }>({});
+  useEffect(
+    () => () => {
+      window.clearTimeout(retryTimersRef.current.back);
+      window.clearTimeout(retryTimersRef.current.forward);
+    },
+    []
+  );
+  const loadWaits = useCallback(
+    (failure: LoadFailure<typeof params> | undefined) =>
+      loadWaiting(
+        failure,
+        params,
+        allRowsRef.current.length,
+        scrollInputAtRef.current,
+        performance.now()
+      ),
+    [params]
+  );
+  const failed = useCallback(
+    (direction: 'back' | 'forward', error: unknown) => {
+      const failureRef = direction === 'back' ? backFailureRef : forwardFailureRef;
+      const last = failureRef.current?.params === params ? failureRef.current : undefined;
+      const failure = loadFailure(
+        params,
+        error,
+        last,
+        allRowsRef.current.length,
+        performance.now()
+      );
+      failureRef.current = failure;
+      const timers = retryTimersRef.current;
+      window.clearTimeout(timers[direction]);
+      timers[direction] = window.setTimeout(
+        () => setLoadRetry((count) => count + 1),
+        Math.min(failure.until - failure.at, MOST_TIMER_MS)
+      );
+    },
+    [params]
+  );
+
   // A seek for an event further back (`force`) loads older events wherever
   // the window is.
   const loadOlder = useCallback(
     (force?: boolean) => {
       if (!force && rangeRef.current.start > PAGE_ROWS) return;
       if (atStartRef.current || loadingBackRef.current) return;
+      if (loadWaits(backFailureRef.current)) return;
       loadingBackRef.current = true;
       setLoadingBack(true);
       command('timeline.paginate', { ...params, dir: 'back', count: PAGE_ROWS })
         .then(({ reachedEnd }) => {
+          backFailureRef.current = undefined;
+          setBackFailedFor(undefined);
           if (reachedEnd) setStartReachedFor(params);
         })
         .catch((error) => {
           console.error('[RoomTimeline] Failed to load older events:', error);
+          failed('back', error);
+          setBackFailedFor(params);
         })
         .finally(() => {
           loadingBackRef.current = false;
           setLoadingBack(false);
         });
     },
-    [command, params]
+    [command, params, loadWaits, failed]
   );
+  // The user asks for them again (`backFailedFor`): no wait.
+  const retryOlder = useCallback(() => {
+    backFailureRef.current = undefined;
+    loadOlder(true);
+  }, [loadOlder]);
 
   // Messages missing between two rows (`gapBefore`), or below the last one of
   // a thread (`gapAfter`), after a sync that left a gap the open room kept its
@@ -1652,18 +1721,21 @@ export function RoomTimeline({
   const loadNewer = useCallback(() => {
     if (rangeRef.current.end < allRowsRef.current.length - PAGE_ROWS) return;
     if (atEnd || loadingForwardRef.current === params) return;
+    if (loadWaits(forwardFailureRef.current)) return;
     loadingForwardRef.current = params;
     command('timeline.paginate', { ...params, dir: 'forward', count: PAGE_ROWS })
       .then(({ reachedEnd }) => {
+        forwardFailureRef.current = undefined;
         if (reachedEnd && loadingForwardRef.current === params) setEndReachedFor(params);
       })
       .catch((error) => {
         console.error('[RoomTimeline] Failed to load newer events:', error);
+        failed('forward', error);
       })
       .finally(() => {
         if (loadingForwardRef.current === params) loadingForwardRef.current = undefined;
       });
-  }, [atEnd, command, params]);
+  }, [atEnd, command, params, loadWaits, failed]);
 
   const checkLoadOlder = useCallback(() => {
     const scroll = scrollRef.current;
@@ -1673,10 +1745,18 @@ export function RoomTimeline({
     if (below < LOAD_NEWER_DISTANCE) loadNewer();
   }, [loadOlder, loadNewer]);
 
-  // When the user last scrolled the timeline themselves (wheel, touch, its
-  // scrollbar, keys pressed in it: what can move it), and where the view
-  // last was at the bottom.
-  const scrollInputAtRef = useRef(-Infinity);
+  const checkLoadOlderRef = useRef(checkLoadOlder);
+  checkLoadOlderRef.current = checkLoadOlder;
+  // The connection back after a load failed: no more waiting.
+  useEffect(() => {
+    if (!syncCounting) return;
+    const back = backFailureRef.current;
+    const forward = forwardFailureRef.current;
+    if (!back && !forward) return;
+    if (back) back.until = 0;
+    if (forward) forward.until = 0;
+    setLoadRetry((count) => count + 1);
+  }, [syncCounting]);
   // The opening's line, when it could not be placed yet (`lineOwed` below).
   const lineOwedRef = useRef<{ at: number; waitingForMarker: boolean }>(undefined);
   useEffect(() => {
@@ -1684,6 +1764,9 @@ export function RoomTimeline({
     if (!scroll) return undefined;
     return watchTimelineScrollInput(scroll, () => {
       scrollInputAtRef.current = performance.now();
+      // At the very top or bottom a scroll moves nothing, and nothing else
+      // asks again for what failed to load.
+      if (backFailureRef.current || forwardFailureRef.current) checkLoadOlderRef.current();
     });
   }, []);
 
@@ -2095,7 +2178,16 @@ export function RoomTimeline({
       return;
     }
     checkLoadOlder();
-  }, [status, rows.length, loadingBack, positioned, checkLoadOlder, loadOlder, loadNewer]);
+  }, [
+    status,
+    rows.length,
+    loadingBack,
+    positioned,
+    loadRetry,
+    checkLoadOlder,
+    loadOlder,
+    loadNewer,
+  ]);
 
   const handleJumpToLatest = useCallback(() => {
     if (!live) {
@@ -2804,6 +2896,7 @@ export function RoomTimeline({
     if (!loadingBack) loadOlder(true);
     return undefined;
   }, [
+    loadRetry,
     seekId,
     seekJump,
     status,
@@ -3208,6 +3301,7 @@ export function RoomTimeline({
           style={{ overflowAnchor: 'none' }}
           data-testid="timeline"
           data-timeline-loading={status !== 'ready' || undefined}
+          data-timeline-placed={positioned || undefined}
           data-timeline-live={live || undefined}
         >
           <Box
@@ -3227,6 +3321,21 @@ export function RoomTimeline({
               >
                 <RoomIntro room={room} details={details} direct={direct} />
               </div>
+            )}
+            {showPlaceholders && status === 'ready' && backFailedFor === params && (
+              <MessageBase space={messageSpacing} data-older-failed>
+                <TimelineDivider variant="Surface">
+                  <Chip
+                    variant="SurfaceVariant"
+                    radii="Pill"
+                    outlined
+                    disabled={loadingBack}
+                    onClick={retryOlder}
+                  >
+                    <Text size="L400">Could not load older messages. Try again</Text>
+                  </Chip>
+                </TimelineDivider>
+              </MessageBase>
             )}
             {showPlaceholders && (
               <div data-older-placeholders ref={status === 'ready' ? observeBackAnchor : undefined}>

@@ -14,14 +14,17 @@ const inspectPlayer = (html: string) => {
   const tags = body.children.filter(isTag);
   const video = tags.find((tag) => tag.name === 'video');
   assert.ok(video);
-  const script = tags.find((tag) => tag.name === 'script');
+  const scripts = tags.filter((tag) => tag.name === 'script');
+  // The script that tells the page a video failed is in every player; the
+  // one returned is the other, where there is one.
+  const [failed, script] = scripts;
   // Anything else in the page could lie over the video's own controls.
   const others = tags.filter((tag) => tag.name !== 'video' && tag.name !== 'script');
   const [source] = video.children.filter(isTag);
   const policy = head.children
     .filter(isTag)
     .find((tag) => tag.attribs['http-equiv'] === 'Content-Security-Policy');
-  return { video, source, script, others, policy };
+  return { video, source, failed, script, others, policy };
 };
 
 const repoFile = (path: string) =>
@@ -59,13 +62,27 @@ const scriptHash = (script: ReturnType<typeof inspectPlayer>['script']) => {
   return `'sha256-${createHash('sha256').update(scriptText.data).digest('base64')}'`;
 };
 
+/** Whether the player has the fixed script that reports a failed video, and nothing else may run. */
+const reportsFailure = (player: { sandbox: string; srcDoc: string }) => {
+  const { failed, policy } = inspectPlayer(player.srcDoc);
+  assert.equal(player.sandbox, 'allow-scripts');
+  const hash = scriptHash(failed);
+  const [scriptText] = (failed?.children ?? []).filter(isText);
+  assert.match(scriptText.data, /postMessage\('dirac-preview-video-failed', '\*'\)/);
+  assert.match(
+    policy?.attribs.content ?? '',
+    new RegExp(`script-src ${hash.replace(/[+/]/g, '\\$&')}[ ;]`)
+  );
+  assert.ok(nativePoliciesAllow(hash));
+};
+
 test('keeps URL and type metadata within their source attributes', () => {
   const url = `${videoUrl}?label="wide"&copy;=literal`;
   const type = 'video/mp4; codecs="avc1.42E01E"; label="<wide&copy;>"';
   const player = buildPreviewVideoDocument(url, type);
   assert.ok(player);
   const { video, source, script, policy } = inspectPlayer(player.srcDoc);
-  assert.equal(player.sandbox, '');
+  reportsFailure(player);
   assert.deepEqual(video.attribs, { controls: '', playsinline: '', name: 'media' });
   assert.deepEqual(source.attribs, {
     src: `${videoUrl}?label=%22wide%22&copy;=literal`,
@@ -75,13 +92,49 @@ test('keeps URL and type metadata within their source attributes', () => {
   assert.match(policy?.attribs.content ?? '', /default-src 'none'.*media-src http: https:/);
 });
 
-test('accepts HTTP media and falls back to MP4 for a missing or invalid type', () => {
+test("accepts HTTP media, and takes a missing type from a video file's name", () => {
   const url = 'http://media.example.invalid/clip.mp4';
   [undefined, ' ', { type: 'video/webm' }].forEach((type) => {
     const player = buildPreviewVideoDocument(url, type);
     assert.ok(player);
     assert.deepEqual(inspectPlayer(player.srcDoc).source.attribs, { src: url, type: 'video/mp4' });
   });
+  [
+    ['https://media.example.invalid/clip.WEBM?x=1', 'video/webm'],
+    ['https://media.example.invalid/a/clip.mov', 'video/quicktime'],
+    ['https://media.example.invalid/clip.m4v#t=2', 'video/mp4'],
+  ].forEach(([address, type]) => {
+    const player = buildPreviewVideoDocument(address, undefined);
+    assert.ok(player, address);
+    assert.equal(inspectPlayer(player.srcDoc).source.attribs.type, type, address);
+  });
+});
+
+test('gives no player for what is not a video file', () => {
+  // A page of a player of its own, Flash, a picture, a stream no player
+  // plays: the card shows its picture instead.
+  [
+    'text/html',
+    'TEXT/HTML; charset=utf-8',
+    'application/x-shockwave-flash',
+    'image/jpeg',
+    'application/x-mpegURL',
+    'video',
+    'video/',
+  ].forEach((type) => {
+    assert.equal(buildPreviewVideoDocument(videoUrl, type), null, type);
+  });
+  // No type, and no video file's name: an embed page, as like as not.
+  [
+    'https://www.example.invalid/embed/a1b2c3',
+    'https://player.example.invalid/video/12345',
+    'https://media.example.invalid/clip.html',
+    'https://media.example.invalid/clip.mp4/',
+  ].forEach((address) => {
+    assert.equal(buildPreviewVideoDocument(address, undefined), null, address);
+    assert.equal(buildPreviewVideoDocument(address, ''), null, address);
+  });
+  assert.ok(buildPreviewVideoDocument(videoUrl, 'video/webm; codecs="vp9"'));
 });
 
 test('resolves a network-path media reference to HTTPS', () => {
@@ -103,12 +156,11 @@ test('rejects non-HTTP(S), relative and non-string video sources', () => {
   });
 });
 
-test('loops GIF videos without scripts on engines that can seek to loop', () => {
+test('loops GIF videos with no script but the failure report on engines that seek to loop', () => {
   const player = buildPreviewVideoDocument(videoUrl, 'video/mp4', 'loop');
   assert.ok(player);
-  const { video, script, policy } = inspectPlayer(player.srcDoc);
-  assert.equal(player.sandbox, 'allow-scripts');
-  assert.match(policy?.attribs.content ?? '', /script-src 'none';/);
+  const { video, script } = inspectPlayer(player.srcDoc);
+  reportsFailure(player);
   assert.deepEqual(video.attribs, {
     autoplay: '',
     muted: '',
@@ -123,10 +175,11 @@ test('allows only the fixed GIF restart script in the opaque WebKit player', () 
   const player = buildPreviewVideoDocument(videoUrl, 'video/mp4', 'restart');
   assert.ok(player);
   const { video, script, policy } = inspectPlayer(player.srcDoc);
-  assert.equal(player.sandbox, 'allow-scripts');
+  reportsFailure(player);
   assert.deepEqual(video.attribs, { autoplay: '', muted: '', playsinline: '', name: 'media' });
   const hash = scriptHash(script);
-  assert.ok(policy?.attribs.content.includes(`script-src ${hash};`));
+  assert.match(policy?.attribs.content ?? '', /script-src '[^']+' '[^']+';/);
+  assert.ok(policy?.attribs.content.includes(` ${hash};`));
   assert.ok(nativePoliciesAllow(hash));
 });
 
@@ -142,8 +195,7 @@ test("shows a still image under the video's own controls, with nothing over them
   );
   assert.deepEqual(others, []);
   assert.equal(script, undefined);
-  assert.equal(player.sandbox, '');
-  assert.match(policy?.attribs.content ?? '', /script-src 'none';/);
+  reportsFailure(player);
   assert.match(policy?.attribs.content ?? '', /img-src http: https: data:/);
 });
 
@@ -170,7 +222,7 @@ test('leaves the player as it was without a usable still image', () => {
     assert.equal(video.attribs.poster, undefined, String(still));
     assert.deepEqual(others, []);
     assert.equal(script, undefined);
-    assert.equal(player.sandbox, '');
+    reportsFailure(player);
   });
 });
 

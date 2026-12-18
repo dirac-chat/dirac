@@ -561,7 +561,7 @@ async fn transport(
     } else {
         web::Host::Server
     };
-    let policy = web::call_frame_policy(
+    let policy = web::host_policy(
         host,
         server.origin(&reached, request.headers()).as_deref(),
         request.uri().path(),

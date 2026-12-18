@@ -1,4 +1,5 @@
-import { SERVER_BASE, desktopTabHost, serverHostAvailable } from '../../../backend/serverHost';
+import { SERVER_BASE } from '../../../backend/serverHost';
+import { otherSitesFetchedBy } from '../../host/ways';
 // Keep API fetching, fallback previews, and rich-card rendering on the same host list.
 const TWITTER_HOSTS = new Set([
   'x.com',
@@ -125,22 +126,23 @@ const TWEET_MEDIA_HOSTS = new Set(['pbs.twimg.com', 'video.twimg.com', 'mosaic.f
 
 /**
  * fxTwitter's address for a tweet or a profile (`path`). A page of a Dirac
- * server, or a browser tab of the desktop app, connects to its own server
- * only: it asks its server, which asks fxTwitter.
+ * server connects to its own server only: it asks its server, which asks
+ * fxTwitter.
  */
 export function fxTwitterApiUrl(path: string): string {
-  return serverHostAvailable()
+  return otherSitesFetchedBy() === 'server'
     ? `${SERVER_BASE}/tweets/api${path}`
     : `https://api.fxtwitter.com${path}`;
 }
 
 /**
  * Where the page loads a tweet's picture or video from: the address itself,
- * or on a page of a Dirac server its server's copy of it, and nothing for an
- * address its server does not fetch.
+ * or on a page of a Dirac server its server's copy of one on the hosts
+ * fxTwitter names for them. Anything else the page loads from where it is,
+ * as the desktop window and the web app do.
  */
 export function tweetMediaUrl(url: string): string {
-  if (!url || !serverHostAvailable()) return url;
+  if (!url || otherSitesFetchedBy() !== 'server') return url;
   try {
     const u = new URL(url);
     if (u.protocol === 'https:' && !u.port && TWEET_MEDIA_HOSTS.has(u.hostname)) {
@@ -152,7 +154,7 @@ export function tweetMediaUrl(url: string): string {
   } catch {
     // not an address
   }
-  return '';
+  return url;
 }
 
 export function getTwitterStatusApiUrl(url: string, targetLang?: string): string | null {
@@ -190,14 +192,12 @@ export function getPreviewUrl(url: string): string {
 }
 
 /**
- * What a page of a Dirac server, or a browser tab of the desktop app, says of
- * where a link to an X post goes, beside what the homeserver does: null
- * anywhere else.
+ * What a page of a Dirac server says of where a link to an X post goes,
+ * beside what the homeserver does: null anywhere else.
  */
 export function fxTwitterAskerNote(): string | null {
-  if (!serverHostAvailable()) return null;
-  const asker = desktopTabHost() ? 'the Dirac app' : 'your Dirac server';
-  return `For links to X (Twitter), ${asker} asks FxTwitter for the post and its pictures and video instead, and tells it your language for translations.`;
+  if (otherSitesFetchedBy() !== 'server') return null;
+  return `For links to X (Twitter), your Dirac server asks FxTwitter for the post and its pictures and video instead, and tells it your language for translations.`;
 }
 
 /** Copies of one lookup at fxTwitter, shared by every card that shows it. */

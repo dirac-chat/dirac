@@ -89,16 +89,10 @@ export const hostGuardConfig = {
 };
 
 /**
- * Where the guard is broken today, by file, with how many times: each is to
- * move behind app/host/ways.ts as its view is made to work the same, and none
- * may be added.
+ * Where the guard is broken, by file, with how many times. Nothing is: every
+ * host test is behind app/host/ways.ts, and none may be added here.
  */
-export const KNOWN = {
-  // Link previews: the link preview agent's branch reworks how previews
-  // reach YouTube and FxTwitter, and brings these under the guard.
-  'src/app/components/url-preview/UrlPreviewCard.tsx': 5,
-  'src/app/components/url-preview/twitterUrl.ts': 4,
-};
+export const KNOWN = {};
 
 let cachedLinter;
 const linter = () => {

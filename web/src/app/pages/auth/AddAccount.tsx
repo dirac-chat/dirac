@@ -52,6 +52,7 @@ import { Register } from './register';
 import { ResetPassword } from './reset-password';
 import { ServerInfoLoader } from './ServerInfoLoader';
 import { ServerPicker } from './ServerPicker';
+import { KeptFieldsScope } from './keptFields';
 import { setOverlayBackHandler } from '../client/androidBack';
 import * as css from './styles.css';
 
@@ -466,17 +467,19 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
       <AuthFlowProvider value={flow}>
         <AuthServerProvider value={server}>
           <ServerPendingProvider value={edited}>
-            <ServerInfoLoader key={generation} lookup={lookup}>
-              {ssoToken && (
-                <TokenLogin
-                  key={ssoToken.departure}
-                  token={ssoToken.token}
-                  ssoAttempt={ssoToken.departure}
-                  slot={ssoToken.slot}
-                />
-              )}
-              {page}
-            </ServerInfoLoader>
+            <KeptFieldsScope key={`${generation}:${view}`}>
+              <ServerInfoLoader key={generation} lookup={lookup}>
+                {ssoToken && (
+                  <TokenLogin
+                    key={ssoToken.departure}
+                    token={ssoToken.token}
+                    ssoAttempt={ssoToken.departure}
+                    slot={ssoToken.slot}
+                  />
+                )}
+                {page}
+              </ServerInfoLoader>
+            </KeptFieldsScope>
           </ServerPendingProvider>
         </AuthServerProvider>
       </AuthFlowProvider>

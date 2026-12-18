@@ -47,7 +47,10 @@ export function policy(host, page, { mode, socket } = {}) {
   if (host === 'window' && page !== 'app') return policy(host, 'app');
   if (!base) throw new Error(`no page ${page}`);
   const result = new Map();
-  const entries = differencesFor(host, page, mode);
+  // What a host adds of its own is a second policy (`hostPolicy`).
+  const entries = differencesFor(host, page, mode).filter(
+    (entry) => host === 'window' || entry.hosts.includes('web'),
+  );
   // What a served page adds comes first, as `_headers` writes it.
   entries
     .filter((entry) => entry.directive && entry.sources && !(entry.directive in base))
@@ -69,11 +72,23 @@ export function policy(host, page, { mode, socket } = {}) {
   return result;
 }
 
-/** What a server adds for its call frame in `mode`, as a second policy. */
-export function callModePolicy(host, mode, socket) {
+/**
+ * What a host that serves the web build adds of its own beside it, as a
+ * second policy: the entries for `host` and `page` that the web client has
+ * not, in the call mode `mode` (`off`, `relayed`, `open`) or none.
+ */
+export function hostPolicy(host, page, mode, socket) {
   const result = new Map();
-  differencesFor(host, 'call', mode)
-    .filter((entry) => entry.mode !== undefined)
+  definition.differences
+    .filter(
+      (entry) =>
+        entry.hosts.includes(host) &&
+        !entry.hosts.includes('web') &&
+        entry.page === page &&
+        entry.mode === mode &&
+        entry.directive &&
+        entry.sources,
+    )
     .forEach((entry) => result.set(entry.directive, expand(entry.sources, socket)));
   return result;
 }

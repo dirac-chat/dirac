@@ -173,25 +173,29 @@ pub fn host_headers(host: Host) -> Vec<(HeaderName, HeaderValue)> {
         .collect()
 }
 
-/// The policy this host sends beside the web client's own with Element
-/// Call's frame (`path`), as its owner's call mode `frame` makes it, if any:
-/// with calls relayed, the frame's requests go through this server (which
-/// the frame's script holds it to); with calls off, it neither connects
-/// elsewhere nor uses WebRTC. `origin` is the server's, for its WebSocket.
-/// Every other page is sent the web client's policy alone.
-pub fn call_frame_policy(
+/// The policy this host sends beside the web client's own with `path`, as
+/// the definition names it, if any. A Dirac server's pages connect to the
+/// server alone, so that the browser never asks the homeserver: everything
+/// an account does goes through the server. Element Call's frame is as its
+/// owner's call mode `frame` makes it: with calls relayed, its requests go
+/// through this host (which the frame's script holds it to); with calls
+/// off, it neither connects elsewhere nor uses WebRTC; open, it reaches the
+/// call service itself. `origin` is the host's, for its WebSocket.
+pub fn host_policy(
     host: Host,
     origin: Option<&str>,
     path: &str,
     frame: CallFrame,
 ) -> Option<String> {
-    if !path.starts_with("/public/element-call/") {
-        return None;
-    }
-    let mode = match frame {
-        CallFrame::Off => "off",
-        CallFrame::Relayed => "relayed",
-        CallFrame::Open => return None,
+    let (page, mode) = if path.starts_with("/public/element-call/") {
+        let mode = match frame {
+            CallFrame::Off => "off",
+            CallFrame::Relayed => "relayed",
+            CallFrame::Open => "open",
+        };
+        ("call", Some(mode))
+    } else {
+        ("app", None)
     };
     let socket = origin.and_then(|origin| {
         origin
@@ -208,8 +212,11 @@ pub fn call_frame_policy(
         .iter()
         .filter(|entry| {
             entry.hosts.iter().any(|h| h == host.name())
-                && entry.page.as_deref() == Some("call")
-                && entry.mode.as_deref() == Some(mode)
+                // The web build's `_headers` already has what the web
+                // client is sent: a host adds only its own entries.
+                && !entry.hosts.iter().any(|h| h == "web")
+                && entry.page.as_deref() == Some(page)
+                && entry.mode.as_deref() == mode
         })
         .filter_map(|entry| {
             let sources = entry
@@ -563,44 +570,45 @@ mod tests {
 
     #[test]
     fn a_host_adds_only_what_the_definition_names() {
-        // The app's pages: the web client's own policy alone.
-        for host in [Host::Server, Host::DesktopTab] {
-            for frame in [CallFrame::Off, CallFrame::Relayed, CallFrame::Open] {
-                for path in ["/", "/index.html", "/home/", "/assets/index.js"] {
-                    assert_eq!(
-                        call_frame_policy(host, Some("https://dirac.example.org"), path, frame),
-                        None,
-                        "{host:?} {frame:?} {path}"
-                    );
-                }
+        // The app's pages: a server's connect to the server alone, so that the
+        // browser never asks the homeserver; the desktop app's tabs are sent
+        // the web client's policy alone, as its window is.
+        for frame in [CallFrame::Off, CallFrame::Relayed, CallFrame::Open] {
+            for path in ["/", "/index.html", "/home/", "/assets/index.js"] {
+                assert_eq!(
+                    host_policy(Host::Server, Some("https://dirac.example.org"), path, frame)
+                        .as_deref(),
+                    Some("connect-src 'self' blob: data: wss://dirac.example.org"),
+                    "{frame:?} {path}"
+                );
+                assert_eq!(
+                    host_policy(Host::DesktopTab, Some("http://dirac-a.localhost:1"), path, frame),
+                    None,
+                    "{frame:?} {path}"
+                );
             }
-            let names: Vec<String> = host_headers(host)
-                .into_iter()
-                .map(|(name, value)| format!("{name}: {}", value.to_str().unwrap()))
-                .collect();
-            assert_eq!(
-                names,
-                ["referrer-policy: same-origin", "x-dns-prefetch-control: off"]
-            );
+        }
+        for host in [Host::Server, Host::DesktopTab] {
+            assert!(host_headers(host).is_empty(), "{host:?}");
         }
         let call = "/public/element-call/index.html";
         // Calls off: the frame neither connects elsewhere nor uses WebRTC.
         assert_eq!(
-            call_frame_policy(Host::Server, Some("http://127.0.0.1:8787"), call, CallFrame::Off)
+            host_policy(Host::Server, Some("http://127.0.0.1:8787"), call, CallFrame::Off)
                 .as_deref(),
             Some("connect-src 'self' blob: data: ws://127.0.0.1:8787; webrtc 'block'")
         );
         // Relayed: the frame connects through the server, and may use WebRTC.
         for host in [Host::Server, Host::DesktopTab] {
             assert_eq!(
-                call_frame_policy(host, Some("https://dirac.example.org"), call, CallFrame::Relayed)
+                host_policy(host, Some("https://dirac.example.org"), call, CallFrame::Relayed)
                     .as_deref(),
                 Some("connect-src 'self' blob: data: wss://dirac.example.org")
             );
         }
         // Open: the frame reaches the call service and the SFU itself.
         assert_eq!(
-            call_frame_policy(Host::Server, None, call, CallFrame::Open),
+            host_policy(Host::Server, None, call, CallFrame::Open),
             None
         );
     }

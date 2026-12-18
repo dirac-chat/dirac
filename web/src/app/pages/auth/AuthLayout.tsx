@@ -31,6 +31,7 @@ import { tryDecodeURIComponent } from '../../utils/dom';
 import { AuthProxySetting } from './AuthProxySetting';
 import { DiracMark } from '../../components/dirac-mark';
 import { leaveAuthFlow, markAuthEntry } from './authHistory';
+import { KeptFieldsScope } from './keptFields';
 
 const currentAuthPath = (pathname: string): string => {
   if (matchPath(LOGIN_PATH, pathname)) {
@@ -161,7 +162,9 @@ export function AuthLayout() {
           <AuthServerProvider value={server}>
             <ServerLookupProvider value={attempt}>
               <ServerPendingProvider value={edited}>
-                <Outlet key={path} />
+                <KeptFieldsScope key={path}>
+                  <Outlet key={path} />
+                </KeptFieldsScope>
               </ServerPendingProvider>
             </ServerLookupProvider>
           </AuthServerProvider>

@@ -62,29 +62,50 @@ const partEncoding = (): PartEncoding =>
 /**
  * Hands a file to the backend in parts, in order. A file the user picked is
  * read from disk a part at a time, so a large one never sits in the page
- * whole. The first call starts the file, each later one names it, and every
- * call but the last says that more follows.
+ * whole. The first call starts the file, and says how large the whole is
+ * when more follows, so that the host holds it in one allocation of that
+ * size; each later call names it, and every call but the last says that
+ * more follows. When a part fails, `discard` is told the ID of the file
+ * begun, which the host still holds.
  */
 export const stageInParts = async (
   call: Invoke,
   file: Blob,
-  encoding: PartEncoding = RAW_PARTS
+  encoding: PartEncoding,
+  discard?: (id: string) => void
 ): Promise<FileRef> => {
   let id: string | undefined;
   let offset = 0;
-  do {
-    const end = Math.min(offset + encoding.size, file.size);
-    // eslint-disable-next-line no-await-in-loop
-    const data = await encoding.encode(file.slice(offset, end));
-    const headers: Record<string, string> = {};
-    if (id !== undefined) headers['Dirac-Stage-Id'] = id;
-    if (end < file.size) headers['Dirac-Stage-More'] = '1';
-    // eslint-disable-next-line no-await-in-loop
-    const ref: FileRef = await call<FileRef>(`${PLUGIN}|stage`, data, { headers });
-    id = ref.id;
-    offset = end;
-  } while (offset < file.size);
+  try {
+    do {
+      const end = Math.min(offset + encoding.size, file.size);
+      // eslint-disable-next-line no-await-in-loop
+      const data = await encoding.encode(file.slice(offset, end));
+      const headers: Record<string, string> = {};
+      if (id !== undefined) headers['Dirac-Stage-Id'] = id;
+      if (end < file.size) {
+        headers['Dirac-Stage-More'] = '1';
+        if (id === undefined) headers['Dirac-Stage-Size'] = String(file.size);
+      }
+      // eslint-disable-next-line no-await-in-loop
+      const ref: FileRef = await call<FileRef>(`${PLUGIN}|stage`, data, { headers });
+      id = ref.id;
+      offset = end;
+    } while (offset < file.size);
+  } catch (error) {
+    if (id !== undefined) discard?.(id);
+    throw error;
+  }
   return { id };
+};
+
+/**
+ * Drops a file handed to the backend of the desktop or mobile app that no
+ * command took, finished or not: one the page gave up on. A file a command
+ * took is gone already, and naming it does nothing.
+ */
+export const discardStaged = (call: Invoke, id: string): void => {
+  call(`${PLUGIN}|discard`, { id }).catch(() => undefined);
 };
 
 /**
@@ -105,7 +126,7 @@ export const stageFile = async (
       throw new Error(`${file.name} is no longer on the device: share it again`);
     }
   }
-  return stageInParts(call, file, encoding);
+  return stageInParts(call, file, encoding, (id) => discardStaged(call, id));
 };
 
 /**
@@ -114,6 +135,9 @@ export const stageFile = async (
  */
 export const stageNative = (file: Blob): Promise<FileRef> =>
   stageFile(invoke, file, partEncoding());
+
+/** Drops a file handed to the backend of the app that no command took. */
+export const discardNative = (ref: FileRef): void => discardStaged(invoke, ref.id);
 
 /** Whether the page runs in the desktop or mobile app. */
 export const nativeHostAvailable = (): boolean =>
@@ -496,6 +520,11 @@ export class TauriTransport implements Transport {
   // eslint-disable-next-line class-methods-use-this
   stage(_account: string | undefined, file: Blob): Promise<FileRef> {
     return stageNative(file);
+  }
+
+  // eslint-disable-next-line class-methods-use-this
+  discard(_account: string | undefined, file: FileRef): void {
+    discardNative(file);
   }
 
   /**
