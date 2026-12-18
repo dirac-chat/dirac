@@ -581,6 +581,18 @@ export const ImageContent = as<'div', ImageContentProps>(
         // What is shown meanwhile, at once: the original, decoded already,
         // or the reduced copy made for a smaller tile.
         const make = async (): Promise<ImageContentResolvedSrc | undefined> => {
+          // Made meanwhile for these bytes (the tile mounted again).
+          const made = inlinePreviews.get(cached);
+          if (made && made !== known && made.cacheKey === previewCacheKey) {
+            return {
+              blob: made.blob,
+              bytes: made.blob.size,
+              cacheKey: made.cacheKey,
+              originalCacheKey,
+              downscaled: true,
+              preview: previewShapes.get(made.blob),
+            };
+          }
           const reduced = await downscaleInlineImage(display, {
             sourceKind: preferredSource.kind,
             knownAnimated: originalImageIsAnimated,
@@ -847,13 +859,14 @@ export const ImageContent = as<'div', ImageContentProps>(
     useEffect(() => {
       if (!reduction) return undefined;
       let live = true;
-      const cancel = queueReduction(async () => {
+      // Made also once the tile is gone (the room was left before its turn):
+      // the picture then shows reduced at once the next time.
+      queueReduction(async () => {
         const data = await reduction.make();
         if (live && data) setReducedShown({ reduction, data });
       });
       return () => {
         live = false;
-        cancel();
       };
     }, [reduction]);
     if (
