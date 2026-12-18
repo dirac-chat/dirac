@@ -151,23 +151,12 @@ pub(crate) struct ReadHere {
     room_id: OwnedRoomId,
     id: u64,
     taken: bool,
-    /// Reads made for the same act, which stand or go with it.
-    with: Vec<ReadHere>,
 }
 
 impl ReadHere {
     /// The homeserver has the read, or one that reads more.
     pub fn taken(mut self) {
         self.taken = true;
-        for read in &mut self.with {
-            read.taken = true;
-        }
-    }
-
-    /// One read of the two, standing or going with the other.
-    pub fn with(mut self, other: ReadHere) -> ReadHere {
-        self.with.push(other);
-        self
     }
 }
 
@@ -325,7 +314,6 @@ impl Book {
             room_id: room_id.to_owned(),
             id,
             taken: false,
-            with: Vec::new(),
         }
     }
 }

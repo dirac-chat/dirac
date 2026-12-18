@@ -194,25 +194,18 @@ impl Active {
             false => Some(self.book.get(&room, &self.rules()).await.notifying),
         };
         let threads = notifying.as_deref().map(Vec::as_slice);
-        // Up to what is held first; further back only where nothing of the
-        // room's own timeline is, and read up to that too once it is found.
+        // Up to what is held, where it holds the room's own timeline;
+        // further back otherwise. What stands for that timeline among the
+        // events held then (a reaction to a thread reply) is no place to read
+        // up to: a read there would read the reply, which is not held.
         let (held, found_main) = held_read_target(&room, threads).await;
-        let first = match &held {
+        let target = match found_main {
+            true => held,
+            false => read_target(&room, threads).await,
+        };
+        let here = match &target {
             Some(target) => Some(self.book.read_here(&room, Scope::All, target, None).await),
             None => None,
-        };
-        let (target, here) = match found_main {
-            true => (held, first),
-            false => {
-                let target = read_target(&room, threads).await;
-                let here = match &target {
-                    Some(target) if Some(target) != held.as_ref() => {
-                        Some(self.book.read_here(&room, Scope::All, target, None).await)
-                    }
-                    _ => None,
-                };
-                (target, here.into_iter().chain(first).reduce(ReadHere::with))
-            }
         };
         let room_id = params.room_id.clone();
         let here = (here, mark);
