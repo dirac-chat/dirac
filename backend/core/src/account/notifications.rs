@@ -2707,7 +2707,15 @@ mod tests {
                     .decrypt_event(&Raw::new(&event).unwrap().cast_unchecked(), None)
                     .await
                     .unwrap();
-                let notice = super::notice(&active, &room, &event).await.unwrap();
+                // Told once the homeserver answered, however long that
+                // takes here: the test is not about the patience.
+                let notice = crate::account::blocked_mentions::TEST_PATIENCE
+                    .scope(
+                        std::time::Duration::from_secs(30),
+                        super::notice(&active, &room, &event),
+                    )
+                    .await
+                    .unwrap();
                 if signed {
                     assert_eq!(notice.shield, None);
                     assert_eq!(notice.content["body"], body);
