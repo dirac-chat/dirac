@@ -187,8 +187,28 @@ export const daysInMonth = (month: number, year: number): number =>
 export const dateFor = (year: number, month: number, day: number, zone: TimeZone): number =>
   zonedWallTime(zone, year, month, day);
 
+/**
+ * The day keys of timestamps already asked about, by zone and timestamp: a
+ * timeline's rows compare the day of every message with the one before each
+ * time they are built. The device's own zone is keyed by its offset at the
+ * timestamp, so that a change of the system's zone asks again.
+ */
+const knownDayKeys = new Map<string, string>();
+const KNOWN_DAY_KEYS_MAX = 20_000;
+
+const knownDayKey = (ts: number, zone: TimeZone): string => {
+  const key = `${zone ?? `local${new Date(ts).getTimezoneOffset()}`} ${ts}`;
+  let day = knownDayKeys.get(key);
+  if (day === undefined) {
+    day = dayKey(ts, zone);
+    if (knownDayKeys.size >= KNOWN_DAY_KEYS_MAX) knownDayKeys.clear();
+    knownDayKeys.set(key, day);
+  }
+  return day;
+};
+
 export const inSameDay = (ts1: number, ts2: number, zone: TimeZone): boolean =>
-  dayKey(ts1, zone) === dayKey(ts2, zone);
+  knownDayKey(ts1, zone) === knownDayKey(ts2, zone);
 
 /**
  * A timestamp as a `datetime-local` input shows it (`YYYY-MM-DDTHH:mm`), the
