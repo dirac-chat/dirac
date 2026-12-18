@@ -5,9 +5,13 @@
 //! `Dirac-Stage-Id` header, and every request but the last carries
 //! `Dirac-Stage-More: 1`. The parts go to a file on disk, readable by the
 //! server alone, which the backend reads and deletes when a command takes
-//! it. A file whose request a browser gives up is deleted at once. One that
-//! no further part came for within a day, or no command took, as of a tab
-//! closed in between, is deleted then ([`Server::forget_left_files`]).
+//! it. The first request of a file sent in parts may say its whole size in
+//! `Dirac-Stage-Size`, so that one too large is refused before its parts
+//! come. A file whose request a browser gives up is deleted at once, and so
+//! is one the page gives up on, begun or whole, which it names to
+//! `/_dirac/discard` ([`discard`]). One that no further part came for within
+//! a day, or no command took, as of a tab closed in between, is deleted then
+//! ([`Server::forget_left_files`]).
 
 use std::{
     collections::HashMap,
@@ -18,7 +22,7 @@ use std::{
 
 use axum::{
     Extension,
-    body::Body,
+    body::{Body, Bytes},
     extract::{Request, State},
     http::{Response, StatusCode, header},
 };
@@ -66,6 +70,9 @@ impl Drop for Unfinished {
 pub struct Staging {
     dir: PathBuf,
     partial: Mutex<HashMap<String, Partial>>,
+    /// The session that sent each whole file no command took yet, and when:
+    /// it alone may drop it.
+    whole: Mutex<HashMap<String, (String, Instant)>>,
 }
 
 impl Staging {
@@ -77,6 +84,7 @@ impl Staging {
         Ok(Self {
             dir,
             partial: Mutex::new(HashMap::new()),
+            whole: Mutex::new(HashMap::new()),
         })
     }
 
@@ -85,6 +93,27 @@ impl Staging {
     fn forget_older_than(&self, age: Duration) {
         let mut partial = self.partial.lock().unwrap();
         partial.retain(|_, file| file.at.elapsed() < age);
+        drop(partial);
+        let mut whole = self.whole.lock().unwrap();
+        whole.retain(|_, (_, at)| at.elapsed() < age);
+    }
+
+    /// Drops the file `id` that `owner` began or sent whole, if it did:
+    /// whether a whole one is still the host's to delete.
+    fn drop_file(&self, owner: &str, id: &str) -> bool {
+        {
+            let mut partial = self.partial.lock().unwrap();
+            if partial.get(id).is_some_and(|p| p.owner == owner) {
+                // Deleted from the disk as it is dropped.
+                partial.remove(id);
+                return false;
+            }
+        }
+        let mut whole = self.whole.lock().unwrap();
+        match whole.get(id) {
+            Some((by, _)) if by == owner => whole.remove(id).is_some(),
+            _ => false,
+        }
     }
 }
 
@@ -131,7 +160,7 @@ pub(crate) async fn route(
     Extension(Session(token)): Extension<Session>,
     request: Request,
 ) -> Response<Body> {
-    let (id, more) = {
+    let (id, more, whole_size) = {
         let header = |name: &str| {
             request
                 .headers()
@@ -142,8 +171,12 @@ pub(crate) async fn route(
         (
             header("dirac-stage-id"),
             header("dirac-stage-more").is_some_and(|v| v == "1"),
+            header("dirac-stage-size").and_then(|v| v.parse::<u64>().ok()),
         )
     };
+    if whole_size.is_some_and(|size| size > MAX_FILE) {
+        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "the file is larger than 8 GiB");
+    }
     let owner = Auth::session_key(&token);
     let staging = &server.stage;
     let (id, staged, mut size, append) = match id {
@@ -229,12 +262,41 @@ pub(crate) async fn route(
         tracing::debug!(%id, size, "staged a file");
         // The backend reads it when a command takes it, and deletes it then.
         server.host.put_copy(id.clone(), staged.whole());
+        staging
+            .whole
+            .lock()
+            .unwrap()
+            .insert(id.clone(), (owner, Instant::now()));
     }
     answer(
         StatusCode::OK,
         serde_json::json!({ "id": id }).to_string(),
         true,
     )
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct Discard {
+    id: String,
+}
+
+/// Drops a file this browser's page began or sent and gave up on, which no
+/// command took: the user withdrew what it was for, or staging or the
+/// command failed. A file a command took is gone already, and one of
+/// another browser is not this one's to drop: naming either does nothing.
+pub(crate) async fn discard(
+    State(server): State<Arc<Server>>,
+    Extension(Session(token)): Extension<Session>,
+    body: Bytes,
+) -> StatusCode {
+    let Ok(Discard { id }) = serde_json::from_slice(&body) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    if server.stage.drop_file(&Auth::session_key(&token), &id) {
+        tracing::debug!(%id, "dropped a staged file the page gave up on");
+        server.host.discard_file(&id);
+    }
+    StatusCode::NO_CONTENT
 }
 
 #[cfg(test)]
@@ -294,6 +356,41 @@ mod tests {
         assert!(!dir.join("waiting").exists());
         // A whole one stays for the command that takes it.
         assert!(file("whole").whole().exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_page_drops_only_its_own_files() {
+        let dir = std::env::temp_dir().join(format!("dirac-drop-{}", std::process::id()));
+        let staging = Staging::new(dir.clone()).unwrap();
+        let begun = dir.join("begun");
+        std::fs::write(&begun, b"part").unwrap();
+        let partial = Partial {
+            owner: "mine".to_owned(),
+            file: Unfinished(begun.clone()),
+            size: 4,
+            at: Instant::now(),
+        };
+        staging
+            .partial
+            .lock()
+            .unwrap()
+            .insert("begun".to_owned(), partial);
+        staging
+            .whole
+            .lock()
+            .unwrap()
+            .insert("whole".to_owned(), ("mine".to_owned(), Instant::now()));
+        // Another browser's page names them: nothing happens.
+        assert!(!staging.drop_file("theirs", "begun"));
+        assert!(!staging.drop_file("theirs", "whole"));
+        assert!(begun.exists());
+        // Its own page: a begun file leaves the disk, a whole one the host.
+        assert!(!staging.drop_file("mine", "begun"));
+        assert!(!begun.exists());
+        assert!(staging.drop_file("mine", "whole"));
+        assert!(!staging.drop_file("mine", "whole"));
+        assert!(!staging.drop_file("mine", "never staged"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

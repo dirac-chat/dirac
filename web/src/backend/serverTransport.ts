@@ -257,7 +257,28 @@ export class ServerTransport implements Transport {
       if (!response.ok) throw new Error(await response.text());
       return (await response.json()) as T;
     };
-    return stageInParts(call as Parameters<typeof stageInParts>[0], file, RAW_PARTS);
+    return stageInParts(call as Parameters<typeof stageInParts>[0], file, RAW_PARTS, (id) =>
+      this.discardStaged(id)
+    );
+  }
+
+  discard(_account: string | undefined, file: FileRef): void {
+    this.discardStaged(file.id);
+  }
+
+  /**
+   * Drops a file handed to the server that no command took, finished or
+   * not: one the page gave up on. A file a command took is gone already,
+   * and naming it does nothing.
+   */
+  private discardStaged(id: string): void {
+    const fetchImpl = this.options.fetchImpl ?? fetch;
+    fetchImpl(`${SERVER_BASE}/discard`, {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+    }).catch(() => undefined);
   }
 
   close(): void {
