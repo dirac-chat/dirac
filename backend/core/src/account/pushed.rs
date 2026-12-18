@@ -3487,6 +3487,28 @@ mod tests {
         (retry.await.unwrap(), clear)
     }
 
+    /// A push given time enough, with nobody to confirm what it takes down:
+    /// it sends the take-down, and is still waiting for its confirmation
+    /// afterwards, so the push stays owed. It is let go then. Returns the
+    /// take-down.
+    async fn owed_after_take_down(
+        clears: &mut tokio::sync::broadcast::Receiver<ReadElsewhere>,
+        push: impl Future<Output = ()> + Send + 'static,
+    ) -> ReadElsewhere {
+        let pushing = tokio::spawn(push);
+        let clear = tokio::time::timeout(Duration::from_secs(30), clears.recv())
+            .await
+            .expect("the take-down went out")
+            .expect("the take-down went out");
+        assert!(
+            !pushing.is_finished(),
+            "settled with nobody to confirm the take-down"
+        );
+        pushing.abort();
+        let _ = pushing.await;
+        clear
+    }
+
     /// A deletion the notification client found is not lost with its push:
     /// if it cannot be written down, the push fails and comes again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3538,16 +3560,15 @@ mod tests {
             unread: None,
             high_priority: false,
         };
-        let outcome = active
-            .handle_push(&push, Instant::now() + Duration::from_millis(250))
-            .await;
-        assert!(
-            matches!(outcome, PushOutcome::Failed(_)),
-            "retired with nobody to take the notification down: {outcome:?}"
-        );
-        let clear = clears
-            .try_recv()
-            .unwrap_or_else(|_| panic!("the take-down went out ({outcome:?})"));
+        let clear = owed_after_take_down(&mut clears, {
+            let (active, push) = (active.clone(), push.clone());
+            async move {
+                active
+                    .handle_push(&push, Instant::now() + Duration::from_secs(60))
+                    .await;
+            }
+        })
+        .await;
         assert_eq!(clear.event_id.as_deref(), Some("$told-before"));
         assert_eq!(clear.room_id.as_deref(), Some("!left:example.org"));
 
@@ -3684,19 +3705,20 @@ mod tests {
         // to be seen. What was told of it goes, and only once a notifier
         // confirmed that is nothing owed: a take-down nobody heard leaves
         // the push owed, and the next retry takes it down again.
-        let outcome = active
-            .told_already(
-                &ids[0],
-                &room_id.to_owned(),
-                &active.pushes.order.admit(None),
-                Instant::now() + Duration::from_millis(250),
-            )
-            .await;
-        assert!(
-            matches!(outcome, Some(PushOutcome::Failed(_))),
-            "settled with nobody to confirm the take-down: {outcome:?}"
-        );
-        let clear = clears.try_recv().expect("the take-down went out");
+        let clear = owed_after_take_down(&mut clears, {
+            let (active, id) = (active.clone(), ids[0].clone());
+            async move {
+                active
+                    .told_already(
+                        &id,
+                        &room_id.to_owned(),
+                        &active.pushes.order.admit(None),
+                        Instant::now() + Duration::from_secs(60),
+                    )
+                    .await;
+            }
+        })
+        .await;
         assert_eq!(clear.event_id.as_deref(), Some("$gone"));
         assert!(
             active.told.lock().unwrap().sent("$gone").is_some(),
@@ -4446,26 +4468,25 @@ mod tests {
             })]))
             .await
             .unwrap();
-        let outcome = active
-            .told_already(
-                &event_id!("$edit").to_owned(),
-                &room_id!("!push:example.org").to_owned(),
-                &active.pushes.order.admit(None),
-                Instant::now() + Duration::from_millis(250),
-            )
-            .await;
+        // Nobody acknowledges the take-down here: the push stays owed.
+        let clear = owed_after_take_down(&mut clears, {
+            let active = active.clone();
+            async move {
+                active
+                    .told_already(
+                        &event_id!("$edit").to_owned(),
+                        &room_id!("!push:example.org").to_owned(),
+                        &active.pushes.order.admit(None),
+                        Instant::now() + Duration::from_secs(60),
+                    )
+                    .await;
+            }
+        })
+        .await;
         assert!(
             feed.try_recv().is_err(),
             "the edit of a deleted message was told again"
         );
-        // Nobody acknowledges the take-down here: the push stays owed.
-        assert!(
-            matches!(&outcome, Some(PushOutcome::Failed(e)) if e.code == ErrorCode::Cancelled),
-            "{outcome:?}"
-        );
-        let clear = clears
-            .try_recv()
-            .expect("the edit's notification was taken down");
         assert_eq!(clear.event_id.as_deref(), Some("$edit"));
         account.shutdown().await;
         drop((account, active, cache, handles));
