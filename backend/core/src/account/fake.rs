@@ -147,3 +147,44 @@ pub(crate) fn basics(received: &Received) -> Option<(u16, Value)> {
         _ => return None,
     })
 }
+
+/// `server.sync_joined_room(client, room_id)`, without the spin that the
+/// mocked homeserver's scoped mocks may fall into (`Scoped`): its sync mock
+/// is dropped in there, with the task's cooperative budget turned off.
+pub(crate) async fn sync_joined_room(
+    server: &matrix_sdk::test_utils::mocks::MatrixMockServer,
+    client: &matrix_sdk::Client,
+    room_id: impl Into<matrix_sdk::ruma::OwnedRoomId>,
+) -> matrix_sdk::Room {
+    tokio::task::unconstrained(server.sync_joined_room(client, room_id)).await
+}
+
+/// A scoped mock of the mocked homeserver (`mount_as_scoped`), dropped on a
+/// thread of its own. wiremock takes it down by blocking, with an executor
+/// of its own, on a Tokio lock; inside a Tokio task that has used up its
+/// cooperative budget, that lock is refused and its waker woken at once, so
+/// the drop polls it again and again, forever. Outside the runtime there is
+/// no budget to run out of.
+pub(crate) struct Scoped<T: Send + 'static>(Option<T>);
+
+impl<T: Send + 'static> Scoped<T> {
+    pub(crate) fn new(guard: T) -> Self {
+        Self(Some(guard))
+    }
+}
+
+impl<T: Send + 'static> Drop for Scoped<T> {
+    fn drop(&mut self) {
+        let Some(guard) = self.0.take() else {
+            return;
+        };
+        let dropped = std::thread::spawn(move || drop(guard)).join();
+        // A mock not asked as expected fails the test, as it would have
+        // inline; not again while the test is failing already.
+        if let Err(panic) = dropped
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}

@@ -5105,20 +5105,22 @@ mod tests {
         let room = client.get_room(&room_id).expect("the room");
 
         // First load completes the member list with only the viewer joined.
-        let guard = server
-            .mock_get_members()
-            .expect_any_access_token()
-            .ok(vec![
-                Raw::new(&member(me.as_str(), "$me", "join"))
-                    .unwrap()
-                    .cast_unchecked(),
-                Raw::new(&member(bob.as_str(), "$bob-invite", "invite"))
-                    .unwrap()
-                    .cast_unchecked(),
-            ])
-            .expect(1)
-            .mount_as_scoped()
-            .await;
+        let guard = crate::account::fake::Scoped::new(
+            server
+                .mock_get_members()
+                .expect_any_access_token()
+                .ok(vec![
+                    Raw::new(&member(me.as_str(), "$me", "join"))
+                        .unwrap()
+                        .cast_unchecked(),
+                    Raw::new(&member(bob.as_str(), "$bob-invite", "invite"))
+                        .unwrap()
+                        .cast_unchecked(),
+                ])
+                .expect(1)
+                .mount_as_scoped()
+                .await,
+        );
         let presence = Presence::default();
         assert_eq!(sync_roster(&room, &presence).await, vec![me.clone()]);
         assert!(room.are_members_synced());
@@ -5145,20 +5147,22 @@ mod tests {
         assert_eq!(roster(&room, &presence).await, vec![me.clone()]);
 
         // Rereading through `sync_roster` loads the full list and includes Bob.
-        let _guard = server
-            .mock_get_members()
-            .expect_any_access_token()
-            .ok(vec![
-                Raw::new(&member(me.as_str(), "$me", "join"))
-                    .unwrap()
-                    .cast_unchecked(),
-                Raw::new(&member(bob.as_str(), "$bob-join", "join"))
-                    .unwrap()
-                    .cast_unchecked(),
-            ])
-            .expect(1)
-            .mount_as_scoped()
-            .await;
+        let _guard = crate::account::fake::Scoped::new(
+            server
+                .mock_get_members()
+                .expect_any_access_token()
+                .ok(vec![
+                    Raw::new(&member(me.as_str(), "$me", "join"))
+                        .unwrap()
+                        .cast_unchecked(),
+                    Raw::new(&member(bob.as_str(), "$bob-join", "join"))
+                        .unwrap()
+                        .cast_unchecked(),
+                ])
+                .expect(1)
+                .mount_as_scoped()
+                .await,
+        );
         let after = sync_roster(&room, &presence).await;
         assert!(
             after.contains(&me) && after.contains(&bob.to_owned()),

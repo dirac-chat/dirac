@@ -853,7 +853,7 @@ mod upgrade_tests {
             .build()
             .await;
         let old = room_id!("!old:example.org");
-        server.sync_joined_room(&client, old).await;
+        crate::account::fake::sync_joined_room(&server, &client, old).await;
 
         // A plain room upgraded while it stays plain: its replacement is free.
         let first = room_id!("!first:example.org");

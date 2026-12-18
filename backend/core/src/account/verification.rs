@@ -2773,7 +2773,7 @@ mod tests {
             .build()
             .await;
         let dm = room_id!("!dm:example.org");
-        server.sync_joined_room(&client, dm).await;
+        crate::account::fake::sync_joined_room(&server, &client, dm).await;
         let answer = |event_id: &str| -> Raw<AnyTimelineEvent> {
             serde_json::from_value(json!({
                 "type": "m.key.verification.ready",

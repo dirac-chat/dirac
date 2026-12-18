@@ -4246,7 +4246,8 @@ mod tests {
             let mut rooms = Vec::new();
             for i in 0..count {
                 let room_id = OwnedRoomId::try_from(format!("!room{i}:example.org")).unwrap();
-                rooms.push(server.sync_joined_room(&client, &room_id).await);
+                let room = crate::account::fake::sync_joined_room(&server, &client, &room_id).await;
+                rooms.push(room);
             }
             Rooms {
                 _server: server,

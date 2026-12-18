@@ -502,7 +502,7 @@ mod tests {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
         let room_id = room_id!("!room:example.org");
-        let room = server.sync_joined_room(&client, room_id).await;
+        let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
         let mut room_updates = client.room_info_notable_update_receiver();
         client
             .latest_events()
@@ -594,7 +594,7 @@ mod tests {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
         let room_id = room_id!("!room:example.org");
-        let room = server.sync_joined_room(&client, room_id).await;
+        let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
         let mut room_updates = client.room_info_notable_update_receiver();
         client
             .latest_events()

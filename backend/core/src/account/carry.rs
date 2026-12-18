@@ -1254,12 +1254,11 @@ mod tests {
             .verify()
             .await
             .unwrap();
-        server
-            .mock_sync()
-            .ok_and_run(&signed, |builder| {
-                builder.add_change_device(me);
-            })
-            .await;
+        // Its scoped sync mock dropped without the budget (`fake::Scoped`).
+        tokio::task::unconstrained(server.mock_sync().ok_and_run(&signed, |builder| {
+            builder.add_change_device(me);
+        }))
+        .await;
         assert_eq!(trust(&signed).await, (false, true));
         assert_eq!(verified_under_of(&signed).await.unwrap(), None);
     }

@@ -554,7 +554,7 @@ mod tests {
                 .build()
                 .await;
             let room_id = room_id!("!room:example.org");
-            let room = server.sync_joined_room(&client, room_id).await;
+            let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
             let held = vec![
                 message("$root", false),
                 message("$1", true),
@@ -856,7 +856,7 @@ mod tests {
             .build()
             .await;
         let room_id = room_id!("!room:example.org");
-        server.sync_joined_room(&client, room_id).await;
+        crate::account::fake::sync_joined_room(&server, &client, room_id).await;
         let summary = ThreadSummary {
             num_replies: 7,
             latest_reply: Some(event_id!("$latest").to_owned()),
