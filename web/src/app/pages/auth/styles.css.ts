@@ -1,51 +1,81 @@
-import { style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 
+const compact = 'screen and (max-width: 48rem)';
+
 export const AuthLayout = style({
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr)',
+  gridTemplateRows: '1fr auto 1fr',
+  gridTemplateAreas: '". ." "brand content" "footer footer"',
+  columnGap: toRem(64),
   minHeight: '100%',
-  backgroundColor: color.Background.Container,
-  color: color.Background.OnContainer,
-  padding: config.space.S400,
-  paddingRight: config.space.S200,
-  paddingBottom: 0,
-  position: 'relative',
-});
-
-export const AuthCard = style({
-  marginTop: '1vh',
-  maxWidth: toRem(460),
   width: '100%',
-  backgroundColor: color.Surface.Container,
-  color: color.Surface.OnContainer,
-  borderRadius: config.radii.R400,
-  boxShadow: config.shadow.E100,
-  border: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
-  overflow: 'hidden',
-});
-
-export const AuthHeader = style({
-  padding: `0 ${config.space.S400}`,
-  borderBottomWidth: config.borderWidth.B300,
-});
-
-export const AuthCardContent = style({
-  maxWidth: toRem(402),
-  width: '100%',
+  maxWidth: toRem(848),
   margin: 'auto',
-  padding: config.space.S400,
-  paddingTop: config.space.S700,
-  paddingBottom: toRem(44),
-  gap: toRem(44),
+  padding: toRem(32),
+  color: color.Surface.OnContainer,
+  '@media': {
+    [compact]: {
+      gridTemplateColumns: 'minmax(0, 1fr)',
+      gridTemplateRows: '1fr auto auto 1fr',
+      gridTemplateAreas: '"." "brand" "content" "footer"',
+      maxWidth: toRem(440),
+      padding: toRem(24),
+    },
+  },
 });
 
-/** The pages in the Add Account dialog, closer together than on their own. */
+export const AuthBrand = style({
+  gridArea: 'brand',
+  display: 'flex',
+  flexDirection: 'column',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: config.space.S300,
+  overflowWrap: 'anywhere',
+  '@media': {
+    [compact]: { flexDirection: 'row', gap: config.space.S100, paddingBottom: toRem(28) },
+  },
+});
+globalStyle(`${AuthBrand} svg`, {
+  '@media': { [compact]: { width: toRem(44), height: toRem(44) } },
+});
+
+export const AuthContent = style({
+  gridArea: 'content',
+  // Reserve the ordinary form's space before discovery supplies its fields.
+  // Extra providers and longer flows can still grow the scroll area.
+  minHeight: toRem(504),
+  selectors: {
+    '&[data-extended]': { minHeight: toRem(576) },
+  },
+  paddingLeft: toRem(64),
+  borderLeft: `1px solid ${color.Surface.ContainerLine}`,
+  minWidth: 0,
+  '@media': { [compact]: { paddingLeft: 0, borderLeft: 0 } },
+});
+
 export const AddAccountContent = style({
   width: '100%',
   padding: config.space.S400,
   paddingBottom: config.space.S700,
-  gap: config.space.S600,
+  gap: config.space.S400,
 });
 
 export const AuthFooter = style({
-  padding: config.space.S200,
+  gridArea: 'footer',
+  alignSelf: 'end',
+  paddingTop: toRem(32),
+});
+
+[AuthContent, AddAccountContent].forEach((area) => {
+  globalStyle(`${area} div:has(> input[id^="auth-"]):not(:focus-within)`, {
+    boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${color.Surface.OnContainer} 24%, transparent)`,
+  });
+  globalStyle(`${area} button[type="submit"]`, { scrollMarginBottom: config.space.S400 });
+  globalStyle(`${area} a:focus-visible`, {
+    outline: `2px solid ${color.Other.FocusRing}`,
+    outlineOffset: '2px',
+  });
 });

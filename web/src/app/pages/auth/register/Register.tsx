@@ -6,7 +6,7 @@ import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { PasswordRegisterForm } from './PasswordRegisterForm';
-import { OrDivider } from '../OrDivider';
+
 import { SSOLogin } from '../SSOLogin';
 import { BrowserSSOLogin } from '../login/BrowserSSOLogin';
 import { providerIconUrl } from '../login/Login';
@@ -53,16 +53,10 @@ export function Register() {
 
   if (!info.slidingSync) {
     return (
-      <Box direction="Column" gap="500">
-        {!authFlow.inDialog && (
-          <Text size="H2" priority="400">
-            Register
-          </Text>
-        )}
+      <Box direction="Column" gap="400">
         <Text style={{ color: color.Critical.Main }}>
           {`The homeserver "${server}" does not offer simplified sliding sync, which this app requires.`}
         </Text>
-        <span data-spacing-node />
       </Box>
     );
   }
@@ -82,12 +76,7 @@ export function Register() {
   ].filter((flow) => flow.length > 0);
 
   return (
-    <Box direction="Column" gap="500">
-      {!authFlow.inDialog && (
-        <Text size="H2" priority="400">
-          Register
-        </Text>
-      )}
+    <Box direction="Column" gap="400">
       {registration.status === 'disabled' && !sso && (
         <Text style={{ color: color.Critical.Main }} size="T300">
           Registration has been disabled on this homeserver.
@@ -103,65 +92,54 @@ export function Register() {
           Invalid Request! Failed to get any registration options.
         </Text>
       )}
-      {open && (
-        <>
-          {supportedFlows.length === 0 ? (
-            <Text style={{ color: color.Critical.Main }} size="T300">
-              This application does not support registration on this homeserver.
-            </Text>
-          ) : (
-            <PasswordRegisterForm
-              flows={supportedFlows}
-              params={registration.params}
-              defaultUsername={registerSearchParams.username}
-              defaultEmail={registerSearchParams.email}
-              defaultRegisterToken={registerSearchParams.token}
-            />
-          )}
-          <span data-spacing-node />
-          {sso && <OrDivider />}
-        </>
-      )}
-      {sso && backend.capabilities.includes('ssoLoopback') && (
-        <>
-          <BrowserSSOLogin
-            providers={sso.providers.length > 0 ? sso.providers : undefined}
-            action="register"
-            iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
-            saveScreenSpace={open}
+      {open &&
+        (supportedFlows.length === 0 ? (
+          <Text style={{ color: color.Critical.Main }} size="T300">
+            This application does not support registration on this homeserver.
+          </Text>
+        ) : (
+          <PasswordRegisterForm
+            flows={supportedFlows}
+            params={registration.params}
+            defaultUsername={registerSearchParams.username}
+            defaultEmail={registerSearchParams.email}
+            defaultRegisterToken={registerSearchParams.token}
           />
-          <span data-spacing-node />
-        </>
+        ))}
+      {sso && backend.capabilities.includes('ssoLoopback') && (
+        <BrowserSSOLogin
+          providers={sso.providers.length > 0 ? sso.providers : undefined}
+          action="register"
+          iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
+          saveScreenSpace={open}
+        />
       )}
       {/* Single sign-on that comes back to this page: never in a tab of the
           desktop app, whose address is its secret name (the app's backend
           signs on through the system's browser instead). */}
       {sso && !backend.capabilities.includes('ssoLoopback') && !desktopTabHost() && (
-        <>
-          <SSOLogin
-            providers={sso.providers.length > 0 ? sso.providers : undefined}
-            popup={authFlow.sso.popup}
-            ssoUrl={async (departure, idpId) => {
-              const attempt = await usablePendingAccount(backend, account, lookedUpServer);
-              const { url } = await backend.client.request(
-                'auth.ssoUrl',
-                {
-                  server: lookedUpServer,
-                  redirectUrl: authFlow.sso.returnUrl(lookedUpServer, departure, hashRouter),
-                  idpId,
-                  action: 'register',
-                },
-                attempt
-              );
-              return authFlow.sso.depart(departure, attempt, lookedUpServer) ? url : undefined;
-            }}
-            iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
-            saveScreenSpace={open}
-          />
-          <span data-spacing-node />
-        </>
+        <SSOLogin
+          providers={sso.providers.length > 0 ? sso.providers : undefined}
+          popup={authFlow.sso.popup}
+          ssoUrl={async (departure, idpId) => {
+            const attempt = await usablePendingAccount(backend, account, lookedUpServer);
+            const { url } = await backend.client.request(
+              'auth.ssoUrl',
+              {
+                server: lookedUpServer,
+                redirectUrl: authFlow.sso.returnUrl(lookedUpServer, departure, hashRouter),
+                idpId,
+                action: 'register',
+              },
+              attempt
+            );
+            return authFlow.sso.depart(departure, attempt, lookedUpServer) ? url : undefined;
+          }}
+          iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
+          saveScreenSpace={open}
+        />
       )}
-      <Text align="Center">
+      <Text size="T300" align="Center">
         Already have an account? <Link to={authFlow.loginPath(server)}>Login</Link>
       </Text>
       <TermsNotice />

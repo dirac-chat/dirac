@@ -237,13 +237,15 @@ export function PasswordRegisterForm({
     <>
       <Box as="form" onSubmit={handleSubmit} direction="Inherit" gap="400">
         <Box direction="Column" gap="100">
-          <Text as="label" size="L400" priority="300">
+          <Text as="label" htmlFor="auth-usernameInput" size="L400">
             Username
           </Text>
           <Input
             variant="Background"
             defaultValue={defaultUsername}
             name="usernameInput"
+            id="auth-usernameInput"
+            autoComplete="username"
             size="500"
             disabled={registerPending}
             outlined
@@ -263,13 +265,15 @@ export function PasswordRegisterForm({
           {(match, doMatch, passRef, confPassRef) => (
             <>
               <Box direction="Column" gap="100">
-                <Text as="label" size="L400" priority="300">
+                <Text as="label" htmlFor="auth-passwordInput" size="L400">
                   Password
                 </Text>
                 <PasswordInput
                   ref={passRef}
                   onChange={doMatch}
                   name="passwordInput"
+                  id="auth-passwordInput"
+                  autoComplete="new-password"
                   variant="Background"
                   size="500"
                   disabled={registerPending}
@@ -296,13 +300,15 @@ export function PasswordRegisterForm({
                 )}
               </Box>
               <Box direction="Column" gap="100">
-                <Text as="label" size="L400" priority="300">
+                <Text as="label" htmlFor="auth-confirmPasswordInput" size="L400">
                   Confirm Password
                 </Text>
                 <PasswordInput
                   ref={confPassRef}
                   onChange={doMatch}
                   name="confirmPasswordInput"
+                  id="auth-confirmPasswordInput"
+                  autoComplete="new-password"
                   variant="Background"
                   size="500"
                   style={{ color: match ? undefined : color.Critical.Main }}
@@ -316,13 +322,15 @@ export function PasswordRegisterForm({
         </ConfirmPasswordMatch>
         {hasStage(flows, TOKEN) && (
           <Box direction="Column" gap="100">
-            <Text as="label" size="L400" priority="300">
+            <Text as="label" htmlFor="auth-tokenInput" size="L400">
               {requiresStage(flows, TOKEN) ? 'Registration Token' : 'Registration Token (Optional)'}
             </Text>
             <Input
               variant="Background"
               defaultValue={defaultRegisterToken}
               name="tokenInput"
+              id="auth-tokenInput"
+              autoComplete="off"
               size="500"
               disabled={registerPending}
               required={requiresStage(flows, TOKEN)}
@@ -332,13 +340,15 @@ export function PasswordRegisterForm({
         )}
         {hasStage(flows, EMAIL) && (
           <Box direction="Column" gap="100">
-            <Text as="label" size="L400" priority="300">
+            <Text as="label" htmlFor="auth-emailInput" size="L400">
               {requiresStage(flows, EMAIL) ? 'Email' : 'Email (Optional)'}
             </Text>
             <Input
               variant="Background"
               defaultValue={defaultEmail}
               name="emailInput"
+              id="auth-emailInput"
+              autoComplete="email"
               type="email"
               size="500"
               disabled={registerPending}
@@ -380,7 +390,7 @@ export function PasswordRegisterForm({
           </Box>
         )}
         {generalFailure && <FieldError message={generalFailure} />}
-        <span data-spacing-node />
+
         <Button variant="Primary" size="500" type="submit" disabled={registerPending}>
           <Text as="span" size="B500">
             Register

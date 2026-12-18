@@ -8,7 +8,7 @@ import { PasswordLoginForm } from './PasswordLoginForm';
 import { SSOLogin } from '../SSOLogin';
 import { LoginTokenError, TokenLogin } from './TokenLogin';
 import { BrowserSSOLogin } from './BrowserSSOLogin';
-import { OrDivider } from '../OrDivider';
+
 import { QrLogin } from './QrLogin';
 import { useCanScan } from '../../../features/verification/qr';
 import { LoginPathSearchParams } from '../../paths';
@@ -71,95 +71,65 @@ export function Login() {
 
   if (!info.slidingSync) {
     return (
-      <Box direction="Column" gap="500">
-        {!flow.inDialog && (
-          <Text size="H2" priority="400">
-            Login
-          </Text>
-        )}
+      <Box direction="Column" gap="400">
         <Text style={{ color: color.Critical.Main }}>
           {`The homeserver "${server}" does not offer simplified sliding sync, which this app requires.`}
         </Text>
-        <span data-spacing-node />
       </Box>
     );
   }
 
   return (
-    <Box direction="Column" gap="500">
-      {!flow.inDialog && (
-        <Text size="H2" priority="400">
-          Login
-        </Text>
-      )}
+    <Box direction="Column" gap="400">
       {returned && <TokenLogin token={returned.token} ssoAttempt={returned.attempt} />}
       {refused && <LoginTokenError message={NOT_HERE} />}
       {info.passwordLogin && (
-        <>
-          <PasswordLoginForm
-            defaultUsername={loginSearchParams.username}
-            defaultEmail={loginSearchParams.email}
-          />
-          <span data-spacing-node />
-          {info.sso && <OrDivider />}
-        </>
+        <PasswordLoginForm
+          defaultUsername={loginSearchParams.username}
+          defaultEmail={loginSearchParams.email}
+        />
       )}
       {info.sso && backend.capabilities.includes('ssoLoopback') && (
-        <>
-          <BrowserSSOLogin
-            providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
-            iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
-            saveScreenSpace={info.passwordLogin}
-          />
-          <span data-spacing-node />
-        </>
+        <BrowserSSOLogin
+          providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
+          iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
+          saveScreenSpace={info.passwordLogin}
+        />
       )}
       {/* Single sign-on that comes back to this page: never in a tab of the
           desktop app, whose address is its secret name (the app's backend
           signs on through the system's browser instead). */}
       {info.sso && !backend.capabilities.includes('ssoLoopback') && !desktopTabHost() && (
-        <>
-          <SSOLogin
-            providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
-            popup={flow.sso.popup}
-            ssoUrl={async (departure, idpId) => {
-              // The login the token comes back for: never another, if this
-              // one is used or removed before the browser returns.
-              const attempt = await usablePendingAccount(backend, account, lookedUpServer);
-              const { url } = await backend.client.request(
-                'auth.ssoUrl',
-                {
-                  server: lookedUpServer,
-                  redirectUrl: flow.sso.returnUrl(lookedUpServer, departure, hashRouter),
-                  idpId,
-                },
-                attempt
-              );
-              return flow.sso.depart(departure, attempt, lookedUpServer) ? url : undefined;
-            }}
-            iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
-            saveScreenSpace={info.passwordLogin}
-          />
-          <span data-spacing-node />
-        </>
+        <SSOLogin
+          providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
+          popup={flow.sso.popup}
+          ssoUrl={async (departure, idpId) => {
+            // The login the token comes back for: never another, if this
+            // one is used or removed before the browser returns.
+            const attempt = await usablePendingAccount(backend, account, lookedUpServer);
+            const { url } = await backend.client.request(
+              'auth.ssoUrl',
+              {
+                server: lookedUpServer,
+                redirectUrl: flow.sso.returnUrl(lookedUpServer, departure, hashRouter),
+                idpId,
+              },
+              attempt
+            );
+            return flow.sso.depart(departure, attempt, lookedUpServer) ? url : undefined;
+          }}
+          iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
+          saveScreenSpace={info.passwordLogin}
+        />
       )}
-      {qrLogin && (
-        <>
-          {(info.passwordLogin || info.sso) && <OrDivider />}
-          <QrLogin support={qrLogin} canScan={scans} />
-          <span data-spacing-node />
-        </>
-      )}
+      {qrLogin && <QrLogin support={qrLogin} canScan={scans} />}
       {!info.passwordLogin && !info.sso && !qrLogin && (
-        <>
-          <Text style={{ color: color.Critical.Main }}>
-            {`This client does not support login on "${server}" homeserver. Password and SSO based login method not found.`}
-          </Text>
-          <span data-spacing-node />
-        </>
+        <Text style={{ color: color.Critical.Main }}>
+          {`This client does not support login on "${server}" homeserver. Password and SSO based login method not found.`}
+        </Text>
       )}
-      <Text align="Center">
-        Do not have an account? <Link to={flow.registerPath(server)}>Register</Link>
+      <Text size="T300" align="Center">
+        Need an account? <Link to={flow.registerPath(server)}>Register</Link>
       </Text>
       <TermsNotice />
     </Box>

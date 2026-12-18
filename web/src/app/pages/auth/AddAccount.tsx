@@ -15,6 +15,7 @@ import {
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import { NavigationType, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
+import { useAuthKeyboard } from './useAuthKeyboard';
 import { OverlayCenter } from '../../components/OverlayCenter';
 import { useAppBackend } from '../../components/BackendLoader';
 import { FullScreenView } from '../../components/FullScreenView';
@@ -241,6 +242,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
     if (attempt.current?.busy()) renew();
   }, [view, renew]);
 
+  const maxHeight = useAuthKeyboard();
   const defaultServer = clientDefaultServer(clientConfig);
   const asked = addAccountServer(location.search);
   let server = asked !== undefined ? normalizeServer(asked) : defaultServer;
@@ -406,6 +408,10 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
     [backend, leave]
   );
 
+  const pendingSlot = useCallback(
+    () => (attempt.current ?? new AddAccountAttempt(backend)).slot(),
+    [backend]
+  );
   const flow: AuthFlow = useMemo(
     () => ({
       loginPath: (to, fill) => getAddAccountViewPath(location, 'login', to, fill),
@@ -416,13 +422,13 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
         depart: (departure, slot, to) => attempt.current?.depart(departure, to, slot) ?? false,
         popup: true,
       },
-      pendingSlot: () => (attempt.current ?? new AddAccountAttempt(backend)).slot(),
+      pendingSlot,
       inDialog: true,
       openAccount,
     }),
     // A new attempt is a new flow: the pages start again on its slot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [location, openAccount, backend, generation]
+    [location, openAccount, pendingSlot, generation]
   );
 
   if (stale) return null;
@@ -446,21 +452,17 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
             : 'The accounts you have stay signed in.'}
         </Text>
         {failure && <AddAccountFailure message={failure} />}
-        <Box direction="Column" gap="100">
-          <Text as="label" size="L400" priority="300">
-            Homeserver
-          </Text>
-          <ServerPicker
-            server={server}
-            serverList={clientConfig.homeserverList ?? []}
-            allowCustomServer={clientConfig.allowCustomHomeservers}
-            onServerChange={selectServer}
-          />
-        </Box>
+
+        <ServerPicker
+          server={server}
+          serverList={clientConfig.homeserverList ?? []}
+          allowCustomServer={clientConfig.allowCustomHomeservers}
+          onServerChange={selectServer}
+        />
       </Box>
       <AuthFlowProvider value={flow}>
         <AuthServerProvider value={server}>
-          <ServerInfoLoader key={`${server} ${lookup} ${generation}`}>
+          <ServerInfoLoader key={generation} lookup={lookup}>
             {ssoToken && (
               <TokenLogin
                 key={ssoToken.departure}
@@ -488,7 +490,7 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
           </IconButton>
         </Box>
       </Header>
-      <Scroll size="300" hideTrack>
+      <Scroll style={{ maxHeight }} size="300" hideTrack>
         {body}
       </Scroll>
     </Box>

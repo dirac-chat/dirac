@@ -80,6 +80,20 @@ if (!lookup) {
   accounts.set('pending:slot', { account: 'pending:slot', phase: 'pending' } as AccountSummary);
 }
 
+function RefreshLookup() {
+  const [revision, setLookup] = React.useState(0);
+  return (
+    <>
+      <button type="button" onClick={() => setLookup(revision + 1)}>
+        Look up again
+      </button>
+      <ServerInfoLoader lookup={revision}>
+        <PasswordLoginForm />
+      </ServerInfoLoader>
+    </>
+  );
+}
+
 const backend = {
   accounts: {
     get: (account: string) => accounts.get(account),
@@ -104,6 +118,10 @@ const backend = {
         return { account: 'pending:slot' };
       }
       if (method === 'auth.discover') {
+        if (view === 'refresh') {
+          if (api.sent.length === 2) throw new Error('Lookup failed');
+          return info;
+        }
         // Limited the first time, as Continuwuity limits it, with no time given.
         if (api.sent.filter((sent) => sent === 'auth.discover').length === 1) {
           throw new BackendError({
@@ -144,13 +162,14 @@ createRoot(document.getElementById('root') as HTMLElement).render(
     <AuthServerProvider value="example.org">
       <AppBackendProvider value={backend}>
         <ScreenSizeProvider value={ScreenSize.Desktop}>
-          <MemoryRouter>
+          <MemoryRouter initialEntries={[view === 'refresh' ? '/refresh' : '/']}>
             {lookup ? (
               <ServerInfoLoader>
                 <p>The homeserver was found.</p>
               </ServerInfoLoader>
             ) : (
               <Routes>
+                <Route path="/refresh" element={<RefreshLookup />} />
                 <Route path="/home/*" element={<p>Opened home.</p>} />
                 <Route
                   path="*"

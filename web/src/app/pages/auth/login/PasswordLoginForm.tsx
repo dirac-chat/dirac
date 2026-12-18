@@ -16,7 +16,6 @@ import {
   Input,
   Menu,
   Overlay,
-  OverlayBackdrop,
   RectCords,
   Spinner,
   Text,
@@ -24,7 +23,7 @@ import {
 } from 'folds';
 import { FocusTrap } from 'focus-trap-react';
 import { Link } from 'react-router-dom';
-import { OverlayCenter } from '../../../components/OverlayCenter';
+
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -111,7 +110,7 @@ function UsernameHint({ server }: { server: string }) {
       }
     >
       <IconButton
-        tabIndex={-1}
+        aria-label="Username help"
         onClick={handleOpenMenu}
         type="button"
         variant="Background"
@@ -209,13 +208,15 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
   return (
     <Box as="form" onSubmit={handleSubmit} direction="Inherit" gap="400">
       <Box direction="Column" gap="100">
-        <Text as="label" size="L400" priority="300">
+        <Text as="label" htmlFor="auth-usernameInput" size="L400">
           Username
         </Text>
         <Input
           defaultValue={defaultUsername ?? defaultEmail}
           style={{ paddingRight: config.space.S300 }}
           name="usernameInput"
+          id="auth-usernameInput"
+          autoComplete="username"
           variant="Background"
           size="500"
           disabled={loginPending}
@@ -244,62 +245,67 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
         )}
       </Box>
       <Box direction="Column" gap="100">
-        <Text as="label" size="L400" priority="300">
-          Password
-        </Text>
+        <Box justifyContent="SpaceBetween" alignItems="Center">
+          {' '}
+          <Text as="label" htmlFor="auth-passwordInput" size="L400">
+            Password
+          </Text>
+          <Box grow="Yes" shrink="No" justifyContent="End">
+            <Text as="span" size="T200" align="Right">
+              <Link to={flow.resetPasswordPath(server)}>Forgot password?</Link>
+            </Text>
+          </Box>
+        </Box>{' '}
         <PasswordInput
           name="passwordInput"
+          id="auth-passwordInput"
+          autoComplete="current-password"
           variant="Background"
           size="500"
           disabled={loginPending}
           outlined
           required
         />
-        <Box alignItems="Start" justifyContent="SpaceBetween" gap="200">
-          {loginState.status === AsyncStatus.Error && (
-            <>
-              {loginState.error.errcode === LoginError.Forbidden && (
-                <FieldError message="Invalid Username or Password." />
-              )}
-              {loginState.error.errcode === LoginError.UserDeactivated && (
-                <FieldError message="This account has been deactivated." />
-              )}
-              {loginState.error.errcode === LoginError.InvalidRequest && (
-                <FieldError message="Failed to login. Part of your request data is invalid." />
-              )}
-              {loginState.error.errcode === LoginError.RateLimited && (
-                <FieldError message={rateLimitedMessage(loginState.error)} />
-              )}
-              {loginState.error.errcode === LoginError.AlreadySignedIn && (
-                <FieldError message={alreadySignedInMessage(loginState.error.detail)} />
-              )}
-              {loginState.error.errcode === LoginError.UnsupportedServer && (
-                <FieldError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />
-              )}
-              {loginState.error.errcode === LoginError.Unknown && (
-                <FieldError message={unknownFailureMessage(loginState.error.detail)} />
-              )}
-            </>
-          )}
-          {switchFailure && <FieldError message={switchFailure} />}
-          <Box grow="Yes" shrink="No" justifyContent="End">
-            <Text as="span" size="T200" priority="400" align="Right">
-              <Link to={flow.resetPasswordPath(server)}>Forgot password?</Link>
-            </Text>
-          </Box>
-        </Box>
+        {loginState.status === AsyncStatus.Error && (
+          <>
+            {loginState.error.errcode === LoginError.Forbidden && (
+              <FieldError message="Invalid Username or Password." />
+            )}
+            {loginState.error.errcode === LoginError.UserDeactivated && (
+              <FieldError message="This account has been deactivated." />
+            )}
+            {loginState.error.errcode === LoginError.InvalidRequest && (
+              <FieldError message="Failed to login. Part of your request data is invalid." />
+            )}
+            {loginState.error.errcode === LoginError.RateLimited && (
+              <FieldError message={rateLimitedMessage(loginState.error)} />
+            )}
+            {loginState.error.errcode === LoginError.AlreadySignedIn && (
+              <FieldError message={alreadySignedInMessage(loginState.error.detail)} />
+            )}
+            {loginState.error.errcode === LoginError.UnsupportedServer && (
+              <FieldError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />
+            )}
+            {loginState.error.errcode === LoginError.Unknown && (
+              <FieldError message={unknownFailureMessage(loginState.error.detail)} />
+            )}
+          </>
+        )}
+        {switchFailure && <FieldError message={switchFailure} />}
       </Box>
-      <Button type="submit" variant="Primary" size="500" disabled={loginPending}>
+      <Button
+        type="submit"
+        variant="Primary"
+        size="500"
+        disabled={loginPending}
+        aria-busy={loginPending}
+        before={loginPending && <Spinner size="200" variant="Primary" />}
+      >
         <Text as="span" size="B500">
           Login
         </Text>
       </Button>
-
-      <Overlay open={loginPending} backdrop={<OverlayBackdrop />}>
-        <OverlayCenter>
-          <Spinner variant="Secondary" size="600" />
-        </OverlayCenter>
-      </Overlay>
+      <Overlay open={loginPending} role="status" aria-label="Signing in" />
     </Box>
   );
 }

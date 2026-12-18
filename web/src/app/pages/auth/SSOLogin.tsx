@@ -119,7 +119,7 @@ export function SSOLogin({
           The sign-in window could not open. Allow pop-up windows for this site, then try again.
         </Text>
       )}
-      <Box justifyContent="Center" gap="600" wrap="Wrap">
+      <Box justifyContent="Center" gap="300" wrap="Wrap">
         {providers ? (
           providers.map((provider) => {
             const { id, name } = provider;
@@ -127,7 +127,7 @@ export function SSOLogin({
 
             const buttonTitle = `Continue with ${name}`;
 
-            if (renderAsIcons) {
+            if (renderAsIcons && icon) {
               return (
                 <Avatar
                   style={{ cursor: 'pointer' }}
@@ -138,7 +138,7 @@ export function SSOLogin({
                   size="300"
                   radii="300"
                 >
-                  <AvatarImage src={icon!} alt={name} title={buttonTitle} />
+                  <AvatarImage src={icon} alt={name} title={buttonTitle} />
                 </Avatar>
               );
             }

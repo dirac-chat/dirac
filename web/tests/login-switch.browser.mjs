@@ -113,15 +113,30 @@ try {
     'auth.discover',
   ]);
 
+  const refresh = await browser.newPage();
+  refresh.on('pageerror', (error) => errors.push(error.message));
+  await refresh.goto(`${base}/tests/login-switch.html?view=refresh`);
+  const password = refresh.locator('input[name="passwordInput"]');
+  await password.fill('keep this password');
+  const again = refresh.getByRole('button', { name: 'Look up again' });
+  await again.click();
+  await refresh.getByText('Failed to connect.', { exact: false }).waitFor();
+  assert.equal(await password.inputValue(), 'keep this password');
+  assert.equal(await password.evaluate((field) => !!field.closest('[inert]')), true);
+  await again.click();
+  await refresh.getByRole('button', { name: 'Login' }).click({ trial: true });
+  assert.equal(await password.inputValue(), 'keep this password');
+
   assert.deepEqual(errors, []);
-  console.log(
-    JSON.stringify({
+  process.stdout.write(
+    `${JSON.stringify({
       browser: browserName,
       switchRefused: true,
       formUsable: true,
       singleSubmit: true,
       limitedLookup: true,
-    })
+      refreshKeepsPassword: true,
+    })}\n`
   );
 } finally {
   await browser.close();

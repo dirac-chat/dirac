@@ -1,8 +1,9 @@
-import React, { ReactNode, useCallback, useEffect } from 'react';
+import React, { ReactNode, useCallback, useEffect, useState } from 'react';
+import { Box, Spinner } from 'folds';
 import { BackendError } from '../../../backend/client';
 import { useAppBackend } from '../../components/BackendLoader';
-import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { useAuthServer } from '../../hooks/useAuthServer';
+import { AsyncState, AsyncStatus, useAsync } from '../../hooks/useAsyncCallback';
+import { AuthServerProvider, useAuthServer, useServerLookup } from '../../hooks/useAuthServer';
 import { DiscoveredServer, ServerInfoProvider } from '../../hooks/useServerInfo';
 import { AuthLayoutError, AuthLayoutLoading } from './AuthLayout';
 import { certificateRefused, notSecure, pendingAccount } from './login/loginUtil';
@@ -10,17 +11,65 @@ import { knownQrLogin, rememberQrLogin } from './qrLoginKnown';
 import { tryAgainIn } from './tryAgainIn';
 import { useAuthFlow } from './authFlow';
 
+function discoveryError(error: Error, discover: () => Promise<DiscoveredServer>) {
+  // A homeserver that limits how often it is asked (Continuwuity limits
+  // asking how to log in): said at once, with a way to ask again.
+  if (error instanceof BackendError && error.matrix?.status === 429) {
+    return (
+      <AuthLayoutError
+        message={`The homeserver is limiting requests right now. ${tryAgainIn(
+          error.matrix.retryAfterMs
+        )}`}
+        onRetry={() => {
+          discover().catch(() => undefined);
+        }}
+      />
+    );
+  }
+  if (error instanceof BackendError && error.code === 'certificate') {
+    return (
+      <AuthLayoutError
+        message={certificateRefused}
+        onRetry={() => {
+          discover().catch(() => undefined);
+        }}
+      />
+    );
+  }
+  if (error instanceof BackendError && error.code === 'insecure') {
+    return <AuthLayoutError message={notSecure} />;
+  }
+  const notFound = error instanceof BackendError && error.code === 'not_found';
+  return (
+    <AuthLayoutError
+      message={
+        notFound
+          ? 'Failed to find homeserver.'
+          : 'Failed to connect. Either homeserver is unavailable at this moment or does not exist.'
+      }
+    />
+  );
+}
+
 /**
  * Has the backend look up the picked homeserver, on the pending account the
  * login then runs on, and renders the page once it is known what the server
  * offers.
  */
-export function ServerInfoLoader({ children }: { children: ReactNode }) {
+export function ServerInfoLoader({ children, lookup }: { children: ReactNode; lookup?: number }) {
   const backend = useAppBackend();
   const server = useAuthServer();
   const { pendingSlot } = useAuthFlow();
 
-  const [state, discover] = useAsyncCallback<DiscoveredServer, BackendError | Error, []>(
+  const pageLookup = useServerLookup();
+  const attempt = lookup ?? pageLookup;
+  // Discovery opens a pending sign-in slot. Keep it local to this attempt,
+  // and let useAsync discard replies that arrive out of order.
+  const [answer, setAnswer] = useState<DiscoveredServer>();
+  const [state, setState] = useState<AsyncState<DiscoveredServer, Error>>({
+    status: AsyncStatus.Idle,
+  });
+  const discover = useAsync<DiscoveredServer, Error, []>(
     useCallback(async () => {
       const account = await (pendingSlot ? pendingSlot() : pendingAccount(backend));
       const qrLogin = knownQrLogin(server, Date.now());
@@ -36,56 +85,49 @@ export function ServerInfoLoader({ children }: { children: ReactNode }) {
       // What it said before holds where QR codes can be used at all.
       const offered = info.oauth && info.slidingSync ? qrLogin : undefined;
       return { server, info: { ...info, qrLogin: offered }, account };
-    }, [backend, server, pendingSlot])
+    }, [backend, server, pendingSlot]),
+    useCallback((next: AsyncState<DiscoveredServer, Error>) => {
+      if (next.status === AsyncStatus.Success) setAnswer(next.data);
+      setState(next);
+    }, [])
   );
 
   useEffect(() => {
     // The state carries the error; the rejection has no other consumer.
     discover().catch(() => undefined);
-  }, [discover]);
+  }, [discover, attempt]);
 
-  if (state.status === AsyncStatus.Error) {
-    const { error } = state;
-    // A homeserver that limits how often it is asked (Continuwuity limits
-    // asking how to log in): said at once, with a way to ask again.
-    if (error instanceof BackendError && error.matrix?.status === 429) {
-      return (
-        <AuthLayoutError
-          message={`The homeserver is limiting requests right now. ${tryAgainIn(
-            error.matrix.retryAfterMs
-          )}`}
-          onRetry={() => {
-            discover().catch(() => undefined);
-          }}
-        />
-      );
-    }
-    if (error instanceof BackendError && error.code === 'certificate') {
-      return (
-        <AuthLayoutError
-          message={certificateRefused}
-          onRetry={() => {
-            discover().catch(() => undefined);
-          }}
-        />
-      );
-    }
-    if (error instanceof BackendError && error.code === 'insecure') {
-      return <AuthLayoutError message={notSecure} />;
-    }
-    const notFound = error instanceof BackendError && error.code === 'not_found';
-    return (
-      <AuthLayoutError
-        message={
-          notFound
-            ? 'Failed to find homeserver.'
-            : 'Failed to connect. Either homeserver is unavailable at this moment or does not exist.'
-        }
-      />
-    );
-  }
-  if (state.status !== AsyncStatus.Success) {
-    return <AuthLayoutLoading message="Looking for homeserver..." />;
-  }
-  return <ServerInfoProvider value={state.data}>{children}</ServerInfoProvider>;
+  const failed = state.status === AsyncStatus.Error;
+  const busy = !failed && (state.status !== AsyncStatus.Success || answer?.server !== server);
+  return (
+    <Box direction="Column" style={{ position: 'relative' }} gap="300">
+      {answer && (
+        <div inert={busy || failed} aria-busy={busy}>
+          <AuthServerProvider value={answer.server}>
+            <ServerInfoProvider key={answer.server} value={answer}>
+              {children}
+            </ServerInfoProvider>
+          </AuthServerProvider>
+        </div>
+      )}
+      {busy &&
+        (answer ? (
+          <div
+            role="status"
+            aria-label="Looking for homeserver"
+            style={{
+              position: 'absolute',
+              right: 0,
+              bottom: 'calc(100% + 4.25rem)',
+              display: 'flex',
+            }}
+          >
+            <Spinner size="100" variant="Secondary" />
+          </div>
+        ) : (
+          <AuthLayoutLoading message="Looking for homeserver..." />
+        ))}
+      {failed && discoveryError(state.error, discover)}
+    </Box>
+  );
 }

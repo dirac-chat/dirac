@@ -12,3 +12,7 @@ export const useAuthServer = (): string => {
 
   return server;
 };
+
+const ServerLookupContext = createContext(0);
+export const ServerLookupProvider = ServerLookupContext.Provider;
+export const useServerLookup = () => useContext(ServerLookupContext);

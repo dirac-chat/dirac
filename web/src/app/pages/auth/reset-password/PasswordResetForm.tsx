@@ -159,13 +159,15 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
         Homeserver <strong>{server}</strong> will send you an email to let you reset your password.
       </Text>
       <Box direction="Column" gap="100">
-        <Text as="label" size="L400" priority="300">
+        <Text as="label" htmlFor="auth-emailInput" size="L400">
           Email
         </Text>
         <Input
           defaultValue={defaultEmail}
           type="email"
           name="emailInput"
+          id="auth-emailInput"
+          autoComplete="email"
           variant="Background"
           size="500"
           disabled={resetPending}
@@ -178,13 +180,15 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
         {(match, doMatch, passRef, confPassRef) => (
           <>
             <Box direction="Column" gap="100">
-              <Text as="label" size="L400" priority="300">
+              <Text as="label" htmlFor="auth-passwordInput" size="L400">
                 New Password
               </Text>
               <PasswordInput
                 ref={passRef}
                 onChange={doMatch}
                 name="passwordInput"
+                id="auth-passwordInput"
+                autoComplete="new-password"
                 variant="Background"
                 size="500"
                 disabled={resetPending}
@@ -193,13 +197,15 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
               />
             </Box>
             <Box direction="Column" gap="100">
-              <Text as="label" size="L400" priority="300">
+              <Text as="label" htmlFor="auth-confirmPasswordInput" size="L400">
                 Confirm Password
               </Text>
               <PasswordInput
                 ref={confPassRef}
                 onChange={doMatch}
                 name="confirmPasswordInput"
+                id="auth-confirmPasswordInput"
+                autoComplete="new-password"
                 variant="Background"
                 size="500"
                 style={{ color: match ? undefined : color.Critical.Main }}
@@ -214,7 +220,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
       {resetError !== undefined && !emailRefused && (
         <FieldError message={failureText(resetError, 'Failed to reset password.')} />
       )}
-      <span data-spacing-node />
+
       <Button type="submit" variant="Primary" size="500" disabled={resetPending}>
         <Text as="span" size="B500">
           Reset Password

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
-import { Box, Button, Header, Scroll, Spinner, Text, color } from 'folds';
+import { Box, Button, Scroll, Spinner, Text, color } from 'folds';
 import {
   Outlet,
   generatePath,
@@ -9,11 +9,11 @@ import {
   useNavigationType,
   useParams,
 } from 'react-router-dom';
-import classNames from 'classnames';
+import { useAuthKeyboard } from './useAuthKeyboard';
 
 import { AuthFooter } from './AuthFooter';
 import * as css from './styles.css';
-import * as PatternsCss from '../../styles/Patterns.css';
+
 import {
   clientAllowedServer,
   clientDisplayName,
@@ -22,7 +22,7 @@ import {
 } from '../../hooks/useClientConfig';
 import { LOGIN_PATH, REGISTER_PATH, RESET_PASSWORD_PATH } from '../paths';
 import { ServerPicker } from './ServerPicker';
-import { AuthServerProvider } from '../../hooks/useAuthServer';
+import { AuthServerProvider, ServerLookupProvider } from '../../hooks/useAuthServer';
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { AuthProxySetting } from './AuthProxySetting';
 import { DiracMark } from '../../components/dirac-mark';
@@ -43,7 +43,7 @@ const currentAuthPath = (pathname: string): string => {
 
 export function AuthLayoutLoading({ message }: { message: string }) {
   return (
-    <Box justifyContent="Center" alignItems="Center" gap="200">
+    <Box role="status" justifyContent="Center" alignItems="Center" gap="200">
       <Spinner size="100" variant="Secondary" />
       <Text align="Center" size="T300">
         {message}
@@ -55,7 +55,7 @@ export function AuthLayoutLoading({ message }: { message: string }) {
 export function AuthLayoutError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <Box direction="Column" justifyContent="Center" alignItems="Center" gap="400">
-      <Text align="Center" style={{ color: color.Critical.Main }} size="T300">
+      <Text role="alert" align="Center" style={{ color: color.Critical.OnContainer }} size="T300">
         {message}
       </Text>
       {onRetry && (
@@ -90,6 +90,7 @@ export function AuthLayout() {
   const clientConfig = useClientConfig();
   const displayName = clientDisplayName(clientConfig);
 
+  const maxHeight = useAuthKeyboard();
   const defaultServer = clientDefaultServer(clientConfig);
   let server: string = urlEncodedServer ? tryDecodeURIComponent(urlEncodedServer) : defaultServer;
 
@@ -123,42 +124,42 @@ export function AuthLayout() {
     [navigate, location, server]
   );
 
+  const path = currentAuthPath(location.pathname);
+  let title = 'Sign in';
+  if (path === REGISTER_PATH) title = 'Create an account';
+  if (path === RESET_PASSWORD_PATH) title = 'Reset your password';
+
   return (
-    <Scroll variant="Background" visibility="Hover" size="300" hideTrack>
-      <Box
-        className={classNames(css.AuthLayout, PatternsCss.BackgroundDotPattern)}
-        direction="Column"
-        alignItems="Center"
-        justifyContent="SpaceBetween"
-        gap="400"
-      >
-        <Box direction="Column" className={css.AuthCard}>
-          <Header className={css.AuthHeader} size="600" variant="Surface">
-            <Box grow="Yes" direction="Row" gap="300" alignItems="Center">
-              <DiracMark size={26} label={`${displayName} Logo`} />
-              <Text size="H3">{displayName}</Text>
-            </Box>
-          </Header>
-          <Box className={css.AuthCardContent} direction="Column">
-            <Box direction="Column" gap="100">
-              <Text as="label" size="L400" priority="300">
-                Homeserver
-              </Text>
-              <ServerPicker
-                server={server}
-                serverList={clientConfig.homeserverList ?? []}
-                allowCustomServer={clientConfig.allowCustomHomeservers}
-                onServerChange={selectServer}
-              />
-            </Box>
-            <AuthServerProvider value={server}>
-              <Outlet key={`${server} ${attempt}`} />
-            </AuthServerProvider>
-            <AuthProxySetting />
-          </Box>
+    <Scroll style={{ maxHeight }} variant="Surface" visibility="Hover" size="300" hideTrack>
+      <main className={css.AuthLayout}>
+        <div className={css.AuthBrand}>
+          <DiracMark size={88} label={`${displayName} Logo`} />
+          <Text size="H1">{displayName}</Text>
+        </div>
+        <Box
+          data-extended={path !== LOGIN_PATH || undefined}
+          className={css.AuthContent}
+          direction="Column"
+          gap="400"
+        >
+          <Text as="h1" size="H2">
+            {title}
+          </Text>
+          <ServerPicker
+            server={server}
+            serverList={clientConfig.homeserverList ?? []}
+            allowCustomServer={clientConfig.allowCustomHomeservers}
+            onServerChange={selectServer}
+          />
+          <AuthServerProvider value={server}>
+            <ServerLookupProvider value={attempt}>
+              <Outlet key={path} />
+            </ServerLookupProvider>
+          </AuthServerProvider>
+          <AuthProxySetting />
         </Box>
         <AuthFooter />
-      </Box>
+      </main>
     </Scroll>
   );
 }

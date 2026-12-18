@@ -23,16 +23,10 @@ export function ResetPassword() {
   const resetPasswordSearchParams = useResetPasswordSearchParams(searchParams);
 
   return (
-    <Box direction="Column" gap="500">
-      {!flow.inDialog && (
-        <Text size="H2" priority="400">
-          Reset Password
-        </Text>
-      )}
+    <Box direction="Column" gap="400">
       <PasswordResetForm defaultEmail={resetPasswordSearchParams.email} />
-      <span data-spacing-node />
 
-      <Text align="Center">
+      <Text size="T300" align="Center">
         Remember your password? <Link to={flow.loginPath(server)}>Login</Link>
       </Text>
     </Box>
