@@ -1109,11 +1109,15 @@ mod tests {
         );
 
         gate.fall_behind();
+        let mut follow = gate.waits.follow();
         let waiter = restart(&gate);
-        sleep(Duration::from_millis(60)).await;
+        // After its pause, it waits for a response from the homeserver, and
+        // shows that.
+        follow
+            .wait_for(|waits| waits.get(&room()).is_some_and(|wait| wait.for_homeserver))
+            .await
+            .unwrap();
         assert!(!waiter.is_finished(), "offline since the last response");
-        let shown = gate.waits.follow().borrow().get(&room()).cloned();
-        assert!(shown.expect("the wait is shown").for_homeserver);
         gate.catch_up();
         let restarted = tokio::time::timeout(Duration::from_secs(1), waiter)
             .await
