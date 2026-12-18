@@ -4,6 +4,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Browser tabs of the desktop app now offer what its window does: the Desktop page of Settings, the update button, developer tools and Copy Access Token, signing in through your homeserver's own sign-in page, and the app's version under About. Settings changed in the window or in a tab show in the others at once, and an incoming call rings in the tab you are looking at, otherwise in the window, never in both.
+- A space unpinned in the desktop app's window now leaves its browser tabs at once, as one pinned there already did. Before, the tabs kept showing it pinned until they were loaded again. The same holds for every choice kept in your account.
+- Browser tabs of the desktop app and of a Dirac server tell the sites a page loads from what the app's window tells them, so a site that checks where it is shown works there as in the window. A server's tab still never contacts your homeserver.
+- In browser tabs of the desktop app, links to X (Twitter) posts are looked up at FxTwitter by the tab itself, as in the app's window.
+- In browser tabs of a Dirac server and of the desktop app, a file whose sending you cancel, or that fails to send, is deleted from the server at once instead of a day later, and a file larger than 8 GiB is refused before any of it is sent.
 - Videos in link previews play in browser tabs of the desktop app and of a Dirac server as in the app's window: a YouTube link shows its play button and plays in the card, and a page's own video plays in its preview (a server's tab still never contacts your homeserver; YouTube's player loads only once you press play). No preview shows a video player that can never start anymore: a page whose video is a player page of its own, or a file that cannot be loaded, shows its picture instead.
 - A large picture in a room no longer stays blurry after the window is made wider, moved to a sharper screen, or zoomed: it is redrawn at the new size once the window settles, without disappearing in between.
 - On phones, a picture viewer or Settings opened while its part of the app is still loading now has a close button, and Back closes it. Before, a slow connection could leave a blank screen with no way out but to restart; Back now also closes Settings when they could not be loaded.
