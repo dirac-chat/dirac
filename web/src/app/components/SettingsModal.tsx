@@ -11,7 +11,7 @@ import {
 import { useHasOpenDrawer } from './drawer/useHasOpenDrawer';
 import { FullScreenView } from './FullScreenView';
 import { DialogErrorBoundary } from './error-boundary';
-import { LazyPartBoundary } from './lazy-part';
+import { FrameBackClose, LazyFrameWaiting, LazyPartBoundary } from './lazy-part';
 
 type SettingsModalProps = {
   requestClose: () => void;
@@ -24,10 +24,28 @@ function SettingsModalContent({ requestClose, children }: SettingsModalProps) {
   const fullScreen = screenSize === ScreenSize.Mobile;
   const frameRef = useRef<HTMLDivElement>(null);
   // The settings' code loads on first use: the frame shows at once, and a
-  // load that failed says so in it, with Try again.
+  // load that failed says so in it, with Try again. Until the settings show,
+  // their own Back handling (`useSettingsBackNav`) is not there: full screen,
+  // the frame has a close control while they load and handles Back while
+  // they load and after a failed load.
   const content = (
-    <LazyPartBoundary label="Settings" show="message" onClose={requestClose}>
-      <Suspense fallback={null}>{children}</Suspense>
+    <LazyPartBoundary
+      label="Settings"
+      show="message"
+      onClose={requestClose}
+      besideMessage={
+        fullScreen ? <FrameBackClose scope="settings-load-failed" onClose={requestClose} /> : null
+      }
+    >
+      <Suspense
+        fallback={
+          fullScreen ? (
+            <LazyFrameWaiting historyScope="settings-loading" requestClose={requestClose} />
+          ) : null
+        }
+      >
+        {children}
+      </Suspense>
     </LazyPartBoundary>
   );
 
@@ -77,8 +95,9 @@ function SettingsModalContent({ requestClose, children }: SettingsModalProps) {
  * menu and pages fill the screen instead of sitting inside a narrow modal.
  *
  * The Android hardware back button is wired by the settings content itself via
- * `useSettingsBackNav`, which owns the menu/page history levels — this wrapper
- * is purely presentational, apart from containing crashes in the settings.
+ * `useSettingsBackNav`, which owns the menu/page history levels. This wrapper
+ * handles it only until that content shows (while its code loads, or after the
+ * load failed), and contains crashes in the settings.
  */
 export function SettingsModal({ requestClose, children }: SettingsModalProps) {
   return (

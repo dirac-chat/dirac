@@ -101,6 +101,8 @@ type LazyPartBoundaryProps = {
   onFailed?: () => void;
   /** With `message`: a Close button beside Try again. */
   onClose?: () => void;
+  /** With `message`: shown with it, e.g. to handle Back while it is up. */
+  besideMessage?: ReactNode;
   children: ReactNode;
 };
 
@@ -115,6 +117,7 @@ export function LazyPartBoundary({
   show = 'notice',
   onFailed,
   onClose,
+  besideMessage,
   children,
 }: LazyPartBoundaryProps) {
   const pushNotice = usePushNotice();
@@ -130,7 +133,10 @@ export function LazyPartBoundary({
       }}
       fallback={(retry) =>
         show === 'message' ? (
-          <LazyPartLoadFailed label={label} onRetry={retry} onClose={onClose} />
+          <>
+            <LazyPartLoadFailed label={label} onRetry={retry} onClose={onClose} />
+            {besideMessage}
+          </>
         ) : null
       }
     >

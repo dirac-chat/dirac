@@ -23,7 +23,7 @@ type SettingsBackNavOptions = {
 // then nothing). Arming the settings history a short moment later lets the
 // launching menu's history teardown settle first; the delay is far shorter than
 // any real back-press and never perceptible.
-const HISTORY_ARM_DELAY_MS = 120;
+export const HISTORY_ARM_DELAY_MS = 120;
 
 /**
  * Wires the Android hardware back button for the two navigation levels of a

@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- On phones, a picture viewer or Settings opened while its part of the app is still loading now has a close button, and Back closes it. Before, a slow connection could leave a blank screen with no way out but to restart; Back now also closes Settings when they could not be loaded.
 - Sign-in, registration, and password reset have a new layout, with the homeserver and sign-in options together and a compact view on phones.
 - Spaces pinned to the rail are now kept in your account, so they are pinned on every device. Spaces you had already pinned on a device are added to the account's.
 - On phones, the drawer of the + at the end of the rail no longer lists Add Account among the things you add to the selected account: those now stand together in a card, and Add Account is a button of its own below it.

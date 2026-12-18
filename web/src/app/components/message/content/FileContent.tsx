@@ -104,7 +104,11 @@ export function ReadTextFile({ body, mimeType, url, encInfo, renderViewer }: Rea
   return (
     <>
       {textState.status === AsyncStatus.Success && (
-        <AttachmentViewerOverlay open={textViewer} requestClose={() => setTextViewer(false)}>
+        <AttachmentViewerOverlay
+          open={textViewer}
+          requestClose={() => setTextViewer(false)}
+          openerHandlesBack
+        >
           {renderViewer({
             name: body,
             text: textState.data,
@@ -180,7 +184,11 @@ export function ReadPdfFile({ body, mimeType, url, encInfo, renderViewer }: Read
   return (
     <>
       {pdfSrc && (
-        <AttachmentViewerOverlay open={pdfViewer} requestClose={() => setPdfViewer(false)}>
+        <AttachmentViewerOverlay
+          open={pdfViewer}
+          requestClose={() => setPdfViewer(false)}
+          openerHandlesBack
+        >
           {renderViewer({
             name: body,
             src: pdfSrc,

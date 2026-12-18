@@ -61,6 +61,7 @@ const SUITES = {
   'timeline-touch': { prefix: 'TOUCH', html: ['tests/timeline-touch.html'] },
   'client-layout': { prefix: 'CLIENT_LAYOUT', html: ['tests/client-layout.html'] },
   'error-boundaries': { prefix: 'ERROR_BOUNDARY', html: ['tests/error-boundaries.html'] },
+  'lazy-frames': { prefix: 'LAZY_FRAMES', html: ['tests/lazy-frames.html'] },
   'uia-fallback': {
     prefix: 'UIA',
     html: ['tests/uia-fallback.html', 'tests/uia-fallback-page.html'],
