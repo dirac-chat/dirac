@@ -36,6 +36,7 @@ import {
 } from './registerUtil';
 import { accountSignedIn } from '../../../plugins/message-cache';
 import { markSignIn } from '../../../features/recovery/signInVerificationState';
+import { useKeptFields } from '../keptFields';
 
 const TOKEN = 'm.login.registration_token';
 const TERMS = 'm.login.terms';
@@ -195,6 +196,9 @@ export function PasswordRegisterForm({
     );
   }, [registered, navigate, server, loginPath]);
 
+  // What was typed stays when another homeserver is picked.
+  const keepFields = useKeptFields();
+
   const handleSubmit: ChangeEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
     if (submittingRef.current || registerPending) return;
@@ -235,7 +239,7 @@ export function PasswordRegisterForm({
 
   return (
     <>
-      <Box as="form" onSubmit={handleSubmit} direction="Inherit" gap="400">
+      <Box as="form" ref={keepFields} onSubmit={handleSubmit} direction="Inherit" gap="400">
         <Box direction="Column" gap="100">
           <Text as="label" htmlFor="auth-usernameInput" size="L400">
             Username

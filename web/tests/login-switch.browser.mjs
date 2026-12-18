@@ -3,8 +3,8 @@
 // again, instead of staying behind its spinner. And a homeserver that limits
 // being looked up: the page says so at once and looks it up again on Try
 // Again. And a homeserver address changed with the form filled in: the
-// password goes only to the server the field shows, never to the one before.
-// Needs no homeserver: the harness plays the backend.
+// password goes only to the server the field shows, never to the one before,
+// and what was typed stays in the form for the new server. Needs no homeserver: the harness plays the backend.
 
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
@@ -183,9 +183,36 @@ try {
   assert.deepEqual(await logins(pick), []);
   assert.equal(await pickUser.inputValue(), 'someone');
   assert.equal(await pickPassword.inputValue(), 'a password');
-  // Once it is found, the page is the second's.
+  // Once it is found, the page is the second's, with what was typed: in no
+  // frame are the fields empty.
+  await pick.evaluate(() => {
+    /** @type {{ seen: string[]; stop: boolean }} */
+    const watch = { seen: [], stop: false };
+    Object.assign(window, { fieldWatch: watch });
+    const look = () => {
+      const user = document.querySelector('input[name="usernameInput"]');
+      const pass = document.querySelector('input[name="passwordInput"]');
+      const value = (/** @type {Element | null} */ field) =>
+        field instanceof HTMLInputElement ? field.value : '(none)';
+      watch.seen.push(`${value(user)}|${value(pass)}`);
+      if (!watch.stop) requestAnimationFrame(look);
+    };
+    look();
+  });
   await pick.evaluate(() => window.loginHarness.releaseLookup());
   await loginEnabled(pick);
+  await pick.waitForTimeout(300);
+  const seen = await pick.evaluate(() => {
+    const watch = /** @type {{ seen: string[]; stop: boolean }} */ (
+      Reflect.get(window, 'fieldWatch')
+    );
+    watch.stop = true;
+    return watch.seen;
+  });
+  assert.deepEqual([...new Set(seen)], ['someone|a password'], 'the fields never empty');
+  assert.equal(await pickUser.inputValue(), 'someone');
+  assert.equal(await pickPassword.inputValue(), 'a password');
+  assert.deepEqual(await logins(pick), [], 'nothing is sent without Login');
 
   // A field emptied signs in nowhere, and an address typed and then
   // overruled by a pick from the list is never looked up.
@@ -202,8 +229,8 @@ try {
   assert.deepEqual(await lookups(), ['one.example', 'two.example', 'one.example']);
   assert.equal(await pickServer.inputValue(), 'one.example');
   assert.deepEqual(await logins(pick), []);
-  await pickUser.fill('someone');
-  await pickPassword.fill('a password');
+  assert.equal(await pickUser.inputValue(), 'someone');
+  assert.equal(await pickPassword.inputValue(), 'a password');
   await pickLogin.click();
   await pick.waitForFunction(
     () => window.loginHarness.calls.some((call) => call.method === 'auth.loginPassword'),
@@ -224,14 +251,39 @@ try {
   );
   await second.evaluate(() => window.loginHarness.releaseLookup());
   await loginEnabled(second);
-  await second.locator('input[name="usernameInput"]').fill('someone');
-  await second.locator('input[name="passwordInput"]').fill('a password');
+  assert.equal(await second.locator('input[name="usernameInput"]').inputValue(), 'someone');
+  assert.equal(await second.locator('input[name="passwordInput"]').inputValue(), 'a password');
   await second.getByRole('button', { name: 'Login' }).click();
   await second.waitForFunction(
     () => window.loginHarness.calls.some((call) => call.method === 'auth.loginPassword'),
     { timeout: 5_000 }
   );
   assert.deepEqual(await logins(second), [{ method: 'auth.loginPassword', server: 'two.example' }]);
+
+  // A server with single sign-on only: the kept password is shown nowhere
+  // and sent nowhere, and comes back with the first server.
+  const sso = await browser.newPage();
+  sso.on('pageerror', (error) => errors.push(error.message));
+  await sso.goto(`${base}/tests/login-switch.html?view=picker`);
+  await sso.locator('input[name="usernameInput"]').fill('someone');
+  await sso.locator('input[name="passwordInput"]').fill('a password');
+  await sso.locator('#auth-server').fill('sso.example');
+  await sso.locator('#auth-server').press('Enter');
+  await sso.getByText('Single sign-on only.').waitFor({ timeout: 5_000 });
+  assert.equal(await sso.locator('input[name="passwordInput"]').count(), 0);
+  assert.equal(
+    await sso.evaluate(() =>
+      Array.from(document.querySelectorAll('input')).some((input) => input.value === 'a password')
+    ),
+    false,
+    'the kept password is in no field'
+  );
+  await sso.locator('#auth-server').fill('one.example');
+  await sso.locator('#auth-server').press('Enter');
+  await loginEnabled(sso);
+  assert.equal(await sso.locator('input[name="usernameInput"]').inputValue(), 'someone');
+  assert.equal(await sso.locator('input[name="passwordInput"]').inputValue(), 'a password');
+  assert.deepEqual(await logins(sso), []);
 
   assert.deepEqual(errors, []);
   process.stdout.write(
@@ -243,6 +295,7 @@ try {
       limitedLookup: true,
       refreshKeepsPassword: true,
       passwordOnlyToShownServer: true,
+      fieldsKeptAcrossServers: true,
     })}\n`
   );
 } finally {

@@ -54,6 +54,7 @@ import { FieldError } from '../FiledError';
 import { useAuthFlow } from '../authFlow';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
+import { useKeptFields } from '../keptFields';
 
 function UsernameHint({ server }: { server: string }) {
   const [anchor, setAnchor] = useState<RectCords>();
@@ -164,6 +165,9 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
     if (switchFailure) submittingRef.current = false;
   }, [switchFailure]);
 
+  // What was typed stays when another homeserver is picked.
+  const keepFields = useKeptFields();
+
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
     if (submittingRef.current || loginPending || serverPending) return;
@@ -209,7 +213,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
   };
 
   return (
-    <Box as="form" onSubmit={handleSubmit} direction="Inherit" gap="400">
+    <Box as="form" ref={keepFields} onSubmit={handleSubmit} direction="Inherit" gap="400">
       <Box direction="Column" gap="100">
         <Text as="label" htmlFor="auth-usernameInput" size="L400">
           Username

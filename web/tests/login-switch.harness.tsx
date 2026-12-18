@@ -16,7 +16,7 @@ import { PasswordLoginForm } from '../src/app/pages/auth/login/PasswordLoginForm
 import { AppBackendProvider } from '../src/app/components/BackendLoader';
 import { AuthServerProvider } from '../src/app/hooks/useAuthServer';
 import { ClientConfigProvider } from '../src/app/hooks/useClientConfig';
-import { ServerInfoProvider } from '../src/app/hooks/useServerInfo';
+import { ServerInfoProvider, useServerInfo } from '../src/app/hooks/useServerInfo';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import type { AppBackend } from '../src/app/state/backend';
 import type { AccountSummary, ServerInfo } from '../src/backend/protocol.gen';
@@ -91,9 +91,15 @@ const view = new URLSearchParams(window.location.search).get('view');
 const lookup = view === 'lookup';
 const slow = view === 'slow';
 const picker = view === 'picker';
-const servers = ['one.example', 'two.example', 'three.example'];
+const servers = ['one.example', 'two.example', 'three.example', 'sso.example'];
 if (!lookup) {
   accounts.set('pending:slot', { account: 'pending:slot', phase: 'pending' } as AccountSummary);
+}
+
+/** The password form where the server offers password login, as on the login page. */
+function PasswordOrNot() {
+  const { info: found } = useServerInfo();
+  return found.passwordLogin ? <PasswordLoginForm /> : <p>Single sign-on only.</p>;
 }
 
 function RefreshLookup() {
@@ -135,7 +141,11 @@ const backend = {
             heldLookup = resolve;
           });
         }
-        return { ...info, baseUrl: `https://matrix.${server}`, passwordLogin: true };
+        return {
+          ...info,
+          baseUrl: `https://matrix.${server}`,
+          passwordLogin: server !== 'sso.example',
+        };
       }
       if (picker && method === 'auth.loginPassword') {
         // Never answered: the suite only checks where it went.
@@ -207,7 +217,7 @@ createRoot(document.getElementById('root') as HTMLElement).render(
                     path={LOGIN_PATH}
                     element={
                       <ServerInfoLoader>
-                        <PasswordLoginForm />
+                        <PasswordOrNot />
                       </ServerInfoLoader>
                     }
                   />
