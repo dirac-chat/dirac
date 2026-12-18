@@ -2,12 +2,14 @@ import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 
 const compact = 'screen and (max-width: 48rem)';
+// A wide window too low for the form with its usual margins.
+const short = 'screen and (width > 48rem) and (height < 44rem)';
 
 export const AuthLayout = style({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr)',
   gridTemplateRows: '1fr auto 1fr',
-  gridTemplateAreas: '". ." "brand content" "footer ."',
+  gridTemplateAreas: '". ." "brand content" ". footer"',
   columnGap: toRem(64),
   minHeight: '100%',
   width: '100%',
@@ -16,6 +18,9 @@ export const AuthLayout = style({
   padding: toRem(32),
   color: color.Surface.OnContainer,
   '@media': {
+    [short]: {
+      paddingBlock: toRem(16),
+    },
     [compact]: {
       gridTemplateColumns: 'minmax(0, 1fr)',
       gridTemplateRows: '1fr auto auto 1fr',
@@ -67,6 +72,12 @@ export const AuthFooter = style({
   gridArea: 'footer',
   alignSelf: 'end',
   paddingTop: toRem(32),
+  // Under the form, on its axis: past the line and the space beside it.
+  paddingLeft: `calc(${toRem(64)} + 1px)`,
+  '@media': {
+    [short]: { paddingTop: toRem(24) },
+    [compact]: { paddingLeft: 0 },
+  },
 });
 
 [AuthContent, AddAccountContent].forEach((area) => {
