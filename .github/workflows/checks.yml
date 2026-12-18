@@ -93,9 +93,11 @@ jobs:
       - name: Formatting
         run: cargo fmt --check
       - name: Lints
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        # With the live tests, which build only with their feature: checked
+        # beside the other crates, they add no time here.
+        run: cargo clippy --workspace --all-targets --features dirac-core/live-tests,dirac-host-server/live-tests -- -D warnings
       - name: Tests
-        # The live tests need a homeserver and skip themselves without one.
+        # The live tests need their feature and a homeserver: not built here.
         run: cargo test --workspace
       - name: The web host builds for WebAssembly
         run: |
