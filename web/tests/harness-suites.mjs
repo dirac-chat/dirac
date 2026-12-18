@@ -36,6 +36,7 @@ const SUITES = {
   'search-settings': { prefix: 'SEARCH_SETTINGS', html: ['tests/search-settings.html'] },
   'pack-media': { prefix: 'PACK', html: ['tests/pack-media.html'] },
   'near-viewport': { prefix: 'NEAR_VIEWPORT', html: ['tests/near-viewport.html'] },
+  'inline-preview': { prefix: 'INLINE_PREVIEW', html: ['tests/inline-preview.html'] },
   'settings-navigation': {
     prefix: 'SETTINGS_NAV',
     html: ['tests/settings-navigation.html'],

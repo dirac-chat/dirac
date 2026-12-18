@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- A large picture in a room no longer stays blurry after the window is made wider, moved to a sharper screen, or zoomed: it is redrawn at the new size once the window settles, without disappearing in between.
 - On phones, a picture viewer or Settings opened while its part of the app is still loading now has a close button, and Back closes it. Before, a slow connection could leave a blank screen with no way out but to restart; Back now also closes Settings when they could not be loaded.
 - Sign-in, registration, and password reset have a new layout, with the homeserver and sign-in options together and a compact view on phones.
 - Spaces pinned to the rail are now kept in your account, so they are pinned on every device. Spaces you had already pinned on a device are added to the account's.

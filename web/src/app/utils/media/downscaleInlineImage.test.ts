@@ -8,6 +8,7 @@ import {
   INLINE_PREVIEW_MIN_EDGE,
   computeInlinePreviewDimensions,
   downscaleInlineImage,
+  inlinePreviewSufficient,
   isOversizedInlineImage,
   resolveInlinePreviewBox,
 } from './downscaleInlineImage';
@@ -214,6 +215,68 @@ test('computeInlinePreviewDimensions fills the tile width for tall screenshots',
   assert.equal(
     computeInlinePreviewDimensions(1080, 6000, resolveInlinePreviewBox(300, 400, 3)),
     undefined
+  );
+});
+
+test('a reduced picture stays while its tile shrinks and is made again once it would stretch', () => {
+  // A 1080x6000 screenshot reduced for a 300x400 tile at 1x.
+  const madeFor = resolveInlinePreviewBox(300, 400, 1);
+  const made = computeInlinePreviewDimensions(1080, 6000, madeFor);
+  assert.ok(made);
+  const preview = { ...made, natural: { width: 1080, height: 6000 }, madeFor };
+
+  // The same tile, or a smaller one, never needs another.
+  assert.equal(inlinePreviewSufficient(preview, madeFor), true);
+  assert.equal(inlinePreviewSufficient(preview, resolveInlinePreviewBox(200, 300, 1)), true);
+  // Larger, while the picture still covers it: no new one either. Its long
+  // edge was kept at 1024 at least, more than this tile shows.
+  assert.equal(inlinePreviewSufficient(preview, resolveInlinePreviewBox(300, 900, 1)), true);
+  // A wider window, or a denser screen: it would be stretched.
+  assert.equal(inlinePreviewSufficient(preview, resolveInlinePreviewBox(420, 400, 1)), false);
+  assert.equal(inlinePreviewSufficient(preview, resolveInlinePreviewBox(300, 400, 2)), false);
+
+  // A reduction made for the grown tile is enough there, to the pixel.
+  const grownBox = resolveInlinePreviewBox(300, 400, 2);
+  const grown = computeInlinePreviewDimensions(1080, 6000, grownBox);
+  assert.ok(grown);
+  assert.equal(
+    inlinePreviewSufficient(
+      { ...grown, natural: { width: 1080, height: 6000 }, madeFor: grownBox },
+      grownBox
+    ),
+    true
+  );
+  // Made for another tile, it is judged by its size: covering is enough.
+  assert.equal(
+    inlinePreviewSufficient(
+      { ...grown, natural: { width: 1080, height: 6000 }, madeFor },
+      grownBox
+    ),
+    true
+  );
+});
+
+test('a tile larger than the original needs only the original size', () => {
+  const madeFor = { width: 400, height: 400 };
+  const full = { width: 3000, height: 2000, natural: { width: 3000, height: 2000 }, madeFor };
+  assert.equal(inlinePreviewSufficient(full, { width: 4000, height: 4000 }), true);
+  const half = { width: 1500, height: 1000, natural: { width: 3000, height: 2000 }, madeFor };
+  assert.equal(inlinePreviewSufficient(half, { width: 1504, height: 1008 }), false);
+  assert.equal(inlinePreviewSufficient(half, { width: 1488, height: 400 }), true);
+});
+
+test('without the original size, only the tile it was made for counts', () => {
+  const madeFor = { width: 608, height: 800 };
+  const preview = { width: 608, height: 3378, madeFor };
+  assert.equal(inlinePreviewSufficient(preview, { width: 608, height: 800 }), true);
+  assert.equal(inlinePreviewSufficient(preview, { width: 400, height: 800 }), true);
+  assert.equal(inlinePreviewSufficient(preview, { width: 624, height: 800 }), false);
+  assert.equal(
+    inlinePreviewSufficient(
+      { ...preview, natural: { width: Number.NaN, height: 6000 } },
+      { width: 624, height: 800 }
+    ),
+    false
   );
 });
 

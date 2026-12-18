@@ -51,8 +51,10 @@ import {
 import { imageDecodes, objectUrlAlive, useObjectUrl } from '../../../utils/media/objectUrls';
 import {
   InlinePreviewBox,
+  InlinePreviewShape,
   computeInlinePreviewDimensions,
   downscaleInlineImage,
+  inlinePreviewSufficient,
   isOversizedInlineImage,
   resolveInlinePreviewBox,
 } from '../../../utils/media/downscaleInlineImage';
@@ -114,6 +116,8 @@ type ImageContentResolvedSrc = {
   /** Full-resolution media cache key when `blob` is a downscaled inline preview. */
   originalCacheKey?: string;
   downscaled?: boolean;
+  /** A reduced picture's size and the tile it was made for, when known. */
+  preview?: InlinePreviewShape;
 };
 
 type ImageContentSource = {
@@ -165,6 +169,69 @@ const decodedPictures = new WeakMap<Blob, DecodedPicture>();
 // tile of another size reuses it when it is large enough there.
 type InlinePreview = { blob: Blob; cacheKey: string; width: number; height: number };
 const inlinePreviews = new WeakMap<Blob, InlinePreview>();
+
+// What each reduced picture is: its size, the original's, and the tile it
+// was made for. A tile that grows past what its picture can fill (a wider
+// window, a denser screen) has it made again; see `useTilePreviewBox`.
+const previewShapes = new WeakMap<Blob, InlinePreviewShape>();
+
+// A tile's size settles for this long (a window being dragged larger) before
+// its reduced picture is judged against it.
+const TILE_RESIZE_SETTLE_MS = 300;
+
+/**
+ * The tile `element` fills, in device pixels, while `enabled`: measured once
+ * laid out and again when its size or the screen's pixel ratio changes (the
+ * window moved to another screen, or zoomed), once each change settles.
+ */
+const useTilePreviewBox = (
+  element: HTMLElement | null,
+  enabled: boolean
+): InlinePreviewBox | undefined => {
+  const [box, setBox] = useState<InlinePreviewBox>();
+  useEffect(() => {
+    if (!element || !enabled) return undefined;
+    let timer: number | undefined;
+    const measure = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const width = element.clientWidth;
+        const height = element.clientHeight;
+        // Not laid out (in a part not displayed): nothing to judge by.
+        if (width <= 0 || height <= 0) return;
+        const next = resolveInlinePreviewBox(width, height);
+        setBox((current) =>
+          current && current.width === next.width && current.height === next.height ? current : next
+        );
+      }, TILE_RESIZE_SETTLE_MS);
+    };
+    // A query matches only the ratio it was made for: on a change it is made
+    // again for the new one.
+    const ratio: { query?: MediaQueryList; onChange: () => void } = { onChange: () => undefined };
+    const watchRatio = () => {
+      ratio.query?.removeEventListener('change', ratio.onChange);
+      ratio.query =
+        typeof window.matchMedia === 'function'
+          ? window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
+          : undefined;
+      ratio.query?.addEventListener('change', ratio.onChange);
+    };
+    ratio.onChange = () => {
+      watchRatio();
+      measure();
+    };
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : undefined;
+    observer?.observe(element);
+    watchRatio();
+    measure();
+    return () => {
+      window.clearTimeout(timer);
+      observer?.disconnect();
+      ratio.query?.removeEventListener('change', ratio.onChange);
+    };
+  }, [element, enabled]);
+  return enabled ? box : undefined;
+};
 
 // Originals (by media cache key) whose reduced picture failed to show: they
 // are shown as they are from then on, from the bytes already held.
@@ -453,6 +520,7 @@ export const ImageContent = as<'div', ImageContentProps>(
             cacheKey: previewCacheKey,
             originalCacheKey,
             downscaled: true,
+            preview: previewShapes.get(cachedPreview),
           };
         };
 
@@ -488,6 +556,7 @@ export const ImageContent = as<'div', ImageContentProps>(
               cacheKey: known.cacheKey,
               originalCacheKey,
               downscaled: true,
+              preview: previewShapes.get(known.blob),
             };
           }
           const reduced = await downscaleInlineImage(display, {
@@ -500,7 +569,14 @@ export const ImageContent = as<'div', ImageContentProps>(
             box: previewBox,
           });
           if (reduced.downscaled && reduced.width && reduced.height) {
+            const shape: InlinePreviewShape = {
+              width: reduced.width,
+              height: reduced.height,
+              natural: dimensions,
+              madeFor: previewBox,
+            };
             cacheMedia('thumbnail', previewCacheKey, reduced.blob);
+            previewShapes.set(reduced.blob, shape);
             inlinePreviews.set(cached, {
               blob: reduced.blob,
               cacheKey: previewCacheKey,
@@ -513,6 +589,7 @@ export const ImageContent = as<'div', ImageContentProps>(
               cacheKey: previewCacheKey,
               originalCacheKey,
               downscaled: true,
+              preview: shape,
             };
           }
           return shownAsIs;
@@ -608,6 +685,8 @@ export const ImageContent = as<'div', ImageContentProps>(
       setPendingKey(requestKey);
       loadSrc().catch(() => undefined);
     }, [requestKey, loadSrc]);
+    const reloadSrcRef = useRef(reloadSrc);
+    reloadSrcRef.current = reloadSrc;
     const retry = useMediaRetry(requestKey, reloadSrc);
     const mediaKind = preferredSource.kind === 'thumbnail' ? 'thumbnail' : 'image';
 
@@ -688,6 +767,9 @@ export const ImageContent = as<'div', ImageContentProps>(
         !originalImageIsAnimated &&
         !refusedPreviews.has(memoryCacheKey)
       ) {
+        // Shown at once, whatever tile it was made for: a tile it does not
+        // fill has it made again (see below) while it shows, as an empty
+        // tile or the original's full decode would be worse.
         const preview = inlinePreviews.get(cached);
         if (preview) {
           return {
@@ -696,6 +778,7 @@ export const ImageContent = as<'div', ImageContentProps>(
             cacheKey: preview.cacheKey,
             originalCacheKey: memoryCacheKey,
             downscaled: true,
+            preview: previewShapes.get(preview.blob),
           };
         }
       }
@@ -725,6 +808,25 @@ export const ImageContent = as<'div', ImageContentProps>(
     const resolvedSrc = objectSrc ?? currentResolved?.src;
     const requestInFlight =
       !cachedPack && pendingKey === requestKey && srcState.status === AsyncStatus.Loading;
+
+    // A reduced picture is made for the tile as it was when it loaded. A tile
+    // that has grown since (a wider window, a denser screen, a size that was
+    // not measured yet) has it made again once it would be stretched; never
+    // for a tile that shrank. The picture shown stays until the new one
+    // replaces it in the same image, which keeps it until that has decoded.
+    const shownPreview = currentResolved?.downscaled ? currentResolved.preview : undefined;
+    const tileBox = useTilePreviewBox(rootElement, !!shownPreview);
+    const previewAskedRef = useRef<string | undefined>(undefined);
+    useEffect(() => {
+      if (!tileBox || !shownPreview || requestInFlight) return;
+      if (inlinePreviewSufficient(shownPreview, tileBox)) return;
+      // Once for each tile size: a new picture that is still not enough (the
+      // original could not be reduced again) is not asked for over and over.
+      const asked = `${requestKey}|${tileBox.width}x${tileBox.height}`;
+      if (previewAskedRef.current === asked) return;
+      previewAskedRef.current = asked;
+      reloadSrcRef.current();
+    }, [tileBox, shownPreview, requestInFlight, requestKey]);
     const requestFailed = cachedPack
       ? packDisplay.error
       : pendingKey === requestKey && srcState.status === AsyncStatus.Error;

@@ -129,6 +129,45 @@ export const computeInlinePreviewDimensions = (
   return { width, height };
 };
 
+/** A reduced picture's size, and what it was made for. */
+export type InlinePreviewShape = {
+  width: number;
+  height: number;
+  /** The original's size, when known. */
+  natural?: { width: number; height: number };
+  /** The tile, in device pixels, it was made for. */
+  madeFor: InlinePreviewBox;
+};
+
+/**
+ * Whether a reduced picture is still sharp in a tile of `box` device pixels:
+ * it covers the tile at the size the tile shows the original ("cover", the
+ * larger of the two), or it was made for a tile at least as large on both
+ * sides. A tile that shrank never needs another; one that grew (a wider
+ * window, a denser screen, a size first unmeasured) needs one only once this
+ * one would be stretched.
+ */
+export const inlinePreviewSufficient = (
+  preview: InlinePreviewShape,
+  box: InlinePreviewBox
+): boolean => {
+  if (box.width <= preview.madeFor.width && box.height <= preview.madeFor.height) return true;
+  const { natural } = preview;
+  if (
+    !natural ||
+    !Number.isFinite(natural.width) ||
+    !Number.isFinite(natural.height) ||
+    natural.width <= 0 ||
+    natural.height <= 0
+  ) {
+    return false;
+  }
+  const scale = Math.min(1, Math.max(box.width / natural.width, box.height / natural.height));
+  // The tile's box is rounded up already; a pixel short of it is not seen.
+  const needed = (value: number) => Math.ceil(value * scale - 1e-6) - 1;
+  return preview.width >= needed(natural.width) && preview.height >= needed(natural.height);
+};
+
 const selectOutputFormat = (mimeType?: string): { type: string; quality?: number } => {
   const normalized = mimeType?.split(';')[0]?.trim().toLowerCase();
   if (normalized === 'image/jpeg' || normalized === 'image/jpg' || normalized === 'image/bmp') {
