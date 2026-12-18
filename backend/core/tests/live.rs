@@ -18199,9 +18199,32 @@ async fn typing_shows_for_every_room() {
     // which the UI reattaches to holding what the old one showed: the room
     // and its row keep showing someone who goes on typing, with no gap,
     // until the homeserver speaks of the room...
+    // A message of theirs a little before they started comes again with the
+    // room on the new backend: history, which ends nothing.
     let held_room = || Replica::holding_value(json!([max]));
+    ui.wait(typing, "nobody typing before the new backend", row_empty)
+        .await;
+    ui.wait(in_room, "nobody typing in the room before it", |r| {
+        shown_in(r, &[]).then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineSend>(
+        Some(&max),
+        SendParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: true,
+            content: json!({ "msgtype": "m.text", "body": "back in a moment" }),
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
     ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
         .await;
+    let named = std::time::Instant::now();
     ui.wait(typing, "typing before the new backend", row_shows)
         .await;
     ui.wait(in_room, "typing in the room before the new backend", |r| {
@@ -18209,13 +18232,16 @@ async fn typing_shows_for_every_room() {
     })
     .await;
     let held_rows = Replica::holding(ui.replica(typing).keyed.clone());
+    let swap_from = named.elapsed();
     let (backend, mut ui) = start_again(ui, backend, &dir, 2).await;
+    let swap_to = named.elapsed();
     let typing = ui
         .subscribe_holding::<p::TypingRooms>(Some(&lena), Empty {}, &held_rows)
         .await;
     let in_room = ui
         .subscribe_holding::<p::Typing>(Some(&lena), room_params(), &held_room())
         .await;
+    let subscribed = named.elapsed();
     let lost = ui
         .done_within(
             std::time::Duration::from_secs(10),
@@ -18227,7 +18253,35 @@ async fn typing_shows_for_every_room() {
             },
         )
         .await;
-    assert_eq!(lost, None, "the new backend lost who types (row, room)");
+    if let Some(lost) = lost {
+        let lost_at = named.elapsed();
+        let rows = ui.replica(typing);
+        let (row_snaps, row_partials) = (rows.snapshots, rows.partials);
+        let room = ui.replica(in_room);
+        let (room_snaps, room_partials, room_values) =
+            (room.snapshots, room.partials, json!(room.values));
+        // Whether the other one follows: the homeserver said so for both.
+        let both = ui
+            .done_within(std::time::Duration::from_secs(5), "the other too", |ui| {
+                let row = ui.replica(typing).keyed.contains_key(&room_id);
+                let room = shown_in(ui.replica(in_room), &[&max]);
+                (!row && !room).then(|| named.elapsed())
+            })
+            .await;
+        let back = ui
+            .done_within(std::time::Duration::from_secs(8), "shown again", |ui| {
+                shown_in(ui.replica(in_room), &[&max]).then(|| named.elapsed())
+            })
+            .await;
+        panic!(
+            "the new backend lost who types (row, room) {lost:?}, since the notice: swap \
+             {swap_from:?} to {swap_to:?}, subscribed {subscribed:?}, lost {lost_at:?}, both \
+             gone {both:?}, shown again {back:?}; row snapshots {row_snaps} (partial \
+             {row_partials}), room snapshots {room_snaps} (partial {room_partials}): \
+             {room_values}; row upserts {}",
+            json!(ui.replica(typing).upserts)
+        );
+    }
     ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
         .await;
     ui.wait(typing, "the row ended by the homeserver", row_empty)

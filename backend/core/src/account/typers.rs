@@ -8,7 +8,9 @@
 //! says nothing about whether it still holds.
 //!
 //! A new message from someone ends their typing at once, before the
-//! `m.typing` that ends it comes, and "Drop Typing Status" ends it for
+//! `m.typing` that ends it comes (one sent before they were named is history,
+//! which a room brings again when it comes back into the sync: see
+//! [`SYNC_LAG_MS`]), and "Drop Typing Status" ends it for
 //! everyone the room shows. Either way they stay hidden, in the room and in
 //! the room list, until an `m.typing` leaves them out (the homeserver heard
 //! that they stopped) and a later one names them again.
@@ -66,7 +68,7 @@ use std::{
 
 use matrix_sdk::{
     Client, Room, SyncHealth,
-    event_handler::EventHandlerDropGuard,
+    event_handler::{EventHandlerDropGuard, RawEvent},
     executor::{AbortOnDrop, spawn},
     ruma::{
         OwnedUserId,
@@ -96,12 +98,27 @@ pub(crate) const QUIET_POLL_MS: u64 = 30_000;
 /// See the module: how long after its last `m.typing` a room shows nobody.
 pub(crate) const BACKSTOP_MS: u64 = 10 * 60_000;
 
-/// How far before someone was first named a message of theirs may be dated
-/// and still end their typing: the clocks of the sender's homeserver and of
-/// this device differ. A message from before that is history (the last
-/// messages a room brings when it first comes into the sync), not one they
-/// just sent.
+/// How far before someone was first named a message of theirs may have been
+/// sent and still end their typing, when the homeserver said how long ago it
+/// was sent (`unsigned.age`): the time a sync takes to bring both. A message
+/// from before that is history (the last messages a room brings when it
+/// comes into the sync again, as on a new backend), not one they just sent.
+pub(crate) const SYNC_LAG_MS: u64 = 5_000;
+
+/// The same, for a homeserver that does not say how long ago (see
+/// [`SentAt::Stamped`]): the clocks of the sender's homeserver and of this
+/// device differ.
 pub(crate) const CLOCKS_DIFFER_MS: u64 = 30_000;
+
+/// When a message was sent.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SentAt {
+    /// On this device's clock: from how long ago the homeserver said it was
+    /// sent.
+    Measured(u64),
+    /// The time the sender's homeserver gave it, on a clock that may differ.
+    Stamped(u64),
+}
 
 #[derive(Clone, Debug)]
 struct Typer {
@@ -183,11 +200,14 @@ impl Typers {
 
     /// Takes in a new message of `sender` in a room, which the sync brought
     /// with its time on the sender's homeserver.
-    pub(crate) fn message(&mut self, room_id: &str, sender: &str, sent_at: u64) {
+    pub(crate) fn message(&mut self, room_id: &str, sender: &str, sent: SentAt) {
         let Some(room) = self.rooms.get_mut(room_id) else {
             return;
         };
-        let after = |since: u64| sent_at + CLOCKS_DIFFER_MS >= since;
+        let after = |since: u64| match sent {
+            SentAt::Measured(at) => at + SYNC_LAG_MS >= since,
+            SentAt::Stamped(at) => at + CLOCKS_DIFFER_MS >= since,
+        };
         room.typers.retain_mut(|typer| {
             if typer.user_id != sender || !after(typer.since) {
                 return true;
@@ -577,17 +597,14 @@ impl TypingNow {
         let messages = client.add_event_handler({
             let (held, changed, wake, health) =
                 (held.clone(), changed.clone(), wake.clone(), health.clone());
-            move |event: AnySyncMessageLikeEvent, room: Room| {
+            move |event: AnySyncMessageLikeEvent, room: Room, raw: RawEvent| {
                 if event.sender() != &*own_user_id && ends_typing(&event) {
+                    let sent = sent_at(&raw, u64::from(event.origin_server_ts().0));
                     let mut held = held.lock().unwrap();
                     let looked = held.look(&health());
                     let room_id = room.room_id().as_str();
                     let shown = held.shown(room_id);
-                    held.typers.message(
-                        room_id,
-                        event.sender().as_str(),
-                        u64::from(event.origin_server_ts().0),
-                    );
+                    held.typers.message(room_id, event.sender().as_str(), sent);
                     let ended = held.shown(room_id) != shown;
                     drop(held);
                     if looked || ended {
@@ -688,6 +705,26 @@ impl TypingNow {
         if self.held.lock().unwrap().typers.drop_shown(room_id) {
             self.changed.send_replace(());
         }
+    }
+}
+
+/// When a message the sync brought was sent: how long ago the homeserver
+/// said, or else the time it was given.
+fn sent_at(raw: &RawEvent, stamped: u64) -> SentAt {
+    #[derive(serde::Deserialize)]
+    struct Unsigned {
+        age: Option<i64>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Aged {
+        unsigned: Option<Unsigned>,
+    }
+    let age = serde_json::from_str::<Aged>(raw.get())
+        .ok()
+        .and_then(|aged| aged.unsigned?.age);
+    match age {
+        Some(age) => SentAt::Measured(now_ms().saturating_sub(age.max(0).unsigned_abs())),
+        None => SentAt::Stamped(stamped),
     }
 }
 
@@ -803,7 +840,7 @@ mod tests {
     fn a_message_ends_typing_at_once_in_both() {
         let mut typers = Typers::default();
         typers.typing(ROOM, names(&[ALICE, BOB]), T0);
-        typers.message(ROOM, ALICE, T0 + 7_000);
+        typers.message(ROOM, ALICE, SentAt::Stamped(T0 + 7_000));
         assert_eq!(shown(&typers, ROOM), names(&[BOB]));
         assert_eq!(listed(&typers), vec![(ROOM.to_owned(), names(&[BOB]))]);
         // The stop that follows does not show her again for a moment.
@@ -816,10 +853,24 @@ mod tests {
         let mut typers = Typers::default();
         typers.typing(ROOM, names(&[ALICE]), T0);
         typers.typing(OTHER, names(&[ALICE]), T0);
-        typers.message(ROOM, BOB, T0 + 1_000);
-        typers.message(OTHER, ALICE, T0 + 1_000);
+        typers.message(ROOM, BOB, SentAt::Stamped(T0 + 1_000));
+        typers.message(OTHER, ALICE, SentAt::Stamped(T0 + 1_000));
         assert_eq!(shown(&typers, ROOM), names(&[ALICE]));
         assert_eq!(shown(&typers, OTHER), names(&[]));
+    }
+
+    #[test]
+    fn history_measured_by_the_homeserver_does_not_end_typing_begun_after_it() {
+        // A new backend: the room's last messages come again with the
+        // notice. Alice's message of 20 seconds ago is history.
+        let mut typers = Typers::default();
+        typers.typing(ROOM, names(&[ALICE]), T0);
+        typers.message(ROOM, ALICE, SentAt::Measured(T0 - 20_000));
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE]));
+        assert_eq!(listed(&typers), vec![(ROOM.to_owned(), names(&[ALICE]))]);
+        // One the sync brought with her notice ends it.
+        typers.message(ROOM, ALICE, SentAt::Measured(T0 - 2_000));
+        assert_eq!(shown(&typers, ROOM), names(&[]));
     }
 
     #[test]
@@ -827,10 +878,10 @@ mod tests {
         // A room's last messages come with it into the sync, from long ago.
         let mut typers = Typers::default();
         typers.typing(ROOM, names(&[ALICE]), T0);
-        typers.message(ROOM, ALICE, T0 - 3_600_000);
+        typers.message(ROOM, ALICE, SentAt::Stamped(T0 - 3_600_000));
         assert_eq!(shown(&typers, ROOM), names(&[ALICE]));
         // A message dated a little early by a clock that differs still ends it.
-        typers.message(ROOM, ALICE, T0 - 10_000);
+        typers.message(ROOM, ALICE, SentAt::Stamped(T0 - 10_000));
         assert_eq!(shown(&typers, ROOM), names(&[]));
     }
 
@@ -838,7 +889,7 @@ mod tests {
     fn ended_by_a_message_until_left_out_and_named_again() {
         let mut typers = Typers::default();
         typers.typing(ROOM, names(&[ALICE]), T0);
-        typers.message(ROOM, ALICE, T0 + 1_000);
+        typers.message(ROOM, ALICE, SentAt::Stamped(T0 + 1_000));
         // A notice renewed after the message (a homeserver repeating itself)
         // does not show her again.
         typers.typing(ROOM, names(&[ALICE]), T0 + 2_000);
@@ -898,7 +949,7 @@ mod tests {
         let mut typers = Typers::default();
         typers.typing(ROOM, names(&[ALICE]), T0);
         typers.typing(ROOM, vec![], T0 + 10_000);
-        typers.message(ROOM, ALICE, T0 + 10_500);
+        typers.message(ROOM, ALICE, SentAt::Stamped(T0 + 10_500));
         assert_eq!(shown(&typers, ROOM), names(&[]));
         assert_eq!(typers.next_expiry(), None);
     }
