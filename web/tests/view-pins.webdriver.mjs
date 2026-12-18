@@ -178,8 +178,16 @@ const openInBrowser = async () => {
 const addAccount = async (page) => {
   await page.getByTestId('add-account-tab').click(PATIENCE);
   const dialog = page.getByTestId('add-account');
-  await dialog.locator('#auth-server').click(PATIENCE);
-  await page.locator(`button[data-server="${homeserver}"]`).click(PATIENCE);
+  const server = dialog.locator('#auth-server');
+  await server.waitFor(PATIENCE);
+  if (await server.isEditable()) {
+    // A build that takes any homeserver: its address, as a person types it.
+    await server.fill(homeserver);
+    await server.press('Enter');
+  } else {
+    await server.click();
+    await page.locator(`button[data-server="${homeserver}"]`).click(PATIENCE);
+  }
   await page.waitForFunction(
     () => {
       const user = document.querySelector(
@@ -195,6 +203,26 @@ const addAccount = async (page) => {
   await dialog.getByRole('button', { name: 'Login', exact: true }).click();
   await dialog.waitFor({ state: 'detached', ...PATIENCE });
 };
+
+/** What each tab's sockets carried about pins, for a failure's report. */
+const frames = new Map();
+const watchFrames = (page, name) => {
+  const kept = [];
+  frames.set(name, kept);
+  const started = Date.now();
+  page.on('websocket', (socket) => {
+    const note = (way) => (frame) => {
+      const text = typeof frame.payload === 'string' ? frame.payload : '';
+      if (text.includes('room_ids') || text.includes('pinned_spaces')) {
+        kept.push(`${Date.now() - started} ms ${way} ${text.slice(0, 300)}`);
+      }
+    };
+    socket.on('framereceived', note('in'));
+    socket.on('framesent', note('out'));
+  });
+};
+const reportFrames = () =>
+  frames.forEach((kept, name) => console.log(`tab ${name} frames:\n${kept.join('\n')}`));
 
 const time = async (what, check) => {
   const started = Date.now();
@@ -220,11 +248,13 @@ const run = async () => {
   const browser = await chromium.connect(pw);
   const context = await browser.newContext();
   const one = await context.newPage();
+  watchFrames(one, 'one');
   await goOnUnverified(one);
   await one.goto(address);
   await one.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
   await addAccount(one);
   const two = await context.newPage();
+  watchFrames(two, 'two');
   await goOnUnverified(two);
   await two.goto(new URL('/', address).href);
   await two.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
@@ -259,7 +289,13 @@ const run = async () => {
   console.log('PASS the window unpinned it in the account');
   await collapseInWindow();
   await time('the unpin in the window', async () => !(await windowShows()));
-  const goneOne = await time('the unpin in the first tab', async () => !(await tabShows(one)));
+  const goneOne = await time(
+    'the unpin in the first tab',
+    async () => !(await tabShows(one))
+  ).catch((error) => {
+    reportFrames();
+    throw error;
+  });
   const goneTwo = await time('the unpin in the second tab', async () => !(await tabShows(two)));
   console.log(`PASS unpinned in the window: gone in the tabs in ${goneOne} and ${goneTwo} ms`);
 
