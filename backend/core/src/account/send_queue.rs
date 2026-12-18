@@ -766,8 +766,11 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                             active.timelines.remember(transaction_id.as_str(), content);
                         }
                     }
-                    RoomSendQueueUpdate::SentEvent { transaction_id, .. } => {
+                    RoomSendQueueUpdate::SentEvent { transaction_id, event_id } => {
                         failures.remove(&update.room_id);
+                        active
+                            .timelines
+                            .queued_edit_sent(transaction_id.as_str(), event_id.as_str());
                         if redactions.remove(&transaction_id).is_some() {
                             active
                                 .search_redaction_accepted(transaction_id.as_str())

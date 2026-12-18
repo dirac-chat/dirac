@@ -15279,6 +15279,50 @@ async fn a_time_finds_the_first_event_sent_from_then() {
         .await;
     assert_eq!(body_of(&revised), "first, revised");
     assert!(revised.edited);
+    // A timeline opened at the message reads it edited too.
+    let focused = ui
+        .subscribe::<p::Timeline>(
+            Some(&ivan),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: Focus::Event {
+                    event_id: first.clone(),
+                },
+                show_hidden: false,
+            },
+        )
+        .await;
+    ui.wait(focused, "the edited message, opened at it", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, text)| item["eventId"] == first.as_str() && *text == "first, revised")
+            .then_some(())
+    })
+    .await;
+    // And so does the message on its own once the homeserver has the edit.
+    let mut on_homeserver = false;
+    for _ in 0..50 {
+        let edits = raw_get(
+            &mut ui,
+            &ivan,
+            format!("/_matrix/client/v1/rooms/{room_id}/relations/{first}/m.replace"),
+        )
+        .await;
+        if edits["chunk"]
+            .as_array()
+            .is_some_and(|chunk| !chunk.is_empty())
+        {
+            on_homeserver = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(on_homeserver, "the edit reaches the homeserver");
+    let back = ui
+        .request::<p::EventItemGet>(Some(&ivan), item_of(&first))
+        .await;
+    assert_eq!(body_of(&back), "first, revised");
+    assert!(back.edited);
 
     drop(ui);
     backend.shutdown().await;

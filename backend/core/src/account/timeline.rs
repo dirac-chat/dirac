@@ -192,6 +192,9 @@ pub(crate) struct Timelines {
     /// edit, newest last: shown on that message until the homeserver gives
     /// an edit of it back. See [`Timelines::queued_edit`].
     queued_edits: Mutex<VecDeque<QueuedEdit>>,
+    /// The event IDs the homeserver gave the queued edits it took, by the
+    /// transaction ID they were sent with.
+    sent_edits: Mutex<VecDeque<(String, String)>>,
     /// The send queue's handles of the events this device queued lately,
     /// with their rooms, for calling one back before its local echo is in a
     /// timeline.
@@ -430,6 +433,46 @@ impl Timelines {
             request,
             content,
         });
+    }
+
+    /// Notes the event ID the homeserver gave the edit sent with this
+    /// transaction ID.
+    pub(super) fn queued_edit_sent(&self, request: &str, event_id: &str) {
+        let mut sent = self.sent_edits.lock().unwrap();
+        if sent.len() >= REMEMBERED {
+            sent.pop_front();
+        }
+        sent.push_back((request.to_owned(), event_id.to_owned()));
+    }
+
+    /// The queued edit of a message read on its own, outside a timeline,
+    /// by its event ID or the transaction ID it was sent with: its content,
+    /// and the event ID of the edit once it is sent.
+    fn queued_edit_of_event(
+        &self,
+        event_id: &str,
+        transaction_id: Option<&str>,
+    ) -> Option<(Value, Option<String>)> {
+        let edits = self.queued_edits.lock().unwrap();
+        let find = |target: EditTarget| {
+            edits
+                .iter()
+                .rev()
+                .find(|edit| edit.target == target)
+                .map(|edit| {
+                    let sent_as = edit.request.as_deref().and_then(|request| {
+                        self.sent_edits
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .find(|(txn, _)| txn == request)
+                            .map(|(_, event_id)| event_id.clone())
+                    });
+                    (edit.content.clone(), sent_as)
+                })
+        };
+        find(EditTarget::Event(event_id.to_owned()))
+            .or_else(|| transaction_id.and_then(|txn| find(EditTarget::Sent(txn.to_owned()))))
     }
 
     /// Forgets the edit of this message that the queue did not take.
@@ -3808,10 +3851,43 @@ impl Active {
             Some(event) => (event, None),
             None => (event, shown),
         };
+        // An edit of the account's own that the send queue holds reads as
+        // in the timeline, until the edit itself is known here.
+        let shown = match self.queued_edit_unknown(&room, &id, &raw).await {
+            Some(queued) => Some(queued),
+            None => shown,
+        };
         let edited = shown.is_some();
         self.loose_item(&room, event, shown, edited)
             .await
             .ok_or_else(|| BackendError::internal("the event cannot be shown"))
+    }
+
+    /// The content of the queued edit of the account's own message `raw`
+    /// while the edit is not known here: not sent yet, or sent and not in
+    /// this device's copies of the room.
+    async fn queued_edit_unknown(
+        &self,
+        room: &matrix_sdk::Room,
+        id: &EventId,
+        raw: &Value,
+    ) -> Option<Value> {
+        if raw["sender"].as_str() != self.client.user_id().map(|user| user.as_str()) {
+            return None;
+        }
+        let (content, sent_as) = self.timelines.queued_edit_of_event(
+            id.as_str(),
+            raw.pointer("/unsigned/transaction_id")
+                .and_then(Value::as_str),
+        )?;
+        let known = match sent_as.and_then(|sent| EventId::parse(sent).ok()) {
+            Some(sent) => match crate::util::room_event_cache(room).await {
+                Some((cache, _handles)) => cache.find_event(&sent).await.ok().flatten().is_some(),
+                None => false,
+            },
+            None => false,
+        };
+        (!known).then_some(content)
     }
 
     /// An event as a timeline shows it, for a list of events that is not a
