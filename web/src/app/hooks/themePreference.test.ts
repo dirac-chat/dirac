@@ -107,13 +107,11 @@ test('at its start the app shows the theme it kept, whatever the webview still h
 test('the deployed policies allow the first-paint script', () => {
   const hash = `'sha256-${createHash('sha256').update(bootstrap).digest('base64')}'`;
   const headers = readFileSync(new URL('../../../public/_headers', import.meta.url), 'utf8');
-  const check = readFileSync(
-    new URL('../../../../scripts/check-web-dist.mjs', import.meta.url),
-    'utf8'
-  );
+  // The one definition the deployment check and every host send.
+  const definition = readFileSync(new URL('../../../page-policy.json', import.meta.url), 'utf8');
   const appPolicy = headers.split('\n').find((line) => line.includes("frame-ancestors 'none'"));
   assert.ok(appPolicy?.includes(hash), `public/_headers lacks ${hash}`);
-  assert.ok(check.includes(hash), `scripts/check-web-dist.mjs lacks ${hash}`);
+  assert.ok(definition.includes(hash), `web/page-policy.json lacks ${hash}`);
 });
 
 test('first paint tells the desktop app the theme under each system theme', () => {

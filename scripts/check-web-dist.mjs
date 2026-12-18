@@ -16,6 +16,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { frameScriptProblem, scriptElements } from '../web/element-call/frame-html.mjs';
 import { effectiveHeaders } from '../web/deploymentHeaders.mjs';
+import { policy, policyText, servedHeaders } from '../web/pagePolicy.mjs';
 
 import { filesBySize, largest, sizeProblem } from './web-dist-files.mjs';
 
@@ -24,11 +25,9 @@ export { effectiveHeaders, parseHeaders } from '../web/deploymentHeaders.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** What the deployment's pages must be sent with, by path; the first entry that matches applies. */
-const APP_CSP =
-  "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-B+iDkjtToTdGUxd7UWZ2Ic1mDvZV7o0bsft1RAr3Rak=' 'sha256-VB8Mmbg37ze3ynceLyFzMc5PT7nPi8duHjcLjvtZOnI=' 'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU='; worker-src 'self'; frame-src 'self' https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'";
-const CALL_CSP =
-  "frame-ancestors 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-pQY0fuQAnnVQH5nQfjo80rzGkQzeN3JeAtAJ+1KcD4k=' 'sha256-3042zLa3JXvrJe/2n8P/XpIKwqBdNTu7fwbLZUNrzZQ='; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'";
+/** What the deployment's pages must be sent with (web/page-policy.json). */
+const APP_CSP = policyText(policy('web', 'app'));
+const CALL_CSP = policyText(policy('web', 'call'));
 
 export const REQUIRED_HEADERS = [
   {
@@ -42,8 +41,7 @@ export const REQUIRED_HEADERS = [
     ],
     headers: [
       ['Content-Security-Policy', CALL_CSP],
-      ['X-Frame-Options', 'SAMEORIGIN'],
-      ['X-Content-Type-Options', 'nosniff'],
+      ...servedHeaders('call'),
     ],
   },
   {
@@ -60,8 +58,7 @@ export const REQUIRED_HEADERS = [
     ],
     headers: [
       ['Content-Security-Policy', APP_CSP],
-      ['X-Frame-Options', 'DENY'],
-      ['X-Content-Type-Options', 'nosniff'],
+      ...servedHeaders('app'),
     ],
   },
 ];
