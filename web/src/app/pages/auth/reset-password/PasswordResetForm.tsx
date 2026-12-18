@@ -14,7 +14,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import { OverlayCenter } from '../../../components/OverlayCenter';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { useAuthServer } from '../../../hooks/useAuthServer';
+import { useAuthServer, useServerPending } from '../../../hooks/useAuthServer';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { PasswordInput } from '../../../components/password-input';
@@ -125,10 +125,12 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
 
   // What was typed stays when another homeserver is picked.
   const keepFields = useKeptFields();
+  // The homeserver shown is not found yet: nothing is sent.
+  const serverPending = useServerPending();
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (submittingRef.current || resetPending) return;
+    if (submittingRef.current || resetPending || serverPending) return;
     const { emailInput, passwordInput, confirmPasswordInput } = evt.target as HTMLFormElement & {
       emailInput: HTMLInputElement;
       passwordInput: HTMLInputElement;
@@ -225,7 +227,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
         <FieldError message={failureText(resetError, 'Failed to reset password.')} />
       )}
 
-      <Button type="submit" variant="Primary" size="500" disabled={resetPending}>
+      <Button type="submit" variant="Primary" size="500" disabled={resetPending || serverPending}>
         <Text as="span" size="B500">
           Reset Password
         </Text>

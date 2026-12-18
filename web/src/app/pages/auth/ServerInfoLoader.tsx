@@ -1,4 +1,4 @@
-import React, { ReactNode, useCallback, useEffect, useState } from 'react';
+import React, { FormEvent, MouseEvent, ReactNode, useCallback, useEffect, useState } from 'react';
 import { Box, Spinner } from 'folds';
 import { BackendError } from '../../../backend/client';
 import { useAppBackend } from '../../components/BackendLoader';
@@ -57,6 +57,25 @@ function discoveryError(error: Error, discover: () => Promise<DiscoveredServer>)
   );
 }
 
+/** A field's own buttons (show the password, a hint) stay usable. */
+const inField = (element: Element): boolean =>
+  element.parentElement?.closest('div:has(> input)') !== null;
+
+/** Holds a press of a button or link while the server shown is not found. */
+const holdAction = (evt: MouseEvent<HTMLDivElement>) => {
+  if (!(evt.target instanceof Element)) return;
+  const action = evt.target.closest('a, button, [role="button"], input[type="checkbox"]');
+  if (!action || inField(action)) return;
+  evt.preventDefault();
+  evt.stopPropagation();
+};
+
+/** Holds a form sent (Enter in a field) while the server shown is not found. */
+const holdSubmit = (evt: FormEvent<HTMLDivElement>) => {
+  evt.preventDefault();
+  evt.stopPropagation();
+};
+
 /**
  * Has the backend look up the picked homeserver, on the pending account the
  * login then runs on, and renders the page once it is known what the server
@@ -103,21 +122,24 @@ export function ServerInfoLoader({ children, lookup }: { children: ReactNode; lo
     discover().catch(() => undefined);
   }, [discover, attempt]);
 
-  // The field above shows another address than the server here: what is
-  // shown stays, but nothing in it may be used until that address is looked
-  // up.
+  // The field above shows another address than the server here.
   const edited = useServerPending();
   const failed = state.status === AsyncStatus.Error;
   const busy = !failed && (state.status !== AsyncStatus.Success || answer?.server !== server);
+  // Until the address shown is found, what is shown stays usable for typing,
+  // but nothing in it may be sent: no form, no button, no link.
+  const held = busy || failed || edited;
   return (
     <Box direction="Column" style={{ position: 'relative' }} gap="300">
       {answer && (
-        <div inert={busy || failed || edited} aria-busy={busy}>
+        <div
+          aria-busy={busy}
+          onClickCapture={held ? holdAction : undefined}
+          onSubmitCapture={held ? holdSubmit : undefined}
+        >
           <AuthServerProvider value={answer.server}>
             <ServerInfoProvider key={answer.server} value={answer}>
-              <ServerPendingProvider value={busy || failed || edited}>
-                {children}
-              </ServerPendingProvider>
+              <ServerPendingProvider value={held}>{children}</ServerPendingProvider>
             </ServerInfoProvider>
           </AuthServerProvider>
         </div>

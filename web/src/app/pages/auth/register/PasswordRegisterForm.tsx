@@ -37,6 +37,7 @@ import {
 import { accountSignedIn } from '../../../plugins/message-cache';
 import { markSignIn } from '../../../features/recovery/signInVerificationState';
 import { useKeptFields } from '../keptFields';
+import { useServerPending } from '../../../hooks/useAuthServer';
 
 const TOKEN = 'm.login.registration_token';
 const TERMS = 'm.login.terms';
@@ -198,10 +199,12 @@ export function PasswordRegisterForm({
 
   // What was typed stays when another homeserver is picked.
   const keepFields = useKeptFields();
+  // The homeserver shown is not found yet: nothing is sent.
+  const serverPending = useServerPending();
 
   const handleSubmit: ChangeEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (submittingRef.current || registerPending) return;
+    if (submittingRef.current || registerPending || serverPending) return;
     const {
       usernameInput,
       passwordInput,
@@ -395,7 +398,12 @@ export function PasswordRegisterForm({
         )}
         {generalFailure && <FieldError message={generalFailure} />}
 
-        <Button variant="Primary" size="500" type="submit" disabled={registerPending}>
+        <Button
+          variant="Primary"
+          size="500"
+          type="submit"
+          disabled={registerPending || serverPending}
+        >
           <Text as="span" size="B500">
             Register
           </Text>

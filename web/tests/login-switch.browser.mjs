@@ -124,7 +124,9 @@ try {
   await again.click();
   await refresh.getByText('Failed to connect.', { exact: false }).waitFor();
   assert.equal(await password.inputValue(), 'keep this password');
-  assert.equal(await password.evaluate((field) => !!field.closest('[inert]')), true);
+  // The form stays usable for typing, but nothing can be sent.
+  assert.equal(await refresh.getByRole('button', { name: 'Login' }).isDisabled(), true);
+  await password.fill('keep this password', { timeout: 5_000 });
   await again.click();
   await refresh.getByRole('button', { name: 'Login' }).click({ trial: true });
   assert.equal(await password.inputValue(), 'keep this password');
@@ -166,13 +168,23 @@ try {
   await pickUser.fill('someone');
   await pickPassword.fill('a password');
   await pickServer.fill('two.example');
-  // Pressed at once: the field shows the second, the first is still the one
-  // looked up.
+  // Meanwhile the fields stay usable: Tab from the homeserver field reaches
+  // Username, and what is typed there lands and is kept.
+  const activeName = () => pick.evaluate(() => document.activeElement?.getAttribute('name'));
+  // From the field, past its list button, to Username.
+  await pick.keyboard.press('Tab');
+  await pick.keyboard.press('Tab');
+  assert.equal(await activeName(), 'usernameInput', 'Tab reaches Username');
+  await pick.keyboard.press('End');
+  await pick.keyboard.type('-2');
+  assert.equal(await pickUser.inputValue(), 'someone-2');
+  // Pressed at once, and Enter in the field: the field shows the second,
+  // the first is still the one looked up.
+  await pick.keyboard.press('Enter');
   await submitAnyway();
   await pick.waitForTimeout(200);
   assert.deepEqual(await logins(pick), [], 'the first server is never sent the password');
   assert.equal(await pickLogin.isDisabled(), true, 'Login waits for the shown server');
-  assert.equal(await pickPassword.evaluate((field) => !!field.closest('[inert]')), true);
   // The second is looked up after the wait, and held: still no login.
   await pick.waitForFunction(
     () => window.loginHarness.calls.some((call) => call.server === 'two.example'),
@@ -181,10 +193,12 @@ try {
   await submitAnyway();
   assert.equal(await pickLogin.isDisabled(), true, 'Login waits for the lookup');
   assert.deepEqual(await logins(pick), []);
-  assert.equal(await pickUser.inputValue(), 'someone');
+  assert.equal(await pickUser.inputValue(), 'someone-2');
   assert.equal(await pickPassword.inputValue(), 'a password');
+  await pickUser.focus();
+  await pick.keyboard.press('End');
   // Once it is found, the page is the second's, with what was typed: in no
-  // frame are the fields empty.
+  // frame are the fields empty, and typing goes on in the same field.
   await pick.evaluate(() => {
     /** @type {{ seen: string[]; stop: boolean }} */
     const watch = { seen: [], stop: false };
@@ -209,8 +223,10 @@ try {
     watch.stop = true;
     return watch.seen;
   });
-  assert.deepEqual([...new Set(seen)], ['someone|a password'], 'the fields never empty');
-  assert.equal(await pickUser.inputValue(), 'someone');
+  assert.deepEqual([...new Set(seen)], ['someone-2|a password'], 'the fields never empty');
+  await pick.keyboard.type('!');
+  assert.equal(await activeName(), 'usernameInput', 'the focus stays in Username');
+  assert.equal(await pickUser.inputValue(), 'someone-2!');
   assert.equal(await pickPassword.inputValue(), 'a password');
   assert.deepEqual(await logins(pick), [], 'nothing is sent without Login');
 
@@ -229,7 +245,7 @@ try {
   assert.deepEqual(await lookups(), ['one.example', 'two.example', 'one.example']);
   assert.equal(await pickServer.inputValue(), 'one.example');
   assert.deepEqual(await logins(pick), []);
-  assert.equal(await pickUser.inputValue(), 'someone');
+  assert.equal(await pickUser.inputValue(), 'someone-2!');
   assert.equal(await pickPassword.inputValue(), 'a password');
   await pickLogin.click();
   await pick.waitForFunction(
