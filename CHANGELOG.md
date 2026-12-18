@@ -5,7 +5,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - Browser tabs of the desktop app now offer what its window does: the Desktop page of Settings, the update button, developer tools and Copy Access Token, signing in through your homeserver's own sign-in page, and the app's version under About. Settings changed in the window or in a tab show in the others at once, and an incoming call rings in the tab you are looking at, otherwise in the window, never in both.
-- A space unpinned in the desktop app's window now leaves its browser tabs at once, as one pinned there already did. Before, the tabs kept showing it pinned until they were loaded again. The same holds for every choice kept in your account.
+- A choice kept in your account, such as a pinned space, shows in the desktop app's other views and browser tabs as soon as one of them makes it, without waiting for the homeserver to send it back.
 - Browser tabs of the desktop app and of a Dirac server tell the sites a page loads from what the app's window tells them, so a site that checks where it is shown works there as in the window. A server's tab still never contacts your homeserver.
 - In browser tabs of the desktop app, links to X (Twitter) posts are looked up at FxTwitter by the tab itself, as in the app's window.
 - In browser tabs of a Dirac server and of the desktop app, a file whose sending you cancel, or that fails to send, is deleted from the server at once instead of a day later, and a file larger than 8 GiB is refused before any of it is sent.
