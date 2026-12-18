@@ -6247,10 +6247,24 @@ async fn count_skipped_in_part(list_loaded: bool) {
             }
         })
         .await
-        .unwrap_or_else(|_| panic!("{what}"));
+        .unwrap_or_else(|_| {
+            panic!(
+                "{what}: {:?}, applied syncs held: {}",
+                *lab.client.sync_applied().borrow(),
+                lab.client.try_hold_applied_sync().is_none(),
+            )
+        });
     };
     let first = list_loaded.then_some(0);
     until(&lab, "counted at first", &|lab| highlights(lab) == first).await;
+    // The other room's first count reads its events under what the syncs
+    // applied: held up by the reader below, it would hold off the next sync.
+    if list_loaded {
+        until(&lab, "the other room was never counted", &|lab| {
+            lab.book.published(&other_room).is_some()
+        })
+        .await;
+    }
 
     // A reader holds the other room's events: the next sync cannot reach
     // them.
