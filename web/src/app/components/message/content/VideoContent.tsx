@@ -34,7 +34,13 @@ import {
   nativePlayableSrc,
   resumeNativePlayer,
 } from '../../../utils/media/mediaClient';
-import { loopsByRestart, notePause, notePlay, restartVideo } from '../../../utils/media/videoLoop';
+import {
+  loopsByRestart,
+  notePause,
+  notePlay,
+  restartVideo,
+  startsAfterMetadata,
+} from '../../../utils/media/videoLoop';
 import { holdObjectUrl, objectUrlFor } from '../../../utils/media/objectUrls';
 import { observeIntersection, packScrollRoot } from '../../../utils/media/packMediaVisibility';
 import { receivedBlob } from '../../../utils/media/receivedMedia';
@@ -63,9 +69,10 @@ type RenderVideoProps = {
   title: string;
   src: string;
   ref: React.Ref<HTMLVideoElement>;
-  onLoadedMetadata: () => void;
+  onLoadedMetadata: React.ReactEventHandler<HTMLVideoElement>;
   onError: React.ReactEventHandler<HTMLVideoElement>;
   autoPlay: boolean;
+  preload?: 'metadata';
   muted: boolean;
   onVolumeChange: React.ReactEventHandler<HTMLVideoElement>;
   loop: boolean;
@@ -237,6 +244,7 @@ export const VideoContent = as<'div', VideoContentProps>(
     const handleLoad = () => {
       setLoad(true);
     };
+    const afterMetadata = startsAfterMetadata();
     const fail = () => {
       setLoad(false);
       setError(true);
@@ -421,9 +429,17 @@ export const VideoContent = as<'div', VideoContentProps>(
               title: body,
               src: srcForCurrent,
               ref: applyStoredVolume,
-              onLoadedMetadata: handleLoad,
+              // It plays as soon as it can; where it must, it loads its
+              // metadata first and starts then (see `startsAfterMetadata`).
+              onLoadedMetadata: afterMetadata
+                ? (evt) => {
+                    handleLoad();
+                    evt.currentTarget.play().catch(() => undefined);
+                  }
+                : handleLoad,
               onError: handleError,
-              autoPlay: true,
+              autoPlay: !afterMetadata,
+              preload: afterMetadata ? 'metadata' : undefined,
               muted: autoPlayMuted,
               onVolumeChange: (evt) => {
                 const element = evt.currentTarget;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isWebKitGtk, notePause, notePlay, restartVideo } from './videoLoop';
+import { isWebKitGtk, notePause, notePlay, playWhenLoaded, restartVideo } from './videoLoop';
 
 test('only WebKitGTK restarts videos to loop them', () => {
   // The Linux desktop app, and GNOME Web.
@@ -41,6 +41,8 @@ const fakeVideo = () => {
       video.loads += 1;
     },
     play: () => Promise.resolve(),
+    readyState: 0,
+    addEventListener: () => undefined,
   };
   return video;
 };
@@ -71,4 +73,29 @@ test('a video moved back from its end before its ended came is left playing', ()
   video.ended = false;
   restartVideo(video);
   assert.equal(video.loads, 0);
+});
+
+test('where it must wait, a sound or video starts once its metadata has loaded', () => {
+  const listeners: Record<string, () => void> = {};
+  let plays = 0;
+  const media = {
+    readyState: 0,
+    play: () => {
+      plays += 1;
+      return Promise.resolve();
+    },
+    addEventListener: (name: string, listener: () => void) => {
+      listeners[name] = listener;
+    },
+  };
+  playWhenLoaded(media as unknown as HTMLMediaElement, true);
+  assert.equal(plays, 0);
+  listeners.loadedmetadata();
+  assert.equal(plays, 1);
+  // Loaded already, or anywhere else: at once.
+  media.readyState = 1;
+  playWhenLoaded(media as unknown as HTMLMediaElement, true);
+  media.readyState = 0;
+  playWhenLoaded(media as unknown as HTMLMediaElement, false);
+  assert.equal(plays, 3);
 });

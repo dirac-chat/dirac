@@ -1,4 +1,5 @@
 import { hostFileUrl } from '../../backend/hostFile';
+import { playWhenLoaded } from './media/videoLoop';
 
 export const targetFromEvent = (evt: Event, selector: string): Element | undefined => {
   const targets = evt.composedPath() as Element[];
@@ -159,7 +160,7 @@ export const loadVideoElement = (url: string): Promise<HTMLVideoElement> =>
     video.crossOrigin = crossOriginFor(url);
     video.src = url;
     video.load();
-    video.play();
+    playWhenLoaded(video);
   });
 
 export const getThumbnailDimensions = (width: number, height: number): [number, number] => {

@@ -5,6 +5,7 @@
 
 import { isHeicMimeType, sniffIsHeicFile } from './codecs/heicCodec';
 import { fitWithin } from './codecs/downscaleRgba';
+import { startsAfterMetadata } from './videoLoop';
 
 /**
  * - `image`: drawn by the webview from the file itself;
@@ -95,7 +96,9 @@ export const videoStill = (url: string, maxSize = PREVIEW_SIZE): Promise<Blob> =
     );
     video.muted = true;
     video.playsInline = true;
-    video.preload = 'auto';
+    // Where it must, only the metadata (see `startsAfterMetadata`): the seek
+    // below still loads the frame.
+    video.preload = startsAfterMetadata() ? 'metadata' : 'auto';
     const crossOrigin = crossOriginFor(url);
     if (crossOrigin) video.crossOrigin = crossOrigin;
     video.addEventListener('error', () => finish(undefined, new Error('the video did not load')));

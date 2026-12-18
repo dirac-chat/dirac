@@ -4,6 +4,7 @@ import { Badge, Chip, Icon, IconButton, Icons, ProgressBar, Spinner, Text, toRem
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { Range } from 'react-range';
 import { nativePlayableSrc } from '../../../utils/media/mediaClient';
+import { startsAfterMetadata } from '../../../utils/media/videoLoop';
 import { holdObjectUrl, objectUrlFor } from '../../../utils/media/objectUrls';
 import { receivedBlob } from '../../../utils/media/receivedMedia';
 import { useMediaShownFor, useShownMediaUrls } from '../../../hooks/useMediaShownFor';
@@ -87,6 +88,7 @@ export function AudioContent({
   useLayoutEffect(() => (audioSrc ? holdObjectUrl(audioSrc) : undefined), [audioSrc]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const afterMetadata = startsAfterMetadata();
   useEffect(
     () => () => {
       const audio = audioRef.current;
@@ -236,7 +238,17 @@ export function AudioContent({
       </>
     ),
     children: (
-      <audio controls={false} autoPlay ref={audioRef}>
+      // It plays as soon as it can; where it must, it loads its metadata
+      // first and starts then (see `startsAfterMetadata`).
+      <audio
+        controls={false}
+        autoPlay={!afterMetadata}
+        preload={afterMetadata ? 'metadata' : undefined}
+        onLoadedMetadata={
+          afterMetadata ? (evt) => evt.currentTarget.play().catch(() => undefined) : undefined
+        }
+        ref={audioRef}
+      >
         {srcState.status === AsyncStatus.Success && <source src={srcState.data} type={mimeType} />}
       </audio>
     ),
