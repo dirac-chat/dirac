@@ -30899,7 +30899,7 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
             .cloned()
             .collect()
     };
-    let fetched_before = plain_fetches(&*traffic.lock().unwrap());
+    let fetched_before = plain_fetches(&traffic.lock().unwrap());
     assert!(
         !ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&plain))
             .await,
@@ -30916,7 +30916,7 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
             traffic.shares
         );
         assert_eq!(
-            plain_fetches(&*traffic),
+            plain_fetches(&traffic),
             fetched_before,
             "the preparation asked for members"
         );
