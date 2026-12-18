@@ -36,7 +36,7 @@ export function UpdateTile({ state, title, detail, busy, urgent, onClick }: Upda
           <SidebarAvatar
             ref={triggerRef}
             outlined
-            className={`${tools.Tile} ${urgent ? css.UpdateUrgentAvatar : tools.Quiet}`}
+            className={urgent ? css.UpdateUrgentAvatar : tools.Quiet}
           >
             {busy ? (
               <Spinner variant="Success" fill="Solid" size="300" />
@@ -44,7 +44,6 @@ export function UpdateTile({ state, title, detail, busy, urgent, onClick }: Upda
               <Icon
                 className={urgent ? undefined : css.UpdateGlyph}
                 src={Icons.Download}
-                size="200"
                 filled={urgent}
               />
             )}

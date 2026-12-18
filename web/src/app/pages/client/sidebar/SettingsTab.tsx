@@ -23,8 +23,8 @@ export function SettingsTab() {
       >
         <SidebarItemTooltip tooltip="Settings">
           {(triggerRef) => (
-            <SidebarAvatar ref={triggerRef} outlined className={`${tools.Tile} ${tools.Quiet}`}>
-              <Icon src={Icons.Setting} size="200" />
+            <SidebarAvatar ref={triggerRef} outlined className={tools.Quiet}>
+              <Icon src={Icons.Setting} />
             </SidebarAvatar>
           )}
         </SidebarItemTooltip>

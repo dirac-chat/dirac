@@ -2,15 +2,16 @@ import { globalStyle, style } from '@vanilla-extract/css';
 import { config, toRem } from 'folds';
 import { diracColor } from '../../../../colors.css';
 
-// The tools at the top of the rail: fixed, small and quiet, so the accounts
-// under them stay what the eye lands on.
+// The tools at the top of the rail: fixed and quiet, so the accounts under
+// them stay what the eye lands on. The top padding puts the first tile's
+// center on the header's beside it.
 export const Tools = style({
   flexShrink: 0,
   display: 'flex',
   flexDirection: 'column',
   alignItems: 'center',
   gap: config.space.S100,
-  padding: `${config.space.S200} 0 ${config.space.S100}`,
+  padding: `${toRem(6)} 0 ${config.space.S100}`,
 });
 
 export const Line = style({
@@ -21,18 +22,7 @@ export const Line = style({
   backgroundColor: diracColor.RailGroupLine,
 });
 
-// A tool's tile: smaller than an account's picture and without its fill
-// until hovered or open. On a touch screen its target is still 64 x 44 px
-// (Sidebar.css.ts, SidebarItemTouchTarget, around the 42 x 36 px item).
-export const Tile = style({
-  selectors: {
-    '&&': {
-      width: toRem(36),
-      height: toRem(36),
-    },
-  },
-});
-
+// A tool's tile is the rail's own, without its fill until hovered or open.
 export const Quiet = style({
   selectors: {
     '&&': {
