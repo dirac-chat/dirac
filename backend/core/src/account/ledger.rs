@@ -1647,6 +1647,62 @@ impl Book {
         let _ = self.changed.send(room_id.to_owned());
     }
 
+    /// Shows a read of the room's own timeline (`Scope::Main`) as the count
+    /// that takes it in will, before that count: the messages it read
+    /// (`read`) go, and with them, where everything older is read too
+    /// (`to_start`), what is estimated of the timeline's messages not held.
+    /// The threads, and every message it did not read, stay as they are.
+    /// As with `show_all_read`, only the count that takes the read in is
+    /// published next.
+    pub(super) fn show_main_read(
+        &self,
+        room_id: &RoomId,
+        read: u64,
+        messages: &HashSet<OwnedEventId>,
+        to_start: bool,
+    ) {
+        {
+            let mut published = self.published.lock().unwrap();
+            let Some(counting) = published.get_mut(room_id) else {
+                return;
+            };
+            let reads = |entry: &Counted| {
+                entry.root.is_none()
+                    && messages.contains(match (&entry.edit, &entry.revision) {
+                        (Some(_), Some(revision)) => revision,
+                        _ => &entry.id,
+                    })
+            };
+            let main_unknown = to_start && counting.unknown != counting.unknown_threads;
+            if !main_unknown && !counting.entries.iter().any(reads) {
+                return;
+            }
+            self.own
+                .shown
+                .lock()
+                .unwrap()
+                .insert(room_id.to_owned(), read);
+            let entries: Vec<Counted> = counting
+                .entries
+                .iter()
+                .filter(|entry| !reads(entry))
+                .cloned()
+                .collect();
+            counting.counts = entries
+                .iter()
+                .fold(Counts::default(), |sum, entry| sum.plus(entry.counts));
+            counting.latest_unread &= entries.iter().any(|entry| entry.root.is_none());
+            counting.entries = Arc::new(entries);
+            if to_start {
+                counting.unknown = counting.unknown_threads;
+            }
+            // What was shown before the read is no floor for what is left:
+            // the count that takes the read in has none either.
+            counting.floor = None;
+        }
+        let _ = self.changed.send(room_id.to_owned());
+    }
+
     /// The room's state: as last published, or counted now when it was not
     /// counted yet, or counted by other rules while nothing follows the
     /// rules. Where the driver follows them, a room counted by other rules

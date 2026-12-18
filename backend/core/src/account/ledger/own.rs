@@ -263,7 +263,7 @@ impl Book {
             (None, None) => id == event,
         };
         let room_id = room.room_id();
-        let read = self
+        let read: HashSet<OwnedEventId> = self
             .published(room_id)
             .iter()
             .flat_map(|counting| counting.entries.iter())
@@ -288,6 +288,10 @@ impl Book {
         let everything = scope == Scope::All
             && thread.is_none()
             && newer.as_ref().is_some_and(HashSet::is_empty);
+        let shown = match scope == Scope::Main && thread.is_none() && !everything {
+            true => read.clone(),
+            false => HashSet::new(),
+        };
         let id = {
             let mut rooms = self.own.rooms.lock().unwrap();
             // Numbered under the lock: in the order they are in.
@@ -299,7 +303,7 @@ impl Book {
             let reads = &mut rooms.entry(room_id.to_owned()).or_default().reads;
             reads.push_back(OwnRead {
                 id,
-                scope,
+                scope: scope.clone(),
                 event: event.to_owned(),
                 read,
                 to_start,
@@ -307,11 +311,13 @@ impl Book {
             });
             id
         };
+        // Shown as it is made, before the room is counted again: a count
+        // takes long on a busy device, and the user's own act does not wait
+        // for it.
         if everything {
-            // Shown as it is made, before the room is counted again: a count
-            // takes long on a busy device, and the user's own act does not
-            // wait for it.
             self.show_all_read(room_id, id);
+        } else if scope == Scope::Main && thread.is_none() {
+            self.show_main_read(room_id, id, &shown, to_start);
         }
         let _ = self.again.send(room_id.to_owned());
         ReadHere {

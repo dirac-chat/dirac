@@ -1919,6 +1919,52 @@ async fn r4_a_whole_read_shows_at_once_under_a_count_on_its_way() {
     assert_eq!(lab.count().await.counts.messages, 0);
 }
 
+/// A read of the room's own timeline, up to its end or not, shows at once
+/// too, while a count from before it is on its way: what it read goes, and
+/// what it did not read stays, a reply in a thread as much as a message
+/// after it. The count from before does not show what was read again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r4_a_read_of_the_timeline_shows_at_once_under_a_count_on_its_way() {
+    for to_end in [true, false] {
+        let mut lab = Lab::new().await;
+        let mut events: Vec<Value> = (0..3).map(|i| lab.message(&format!("$m{i}"))).collect();
+        events.push(lab.reply("$reply", "$m0"));
+        lab.sync(events, (4, 0)).await;
+        assert_eq!(lab.count().await.counts.messages, 4);
+        let hold = Arc::new(Hold::default());
+        *lab.book.hold.lock().unwrap() = Some(hold.clone());
+        let book = lab.book.clone();
+        let room = lab.room();
+        let rules = lab.rules.clone();
+        let counting = tokio::spawn(async move { book.count(&room, &rules).await });
+        hold.reached.notified().await;
+
+        let (upto, left) = if to_end { ("$m2", 1) } else { ("$m1", 2) };
+        let here = lab.read_here(Scope::Main, upto).await;
+        let shown = |lab: &Lab| {
+            let published = lab.book.published(&lab.room_id).unwrap();
+            super::as_unread(&lab.rules, &lab.room(), &published)
+        };
+        assert_eq!(
+            shown(&lab).messages,
+            left,
+            "to its end: {to_end}: not shown read at once"
+        );
+        assert!(shown(&lab).dot, "to its end: {to_end}: what is left unread");
+        hold.go.notify_one();
+        assert_eq!(counting.await.unwrap().counts.messages, 4);
+        assert_eq!(
+            shown(&lab).messages,
+            left,
+            "to its end: {to_end}: the count from before showed it"
+        );
+        assert_eq!(lab.count().await.counts.messages, left);
+        here.taken();
+        assert_eq!(lab.count().await.counts.messages, left);
+        assert_eq!(shown(&lab).messages, left);
+    }
+}
+
 /// A thread read here to its newest reply takes what the homeserver counted
 /// of it with it at once, and nothing of the room's own timeline.
 #[tokio::test]
