@@ -119,12 +119,18 @@ const searchIndex = backend.value('searchIndex', {}, indexState());
 /** Sends the index's state again, as the backend does after every change. */
 const changed = () => searchIndex.set(indexState());
 
+/** While set, a room with no timeline fails its pick only once `failHeld` is
+ * called: a test closes the picker first, whatever the machine's speed. */
+let holdFailures = false;
+const heldFailures: (() => void)[] = [];
+
 backend
   .handle('search.pickRoom', async ({ roomId, picked }) => {
     const fixture = fixtures.find((f) => f.id === roomId);
     if (fixture?.liveEvent === false) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 60);
+      await new Promise<void>((resolve) => {
+        if (holdFailures) heldFailures.push(resolve);
+        else setTimeout(resolve, 60);
       });
       throw backendError('bad_request', 'the room timeline is not ready');
     }
@@ -180,6 +186,13 @@ const searchHarness = {
   rename,
   roomStatus: (roomId: string) => index.get(roomId) ?? null,
   longName: LONG_NAME,
+  holdFailures: () => {
+    holdFailures = true;
+  },
+  failHeld: () => {
+    holdFailures = false;
+    heldFailures.splice(0).forEach((fail) => fail());
+  },
 };
 declare global {
   interface Window {

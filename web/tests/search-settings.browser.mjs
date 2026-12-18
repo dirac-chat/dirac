@@ -169,14 +169,17 @@ try {
       assert.equal((await roomStatus('!a-indexed:test')).picked, true);
 
       // A room whose timeline never loads reports the error in the picker, even
-      // when the picker was dismissed while the pick was still running.
+      // when the picker was dismissed while the pick was still running. The
+      // pick fails only once the picker is closed.
       await activate(indexButton);
       await search.fill('November');
+      await page.evaluate(() => window.searchHarness.holdFailures());
       await activate(page.getByRole('button', { name: /November no timeline/ }));
       await page.getByText('Starting to index November no timeline…').waitFor();
       if (mobile) await page.goBack();
       else await page.keyboard.press('Escape');
       await search.waitFor({ state: 'detached' });
+      await page.evaluate(() => window.searchHarness.failHeld());
       await page.getByText(/Couldn.t index November no timeline/).waitFor({ timeout: 10_000 });
       assert.equal(await search.isVisible(), true, 'picker reopens to show the error');
       if (mobile) await page.goBack();
