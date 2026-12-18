@@ -461,7 +461,9 @@ export const VideoContent = as<'div', VideoContentProps>(
               onPause:
                 loops && loopsByRestart() ? (evt) => notePause(evt.currentTarget) : undefined,
               onPlay: loops && loopsByRestart() ? (evt) => notePlay(evt.currentTarget) : undefined,
-              controls: true,
+              // A play before the metadata has loaded is what it must not
+              // get there, so its controls show once it has.
+              controls: !afterMetadata || load,
             })}
           </Box>
         )}

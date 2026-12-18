@@ -122,6 +122,9 @@ export function AudioContent({
 
   const handlePlay = () => {
     if (srcState.status === AsyncStatus.Success) {
+      // Where it must wait for its metadata, it starts by itself once that
+      // has loaded (see `startsAfterMetadata`).
+      if (afterMetadata && (audioRef.current?.readyState ?? 0) < 1) return;
       setPlaying(!playing);
     } else if (srcState.status !== AsyncStatus.Loading) {
       loadSrc().catch(() => undefined);
