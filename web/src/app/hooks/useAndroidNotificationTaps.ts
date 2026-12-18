@@ -1,9 +1,9 @@
+import { notifier } from '../host/ways';
 import { useEffect, useRef } from 'react';
 import { useSwitchAccount } from './useSwitchAccount';
 import { useOpenVerification } from './useOpenVerification';
 import { tapDestination } from '../state/notificationTap';
 import {
-  androidNotifications,
   onNotificationTap,
   takeNotificationTap,
 } from '../utils/androidNotifications';
@@ -29,7 +29,7 @@ export const useAndroidNotificationTaps = (ready: boolean, active: string | unde
   const openVerification = useOpenVerification(active);
 
   useEffect(() => {
-    if (!ready || !androidNotifications()) return undefined;
+    if (!ready || notifier() !== 'android') return undefined;
     const open = () => {
       takeNotificationTap().then((tap) => {
         if (!tap) return;

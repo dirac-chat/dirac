@@ -17,7 +17,7 @@ import { useClientConfig } from '../../../hooks/useClientConfig';
 import { usablePendingAccount } from './loginUtil';
 import { useAuthFlow } from '../authFlow';
 import { consumeSsoReturn, peekSsoRefusal, peekSsoReturn } from '../ssoReturn';
-import { desktopTabHost } from '../../../../backend/serverHost';
+import { ssoReturn } from '../../../host/ways';
 import { TermsNotice } from '../TermsNotice';
 
 /** What the login page says of a token it was sent back with but did not ask for. */
@@ -92,18 +92,16 @@ export function Login() {
       )}
       {info.passwordLogin &&
         info.sso &&
-        (backend.capabilities.includes('ssoLoopback') || !desktopTabHost()) && <OrDivider />}
-      {info.sso && backend.capabilities.includes('ssoLoopback') && (
+        <OrDivider />}
+      {info.sso && ssoReturn(backend.capabilities) === 'backend' && (
         <BrowserSSOLogin
           providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
           iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
           saveScreenSpace={info.passwordLogin}
         />
       )}
-      {/* Single sign-on that comes back to this page: never in a tab of the
-          desktop app, whose address is its secret name (the app's backend
-          signs on through the system's browser instead). */}
-      {info.sso && !backend.capabilities.includes('ssoLoopback') && !desktopTabHost() && (
+      {/* Single sign-on that comes back to this page. */}
+      {info.sso && ssoReturn(backend.capabilities) === 'page' && (
         <SSOLogin
           providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
           popup={flow.sso.popup}

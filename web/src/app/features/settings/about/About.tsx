@@ -1,3 +1,4 @@
+import { appAnswers, appCommand } from '../../../host/ways';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Box, Text, Icon, Icons, Scroll, Button, Spinner, color, config } from 'folds';
 import { useSetAtom } from 'jotai';
@@ -26,14 +27,6 @@ type AboutProps = {
   requestClose: () => void;
   /** Closes the whole settings, as a reload did after Clear Cache & Reload. */
   closeSettings: () => void;
-};
-
-type TauriWindow = Window & {
-  __TAURI__?: {
-    app?: {
-      getVersion?: () => Promise<string>;
-    };
-  };
 };
 
 const SOURCE_CODE_URL = 'https://github.com/dirac-chat/dirac';
@@ -88,11 +81,9 @@ export function About({ requestClose, closeSettings }: AboutProps) {
   }, [pwaState, setPWA]);
 
   useEffect(() => {
-    const tauriApp = (window as TauriWindow).__TAURI__?.app;
-    if (!tauriApp?.getVersion) return;
-
-    tauriApp
-      .getVersion()
+    // The app's own version, in its window and its browser tabs alike.
+    if (!appAnswers()) return;
+    appCommand<string>('plugin:app|version')
       .then((version) => {
         if (version) setAppVersion(version);
       })

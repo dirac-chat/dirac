@@ -41,6 +41,7 @@ const ISOLATE_NAME = [
   'perf.test.ts',
   'pageStorage',
   'shownDataGuards.test.mjs',
+  'hostGuards.test.mjs',
   'signIns',
   'sessionLeft',
   'diagnostics',

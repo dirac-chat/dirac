@@ -1,3 +1,4 @@
+import { notifier } from '../../host/ways';
 import { useEffect } from 'react';
 import { useSetAtom } from 'jotai';
 import { useSetting } from '../../state/hooks/settings';
@@ -7,7 +8,6 @@ import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
 import { useAccount } from '../../../backend/hooks';
 import {
   androidNotificationState,
-  androidNotifications,
   requestAndroidNotificationPermission,
   setNotifierFocus,
   setNotifierSettings,
@@ -59,7 +59,7 @@ export function AndroidNotifier() {
   const setKept = useSetAtom(notifierSettingsKeptAtom);
 
   useEffect(() => {
-    if (!androidNotifications()) return;
+    if (notifier() !== 'android') return;
     setNotifierSettings({ enabled, sound, content }).then(
       () => setKept(true),
       (error) => {
@@ -70,12 +70,12 @@ export function AndroidNotifier() {
   }, [enabled, sound, content, setKept]);
 
   useEffect(() => {
-    if (!androidNotifications()) return;
+    if (notifier() !== 'android') return;
     setNotifierFocus({ account, roomId, inbox }).catch(failed);
   }, [account, roomId, inbox]);
 
   useEffect(() => {
-    if (!androidNotifications()) return undefined;
+    if (notifier() !== 'android') return undefined;
     // After the first frame of the client, not over the sign-in.
     const timer = window.setTimeout(() => {
       askOnce().catch(failed);

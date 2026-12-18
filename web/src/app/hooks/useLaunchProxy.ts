@@ -1,5 +1,6 @@
+import { appAnswers } from '../host/ways';
 import { useCallback, useEffect, useState } from 'react';
-import { getActiveProxyUrl, isDesktopApp } from '../utils/desktop';
+import { getActiveProxyUrl } from '../utils/desktop';
 import { useDesktopSettings } from './useDesktopSettings';
 
 /**
@@ -14,7 +15,7 @@ export type LaunchProxy =
   | { state: 'failed'; retry: () => void };
 
 export const useLaunchProxy = (): LaunchProxy => {
-  const desktop = isDesktopApp();
+  const desktop = appAnswers();
   const settings = useDesktopSettings();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);

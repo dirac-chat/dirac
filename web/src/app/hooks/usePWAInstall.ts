@@ -1,7 +1,7 @@
+import { backendRuns } from '../host/ways';
 import { useEffect } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { pwaInstallAtom, BeforeInstallPromptEvent, PWAInstallState } from '../state/pwaInstall';
-import { isTauriApp } from '../utils/desktop';
 import { mobileOrTablet } from '../utils/user-agent';
 
 const PWA_DISMISS_KEY = 'pwa_install_dismissed_at';
@@ -25,7 +25,7 @@ function isDismissedRecently(): boolean {
 function shouldHandlePWAInstallPrompt(): boolean {
   // Only a real mobile browser can install a PWA — never inside the native
   // Tauri app (desktop or Android), and not when already installed/standalone.
-  return mobileOrTablet() && !isTauriApp() && !isStandalone();
+  return mobileOrTablet() && backendRuns() !== 'app' && !isStandalone();
 }
 
 /**

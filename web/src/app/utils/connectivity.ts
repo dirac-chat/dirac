@@ -1,6 +1,5 @@
+import { has } from '../host/ways';
 import { addPluginListener, invoke, type PluginListener } from '@tauri-apps/api/core';
-import { isTauriApp } from './desktop';
-import { isAndroid } from './user-agent';
 
 // Bridge to the app's own `tauri-plugin-connectivity` (Android only). The native
 // side answers one question — is the network the device is on right now a
@@ -14,8 +13,6 @@ import { isAndroid } from './user-agent';
 
 type MeteredPayload = { metered: boolean };
 
-/** True only inside the Android Tauri shell, where the plugin is registered. */
-export const isMeteredSignalAvailable = (): boolean => isTauriApp() && isAndroid();
 
 /**
  * Current metered state. Resolves `false` (unmetered) wherever the signal does
@@ -23,7 +20,7 @@ export const isMeteredSignalAvailable = (): boolean => isTauriApp() && isAndroid
  * as expensive, and the caller should not have to special-case the platform.
  */
 export const getMetered = async (): Promise<boolean> => {
-  if (!isMeteredSignalAvailable()) return false;
+  if (!has('meteredSignal')) return false;
   const res = await invoke<MeteredPayload>('plugin:connectivity|is_metered');
   return res?.metered === true;
 };
@@ -39,7 +36,7 @@ export const getMetered = async (): Promise<boolean> => {
 export const listenMeteredChanged = async (
   callback: (metered: boolean) => void
 ): Promise<() => void> => {
-  if (!isMeteredSignalAvailable()) return () => undefined;
+  if (!has('meteredSignal')) return () => undefined;
   const listener: PluginListener = await addPluginListener<MeteredPayload>(
     'connectivity',
     'metered-changed',

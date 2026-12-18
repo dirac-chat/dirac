@@ -1,6 +1,6 @@
 import { atom } from 'jotai';
 import { settingsAtom } from './settings';
-import { isMeteredSignalAvailable } from '../utils/connectivity';
+import { has } from '../host/ways';
 
 /**
  * Session-only "asked already" guard for the media auto-load prompt.
@@ -26,7 +26,7 @@ export const mediaAutoLoadPromptDismissedAtom = atom(false);
  */
 export const mediaAutoLoadPromptOpenAtom = atom(
   (get) =>
-    isMeteredSignalAvailable() &&
+    has('meteredSignal') &&
     !get(settingsAtom).mediaAutoLoadDecided &&
     !get(mediaAutoLoadPromptDismissedAtom)
 );

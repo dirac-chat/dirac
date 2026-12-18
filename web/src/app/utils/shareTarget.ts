@@ -1,6 +1,5 @@
+import { has } from '../host/ways';
 import { addPluginListener, invoke, type PluginListener } from '@tauri-apps/api/core';
-import { isTauriApp } from './desktop';
-import { isAndroid } from './user-agent';
 import { HostFile } from '../../backend/hostFile';
 import { nativeMediaBase } from './media/mediaClient';
 import { readInTurn } from './readInTurn';
@@ -41,22 +40,20 @@ type ShareQueueResponse = {
   shares: SharePayload[];
 };
 
-/** True only inside the Android Tauri shell, where share intents exist. */
-export const isShareTargetAvailable = (): boolean => isTauriApp() && isAndroid();
 
 /**
  * Drain every share intent received since the last call (including the
  * cold-start launch intent), oldest first. Draining clears the native queue.
  */
 export const popShareQueue = async (): Promise<SharePayload[]> => {
-  if (!isShareTargetAvailable()) return [];
+  if (!has('shareTarget')) return [];
   const res = await invoke<ShareQueueResponse>('plugin:sharetarget|pop_share_queue');
   return res?.shares ?? [];
 };
 
 /** Subscribe to the `share-available` nudge. Resolves to an unregister fn. */
 export const listenShareAvailable = async (callback: () => void): Promise<() => void> => {
-  if (!isShareTargetAvailable()) return () => undefined;
+  if (!has('shareTarget')) return () => undefined;
   const listener: PluginListener = await addPluginListener('sharetarget', 'share-available', () =>
     callback()
   );

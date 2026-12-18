@@ -1,9 +1,9 @@
+import { backendRuns } from '../../../host/ways';
 import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { Icon, Icons, Spinner, Text } from 'folds';
 import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
 import { reloadIntoUpdate, useBackendGone, useWebUpdateAvailable } from '../../../state/webUpdate';
 import { reloadStage, subscribeReloading } from '../../../state/updateCarry';
-import { nativeHostAvailable } from '../../../../backend/tauriTransport';
 import { UpdatesItem, chooseUpdates, followUpdates } from '../../../utils/desktop';
 import * as css from './UpdateTab.css';
 import * as tools from './RailTools.css';
@@ -75,8 +75,9 @@ export function UpdateTab() {
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
   }, [shown]);
-  // The apps never check the site for builds; this says so here too.
-  if (!update || nativeHostAvailable()) return null;
+  // The apps never check the site for builds: what they show comes with
+  // them, and they update themselves. A page from a site does.
+  if (!update || backendRuns() === 'app') return null;
 
   const failed = backendGone ? 'backend' : update.reloadRequired;
   const urgent = !!failed || update.assetsAvailable === false;

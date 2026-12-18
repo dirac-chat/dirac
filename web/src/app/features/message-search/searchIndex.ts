@@ -1,9 +1,9 @@
 // The message search index lives in the backend (`search.*` commands and the
 // `searchIndex` stream). This is the UI's side of it: the index's state, and
 // the search page's filters as the backend takes them.
+import { backendRuns } from '../../host/ways';
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
-import { isTauriApp } from '../../utils/desktop';
 import type {
   EmojiAlias,
   HasKind,
@@ -16,7 +16,6 @@ import type {
   SearchFilter,
   SearchStamp,
 } from '../../../backend/protocol.gen';
-import { serverHostAvailable } from '../../../backend/serverHost';
 
 export const ENCRYPTED_SEARCH_DISABLED_REASON =
   'Encrypted channel search is turned off. Enable encrypted channel indexing in Settings, then enable continuous backfetching in each room you want to search.';
@@ -325,7 +324,7 @@ export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
   const encryptedSearchEnabled = state?.enabled ?? true;
   const persistentStorageAvailable = !loading && (unavailable === undefined || pending);
   const unavailableReason = encryptedSearchEnabled
-    ? indexUnavailableReason(unavailable, isTauriApp() || serverHostAvailable())
+    ? indexUnavailableReason(unavailable, backendRuns() !== 'page')
     : undefined;
   return {
     loading,

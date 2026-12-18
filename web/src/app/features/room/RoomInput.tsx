@@ -1,3 +1,4 @@
+import { pageMayEndUnheard } from '../../host/ways';
 import React, {
   KeyboardEventHandler,
   RefObject,
@@ -120,7 +121,7 @@ import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-pa
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './message/messageEdit';
 import { isCancelledEdit, useEditSave } from './message/useEditSave';
 import { isAndroid, mobileOrTablet } from '../../utils/user-agent';
-import { isInstallingUpdate, isTauriApp } from '../../utils/desktop';
+import { isInstallingUpdate } from '../../utils/desktop';
 import { onUpdateReload, takeCarriedEditText, takeCarriedFiles } from '../../state/updateCarry';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout, ThreadIndicator } from '../../components/message';
@@ -1623,7 +1624,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           editableName="RoomInput"
           editor={editor}
           placeholder={canSend ? 'Send a message...' : 'Write a draft...'}
-          onChange={isTauriApp() && isAndroid() ? handleEditorChange : undefined}
+          onChange={pageMayEndUnheard() ? handleEditorChange : undefined}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onPaste={handlePaste}

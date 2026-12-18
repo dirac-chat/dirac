@@ -1,3 +1,4 @@
+import { has } from '../../host/ways';
 import React, { useCallback, useEffect, useLayoutEffect, useReducer, useState } from 'react';
 import { useStore } from 'jotai';
 import { useAccount, useSignIn } from '../../../backend/hooks';
@@ -6,7 +7,6 @@ import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { useSwitchAccount } from '../../hooks/useSwitchAccount';
 import {
-  isShareTargetAvailable,
   listenShareAvailable,
   popShareQueue,
   readSharedFiles,
@@ -118,7 +118,7 @@ const keyOf = (share: PendingShare): number => {
 const START_WAIT_MS = 3000;
 
 /** Shares the browser suites hand a development build. */
-const shareTargetActive = (): boolean => isShareTargetAvailable() || import.meta.env.DEV;
+const shareTargetActive = (): boolean => has('shareTarget') || import.meta.env.DEV;
 
 let draining = false;
 let drainAgain = false;

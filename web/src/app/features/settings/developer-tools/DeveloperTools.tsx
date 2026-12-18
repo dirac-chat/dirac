@@ -1,3 +1,4 @@
+import { notifier } from '../../../host/ways';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Text, Scroll, Switch, Button } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
@@ -19,7 +20,6 @@ import { objectUrlStats } from '../../../utils/media/objectUrls';
 import { getMediaCacheStats } from '../../../utils/media-cache';
 import { copyToClipboard } from '../../../utils/dom';
 import {
-  androidNotifications,
   downgradedPushes,
   DowngradedPushes,
 } from '../../../utils/androidNotifications';
@@ -118,7 +118,7 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
     // Copied without a wait elsewhere: a browser allows it only in the click.
     // At most a moment: with the app's way to the page dead, the answer
     // never comes, and the diagnostics are wanted most then.
-    const lowered = androidNotifications()
+    const lowered = notifier() === 'android'
       ? await Promise.race([
           downgradedPushes().catch(() => undefined),
           new Promise<undefined>((resolve) => {
@@ -216,7 +216,7 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                     <SettingTile
                       title="Diagnostics"
                       description={
-                        androidNotifications()
+                        notifier() === 'android'
                           ? 'Copy what Dirac recorded of its media, its connection, the rooms it marked as read and the pushes Android delivered at a lower priority, for a bug report. It holds no messages, tokens or IDs.'
                           : 'Copy what this tab recorded of its media, its connection and the rooms it marked as read, for a bug report. It holds no messages, tokens or IDs.'
                       }

@@ -1,3 +1,4 @@
+import { backendRuns } from '../../../host/ways';
 import React, { FormEventHandler, useCallback, useEffect, useState } from 'react';
 import { Box, Button, color, Icon, Icons, Spinner, Text, toRem } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -8,7 +9,7 @@ import { ConfirmPasswordMatch } from '../../../components/ConfirmPasswordMatch';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAlive } from '../../../hooks/useAlive';
 import { useFilePicker } from '../../../hooks/useFilePicker';
-import { isTauriApp, saveFile } from '../../../utils/desktop';
+import { saveFile } from '../../../utils/desktop';
 import { nativeSaveMade } from '../../../utils/nativeSave';
 import { useAccount, useBackend, useCommand } from '../../../../backend/hooks';
 import { BackendError } from '../../../../backend/client';
@@ -38,7 +39,7 @@ function ExportKeys() {
       async (passphrase) => {
         // The desktop and Android apps save the export where the user picks
         // without the page ever holding it.
-        if (isTauriApp()) {
+        if (backendRuns() === 'app') {
           const saved = await nativeSaveMade(
             (into) => command('crypto.exportKeys', { passphrase, into }),
             EXPORT_NAME
@@ -138,7 +139,7 @@ function ExportKeys() {
             </Text>
           </Button>
         </Box>
-        {isTauriApp() && exportState.status === AsyncStatus.Success && exportState.data && (
+        {backendRuns() === 'app' && exportState.status === AsyncStatus.Success && exportState.data && (
           <Text size="T200" data-testid="keys-exported">
             Saved.
           </Text>

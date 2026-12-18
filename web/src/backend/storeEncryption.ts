@@ -1,5 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
-import { nativeHostAvailable } from './tauriTransport';
+import { appAnswers, appCommand, backendRuns } from '../app/host/ways';
 
 /**
  * How the desktop app keeps the data on the device (`store_key.rs` in
@@ -15,10 +14,14 @@ export type StoreEncryption =
 
 const PLUGIN = 'plugin:dirac-host-tauri';
 
-/** How the data is kept, where the app keeps it; nothing in a browser. */
+/**
+ * How the data is kept, where an app keeps it: in its window, and in the
+ * desktop app's browser tabs. Nothing where a server or the browser keeps
+ * it.
+ */
 export const storeEncryption = async (): Promise<StoreEncryption | undefined> => {
-  if (!nativeHostAvailable()) return undefined;
-  return invoke<StoreEncryption>(`${PLUGIN}|store_encryption`);
+  if (backendRuns() !== 'app' && !appAnswers()) return undefined;
+  return appCommand<StoreEncryption>(`${PLUGIN}|store_encryption`);
 };
 
 /** What the settings say about how the app keeps the data on the device. */
@@ -43,7 +46,7 @@ export const storeEncryptionText = (
  * starts afresh. Nothing is deleted. Answers the folder it went to.
  */
 export const setAsideUnreadableData = (): Promise<string> =>
-  invoke<string>(`${PLUGIN}|set_aside_unreadable_data`);
+  appCommand<string>(`${PLUGIN}|set_aside_unreadable_data`);
 
 /** Why the app's backend may not start on the data as it is. */
 export type StoreProblem = 'storeKeyLost' | 'secretStoreUnreachable' | 'storeNotConverted';

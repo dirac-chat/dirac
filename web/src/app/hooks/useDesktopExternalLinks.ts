@@ -1,11 +1,13 @@
 import { useEffect } from 'react';
-import { listen } from '@tauri-apps/api/event';
-import { isTauriApp, openExternalUrl } from '../utils/desktop';
+import {
+  linksGoThroughPage,
+  modifiedClicksGoThroughPage,
+  onNavigationRefused,
+  openExternalUrl,
+} from '../utils/desktop';
 
 const OPENABLE_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
 
-/** The event the app's shell sends when it kept the window on the app (`src-tauri/src/navigation.rs`). */
-const NAVIGATION_REFUSED = 'navigation-refused';
 
 const getAnchor = (target: EventTarget | null): HTMLAnchorElement | null => {
   let element: Element | null = null;
@@ -51,10 +53,9 @@ export const useDesktopExternalLinks = (): void => {
     // Intercept in any native build (desktop and Android) — a tapped link must
     // open in the OS browser, not navigate the in-app webview. In a real browser
     // this is skipped so the anchor's target="_blank" opens a new tab natively.
-    if (!isTauriApp()) return undefined;
-
     const handleClick = (event: MouseEvent) => {
       if (event.defaultPrevented) return;
+      if (!linksGoThroughPage()) return;
       if (event.button !== 0) return;
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
 
@@ -75,6 +76,7 @@ export const useDesktopExternalLinks = (): void => {
     // does what a plain click does.
     const handleModifiedClick = (event: MouseEvent) => {
       if (event.defaultPrevented) return;
+      if (!modifiedClicksGoThroughPage()) return;
       const middle = event.type === 'auxclick' && event.button === 1;
       const modified =
         event.type === 'click' &&
@@ -99,24 +101,15 @@ export const useDesktopExternalLinks = (): void => {
     // The shell kept the window from leaving the app (a link without a
     // target, or a page that set its address): offer the address to the
     // browser, with the same confirmation as a link.
-    let disposed = false;
-    let unlisten = () => undefined as void;
-    listen<string>(NAVIGATION_REFUSED, (event) => {
-      const url = openableUrl(event.payload);
+    const unlisten = onNavigationRefused((address) => {
+      const url = openableUrl(address);
       if (url) openOutside(url);
-    }).then(
-      (stop) => {
-        if (disposed) stop();
-        else unlisten = stop;
-      },
-      () => undefined
-    );
+    });
 
     document.addEventListener('click', handleClick, true);
     document.addEventListener('click', handleModifiedClick, true);
     document.addEventListener('auxclick', handleModifiedClick, true);
     return () => {
-      disposed = true;
       unlisten();
       document.removeEventListener('click', handleClick, true);
       document.removeEventListener('click', handleModifiedClick, true);

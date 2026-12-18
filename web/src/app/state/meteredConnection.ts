@@ -1,5 +1,5 @@
 import { atom } from 'jotai';
-import { isMeteredSignalAvailable } from '../utils/connectivity';
+import { has } from '../host/ways';
 
 const STORAGE_KEY = 'meteredConnection';
 
@@ -30,7 +30,7 @@ const writeStoredMetered = (metered: boolean) => {
  * that window, which is the exact data spend the mode exists to avoid. A wrong
  * guess costs a moment of media gated behind a View button.
  */
-const baseMetered = atom(isMeteredSignalAvailable() ? readStoredMetered() : false);
+const baseMetered = atom(has('meteredSignal') ? readStoredMetered() : false);
 
 /**
  * Whether the network the device is using right now is metered — mobile data,

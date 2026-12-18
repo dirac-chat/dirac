@@ -1,4 +1,5 @@
 /* eslint-disable no-console */
+import { backendRuns } from '../../host/ways';
 import { useEffect } from 'react';
 import { useStore } from 'jotai';
 
@@ -56,9 +57,8 @@ import {
   takeParkedEntries,
   untilSessionBack,
 } from './sessionRefusal';
-import { followSendsInHand, isTauriApp, setSendsInHand } from '../../utils/desktop';
+import { followSendsInHand, setSendsInHand } from '../../utils/desktop';
 import { noteSendsInHand } from '../../utils/updateHold';
-import { serverHostAvailable } from '../../../backend/serverHost';
 
 /**
  * In a browser the send queue keeps a file in IndexedDB until it is uploaded,
@@ -440,7 +440,7 @@ export function OutboxManager() {
       const staged = await stage();
       if (!staged) return false;
       try {
-        if (!isTauriApp() && !serverHostAvailable() && file.size > DIRECT_BYTES) {
+        if (backendRuns() === 'page' && file.size > DIRECT_BYTES) {
           if (!(await direct(staged))) return false;
         } else {
           try {

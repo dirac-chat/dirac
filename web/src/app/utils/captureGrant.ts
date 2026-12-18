@@ -1,5 +1,6 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
-import { isTauriApp } from './desktop';
+import { isDesktopApp, isTauriApp } from './desktop';
+import { isMacOS } from './user-agent';
 
 export type Invoke = <T>(command: string, args: Record<string, unknown>) => Promise<T>;
 
@@ -217,3 +218,11 @@ export const keepLateScreensOut = (
     });
   };
 };
+
+/**
+ * Whether the app's shell decides on screen sharing, and says so to every
+ * call (`capture.screen`): the macOS app's, whose webview shares a screen
+ * only as the shell lets it. Elsewhere the page's engine and the user
+ * decide, as in any browser.
+ */
+export const shellDecidesScreen = (): boolean => isDesktopApp() && isMacOS();

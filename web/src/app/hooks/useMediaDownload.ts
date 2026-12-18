@@ -1,3 +1,4 @@
+import { backendRuns } from '../host/ways';
 import { useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
@@ -18,7 +19,7 @@ import {
   downloadMediaWithProgress,
   tokenForSameOrigin,
 } from '../utils/matrix';
-import { getTauriFetch, isTauriApp, nativeDestinationFor, saveFile } from '../utils/desktop';
+import { getTauriFetch, nativeDestinationFor, saveFile } from '../utils/desktop';
 import {
   fetchedByBackendOnFailure,
   isNativeMediaSrc,
@@ -33,7 +34,6 @@ import {
   nativeSaveDownload,
 } from '../utils/nativeSave';
 import { namingType, resolveDownloadName } from '../utils/downloadName';
-import { serverHostAvailable } from '../../backend/serverHost';
 import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
 // How long a finished/canceled bar lingers before removing itself.
@@ -185,7 +185,7 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
   // browser's own: it never passes through the page.
   const runServerDownload = useCallback(
     (params: StartDownloadParams): boolean => {
-      if (!serverHostAvailable()) return false;
+      if (backendRuns() !== 'server') return false;
       const src = nativeDownloadSrc(params);
       if (!src) return false;
       const name = resolveDownloadName({
@@ -213,7 +213,8 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
 
   return useCallback(
     (params: StartDownloadParams) => {
-      if (!isTauriApp()) {
+      // The apps save it themselves; a page has its browser download it.
+      if (backendRuns() !== 'app') {
         if (runServerDownload(params)) return;
         runWebDownload(params).catch((err) => {
           // eslint-disable-next-line no-console

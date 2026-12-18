@@ -32,7 +32,7 @@ import { useAccount, useStreamItem } from '../../../backend/hooks';
 import { UseStateProvider } from '../../components/UseStateProvider';
 import { stopPropagation } from '../../utils/keyboard';
 import { LogoutDialog } from '../../components/LogoutDialog';
-import { isDesktopApp } from '../../utils/desktop';
+import { appAnswers } from '../../host/ways';
 import { useSettingsNavigation } from '../../hooks/useSettingsNavigation';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { SettingsPages } from './settingsPages';
@@ -121,7 +121,8 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
   const avatarUrl = summary?.avatarUrl;
 
   const screenSize = useScreenSizeContext();
-  const desktopApp = isDesktopApp();
+  // The app's own settings, in its window and in its browser tabs alike.
+  const desktopApp = appAnswers();
   const logoutDialogRef = useRef<HTMLDivElement>(null);
   const menuItems = useSettingsMenuItems(desktopApp);
   const { activePage, pageOpen, setPageOpen, selectPage, handlePageRequestClose } =

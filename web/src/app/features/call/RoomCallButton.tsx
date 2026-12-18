@@ -6,7 +6,7 @@ import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { useCallPreferences } from '../../state/hooks/callPreferences';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
-import { serverCalls } from '../../../backend/serverHost';
+import { ownerCallMode } from '../../../backend/serverHost';
 
 type RoomCallButtonProps = {
   roomId: string;
@@ -39,7 +39,7 @@ export function RoomCallButton({ roomId, direct, canCall }: RoomCallButtonProps)
   let reason: string | undefined;
   if (callsDisabled) {
     reason =
-      serverCalls() === 'off'
+      ownerCallMode() === 'off'
         ? 'Calls are off on this Dirac server'
         : 'Calls are disabled in Desktop settings';
   } else if (webrtcMissing()) reason = "This system's web engine cannot make calls";

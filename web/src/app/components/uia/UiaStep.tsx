@@ -2,12 +2,17 @@ import React, { ComponentProps, FormEventHandler, Suspense, useEffect, useState 
 import { Box, Button, Input, Spinner, Text, color } from 'folds';
 import type ReCAPTCHAComponent from 'react-google-recaptcha';
 import { PasswordInput } from '../password-input';
-import { inAppUnavailable, isTauriApp, openExternalUrl, pageInApp } from '../../utils/desktop';
+import {
+  inAppUnavailable,
+  openExternalUrl,
+  pageInApp,
+  pagesOpenInSystemBrowser,
+} from '../../utils/desktop';
 import { useLaunchProxy } from '../../hooks/useLaunchProxy';
 import { ProxyChoice } from '../ProxyChoice';
 import type { UiaQuestion } from './useUia';
 import { TERMS_UNAVAILABLE, termsPolicies } from './terms';
-import { desktopTabHost, serverHostAvailable } from '../../../backend/serverHost';
+import { homeserverReachedThroughServer } from '../../../backend/serverHost';
 import { LazyPartBoundary, lazyPart } from '../lazy-part';
 
 const ReCAPTCHA = lazyPart<ComponentProps<typeof ReCAPTCHAComponent>>(() =>
@@ -102,7 +107,7 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
   const openInBrowser = () => {
     setChoosing(false);
     setOpenFailure(undefined);
-    if (isTauriApp()) {
+    if (pagesOpenInSystemBrowser()) {
       // The system browser; it cannot tell the app when it is done. Not
       // opened when the user declined to.
       openExternalUrl(url).then(
@@ -192,7 +197,7 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
           </Text>
         </ProxyChoice>
       )}
-      {serverHostAvailable() && !desktopTabHost() && !opened && (
+      {homeserverReachedThroughServer() && !opened && (
         <Text size="T300" data-testid="page-from-this-device">
           This page opens in this browser, not through the Dirac server: your homeserver (and a
           sign-in provider, if it sends you to one) see this device&apos;s IP address.

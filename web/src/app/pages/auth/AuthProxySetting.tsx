@@ -1,10 +1,10 @@
+import { appAnswers } from '../../host/ways';
 import React, { useState } from 'react';
 import { Box, Chip, Icon, Icons, Text, color, config } from 'folds';
 import { SequenceCard } from '../../components/sequence-card';
 import { ProxyUrlForm, PROXY_UNSUPPORTED_MESSAGE } from '../../components/ProxyUrlForm';
 import { DisableCallsSetting } from '../../components/DisableCallsSetting';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
-import { isDesktopApp } from '../../utils/desktop';
 
 // Pre-auth proxy configuration. The homeserver sees the client's IP on first
 // contact, so a proxy that is only reachable from the post-login Desktop
@@ -14,7 +14,9 @@ export function AuthProxySetting() {
   const [expanded, setExpanded] = useState(false);
   const settings = useDesktopSettings();
 
-  if (!isDesktopApp() || !settings) return null;
+  // The app's proxy, which its backend signs in through, from its window
+  // and its browser tabs alike.
+  if (!appAnswers() || !settings) return null;
 
   // Unsupported comes first: on an OS that can't proxy at all, a stale saved
   // URL must read as unavailable, not as a restart that can never help.

@@ -1,3 +1,4 @@
+import { notifier, notifiesHere } from '../../host/ways';
 import { useAtomValue } from 'jotai';
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useMatches } from 'react-router-dom';
@@ -13,7 +14,6 @@ import { notificationPermission, setFavicon } from '../../utils/dom';
 import {
   setShellNotificationPicture,
   setUnreadBadge,
-  shellNotifications,
   showShellInviteNotification,
   showShellNotification,
   showShellSignInNotification,
@@ -51,9 +51,7 @@ import { makeMediaClient } from '../../utils/media/mediaClient';
 import { showableAccount } from '../../state/backend';
 import { isRoomAlias } from '../../utils/matrix';
 import { isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
-import { androidNotifications } from '../../utils/androidNotifications';
 import { AndroidNotifier } from './AndroidNotifier';
-import { desktopTabHost } from '../../../backend/serverHost';
 
 function PageZoomFeature() {
   const [pageZoom] = useSetting(settingsAtom, 'pageZoom');
@@ -144,7 +142,7 @@ function FaviconUpdater() {
  * Whether system notifications may be shown: the browser's permission, or
  * the desktop app showing them itself.
  */
-const mayNotify = () => shellNotifications() || notificationPermission('granted');
+const mayNotify = () => notifier() === 'app' || notificationPermission('granted');
 
 const notificationFailed = (error: unknown) => {
   // eslint-disable-next-line no-console
@@ -170,7 +168,7 @@ function InviteNotifications() {
 
   const notify = useCallback(
     (newInvites: number) => {
-      if (shellNotifications()) {
+      if (notifier() === 'app') {
         showShellInviteNotification(account).catch(notificationFailed);
         return;
       }
@@ -322,10 +320,10 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
       if (!(await wanted()) || told.gone) return true;
       // Nor is one shown whose place a newer one, with its picture here
       // first, has taken: the app's is its room's, the page's the account's.
-      const place = shellNotifications() ? roomId : '';
+      const place = notifier() === 'app' ? roomId : '';
       if ((newestRef.current.get(place) ?? 0) > turn) return true;
       newestRef.current.set(place, turn);
-      if (shellNotifications()) {
+      if (notifier() === 'app') {
         await showShellNotification(account, roomId, eventId, picture);
         later
           ?.then(async (arrived) => {
@@ -700,7 +698,7 @@ function SignInNotifications({ shown }: { shown?: string }) {
       if (now.shown === account && document.hasFocus()) return true;
       if (now.notificationSound) audioRef.current?.play().catch(() => undefined);
       if (now.showNotifications && mayNotify()) {
-        if (shellNotifications()) showShellSignInNotification(account).catch(notificationFailed);
+        if (notifier() === 'app') showShellSignInNotification(account).catch(notificationFailed);
         else tell(now.verification, now.verifiedHere === true);
       }
       return true;
@@ -723,8 +721,9 @@ export function AccountNotifications({
   accounts: readonly AccountSummary[];
   shown?: string;
 }) {
-  // A browser tab of the desktop app leaves notifying to the app.
-  if (androidNotifications() || desktopTabHost()) return null;
+  // Android's app notifies without the page; a browser tab of the desktop
+  // app leaves it to the app's window, so that each shows once.
+  if (notifier() === 'android' || !notifiesHere()) return null;
   return accounts.filter(showableAccount).map(({ account, signIn, slot }) => (
     <AccountProvider key={signIn ?? slot} account={account} signIn={signIn}>
       <InviteNotifications />
