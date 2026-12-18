@@ -16,6 +16,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A thread whose only mention is from someone whose mentions you blocked no longer shows a red badge after Dirac restarts without a connection.
 - A room's unread count no longer stays out of date when a sync was interrupted halfway and the next one did not include that room.
 - A room opened, or open when the page was reloaded, no longer shows only its newest message under gray placeholders until you go to another room and back: its earlier messages load by themselves again.
+- When a room's earlier messages cannot be loaded (offline, or the homeserver refuses), the room says so above them with a button to try again, and no longer asks for them over and over: it tries again after a growing pause, as soon as you scroll, or when the connection comes back.
 - Right after signing in, a room's unread count and mention badge no longer vanish for a moment while new messages are coming in.
 - Dirac uses significantly less memory on desktop and Android by fixing retained video, audio, PDF, upload, and image-decoder buffers, deferring off-screen media and YouTube embeds until needed, tightening database and media caches, and trimming memory when hidden or backgrounded.
 - Smaller desktop, Android, and web builds with faster initial page load.

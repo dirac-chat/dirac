@@ -74,6 +74,11 @@ declare global {
     copies: any;
     deletionWaits: any;
     done: any;
+    /**
+     * When the open room's first rows showed and when it was placed, for
+     * the reload-history suite.
+     */
+    diracOpening?: { rowsAt?: number; placedAt?: number; scrollTop?: number; rows?: number };
     /** What the first-paint suite saw on each frame. */
     firstPaintFrames: { time: number; corner: string; center: string }[];
     editorTests: any;
