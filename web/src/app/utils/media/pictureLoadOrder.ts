@@ -8,9 +8,9 @@
  *
  * A picture shows as soon as its original has decoded; its reduced copy
  * (see `downscaleInlineImage`) only saves memory and is made afterwards,
- * one picture at a time, while no picture is being loaded and the page is
- * idle. So making it never delays a picture coming on screen, and several
- * are never decoded and encoded at once.
+ * one picture at a time, while no picture on screen is being loaded and the
+ * page is idle. So making it never delays a picture coming on screen, and
+ * several are never decoded and encoded at once.
  */
 
 type Task = { run: () => Promise<void>; live: boolean };
@@ -20,7 +20,6 @@ export const LOAD_HOLD_MAX_MS = 15_000;
 
 const queue: Task[] = [];
 let running = false;
-let loading = 0;
 let loadingOnScreen = 0;
 const waiting = new Set<() => void>();
 let releasing = false;
@@ -32,7 +31,7 @@ const idle = (): Promise<void> =>
         requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
       }
     ).requestIdleCallback;
-    if (typeof request === 'function') request(() => resolve(), { timeout: 1000 });
+    if (typeof request === 'function') request(() => resolve(), { timeout: 250 });
     else setTimeout(resolve, 50);
   });
 
@@ -40,11 +39,12 @@ const pump = async (): Promise<void> => {
   if (running) return;
   running = true;
   try {
-    while (queue.length > 0 && loading === 0) {
+    while (queue.length > 0 && loadingOnScreen === 0) {
       // eslint-disable-next-line no-await-in-loop
       await idle();
-      // A picture started loading meanwhile: the last load to end resumes.
-      if (loading > 0) break;
+      // A picture on screen started loading meanwhile: the last such load
+      // to end resumes.
+      if (loadingOnScreen > 0) break;
       const task = queue.shift();
       // eslint-disable-next-line no-await-in-loop
       if (task?.live) await task.run().catch(() => undefined);
@@ -52,7 +52,7 @@ const pump = async (): Promise<void> => {
   } finally {
     running = false;
   }
-  if (queue.length > 0 && loading === 0) pump();
+  if (queue.length > 0 && loadingOnScreen === 0) pump();
 };
 
 /**
@@ -79,12 +79,11 @@ const release = async (): Promise<void> => {
 };
 
 /**
- * Marks a picture load as under way until the returned function is called;
- * no reduced copy is made meanwhile, and while it is `onScreen`, no picture
- * near the screen starts loading.
+ * Marks a picture load as under way until the returned function is called.
+ * While it is `onScreen`, no reduced copy is made and no picture near the
+ * screen starts loading.
  */
 export const pictureLoadStarted = (onScreen = true): (() => void) => {
-  loading += 1;
   if (onScreen) loadingOnScreen += 1;
   let ended = false;
   let lapse: ReturnType<typeof setTimeout> | undefined;
@@ -92,12 +91,13 @@ export const pictureLoadStarted = (onScreen = true): (() => void) => {
     if (ended) return;
     ended = true;
     clearTimeout(lapse);
-    loading -= 1;
     if (onScreen) {
       loadingOnScreen -= 1;
-      if (loadingOnScreen === 0) release();
+      if (loadingOnScreen === 0) {
+        release();
+        pump();
+      }
     }
-    if (loading === 0) pump();
   };
   lapse = setTimeout(end, LOAD_HOLD_MAX_MS);
   return end;

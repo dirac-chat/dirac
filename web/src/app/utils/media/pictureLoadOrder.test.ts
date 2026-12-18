@@ -12,7 +12,7 @@ const settle = () =>
     setTimeout(resolve, 120);
   });
 
-test('reduced copies wait for every picture load to end, then go one at a time', async () => {
+test('reduced copies wait for every picture load on screen to end, then go one at a time', async () => {
   const order: string[] = [];
   let running = 0;
   let most = 0;
@@ -92,6 +92,18 @@ test('a failed reduction does not stop the ones after it', async () => {
   await settle();
   await settle();
   assert.deepEqual(made, ['next']);
+});
+
+test('a load off screen holds no reduced copy back', async () => {
+  const made: string[] = [];
+  const offScreen = pictureLoadStarted(false);
+  queueReduction(async () => {
+    made.push('made');
+  });
+  await settle();
+  await settle();
+  assert.deepEqual(made, ['made']);
+  offScreen();
 });
 
 test('a picture near the screen loads once those on screen have', async () => {
