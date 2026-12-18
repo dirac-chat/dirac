@@ -432,6 +432,9 @@ const run = async () => {
   await step(page, 'the browser itself refuses the homeserver', async () => {
     // The server's Content Security Policy: what the page, or a worker it
     // starts, asks of the homeserver never leaves the browser.
+    // (Pictures and videos may load from anywhere, as in the desktop app's
+    // window, for what link previews show; the app loads the homeserver's
+    // media through the server, which every other step checks.)
     const refused = await page.evaluate(async (elsewhere) => {
       const outcome = (promise) =>
         promise.then(
@@ -457,12 +460,6 @@ const run = async () => {
         } catch {
           done('refused');
         }
-      });
-      await new Promise((done) => {
-        const image = new Image();
-        image.onload = done;
-        image.onerror = done;
-        image.src = `${elsewhere}?picture`;
       });
       return { fetched, worker, socket };
     }, `${frontUrl}/_matrix/client/versions`);

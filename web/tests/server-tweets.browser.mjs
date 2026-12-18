@@ -464,7 +464,9 @@ try {
     // A post that only quotes another: the quote and its GIF.
     await message('quoted:').getByText(QUOTE_TEXT).waitFor(PATIENCE);
     await message('quoted:').locator('video').first().waitFor(PATIENCE);
-    // The GIF plays by itself, from the server.
+    // The GIF plays by itself, from the server, once in view (a browser
+    // holds a muted video that is out of sight).
+    await message('quoted:').locator('video').first().scrollIntoViewIfNeeded();
     await eventually(
       () =>
         message('quoted:')

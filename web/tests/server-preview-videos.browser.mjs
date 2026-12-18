@@ -291,6 +291,8 @@ try {
         src.includes('autoplay=1'),
       src
     );
+    // YouTube's player needs the page's origin as its referrer (error 153).
+    assert.equal(await frame.getAttribute('referrerpolicy'), 'strict-origin-when-cross-origin');
     await eventually(
       () => toYouTube().some((entry) => entry.target === 'www.youtube-nocookie.com:443'),
       PATIENCE
