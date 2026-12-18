@@ -4,6 +4,7 @@ import { createEditor } from 'slate';
 import {
   EditAborted,
   MessageEdit,
+  canEditMessage,
   getMessageEdit,
   getMessageEditInitialValue,
   replySenderOf,
@@ -344,4 +345,29 @@ test('an edit that changes nothing ends at once, without a lookup', async () => 
   });
   assert.equal(saved, false);
   assert.equal(asked, false);
+});
+
+test('a message still on its way can be edited, an attachment on its way cannot', () => {
+  const sent = message({ msgtype: 'm.text', body: 'sent' });
+  const echo: EventItem = { ...sent, eventId: undefined, sendState: { t: 'pending' } };
+  const failed: EventItem = {
+    ...echo,
+    sendState: { t: 'failed', recoverable: false, error: 'refused', tooLarge: false },
+  };
+  const picture = message({
+    msgtype: 'm.image',
+    body: 'cat.png',
+    url: 'mxc://send-queue.localhost/x',
+  });
+  assert.equal(canEditMessage(sent), true);
+  assert.equal(canEditMessage(echo), true);
+  assert.equal(canEditMessage(failed), true);
+  assert.equal(canEditMessage(picture), true);
+  assert.equal(
+    canEditMessage({ ...picture, eventId: undefined, sendState: { t: 'pending' } }),
+    false
+  );
+  assert.equal(canEditMessage({ ...sent, isOwn: false }), false);
+  assert.equal(canEditMessage({ ...sent, editable: false }), false);
+  assert.equal(canEditMessage({ ...sent, body: { t: 'redacted' } } as EventItem), false);
 });

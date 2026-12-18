@@ -3924,6 +3924,9 @@ impl Inner {
         for (txn_id, redacts) in queued.redactions {
             active.emoji.queued_redaction(&txn_id, &redacts);
         }
+        for (target, request, content) in queued.edits {
+            active.timelines.queue_edit(target, request, content);
+        }
         // Before sync starts, so that no journal it brings is missed.
         let emoji = super::emoji::listen(&active, snapshot).await;
 

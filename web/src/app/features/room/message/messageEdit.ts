@@ -8,7 +8,7 @@ import {
 } from '../../../components/editor/output';
 import { htmlToEditorInput, plainToEditorInput } from '../../../components/editor/input';
 import { getMentionContent, trimReplyFromFormattedBody } from '../../../utils/room';
-import { EventItem } from '../../../../backend/protocol.gen';
+import { EventItem, TimelineItem } from '../../../../backend/protocol.gen';
 import { messageContent } from './messageEmojis';
 
 type Content = Record<string, unknown>;
@@ -18,6 +18,31 @@ const MEDIA_MSGTYPES: ReadonlySet<string> = new Set(['m.image', 'm.video', 'm.au
 
 const isMediaMsgType = (msgtype: unknown): boolean =>
   typeof msgtype === 'string' && MEDIA_MSGTYPES.has(msgtype);
+
+/**
+ * Whether the user can edit the message: one of theirs that the homeserver
+ * has, or one still on its way (the send queue sends it edited, or sends the
+ * edit right after it). An attachment still on its way is the exception: its
+ * upload holds it, and the queue cannot change it, so it waits to be sent.
+ */
+export const canEditMessage = (item: EventItem): boolean => {
+  if (!item.isOwn || !item.editable || item.body.t !== 'message') return false;
+  if (item.eventId) return true;
+  return !isMediaMsgType((item.body.content as Content | null)?.msgtype);
+};
+
+/**
+ * The message the up arrow edits: the newest one the user can edit, also
+ * while it is still on its way, never an older one because the newest has
+ * not been sent yet.
+ */
+export const newestEditable = (items: readonly TimelineItem[]): EventItem | undefined => {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const entry = items[index];
+    if (entry.kind === 'event' && canEditMessage(entry)) return entry;
+  }
+  return undefined;
+};
 
 /**
  * The editable text of a message. For text messages that's the body. For media

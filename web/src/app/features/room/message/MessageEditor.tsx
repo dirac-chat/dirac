@@ -61,6 +61,9 @@ type MessageEditorProps = {
   item: EventItem;
   onCancel: () => void;
 };
+/** How long a saved edit the send queue took waits for its message to show it. */
+const QUEUED_EDIT_WAIT = 3000;
+
 export const MessageEditor = as<'div', MessageEditorProps>(
   ({ roomId, focus, showHidden, item, onCancel, ...props }, ref) => {
     const ownUserId = useAccount();
@@ -78,6 +81,8 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     // A save of a server event locks Cancel once handed to the backend.
     const saveController = useRef<AbortController>(undefined);
     const [handedOver, setHandedOver] = useState(false);
+    // What the message showed when an edit the send queue took was saved.
+    const shownBeforeSave = useRef<string>(undefined);
     const handedOverRef = useRef(false);
     const initializedKey = useRef<string>(undefined);
     const handleCancel = useCallback(() => {
@@ -116,8 +121,8 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                 setHandedOver(true);
               }
             },
-            sendEdit: (edit) =>
-              saveEdit(
+            sendEdit: async (edit) => {
+              const edited = await saveEdit(
                 {
                   roomId,
                   focus,
@@ -127,7 +132,12 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                   mentions: edit.mentions as JsonValue,
                 },
                 !item.eventId
-              ),
+              );
+              // Taken by the send queue: the message shows the edit with
+              // its next update, which may come after this answer.
+              if (!edited.eventId) shownBeforeSave.current = JSON.stringify(item.body);
+              return edited;
+            },
           });
           // Emoji, formatting, or autocomplete can change Slate even while
           // Editable is read-only. Keep any changes made after submission.
@@ -233,11 +243,23 @@ export const MessageEditor = as<'div', MessageEditorProps>(
       [editor, eventId, ownUserId, roomId]
     );
 
+    // An edit the send queue took closes once the message shows it, so the
+    // text it replaces never shows again in between; never later than
+    // QUEUED_EDIT_WAIT.
     useEffect(() => {
-      if (saveState.status === AsyncStatus.Success && saveState.data) {
+      if (saveState.status !== AsyncStatus.Success || !saveState.data) return undefined;
+      const before = shownBeforeSave.current;
+      if (before === undefined || before !== JSON.stringify(item.body)) {
+        shownBeforeSave.current = undefined;
         onCancel();
+        return undefined;
       }
-    }, [saveState, onCancel]);
+      const timer = setTimeout(() => {
+        shownBeforeSave.current = undefined;
+        onCancel();
+      }, QUEUED_EDIT_WAIT);
+      return () => clearTimeout(timer);
+    }, [saveState, onCancel, item.body]);
 
     return (
       <div {...props} ref={ref}>

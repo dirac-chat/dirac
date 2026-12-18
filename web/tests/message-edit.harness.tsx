@@ -2,8 +2,11 @@
 // a `timeline` stream as in the room view, and saving runs `timeline.edit`,
 // which the suite (`message-edit.browser.mjs`) answers. `?touch` mounts the
 // room composer instead, which edits the message in place on a phone.
+// `?pick` mounts the room composer with an older sent message before the
+// echo, and opens the editor on what the up arrow picks there; `&media`
+// adds a picture still on its way after the echo.
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { OverlayContainerProvider } from 'folds';
@@ -13,6 +16,7 @@ import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { MessageEditor } from '../src/app/features/room/message/MessageEditor';
 import { CustomEditor, useEditor } from '../src/app/components/editor/Editor';
 import { RoomInput } from '../src/app/features/room/RoomInput';
+import { useEditNewestOnUp } from '../src/app/features/room/editNewestOnUp';
 import { useAccount, useStreamList } from '../src/backend/hooks';
 import type {
   Edited,
@@ -60,11 +64,44 @@ const echo = eventItem({
   },
   inReplyTo: unloadedReply ? { eventId: '$quoted', event: { t: 'unavailable' } } : undefined,
 });
+const pick = scenario.has('pick');
+const older = eventItem({
+  id: 'item-0',
+  eventId: '$older',
+  sender: backend.account,
+  isOwn: true,
+  editable: true,
+  body: {
+    t: 'message',
+    eventType: 'm.room.message',
+    content: { msgtype: 'm.text', body: 'Older message' },
+  },
+});
+const uploading = eventItem({
+  id: 'item-2',
+  txnId: 'txn-2',
+  sender: backend.account,
+  isOwn: true,
+  editable: true,
+  sendState: { t: 'pending' },
+  body: {
+    t: 'message',
+    eventType: 'm.room.message',
+    content: { msgtype: 'm.image', body: 'cat.png', url: 'mxc://send-queue.localhost/cat' },
+  },
+});
 const timelineParams = { roomId, focus, showHidden: true };
-const timeline = backend.list('timeline', timelineParams, [echo]);
+const timeline = backend.list(
+  'timeline',
+  timelineParams,
+  pick ? [older, echo, ...(scenario.has('media') ? [uploading] : [])] : [echo]
+);
 
 type EventTimelineItem = Extract<TimelineItem, { kind: 'event' }>;
 const isEvent = (item: TimelineItem): item is EventTimelineItem => item.kind === 'event';
+/** The message the cases edit, as the timeline has it now. */
+const isEdited = (item: TimelineItem): item is EventTimelineItem =>
+  isEvent(item) && item.id === echo.id;
 
 // The item as React last committed it, and how many item objects it has
 // committed: a suite waits for a change to reach the editor before it
@@ -148,11 +185,36 @@ function RoomComposer({ editing }: { editing: boolean }) {
   );
 }
 
+/** The room composer, whose up arrow opens the newest message it can edit. */
+function PickComposer({
+  items,
+  onEdit,
+}: {
+  items: () => readonly TimelineItem[];
+  onEdit: (item: EventItem) => void;
+}) {
+  const editor = useEditor();
+  useEditNewestOnUp(editor, items, onEdit);
+  return (
+    <CustomEditor
+      editableName="RoomInput"
+      editor={editor}
+      placeholder="Send a message..."
+      focusOnInlineVoidTap
+    />
+  );
+}
+
 function Harness() {
   const account = useAccount();
   const items = useStreamList('timeline', timelineParams, account);
-  const item = items.find(isEvent);
-  const [open, setOpen] = useState(!withComposer && !touch);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  const currentItems = useCallback(() => itemsRef.current, []);
+  const [pickedId, setPickedId] = useState<string>();
+  const picked = items.find((entry) => isEvent(entry) && entry.id === pickedId);
+  const item = items.find(isEdited);
+  const [open, setOpen] = useState(!withComposer && !touch && !pick);
   useEffect(() => {
     if (item && item !== committed.item) {
       committed.item = item;
@@ -164,14 +226,14 @@ function Harness() {
       messageEditTests: {
         /** The echo reaches the server: the item gets its event ID. */
         acknowledge() {
-          const current = timeline.items().find(isEvent);
+          const current = timeline.items().find(isEdited);
           if (!current) return;
           const { sendState, ...sent } = current;
           timeline.replace(current.id, { ...sent, eventId: '$original' });
         },
         /** The same item again, as a new object. */
         rerender() {
-          const current = timeline.items().find(isEvent);
+          const current = timeline.items().find(isEdited);
           if (current) timeline.replace(current.id, { ...current });
         },
         lookups: () => backend.callsOf('event.raw').length,
@@ -186,11 +248,12 @@ function Harness() {
           cancels: backend.callsOf('timeline.cancelEdit'),
           sentWith,
           open,
+          pickedId,
         }),
         committed: () => ({ eventId: committed.item?.eventId ?? null, objects: committed.objects }),
       },
     });
-  }, [open]);
+  }, [open, pickedId]);
   return (
     <>
       {open && item && (
@@ -202,6 +265,16 @@ function Harness() {
           onCancel={() => setOpen(false)}
         />
       )}
+      {pick && picked?.kind === 'event' && (
+        <MessageEditor
+          roomId={roomId}
+          focus={focus}
+          showHidden={timelineParams.showHidden}
+          item={picked}
+          onCancel={() => setPickedId(undefined)}
+        />
+      )}
+      {pick && <PickComposer items={currentItems} onEdit={(edited) => setPickedId(edited.id)} />}
       {withComposer && <RoomComposer editing={open} />}
       {touch && item && <TouchComposer item={item} />}
     </>

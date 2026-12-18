@@ -159,6 +159,50 @@ try {
   await editor.waitFor({ state: 'detached' });
   await clean('formatting during a save');
 
+  // The up arrow in the empty room composer edits the newest message, also
+  // while that one is still on its way: never the older sent one.
+  await page.goto(`${base}/tests/message-edit.html?pick`);
+  const pickComposer = page.locator('[data-editable-name="RoomInput"]');
+  const pickEditor = page.locator('[data-slate-editor]:not([data-editable-name])');
+  await pickComposer.click();
+  await page.keyboard.press('ArrowUp');
+  await pickEditor.waitFor();
+  assert.equal(await pickEditor.innerText(), 'Original message');
+  assert.equal(await page.evaluate(() => window.messageEditTests.snapshot().pickedId), 'item-1');
+  // The echo becomes the sent event while its editor is open: the same
+  // editor stays, with the draft and the caret where the user left them.
+  await page.keyboard.press('End');
+  await page.keyboard.type(', revised');
+  await pickEditor.evaluate((element) => {
+    element.dataset.kept = 'yes';
+  });
+  await page.evaluate(() => window.messageEditTests.acknowledge());
+  await page.waitForFunction(() => window.messageEditTests.committed().eventId === '$original');
+  await page.keyboard.type(' twice');
+  assert.equal(await pickEditor.innerText(), 'Original message, revised twice');
+  assert.equal(await pickEditor.getAttribute('data-kept'), 'yes');
+  assert.equal(await pickEditor.getAttribute('contenteditable'), 'true');
+  await page.getByText('Save', { exact: true }).click();
+  await page.waitForFunction(() => window.messageEditTests.snapshot().sends.length === 1);
+  const picks = await page.evaluate(() => window.messageEditTests.snapshot().sends);
+  assert.equal(picks[0].itemId, 'item-1');
+  assert.equal(picks[0].content.body, 'Original message, revised twice');
+  await page.evaluate(() => window.messageEditTests.succeed());
+  await pickEditor.waitFor({ state: 'detached' });
+  await clean('the up arrow on a message on its way');
+
+  // A picture still uploading cannot be changed yet: the up arrow passes it
+  // for the newest message it can edit.
+  await page.goto(`${base}/tests/message-edit.html?pick&media`);
+  await pickComposer.click();
+  await page.keyboard.press('ArrowUp');
+  await pickEditor.waitFor();
+  assert.equal(await page.evaluate(() => window.messageEditTests.snapshot().pickedId), 'item-1');
+  assert.equal(await pickEditor.innerText(), 'Original message');
+  await page.getByText('Cancel', { exact: true }).click();
+  await pickEditor.waitFor({ state: 'detached' });
+  await clean('the up arrow past an upload');
+
   // On a phone the message is edited in the room composer. Cancel while its
   // save runs asks the backend to stop that save, by its ID, as the inline
   // editor's does; the save then ends as stopped, which shows nothing.
@@ -196,7 +240,7 @@ try {
   assert.deepEqual(await touchPage.evaluate(() => window.mockBackend.unhandled()), []);
   await phone.close();
   console.log(
-    'Message edit: beside the room composer, saving a pending echo, failed save, draft retention, retry, cancel that stops the save, formatting during a save, and cancel on a phone passed.'
+    'Message edit: beside the room composer, saving a pending echo, failed save, draft retention, retry, cancel that stops the save, formatting during a save, the up arrow on a message on its way (kept across its send), past an upload, and cancel on a phone passed.'
   );
 } finally {
   await browser.close();

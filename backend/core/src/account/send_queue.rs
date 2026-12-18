@@ -33,6 +33,7 @@ use matrix_sdk::{
     },
     send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
     sleep::sleep,
+    store::DependentQueuedRequestKind,
 };
 use matrix_sdk_ui::sync_service::State;
 use serde_json::Value;
@@ -40,7 +41,7 @@ use tokio::sync::{broadcast::error::RecvError, watch};
 
 use dirac_protocol::{BackendError, ErrorCode, rooms::RoomParams, timeline::SendQueueWait};
 
-use super::Active;
+use super::{Active, timeline::EditTarget};
 use crate::{conn::Emitter, error::Result, util::raw_value};
 
 /// What may start the queue, and what may add to it.
@@ -351,12 +352,63 @@ pub(super) fn echo_content(echo: &LocalEcho) -> Option<Value> {
     }
 }
 
+/// What an edit in the queue edits and its new content, when `content` is
+/// that of an edit.
+pub(super) fn edit_of(content: &Value) -> Option<(String, Value)> {
+    let relation = content.get("m.relates_to")?;
+    if relation.get("rel_type")?.as_str()? != "m.replace" {
+        return None;
+    }
+    Some((
+        relation.get("event_id")?.as_str()?.to_owned(),
+        content.get("m.new_content")?.clone(),
+    ))
+}
+
 /// What the queue holds from an earlier run: the content of each local echo
-/// of an event, and what each deletion deletes, by transaction ID.
+/// of an event, and what each deletion deletes, by transaction ID, and the
+/// edits it holds: what each edits, the transaction ID of its own request
+/// once it has one, and its new content.
 #[derive(Default)]
 pub(super) struct Queued {
     pub events: Vec<(String, Value)>,
     pub redactions: Vec<(String, String)>,
+    pub edits: Vec<(EditTarget, Option<String>, Value)>,
+}
+
+/// The edits waiting in the queue for a message being sent when the last
+/// run ended: they go out once it is sent.
+async fn waiting_edits(client: &Client) -> Vec<(EditTarget, Option<String>, Value)> {
+    let store = client.state_store();
+    let rooms = match store.load_rooms_with_unsent_requests().await {
+        Ok(rooms) => rooms,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the rooms of the send queue");
+            return Vec::new();
+        }
+    };
+    let mut edits = Vec::new();
+    for room_id in rooms {
+        let Ok(mut waiting) = store.load_dependent_queued_requests(&room_id).await else {
+            continue;
+        };
+        // The newest edit of a message is the one it goes out with.
+        waiting.sort_by_key(|request| request.created_at);
+        for request in waiting {
+            let DependentQueuedRequestKind::EditEvent { new_content } = request.kind else {
+                continue;
+            };
+            let Some(content) = raw_value(&new_content.into_raw().0) else {
+                continue;
+            };
+            let target = match request.parent_key.and_then(|key| key.into_event_id()) {
+                Some(event_id) => EditTarget::Event(event_id.to_string()),
+                None => EditTarget::Sent(request.parent_transaction_id.to_string()),
+            };
+            edits.push((target, None, content));
+        }
+    }
+    edits
 }
 
 /// Holds the queue, drops what is stale, and returns what is left. Runs
@@ -367,6 +419,9 @@ pub(super) async fn prepare(client: &Client) -> Queued {
     queue.set_enabled(false).await;
     queue.enable_upload_progress(true);
 
+    // Read before the echoes: an edit the queue puts into its message
+    // meanwhile is then in that message's echo.
+    let waiting = waiting_edits(client).await;
     let echoes = match queue.local_echoes().await {
         Ok(echoes) => echoes,
         Err(error) => {
@@ -375,7 +430,10 @@ pub(super) async fn prepare(client: &Client) -> Queued {
         }
     };
     let now = MilliSecondsSinceUnixEpoch::now();
-    let mut kept = Queued::default();
+    let mut kept = Queued {
+        edits: waiting,
+        ..Queued::default()
+    };
     let mut dropped = 0;
     for echo in echoes.into_values().flatten() {
         let handle = match &echo.content {
@@ -389,6 +447,13 @@ pub(super) async fn prepare(client: &Client) -> Queued {
                 Err(error) => tracing::warn!(%error, "could not drop a stale request"),
             }
         } else if let Some(content) = echo_content(&echo) {
+            if let Some((target, new_content)) = edit_of(&content) {
+                kept.edits.push((
+                    EditTarget::Event(target),
+                    Some(echo.transaction_id.to_string()),
+                    new_content,
+                ));
+            }
             kept.events.push((echo.transaction_id.to_string(), content));
         } else if let LocalEchoContent::Redaction { redacts, .. } = &echo.content {
             kept.redactions
@@ -670,10 +735,18 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                             redactions.insert(echo.transaction_id.clone(), Some(redacts.clone()));
                         }
                         if let Some(content) = echo_content(&echo) {
+                            if let Some((target, new_content)) = edit_of(&content) {
+                                active.timelines.queue_edit(
+                                    EditTarget::Event(target),
+                                    Some(echo.transaction_id.to_string()),
+                                    new_content,
+                                );
+                            }
                             active.timelines.remember(echo.transaction_id.as_str(), content);
                         }
                     }
                     RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
+                        active.timelines.drop_queued_edit(transaction_id.as_str());
                         if redactions.remove(&transaction_id).is_some() {
                             active.search_redaction_dropped(transaction_id.as_str()).await;
                         } else if !Box::pin(queued_redactions(&active, &queue, &mut redactions))
