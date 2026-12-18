@@ -246,7 +246,8 @@ test('a file the page gives up on is dropped on the server, begun or whole', asy
   );
   // A whole file a command will not take.
   t.discard(undefined, { id: 'server-b' });
-  assert.equal(asked.at(-1)?.url, '/_dirac/discard');
-  assert.equal(asked.at(-1)?.body, JSON.stringify({ id: 'server-b' }));
+  const last = asked[asked.length - 1];
+  assert.equal(last?.url, '/_dirac/discard');
+  assert.equal(last?.body, JSON.stringify({ id: 'server-b' }));
   t.close();
 });
