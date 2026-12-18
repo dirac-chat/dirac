@@ -703,6 +703,8 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
 
     if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         enable_media(&main);
+        #[cfg(target_os = "linux")]
+        reload_when_page_ends(&main);
     }
 
     #[cfg(target_os = "linux")]
@@ -713,6 +715,47 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     crate::windows_notifications::start(&app_handle);
 
     Ok(())
+}
+
+/// Loads the page again when WebKitGTK's page process ends on its own (a
+/// crash, or its memory limit): the window would otherwise stay blank until
+/// the app is restarted. The address keeps the room that was open, and
+/// drafts are in the page's storage. A page that ends again soon after is
+/// loaded again after a growing pause, so one that cannot start does not
+/// spin.
+#[cfg(target_os = "linux")]
+fn reload_when_page_ends(window: &tauri::WebviewWindow) {
+    if let Err(err) = window.with_webview(|webview| {
+        use std::{
+            cell::RefCell,
+            rc::Rc,
+            time::{Duration, Instant},
+        };
+        use webkit2gtk::{WebProcessTerminationReason, WebViewExt};
+        let ends: Rc<RefCell<Vec<Instant>>> = Rc::default();
+        webview
+            .inner()
+            .connect_web_process_terminated(move |view, reason| {
+                if reason == WebProcessTerminationReason::TerminatedByApi {
+                    return;
+                }
+                let now = Instant::now();
+                let mut ends = ends.borrow_mut();
+                ends.retain(|at| now.duration_since(*at) < Duration::from_secs(120));
+                ends.push(now);
+                let pause = Duration::from_secs(match ends.len() {
+                    1 => 0,
+                    2 => 2,
+                    3 => 10,
+                    _ => 30,
+                });
+                eprintln!("the page's process ended ({reason:?}); loading the page again");
+                let view = view.clone();
+                webkit2gtk::glib::timeout_add_local_once(pause, move || view.reload());
+            });
+    }) {
+        eprintln!("failed to watch the page's process: {err}");
+    }
 }
 
 /// Lets the main window's pages capture media at all. WebKitGTK ships with

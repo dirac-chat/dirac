@@ -15,6 +15,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { desktopTabHost, SERVER_BASE, serverHostAvailable } from '../../backend/serverHost';
 import { isAndroid, mobileOrTablet } from '../utils/user-agent';
+import { isWebKitGtk } from '../utils/media/videoLoop';
 
 type TauriWindow = Window & {
   __TAURI__?: unknown;
@@ -214,10 +215,13 @@ export const sessionsKeptBy = (): 'android' | 'desktop' | 'server' | 'browser' =
 /**
  * Whether the page may be ended without hearing of it, so that the
  * composer keeps its text as it is typed and not only when it goes: in the
- * Android app, which Android may end at any moment. A browser and the
- * desktop app let the composer go first, or say that the page ends.
+ * Android app, which Android may end at any moment, and in the Linux app,
+ * which loads its page again when WebKitGTK's page process ends (a crash).
+ * A browser and the other desktop apps let the composer go first, or say
+ * that the page ends.
  */
-export const pageMayEndUnheard = (): boolean => isTauriApp() && isAndroid();
+export const pageMayEndUnheard = (): boolean =>
+  isTauriApp() && (isAndroid() || (isDesktopApp() && isWebKitGtk(navigator.userAgent)));
 
 /**
  * What a browser cannot do that one of the apps does, each with why: the
