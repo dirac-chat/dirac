@@ -6,7 +6,7 @@ import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
-import { useNearViewport } from '../../../hooks/useNearViewport';
+import { usePictureTurn } from '../../../hooks/useNearViewport';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { imageDecodes, useObjectUrl } from '../../../utils/media/objectUrls';
 
@@ -31,7 +31,7 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
   // shows them), or a plain address.
   const [resolved, setResolved] = useState<{ key: string; src: Blob | string }>();
   const [sentinel, setSentinel] = useState<HTMLSpanElement | null>(null);
-  const nearViewport = useNearViewport(sentinel);
+  const nearViewport = usePictureTurn(sentinel).load;
 
   const [thumbSrcState, loadThumbSrc] = useAsyncCallback(
     useCallback(async () => {

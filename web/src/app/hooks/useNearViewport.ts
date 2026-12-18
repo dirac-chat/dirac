@@ -1,4 +1,5 @@
-import { useLayoutEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
+import { awaitPictureTurn } from '../utils/media/pictureLoadOrder';
 import {
   nearViewportArea,
   observeIntersection,
@@ -45,4 +46,23 @@ export const useNearViewport = (
   }, [element, margin, near]);
 
   return near;
+};
+
+/**
+ * Whether a picture in `element` may load: at once when it is on screen, and
+ * when it is only near the screen, once its turn comes (no picture on screen
+ * is loading; see `pictureLoadOrder`). `onScreen` says which, for its load to
+ * be counted as one on screen. Both latch like `useNearViewport`.
+ */
+export const usePictureTurn = (element: Element | null): { load: boolean; onScreen: boolean } => {
+  const near = useNearViewport(element);
+  const onScreen = useNearViewport(element, '0px');
+  const [turn, setTurn] = useState(false);
+
+  useEffect(() => {
+    if (!near || onScreen || turn) return undefined;
+    return awaitPictureTurn(() => setTurn(true));
+  }, [near, onScreen, turn]);
+
+  return { load: onScreen || (near && turn), onScreen };
 };

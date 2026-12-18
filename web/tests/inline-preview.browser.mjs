@@ -2,7 +2,7 @@
 // wider window, dragged larger) or moves to a denser screen, the reduced
 // picture is made again, once the size settles, and replaces the one shown
 // in the same image without a blank frame; a tile that shrinks keeps it.
-// The original is never what the tile draws.
+// Once reduced, the tile never draws the original again.
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
 

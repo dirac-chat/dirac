@@ -63,6 +63,7 @@ import {
   isOversizedInlineImage,
   resolveInlinePreviewBox,
 } from '../../../utils/media/downscaleInlineImage';
+import { pictureLoadStarted, queueReduction } from '../../../utils/media/pictureLoadOrder';
 import { useMediaRetry } from '../../../hooks/useMediaRetry';
 import { diagnostics, mediaFailureCause, mediaFailureLasting } from '../../../utils/diagnostics';
 import { useMediaAuthentication } from '../../../hooks/useMediaAuthentication';
@@ -79,7 +80,7 @@ import { hiddenMediaKey, revealedMediaKey } from '../../../state/hiddenMedia';
 import { useMediaVisibility } from '../../../state/hooks/hiddenMedia';
 import { mediaHideActionTooltip } from '../../../state/mediaVisibility';
 import { usePrefetchMakesThumbnails, useSettled } from '../../../hooks/usePrefetchMakesThumbnails';
-import { useNearViewport } from '../../../hooks/useNearViewport';
+import { usePictureTurn } from '../../../hooks/useNearViewport';
 import { asksForMadeThumbnail } from '../../../utils/media/madeThumbnail';
 
 type RenderViewerProps = {
@@ -108,6 +109,10 @@ export type ImageThumbnailPreference = {
   resizeMethod?: string;
 };
 
+/** The reduced copy still to be made of a large picture shown as it is. */
+// eslint-disable-next-line no-use-before-define
+type InlineReduction = { make: () => Promise<ImageContentResolvedSrc | undefined> };
+
 /**
  * What a picture resolved to: the bytes to show (the view makes and holds
  * their object URL), or a plain address an image loads itself.
@@ -123,6 +128,11 @@ type ImageContentResolvedSrc = {
   downscaled?: boolean;
   /** A reduced picture's size and the tile it was made for, when known. */
   preview?: InlinePreviewShape;
+  /**
+   * The reduced copy still to be made of what this shows (see
+   * `pictureLoadOrder`): it replaces it once made and decoded.
+   */
+  reduction?: InlineReduction;
 };
 
 type ImageContentSource = {
@@ -310,7 +320,10 @@ export const ImageContent = as<'div', ImageContentProps>(
     const loadPackDisplay = packDisplay.load;
     const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
     const rootElementRef = useRef<HTMLDivElement | null>(null);
-    const nearViewport = useNearViewport(cachedPack ? null : rootElement);
+    // On screen it loads at once; near the screen, once those on screen have.
+    const { load: nearViewport, onScreen } = usePictureTurn(cachedPack ? null : rootElement);
+    const onScreenRef = useRef(onScreen);
+    onScreenRef.current = onScreen;
     const elementRef = useCallback(
       (node: HTMLDivElement | null) => {
         rootElementRef.current = node;
@@ -493,77 +506,81 @@ export const ImageContent = as<'div', ImageContentProps>(
       return undefined;
     }, [mediaUrl, encInfoKey, preferredSource.mimeType, useAuthentication]);
 
-    const [srcState, loadSrc] = useAsyncCallback(
-      useCallback(async (): Promise<ImageContentResolvedSrc> => {
-        if (!mediaUrl) throw new Error('Invalid media URL');
-        const parsedEncInfo = encInfoKey
-          ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
-          : undefined;
-        const canDownscaleInline = preferredSource.kind === 'full' && !originalImageIsAnimated;
-        // The tile's width and height both count: it shows the picture whole
-        // or filling it (hovered, or by the user's choice), and the reduced
-        // picture must be sharp either way.
-        const previewBox = canDownscaleInline
-          ? resolveInlinePreviewBox(
-              rootElementRef.current?.clientWidth,
-              rootElementRef.current?.clientHeight
-            )
-          : undefined;
-        const previewScope = previewBox
-          ? `inline-preview:${previewBox.width}x${previewBox.height}`
-          : undefined;
-        const cachedInlinePreview = (
-          previewCacheKey: string | undefined,
-          originalCacheKey: string
-        ): ImageContentResolvedSrc | undefined => {
-          if (!previewCacheKey || refusedPreviews.has(originalCacheKey)) return undefined;
-          const cachedPreview = getCachedMedia('thumbnail', previewCacheKey);
-          if (!cachedPreview) return undefined;
-          return {
-            blob: cachedPreview,
-            bytes: cachedPreview.size,
-            cacheKey: previewCacheKey,
-            originalCacheKey,
-            downscaled: true,
-            preview: previewShapes.get(cachedPreview),
-          };
+    const resolveSrc = useCallback(async (): Promise<ImageContentResolvedSrc> => {
+      if (!mediaUrl) throw new Error('Invalid media URL');
+      const parsedEncInfo = encInfoKey
+        ? (JSON.parse(encInfoKey) as EncryptedAttachmentInfo)
+        : undefined;
+      const canDownscaleInline = preferredSource.kind === 'full' && !originalImageIsAnimated;
+      // The tile's width and height both count: it shows the picture whole
+      // or filling it (hovered, or by the user's choice), and the reduced
+      // picture must be sharp either way.
+      const previewBox = canDownscaleInline
+        ? resolveInlinePreviewBox(
+            rootElementRef.current?.clientWidth,
+            rootElementRef.current?.clientHeight
+          )
+        : undefined;
+      const previewScope = previewBox
+        ? `inline-preview:${previewBox.width}x${previewBox.height}`
+        : undefined;
+      const cachedInlinePreview = (
+        previewCacheKey: string | undefined,
+        originalCacheKey: string
+      ): ImageContentResolvedSrc | undefined => {
+        if (!previewCacheKey || refusedPreviews.has(originalCacheKey)) return undefined;
+        const cachedPreview = getCachedMedia('thumbnail', previewCacheKey);
+        if (!cachedPreview) return undefined;
+        return {
+          blob: cachedPreview,
+          bytes: cachedPreview.size,
+          cacheKey: previewCacheKey,
+          originalCacheKey,
+          downscaled: true,
+          preview: previewShapes.get(cachedPreview),
         };
+      };
 
-        const maybeDownscaleForInline = async (
-          cached: Blob,
-          display: Blob,
-          originalCacheKey: string,
-          previewCacheKey: string | undefined,
-          dimensions?: { width: number; height: number }
-        ): Promise<ImageContentResolvedSrc> => {
-          const shownAsIs = { blob: display, bytes: display.size, cacheKey: originalCacheKey };
-          if (
-            !canDownscaleInline ||
-            !previewCacheKey ||
-            !previewBox ||
-            refusedPreviews.has(originalCacheKey)
-          ) {
-            return shownAsIs;
-          }
-          if (dimensions && !isOversizedInlineImage(dimensions.width, dimensions.height)) {
-            return shownAsIs;
-          }
-          // Reduced once already for these bytes: reused when it fills this tile.
-          const known = inlinePreviews.get(cached);
-          if (
-            known &&
-            (known.cacheKey === previewCacheKey ||
-              (dimensions && previewFits(known, dimensions, previewBox)))
-          ) {
-            return {
-              blob: known.blob,
-              bytes: known.blob.size,
-              cacheKey: known.cacheKey,
-              originalCacheKey,
-              downscaled: true,
-              preview: previewShapes.get(known.blob),
-            };
-          }
+      const maybeDownscaleForInline = async (
+        cached: Blob,
+        display: Blob,
+        originalCacheKey: string,
+        previewCacheKey: string | undefined,
+        dimensions?: { width: number; height: number }
+      ): Promise<ImageContentResolvedSrc> => {
+        const shownAsIs = { blob: display, bytes: display.size, cacheKey: originalCacheKey };
+        if (
+          !canDownscaleInline ||
+          !previewCacheKey ||
+          !previewBox ||
+          refusedPreviews.has(originalCacheKey)
+        ) {
+          return shownAsIs;
+        }
+        if (dimensions && !isOversizedInlineImage(dimensions.width, dimensions.height)) {
+          return shownAsIs;
+        }
+        // Reduced once already for these bytes: reused when it fills this tile.
+        const known = inlinePreviews.get(cached);
+        const knownResolved: ImageContentResolvedSrc | undefined = known && {
+          blob: known.blob,
+          bytes: known.blob.size,
+          cacheKey: known.cacheKey,
+          originalCacheKey,
+          downscaled: true,
+          preview: previewShapes.get(known.blob),
+        };
+        if (
+          knownResolved &&
+          known &&
+          (known.cacheKey === previewCacheKey ||
+            (dimensions && previewFits(known, dimensions, previewBox)))
+        ) {
+          return knownResolved;
+        }
+        // What is shown meanwhile, at once: the original, decoded already,
+        // or the reduced copy made for a smaller tile.
+        const make = async (): Promise<ImageContentResolvedSrc | undefined> => {
           const reduced = await downscaleInlineImage(display, {
             sourceKind: preferredSource.kind,
             knownAnimated: originalImageIsAnimated,
@@ -573,117 +590,128 @@ export const ImageContent = as<'div', ImageContentProps>(
             naturalHeight: dimensions?.height,
             box: previewBox,
           });
-          if (reduced.downscaled && reduced.width && reduced.height) {
-            const shape: InlinePreviewShape = {
-              width: reduced.width,
-              height: reduced.height,
-              natural: dimensions,
-              madeFor: previewBox,
-            };
-            cacheMedia('thumbnail', previewCacheKey, reduced.blob);
-            previewShapes.set(reduced.blob, shape);
-            inlinePreviews.set(cached, {
-              blob: reduced.blob,
-              cacheKey: previewCacheKey,
-              width: reduced.width,
-              height: reduced.height,
-            });
-            return {
-              blob: reduced.blob,
-              bytes: reduced.blob.size,
-              cacheKey: previewCacheKey,
-              originalCacheKey,
-              downscaled: true,
-              preview: shape,
-            };
-          }
-          return shownAsIs;
+          if (!reduced.downscaled || !reduced.width || !reduced.height) return undefined;
+          const shape: InlinePreviewShape = {
+            width: reduced.width,
+            height: reduced.height,
+            natural: dimensions,
+            madeFor: previewBox,
+          };
+          cacheMedia('thumbnail', previewCacheKey, reduced.blob);
+          previewShapes.set(reduced.blob, shape);
+          inlinePreviews.set(cached, {
+            blob: reduced.blob,
+            cacheKey: previewCacheKey,
+            width: reduced.width,
+            height: reduced.height,
+          });
+          return {
+            blob: reduced.blob,
+            bytes: reduced.blob.size,
+            cacheKey: previewCacheKey,
+            originalCacheKey,
+            downscaled: true,
+            preview: shape,
+          };
         };
+        return { ...(knownResolved ?? shownAsIs), reduction: { make } };
+      };
 
-        if (parsedEncInfo && memoryCacheKey) {
-          const cacheKey = memoryCacheKey;
-          const previewCacheKey = previewScope
-            ? buildMediaCacheKey({
-                url: mediaUrl,
-                mimeType: preferredSource.mimeType,
-                encInfo: parsedEncInfo,
-                scope: previewScope,
-              })
-            : undefined;
-          const preview = cachedInlinePreview(previewCacheKey, cacheKey);
-          if (preview) return preview;
-          const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
-            const fileContent = await downloadDecryptedMedia(
-              mediaUrl,
-              preferredSource.mimeType ?? FALLBACK_MIMETYPE,
-              parsedEncInfo,
-              mx.getAccessToken()
-            );
-            // The webview can't render image/heic; transcode to JPEG for display.
-            return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
-          });
-          const { blob: display, dimensions } = await decodedPicture(
-            cached,
-            cacheKey,
-            preferredSource.mimeType
+      if (parsedEncInfo && memoryCacheKey) {
+        const cacheKey = memoryCacheKey;
+        const previewCacheKey = previewScope
+          ? buildMediaCacheKey({
+              url: mediaUrl,
+              mimeType: preferredSource.mimeType,
+              encInfo: parsedEncInfo,
+              scope: previewScope,
+            })
+          : undefined;
+        const preview = cachedInlinePreview(previewCacheKey, cacheKey);
+        if (preview) return preview;
+        const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
+          const fileContent = await downloadDecryptedMedia(
+            mediaUrl,
+            preferredSource.mimeType ?? FALLBACK_MIMETYPE,
+            parsedEncInfo,
+            mx.getAccessToken()
           );
-          return maybeDownscaleForInline(cached, display, cacheKey, previewCacheKey, dimensions);
+          // The webview can't render image/heic; transcode to JPEG for display.
+          return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
+        });
+        const { blob: display, dimensions } = await decodedPicture(
+          cached,
+          cacheKey,
+          preferredSource.mimeType
+        );
+        return maybeDownscaleForInline(cached, display, cacheKey, previewCacheKey, dimensions);
+      }
+      if (memoryCacheKey) {
+        const cacheKey = memoryCacheKey;
+        const previewCacheKey = previewScope
+          ? buildMediaCacheKey({
+              url: mediaUrl,
+              mimeType: preferredSource.mimeType,
+              scope: previewScope,
+            })
+          : undefined;
+        const preview = cachedInlinePreview(previewCacheKey, cacheKey);
+        if (preview) return preview;
+        const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
+          const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
+          return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
+        });
+        const { blob: display, dimensions } = await decodedPicture(
+          cached,
+          cacheKey,
+          preferredSource.mimeType
+        );
+        return maybeDownscaleForInline(cached, display, cacheKey, previewCacheKey, dimensions);
+      }
+      // Anonymous media: only fetch bytes when we must decode HEIC ourselves;
+      // otherwise hand the plain URL straight to the <img>.
+      if (isHeicMimeType(preferredSource.mimeType)) {
+        const cacheKey = buildMediaCacheKey({
+          url: mediaUrl,
+          mimeType: preferredSource.mimeType,
+        });
+        const previewCacheKey = previewScope
+          ? buildMediaCacheKey({
+              url: mediaUrl,
+              mimeType: preferredSource.mimeType,
+              scope: previewScope,
+            })
+          : undefined;
+        const preview = cachedInlinePreview(previewCacheKey, cacheKey);
+        if (preview) return preview;
+        const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
+          const response = await fetch(mediaUrl);
+          return decodeHeicToDisplayBlob(await response.blob());
+        });
+        return maybeDownscaleForInline(display, display, cacheKey, previewCacheKey);
+      }
+      return { src: mediaUrl };
+    }, [
+      mx,
+      mediaUrl,
+      memoryCacheKey,
+      preferredSource,
+      encInfoKey,
+      mediaPool,
+      originalImageIsAnimated,
+      body,
+    ]);
+    // No reduced copy is made while a picture loads, nor a picture near the
+    // screen loaded while one on it does (see `pictureLoadOrder`).
+    const [srcState, loadSrc] = useAsyncCallback(
+      useCallback(async (): Promise<ImageContentResolvedSrc> => {
+        const ended = pictureLoadStarted(onScreenRef.current);
+        try {
+          return await resolveSrc();
+        } finally {
+          ended();
         }
-        if (memoryCacheKey) {
-          const cacheKey = memoryCacheKey;
-          const previewCacheKey = previewScope
-            ? buildMediaCacheKey({
-                url: mediaUrl,
-                mimeType: preferredSource.mimeType,
-                scope: previewScope,
-              })
-            : undefined;
-          const preview = cachedInlinePreview(previewCacheKey, cacheKey);
-          if (preview) return preview;
-          const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
-            const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-            return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
-          });
-          const { blob: display, dimensions } = await decodedPicture(
-            cached,
-            cacheKey,
-            preferredSource.mimeType
-          );
-          return maybeDownscaleForInline(cached, display, cacheKey, previewCacheKey, dimensions);
-        }
-        // Anonymous media: only fetch bytes when we must decode HEIC ourselves;
-        // otherwise hand the plain URL straight to the <img>.
-        if (isHeicMimeType(preferredSource.mimeType)) {
-          const cacheKey = buildMediaCacheKey({
-            url: mediaUrl,
-            mimeType: preferredSource.mimeType,
-          });
-          const previewCacheKey = previewScope
-            ? buildMediaCacheKey({
-                url: mediaUrl,
-                mimeType: preferredSource.mimeType,
-                scope: previewScope,
-              })
-            : undefined;
-          const preview = cachedInlinePreview(previewCacheKey, cacheKey);
-          if (preview) return preview;
-          const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
-            const response = await fetch(mediaUrl);
-            return decodeHeicToDisplayBlob(await response.blob());
-          });
-          return maybeDownscaleForInline(display, display, cacheKey, previewCacheKey);
-        }
-        return { src: mediaUrl };
-      }, [
-        mx,
-        mediaUrl,
-        memoryCacheKey,
-        preferredSource,
-        encInfoKey,
-        mediaPool,
-        originalImageIsAnimated,
-        body,
-      ])
+      }, [resolveSrc])
     );
 
     const reloadSrc = useCallback(() => {
@@ -808,6 +836,35 @@ export const ImageContent = as<'div', ImageContentProps>(
     } else if (resolved?.key === requestKey) currentResolved = resolved;
     else if (cachedPicture) {
       currentResolved = cachedPicture;
+    }
+    // The reduced copy still to be made of what shows is made in its turn,
+    // and replaces it then.
+    const [reducedShown, setReducedShown] = useState<{
+      reduction: InlineReduction;
+      data: ImageContentResolvedSrc;
+    }>();
+    const reduction = currentResolved?.reduction;
+    useEffect(() => {
+      if (!reduction) return undefined;
+      let live = true;
+      const cancel = queueReduction(async () => {
+        const data = await reduction.make();
+        if (live && data) setReducedShown({ reduction, data });
+      });
+      return () => {
+        live = false;
+        cancel();
+      };
+    }, [reduction]);
+    if (
+      reducedShown &&
+      reduction === reducedShown.reduction &&
+      !(
+        reducedShown.data.originalCacheKey &&
+        refusedPreviews.has(reducedShown.data.originalCacheKey)
+      )
+    ) {
+      currentResolved = reducedShown.data;
     }
     const objectSrc = useObjectUrl(currentResolved?.blob);
     const resolvedSrc = objectSrc ?? currentResolved?.src;

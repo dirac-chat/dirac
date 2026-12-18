@@ -44,7 +44,7 @@ import {
 import { holdObjectUrl, objectUrlFor } from '../../../utils/media/objectUrls';
 import { observeIntersection, packScrollRoot } from '../../../utils/media/packMediaVisibility';
 import { receivedBlob } from '../../../utils/media/receivedMedia';
-import { useNearViewport } from '../../../hooks/useNearViewport';
+import { usePictureTurn } from '../../../hooks/useNearViewport';
 import { useMediaShownFor, useShownMediaUrls } from '../../../hooks/useMediaShownFor';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -126,7 +126,7 @@ export const VideoContent = as<'div', VideoContentProps>(
     const [load, setLoad] = useState(false);
     const [error, setError] = useState(false);
     const [rootElement, setRootElement] = useState<HTMLDivElement | null>(null);
-    const nearViewport = useNearViewport(rootElement);
+    const nearViewport = usePictureTurn(rootElement).load;
     const elementRef = useCallback(
       (node: HTMLDivElement | null) => {
         setRootElement(node);
