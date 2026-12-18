@@ -307,6 +307,15 @@ impl Replica {
             ..Self::default()
         }
     }
+
+    /// A value stream's replica that holds what an earlier subscription
+    /// showed, for `Ui::subscribe_holding`.
+    pub fn holding_value(value: Value) -> Self {
+        Self {
+            value,
+            ..Self::default()
+        }
+    }
 }
 
 pub struct Ui {

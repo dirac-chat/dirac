@@ -125,6 +125,19 @@ export function getTwitterProfileHandle(url: string): string | null {
 const TWEET_MEDIA_HOSTS = new Set(['pbs.twimg.com', 'video.twimg.com', 'mosaic.fxtwitter.com']);
 
 /**
+ * Whether `url` is a picture or a video on the hosts fxTwitter names for a
+ * tweet's media (X's own), over https: not a host a sender of a link chose.
+ */
+export function onTweetMediaHost(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && !u.port && TWEET_MEDIA_HOSTS.has(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * fxTwitter's address for a tweet or a profile (`path`). A page of a Dirac
  * server connects to its own server only: it asks its server, which asks
  * fxTwitter.

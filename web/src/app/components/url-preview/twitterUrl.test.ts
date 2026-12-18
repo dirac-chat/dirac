@@ -6,6 +6,7 @@ import {
   getTwitterProfileHandle,
   getTwitterStatusApiUrl,
   isTwitterUrl,
+  onTweetMediaHost,
   tweetMediaUrl,
 } from './twitterUrl';
 
@@ -185,4 +186,16 @@ test('a page of a Dirac server asks its own server for tweets and their media', 
       'not an address',
     ].forEach((elsewhere) => assert.equal(tweetMediaUrl(elsewhere), elsewhere, elsewhere));
   });
+});
+
+test("only X's own media hosts count as a tweet's media", () => {
+  assert.ok(onTweetMediaHost('https://video.twimg.com/ext_tw_video/1/a.mp4'));
+  assert.ok(onTweetMediaHost('https://pbs.twimg.com/media/a.jpg'));
+  [
+    'http://video.twimg.com/a.mp4',
+    'https://video.twimg.com:8443/a.mp4',
+    'https://video.twimg.com.example.net/a.mp4',
+    'https://videos.example.net/a.mp4',
+    'not an address',
+  ].forEach((url) => assert.equal(onTweetMediaHost(url), false, url));
 });

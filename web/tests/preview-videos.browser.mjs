@@ -8,10 +8,13 @@
 //   homeserver only so); nothing asks YouTube before its play button is
 //   pressed, and then the page frames YouTube's player from
 //   www.youtube-nocookie.com, which the page's policy allows;
-// - a page whose `og:video` is a video file plays it in the preview's player;
+// - a page whose `og:video` is a video file shows the homeserver's copy of
+//   its picture under a play button, and nothing asks the video's site (one
+//   the sender chose) before the press; then it plays in the preview's player;
 // - a page whose `og:video` is a page of a player of its own (`text/html`)
 //   shows its picture and text, with no player;
-// - a video file that cannot be fetched gives way to the card's picture.
+// - a video file that cannot be fetched is asked for only at the press, and
+//   then gives way to the card's picture.
 //
 // The homeserver's previews are a front's (the test homeservers fetch none),
 // with pictures uploaded to the homeserver. The video's site is a local
@@ -333,20 +336,39 @@ try {
       await youtube.screenshot({ path: join(shots, 'youtube-after-click.png') });
     }
 
-    // A page's video file plays in the preview's player.
+    // A page's video file: nothing asks its site until the reader presses
+    // play, then it plays in the preview's player.
+    const videoHostAsked = () =>
+      asked.some((a) => a.startsWith('videos.example.test')) ||
+      recorder.seen.some((entry) => entry.target.split(':')[0] === 'videos.example.test');
     await friend.send(room, 'clip: https://pages.example.test/clip');
+    const clipPlay = message('clip:').getByRole('button', { name: 'Play video' });
+    await clipPlay.waitFor(PATIENCE);
+    await eventually(
+      () =>
+        clipPlay.evaluate((button) =>
+          [...button.querySelectorAll('img')].some((img) => img.complete && img.naturalWidth > 0)
+        ),
+      PATIENCE
+    );
+    await page.waitForTimeout(2000);
+    assert.equal(await message('clip:').locator('iframe, video').count(), 0, 'no player yet');
+    assert.ok(!videoHostAsked(), 'the video site was not asked before the press');
+    console.log("clip: the homeserver's picture under the play button, its site not asked");
+    if (shots)
+      await message('clip:').screenshot({ path: join(shots, 'video-file-before-press.png') });
+    await clipPlay.click();
     const clip = message('clip:').locator('iframe[title="Video player"]');
     await clip.waitFor(PATIENCE);
     const clipFrame = await (await clip.elementHandle())?.contentFrame();
     assert.ok(clipFrame, 'the clip player');
     await clipFrame.locator('video').waitFor(PATIENCE);
-    await clipFrame.locator('video').click();
     await eventually(
       async () =>
         clipFrame.evaluate(() => (document.querySelector('video')?.currentTime ?? 0) > 0.1),
       PATIENCE
     ).catch(async () => {
-      // A click on the controls' bar may have paused what the first started.
+      // A browser that would not start it by itself: the player's own button.
       await clipFrame.evaluate(() => document.querySelector('video')?.play());
       await eventually(
         async () =>
@@ -377,6 +399,11 @@ try {
     await friend.send(room, 'broken: https://pages.example.test/broken');
     const broken = message('broken:');
     await broken.getByText('A video that is gone').waitFor(PATIENCE);
+    const brokenPlay = broken.getByRole('button', { name: 'Play video' });
+    await brokenPlay.waitFor(PATIENCE);
+    await page.waitForTimeout(1500);
+    assert.ok(!asked.includes('videos.example.test/missing.webm'), 'not asked before the press');
+    await brokenPlay.click();
     await eventually(() => asked.includes('videos.example.test/missing.webm'), PATIENCE);
     await eventually(
       async () =>

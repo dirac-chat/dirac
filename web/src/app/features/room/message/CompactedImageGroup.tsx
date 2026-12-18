@@ -39,6 +39,7 @@ import { Reactions } from './Reactions';
 import * as css from './CompactedImageGroup.css';
 import { MessageMenuItemText } from './styles.css';
 import { MediaShownForProvider } from '../../../hooks/useMediaShownFor';
+import { canEditMessage } from './messageEdit';
 
 type GroupActions = {
   roomId: string;
@@ -114,7 +115,7 @@ function CompactedImageTile({
   // "Reply in thread" picks the message as the one answered, in its thread;
   // the thread opens once the answer is sent.
   const canReplyInThread = canReply && !item.threadRoot;
-  const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEdit;
+  const canEdit = canEditMessage(item) && !!onEdit;
 
   const longPressHandlers = useLongPress(
     ({ x, y }) => setMenuAnchor({ x, y, width: 0, height: 0 }),

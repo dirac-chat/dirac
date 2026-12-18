@@ -79,12 +79,11 @@ use dirac_core::protocol::{
         AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, GetStatesParams,
         JoinParams, ListAccountDataParams, MarkRoomReadParams, MarkRoomsReadParams,
         MemberActionParams, MemberParams, RoomParams, RoomStateParams, SetAccountDataParams,
-        SetStateParams, TypingParams, UserParams, WarmParams,
+        SetStateParams, TypingParams, UserParams, UsersParams, WarmParams,
     },
     timeline::{
-        CancelEditParams, Direction, EditParams, FillGapParams, Focus, ItemParams, MarkReadParams,
-        PaginateParams, ReactParams, RedactParams, SendAttachmentParams, SendParams,
-        TimelineParams,
+        Direction, EditParams, FillGapParams, Focus, ItemParams, MarkReadParams, PaginateParams,
+        ReactParams, RedactParams, SendAttachmentParams, SendParams, TimelineParams,
     },
     verification::{
         AcceptVerificationParams, CancelVerificationParams, RequestDeviceVerificationParams,
@@ -12873,11 +12872,14 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
     let edits_seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let held = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     const HELD: &str = "(held) the slides are in the shared folder";
-    const HELD_THEN_DELETED: &str = "(held) the slides are attached";
+    // A message held, then refused once with an error that leaves open
+    // whether the homeserver has it.
+    let failed_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let proxy = {
         let refuse_edits = refuse_edits.clone();
         let edits_seen = edits_seen.clone();
         let held = held.clone();
+        let failed_once = failed_once.clone();
         Proxy::start(&homeserver, move |seen| {
             if seen.method != "PUT" || !seen.path.contains("/send/m.room.message/") {
                 return Verdict::Forward;
@@ -12899,6 +12901,19 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
             {
                 held.lock().unwrap().push(body.to_owned());
                 return Verdict::Hold(std::time::Duration::from_secs(8));
+            } else if let Some(body) = seen.body["body"]
+                .as_str()
+                .filter(|body| body.starts_with("(fails) "))
+                && !failed_once.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                held.lock().unwrap().push(body.to_owned());
+                return Verdict::Wait(Box::pin(async {
+                    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+                    Verdict::Answer(
+                        502,
+                        json!({ "errcode": "M_UNKNOWN", "error": "bad gateway, by the test" }),
+                    )
+                }));
             }
             Verdict::Forward
         })
@@ -13005,11 +13020,10 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
     })
     .await;
 
-    // An edit of a message whose request is on its way waits for its event
-    // ID, past the send queue, which leaves the message alone: held there,
-    // and canceled, it is answered as canceled, and never sent, also once
-    // that message is.
-    let room = matrix_sdk::ruma::OwnedRoomId::try_from(room_id.as_str()).unwrap();
+    // An edit of a message whose request is on its way is queued behind it
+    // and answered at once: the message says what the edit says from then
+    // on, never what it said before, under the same item, and the edit
+    // follows it to the homeserver once it is sent.
     let on_its_way = |body: &'static str| {
         move |r: &support::Replica| {
             messages(&r.list)
@@ -13018,132 +13032,280 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
                 .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
         }
     };
-    let reached = async |held: dirac_core::test_hooks::Held| {
-        tokio::time::timeout(std::time::Duration::from_secs(60), held.reached)
-            .await
-            .expect("the edit to be left to wait by the send queue")
-            .unwrap();
-        held.go_on
+    let shown = |r: &support::Replica, id: &str| {
+        r.list.iter().find(|item| item["id"] == id).map(|item| {
+            item["body"]["content"]["body"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        })
     };
+    let back_edited = |r: &support::Replica, id: &str, body: &str| {
+        r.list.iter().any(|item| {
+            item["id"] == id
+                && item["eventId"].is_string()
+                && item["edited"] == true
+                && item["body"]["content"]["body"] == body
+        })
+    };
+    let held_now = |held: &Arc<std::sync::Mutex<Vec<String>>>, body: &str| {
+        held.lock().unwrap().iter().any(|seen| seen == body)
+    };
+    const EDITED: &str = "(edit) the slides are on the wiki";
     ui.request::<p::TimelineSend>(Some(&kim), send(HELD)).await;
     ui.until("the message to be on its way", |_| {
-        held.lock()
-            .unwrap()
-            .iter()
-            .any(|body| body == HELD)
-            .then_some(())
+        held_now(&held, HELD).then_some(())
     })
     .await;
     let waiting = ui
         .wait(timeline, "the message's local echo", on_its_way(HELD))
         .await;
-    let hold = dirac_core::test_hooks::hold_edit_left_to_wait(&room);
-    let id = ui.start::<p::TimelineEdit>(
-        Some(&kim),
-        EditParams {
-            item_id: waiting,
-            edit_id: Some("cancelled-while-waiting".to_owned()),
-            ..edit("(edit) the slides are on the wiki")
-        },
+    let asked = std::time::Instant::now();
+    let queued = ui
+        .request::<p::TimelineEdit>(
+            Some(&kim),
+            EditParams {
+                item_id: waiting.clone(),
+                ..edit(EDITED)
+            },
+        )
+        .await;
+    assert_eq!(queued.event_id, None, "{queued:?}");
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(5),
+        "the edit waited for its message to be sent"
     );
-    let go_on = reached(hold).await;
-    ui.request::<p::TimelineCancelEdit>(
-        Some(&kim),
-        CancelEditParams {
-            edit_id: "cancelled-while-waiting".to_owned(),
-        },
-    )
+    // Counted from the first update that shows the edit: the answer may
+    // come before it.
+    let mut showed = false;
+    let mut went_back = Vec::new();
+    ui.until("the edit to come back from the homeserver", |ui| {
+        let r = ui.replica(timeline);
+        let now = shown(r, &waiting);
+        if now.as_deref() == Some(EDITED) {
+            showed = true;
+        } else if showed {
+            went_back.push(now);
+        }
+        (back_edited(r, &waiting, EDITED)
+            && edits_seen.lock().unwrap().iter().any(|body| body == EDITED))
+        .then_some(())
+    })
     .await;
-    let _ = go_on.send(());
-    let cancelled = ui.answer::<p::TimelineEdit>(id).await;
     assert!(
-        matches!(&cancelled, Err(error) if error.code == ErrorCode::Cancelled),
-        "{cancelled:?}"
+        went_back.is_empty(),
+        "the message did not say what its edit says all along: {went_back:?}"
     );
-    ui.wait(timeline, "the held message to be sent", sent(HELD))
-        .await;
-    // An edit that went anyway would follow its event ID at once.
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    assert!(
-        !edits_seen
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|body| body == "(edit) the slides are on the wiki"),
-        "the cancelled edit was sent"
-    );
-    assert!(!says(
-        ui.replica(timeline),
-        "(edit) the slides are on the wiki"
-    ));
 
-    // Held there while its message is sent and then deleted, it is refused
-    // once it goes on, and nothing is sent.
-    ui.request::<p::TimelineSend>(Some(&kim), send(HELD_THEN_DELETED))
-        .await;
+    // Two edits while it is on its way: the newest is the one it shows and
+    // the one that follows it; the other is never sent.
+    const TWICE: &str = "(held) the slides are attached";
+    ui.request::<p::TimelineSend>(Some(&kim), send(TWICE)).await;
     ui.until("the second message to be on its way", |_| {
-        held.lock()
-            .unwrap()
-            .iter()
-            .any(|body| body == HELD_THEN_DELETED)
-            .then_some(())
+        held_now(&held, TWICE).then_some(())
     })
     .await;
     let waiting = ui
         .wait(
             timeline,
             "the second message's local echo",
-            on_its_way(HELD_THEN_DELETED),
+            on_its_way(TWICE),
         )
         .await;
-    let hold = dirac_core::test_hooks::hold_edit_left_to_wait(&room);
-    let id = ui.start::<p::TimelineEdit>(
-        Some(&kim),
-        EditParams {
-            item_id: waiting,
-            ..edit("(edit) the slides are attached now")
-        },
-    );
-    let go_on = reached(hold).await;
-    let sent_id = ui
-        .wait(
-            timeline,
-            "the second message to be sent",
-            sent(HELD_THEN_DELETED),
+    for body in [
+        "(edit) the slides are attached now",
+        "(edit) the slides are linked",
+    ] {
+        ui.request::<p::TimelineEdit>(
+            Some(&kim),
+            EditParams {
+                item_id: waiting.clone(),
+                ..edit(body)
+            },
         )
         .await;
-    ui.request::<p::TimelineRedact>(
-        Some(&kim),
-        RedactParams {
-            room_id: room_id.clone(),
-            focus: Focus::Live,
-            show_hidden: false,
-            item_id: sent_id.clone(),
-            reason: None,
-        },
-    )
-    .await;
-    ui.wait(timeline, "the second message deleted", |r| {
-        r.list
-            .iter()
-            .any(|item| item["id"] == sent_id.as_str() && item["body"]["t"] == "redacted")
-            .then_some(())
+    }
+    let mut showed = false;
+    let mut went_back = Vec::new();
+    ui.until("the second edit to come back", |ui| {
+        let r = ui.replica(timeline);
+        let now = shown(r, &waiting);
+        if now.as_deref() == Some("(edit) the slides are linked") {
+            showed = true;
+        } else if showed {
+            went_back.push(now);
+        }
+        back_edited(r, &waiting, "(edit) the slides are linked").then_some(())
     })
     .await;
-    let _ = go_on.send(());
-    let refused = ui.answer::<p::TimelineEdit>(id).await;
-    assert!(
-        matches!(&refused, Err(error) if error.code == ErrorCode::BadRequest),
-        "{refused:?}"
-    );
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(went_back.is_empty(), "{went_back:?}");
     assert!(
         !edits_seen
             .lock()
             .unwrap()
             .iter()
             .any(|body| body == "(edit) the slides are attached now"),
-        "the edit of a message deleted while it waited was sent"
+        "an edit made before the newest was sent"
+    );
+
+    // Deleted while on its way, with its edit queued: deleted, and the edit
+    // is never sent.
+    const HELD_THEN_DELETED: &str = "(held) the agenda is attached";
+    ui.request::<p::TimelineSend>(Some(&kim), send(HELD_THEN_DELETED))
+        .await;
+    ui.until("the third message to be on its way", |_| {
+        held_now(&held, HELD_THEN_DELETED).then_some(())
+    })
+    .await;
+    let waiting = ui
+        .wait(
+            timeline,
+            "the third message's local echo",
+            on_its_way(HELD_THEN_DELETED),
+        )
+        .await;
+    ui.request::<p::TimelineEdit>(
+        Some(&kim),
+        EditParams {
+            item_id: waiting.clone(),
+            ..edit("(edit) the agenda is attached now")
+        },
+    )
+    .await;
+    ui.request::<p::TimelineRedact>(
+        Some(&kim),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            item_id: waiting.clone(),
+            reason: None,
+        },
+    )
+    .await;
+    ui.until_within(
+        std::time::Duration::from_secs(60),
+        "the third message gone or deleted",
+        |ui| {
+            let r = ui.replica(timeline);
+            r.list
+                .iter()
+                .find(|item| item["id"] == waiting.as_str())
+                .is_none_or(|item| item["body"]["t"] == "redacted")
+                .then_some(())
+        },
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    assert!(
+        !edits_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == "(edit) the agenda is attached now"),
+        "the edit of a message deleted on its way was sent"
+    );
+
+    // Refused once by an error that leaves open whether it arrived, then sent
+    // again: the edit is not lost, and the message never says otherwise.
+    const FAILS_ONCE: &str = "(fails) the room is booked";
+    ui.request::<p::TimelineSend>(Some(&kim), send(FAILS_ONCE))
+        .await;
+    ui.until("the failing message to be on its way", |_| {
+        held_now(&held, FAILS_ONCE).then_some(())
+    })
+    .await;
+    let waiting = ui
+        .wait(
+            timeline,
+            "the failing message's echo",
+            on_its_way(FAILS_ONCE),
+        )
+        .await;
+    ui.request::<p::TimelineEdit>(
+        Some(&kim),
+        EditParams {
+            item_id: waiting.clone(),
+            ..edit("(edit) the room is booked for two")
+        },
+    )
+    .await;
+    let mut showed = false;
+    let mut went_back = Vec::new();
+    ui.until_within(
+        std::time::Duration::from_secs(120),
+        "the edit of the failed message to come back",
+        |ui| {
+            let r = ui.replica(timeline);
+            let now = shown(r, &waiting);
+            if now.as_deref() == Some("(edit) the room is booked for two") {
+                showed = true;
+            } else if showed {
+                went_back.push(now);
+            }
+            back_edited(r, &waiting, "(edit) the room is booked for two").then_some(())
+        },
+    )
+    .await;
+    assert!(went_back.is_empty(), "{went_back:?}");
+
+    // Closed while its message is on its way: the edit was kept, shows again
+    // once the backend runs again, and follows the message.
+    const CLOSED: &str = "(held) the minutes are in the folder";
+    ui.request::<p::TimelineSend>(Some(&kim), send(CLOSED))
+        .await;
+    ui.until("the fourth message to be on its way", |_| {
+        held_now(&held, CLOSED).then_some(())
+    })
+    .await;
+    let waiting = ui
+        .wait(timeline, "the fourth message's echo", on_its_way(CLOSED))
+        .await;
+    ui.request::<p::TimelineEdit>(
+        Some(&kim),
+        EditParams {
+            item_id: waiting.clone(),
+            ..edit("(edit) the minutes are on the wiki")
+        },
+    )
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    support::assert_closed(&dir, "the backend closed while its message was on its way").await;
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&kim), live_timeline(&room_id))
+        .await;
+    let mut went_back = Vec::new();
+    ui.until_within(
+        std::time::Duration::from_secs(120),
+        "the edit made before the close to come back",
+        |ui| {
+            let r = ui.replica(timeline);
+            if says(r, CLOSED) {
+                went_back.push(CLOSED);
+            }
+            messages(&r.list)
+                .iter()
+                .any(|(item, text)| {
+                    *text == "(edit) the minutes are on the wiki"
+                        && item["eventId"].is_string()
+                        && item["edited"] == true
+                })
+                .then_some(())
+        },
+    )
+    .await;
+    assert!(went_back.is_empty(), "{went_back:?}");
+    assert!(
+        edits_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == "(edit) the minutes are on the wiki"),
+        "the edit made before the close was not sent as an edit"
     );
 
     // A deleted message is not edited: refused, and nothing is sent.
@@ -15442,7 +15604,7 @@ async fn streams_opened_again_keep_what_they_showed() {
     .await;
     let typing = ui.subscribe::<p::Typing>(Some(&grace), room()).await;
     ui.wait(typing, "Frank typing", |r| {
-        (r.value["typing"] == json!([frank])).then_some(())
+        (r.value == json!([frank])).then_some(())
     })
     .await;
 
@@ -15480,7 +15642,7 @@ async fn streams_opened_again_keep_what_they_showed() {
     .await;
     // Who is typing, as the sync last said, at once.
     let typing = ui.subscribe::<p::Typing>(Some(&grace), room()).await;
-    assert_eq!(ui.replica(typing).value["typing"], json!([frank]));
+    assert_eq!(ui.replica(typing).value, json!([frank]));
     assert_eq!(ui.replica(typing).partials, 0);
     ui.request::<p::RoomSetTyping>(
         Some(&frank),
@@ -17660,9 +17822,7 @@ async fn typing_shows_for_every_room() {
             },
         )
         .await;
-    let shown_in = |r: &Replica, typing: &[&str], stopped: &[&str]| {
-        r.value == json!({ "typing": typing, "stopped": stopped })
-    };
+    let shown_in = |r: &Replica, users: &[&str]| r.value == json!(users);
     ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
         .await;
     ui.wait(typing, "the other member typing again", |r| {
@@ -17670,7 +17830,7 @@ async fn typing_shows_for_every_room() {
     })
     .await;
     ui.wait(in_room, "the other member typing in the room", |r| {
-        shown_in(r, &[&max], &[]).then_some(())
+        shown_in(r, &[&max]).then_some(())
     })
     .await;
     let shown = std::time::Instant::now();
@@ -17681,7 +17841,7 @@ async fn typing_shows_for_every_room() {
                 "the typing to stay",
                 |ui| {
                     let row = ui.replica(typing).keyed.contains_key(&room_id);
-                    let room = shown_in(ui.replica(in_room), &[&max], &[]);
+                    let room = shown_in(ui.replica(in_room), &[&max]);
                     (!row || !room).then_some((row, room))
                 },
             )
@@ -17697,31 +17857,34 @@ async fn typing_shows_for_every_room() {
     // Stopped: the row lets go at once, the room holds them for a moment.
     ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
         .await;
-    ui.wait(in_room, "the room holding the stopped typer", |r| {
-        shown_in(r, &[], &[&max]).then_some(())
-    })
-    .await;
     let stopped = std::time::Instant::now();
     ui.wait(typing, "the row letting go", |r| {
         (!r.keyed.contains_key(&room_id)).then_some(())
     })
     .await;
+    assert!(
+        shown_in(ui.replica(in_room), &[&max]),
+        "the room let go at once: {:?}",
+        ui.replica(in_room).value
+    );
     // Typing again within that moment makes them typing again.
     ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
         .await;
-    ui.wait(in_room, "typing again", |r| {
-        shown_in(r, &[&max], &[]).then_some(())
+    ui.wait(typing, "typing again", |r| {
+        r.keyed.get(&room_id).map(|_| ())
     })
     .await;
+    assert!(shown_in(ui.replica(in_room), &[&max]));
     ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
         .await;
-    ui.wait(in_room, "the room holding the stopped typer again", |r| {
-        shown_in(r, &[], &[&max]).then_some(())
+    ui.wait(typing, "the row letting go again", |r| {
+        (!r.keyed.contains_key(&room_id)).then_some(())
     })
     .await;
     let stopped_again = std::time::Instant::now();
+    assert!(shown_in(ui.replica(in_room), &[&max]));
     ui.wait(in_room, "the room letting go", |r| {
-        shown_in(r, &[], &[]).then_some(())
+        shown_in(r, &[]).then_some(())
     })
     .await;
     assert!(
@@ -17740,7 +17903,7 @@ async fn typing_shows_for_every_room() {
     })
     .await;
     ui.wait(in_room, "typing in the room before the message", |r| {
-        shown_in(r, &[&max], &[]).then_some(())
+        shown_in(r, &[&max]).then_some(())
     })
     .await;
     let sent = std::time::Instant::now();
@@ -17762,7 +17925,7 @@ async fn typing_shows_for_every_room() {
     })
     .await;
     ui.wait(in_room, "the room ended by the message", |r| {
-        shown_in(r, &[], &[]).then_some(())
+        shown_in(r, &[]).then_some(())
     })
     .await;
     assert!(
@@ -17774,16 +17937,191 @@ async fn typing_shows_for_every_room() {
         .await;
     let again = ui
         .done_within(std::time::Duration::from_secs(3), "shown again", |ui| {
-            (!shown_in(ui.replica(in_room), &[], &[])).then_some(())
+            (!shown_in(ui.replica(in_room), &[])).then_some(())
         })
         .await;
     assert_eq!(again, None, "{:?}", ui.replica(in_room).value);
+
+    // "Drop Typing Status" hides them in the room and its row, also in the
+    // room opened again, for as long as the homeserver goes on naming them;
+    // named anew after a stop, they show again.
+    let room_params = || RoomParams {
+        room_id: room_id.clone(),
+    };
+    let row_shows = |r: &Replica| r.keyed.get(&room_id).map(|_| ());
+    let row_empty = |r: &Replica| (!r.keyed.contains_key(&room_id)).then_some(());
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    ui.wait(typing, "typing before the drop", row_shows).await;
+    ui.wait(in_room, "typing in the room before the drop", |r| {
+        shown_in(r, &[&max]).then_some(())
+    })
+    .await;
+    ui.request::<p::RoomDropTyping>(Some(&lena), room_params())
+        .await;
+    ui.wait(in_room, "the room dropping them", |r| {
+        shown_in(r, &[]).then_some(())
+    })
+    .await;
+    ui.wait(typing, "the row dropping them", row_empty).await;
+    ui.unsubscribe(in_room);
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    let in_room = ui.subscribe::<p::Typing>(Some(&lena), room_params()).await;
+    {
+        let r = ui.replica(in_room);
+        assert!(r.complete && shown_in(r, &[]), "opened again: {r:?}");
+    }
+    let shown_again = ui
+        .done_within(std::time::Duration::from_secs(4), "shown again", |ui| {
+            let row = ui.replica(typing).keyed.contains_key(&room_id);
+            (row || !shown_in(ui.replica(in_room), &[])).then_some(())
+        })
+        .await;
+    assert_eq!(shown_again, None, "a dropped typer showed again");
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    ui.wait(in_room, "named anew after the drop", |r| {
+        shown_in(r, &[&max]).then_some(())
+    })
+    .await;
+    ui.wait(typing, "named anew in the row", row_shows).await;
+
+    // Someone the account ignores is not shown typing, and shows again once
+    // no longer ignored while still named.
+    let ignored = || UsersParams {
+        user_ids: vec![max.clone()],
+    };
+    ui.request::<p::UserIgnore>(Some(&lena), ignored()).await;
+    ui.wait(in_room, "the room leaving out the ignored", |r| {
+        shown_in(r, &[]).then_some(())
+    })
+    .await;
+    ui.wait(typing, "the row leaving out the ignored", row_empty)
+        .await;
+    ui.request::<p::UserUnignore>(Some(&lena), ignored()).await;
+    ui.wait(in_room, "the room showing them again", |r| {
+        shown_in(r, &[&max]).then_some(())
+    })
+    .await;
+    ui.wait(typing, "the row showing them again", row_shows)
+        .await;
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
+        .await;
     ui.request::<p::RoomSetTyping>(Some(&lena), set_typing(false))
         .await;
+
+    // A new backend on the same data (a new build, a restarted worker),
+    // which the UI reattaches to holding what the old one showed: the room
+    // and its row keep showing someone who goes on typing, with no gap,
+    // until the homeserver speaks of the room...
+    let held_room = || Replica::holding_value(json!([max]));
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    ui.wait(typing, "typing before the new backend", row_shows)
+        .await;
+    ui.wait(in_room, "typing in the room before the new backend", |r| {
+        shown_in(r, &[&max]).then_some(())
+    })
+    .await;
+    let held_rows = Replica::holding(ui.replica(typing).keyed.clone());
+    let (backend, mut ui) = start_again(ui, backend, &dir, 2).await;
+    let typing = ui
+        .subscribe_holding::<p::TypingRooms>(Some(&lena), Empty {}, &held_rows)
+        .await;
+    let in_room = ui
+        .subscribe_holding::<p::Typing>(Some(&lena), room_params(), &held_room())
+        .await;
+    let lost = ui
+        .done_within(
+            std::time::Duration::from_secs(10),
+            "the typing to stay",
+            |ui| {
+                let row = ui.replica(typing).keyed.contains_key(&room_id);
+                let room = shown_in(ui.replica(in_room), &[&max]);
+                (!row || !room).then_some((row, room))
+            },
+        )
+        .await;
+    assert_eq!(lost, None, "the new backend lost who types (row, room)");
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
+        .await;
+    ui.wait(typing, "the row ended by the homeserver", row_empty)
+        .await;
+    ui.wait(in_room, "the room ended by the homeserver", |r| {
+        shown_in(r, &[]).then_some(())
+    })
+    .await;
+
+    // ...or until a notice's life went by: someone the old backend showed
+    // last, whose end the new one never hears, goes by itself.
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    ui.wait(typing, "typing before the second new backend", row_shows)
+        .await;
+    ui.wait(in_room, "typing in the room before it", |r| {
+        shown_in(r, &[&max]).then_some(())
+    })
+    .await;
+    let held_rows = Replica::holding(ui.replica(typing).keyed.clone());
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
+        .await;
+    ui.wait(typing, "the end, heard by the old backend", row_empty)
+        .await;
+    let (backend, mut ui) = start_again(ui, backend, &dir, 2).await;
+    let started = std::time::Instant::now();
+    let typing = ui
+        .subscribe_holding::<p::TypingRooms>(Some(&lena), Empty {}, &held_rows)
+        .await;
+    let in_room = ui
+        .subscribe_holding::<p::Typing>(Some(&lena), room_params(), &held_room())
+        .await;
+    let ended = ui
+        .done_within(
+            std::time::Duration::from_secs(80),
+            "the stale typer to go",
+            |ui| {
+                let row = ui.replica(typing).keyed.contains_key(&room_id);
+                (!row && shown_in(ui.replica(in_room), &[])).then_some(())
+            },
+        )
+        .await;
+    assert!(
+        ended.is_some(),
+        "a stale typer stayed: row {:?}, room {}",
+        ui.replica(typing).keyed,
+        ui.replica(in_room).value
+    );
+    eprintln!("the stale typer went after {:?}", started.elapsed());
 
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Stops a backend and starts another on its data, as a new build or a
+/// restarted worker does, and waits until its accounts are ready again.
+async fn start_again(
+    ui: Ui,
+    backend: Backend,
+    dir: &std::path::PathBuf,
+    accounts: usize,
+) -> (Backend, Ui) {
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let backend = start(dir).await;
+    let mut ui = Ui::connect(&backend);
+    let restored = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(restored, "the accounts restored", |r| {
+        (r.keyed.len() == accounts && r.keyed.values().all(|s| s["phase"] == "ready")).then_some(())
+    })
+    .await;
+    ui.unsubscribe(restored);
+    (backend, ui)
 }
 
 /// A path as the proxy sees it, with the characters of room IDs decoded.

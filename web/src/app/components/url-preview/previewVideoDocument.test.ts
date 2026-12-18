@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { test } from 'node:test';
 import { htmlToDOM as parse } from 'html-react-parser';
 import { isTag, isText } from 'domhandler';
-import { buildPreviewVideoDocument } from './previewVideoDocument';
+import {
+  buildPreviewVideoDocument,
+  parsePreviewVideo,
+  previewVideoDocument,
+} from './previewVideoDocument';
 
 const videoUrl = 'https://media.example.invalid/clip.mp4';
 
@@ -181,6 +186,12 @@ test('allows only the fixed GIF restart script in the opaque WebKit player', () 
   assert.match(policy?.attribs.content ?? '', /script-src '[^']+' '[^']+';/);
   assert.ok(policy?.attribs.content.includes(` ${hash};`));
   assert.ok(nativePoliciesAllow(hash));
+  // A frame's classic scripts share one scope: a name declared in both would
+  // stop the second from running at all.
+  const texts = [inspectPlayer(player.srcDoc).failed, script].map(
+    (tag) => (tag?.children ?? []).filter(isText)[0].data
+  );
+  assert.doesNotThrow(() => new vm.Script(texts.join('\n')));
 });
 
 const poster = 'https://pictures.example.invalid/still.jpg?size=large&kind="wide"';
@@ -236,4 +247,22 @@ test('shows a GIF its still image, as it plays by itself', () => {
     if (playback === 'loop') assert.equal(script, undefined);
     else assert.ok(nativePoliciesAllow(scriptHash(script)));
   });
+});
+
+test('plays at once, with its controls, a video the reader pressed play on', () => {
+  const video = parsePreviewVideo(videoUrl, 'video/mp4');
+  assert.ok(video);
+  const waiting = previewVideoDocument(video);
+  assert.equal(inspectPlayer(waiting.srcDoc).video.attribs.autoplay, undefined);
+  assert.doesNotMatch(waiting.allow, /autoplay/);
+  const started = previewVideoDocument(video, null, true);
+  const { video: element } = inspectPlayer(started.srcDoc);
+  assert.deepEqual(element.attribs, {
+    controls: '',
+    autoplay: '',
+    playsinline: '',
+    name: 'media',
+  });
+  assert.match(started.allow, /^autoplay \*; /);
+  reportsFailure(started);
 });

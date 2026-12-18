@@ -45,6 +45,8 @@ const pages = [];
 const ogVideoLink = 'https://board.example.invalid/video';
 const tweetVideoLink = 'https://x.com/fieldnotes/status/2501';
 const previewMedia = 'https://media.example.invalid/preview.webm';
+// Where fxTwitter's videos are: X's own host, not one a sender chose.
+const tweetMedia = 'https://video.twimg.com/ext_tw_video/2501/pu/vid/preview.webm';
 // The still images fxTwitter names for a post's video and for the GIF of the
 // post it quotes; the GIF's is missing.
 const tweetPoster = 'https://pictures.example.invalid/tweet-still.png';
@@ -260,8 +262,8 @@ const checkReceivedDocuments = async (page, friend, roomId, message) => {
 };
 
 const checkPreviewPlayers = async (page, friend, roomId, message) => {
-  const tweetVideoUrl = `${previewMedia}?player=tweet`;
-  const quoteVideoUrl = `${previewMedia}?player=quote`;
+  const tweetVideoUrl = `${tweetMedia}?player=tweet`;
+  const quoteVideoUrl = `${tweetMedia}?player=quote`;
   const mediaRequests = [];
   const posterRequests = [];
   await page.context().route('https://pictures.example.invalid/**', async (route) => {
@@ -274,7 +276,7 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
     }
     await route.fulfill({ status: 200, contentType: 'image/png', body: png(32, [20, 20, 30]) });
   });
-  await page.context().route('https://media.example.invalid/preview.webm?**', async (route) => {
+  const serveVideo = async (route) => {
     const request = route.request();
     const { range, referer } = await request.allHeaders();
     mediaRequests.push({ url: request.url(), referer });
@@ -289,7 +291,9 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
       headers,
       body: videoBytes.subarray(start, end + 1),
     });
-  });
+  };
+  await page.context().route(`${previewMedia}?**`, serveVideo);
+  await page.context().route(`${tweetMedia}?**`, serveVideo);
   await page.evaluate(
     ({ tweetUrl, quoteUrl, tweetStill, quoteStill }) => {
       const request = window.fetch.bind(window);
@@ -388,16 +392,38 @@ const checkPreviewPlayers = async (page, friend, roomId, message) => {
   };
 
   await friend.send(roomId, `See the trail camera ${ogVideoLink}`);
-  const ogFrame = message('See the trail camera').locator('iframe[title="Video player"]');
+  // A video at a host the sender chose: nothing asks it before the reader
+  // presses play, the card shows the homeserver's copy of the page's picture.
+  const ogCard = message('See the trail camera');
+  const ogPlay = ogCard.getByRole('button', { name: 'Play video' });
+  await ogPlay.waitFor(PATIENCE);
+  await eventually(
+    () =>
+      ogPlay.evaluate((button) =>
+        [...button.querySelectorAll('img')].some(
+          (img) => img.src.startsWith('data:image/png') && img.complete && img.naturalWidth > 0
+        )
+      ),
+    PATIENCE
+  );
+  await page.waitForTimeout(1500);
+  assert.equal(await ogCard.locator('iframe, video').count(), 0, 'no player before the press');
+  assert.deepEqual(
+    mediaRequests.filter(({ url }) => url.startsWith(previewMedia)),
+    [],
+    'the video host was asked before the press'
+  );
+  await ogPlay.click();
+  const ogFrame = ogCard.locator('iframe[title="Video player"]');
   // The homeserver's copy of the page's picture, fetched by the page.
-  const ogPlayer = await checkFrame(ogFrame, ogVideo['og:video:url'], '');
+  const ogPlayer = await checkFrame(ogFrame, ogVideo['og:video:url'], 'allow-scripts');
   await checkPoster(ogPlayer, /^data:image\/png;base64,/);
   await checkPlayback(ogPlayer);
 
   await friend.send(roomId, `Watch field notes ${tweetVideoLink}`);
   const tweetFrames = message('Watch field notes').locator('iframe[title="Video player"]');
   // fxTwitter's still image of the post's video, fetched by the player.
-  const tweetPlayer = await checkFrame(tweetFrames.nth(0), tweetVideoUrl, '');
+  const tweetPlayer = await checkFrame(tweetFrames.nth(0), tweetVideoUrl, 'allow-scripts');
   await checkPoster(tweetPlayer, tweetPoster);
   await checkPlayback(tweetPlayer);
 

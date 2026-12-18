@@ -392,6 +392,10 @@ commands! {
     "room.getState" => RoomGetState(GetStateParams) -> Vec<Json>, Account;
     "room.getStates" => RoomGetStates(GetStatesParams) -> Vec<RoomStates>, Account;
     "room.setTyping" => RoomSetTyping(TypingParams) -> (), Account;
+    /// "Drop Typing Status": the room's `typing` and `typingRooms` stop
+    /// showing everyone shown typing there now, until the homeserver stops
+    /// naming them and names them anew.
+    "room.dropTyping" => RoomDropTyping(RoomParams) -> (), Account;
     /// Gets an encrypted room ready for the message the user is writing, as
     /// sending one does first: the members' devices learned and given the
     /// room's key. In a room with many devices that takes seconds, so the UI
@@ -823,20 +827,25 @@ streams! {
     /// Every state event of one type in a room. For a type the sync does
     /// not carry, the snapshot is partial until the homeserver answered.
     "roomState" => RoomState(RoomStateParams) -> Shape::Keyed { key: "stateKey" }, RoomStateEvent, Account;
-    /// Who the room shows typing, without the account itself: for as long
-    /// as the homeserver names them, until a message of theirs, and for a
-    /// moment after the homeserver stopped naming them. Partial until the
-    /// backend heard of the room's typing.
-    "typing" => Typing(RoomParams) -> Shape::Value, TypingShown, Account;
+    /// Who the room shows typing, without the account itself or users it
+    /// ignores, in a lasting order (newcomers last): for as long as the
+    /// homeserver names them, until a message of theirs or
+    /// `room.dropTyping`, and for a moment after the homeserver stopped
+    /// naming them. Partial while the backend cannot say, which ends within
+    /// a minute.
+    "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
     /// What the room's queue waits for before it tries again; `null` while
     /// it is not stopped. `timeline.retry` starts it at once.
     "sendQueueWait" => SendQueueWaitStream(RoomParams) -> Shape::Value, Option<SendQueueWait>, Account;
     /// The events of a room that read differently from the moment it is
     /// subscribed: deleted or edited, as sync brings it.
     "eventChanges" => EventChangesStream(RoomParams) -> Shape::Value, EventChanges, Account;
-    /// The rooms someone is typing in, with who, without the account itself;
-    /// a room nobody is typing in is not there. It knows of typing from the
-    /// moment it is opened.
+    /// The rooms someone is typing in, with who, without the account itself
+    /// or users it ignores; a room nobody is typing in is not there. In the
+    /// first minute of a backend's run the snapshot is partial, so rows keep
+    /// what an earlier backend showed: a room the homeserver speaks of is
+    /// said at once (an upsert, or a removal when nobody types there), and a
+    /// complete snapshot follows within the minute.
     "typingRooms" => TypingRooms(Empty) -> Shape::Keyed { key: "roomId" }, RoomTyping, Account;
     /// The devices the account is logged in on.
     "devices" => Devices(Empty) -> Shape::Value, DeviceList, Account;

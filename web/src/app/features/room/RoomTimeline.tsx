@@ -33,9 +33,8 @@ import {
   config,
   toRem,
 } from 'folds';
-import { isKeyHotkey } from 'is-hotkey';
 import { Opts as LinkifyOpts } from 'linkifyjs';
-import { editableActiveElement, scrollToBottom } from '../../utils/dom';
+import { scrollToBottom } from '../../utils/dom';
 import {
   DefaultPlaceholder,
   CompactPlaceholder,
@@ -63,6 +62,7 @@ import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { replyDraftOf } from './message/replyDraft';
+import { useEditNewestOnUp } from './editNewestOnUp';
 import { makeStateEventParser, humanizeEventType, StateEventLike } from './stateEventParser';
 import { parseMembership, parseProfileChange } from './memberEventParser';
 import * as css from './RoomTimeline.css';
@@ -71,14 +71,13 @@ import { ReadFailuresContext } from './NoticeToasts';
 import { timeDayMonYear, today, yesterday } from '../../utils/time';
 import { diagnostics } from '../../utils/diagnostics';
 import { onUserReturn, userAtWindow } from '../../utils/userAtWindow';
-import { createMentionElement, isEmptyEditor, moveCursor } from '../../components/editor';
+import { createMentionElement, moveCursor } from '../../components/editor';
 import { isEditorLocked } from '../../components/editor/lock';
 import { draftKey, roomIdToReplyDraftAtomFamily } from '../../state/room/roomInputDrafts';
 import { IImageContent } from '../../../types/matrix/common';
 import { useRoomMediaAutoLoad } from '../../state/hooks/hiddenMedia';
 import { useOpenUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
-import { useKeyDown } from '../../hooks/useKeyDown';
 import { useDocumentFocusChange } from '../../hooks/useDocumentFocusChange';
 import { RenderMessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
@@ -2837,28 +2836,9 @@ export function RoomTimeline({
     return undefined;
   }, []);
 
-  // Editing the latest own message with the up arrow.
-  useKeyDown(
-    window,
-    useCallback(
-      (evt) => {
-        if (
-          isKeyHotkey('arrowup', evt) &&
-          editableActiveElement() &&
-          document.activeElement?.getAttribute('data-editable-name') === 'RoomInput' &&
-          isEmptyEditor(editor)
-        ) {
-          const editable = findItem(
-            (item) => item.isOwn && item.editable && item.body.t === 'message' && !!item.eventId
-          );
-          if (!editable) return;
-          onEdit(editable);
-          evt.preventDefault();
-        }
-      },
-      [editor, findItem, onEdit]
-    )
-  );
+  // Editing the newest own message with the up arrow.
+  const currentItems = useCallback(() => itemsRef.current, []);
+  useEditNewestOnUp(editor, currentItems, onEdit);
 
   // A thread has no timeline around an event: an event it has not loaded is
   // looked for further back in it, page by page, as v1.9.3 loaded the

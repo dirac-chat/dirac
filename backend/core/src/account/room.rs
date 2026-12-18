@@ -5,14 +5,13 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use dirac_protocol::{
-    BackendError, ErrorCode, Json, MatrixErrorInfo, RawRequestParams,
+    BackendError, ErrorCode, Json, KeyedOp, MatrixErrorInfo, RawRequestParams,
     rooms::{
         AccountDataEntry, AccountDataParams, CreateRoomParams, EventAtParams, EventIdResult,
         GetStateParams, GetStatesParams, HistoryShare, InviteResult, JoinParams,
         ListAccountDataParams, Member, MemberActionParams, MemberParams, RoomDetails, RoomIdResult,
         RoomParams, RoomStateEvent, RoomStateParams, RoomStates, RoomTyping, RowRule,
-        SetAccountDataParams, SetStateParams, TypingParams, TypingShown, UserParams, UserRooms,
-        UsersParams,
+        SetAccountDataParams, SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
     },
 };
 use futures_util::StreamExt;
@@ -297,13 +296,6 @@ const STATE_RETRY_MS: &[u64] = &[2_000, 5_000, 15_000, 30_000, 60_000];
 /// When to ask again after `failures` failures in a row, from `now`.
 fn state_retry_at(now: u64, failures: usize) -> u64 {
     now + STATE_RETRY_MS[failures.min(STATE_RETRY_MS.len() - 1)]
-}
-
-fn typing_shown(shown: &super::typers::Shown) -> TypingShown {
-    TypingShown {
-        typing: shown.typing.clone(),
-        stopped: shown.stopped.clone(),
-    }
 }
 
 /// Takes in a state event that is newer than what is known under its key.
@@ -978,17 +970,17 @@ impl Active {
         let room = self.room(&params.room_id)?;
         let room_id = room.room_id().as_str();
         let mut changed = self.typing_now.subscribe();
-        // Partial while the sync has said nothing of the room in this run,
-        // so the UI keeps what it shows until it does.
-        let mut shown = self.typing_now.shown(room_id);
+        // Partial while this run cannot say, so the UI keeps what it shows
+        // until it can (see `typers`).
+        let mut shown = self.typing_now.open(room_id);
         match &shown {
-            Some(now) => emitter.snap(&typing_shown(now)),
-            None => emitter.snap_partial(&TypingShown::default()),
+            Some(now) => emitter.snap(now),
+            None => emitter.snap_partial(&Vec::<String>::new()),
         }
         while changed.changed().await.is_ok() {
             let now = self.typing_now.shown(room_id);
             if let Some(now) = now.filter(|now| shown.as_ref() != Some(now)) {
-                emitter.snap(&typing_shown(&now));
+                emitter.snap(&now);
                 shown = Some(now);
             }
         }
@@ -996,22 +988,38 @@ impl Active {
     }
 
     pub(super) async fn typing_rooms_stream(&self, emitter: &Emitter) -> Result<()> {
+        use super::typers::{ListOut, ListStream};
         let mut changed = self.typing_now.subscribe();
-        let rooms = || {
-            self.typing_now
-                .typing_rooms()
-                .into_iter()
-                .map(|(room_id, user_ids)| (room_id.clone(), RoomTyping { room_id, user_ids }))
-        };
-        let mut differ = KeyedDiffer::new();
-        let first: Vec<(String, RoomTyping)> = rooms().collect();
-        differ.reset(first.clone());
-        emitter.snap(&first.into_iter().map(|(_, room)| room).collect::<Vec<_>>());
-        while changed.changed().await.is_ok() {
-            let ops = differ.update(rooms());
-            if !ops.is_empty() {
-                emitter.diff(&ops);
+        let typing = |room_id: String, user_ids: Vec<String>| RoomTyping { room_id, user_ids };
+        // Partial while the run vouches for what the rows showed before it
+        // (see `typers`).
+        let send = |out: Vec<ListOut>| {
+            let mut ops = Vec::new();
+            for out in out {
+                match out {
+                    ListOut::Snap { rooms, partial } => {
+                        let rooms: Vec<RoomTyping> =
+                            rooms.into_iter().map(|(r, u)| typing(r, u)).collect();
+                        if partial {
+                            emitter.snap_partial(&rooms);
+                        } else {
+                            emitter.snap(&rooms);
+                        }
+                    }
+                    ListOut::Upsert(room_id, user_ids) => ops.push(KeyedOp::Upsert {
+                        value: typing(room_id, user_ids),
+                    }),
+                    ListOut::Remove(key) => ops.push(KeyedOp::Remove { key }),
+                }
             }
+            emitter.diff(&ops);
+        };
+        let (rooms, heard) = self.typing_now.room_list();
+        let (mut list, out) = ListStream::open(rooms, heard);
+        send(out);
+        while changed.changed().await.is_ok() {
+            let (rooms, heard) = self.typing_now.room_list();
+            send(list.next(rooms, heard));
         }
         Ok(())
     }
@@ -2239,6 +2247,14 @@ impl Active {
                 tracing::debug!(room = %room.room_id(), %error, "could not learn the members' devices");
             }
         });
+    }
+
+    /// "Drop Typing Status": the room and the room list stop showing who is
+    /// typing there until the homeserver names them anew.
+    pub(super) fn drop_typing(&self, params: RoomParams) -> Result<()> {
+        let room = self.room(&params.room_id)?;
+        self.typing_now.drop_shown(room.room_id().as_str());
+        Ok(())
     }
 
     pub(super) async fn set_typing(&self, params: TypingParams) -> Result<()> {

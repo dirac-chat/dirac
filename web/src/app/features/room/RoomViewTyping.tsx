@@ -1,16 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { Avatar, Box, Icon, IconButton, Icons, Text, as } from 'folds';
 import classNames from 'classnames';
 import { TypingIndicator } from '../../components/typing-indicator';
 import * as css from './RoomViewTyping.css';
 import { UserAvatar } from '../../components/user-avatar';
-import { useAccount } from '../../../backend/hooks';
-import { useRoomTyping } from '../../hooks/useTypingUsers';
+import { useAccount, useCommand } from '../../../backend/hooks';
+import { useTypingUsers } from '../../hooks/useTypingUsers';
 import { memberName, useMembersOf } from '../../hooks/useMembers';
 import { useMediaUrl } from '../../hooks/useMediaClient';
-import { Dropped, dropAll, followDropped, typingLine } from '../../hooks/typingDropped';
 
-const NOBODY_DROPPED: Dropped = new Map();
+const logDropError = (error: unknown) => {
+  console.error('[RoomViewTyping] Failed to drop the typing status:', error);
+};
 
 export type RoomViewTypingProps = {
   roomId: string;
@@ -19,29 +20,20 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
   ({ className, roomId, ...props }, ref) => {
     const account = useAccount();
     const mediaUrl = useMediaUrl();
-    const shown = useRoomTyping(roomId);
-    // Some homeservers never time a typing notice out, so the user can
-    // dismiss the ones shown now. Someone the homeserver names anew shows
-    // again.
-    const [dropped, setDropped] = useState<Dropped>(NOBODY_DROPPED);
-    const typing = typingLine(shown, dropped).filter((userId) => userId !== account);
+    const command = useCommand();
+    // In the backend's order, which lasts: nobody moves, newcomers come last.
+    const typing = useTypingUsers(roomId).filter((userId) => userId !== account);
     // Re-renders when a typing user's member entry arrives or changes.
     const memberOf = useMembersOf(roomId, typing);
 
-    const typingUsers = typing
-      .map((userId) => {
-        const member = memberOf(userId);
-        return {
-          userId,
-          name: memberName(member, userId),
-          avatarUrl: mediaUrl(member?.avatarUrl, 48),
-        };
-      })
-      .reverse();
-
-    useEffect(() => {
-      setDropped((current) => followDropped(current, shown));
-    }, [shown]);
+    const typingUsers = typing.map((userId) => {
+      const member = memberOf(userId);
+      return {
+        userId,
+        name: memberName(member, userId),
+        avatarUrl: mediaUrl(member?.avatarUrl, 48),
+      };
+    });
 
     if (typingUsers.length === 0) {
       return null;
@@ -49,8 +41,11 @@ export const RoomViewTyping = as<'div', RoomViewTypingProps>(
 
     const typingNames = typingUsers.map((u) => u.name);
 
+    // Some homeservers never time a typing notice out, so the user can
+    // dismiss the ones shown now, in the room and the room list, for as long
+    // as the homeserver goes on naming them.
     const handleDropAll = () => {
-      setDropped(dropAll(shown));
+      command('room.dropTyping', { roomId }).catch(logDropError);
     };
 
     return (
