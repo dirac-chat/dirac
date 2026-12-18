@@ -7,11 +7,21 @@
 //! activity, after startup, and any room the UI says the user is about to
 //! open.
 //!
+//! Readying is the lowest priority there is: one room at a time across all
+//! the accounts of the process, each once the page has been quiet for a
+//! moment, so that it never holds back a list or a room the user is opening.
+//!
 //! A built timeline does not stay full by itself. A sync that skips part of
 //! a room's history, after the device was off or asleep, leaves the timeline
 //! with the newest events only; such a room is paged back again.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use dirac_protocol::{rooms::WarmParams, timeline::Focus};
 use matrix_sdk::{
@@ -44,6 +54,50 @@ const LIST_PATIENCE: Duration = Duration::from_secs(15);
 const AFTER_FOREGROUND: Duration = Duration::from_secs(5);
 
 use crate::util::now_ms;
+
+/// How long the page must have opened no stream before a room is readied
+/// after startup: a list or a room being shown opens its streams together.
+const AFTER_PAGE: Duration = Duration::from_millis(1_500);
+
+/// When the page last opened a stream, of any account of this process, in
+/// milliseconds since the epoch.
+static PAGE_WORK: AtomicU64 = AtomicU64::new(0);
+
+/// Readying after startup, one room at a time across all accounts.
+static READYING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Notes that the page opens a stream now: readying after startup waits.
+pub(super) fn note_page_work() {
+    PAGE_WORK.store(now_ms(), Ordering::Relaxed);
+}
+
+/// How much longer readying waits at `now` after the page's work at `last`,
+/// having waited since `started`: `quiet` after it, never past
+/// `FOREGROUND_DEFER_MAX` after `started`, also when the clock went back.
+fn quiet_wait(now: u64, last: u64, started: u64, quiet: Duration) -> Option<Duration> {
+    let quiet = u64::try_from(quiet.as_millis()).unwrap_or(u64::MAX);
+    let max = u64::try_from(FOREGROUND_DEFER_MAX.as_millis()).unwrap_or(u64::MAX);
+    let waited = now.saturating_sub(started);
+    if waited >= max || now < started {
+        return None;
+    }
+    let since = now.saturating_sub(last);
+    (since < quiet).then(|| Duration::from_millis((quiet - since).min(max - waited)))
+}
+
+/// Waits until the page has opened no stream for `AFTER_PAGE`, for
+/// `FOREGROUND_DEFER_MAX` at most.
+async fn after_page_work() {
+    let started = now_ms();
+    while let Some(wait) = quiet_wait(
+        now_ms(),
+        PAGE_WORK.load(Ordering::Relaxed),
+        started,
+        AFTER_PAGE,
+    ) {
+        sleep(wait).await;
+    }
+}
 
 /// How long background work waits at most for foreground work to pause:
 /// a user who keeps writing does not hold it back for longer.
@@ -169,6 +223,9 @@ pub(super) async fn warm_task(active: Arc<Active>) {
     let mut wait = RETRY_WAITS.0;
     let mut retry_at = None;
     for (_, room_id) in rooms.into_iter().take(RECENT_ROOMS) {
+        // In turn with the other accounts, once the page is quiet.
+        let _turn = READYING.lock().await;
+        after_page_work().await;
         active.after_foreground().await;
         if !active.try_warm(room_id.as_str(), false).await {
             failed.push((room_id, false));
@@ -261,6 +318,27 @@ mod tests {
         assert_eq!(foreground_wait(5_000 + quiet, 5_000, 5_000), None);
         // A clock that went back waits the whole pause, not forever.
         assert_eq!(foreground_wait(4_000, 5_000, 4_000), Some(AFTER_FOREGROUND));
+    }
+
+    #[test]
+    fn readying_waits_for_the_page_to_be_quiet() {
+        let quiet = Duration::from_millis(1_500);
+        // The page opened nothing yet, or long ago.
+        assert_eq!(quiet_wait(100_000, 0, 100_000, quiet), None);
+        // Just opened a stream: the whole pause; part way through, the rest.
+        assert_eq!(quiet_wait(100_000, 100_000, 100_000, quiet), Some(quiet));
+        assert_eq!(
+            quiet_wait(100_500, 100_000, 100_000, quiet),
+            Some(Duration::from_millis(1_000))
+        );
+        // A page that keeps opening streams holds it back for a while only.
+        let max = u64::try_from(FOREGROUND_DEFER_MAX.as_millis()).unwrap();
+        assert_eq!(
+            quiet_wait(100_000 + max, 100_000 + max, 100_000, quiet),
+            None
+        );
+        // A clock that went back before the wait started ends it.
+        assert_eq!(quiet_wait(99_000, 99_000, 100_000, quiet), None);
     }
 
     #[test]

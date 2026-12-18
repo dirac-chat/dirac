@@ -2579,6 +2579,8 @@ impl Inner {
             return self.qr.stream(emitter).await;
         }
         let active = &self.bound(bound).await?;
+        // Readying rooms in the background waits while the page opens streams.
+        warm::note_page_work();
         let run: Boxed<'_, Result<()>> = match subscribe {
             Subscribe::SessionStream(_) => work(move || active.session_stream(emitter)),
             Subscribe::KeyBackupStream(_) => work(move || active.key_backup_stream(emitter)),
