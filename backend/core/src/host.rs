@@ -620,6 +620,20 @@ pub mod native {
                 .insert(id.into(), Staged::Copy(path.into(), Instant::now()));
         }
 
+        /// Drops the file staged under `id` without reading it, as one no
+        /// command will take: its bytes go at once, and a copy made for the
+        /// host is deleted. A file a command took is already gone.
+        pub fn discard_file(&self, id: &str) {
+            self.reserved.lock().unwrap().remove(id);
+            let staged = self.files.lock().unwrap().remove(id);
+            if let Some(Staged::Copy(path, _)) = staged
+                && let Err(error) = std::fs::remove_file(&path)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %path.display(), %error, "could not delete a staged copy");
+            }
+        }
+
         /// Deletes the copies handed over at least `age` ago that no command
         /// took, as those of a page closed before it sent the command.
         pub fn forget_copies(&self, age: Duration) {
@@ -1263,6 +1277,33 @@ pub mod native {
             assert_eq!(host.take_file("copy").await, None);
             assert_eq!(host.take_file("own").await, Some(b"own".to_vec()));
             assert!(own.exists());
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+
+        /// A discarded file is gone without being read: bytes, a reservation
+        /// and a copy made for the host, which is deleted; a file that is not
+        /// the host's own stays on the disk.
+        #[tokio::test]
+        async fn a_discarded_file_is_gone() {
+            let root = std::env::temp_dir().join("dirac-host-discard-test");
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).unwrap();
+            let host = DirHost::new(&root, "Dirac test");
+            let (copy, own) = (root.join("copy"), root.join("own"));
+            std::fs::write(&copy, b"copy").unwrap();
+            std::fs::write(&own, b"own").unwrap();
+            host.put_file("bytes", b"bytes".to_vec());
+            host.put_copy("copy", &copy);
+            host.put_path("own", &own);
+            host.reserve_file("reserved");
+            for id in ["bytes", "copy", "own", "reserved", "never staged"] {
+                host.discard_file(id);
+            }
+            assert!(host.files.lock().unwrap().is_empty());
+            assert!(host.reserved.lock().unwrap().is_empty());
+            assert!(!copy.exists(), "a discarded copy stays on the disk");
+            assert!(own.exists(), "a file that is not the host's own is deleted");
+            assert!(host.fill_file("reserved", b"keys".to_vec()).await.is_err());
             std::fs::remove_dir_all(&root).unwrap();
         }
 

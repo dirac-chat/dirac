@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { RAW_PARTS, stageFile, stageInParts } from './tauriTransport';
+import { RAW_PARTS, discardStaged, stageFile, stageInParts } from './tauriTransport';
 import { HostFile } from './hostFile';
 import type { FileRef } from './protocol.gen';
 
@@ -57,15 +57,71 @@ test('a small file goes in one call, and an empty one too', async () => {
   assert.deepEqual(empty.calls[0].headers, {});
 });
 
-test('a failed part fails the hand-over', async () => {
+test('the first of several parts says the size of the whole file', async () => {
+  const { calls, call } = recorder();
+  await stageInParts(call, new Blob([bytes(25)]), parts(10));
+  assert.deepEqual(
+    calls.map((c) => c.headers['Dirac-Stage-Size']),
+    ['25', undefined, undefined]
+  );
+});
+
+test('a failed part fails the hand-over, and drops the file begun', async () => {
   let made = 0;
   const call = (async () => {
     made += 1;
     if (made === 2) throw new Error('the backend went away');
     return { id: 'native-1' };
   }) as unknown as Parameters<typeof stageInParts>[0];
-  await assert.rejects(stageInParts(call, new Blob([bytes(30)]), parts(10)), /went away/);
+  const discarded: string[] = [];
+  await assert.rejects(
+    stageInParts(call, new Blob([bytes(30)]), parts(10), (id) => discarded.push(id)),
+    /went away/
+  );
   assert.equal(made, 2);
+  assert.deepEqual(discarded, ['native-1']);
+
+  // A first part that fails begins nothing to drop.
+  const refused = (async () => {
+    throw new Error('refused');
+  }) as unknown as Parameters<typeof stageInParts>[0];
+  await assert.rejects(
+    stageInParts(refused, new Blob([bytes(30)]), parts(10), (id) => discarded.push(id)),
+    /refused/
+  );
+  assert.deepEqual(discarded, ['native-1']);
+});
+
+test('a file the page gives up on is dropped by its ID, and a failure to drop it goes unheard', async () => {
+  const calls: { cmd: string; args: unknown }[] = [];
+  const call = (async (cmd: string, args?: unknown) => {
+    calls.push({ cmd, args });
+    throw new Error('the window is gone');
+  }) as unknown as Parameters<typeof discardStaged>[0];
+  discardStaged(call, 'native-9');
+  await new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+  assert.deepEqual(calls, [{ cmd: 'plugin:dirac-host-tauri|discard', args: { id: 'native-9' } }]);
+});
+
+test('a file staged in parts by stageFile is dropped when a part fails', async () => {
+  const calls: { cmd: string; args: unknown }[] = [];
+  let parts2 = 0;
+  const call = (async (cmd: string, args?: unknown) => {
+    calls.push({ cmd, args });
+    if (cmd === 'plugin:dirac-host-tauri|stage') {
+      parts2 += 1;
+      if (parts2 === 3) throw new Error('lost');
+      return { id: 'native-5' } satisfies FileRef;
+    }
+    return undefined;
+  }) as unknown as Parameters<typeof stageFile>[0];
+  await assert.rejects(stageFile(call, new Blob([bytes(30)]), parts(10)), /lost/);
+  assert.deepEqual(calls[calls.length - 1], {
+    cmd: 'plugin:dirac-host-tauri|discard',
+    args: { id: 'native-5' },
+  });
 });
 
 test('parts can travel as base64 where calls are JSON', async () => {

@@ -10,7 +10,8 @@
 //!   replaced it.
 //! - `stage` hands the backend a file for a command to name. Its bytes come
 //!   as the raw body of one call or of several in a row, so that a large file
-//!   never has to be read into the page whole.
+//!   never has to be read into the page whole. `discard` drops a file the
+//!   page gave up on, finished or not, which no command took.
 //! - `stage_share` takes a file shared to the app on Android, which the
 //!   share target copied into the app's cache and named by an ID: it hands
 //!   the copy itself to the backend, which deletes it once read. The page
@@ -140,6 +141,9 @@ const JOURNAL_PART: &str = "dirac-journal-part";
 const STAGE_ID: &str = "dirac-stage-id";
 /// The header that says more of the file follows.
 const STAGE_MORE: &str = "dirac-stage-more";
+/// The header of a file's first part that gives the size of the whole file,
+/// so that it is kept in one allocation of that size.
+const STAGE_SIZE: &str = "dirac-stage-size";
 
 /// How the app sets the backend up.
 #[derive(Clone, Debug, Default)]
@@ -338,13 +342,39 @@ impl HostState {
             });
             ids
         };
-        let host = self.host.clone();
-        if !ids.is_empty() {
-            tauri::async_runtime::spawn(async move {
-                for id in ids {
-                    let _ = dirac_core::host::Host::take_file(host.as_ref(), &id).await;
-                }
-            });
+        for id in ids {
+            self.host.discard_file(&id);
+        }
+    }
+
+    /// Drops the file `id` that the window is still sending or staged and
+    /// no command took: the page gave up on it (the user withdrew the
+    /// message, a later part or the command failed). Only the window's
+    /// current connection reaches its own files; any other ID, or one a
+    /// command took, is left as it is.
+    fn discard(&self, label: &str, id: &str) {
+        {
+            let mut partials = self.partial.lock().unwrap();
+            if partials
+                .get(id)
+                .is_some_and(|partial| partial.label == label)
+            {
+                partials.remove(id);
+            }
+        }
+        let Ok(owner) = self.owner(label) else {
+            return;
+        };
+        let mine = {
+            let mut staged = self.staged.lock().unwrap();
+            match staged.get(id) {
+                Some(by) if *by == owner => staged.remove(id).is_some(),
+                _ => false,
+            }
+        };
+        if mine {
+            tracing::debug!(%id, "dropped a staged file the page gave up on");
+            self.host.discard_file(id);
         }
     }
 
@@ -380,16 +410,32 @@ impl HostState {
     }
 
     /// Takes in one part of a file: the first when `id` is absent, the last
-    /// unless `more`. A finished file goes to the host.
+    /// unless `more`. A finished file goes to the host. The first part of a
+    /// file that comes in several may give the `size` of the whole, which is
+    /// then set aside at once: the file grows into it without being copied
+    /// as it grows, and is held with no room to spare. A size that cannot be
+    /// set aside fails the file before any of it is held.
     fn stage_part(
         &self,
         label: &str,
         id: Option<&str>,
         more: bool,
+        size: Option<u64>,
         part: &[u8],
     ) -> Result<FileRef, String> {
-        let (id, data) = match id {
-            None => (self.file_id(), part.to_vec()),
+        let (id, mut data) = match id {
+            None => {
+                let mut data = Vec::new();
+                let whole = match size {
+                    Some(size) if more => usize::try_from(size)
+                        .map_err(|_| "the file is too large to stage".to_owned())?,
+                    _ => part.len(),
+                };
+                data.try_reserve_exact(whole.max(part.len()))
+                    .map_err(|_| "the file is too large to stage".to_owned())?;
+                data.extend_from_slice(part);
+                (self.file_id(), data)
+            }
             Some(id) => {
                 let partial = {
                     let mut partials = self.partial.lock().unwrap();
@@ -413,6 +459,10 @@ impl HostState {
                 },
             );
         } else {
+            // Only a size the page gave wrong, or none, leaves room to spare.
+            if data.capacity() > data.len() {
+                data.shrink_to_fit();
+            }
             tracing::debug!(%id, size = data.len(), "staged a file");
             if let Ok(owner) = self.owner(label) {
                 self.staged.lock().unwrap().insert(id.clone(), owner);
@@ -755,6 +805,7 @@ async fn stage<R: Runtime>(
         webview.label(),
         header(STAGE_ID),
         header(STAGE_MORE).is_some_and(|more| more == "1"),
+        header(STAGE_SIZE).and_then(|size| size.parse().ok()),
         &data,
     )
 }
@@ -1052,11 +1103,33 @@ fn cancel_save<R: Runtime>(webview: tauri::Webview<R>, state: State<'_, HostStat
     }
 }
 
+/// Drops a file this page is staging or staged and that no command took:
+/// the page gave up on it. Any other ID is left as it is.
+#[tauri::command]
+fn discard<R: Runtime>(webview: tauri::Webview<R>, state: State<'_, HostState>, id: String) {
+    state.discard(webview.label(), &id);
+}
+
 /// Hands the backend a file shared to the app, by the ID the share target
 /// gave its copy. Answers with the ID a command names it by.
 #[tauri::command]
 async fn stage_share(state: State<'_, HostState>, share: String) -> Result<FileRef, String> {
     state.stage_share(&share)
+}
+
+/// Removes the folder of the app's cache where builds that staged files on
+/// disk kept them (`staging`): a file such a build left after a crash holds
+/// what was being attached, unencrypted. Files are staged in memory now, so
+/// nothing writes there; the rest of the cache is left as it is.
+fn remove_legacy_staging(cache: &std::path::Path) {
+    let staging = cache.join("staging");
+    match std::fs::remove_dir_all(&staging) {
+        Ok(()) => tracing::info!("removed the files an earlier version staged on disk"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            tracing::warn!(%error, "could not remove the files an earlier version staged")
+        }
+    }
 }
 
 /// How long a starting app on Android waits for the lock on its data folder
@@ -1272,6 +1345,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             connect,
             send,
             stage,
+            discard,
             reserve_file,
             show_developer_tools,
             copy_access_token,
@@ -1442,7 +1516,9 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     .map_err(|error| error.to_string())
             }));
             // Downloads wait in the cache until they are saved.
-            let downloads = app.path().app_cache_dir()?.join("downloads");
+            let cache = app.path().app_cache_dir()?;
+            remove_legacy_staging(&cache);
+            let downloads = cache.join("downloads");
             // Android's share target copies what is shared to the app here
             // (`Context.getCacheDir()`, which is the app's cache directory).
             let shares = cfg!(target_os = "android")
@@ -1769,27 +1845,31 @@ mod tests {
     #[tokio::test]
     async fn files_arrive_whole_or_in_parts() {
         let (state, dir) = state();
-        let whole = state.stage_part("main", None, false, b"at once").unwrap();
+        let whole = state
+            .stage_part("main", None, false, None, b"at once")
+            .unwrap();
         assert_eq!(
             state.host.take_file(&whole.id).await.as_deref(),
             Some(&b"at once"[..])
         );
 
-        let first = state.stage_part("main", None, true, b"one, ").unwrap();
+        let first = state
+            .stage_part("main", None, true, None, b"one, ")
+            .unwrap();
         // Nothing is there for a command until the last part.
         assert!(state.host.take_file(&first.id).await.is_none());
         let second = state
-            .stage_part("main", Some(&first.id), true, b"two, ")
+            .stage_part("main", Some(&first.id), true, None, b"two, ")
             .unwrap();
         assert_eq!(second.id, first.id);
         // Another window cannot add to it.
         assert!(
             state
-                .stage_part("other", Some(&first.id), false, b"three")
+                .stage_part("other", Some(&first.id), false, None, b"three")
                 .is_err()
         );
         let last = state
-            .stage_part("main", Some(&first.id), false, b"three")
+            .stage_part("main", Some(&first.id), false, None, b"three")
             .unwrap();
         assert_eq!(last.id, first.id);
         assert_eq!(
@@ -1799,7 +1879,7 @@ mod tests {
         // Once finished, the ID takes no more parts.
         assert!(
             state
-                .stage_part("main", Some(&first.id), false, b"four")
+                .stage_part("main", Some(&first.id), false, None, b"four")
                 .is_err()
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -1857,21 +1937,186 @@ mod tests {
     #[tokio::test]
     async fn a_reload_forgets_what_the_old_page_was_sending() {
         let (state, dir) = state();
-        let started = state.stage_part("main", None, true, b"half").unwrap();
-        let elsewhere = state.stage_part("second", None, true, b"half").unwrap();
+        let started = state.stage_part("main", None, true, None, b"half").unwrap();
+        let elsewhere = state
+            .stage_part("second", None, true, None, b"half")
+            .unwrap();
         state.drop_partial("main");
         assert!(
             state
-                .stage_part("main", Some(&started.id), false, b"rest")
+                .stage_part("main", Some(&started.id), false, None, b"rest")
                 .is_err()
         );
         // Other windows keep theirs.
         assert!(
             state
-                .stage_part("second", Some(&elsewhere.id), false, b"rest")
+                .stage_part("second", Some(&elsewhere.id), false, None, b"rest")
                 .is_ok()
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file the page gives up on goes at once, whether it was still
+    /// arriving or complete, with the window still open: between parts,
+    /// right after the last part, and after a failed part. Another window's
+    /// files, or another window's attempt at this one's, are left.
+    #[tokio::test]
+    async fn a_file_the_page_gives_up_on_is_dropped_at_once() {
+        let (state, dir) = state();
+        let backend = Backend::start(state.host.clone()).await.unwrap();
+        let link = || Arc::new(link::Link::new());
+        state.attach("main", backend.connect(Arc::new(|_| {})), link());
+        state.attach("second", backend.connect(Arc::new(|_| {})), link());
+        let held = |state: &HostState| {
+            (
+                state.partial.lock().unwrap().len(),
+                state.staged.lock().unwrap().len(),
+            )
+        };
+
+        // Between parts.
+        let between = state
+            .stage_part("main", None, true, Some(10), b"half ")
+            .unwrap();
+        state
+            .stage_part("main", Some(&between.id), true, None, b"more")
+            .unwrap();
+        state.discard("second", &between.id);
+        assert_eq!(held(&state), (1, 0), "another window dropped it");
+        state.discard("main", &between.id);
+        assert_eq!(held(&state), (0, 0));
+        assert!(
+            state
+                .stage_part("main", Some(&between.id), false, None, b"rest")
+                .is_err(),
+            "a dropped file takes more parts"
+        );
+        assert!(state.host.take_file(&between.id).await.is_none());
+
+        // Right after the last part.
+        let first = state
+            .stage_part("main", None, true, Some(10), b"whole")
+            .unwrap();
+        state
+            .stage_part("main", Some(&first.id), false, None, b" file")
+            .unwrap();
+        assert_eq!(held(&state), (0, 1));
+        state.discard("second", &first.id);
+        assert_eq!(held(&state), (0, 1), "another window dropped it");
+        state.discard("main", &first.id);
+        assert_eq!(held(&state), (0, 0));
+        assert!(state.host.take_file(&first.id).await.is_none());
+
+        // A failed part (the page gave up after it) and a file in one part.
+        let failed = state
+            .stage_part("main", None, true, Some(8), b"part")
+            .unwrap();
+        let whole = state.stage_part("main", None, false, None, b"x").unwrap();
+        state.discard("main", &failed.id);
+        state.discard("main", &whole.id);
+        assert_eq!(held(&state), (0, 0));
+        assert!(state.host.take_file(&whole.id).await.is_none());
+
+        // One a command took, and one never staged, are nothing to drop.
+        let taken = state.stage_part("main", None, false, None, b"y").unwrap();
+        assert!(state.host.take_file(&taken.id).await.is_some());
+        state.discard("main", &taken.id);
+        state.discard("main", "native-nothing");
+
+        // The other window keeps what it staged.
+        let theirs = state.stage_part("second", None, false, None, b"z").unwrap();
+        state.discard("main", &theirs.id);
+        assert_eq!(
+            state.host.take_file(&theirs.id).await.as_deref(),
+            Some(&b"z"[..])
+        );
+        state.disconnect("main");
+        state.disconnect("second");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A file whose size the page gives is held in one allocation of that
+    /// size, with no room to spare; a wrong size still gives the whole file,
+    /// held without spare room, and a size that cannot be set aside fails
+    /// before anything is held.
+    #[tokio::test]
+    async fn a_file_of_known_size_is_held_without_room_to_spare() {
+        let (state, dir) = state();
+        let first = state
+            .stage_part("main", None, true, Some(12), b"abcd")
+            .unwrap();
+        let capacity = |state: &HostState, id: &str| {
+            state
+                .partial
+                .lock()
+                .unwrap()
+                .get(id)
+                .map(|p| p.data.capacity())
+        };
+        assert_eq!(capacity(&state, &first.id), Some(12));
+        state
+            .stage_part("main", Some(&first.id), true, None, b"efgh")
+            .unwrap();
+        assert_eq!(capacity(&state, &first.id), Some(12), "it grew");
+        state
+            .stage_part("main", Some(&first.id), false, None, b"ijkl")
+            .unwrap();
+        match state.host.take_file(&first.id).await {
+            Some(data) => {
+                assert_eq!(data, b"abcdefghijkl");
+                assert_eq!(data.capacity(), 12);
+            }
+            None => panic!("the file is not there"),
+        }
+
+        for size in [Some(100), Some(2), None] {
+            let wrong = state.stage_part("main", None, true, size, b"abcd").unwrap();
+            state
+                .stage_part("main", Some(&wrong.id), false, None, b"efgh")
+                .unwrap();
+            let data = state.host.take_file(&wrong.id).await.unwrap();
+            assert_eq!(data, b"abcdefgh", "{size:?}");
+            assert_eq!(data.capacity(), data.len(), "{size:?}");
+        }
+
+        assert!(
+            state
+                .stage_part("main", None, true, Some(u64::MAX), b"abcd")
+                .is_err()
+        );
+        assert!(state.partial.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The staging folder of builds that staged on disk goes at startup,
+    /// with what it holds; downloads, shared files' copies and anything
+    /// else in the cache stay.
+    #[test]
+    fn files_an_earlier_version_staged_on_disk_are_removed() {
+        let cache = test_dir();
+        let staging = cache.join("staging");
+        std::fs::create_dir_all(staging.join("nested")).unwrap();
+        std::fs::write(staging.join("native-left"), b"private bytes").unwrap();
+        std::fs::write(staging.join("nested").join("more"), b"more").unwrap();
+        for kept in ["downloads", "shares"] {
+            std::fs::create_dir_all(cache.join(kept)).unwrap();
+            std::fs::write(cache.join(kept).join("file"), kept).unwrap();
+        }
+        std::fs::write(cache.join("staging-not"), b"other").unwrap();
+
+        remove_legacy_staging(&cache);
+        assert!(!staging.exists(), "the staged files stay");
+        for kept in ["downloads", "shares"] {
+            assert_eq!(
+                std::fs::read(cache.join(kept).join("file")).unwrap(),
+                kept.as_bytes()
+            );
+        }
+        assert!(cache.join("staging-not").exists());
+        // Nothing to remove is no failure.
+        remove_legacy_staging(&cache);
+        remove_legacy_staging(&cache.join("no-such-cache"));
+        let _ = std::fs::remove_dir_all(cache);
     }
 
     #[tokio::test]

@@ -4,6 +4,7 @@ permissions = [
   "allow-connect",
   "allow-send",
   "allow-stage",
+  "allow-discard",
   "allow-reserve-file",
   "allow-begin-download",
   "allow-download",

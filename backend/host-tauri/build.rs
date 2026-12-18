@@ -2,6 +2,7 @@ const COMMANDS: &[&str] = &[
     "connect",
     "send",
     "stage",
+    "discard",
     "reserve_file",
     "show_developer_tools",
     "copy_access_token",

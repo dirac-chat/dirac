@@ -7,6 +7,7 @@ Lets the window run the backend: talk to it, check that its answers still come, 
 - `allow-connect`
 - `allow-send`
 - `allow-stage`
+- `allow-discard`
 - `allow-reserve-file`
 - `allow-begin-download`
 - `allow-download`
@@ -135,6 +136,32 @@ Enables the copy_access_token command without any pre-configured scope.
 <td>
 
 Denies the copy_access_token command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-discard`
+
+</td>
+<td>
+
+Enables the discard command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-discard`
+
+</td>
+<td>
+
+Denies the discard command without any pre-configured scope.
 
 </td>
 </tr>

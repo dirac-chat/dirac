@@ -41,7 +41,12 @@ export const makeUploader =
 
     const upload = async (): Promise<string> => {
       const ref = await backend.stage(file, account);
-      if (cancelled) throw aborted();
+      // Dropped unless the upload took it: canceled first, or refused before.
+      const release = () => backend.discard(ref, account);
+      if (cancelled) {
+        release();
+        throw aborted();
+      }
       const onProgress = options?.onProgress;
       const stopListening = onProgress
         ? backend.onEvent((event) => {
@@ -60,6 +65,7 @@ export const makeUploader =
         return url;
       } finally {
         stopListening?.();
+        release();
       }
     };
 

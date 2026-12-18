@@ -27,6 +27,13 @@ export interface Transport {
    */
   stage(account: string | undefined, file: Blob, signIn?: string): Promise<FileRef>;
   /**
+   * Drops a staged file no command took: the page gave up on it (the user
+   * withdrew what it was for, staging or the command failed). A file a
+   * command took is gone already, and naming it does nothing. Hosts that
+   * hold staged files outside the page's control implement it.
+   */
+  discard?(account: string | undefined, file: FileRef): void;
+  /**
    * Lets go of the backend for good, once it was lost: a new start makes a
    * new transport.
    */
@@ -395,6 +402,14 @@ export class BackendClient {
   /** Hands a file to the backend of an account, for one command to use. */
   stage(file: Blob, account?: string, signIn?: string): Promise<FileRef> {
     return this.transport.stage(account, file, signIn);
+  }
+
+  /**
+   * Drops a file staged for a command that will not take it, or may not
+   * have: safe to call for one a command took.
+   */
+  discard(file: FileRef, account?: string): void {
+    this.transport.discard?.(account, file);
   }
 
   /** Opens a stream. The returned function closes it. */
