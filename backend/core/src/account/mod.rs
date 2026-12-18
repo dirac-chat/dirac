@@ -102,17 +102,17 @@ use dirac_protocol::{
     NotificationsCanDeliver, NotificationsInFront, NotificationsList, NotificationsLocal,
     NotificationsMuteRoom, NotificationsSetBlockedMention, NotificationsSetRules,
     NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request,
-    RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomGetStates,
-    RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames,
-    RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt, RoomSetState, RoomSetTyping,
-    RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsMarkRead, SearchCount,
-    SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
-    SearchSetIndexing, SearchSuggest, Subscribe, ThreadsMore, TimelineCancel, TimelineCancelEdit,
-    TimelineEdit, TimelineFillGap, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, TimelineSendConfirmed,
-    UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept,
-    VerificationCancel, VerificationConfirm, VerificationRequest, VerificationRequestUser,
-    VerificationScan, VerificationStartSas,
+    RoomBan, RoomCheckMembership, RoomCreate, RoomDropTyping, RoomEventAt, RoomForget,
+    RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt,
+    RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
+    RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages,
+    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, ThreadsMore,
+    TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineFillGap, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore,
+    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, Attention, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -2290,6 +2290,9 @@ impl Inner {
             )),
             Request::RoomGetStates(p) => op!(reply::<RoomGetStates>(
                 self.bound(bound).await?.get_states(p).await?
+            )),
+            Request::RoomDropTyping(p) => op!(reply::<RoomDropTyping>(
+                self.bound(bound).await?.drop_typing(p)?
             )),
             Request::RoomSetTyping(p) => op!(reply::<RoomSetTyping>(
                 self.bound(bound).await?.set_typing(p).await?

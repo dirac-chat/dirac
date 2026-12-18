@@ -8,21 +8,29 @@
 //! says nothing about whether it still holds.
 //!
 //! A new message from someone ends their typing at once, before the
-//! `m.typing` that ends it comes. They stay ended until an `m.typing` leaves
-//! them out (the homeserver heard that they stopped) and a later one names
-//! them again.
+//! `m.typing` that ends it comes, and "Drop Typing Status" ends it for
+//! everyone the room shows. Either way they stay hidden, in the room and in
+//! the room list, until an `m.typing` leaves them out (the homeserver heard
+//! that they stopped) and a later one names them again.
 //!
 //! When an `m.typing` stops naming someone, the room itself keeps showing
 //! them for [`STOPPED_SHOWN_MS`], so that the line does not vanish just
 //! before their message arrives. That message ends it at once, and naming
 //! them again makes them typing again. The room list does not show them.
 //!
+//! Each room shows its typers in the order this run first showed them: a
+//! notice that names the same people in another order, someone stopping or
+//! typing again moves nobody, and a newcomer comes last. Users the account
+//! ignores are never shown, and show again once no longer ignored while the
+//! homeserver still names them.
+//!
 //! An end that never comes cannot leave anyone shown for good:
 //! - while the sync cannot bring what the homeserver says, nobody is known to
 //!   be typing once that has lasted longer than a notice lives
-//!   ([`NOTICE_LIVES_MS`]): the driver in `room.rs` then calls
-//!   [`Typers::forget`]. A shorter outage keeps everything, and the
-//!   homeserver brings every change since when the sync resumes.
+//!   ([`NOTICE_LIVES_MS`]), counted from the room list sync's last answer
+//!   whatever restarts it went through: [`Typers::forget`]. A shorter
+//!   outage keeps everything, and the homeserver brings every change since
+//!   when the sync resumes.
 //! - some ends can be missed with no sign of it: a homeserver that restarts
 //!   forgets every notice and sends no end (Synapse keeps them only in
 //!   memory), and a room that is outside the sync's window while an end is
@@ -32,15 +40,25 @@
 //!   sender goes without an `m.typing` for the room: a client stops its
 //!   notice when the user pauses for a few seconds, and each stop and start
 //!   is an event.
+//! - a UI that reattaches to a new backend (a new build, a restarted worker)
+//!   keeps what the old one showed, which the new one cannot confirm: what is
+//!   unchanged since the stored sync position the homeserver does not say
+//!   again. A room's stream that this run heard nothing of is therefore
+//!   partial, and the room counts as vouched for since it was opened
+//!   ([`Typers::vouch`]). As with a lost sync, nothing it cannot confirm
+//!   outlives a notice: [`NOTICE_LIVES_MS`] after it was opened the room
+//!   shows nobody, with a complete snapshot, unless the homeserver spoke of
+//!   it first. Someone who still types is then shown again by their next
+//!   notice.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use matrix_sdk::{
-    Client, Room, SyncHealth, SyncPhase,
+    Client, Room, SyncHealth,
     event_handler::EventHandlerDropGuard,
     executor::{AbortOnDrop, spawn},
     ruma::{
@@ -64,6 +82,10 @@ pub(crate) const STOPPED_SHOWN_MS: u64 = 5_000;
 /// seconds is usual), and Continuwuity and Tuwunel hold one 15 to 45.
 pub(crate) const NOTICE_LIVES_MS: u64 = 60_000;
 
+/// How long a healthy sync may go without an answer: the long poll the room
+/// list asks for, which the homeserver ends with nothing to say.
+pub(crate) const QUIET_POLL_MS: u64 = 30_000;
+
 /// See the module: how long after its last `m.typing` a room shows nobody.
 pub(crate) const BACKSTOP_MS: u64 = 10 * 60_000;
 
@@ -75,45 +97,38 @@ pub(crate) const BACKSTOP_MS: u64 = 10 * 60_000;
 pub(crate) const CLOCKS_DIFFER_MS: u64 = 30_000;
 
 #[derive(Clone, Debug)]
-struct Named {
+struct Typer {
     user_id: String,
     /// When the current run of `m.typing` naming them began here.
     since: u64,
-    /// Ended by a message of theirs while still named.
-    ended: bool,
-}
-
-#[derive(Clone, Debug)]
-struct Stopped {
-    user_id: String,
-    /// When they were first named in the run that stopped.
-    since: u64,
-    /// When the room stops showing them.
-    until: u64,
+    /// Their place in the room's order.
+    place: u64,
+    /// Ended by a message of theirs, or dropped, while still named.
+    hidden: bool,
+    /// No longer named: until when the room shows them.
+    stopped_until: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct RoomTypers {
-    named: Vec<Named>,
-    stopped: Vec<Stopped>,
-    /// When the last `m.typing` for the room came.
+    /// In the order they were first shown.
+    typers: Vec<Typer>,
+    /// When the last `m.typing` for the room came, or since when the room
+    /// is vouched for.
     heard: u64,
+    /// Opened, and nothing heard of in this run (see the module).
+    vouched: bool,
 }
 
 impl RoomTypers {
-    fn is_empty(&self) -> bool {
-        self.named.is_empty() && self.stopped.is_empty()
+    /// Whether anything about the room is still to end.
+    fn pending(&self) -> bool {
+        self.vouched || !self.typers.is_empty()
     }
-}
 
-/// Who a room shows typing.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Shown {
-    /// Named by the homeserver's latest `m.typing`, in its order. The room
-    /// list shows these.
-    pub typing: Vec<String>,
-    /// No longer named, still shown in the room for a moment.
-    pub stopped: Vec<String>,
+    fn visible(&self) -> bool {
+        self.vouched || self.typers.iter().any(|typer| !typer.hidden)
+    }
 }
 
 /// Who is typing in every room this run heard of, without the account
@@ -121,6 +136,8 @@ pub(crate) struct Shown {
 #[derive(Debug, Default)]
 pub(crate) struct Typers {
     rooms: HashMap<String, RoomTypers>,
+    /// The place the next newcomer takes.
+    next_place: u64,
 }
 
 impl Typers {
@@ -128,33 +145,31 @@ impl Typers {
     pub(crate) fn typing(&mut self, room_id: &str, user_ids: Vec<String>, now: u64) {
         let room = self.rooms.entry(room_id.to_owned()).or_default();
         room.heard = now;
-        let mut named = Vec::with_capacity(user_ids.len());
+        room.vouched = false;
+        let named: HashSet<&str> = user_ids.iter().map(String::as_str).collect();
+        room.typers.retain_mut(|typer| {
+            let still = named.contains(typer.user_id.as_str());
+            match (still, typer.stopped_until) {
+                (true, _) => typer.stopped_until = None,
+                (false, None) if typer.hidden => return false,
+                (false, None) => typer.stopped_until = Some(now + STOPPED_SHOWN_MS),
+                (false, Some(_)) => {}
+            }
+            true
+        });
         for user_id in user_ids {
-            if named.iter().any(|known: &Named| known.user_id == user_id) {
+            if room.typers.iter().any(|typer| typer.user_id == user_id) {
                 continue;
             }
-            let before = room.named.iter().find(|known| known.user_id == user_id);
-            room.stopped.retain(|stopped| stopped.user_id != user_id);
-            named.push(match before {
-                Some(before) => before.clone(),
-                None => Named {
-                    user_id,
-                    since: now,
-                    ended: false,
-                },
+            room.typers.push(Typer {
+                user_id,
+                since: now,
+                place: self.next_place,
+                hidden: false,
+                stopped_until: None,
             });
+            self.next_place += 1;
         }
-        for before in room.named.drain(..) {
-            if before.ended || named.iter().any(|known| known.user_id == before.user_id) {
-                continue;
-            }
-            room.stopped.push(Stopped {
-                user_id: before.user_id,
-                since: before.since,
-                until: now + STOPPED_SHOWN_MS,
-            });
-        }
-        room.named = named;
     }
 
     /// Takes in a new message of `sender` in a room, which the sync brought
@@ -164,46 +179,80 @@ impl Typers {
             return;
         };
         let after = |since: u64| sent_at + CLOCKS_DIFFER_MS >= since;
-        for named in &mut room.named {
-            if named.user_id == sender && after(named.since) {
-                named.ended = true;
+        room.typers.retain_mut(|typer| {
+            if typer.user_id != sender || !after(typer.since) {
+                return true;
             }
-        }
-        room.stopped
-            .retain(|stopped| stopped.user_id != sender || !after(stopped.since));
+            typer.hidden = true;
+            typer.stopped_until.is_none()
+        });
     }
 
-    /// Ends what has run its time at `now`. Whether anything changed.
+    /// "Drop Typing Status": hides everyone the room shows now until the
+    /// homeserver names them anew. Whether anyone was shown.
+    pub(crate) fn drop_shown(&mut self, room_id: &str) -> bool {
+        let Some(room) = self.rooms.get_mut(room_id) else {
+            return false;
+        };
+        // What a room only vouched for shows (see the module) goes as well.
+        let shown = room.visible();
+        room.vouched = false;
+        room.typers.retain_mut(|typer| {
+            typer.hidden = true;
+            typer.stopped_until.is_none()
+        });
+        shown
+    }
+
+    /// A room's typing is shown from now on: a room this run heard nothing
+    /// of is vouched for (see the module).
+    pub(crate) fn vouch(&mut self, room_id: &str, now: u64) {
+        self.rooms
+            .entry(room_id.to_owned())
+            .or_insert_with(|| RoomTypers {
+                heard: now,
+                vouched: true,
+                ..Default::default()
+            });
+    }
+
+    /// Ends what has run its time at `now`. Whether anything shown changed.
     pub(crate) fn expire(&mut self, now: u64) -> bool {
         let mut changed = false;
         for room in self.rooms.values_mut() {
-            if room.is_empty() {
+            if !room.pending() {
+                continue;
+            }
+            if room.vouched && now.saturating_sub(room.heard) >= NOTICE_LIVES_MS {
+                room.vouched = false;
+                changed = true;
                 continue;
             }
             if now.saturating_sub(room.heard) >= BACKSTOP_MS {
                 // A long-lost end (see the module).
-                *room = RoomTypers {
-                    heard: room.heard,
-                    ..Default::default()
-                };
-                changed = true;
+                changed |= room.visible();
+                room.typers.clear();
+                room.vouched = false;
                 continue;
             }
-            let before = room.stopped.len();
-            room.stopped.retain(|stopped| stopped.until > now);
-            changed |= room.stopped.len() != before;
+            room.typers.retain(|typer| {
+                let over = typer.stopped_until.is_some_and(|until| until <= now);
+                changed |= over;
+                !over
+            });
         }
         changed
     }
 
     /// Nobody is known to be typing anywhere any more (see the module).
-    /// Whether anyone was. The rooms stay known: they show nobody.
+    /// Whether anything shown changed. The rooms stay known: they show
+    /// nobody.
     pub(crate) fn forget(&mut self) -> bool {
         let mut changed = false;
         for room in self.rooms.values_mut() {
-            changed |= !room.is_empty();
-            room.named.clear();
-            room.stopped.clear();
+            changed |= room.visible();
+            room.typers.clear();
+            room.vouched = false;
         }
         changed
     }
@@ -212,76 +261,103 @@ impl Typers {
     pub(crate) fn next_expiry(&self) -> Option<u64> {
         self.rooms
             .values()
-            .filter(|room| !room.is_empty())
+            .filter(|room| room.pending())
             .flat_map(|room| {
-                room.stopped
+                room.typers
                     .iter()
-                    .map(|stopped| stopped.until)
-                    .chain([room.heard + BACKSTOP_MS])
+                    .filter_map(|typer| typer.stopped_until)
+                    .chain([room.heard
+                        + if room.vouched {
+                            NOTICE_LIVES_MS
+                        } else {
+                            BACKSTOP_MS
+                        }])
             })
             .min()
     }
 
-    /// Whether anyone is shown anywhere.
+    /// Whether anything is shown, or vouched for, anywhere.
     pub(crate) fn anyone(&self) -> bool {
-        self.rooms.values().any(|room| !room.is_empty())
+        self.rooms.values().any(RoomTypers::pending)
     }
 
-    /// Who the room shows, or `None` for a room this run heard nothing of.
-    pub(crate) fn shown(&self, room_id: &str) -> Option<Shown> {
-        let room = self.rooms.get(room_id)?;
-        Some(Shown {
-            typing: typing_of(room),
-            stopped: room
-                .stopped
-                .iter()
-                .map(|stopped| stopped.user_id.clone())
-                .collect(),
-        })
+    /// Who the room shows, in its order, or `None` while this run cannot
+    /// say (a room it heard nothing of, or one only vouched for).
+    pub(crate) fn shown(&self, room_id: &str, ignored: &HashSet<String>) -> Option<Vec<String>> {
+        let room = self.rooms.get(room_id).filter(|room| !room.vouched)?;
+        Some(ordered(room, ignored, |_| true))
     }
 
     /// Who is typing in each room where anyone is, for the room list.
-    pub(crate) fn typing_rooms(&self) -> Vec<(String, Vec<String>)> {
+    pub(crate) fn typing_rooms(&self, ignored: &HashSet<String>) -> Vec<(String, Vec<String>)> {
         self.rooms
             .iter()
-            .map(|(room_id, room)| (room_id.clone(), typing_of(room)))
+            .map(|(room_id, room)| {
+                let typing = ordered(room, ignored, |typer| typer.stopped_until.is_none());
+                (room_id.clone(), typing)
+            })
             .filter(|(_, typing)| !typing.is_empty())
             .collect()
     }
 }
 
-fn typing_of(room: &RoomTypers) -> Vec<String> {
-    room.named
+fn ordered(
+    room: &RoomTypers,
+    ignored: &HashSet<String>,
+    shows: impl Fn(&Typer) -> bool,
+) -> Vec<String> {
+    let mut typers: Vec<&Typer> = room
+        .typers
         .iter()
-        .filter(|named| !named.ended)
-        .map(|named| named.user_id.clone())
+        .filter(|typer| !typer.hidden && !ignored.contains(&typer.user_id) && shows(typer))
+        .collect();
+    typers.sort_by_key(|typer| typer.place);
+    typers
+        .into_iter()
+        .map(|typer| typer.user_id.clone())
         .collect()
 }
 
 /// Whether the sync has been unable to bring what the homeserver says for
-/// longer than a notice lives: stopped, overdue, or the device asleep. The
-/// times are how long it has been stopped or overdue, and how much longer
-/// the wall clock ran than the monotonic one since the last look (a device
-/// asleep runs neither its sync nor, on most systems, its monotonic clock).
-pub(crate) fn sync_lost(stopped_or_overdue_ms: u64, asleep_ms: u64) -> bool {
-    stopped_or_overdue_ms > NOTICE_LIVES_MS || asleep_ms > NOTICE_LIVES_MS
+/// longer than a notice lives. The times are how long ago the room list
+/// sync last answered (or this run began, before its first answer), and how
+/// much longer the wall clock ran than the monotonic one since the last look
+/// (a device asleep runs neither its sync nor, on most systems, its
+/// monotonic clock).
+pub(crate) fn sync_lost(unanswered_ms: u64, asleep_ms: u64) -> bool {
+    unanswered_ms > QUIET_POLL_MS + NOTICE_LIVES_MS || asleep_ms > NOTICE_LIVES_MS
 }
 
 /// How often the sync is looked at while anyone is shown.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
 
-/// The typers, and when the clocks were last read.
-#[derive(Default)]
+/// The typers, the users the account ignores, and when the clocks were last
+/// read.
 struct Held {
     typers: Typers,
+    ignored: HashSet<String>,
+    /// When this run began: what the sync's silence counts from before its
+    /// first answer.
+    began: Instant,
     /// The wall clock and the monotonic one at the last look.
     looked: Option<(u64, Instant)>,
+}
+
+impl Default for Held {
+    fn default() -> Self {
+        Self {
+            typers: Typers::default(),
+            ignored: HashSet::new(),
+            began: Instant::now(),
+            looked: None,
+        }
+    }
 }
 
 impl Held {
     /// Before anything new is taken in: forgets everyone when the sync could
     /// not bring what the homeserver said for longer than a notice lives.
-    /// Whether anything changed.
+    /// Whether anything shown changed.
     fn look(&mut self, health: &SyncHealth) -> bool {
         let (wall, now) = (now_ms(), Instant::now());
         let asleep = self.looked.map_or(0, |(wall_then, then)| {
@@ -289,20 +365,18 @@ impl Held {
             wall.saturating_sub(wall_then).saturating_sub(ran)
         });
         self.looked = Some((wall, now));
-        let lost = match health.phase {
-            SyncPhase::Stopped => health
-                .since
-                .map(|since| now.saturating_duration_since(since)),
-            _ => health.overdue(now),
-        };
-        let lost = lost.map_or(0, |lost| {
-            u64::try_from(lost.as_millis()).unwrap_or(u64::MAX)
-        });
+        // The last answer stays through every stop and restart of the sync.
+        let unanswered = now.saturating_duration_since(health.answered.unwrap_or(self.began));
+        let unanswered = u64::try_from(unanswered.as_millis()).unwrap_or(u64::MAX);
         let mut changed = self.typers.expire(wall);
-        if sync_lost(lost, asleep) {
+        if sync_lost(unanswered, asleep) {
             changed |= self.typers.forget();
         }
         changed
+    }
+
+    fn shown(&self, room_id: &str) -> Option<Vec<String>> {
+        self.typers.shown(room_id, &self.ignored)
     }
 }
 
@@ -310,6 +384,7 @@ impl Held {
 pub(crate) struct TypingNow {
     held: Arc<Mutex<Held>>,
     changed: watch::Sender<()>,
+    wake: Arc<Notify>,
     _typing: EventHandlerDropGuard,
     _messages: EventHandlerDropGuard,
     _driver: AbortOnDrop<()>,
@@ -363,13 +438,14 @@ impl TypingNow {
                 if event.sender() != &*own_user_id && ends_typing(&event) {
                     let mut held = held.lock().unwrap();
                     let looked = held.look(&health());
-                    let shown = held.typers.shown(room.room_id().as_str());
+                    let room_id = room.room_id().as_str();
+                    let shown = held.shown(room_id);
                     held.typers.message(
-                        room.room_id().as_str(),
+                        room_id,
                         event.sender().as_str(),
                         u64::from(event.origin_server_ts().0),
                     );
-                    let ended = held.typers.shown(room.room_id().as_str()) != shown;
+                    let ended = held.shown(room_id) != shown;
                     drop(held);
                     if looked || ended {
                         changed.send_replace(());
@@ -379,8 +455,10 @@ impl TypingNow {
                 async {}
             }
         });
+        let mut ignoring = client.subscribe_to_ignore_user_list_changes();
+        held.lock().unwrap().ignored = ignoring.get().iter().map(|u| u.to_string()).collect();
         let driver = spawn({
-            let (held, changed) = (held.clone(), changed.clone());
+            let (held, changed, wake) = (held.clone(), changed.clone(), wake.clone());
             async move {
                 loop {
                     let (next, anyone) = {
@@ -393,11 +471,18 @@ impl TypingNow {
                         .into_iter()
                         .chain(anyone.then_some(LOOK_EVERY))
                         .min();
+                    let mut looked = false;
                     tokio::select! {
                         () = wake.notified() => {}
                         () = sleep(wait.unwrap_or_default()), if wait.is_some() => {}
+                        list = ignoring.next() => {
+                            let Some(list) = list else { return };
+                            held.lock().unwrap().ignored =
+                                list.iter().map(|u| u.to_string()).collect();
+                            looked = true;
+                        }
                     }
-                    let looked = held.lock().unwrap().look(&health());
+                    looked |= held.lock().unwrap().look(&health());
                     if looked {
                         changed.send_replace(());
                     }
@@ -407,6 +492,7 @@ impl TypingNow {
         Self {
             held,
             changed,
+            wake,
             _typing: client.event_handler_drop_guard(typing),
             _messages: client.event_handler_drop_guard(messages),
             _driver: AbortOnDrop::new(driver),
@@ -418,14 +504,34 @@ impl TypingNow {
         self.changed.subscribe()
     }
 
-    /// Who the room shows, or `None` for a room this run heard nothing of.
-    pub(crate) fn shown(&self, room_id: &str) -> Option<Shown> {
-        self.held.lock().unwrap().typers.shown(room_id)
+    /// Who the room shows, in its order, or `None` while this run cannot say.
+    /// The room is vouched for from now on (see the module).
+    pub(crate) fn open(&self, room_id: &str) -> Option<Vec<String>> {
+        let mut held = self.held.lock().unwrap();
+        held.typers.vouch(room_id, now_ms());
+        let shown = held.shown(room_id);
+        drop(held);
+        // Its time counts from now.
+        self.wake.notify_one();
+        shown
     }
 
-    /// Who is typing in each room where anyone is.
+    /// Who the room shows, in its order, or `None` while this run cannot say.
+    pub(crate) fn shown(&self, room_id: &str) -> Option<Vec<String>> {
+        self.held.lock().unwrap().shown(room_id)
+    }
+
+    /// Who is typing in each room where anyone is, in each room's order.
     pub(crate) fn typing_rooms(&self) -> Vec<(String, Vec<String>)> {
-        self.held.lock().unwrap().typers.typing_rooms()
+        let held = self.held.lock().unwrap();
+        held.typers.typing_rooms(&held.ignored)
+    }
+
+    /// "Drop Typing Status" in a room (see the module).
+    pub(crate) fn drop_shown(&self, room_id: &str) {
+        if self.held.lock().unwrap().typers.drop_shown(room_id) {
+            self.changed.send_replace(());
+        }
     }
 }
 
@@ -445,24 +551,30 @@ fn ends_typing(event: &AnySyncMessageLikeEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matrix_sdk::SyncPhase;
 
     const ROOM: &str = "!room:example.org";
     const OTHER: &str = "!other:example.org";
     const ALICE: &str = "@alice:example.org";
     const BOB: &str = "@bob:example.org";
+    const CAROL: &str = "@carol:example.org";
     const T0: u64 = 1_700_000_000_000;
 
     fn names(user_ids: &[&str]) -> Vec<String> {
         user_ids.iter().map(|u| u.to_string()).collect()
     }
 
-    fn shown(typers: &Typers, room: &str) -> (Vec<String>, Vec<String>) {
-        let shown = typers.shown(room).unwrap_or_default();
-        (shown.typing, shown.stopped)
+    fn nobody_ignored() -> HashSet<String> {
+        HashSet::new()
+    }
+
+    /// Who the room shows; nobody for a room this run cannot say of.
+    fn shown(typers: &Typers, room: &str) -> Vec<String> {
+        typers.shown(room, &nobody_ignored()).unwrap_or_default()
     }
 
     fn listed(typers: &Typers) -> Vec<(String, Vec<String>)> {
-        let mut rooms = typers.typing_rooms();
+        let mut rooms = typers.typing_rooms(&nobody_ignored());
         rooms.sort();
         rooms
     }
@@ -481,7 +593,7 @@ mod tests {
         typers.typing(ROOM, names(&[ALICE]), T0);
         for after in [5_000, 5_001, 30_000, 45_000, 120_000, BACKSTOP_MS - 1] {
             run_to(&mut typers, T0 + after);
-            assert_eq!(shown(&typers, ROOM), (names(&[ALICE]), vec![]), "{after}");
+            assert_eq!(shown(&typers, ROOM), names(&[ALICE]), "{after}");
             assert_eq!(listed(&typers), vec![(ROOM.to_owned(), names(&[ALICE]))]);
         }
     }
@@ -489,19 +601,46 @@ mod tests {
     #[test]
     fn a_room_never_heard_of_is_unknown() {
         let typers = Typers::default();
-        assert_eq!(typers.shown(ROOM), None);
+        assert_eq!(typers.shown(ROOM, &nobody_ignored()), None);
         let mut typers = Typers::default();
         typers.typing(ROOM, vec![], T0);
-        assert_eq!(typers.shown(ROOM), Some(Shown::default()));
+        assert_eq!(typers.shown(ROOM, &nobody_ignored()), Some(vec![]));
     }
 
     #[test]
-    fn a_renewed_notice_keeps_its_start_and_order() {
+    fn the_order_is_kept_through_notices_in_another_order() {
         let mut typers = Typers::default();
         typers.typing(ROOM, names(&[ALICE]), T0);
-        typers.typing(ROOM, names(&[ALICE, BOB]), T0 + 40_000);
-        typers.typing(ROOM, names(&[BOB, ALICE]), T0 + 80_000);
-        assert_eq!(shown(&typers, ROOM), (names(&[BOB, ALICE]), vec![]));
+        typers.typing(ROOM, names(&[BOB, ALICE]), T0 + 1_000);
+        typers.typing(ROOM, names(&[CAROL, BOB, ALICE]), T0 + 2_000);
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE, BOB, CAROL]));
+        typers.typing(ROOM, names(&[BOB, CAROL, ALICE]), T0 + 3_000);
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE, BOB, CAROL]));
+        assert_eq!(
+            listed(&typers),
+            vec![(ROOM.to_owned(), names(&[ALICE, BOB, CAROL]))]
+        );
+    }
+
+    #[test]
+    fn someone_stopping_or_typing_again_keeps_their_place() {
+        let mut typers = Typers::default();
+        typers.typing(ROOM, names(&[ALICE, BOB, CAROL]), T0);
+        // Alice stops: she stays first in the room for the moment after.
+        typers.typing(ROOM, names(&[BOB, CAROL]), T0 + 1_000);
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE, BOB, CAROL]));
+        assert_eq!(
+            listed(&typers),
+            vec![(ROOM.to_owned(), names(&[BOB, CAROL]))]
+        );
+        // And types again in it: still first.
+        typers.typing(ROOM, names(&[CAROL, BOB, ALICE]), T0 + 2_000);
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE, BOB, CAROL]));
+        // Once gone for good, she comes back last.
+        typers.typing(ROOM, names(&[BOB, CAROL]), T0 + 3_000);
+        run_to(&mut typers, T0 + 3_000 + STOPPED_SHOWN_MS);
+        typers.typing(ROOM, names(&[ALICE, BOB, CAROL]), T0 + 10_000);
+        assert_eq!(shown(&typers, ROOM), names(&[BOB, CAROL, ALICE]));
     }
 
     #[test]
@@ -509,11 +648,11 @@ mod tests {
         let mut typers = Typers::default();
         typers.typing(ROOM, names(&[ALICE, BOB]), T0);
         typers.message(ROOM, ALICE, T0 + 7_000);
-        assert_eq!(shown(&typers, ROOM), (names(&[BOB]), vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[BOB]));
         assert_eq!(listed(&typers), vec![(ROOM.to_owned(), names(&[BOB]))]);
         // The stop that follows does not show her again for a moment.
         typers.typing(ROOM, names(&[BOB]), T0 + 7_200);
-        assert_eq!(shown(&typers, ROOM), (names(&[BOB]), vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[BOB]));
     }
 
     #[test]
@@ -523,8 +662,8 @@ mod tests {
         typers.typing(OTHER, names(&[ALICE]), T0);
         typers.message(ROOM, BOB, T0 + 1_000);
         typers.message(OTHER, ALICE, T0 + 1_000);
-        assert_eq!(shown(&typers, ROOM), (names(&[ALICE]), vec![]));
-        assert_eq!(shown(&typers, OTHER), (vec![], vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE]));
+        assert_eq!(shown(&typers, OTHER), names(&[]));
     }
 
     #[test]
@@ -533,10 +672,10 @@ mod tests {
         let mut typers = Typers::default();
         typers.typing(ROOM, names(&[ALICE]), T0);
         typers.message(ROOM, ALICE, T0 - 3_600_000);
-        assert_eq!(shown(&typers, ROOM), (names(&[ALICE]), vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE]));
         // A message dated a little early by a clock that differs still ends it.
         typers.message(ROOM, ALICE, T0 - 10_000);
-        assert_eq!(shown(&typers, ROOM), (vec![], vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[]));
     }
 
     #[test]
@@ -547,11 +686,39 @@ mod tests {
         // A notice renewed after the message (a homeserver repeating itself)
         // does not show her again.
         typers.typing(ROOM, names(&[ALICE]), T0 + 2_000);
-        assert_eq!(shown(&typers, ROOM), (vec![], vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[]));
         typers.typing(ROOM, vec![], T0 + 3_000);
-        assert_eq!(shown(&typers, ROOM), (vec![], vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[]));
         typers.typing(ROOM, names(&[ALICE]), T0 + 4_000);
-        assert_eq!(shown(&typers, ROOM), (names(&[ALICE]), vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE]));
+    }
+
+    #[test]
+    fn dropped_until_named_anew_in_the_room_and_the_list() {
+        let mut typers = Typers::default();
+        typers.typing(ROOM, names(&[ALICE, BOB]), T0);
+        typers.typing(ROOM, names(&[BOB]), T0 + 1_000);
+        // Bob typing, Alice in the moment after she stopped: both go.
+        assert!(typers.drop_shown(ROOM));
+        assert_eq!(shown(&typers, ROOM), names(&[]));
+        assert_eq!(listed(&typers), vec![]);
+        assert!(!typers.drop_shown(ROOM));
+        // A room only vouched for shows nobody once dropped.
+        typers.vouch(OTHER, T0);
+        assert!(typers.drop_shown(OTHER));
+        assert_eq!(typers.shown(OTHER, &nobody_ignored()), Some(vec![]));
+        assert!(!typers.drop_shown(OTHER));
+        // The same notice again, however often, is not a new one.
+        typers.typing(ROOM, names(&[BOB]), T0 + 40_000);
+        assert_eq!(shown(&typers, ROOM), names(&[]));
+        // Someone else who starts shows; Alice, named anew, too.
+        typers.typing(ROOM, names(&[BOB, CAROL, ALICE]), T0 + 41_000);
+        assert_eq!(shown(&typers, ROOM), names(&[CAROL, ALICE]));
+        // Bob shows once the homeserver left him out and named him again.
+        typers.typing(ROOM, names(&[CAROL, ALICE]), T0 + 42_000);
+        assert_eq!(shown(&typers, ROOM), names(&[CAROL, ALICE]));
+        typers.typing(ROOM, names(&[CAROL, ALICE, BOB]), T0 + 43_000);
+        assert_eq!(shown(&typers, ROOM), names(&[CAROL, ALICE, BOB]));
     }
 
     #[test]
@@ -560,13 +727,13 @@ mod tests {
         typers.typing(ROOM, names(&[ALICE]), T0);
         run_to(&mut typers, T0 + 45_000);
         typers.typing(ROOM, vec![], T0 + 45_000);
-        assert_eq!(shown(&typers, ROOM), (vec![], names(&[ALICE])));
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE]));
         assert_eq!(listed(&typers), vec![]);
         assert_eq!(typers.next_expiry(), Some(T0 + 45_000 + STOPPED_SHOWN_MS));
         run_to(&mut typers, T0 + 45_000 + STOPPED_SHOWN_MS - 1);
-        assert_eq!(shown(&typers, ROOM), (vec![], names(&[ALICE])));
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE]));
         run_to(&mut typers, T0 + 45_000 + STOPPED_SHOWN_MS);
-        assert_eq!(shown(&typers, ROOM), (vec![], vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[]));
         assert_eq!(typers.next_expiry(), None);
     }
 
@@ -576,7 +743,7 @@ mod tests {
         typers.typing(ROOM, names(&[ALICE]), T0);
         typers.typing(ROOM, vec![], T0 + 10_000);
         typers.message(ROOM, ALICE, T0 + 10_500);
-        assert_eq!(shown(&typers, ROOM), (vec![], vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[]));
         assert_eq!(typers.next_expiry(), None);
     }
 
@@ -586,11 +753,25 @@ mod tests {
         typers.typing(ROOM, names(&[ALICE]), T0);
         typers.typing(ROOM, vec![], T0 + 10_000);
         typers.typing(ROOM, names(&[ALICE]), T0 + 12_000);
-        assert_eq!(shown(&typers, ROOM), (names(&[ALICE]), vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE]));
         assert_eq!(listed(&typers), vec![(ROOM.to_owned(), names(&[ALICE]))]);
         // Not dropped when the hold would have ended.
         run_to(&mut typers, T0 + 20_000);
-        assert_eq!(shown(&typers, ROOM), (names(&[ALICE]), vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE]));
+    }
+
+    #[test]
+    fn ignored_users_are_never_shown() {
+        let mut typers = Typers::default();
+        typers.typing(ROOM, names(&[ALICE, BOB]), T0);
+        let ignored: HashSet<String> = names(&[ALICE]).into_iter().collect();
+        assert_eq!(typers.shown(ROOM, &ignored), Some(names(&[BOB])));
+        assert_eq!(
+            typers.typing_rooms(&ignored),
+            vec![(ROOM.to_owned(), names(&[BOB]))]
+        );
+        // No longer ignored and still named: shown again, in her place.
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE, BOB]));
     }
 
     #[test]
@@ -600,9 +781,9 @@ mod tests {
         // Any notice for the room counts, also one about someone else.
         typers.typing(ROOM, names(&[ALICE, BOB]), T0 + 300_000);
         run_to(&mut typers, T0 + 300_000 + BACKSTOP_MS - 1);
-        assert_eq!(shown(&typers, ROOM), (names(&[ALICE, BOB]), vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE, BOB]));
         run_to(&mut typers, T0 + 300_000 + BACKSTOP_MS);
-        assert_eq!(shown(&typers, ROOM), (vec![], vec![]));
+        assert_eq!(typers.shown(ROOM, &nobody_ignored()), Some(vec![]));
         assert_eq!(listed(&typers), vec![]);
         assert!(!typers.anyone());
     }
@@ -615,12 +796,48 @@ mod tests {
         typers.typing(OTHER, names(&[BOB]), T0 + 1);
         typers.typing(OTHER, vec![], T0 + 2);
         assert!(typers.forget());
-        assert_eq!(shown(&typers, ROOM), (vec![], vec![]));
-        assert_eq!(shown(&typers, OTHER), (vec![], vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[]));
+        assert_eq!(shown(&typers, OTHER), names(&[]));
         assert!(!typers.forget());
         // What the homeserver says next counts again.
         typers.typing(ROOM, names(&[ALICE]), T0 + 120_000);
-        assert_eq!(shown(&typers, ROOM), (names(&[ALICE]), vec![]));
+        assert_eq!(shown(&typers, ROOM), names(&[ALICE]));
+    }
+
+    #[test]
+    fn a_room_opened_on_a_new_backend_stays_unsaid_until_heard() {
+        // The UI keeps what the old backend showed; this one cannot say.
+        let mut typers = Typers::default();
+        typers.vouch(ROOM, T0);
+        assert_eq!(typers.shown(ROOM, &nobody_ignored()), None);
+        assert!(typers.anyone());
+        // Opened again later: still vouched for since the first time.
+        typers.vouch(ROOM, T0 + 60_000);
+        assert_eq!(typers.next_expiry(), Some(T0 + NOTICE_LIVES_MS));
+        // The homeserver naming her confirms it, with no flash.
+        typers.typing(ROOM, names(&[ALICE]), T0 + 50_000);
+        assert_eq!(typers.shown(ROOM, &nobody_ignored()), Some(names(&[ALICE])));
+        // A room heard of already is not vouched for again.
+        typers.vouch(ROOM, T0 + 100_000);
+        run_to(&mut typers, T0 + 200_000);
+        assert_eq!(typers.shown(ROOM, &nobody_ignored()), Some(names(&[ALICE])));
+    }
+
+    #[test]
+    fn a_room_vouched_for_ends_after_a_notices_life_or_a_lost_sync() {
+        let mut typers = Typers::default();
+        typers.vouch(ROOM, T0);
+        run_to(&mut typers, T0 + NOTICE_LIVES_MS - 1);
+        assert_eq!(typers.shown(ROOM, &nobody_ignored()), None);
+        assert!(typers.expire(T0 + NOTICE_LIVES_MS));
+        assert_eq!(typers.shown(ROOM, &nobody_ignored()), Some(vec![]));
+        assert!(!typers.anyone());
+        assert_eq!(typers.next_expiry(), None);
+
+        let mut typers = Typers::default();
+        typers.vouch(ROOM, T0);
+        assert!(typers.forget());
+        assert_eq!(typers.shown(ROOM, &nobody_ignored()), Some(vec![]));
     }
 
     fn held_with_alice() -> Held {
@@ -629,44 +846,55 @@ mod tests {
         held
     }
 
-    fn waiting_since(due: Instant) -> SyncHealth {
+    fn answered(ago: Duration) -> SyncHealth {
         SyncHealth {
             phase: SyncPhase::Waiting,
-            due: Some(due),
+            answered: Some(Instant::now() - ago),
             ..Default::default()
         }
     }
 
     #[test]
     fn a_short_outage_keeps_who_is_typing() {
-        let now = Instant::now();
         let mut held = held_with_alice();
-        // Not yet looked at, then answering, then an answer 20 seconds late.
+        // Not answered yet in a run just begun, then a long poll's silence,
+        // then an outage of a minute.
         assert!(!held.look(&SyncHealth::default()));
-        assert!(!held.look(&waiting_since(now + Duration::from_secs(5))));
-        assert!(!held.look(&waiting_since(now - Duration::from_secs(20))));
-        assert_eq!(shown(&held.typers, ROOM), (names(&[ALICE]), vec![]));
+        assert!(!held.look(&answered(Duration::from_secs(30))));
+        assert!(!held.look(&answered(Duration::from_secs(80))));
+        assert_eq!(shown(&held.typers, ROOM), names(&[ALICE]));
     }
 
     #[test]
-    fn a_sync_overdue_past_a_notices_life_forgets_who_is_typing() {
+    fn a_sync_unanswered_past_a_notices_life_forgets_who_is_typing() {
         let mut held = held_with_alice();
-        let due = Instant::now() - Duration::from_millis(NOTICE_LIVES_MS + 1_000);
-        assert!(held.look(&waiting_since(due)));
-        assert_eq!(shown(&held.typers, ROOM), (vec![], vec![]));
+        let silence = Duration::from_millis(QUIET_POLL_MS + NOTICE_LIVES_MS + 1_000);
+        assert!(held.look(&answered(silence)));
+        assert_eq!(shown(&held.typers, ROOM), names(&[]));
     }
 
     #[test]
-    fn a_sync_stopped_past_a_notices_life_forgets_who_is_typing() {
+    fn restarts_do_not_reset_the_silence() {
+        // Stopped a moment ago, after many restarts in a row: what counts is
+        // the last answer, not the latest stop.
         let mut held = held_with_alice();
-        let stopped = |ago: u64| SyncHealth {
+        let silence = Duration::from_millis(QUIET_POLL_MS + NOTICE_LIVES_MS + 1_000);
+        let restarted = SyncHealth {
             phase: SyncPhase::Stopped,
-            since: Some(Instant::now() - Duration::from_millis(ago)),
+            since: Some(Instant::now() - Duration::from_secs(1)),
+            answered: Some(Instant::now() - silence),
+            failed: 3,
             ..Default::default()
         };
-        assert!(!held.look(&stopped(30_000)));
-        assert!(held.look(&stopped(NOTICE_LIVES_MS + 1_000)));
-        assert_eq!(shown(&held.typers, ROOM), (vec![], vec![]));
+        assert!(held.look(&restarted));
+        assert_eq!(shown(&held.typers, ROOM), names(&[]));
+    }
+
+    #[test]
+    fn a_run_never_answered_forgets_once_past_a_notices_life() {
+        let mut held = held_with_alice();
+        held.began = Instant::now() - Duration::from_millis(QUIET_POLL_MS + NOTICE_LIVES_MS + 1);
+        assert!(held.look(&SyncHealth::default()));
     }
 
     #[test]
@@ -675,20 +903,20 @@ mod tests {
         // The wall clock ran two minutes further than the monotonic one.
         held.looked = Some((now_ms() - 120_000, Instant::now()));
         assert!(held.look(&SyncHealth::default()));
-        assert_eq!(shown(&held.typers, ROOM), (vec![], vec![]));
+        assert_eq!(shown(&held.typers, ROOM), names(&[]));
         // What the homeserver says after the wake counts.
         held.typers.typing(ROOM, names(&[ALICE]), now_ms());
         assert!(!held.look(&SyncHealth::default()));
-        assert_eq!(shown(&held.typers, ROOM), (names(&[ALICE]), vec![]));
+        assert_eq!(shown(&held.typers, ROOM), names(&[ALICE]));
     }
 
     #[test]
     fn the_sync_counts_as_lost_only_past_a_notices_life() {
         // A short reconnect keeps everything.
         assert!(!sync_lost(0, 0));
-        assert!(!sync_lost(NOTICE_LIVES_MS, 0));
+        assert!(!sync_lost(QUIET_POLL_MS + NOTICE_LIVES_MS, 0));
         assert!(!sync_lost(0, 2_000));
-        assert!(sync_lost(NOTICE_LIVES_MS + 1, 0));
+        assert!(sync_lost(QUIET_POLL_MS + NOTICE_LIVES_MS + 1, 0));
         assert!(sync_lost(0, NOTICE_LIVES_MS + 1));
     }
 }

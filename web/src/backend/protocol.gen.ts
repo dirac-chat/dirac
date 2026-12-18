@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 50;
+export const PROTOCOL_VERSION = 51;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -3320,21 +3320,6 @@ showHidden: boolean, };
 export type TypingParams = { roomId: string, typing: boolean, };
 
 /**
- * Who a room shows typing, without the account itself.
- */
-export type TypingShown = {
-/**
- * Named by the homeserver's latest typing notice, less those a message
- * of theirs ended since.
- */
-typing: Array<string>,
-/**
- * No longer named, still shown for a moment so that the line does not
- * vanish just before their message arrives.
- */
-stopped: Array<string>, };
-
-/**
  * One step through the homeserver's questions. `Debug` leaves the secrets
  * out; see `redact`.
  */
@@ -3812,6 +3797,7 @@ export interface Commands {
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
   'room.getStates': { params: GetStatesParams; result: Array<RoomStates> };
   'room.setTyping': { params: TypingParams; result: null };
+  'room.dropTyping': { params: RoomParams; result: null };
   'room.prepareToEncrypt': { params: RoomParams; result: boolean };
   'room.via': { params: RoomParams; result: Array<string> };
   'room.eventAt': { params: EventAtParams; result: EventIdResult };
@@ -3918,7 +3904,7 @@ export interface Streams {
   'members': { params: RoomParams; shape: 'keyed'; item: Member; snapshot: Array<Member>; op: KeyedOp<Member> };
   'mentionRecency': { params: RoomParams; shape: 'value'; item: Array<UserRecency>; snapshot: Array<UserRecency>; op: never };
   'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
-  'typing': { params: RoomParams; shape: 'value'; item: TypingShown; snapshot: TypingShown; op: never };
+  'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'sendQueueWait': { params: RoomParams; shape: 'value'; item: SendQueueWait | null; snapshot: SendQueueWait | null; op: never };
   'eventChanges': { params: RoomParams; shape: 'value'; item: EventChanges; snapshot: EventChanges; op: never };
   'typingRooms': { params: Empty; shape: 'keyed'; item: RoomTyping; snapshot: Array<RoomTyping>; op: KeyedOp<RoomTyping> };
@@ -4004,6 +3990,7 @@ export const COMMANDS = {
   'room.getState': { scope: 'account' },
   'room.getStates': { scope: 'account' },
   'room.setTyping': { scope: 'account' },
+  'room.dropTyping': { scope: 'account' },
   'room.prepareToEncrypt': { scope: 'account' },
   'room.via': { scope: 'account' },
   'room.eventAt': { scope: 'account' },

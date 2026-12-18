@@ -79,7 +79,7 @@ use dirac_core::protocol::{
         AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, GetStatesParams,
         JoinParams, ListAccountDataParams, MarkRoomReadParams, MarkRoomsReadParams,
         MemberActionParams, MemberParams, RoomParams, RoomStateParams, SetAccountDataParams,
-        SetStateParams, TypingParams, UserParams, WarmParams,
+        SetStateParams, TypingParams, UserParams, UsersParams, WarmParams,
     },
     timeline::{
         CancelEditParams, Direction, EditParams, FillGapParams, Focus, ItemParams, MarkReadParams,
@@ -15442,7 +15442,7 @@ async fn streams_opened_again_keep_what_they_showed() {
     .await;
     let typing = ui.subscribe::<p::Typing>(Some(&grace), room()).await;
     ui.wait(typing, "Frank typing", |r| {
-        (r.value["typing"] == json!([frank])).then_some(())
+        (r.value == json!([frank])).then_some(())
     })
     .await;
 
@@ -15480,7 +15480,7 @@ async fn streams_opened_again_keep_what_they_showed() {
     .await;
     // Who is typing, as the sync last said, at once.
     let typing = ui.subscribe::<p::Typing>(Some(&grace), room()).await;
-    assert_eq!(ui.replica(typing).value["typing"], json!([frank]));
+    assert_eq!(ui.replica(typing).value, json!([frank]));
     assert_eq!(ui.replica(typing).partials, 0);
     ui.request::<p::RoomSetTyping>(
         Some(&frank),
@@ -17660,9 +17660,7 @@ async fn typing_shows_for_every_room() {
             },
         )
         .await;
-    let shown_in = |r: &Replica, typing: &[&str], stopped: &[&str]| {
-        r.value == json!({ "typing": typing, "stopped": stopped })
-    };
+    let shown_in = |r: &Replica, users: &[&str]| r.value == json!(users);
     ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
         .await;
     ui.wait(typing, "the other member typing again", |r| {
@@ -17670,7 +17668,7 @@ async fn typing_shows_for_every_room() {
     })
     .await;
     ui.wait(in_room, "the other member typing in the room", |r| {
-        shown_in(r, &[&max], &[]).then_some(())
+        shown_in(r, &[&max]).then_some(())
     })
     .await;
     let shown = std::time::Instant::now();
@@ -17681,7 +17679,7 @@ async fn typing_shows_for_every_room() {
                 "the typing to stay",
                 |ui| {
                     let row = ui.replica(typing).keyed.contains_key(&room_id);
-                    let room = shown_in(ui.replica(in_room), &[&max], &[]);
+                    let room = shown_in(ui.replica(in_room), &[&max]);
                     (!row || !room).then_some((row, room))
                 },
             )
@@ -17697,31 +17695,34 @@ async fn typing_shows_for_every_room() {
     // Stopped: the row lets go at once, the room holds them for a moment.
     ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
         .await;
-    ui.wait(in_room, "the room holding the stopped typer", |r| {
-        shown_in(r, &[], &[&max]).then_some(())
-    })
-    .await;
     let stopped = std::time::Instant::now();
     ui.wait(typing, "the row letting go", |r| {
         (!r.keyed.contains_key(&room_id)).then_some(())
     })
     .await;
+    assert!(
+        shown_in(ui.replica(in_room), &[&max]),
+        "the room let go at once: {:?}",
+        ui.replica(in_room).value
+    );
     // Typing again within that moment makes them typing again.
     ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
         .await;
-    ui.wait(in_room, "typing again", |r| {
-        shown_in(r, &[&max], &[]).then_some(())
+    ui.wait(typing, "typing again", |r| {
+        r.keyed.get(&room_id).map(|_| ())
     })
     .await;
+    assert!(shown_in(ui.replica(in_room), &[&max]));
     ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
         .await;
-    ui.wait(in_room, "the room holding the stopped typer again", |r| {
-        shown_in(r, &[], &[&max]).then_some(())
+    ui.wait(typing, "the row letting go again", |r| {
+        (!r.keyed.contains_key(&room_id)).then_some(())
     })
     .await;
     let stopped_again = std::time::Instant::now();
+    assert!(shown_in(ui.replica(in_room), &[&max]));
     ui.wait(in_room, "the room letting go", |r| {
-        shown_in(r, &[], &[]).then_some(())
+        shown_in(r, &[]).then_some(())
     })
     .await;
     assert!(
@@ -17740,7 +17741,7 @@ async fn typing_shows_for_every_room() {
     })
     .await;
     ui.wait(in_room, "typing in the room before the message", |r| {
-        shown_in(r, &[&max], &[]).then_some(())
+        shown_in(r, &[&max]).then_some(())
     })
     .await;
     let sent = std::time::Instant::now();
@@ -17762,7 +17763,7 @@ async fn typing_shows_for_every_room() {
     })
     .await;
     ui.wait(in_room, "the room ended by the message", |r| {
-        shown_in(r, &[], &[]).then_some(())
+        shown_in(r, &[]).then_some(())
     })
     .await;
     assert!(
@@ -17774,10 +17775,80 @@ async fn typing_shows_for_every_room() {
         .await;
     let again = ui
         .done_within(std::time::Duration::from_secs(3), "shown again", |ui| {
-            (!shown_in(ui.replica(in_room), &[], &[])).then_some(())
+            (!shown_in(ui.replica(in_room), &[])).then_some(())
         })
         .await;
     assert_eq!(again, None, "{:?}", ui.replica(in_room).value);
+
+    // "Drop Typing Status" hides them in the room and its row, also in the
+    // room opened again, for as long as the homeserver goes on naming them;
+    // named anew after a stop, they show again.
+    let room_params = || RoomParams {
+        room_id: room_id.clone(),
+    };
+    let row_shows = |r: &Replica| r.keyed.get(&room_id).map(|_| ());
+    let row_empty = |r: &Replica| (!r.keyed.contains_key(&room_id)).then_some(());
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    ui.wait(typing, "typing before the drop", row_shows).await;
+    ui.wait(in_room, "typing in the room before the drop", |r| {
+        shown_in(r, &[&max]).then_some(())
+    })
+    .await;
+    ui.request::<p::RoomDropTyping>(Some(&lena), room_params())
+        .await;
+    ui.wait(in_room, "the room dropping them", |r| {
+        shown_in(r, &[]).then_some(())
+    })
+    .await;
+    ui.wait(typing, "the row dropping them", row_empty).await;
+    ui.unsubscribe(in_room);
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    let in_room = ui.subscribe::<p::Typing>(Some(&lena), room_params()).await;
+    {
+        let r = ui.replica(in_room);
+        assert!(r.complete && shown_in(r, &[]), "opened again: {r:?}");
+    }
+    let shown_again = ui
+        .done_within(std::time::Duration::from_secs(4), "shown again", |ui| {
+            let row = ui.replica(typing).keyed.contains_key(&room_id);
+            (row || !shown_in(ui.replica(in_room), &[])).then_some(())
+        })
+        .await;
+    assert_eq!(shown_again, None, "a dropped typer showed again");
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    ui.wait(in_room, "named anew after the drop", |r| {
+        shown_in(r, &[&max]).then_some(())
+    })
+    .await;
+    ui.wait(typing, "named anew in the row", row_shows).await;
+
+    // Someone the account ignores is not shown typing, and shows again once
+    // no longer ignored while still named.
+    let ignored = || UsersParams {
+        user_ids: vec![max.clone()],
+    };
+    ui.request::<p::UserIgnore>(Some(&lena), ignored()).await;
+    ui.wait(in_room, "the room leaving out the ignored", |r| {
+        shown_in(r, &[]).then_some(())
+    })
+    .await;
+    ui.wait(typing, "the row leaving out the ignored", row_empty)
+        .await;
+    ui.request::<p::UserUnignore>(Some(&lena), ignored()).await;
+    ui.wait(in_room, "the room showing them again", |r| {
+        shown_in(r, &[&max]).then_some(())
+    })
+    .await;
+    ui.wait(typing, "the row showing them again", row_shows)
+        .await;
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
+        .await;
     ui.request::<p::RoomSetTyping>(Some(&lena), set_typing(false))
         .await;
 

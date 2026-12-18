@@ -683,6 +683,63 @@ const run = async (page) => {
   }
   done.typing = true;
 
+  // Typers keep their place: a second one comes after the first whatever
+  // order the homeserver names them in, also once the first stopped and
+  // started again. "Drop Typing Status" hides them in the room and in its
+  // row until they start anew, also when the room is left and opened again.
+  {
+    const other = await device(homeserver, accounts[2]);
+    await other.join(workshop);
+    const otherRenew = (typing) =>
+      other.put(
+        `/rooms/${encodeURIComponent(workshop)}/typing/${encodeURIComponent(other.userId)}`,
+        typing ? { typing: true, timeout: 30_000 } : { typing: false }
+      );
+    const workshopRow = page.locator(`[data-room-id="${workshop}"]`);
+    const openRoom = async (row, name) => {
+      await row.getByText(name, { exact: true }).click(PATIENCE);
+    };
+    const names = () => typingLine.locator('b').allInnerTexts();
+    await renew(workshop, true);
+    await typingLine.waitFor(PATIENCE);
+    const [friendName] = await names();
+    await otherRenew(true);
+    await eventually(async () => (await names()).length === 2, PATIENCE);
+    const [, otherName] = await names();
+    assert.deepEqual(await names(), [friendName, otherName], 'the newcomer did not come last');
+    await renew(workshop, false);
+    await wait(1500);
+    await renew(workshop, true);
+    await wait(3000);
+    assert.deepEqual(await names(), [friendName, otherName], 'typing again moved the typer');
+
+    await typingLine.getByRole('button', { name: 'Drop Typing Status' }).click();
+    await typingLine.waitFor({ state: 'detached', timeout: 2000 });
+    await openRoom(benchRow, 'Bench');
+    await renew(workshop, true);
+    await otherRenew(true);
+    await wait(3000);
+    assert.equal(
+      await workshopRow.getByTestId('room-typing').count(),
+      0,
+      'the row showed a dropped typer'
+    );
+    await openRoom(workshopRow, 'Workshop');
+    await message('all done').first().waitFor(PATIENCE);
+    await wait(3000);
+    assert.equal(await typingLine.count(), 0, 'reopening the room showed a dropped typer');
+    // Stopped and started anew: shown again.
+    await otherRenew(false);
+    await wait(3000);
+    await otherRenew(true);
+    await typingLine.waitFor(PATIENCE);
+    assert.deepEqual(await names(), [otherName], 'only the one who started anew shows');
+    await otherRenew(false);
+    await renew(workshop, false);
+    await typingLine.waitFor({ state: 'detached', ...PATIENCE });
+  }
+  done.typingOrderAndDrop = true;
+
   // Hide Activity must cancel a renewal already scheduled by an earlier key.
   await page.clock.install();
   await page.evaluate(() => {
