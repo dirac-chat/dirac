@@ -10,9 +10,7 @@ export const Tools = style({
   flexDirection: 'column',
   alignItems: 'center',
   gap: config.space.S100,
-  // More room over the first tool than a filled tile would need: its tile is
-  // unfilled until hovered, so the glyph alone has to keep clear of the edge.
-  padding: `${config.space.S300} 0 ${config.space.S100}`,
+  padding: `${config.space.S200} 0 ${config.space.S100}`,
 });
 
 export const Line = style({
