@@ -3477,9 +3477,19 @@ async fn each_key_backup_is_restored_once_by_itself() {
         json!(newest),
         "the newest backup is the homeserver's"
     );
-    // What is restored by itself after the first one shows nowhere: it gets
-    // the time for the few keys there are.
-    second.pump(std::time::Duration::from_secs(15)).await;
+    // What is restored by itself after the first one shows nowhere but to
+    // the test: it is recorded as done before the app stops.
+    let since = std::time::Instant::now();
+    while !dirac_core::test_hooks::backup_restored(&me, &newest) {
+        assert!(
+            since.elapsed() < std::time::Duration::from_secs(60),
+            "the newest backup was not restored"
+        );
+        second.pump(std::time::Duration::from_millis(200)).await;
+    }
+    // Counted from here: a restore fetches its version once more when the
+    // backup grew meanwhile, as this device's own keys may make a new one.
+    let fetched = gate.whole_backup_asked().len();
 
     // Neither is restored again after a restart.
     drop(second);
@@ -3487,7 +3497,7 @@ async fn each_key_backup_is_restored_once_by_itself() {
     drop(second_backend);
     let (second_backend, second) = restart(&second_dir, &me).await;
     tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-    assert_eq!(gate.whole_backup_asked().len(), 4, "restored again");
+    assert_eq!(gate.whole_backup_asked().len(), fetched, "restored again");
 
     drop(second);
     second_backend.shutdown().await;

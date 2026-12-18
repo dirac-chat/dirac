@@ -101,3 +101,25 @@ pub(crate) fn waiting_for_unread_count(room_id: &RoomId) -> bool {
 pub(crate) async fn unread_record_written(room_id: &RoomId, messages: u32, mentions: u32) {
     reached(Point::AfterUnreadCount(messages, mentions), room_id).await;
 }
+
+/// The key backups restored in full, by account and version, as each
+/// restore is recorded: what the automatic restore does after the first
+/// shows nowhere else.
+static RESTORED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Whether a restore of the key backup `version` of `user_id` was recorded
+/// as done.
+pub fn backup_restored(user_id: &str, version: &str) -> bool {
+    RESTORED
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(user, restored)| user == user_id && restored == version)
+}
+
+pub(crate) fn note_backup_restored(user_id: &str, version: &str) {
+    RESTORED
+        .lock()
+        .unwrap()
+        .push((user_id.to_owned(), version.to_owned()));
+}

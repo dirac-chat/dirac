@@ -1093,6 +1093,10 @@ impl Active {
             .set_custom_value(BACKUP_RESTORED, restore.version.clone().into_bytes())
             .await
             .context("recording the restored key backup")?;
+        #[cfg(feature = "test-hooks")]
+        if let Some(user_id) = self.client.user_id() {
+            crate::test_hooks::note_backup_restored(user_id.as_str(), &restore.version);
+        }
         Ok(())
     }
 
