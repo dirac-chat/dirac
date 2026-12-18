@@ -81,6 +81,14 @@ export const AuthFooter = style({
 });
 
 [AuthContent, AddAccountContent].forEach((area) => {
+  // The fields stand out from the page by a light fill, not a bright line.
+  const field = `${area} div:has(> input[id^="auth-"])`;
+  globalStyle(field, {
+    backgroundColor: 'color-mix(in srgb, currentColor 5%, transparent)',
+  });
+  globalStyle(`${field} button:not(:hover):not(:active):not(:focus-visible)`, {
+    backgroundColor: 'transparent',
+  });
   globalStyle(`${area} button[type="submit"]`, { scrollMarginBottom: config.space.S400 });
   globalStyle(`${area} a:focus-visible`, {
     outline: `2px solid ${color.Other.FocusRing}`,
