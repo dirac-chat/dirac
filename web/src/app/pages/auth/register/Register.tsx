@@ -7,6 +7,7 @@ import { useAppBackend } from '../../../components/BackendLoader';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { PasswordRegisterForm } from './PasswordRegisterForm';
 
+import { OrDivider } from '../OrDivider';
 import { SSOLogin } from '../SSOLogin';
 import { BrowserSSOLogin } from '../login/BrowserSSOLogin';
 import { providerIconUrl } from '../login/Login';
@@ -106,6 +107,10 @@ export function Register() {
             defaultRegisterToken={registerSearchParams.token}
           />
         ))}
+      {open &&
+        supportedFlows.length > 0 &&
+        sso &&
+        (backend.capabilities.includes('ssoLoopback') || !desktopTabHost()) && <OrDivider />}
       {sso && backend.capabilities.includes('ssoLoopback') && (
         <BrowserSSOLogin
           providers={sso.providers.length > 0 ? sso.providers : undefined}

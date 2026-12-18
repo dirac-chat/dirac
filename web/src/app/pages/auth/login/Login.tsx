@@ -5,6 +5,7 @@ import { useAuthServer } from '../../../hooks/useAuthServer';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { PasswordLoginForm } from './PasswordLoginForm';
+import { OrDivider } from '../OrDivider';
 import { SSOLogin } from '../SSOLogin';
 import { LoginTokenError, TokenLogin } from './TokenLogin';
 import { BrowserSSOLogin } from './BrowserSSOLogin';
@@ -89,6 +90,9 @@ export function Login() {
           defaultEmail={loginSearchParams.email}
         />
       )}
+      {info.passwordLogin &&
+        info.sso &&
+        (backend.capabilities.includes('ssoLoopback') || !desktopTabHost()) && <OrDivider />}
       {info.sso && backend.capabilities.includes('ssoLoopback') && (
         <BrowserSSOLogin
           providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}

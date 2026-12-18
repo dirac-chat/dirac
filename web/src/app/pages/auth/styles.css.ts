@@ -7,7 +7,7 @@ export const AuthLayout = style({
   display: 'grid',
   gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.4fr)',
   gridTemplateRows: '1fr auto 1fr',
-  gridTemplateAreas: '". ." "brand content" "footer footer"',
+  gridTemplateAreas: '". ." "brand content" "footer ."',
   columnGap: toRem(64),
   minHeight: '100%',
   width: '100%',
