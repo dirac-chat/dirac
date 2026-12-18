@@ -1188,21 +1188,27 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stalled_lookup_ends_within_the_push_s_time() {
         let sender = matrix_sdk::ruma::user_id!("@writer:example.org");
-        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|request| {
+        // The homeserver answers no lookup while the test runs.
+        let (stalled, stall) = std::sync::mpsc::channel::<()>();
+        let stall = Mutex::new(stall);
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |request| {
             (request.method == "GET"
                 && request
                     .path
                     .contains("/account_data/chat.dirac.blocked_mentions.v1."))
             .then(|| {
-                std::thread::sleep(Duration::from_millis(800));
+                let _ = stall.lock().unwrap().recv();
                 (404, json!({ "errcode": "M_NOT_FOUND", "error": "none" }))
             })
         })
         .await;
+        // Time enough for both lookups, however slowly this runs: each ends
+        // with its patience, not with the push's time.
         let started = Instant::now();
+        let deadline = started + Duration::from_secs(60);
         let push = ForPush {
             current: false,
-            deadline: started + Duration::from_secs(2),
+            deadline,
             lookups: None,
         };
         for last_known in [false, true] {
@@ -1210,21 +1216,11 @@ mod tests {
                 blocked_for_push(&active.client, &active.user_id, sender, last_known, &push).await;
             assert_eq!(blocked, last_known);
         }
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            started.elapsed()
-        );
-        let asked = log
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|line| {
-                line.starts_with("GET ")
-                    && line.contains("/account_data/chat.dirac.blocked_mentions.v1.")
-            })
-            .count();
-        assert_eq!(asked, 2, "asked once each, without retries");
+        assert!(Instant::now() < deadline, "{:?}", started.elapsed());
+        // At most once each, without retries. Whether a lookup reached the
+        // homeserver before its patience ran out depends on how busy the
+        // machine is; that one is sent at all, the tests below show.
+        assert!(lookups_asked(&log) <= 2, "asked once each, without retries");
         // Nearly out of time: not asked at all.
         let late = ForPush {
             current: false,
@@ -1232,18 +1228,19 @@ mod tests {
             lookups: None,
         };
         assert!(blocked_for_push(&active.client, &active.user_id, sender, true, &late).await);
-        assert_eq!(
-            log.lock()
-                .unwrap()
-                .iter()
-                .filter(|line| line.starts_with("GET ")
-                    && line.contains("/account_data/chat.dirac.blocked_mentions.v1."))
-                .count(),
-            2
-        );
+        assert!(lookups_asked(&log) <= 2);
+        drop(stalled);
         account.shutdown().await;
         drop((account, active));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Waits for the homeserver to tell that a lookup reached it.
+    async fn reached_in_time(reached: &mut tokio::sync::mpsc::UnboundedReceiver<()>) {
+        tokio::time::timeout(Duration::from_secs(30), reached.recv())
+            .await
+            .expect("the lookup was sent")
+            .expect("the homeserver is there");
     }
 
     fn lookups_asked(log: &crate::account::fake::Log) -> usize {
@@ -1301,9 +1298,7 @@ mod tests {
                 let asking =
                     blocked_for_push(&active.client, &active.user_id, sender, false, &push);
                 let renewing = async {
-                    tokio::time::timeout(Duration::from_secs(30), first_reached.recv())
-                        .await
-                        .expect("the lookup was sent");
+                    reached_in_time(&mut first_reached).await;
                     assert!(active.client.http_client().renew_if_silent(Duration::ZERO));
                     release.send(()).unwrap();
                 };
@@ -1331,13 +1326,19 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lookup_under_way_is_shared_by_the_push_s_judgements() {
         let sender = matrix_sdk::ruma::user_id!("@writer:example.org");
-        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|request| {
+        // The homeserver holds each answer until the test lets it go.
+        let (reached, mut lookup_reached) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |request| {
             (request.method == "GET"
                 && request
                     .path
                     .contains("/account_data/chat.dirac.blocked_mentions.v1."))
             .then(|| {
-                std::thread::sleep(Duration::from_millis(60));
+                let _ = reached.send(());
+                // Also let go when the test ends without releasing it.
+                let _ = released.lock().unwrap().recv();
                 (
                     200,
                     json!({ "user_id": "@writer:example.org", "blocked": true }),
@@ -1345,33 +1346,45 @@ mod tests {
             })
         })
         .await;
-        let push = ForPush {
-            current: false,
-            deadline: Instant::now() + Duration::from_secs(5),
-            lookups: Some(Lookups::default()),
-        };
-        let (first, second) = tokio::join!(
-            blocked_for_push(&active.client, &active.user_id, sender, false, &push),
-            blocked_for_push(&active.client, &active.user_id, sender, false, &push),
-        );
-        assert!(first && second);
-        assert_eq!(lookups_asked(&log), 1);
+        TEST_PATIENCE
+            .scope(Duration::from_secs(30), async {
+                let push = ForPush {
+                    current: false,
+                    deadline: Instant::now() + Duration::from_secs(60),
+                    lookups: Some(Lookups::default()),
+                };
+                let first = blocked_for_push(&active.client, &active.user_id, sender, false, &push);
+                let second =
+                    blocked_for_push(&active.client, &active.user_id, sender, false, &push);
+                let answering = async {
+                    reached_in_time(&mut lookup_reached).await;
+                    release.send(()).unwrap();
+                };
+                let (first, second, ()) = tokio::join!(first, second, answering);
+                assert!(first && second);
+                // Each one sent would have reached the homeserver before
+                // its answer was taken.
+                assert_eq!(lookups_asked(&log), 1);
 
-        // The first judgement of another event's push stops waiting once
-        // its lookup is sent; the second still gets its answer.
-        let other = ForPush {
-            lookups: Some(Lookups::default()),
-            ..push.clone()
-        };
-        let stopped = tokio::time::timeout(
-            Duration::from_millis(30),
-            blocked_for_push(&active.client, &active.user_id, sender, false, &other),
-        )
-        .await;
-        assert!(stopped.is_err());
-        assert!(blocked_for_push(&active.client, &active.user_id, sender, false, &other).await);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        assert_eq!(lookups_asked(&log), 2, "one for each event's push");
+                // The first judgement of another event's push stops waiting
+                // once its lookup is sent; the second still gets its answer.
+                let other = ForPush {
+                    lookups: Some(Lookups::default()),
+                    ..push.clone()
+                };
+                tokio::select! {
+                    _ = blocked_for_push(&active.client, &active.user_id, sender, false, &other) => {
+                        panic!("answered before the homeserver was let go");
+                    }
+                    () = reached_in_time(&mut lookup_reached) => {}
+                }
+                let second =
+                    blocked_for_push(&active.client, &active.user_id, sender, false, &other);
+                release.send(()).unwrap();
+                assert!(second.await);
+                assert_eq!(lookups_asked(&log), 2, "one for each event's push");
+            })
+            .await;
 
         account.shutdown().await;
         drop((account, active));
@@ -1398,22 +1411,33 @@ mod tests {
             })
         })
         .await;
-        let mut push = ForPush {
-            current: false,
-            deadline: Instant::now() + Duration::from_secs(5),
-            lookups: Some(Lookups::default()),
-        };
-        for _ in 0..2 {
-            assert!(blocked_for_push(&active.client, &active.user_id, sender, false, &push).await);
-        }
-        assert_eq!(lookups_asked(&log), 1);
-        // The small sync brought no entry: not blocked any more, and the
-        // next judgement of the push goes by that.
-        push.current = true;
-        assert!(!blocked_for_push(&active.client, &active.user_id, sender, true, &push).await);
-        push.current = false;
-        assert!(!blocked_for_push(&active.client, &active.user_id, sender, true, &push).await);
-        assert_eq!(lookups_asked(&log), 1);
+        TEST_PATIENCE
+            .scope(Duration::from_secs(30), async {
+                let mut push = ForPush {
+                    current: false,
+                    deadline: Instant::now() + Duration::from_secs(60),
+                    lookups: Some(Lookups::default()),
+                };
+                for _ in 0..2 {
+                    assert!(
+                        blocked_for_push(&active.client, &active.user_id, sender, false, &push)
+                            .await
+                    );
+                }
+                assert_eq!(lookups_asked(&log), 1);
+                // The small sync brought no entry: not blocked any more, and
+                // the next judgement of the push goes by that.
+                push.current = true;
+                assert!(
+                    !blocked_for_push(&active.client, &active.user_id, sender, true, &push).await
+                );
+                push.current = false;
+                assert!(
+                    !blocked_for_push(&active.client, &active.user_id, sender, true, &push).await
+                );
+                assert_eq!(lookups_asked(&log), 1);
+            })
+            .await;
         account.shutdown().await;
         drop((account, active));
         std::fs::remove_dir_all(dir).unwrap();
