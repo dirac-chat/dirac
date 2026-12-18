@@ -502,6 +502,13 @@ pub async fn notification_permission(
     webview: tauri::Webview,
 ) -> Result<&'static str, String> {
     from_main_window(&webview)?;
+    notifications_permitted(&app).await
+}
+
+/// Whether the system lets the app show its notifications, as Settings shows
+/// it in the app's window and in its browser tabs.
+#[cfg_attr(not(windows), allow(unused_variables))]
+async fn notifications_permitted(app: &AppHandle) -> Result<&'static str, String> {
     #[cfg(target_os = "macos")]
     {
         crate::mac_notifications::permission()
@@ -572,6 +579,87 @@ pub fn set_unread_badge(app: AppHandle, unread: bool, ping: u32) -> Result<(), S
     apply_unread_badge(&app, unread, ping).map_err(|err| err.to_string())
 }
 
+/// Has the app answer its browser tabs' Settings as it answers its window's
+/// (`dirac_host_tauri::browser::tab_command`): a tab is one more window of
+/// the app, so each command here is the window's own, with the same
+/// arguments and answer. Notifications are the app's, and a tab changes them
+/// through the settings it shares with the window, which then tells the app.
+fn answer_tabs(app: &AppHandle) {
+    use dirac_host_tauri::browser::tab_command;
+    use serde_json::{to_value, Value};
+
+    fn argument<T: serde::de::DeserializeOwned>(arguments: &Value, name: &str) -> Result<T, String> {
+        serde_json::from_value(arguments.get(name).cloned().unwrap_or(Value::Null))
+            .map_err(|err| format!("{name}: {err}"))
+    }
+    fn answer<T: Serialize>(value: T) -> Result<Value, String> {
+        to_value(value).map_err(|err| err.to_string())
+    }
+
+    tab_command(app, "get_desktop_settings", |app, _| async move {
+        answer(get_desktop_settings(app.state()))
+    });
+    tab_command(app, "set_close_to_tray_enabled", |app, arguments| async move {
+        let enabled = argument(&arguments, "enabled")?;
+        answer(set_close_to_tray_enabled(app.clone(), app.state(), enabled)?)
+    });
+    tab_command(app, "set_proxy_url", |app, arguments| async move {
+        let url = argument(&arguments, "url")?;
+        answer(set_proxy_url(app.clone(), app.state(), url)?)
+    });
+    tab_command(app, "set_calls_disabled", |app, arguments| async move {
+        let disabled = argument(&arguments, "disabled")?;
+        answer(set_calls_disabled(app.clone(), app.state(), disabled)?)
+    });
+    tab_command(app, "restart_app", |app, _| async move {
+        // Asking may show a question and wait for it: on the main thread.
+        let asking = app.clone();
+        app.run_on_main_thread(move || restart_app(asking))
+            .map_err(|err| err.to_string())?;
+        Ok(Value::Null)
+    });
+    tab_command(app, "browser_tabs_status", |app, _| async move {
+        answer(browser_tabs_status(app))
+    });
+    tab_command(app, "browser_tabs_open", |app, arguments| async move {
+        let https = argument(&arguments, "https")?;
+        answer(browser_tabs_open(app, https).await?)
+    });
+    tab_command(app, "browser_tabs_use_https", |app, _| async move {
+        answer(browser_tabs_use_https(app).await?)
+    });
+    tab_command(app, "browser_tabs_set_enabled", |app, arguments| async move {
+        let enabled = argument(&arguments, "enabled")?;
+        answer(browser_tabs_set_enabled(app, enabled).await?)
+    });
+    tab_command(app, "plugin:app|version", |app, _| async move {
+        answer(app.package_info().version.to_string())
+    });
+    // The app's private window, which uses its proxy: a tab opens it on this
+    // computer as the window does.
+    tab_command(app, "sso_in_app", |app, arguments| async move {
+        let url = argument(&arguments, "url")?;
+        let back = argument(&arguments, "back")?;
+        answer(sso_in_app(app, url, back).await?)
+    });
+    tab_command(app, "page_in_app", |app, arguments| async move {
+        let url = argument(&arguments, "url")?;
+        answer(page_in_app(app, url).await?)
+    });
+    tab_command(app, "notification_permission", |app, _| async move {
+        answer(notifications_permitted(&app).await?)
+    });
+    tab_command(app, "updates_item", |app, _| async move {
+        answer(updates::updates_item(app))
+    });
+    tab_command(app, "updates_choose", |app, _| async move {
+        let choosing = app.clone();
+        app.run_on_main_thread(move || updates::updates_choose(choosing))
+            .map_err(|err| err.to_string())?;
+        Ok(Value::Null)
+    });
+}
+
 pub fn setup(app: &mut App) -> tauri::Result<()> {
     let app_handle = app.handle().clone();
     let settings = load_settings(&app_handle)?;
@@ -607,6 +695,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
         launch_proxy_url,
         proxy_supported: webview_proxy_supported(),
     });
+    answer_tabs(&app_handle);
 
     if let Err(err) = update_tray_toggle_visibility_label(&app_handle, true) {
         eprintln!("failed to set initial tray label: {err}");

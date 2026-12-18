@@ -61,7 +61,7 @@ use std::{
 use dirac_core::{Backend, Connection, host::native::DirHost, protocol::Down};
 use dirac_protocol::{Up, media::FileRef};
 use tauri::{
-    AppHandle, Manager, RunEvent, Runtime, State, WindowEvent,
+    AppHandle, Emitter, Manager, RunEvent, Runtime, State, WindowEvent,
     ipc::{Channel, InvokeBody, Request},
     plugin::{Builder, TauriPlugin},
 };
@@ -183,6 +183,8 @@ struct HostState {
     /// with the switch on, by the label of its webview: the one account and
     /// connection whose access token the window may copy.
     developer_tools: Mutex<HashMap<String, (u64, String)>>,
+    /// The same for the browser tabs, by each browser's session with the app.
+    tab_developer_tools: Mutex<HashMap<String, String>>,
     /// Files that are still arriving, by the ID they will have.
     partial: Mutex<HashMap<String, Partial>>,
     /// The window connection that staged each file the host holds, which
@@ -198,7 +200,7 @@ struct HostState {
 impl HostState {
     /// The backend, started on first use. A start that failed is tried
     /// again by the next caller.
-    async fn backend(&self) -> Result<Backend, String> {
+    pub(crate) async fn backend(&self) -> Result<Backend, String> {
         self.process.backend().await
     }
 
@@ -309,6 +311,28 @@ impl HostState {
         let number = self.owner(label)?.connection;
         match self.developer_tools.lock().unwrap().get(label) {
             Some((shown, shown_account)) if *shown == number && shown_account == account => Ok(()),
+            _ => Err("Developer Tools is not open for this account".to_owned()),
+        }
+    }
+
+    /// As [`Self::show_developer_tools`], for a browser tab, by its browser's
+    /// session with the app.
+    pub(crate) fn show_developer_tools_in_tab(&self, session: &str, account: Option<String>) {
+        let mut shown = self.tab_developer_tools.lock().unwrap();
+        match account {
+            Some(account) => shown.insert(session.to_owned(), account),
+            None => shown.remove(session),
+        };
+    }
+
+    /// As [`Self::may_copy_access_token`], for a browser tab.
+    pub(crate) fn may_copy_access_token_in_tab(
+        &self,
+        session: &str,
+        account: &str,
+    ) -> Result<(), String> {
+        match self.tab_developer_tools.lock().unwrap().get(session) {
+            Some(shown) if shown == account => Ok(()),
             _ => Err("Developer Tools is not open for this account".to_owned()),
         }
     }
@@ -460,6 +484,7 @@ impl HostState {
             connections: Mutex::new(HashMap::new()),
             next_connection: AtomicU64::new(1),
             developer_tools: Mutex::new(HashMap::new()),
+            tab_developer_tools: Mutex::new(HashMap::new()),
             partial: Mutex::new(HashMap::new()),
             staged: Mutex::new(HashMap::new()),
             media,
@@ -778,12 +803,18 @@ async fn set_aside_unreadable_data(state: State<'_, HostState>) -> Result<String
         .map(|folder| folder.display().to_string())
 }
 
+/// What the event that tells every page of the app (its window and its
+/// browser tabs) that what the pages keep has changed is called: its
+/// payload is the writer's own name for itself (`from`), `clear` and the
+/// `changes`, so that every other page takes them as a browser's other tabs
+/// take another tab's.
+pub const PAGE_STORAGE_CHANGED: &str = "page-storage-changed";
+
 /// Everything the page keeps between starts (`Process::page_storage`), or
 /// None where the page keeps it in the webview. Fails as the backend's start
 /// does when the data cannot be opened.
-#[tauri::command]
-async fn page_storage_load(
-    state: State<'_, HostState>,
+pub(crate) async fn load_page_storage(
+    state: &HostState,
 ) -> Result<Option<Vec<(String, String)>>, String> {
     let Some(storage) = state.process.page_storage().await? else {
         return Ok(None);
@@ -794,27 +825,56 @@ async fn page_storage_load(
         .map(Some)
 }
 
-/// Applies the page's changes to what it keeps: every item removed first
-/// when `clear`, then `changes` in order (a value of None removes an item).
 #[tauri::command]
-async fn page_storage_write(
+async fn page_storage_load(
     state: State<'_, HostState>,
+) -> Result<Option<Vec<(String, String)>>, String> {
+    load_page_storage(&state).await
+}
+
+/// Applies a page's changes to what the pages keep: every item removed
+/// first when `clear`, then `changes` in order (a value of None removes an
+/// item); then tells every page ([`PAGE_STORAGE_CHANGED`]).
+pub(crate) async fn write_page_storage<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &HostState,
     clear: bool,
     changes: Vec<dirac_core::page_storage::Change>,
+    from: Option<String>,
 ) -> Result<(), String> {
     let Some(storage) = state.process.page_storage().await? else {
         return Err("the page keeps its storage in the webview".to_owned());
     };
     let root = state.process.root().to_owned();
     let writing = webview_storage::PAGE_WRITES.start();
+    let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _writing = writing;
+        // Every page hears the writes in the order they were made, so that
+        // each ends with what the storage holds.
+        static ORDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _order = ORDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         storage.write(clear, &changes)?;
         webview_storage::note_moved(&root, &webview_storage::LOCAL_STORAGE);
-        Ok(())
+        let _ = app.emit(
+            PAGE_STORAGE_CHANGED,
+            serde_json::json!({ "from": from, "clear": clear, "changes": changes }),
+        );
+        Ok::<_, String>(())
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn page_storage_write<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, HostState>,
+    clear: bool,
+    changes: Vec<dirac_core::page_storage::Change>,
+    from: Option<String>,
+) -> Result<(), String> {
+    write_page_storage(&app, &state, clear, changes, from).await
 }
 
 /// Runs `work` on what the page is sending (`Process::page_journal`). The
@@ -937,9 +997,18 @@ async fn copy_access_token<R: Runtime>(
 ) -> Result<(), String> {
     let backend = state.backend().await?;
     state.may_copy_access_token(webview.label(), &account)?;
-    let app = webview.app_handle();
+    copy_token(webview.app_handle(), &backend, &account)
+}
+
+/// Has the backend copy `account`'s access token to the system clipboard,
+/// for the window or a browser tab: the page is never given it.
+pub(crate) fn copy_token<R: Runtime>(
+    app: &AppHandle<R>,
+    backend: &Backend,
+    account: &str,
+) -> Result<(), String> {
     backend
-        .copy_access_token(&account, |token| {
+        .copy_access_token(account, |token| {
             #[cfg(target_os = "android")]
             let copied = app
                 .state::<documents::Documents<R>>()
@@ -1464,6 +1533,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 app.manage(browser::Browser::new(
                     &app.path().app_data_dir()?,
                 ));
+                browser::bridge(app);
                 browser::resume(app);
             }
             // Writes a document the Save dialog picked (`save.rs`).

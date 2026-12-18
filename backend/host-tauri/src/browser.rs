@@ -40,13 +40,14 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use dirac_host_server::{
     Server,
+    app::{AppBridge, Caller, Command},
     https::{self, Certificate, Offer},
     serve_tabs,
     tabs::Tabs,
     web::Assets,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri::{AppHandle, Emitter, Listener, Manager, Runtime};
 
 use crate::{
     HostState,
@@ -701,7 +702,14 @@ async fn listen<R: Runtime>(app: &AppHandle<R>, dir: &Path, port: u16) -> std::i
         .backend()
         .await
         .map_err(|e| std::io::Error::other(format!("the backend did not start: {e}")))?;
-    let server = Server::for_tabs(backend, state.host.clone(), dir, port, assets(app))
+    let server = Server::for_tabs_of(
+        backend,
+        state.host.clone(),
+        dir,
+        port,
+        assets(app),
+        tab_bridge(app),
+    )
         .map_err(std::io::Error::other)?;
     #[cfg(target_os = "linux")]
     if let Some(tabs) = server.tabs() {
@@ -962,6 +970,120 @@ pub async fn set_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Resul
     set_status(app, |status| *status = BrowserTabsStatus::default());
     tracing::info!("the browser tabs were turned off");
     Ok(())
+}
+
+
+/// The app's commands and notices for its browser tabs, which every part of
+/// the app adds to (`dirac_host_server::app`): a tab asks the app what its
+/// window asks, and hears what the window hears.
+pub struct TabBridge(Arc<AppBridge>);
+
+impl Default for TabBridge {
+    fn default() -> Self {
+        Self(Arc::new(AppBridge::default()))
+    }
+}
+
+/// The bridge of `app`'s tabs.
+pub fn tab_bridge<R: Runtime>(app: &AppHandle<R>) -> Arc<AppBridge> {
+    app.state::<TabBridge>().0.clone()
+}
+
+/// Answers the tabs' `name` with `run`, given the app and the command's
+/// arguments, as the window's command of that name is answered.
+pub fn tab_command<R, F, Fut>(app: &AppHandle<R>, name: &str, run: F)
+where
+    R: Runtime,
+    F: Fn(AppHandle<R>, serde_json::Value) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+{
+    tab_command_of(app, name, move |app, _, arguments| run(app, arguments));
+}
+
+/// As [`tab_command`], for a command that answers each browser for itself,
+/// as the window's is answered for the window alone: `run` is also given
+/// the browser's session with the app.
+pub fn tab_command_of<R, F, Fut>(app: &AppHandle<R>, name: &str, run: F)
+where
+    R: Runtime,
+    F: Fn(AppHandle<R>, String, serde_json::Value) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<serde_json::Value, String>> + Send + 'static,
+{
+    let handle = app.clone();
+    let command: Command = Arc::new(move |caller: Caller, arguments| {
+        Box::pin(run(handle.clone(), caller.session, arguments))
+    });
+    tab_bridge(app).command(name, command);
+}
+
+/// The app's events that its tabs hear too, as the window does.
+pub const TAB_EVENTS: &[&str] = &[
+    crate::PAGE_STORAGE_CHANGED,
+    "desktop-settings-changed",
+    "updates-changed",
+    "update-installing",
+    "browser-tabs-changed",
+];
+
+/// Has the tabs hear the app's events (`TAB_EVENTS`), and answers them what
+/// the page keeps between starts, as the window has it.
+pub fn bridge<R: Runtime>(app: &AppHandle<R>) {
+    app.manage(TabBridge::default());
+    let bridge = tab_bridge(app);
+    for event in TAB_EVENTS {
+        let bridge = bridge.clone();
+        app.listen_any(*event, move |heard| {
+            let payload = serde_json::from_str(heard.payload()).unwrap_or(serde_json::Value::Null);
+            bridge.notice(event, payload);
+        });
+    }
+    tab_command(app, "plugin:dirac-host-tauri|page_storage_load", |app, _| async move {
+        let state = app.state::<HostState>();
+        let loaded = crate::load_page_storage(&state).await?;
+        serde_json::to_value(loaded).map_err(|e| e.to_string())
+    });
+    tab_command(app, "plugin:dirac-host-tauri|page_storage_write", |app, arguments| async move {
+        #[derive(Deserialize)]
+        struct Write {
+            clear: bool,
+            changes: Vec<dirac_core::page_storage::Change>,
+            from: Option<String>,
+        }
+        let write: Write = serde_json::from_value(arguments).map_err(|e| e.to_string())?;
+        let state = app.state::<HostState>();
+        crate::write_page_storage(&app, &state, write.clear, write.changes, write.from).await?;
+        Ok(serde_json::Value::Null)
+    });
+    tab_command_of(
+        app,
+        "plugin:dirac-host-tauri|show_developer_tools",
+        |app, session, arguments| async move {
+            let account: Option<String> =
+                serde_json::from_value(arguments.get("account").cloned().unwrap_or_default())
+                    .map_err(|e| e.to_string())?;
+            app.state::<HostState>()
+                .show_developer_tools_in_tab(&session, account);
+            Ok(serde_json::Value::Null)
+        },
+    );
+    tab_command_of(
+        app,
+        "plugin:dirac-host-tauri|copy_access_token",
+        |app, session, arguments| async move {
+            let account: String =
+                serde_json::from_value(arguments.get("account").cloned().unwrap_or_default())
+                    .map_err(|e| e.to_string())?;
+            let state = app.state::<HostState>();
+            let backend = state.backend().await?;
+            state.may_copy_access_token_in_tab(&session, &account)?;
+            crate::copy_token(&app, &backend, &account)?;
+            Ok(serde_json::Value::Null)
+        },
+    );
+    tab_command(app, "plugin:dirac-host-tauri|store_encryption", |app, _| async move {
+        serde_json::to_value(app.state::<HostState>().process.encryption())
+            .map_err(|e| e.to_string())
+    });
 }
 
 #[cfg(test)]

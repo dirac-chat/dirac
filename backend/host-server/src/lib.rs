@@ -24,6 +24,7 @@
 //! ([`Server::for_tabs`], [`tabs`]): on loopback alone, with a one-time
 //! token from the app in place of the secret.
 
+pub mod app;
 pub mod auth;
 pub mod config;
 pub mod https;
@@ -69,7 +70,7 @@ pub enum Mode {
     Server,
     /// The desktop app's browser tabs: loopback alone, let in by a
     /// one-time token from the app.
-    Tabs(Box<tabs::Tabs>),
+    Tabs(Box<tabs::Tabs>, Arc<app::AppBridge>),
 }
 
 pub struct Server {
@@ -285,6 +286,19 @@ impl Server {
         port: u16,
         assets: web::Assets,
     ) -> Result<Arc<Self>, String> {
+        Self::for_tabs_of(backend, host, dir, port, assets, Default::default())
+    }
+
+    /// [`Server::for_tabs`], with the app's commands and notices for its
+    /// tabs in `bridge` ([`app::AppBridge`]).
+    pub fn for_tabs_of(
+        backend: Backend,
+        host: Arc<DirHost>,
+        dir: &std::path::Path,
+        port: u16,
+        assets: web::Assets,
+        bridge: Arc<app::AppBridge>,
+    ) -> Result<Arc<Self>, String> {
         prepare_private(dir).map_err(|e| format!("could not make {}: {e}", dir.display()))?;
         // The secret is never asked for: it only ties the sessions to this
         // folder, and a new one (turning the tabs off and on) ends them.
@@ -325,7 +339,7 @@ impl Server {
                 host,
                 auth,
                 config,
-                Mode::Tabs(Box::new(tabs::Tabs::new(name, port))),
+                Mode::Tabs(Box::new(tabs::Tabs::new(name, port)), bridge),
                 web,
                 stage,
             )
@@ -361,7 +375,16 @@ impl Server {
     /// The browser tabs' state, when this serves the desktop app's tabs.
     pub fn tabs(&self) -> Option<&tabs::Tabs> {
         match &self.mode {
-            Mode::Tabs(tabs) => Some(tabs),
+            Mode::Tabs(tabs, _) => Some(tabs),
+            Mode::Server => None,
+        }
+    }
+
+    /// The desktop app's commands and notices for its tabs; none on a
+    /// Dirac server, which has no app.
+    pub fn app_bridge(&self) -> Option<&Arc<app::AppBridge>> {
+        match &self.mode {
+            Mode::Tabs(_, bridge) => Some(bridge),
             Mode::Server => None,
         }
     }
@@ -379,6 +402,8 @@ impl Server {
             .route("/_dirac/relay", any(relay::route))
             .route("/_dirac/relay/socket", any(relay::socket))
             .route("/_dirac/move", post(page::depart))
+            .route("/_dirac/app/notices", get(app::notices))
+            .route("/_dirac/app/{name}", post(app::command))
             .route(page::OPENING_PATH, get(page::opening))
             .route(page::TABS_SCRIPT_PATH, get(page::tabs_script))
             .route(relay::FRAME_SCRIPT_PATH, get(relay::frame_script))
@@ -531,26 +556,26 @@ async fn transport(
         );
     }
     request.extensions_mut().insert(reached);
-    // Over HTTP, the desktop app's tabs also ask for their HTTPS.
-    let secure = server
-        .tabs()
-        .filter(|_| !reached.https)
-        .and_then(tabs::Tabs::secure_origin);
-    let policy = web::own_origin_policy(
+    let host = if server.tabs().is_some() {
+        web::Host::DesktopTab
+    } else {
+        web::Host::Server
+    };
+    let policy = web::call_frame_policy(
+        host,
         server.origin(&reached, request.headers()).as_deref(),
-        secure.as_deref(),
         request.uri().path(),
         server.call_frame,
     );
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
-    headers.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    for (name, value) in web::host_headers(host) {
+        headers.insert(name, value);
+    }
     // Beside the web client's own policy, which the browser holds too.
-    if let Ok(policy) = HeaderValue::from_str(&policy) {
+    if let Some(policy) = policy.and_then(|policy| HeaderValue::from_str(&policy).ok()) {
         headers.append(header::CONTENT_SECURITY_POLICY, policy);
     }
-    // Not even the names in a page's links are looked up ahead.
-    headers.insert("x-dns-prefetch-control", HeaderValue::from_static("off"));
     // No Strict-Transport-Security: it holds for every port of the host's
     // name, and a server for one person often shares its machine with
     // services on plain HTTP. The proxy in front may add it.
