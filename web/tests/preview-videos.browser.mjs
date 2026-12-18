@@ -184,12 +184,23 @@ try {
   };
   // The homeserver, behind a front that answers its link previews.
   let frontUrl = '';
+  // A page of the web client asks it from its own origin, as it asks a
+  // homeserver: what the front answers itself allows that, as Synapse does.
+  const cors = {
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'access-control-allow-headers': 'Authorization, Content-Type',
+  };
   const front = http.createServer(async (incoming, outgoing) => {
     const path = incoming.url ?? '/';
     if (/\/preview_url(\?|$)/.test(path.split('?')[0])) {
+      if (incoming.method === 'OPTIONS') {
+        outgoing.writeHead(204, cors).end();
+        return;
+      }
       const named = new URL(path, 'http://front').searchParams.get('url') ?? '';
       const answer = previews[named];
-      outgoing.writeHead(answer ? 200 : 404, { 'content-type': 'application/json' });
+      outgoing.writeHead(answer ? 200 : 404, { 'content-type': 'application/json', ...cors });
       outgoing.end(JSON.stringify(answer ?? { errcode: 'M_NOT_FOUND', error: 'no preview' }));
       return;
     }
@@ -199,7 +210,7 @@ try {
       if (reply?.ok) {
         const found = await reply.json();
         found['m.homeserver'] = { base_url: frontUrl };
-        outgoing.writeHead(200, { 'content-type': 'application/json' });
+        outgoing.writeHead(200, { 'content-type': 'application/json', ...cors });
         outgoing.end(JSON.stringify(found));
         return;
       }

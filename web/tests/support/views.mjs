@@ -192,10 +192,44 @@ export const openView = async (
       base = `http://127.0.0.1:${port}`;
     }
     await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
+    // The form takes input once the homeserver shown is found.
+    await page
+      .waitForFunction(
+        (server) => {
+          const user = document.querySelector('input[name="usernameInput"]');
+          return (
+            !!user &&
+            !user.closest('fieldset:disabled, [inert]') &&
+            Array.from(document.querySelectorAll('input')).some((i) => i.value === server) &&
+            !document.body.innerText.includes('Looking for homeserver')
+          );
+        },
+        homeserver,
+        PATIENCE
+      )
+      .catch(async (error) => {
+        const inputs = await page.evaluate(() =>
+          Array.from(document.querySelectorAll('input')).map((i) => `${i.name}=${i.value}`)
+        );
+        console.error(
+          `at ${page.url()}, inputs ${inputs.join(' ')}:\n${(await page.innerText('body')).slice(
+            0,
+            600
+          )}`
+        );
+        throw error;
+      });
     await page.locator('input[name="usernameInput"]').fill(account.user, PATIENCE);
     await page.locator('input[name="passwordInput"]').fill(account.password);
     await page.getByRole('button', { name: 'Login', exact: true }).click();
-    await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
+    await page
+      .waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE)
+      .catch(async (error) => {
+        const shots = process.env.PREVIEW_VIDEOS_SCREENSHOTS;
+        if (shots) await page.screenshot({ path: `${shots}/sign-in-failed.png` });
+        console.error(`at ${page.url()}: ${(await page.innerText('body')).slice(0, 600)}`);
+        throw error;
+      });
     return { view, page, context, base, close, tail };
   } catch (error) {
     await close();
