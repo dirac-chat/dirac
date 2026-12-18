@@ -1087,6 +1087,14 @@ impl Active {
             }
         };
         let _guard = self.client.event_handler_drop_guard(handle);
+        // What this backend writes of the type, for any page of it (another
+        // window of the app, a browser tab): shown at once, as the page that
+        // wrote it shows it, until the sync brings the type again.
+        let mut written = self.account_data_written.subscribe();
+        let room = params
+            .room_id
+            .as_deref()
+            .and_then(|room_id| OwnedRoomId::try_from(room_id).ok());
 
         // The handler is in place first, so nothing that arrives meanwhile is
         // missed; the read below sees it anyway.
@@ -1094,15 +1102,36 @@ impl Active {
             self.first_sync().await;
         }
 
+        let mut echo: Option<Json> = None;
         let mut last = None;
         loop {
-            let content = self.account_data(&params).await?;
+            let stored = self.account_data(&params).await?;
+            // The store has caught up with the write.
+            if echo.is_some() && stored.as_ref() == echo.as_ref() {
+                echo = None;
+            }
+            let content = echo.clone().or(stored);
             if last.as_ref() != Some(&content) {
                 emitter.snap(&content);
                 last = Some(content);
             }
-            if changes.recv().await.is_none() {
-                return Ok(());
+            tokio::select! {
+                change = changes.recv() => {
+                    if change.is_none() {
+                        return Ok(());
+                    }
+                    // The sync brought the type: the store says it now.
+                    echo = None;
+                }
+                write = written.recv() => match write {
+                    Ok((written_room, event_type, content)) => {
+                        if written_room == room && event_type == params.event_type {
+                            echo = Some(content);
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return Ok(()),
+                },
             }
         }
     }
