@@ -49,7 +49,14 @@
 //!   outlives a notice: [`NOTICE_LIVES_MS`] after it was opened the room
 //!   shows nobody, with a complete snapshot, unless the homeserver spoke of
 //!   it first. Someone who still types is then shown again by their next
-//!   notice.
+//!   notice. The room list is vouched for in the same way for the first
+//!   [`NOTICE_LIVES_MS`] of the run ([`Typers::vouch_list`], [`ListStream`]):
+//!   its snapshot is partial, so the rows keep who they showed, and a room
+//!   the homeserver spoke of is said at once (who types there, or that
+//!   nobody does). Then a complete snapshot ends what was not confirmed.
+//!   Ending a room's vouch also ends it in the list. A lost sync and a change
+//!   to whom the account ignores end every vouch at once (the account's own
+//!   act takes a blocked user off the screen).
 
 use std::{
     collections::{HashMap, HashSet},
@@ -138,6 +145,8 @@ pub(crate) struct Typers {
     rooms: HashMap<String, RoomTypers>,
     /// The place the next newcomer takes.
     next_place: u64,
+    /// Until when the room list is only vouched for (see the module).
+    list_vouched_until: Option<u64>,
 }
 
 impl Typers {
@@ -216,9 +225,43 @@ impl Typers {
             });
     }
 
+    /// The room list's typing is vouched for from now on (see the module):
+    /// what it showed before this run stays until confirmed or until
+    /// [`NOTICE_LIVES_MS`] from now.
+    pub(crate) fn vouch_list(&mut self, now: u64) {
+        self.list_vouched_until = Some(now + NOTICE_LIVES_MS);
+    }
+
+    /// Ends every vouch, of the rooms and of the list, at once: they show
+    /// nobody but whom this run heard of. Whether anything changed.
+    pub(crate) fn unvouch(&mut self) -> bool {
+        let mut changed = self.list_vouched_until.take().is_some();
+        for room in self.rooms.values_mut() {
+            changed |= std::mem::take(&mut room.vouched);
+        }
+        changed
+    }
+
+    /// The rooms this run can say of, while the room list is vouched for;
+    /// `None` once it can say of every room.
+    pub(crate) fn list_heard(&self) -> Option<HashSet<String>> {
+        self.list_vouched_until?;
+        Some(
+            self.rooms
+                .iter()
+                .filter(|(_, room)| !room.vouched)
+                .map(|(room_id, _)| room_id.clone())
+                .collect(),
+        )
+    }
+
     /// Ends what has run its time at `now`. Whether anything shown changed.
     pub(crate) fn expire(&mut self, now: u64) -> bool {
         let mut changed = false;
+        if self.list_vouched_until.is_some_and(|until| until <= now) {
+            self.list_vouched_until = None;
+            changed = true;
+        }
         for room in self.rooms.values_mut() {
             if !room.pending() {
                 continue;
@@ -248,7 +291,7 @@ impl Typers {
     /// Whether anything shown changed. The rooms stay known: they show
     /// nobody.
     pub(crate) fn forget(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.list_vouched_until.take().is_some();
         for room in self.rooms.values_mut() {
             changed |= room.visible();
             room.typers.clear();
@@ -273,12 +316,13 @@ impl Typers {
                             BACKSTOP_MS
                         }])
             })
+            .chain(self.list_vouched_until)
             .min()
     }
 
     /// Whether anything is shown, or vouched for, anywhere.
     pub(crate) fn anyone(&self) -> bool {
-        self.rooms.values().any(RoomTypers::pending)
+        self.list_vouched_until.is_some() || self.rooms.values().any(RoomTypers::pending)
     }
 
     /// Who the room shows, in its order, or `None` while this run cannot
@@ -316,6 +360,105 @@ fn ordered(
         .into_iter()
         .map(|typer| typer.user_id.clone())
         .collect()
+}
+
+/// Who is typing in each room where anyone is, and the rooms this run can
+/// say of while the room list is vouched for ([`Typers::list_heard`]).
+pub(crate) type RoomList = (Vec<(String, Vec<String>)>, Option<HashSet<String>>);
+
+/// What the room list's typing stream sends.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ListOut {
+    /// The rooms someone types in; a partial one only adds (see the module).
+    Snap {
+        rooms: Vec<(String, Vec<String>)>,
+        partial: bool,
+    },
+    Upsert(String, Vec<String>),
+    Remove(String),
+}
+
+/// The room list's typing stream: from the rooms someone types in and the
+/// rooms this run can say of ([`Typers::list_heard`]), what to send so that
+/// the UI keeps what it showed before this run until it is confirmed or the
+/// vouch ends (see the module).
+#[derive(Debug, Default)]
+pub(crate) struct ListStream {
+    sent: HashMap<String, Vec<String>>,
+    /// While vouched for: the rooms already said of.
+    said: Option<HashSet<String>>,
+}
+
+impl ListStream {
+    pub(crate) fn open(
+        rooms: Vec<(String, Vec<String>)>,
+        heard: Option<HashSet<String>>,
+    ) -> (Self, Vec<ListOut>) {
+        let mut out = vec![ListOut::Snap {
+            rooms: rooms.clone(),
+            partial: heard.is_some(),
+        }];
+        let sent: HashMap<String, Vec<String>> = rooms.into_iter().collect();
+        if let Some(heard) = &heard {
+            // A partial snapshot removes nothing: a room said to have nobody
+            // typing goes on its own.
+            let mut nobody: Vec<&String> = heard
+                .iter()
+                .filter(|room| !sent.contains_key(*room))
+                .collect();
+            nobody.sort();
+            out.extend(nobody.into_iter().cloned().map(ListOut::Remove));
+        }
+        (Self { sent, said: heard }, out)
+    }
+
+    pub(crate) fn next(
+        &mut self,
+        rooms: Vec<(String, Vec<String>)>,
+        heard: Option<HashSet<String>>,
+    ) -> Vec<ListOut> {
+        let state: HashMap<String, Vec<String>> = rooms.iter().cloned().collect();
+        let Some(heard) = heard else {
+            if self.said.take().is_some() {
+                // The vouch ended: what this run did not confirm goes.
+                self.sent = state;
+                return vec![ListOut::Snap {
+                    rooms,
+                    partial: false,
+                }];
+            }
+            return self.diff(state);
+        };
+        let mut out = Vec::new();
+        let said = self.said.get_or_insert_with(HashSet::new);
+        let mut newly: Vec<&String> = heard
+            .iter()
+            .filter(|room| !said.contains(*room) && !state.contains_key(*room))
+            .filter(|room| !self.sent.contains_key(*room))
+            .collect();
+        newly.sort();
+        out.extend(newly.into_iter().cloned().map(ListOut::Remove));
+        said.extend(heard);
+        out.extend(self.diff(state));
+        out
+    }
+
+    fn diff(&mut self, state: HashMap<String, Vec<String>>) -> Vec<ListOut> {
+        let mut out: Vec<ListOut> = self
+            .sent
+            .keys()
+            .filter(|room| !state.contains_key(*room))
+            .cloned()
+            .map(ListOut::Remove)
+            .collect();
+        for (room, users) in &state {
+            if self.sent.get(room) != Some(users) {
+                out.push(ListOut::Upsert(room.clone(), users.clone()));
+            }
+        }
+        self.sent = state;
+        out
+    }
 }
 
 /// Whether the sync has been unable to bring what the homeserver says for
@@ -456,7 +599,11 @@ impl TypingNow {
             }
         });
         let mut ignoring = client.subscribe_to_ignore_user_list_changes();
-        held.lock().unwrap().ignored = ignoring.get().iter().map(|u| u.to_string()).collect();
+        {
+            let mut held = held.lock().unwrap();
+            held.ignored = ignoring.get().iter().map(|u| u.to_string()).collect();
+            held.typers.vouch_list(now_ms());
+        }
         let driver = spawn({
             let (held, changed, wake) = (held.clone(), changed.clone(), wake.clone());
             async move {
@@ -477,9 +624,14 @@ impl TypingNow {
                         () = sleep(wait.unwrap_or_default()), if wait.is_some() => {}
                         list = ignoring.next() => {
                             let Some(list) = list else { return };
-                            held.lock().unwrap().ignored =
+                            let list: HashSet<String> =
                                 list.iter().map(|u| u.to_string()).collect();
-                            looked = true;
+                            let mut held = held.lock().unwrap();
+                            if held.ignored != list {
+                                held.ignored = list;
+                                held.typers.unvouch();
+                                looked = true;
+                            }
                         }
                     }
                     looked |= held.lock().unwrap().look(&health());
@@ -521,10 +673,14 @@ impl TypingNow {
         self.held.lock().unwrap().shown(room_id)
     }
 
-    /// Who is typing in each room where anyone is, in each room's order.
-    pub(crate) fn typing_rooms(&self) -> Vec<(String, Vec<String>)> {
+    /// Who is typing in each room where anyone is, in each room's order,
+    /// and the rooms this run can say of while the list is vouched for.
+    pub(crate) fn room_list(&self) -> RoomList {
         let held = self.held.lock().unwrap();
-        held.typers.typing_rooms(&held.ignored)
+        (
+            held.typers.typing_rooms(&held.ignored),
+            held.typers.list_heard(),
+        )
     }
 
     /// "Drop Typing Status" in a room (see the module).
@@ -838,6 +994,174 @@ mod tests {
         typers.vouch(ROOM, T0);
         assert!(typers.forget());
         assert_eq!(typers.shown(ROOM, &nobody_ignored()), Some(vec![]));
+    }
+
+    /// What the UI's store holds once it applied `out`, as the web's keyed
+    /// store does: a partial snapshot only adds.
+    fn apply(rows: &mut HashMap<String, Vec<String>>, out: Vec<ListOut>) {
+        for out in out {
+            match out {
+                ListOut::Snap { rooms, partial } => {
+                    if !partial {
+                        rows.clear();
+                    }
+                    rows.extend(rooms);
+                }
+                ListOut::Upsert(room, users) => {
+                    rows.insert(room, users);
+                }
+                ListOut::Remove(room) => {
+                    rows.remove(&room);
+                }
+            }
+        }
+    }
+
+    /// The rows an old backend left: Alice typing in the room, Bob in the
+    /// other.
+    fn rows_left() -> HashMap<String, Vec<String>> {
+        HashMap::from([
+            (ROOM.to_owned(), names(&[ALICE])),
+            (OTHER.to_owned(), names(&[BOB])),
+        ])
+    }
+
+    fn next(typers: &Typers, list: &mut ListStream, rows: &mut HashMap<String, Vec<String>>) {
+        apply(
+            rows,
+            list.next(typers.typing_rooms(&nobody_ignored()), typers.list_heard()),
+        );
+    }
+
+    #[test]
+    fn the_room_list_on_a_new_backend_keeps_its_rows_until_a_notices_life() {
+        let mut typers = Typers::default();
+        typers.vouch_list(T0);
+        let mut rows = rows_left();
+        let (mut list, out) =
+            ListStream::open(typers.typing_rooms(&nobody_ignored()), typers.list_heard());
+        apply(&mut rows, out);
+        assert_eq!(rows, rows_left());
+        assert_eq!(typers.next_expiry(), Some(T0 + NOTICE_LIVES_MS));
+        assert!(typers.anyone());
+        run_to(&mut typers, T0 + NOTICE_LIVES_MS - 1);
+        next(&typers, &mut list, &mut rows);
+        assert_eq!(rows, rows_left());
+        assert!(typers.expire(T0 + NOTICE_LIVES_MS));
+        next(&typers, &mut list, &mut rows);
+        assert_eq!(rows, HashMap::new());
+        assert!(!typers.anyone());
+        // Complete from then on: the homeserver's word goes as before.
+        typers.typing(ROOM, names(&[CAROL]), T0 + 70_000);
+        next(&typers, &mut list, &mut rows);
+        assert_eq!(rows, HashMap::from([(ROOM.to_owned(), names(&[CAROL]))]));
+    }
+
+    #[test]
+    fn the_room_list_on_a_new_backend_says_each_room_once_heard() {
+        let mut typers = Typers::default();
+        typers.vouch_list(T0);
+        // Heard of before the stream opened: nobody types in the other.
+        typers.typing(OTHER, vec![], T0 + 1_000);
+        let mut rows = rows_left();
+        let (mut list, out) =
+            ListStream::open(typers.typing_rooms(&nobody_ignored()), typers.list_heard());
+        apply(&mut rows, out);
+        assert_eq!(rows, HashMap::from([(ROOM.to_owned(), names(&[ALICE]))]));
+        // The room, heard of while vouched for: who types there now, at once.
+        typers.typing(ROOM, names(&[ALICE, CAROL]), T0 + 2_000);
+        next(&typers, &mut list, &mut rows);
+        assert_eq!(
+            rows,
+            HashMap::from([(ROOM.to_owned(), names(&[ALICE, CAROL]))])
+        );
+        typers.typing(ROOM, vec![], T0 + 3_000);
+        next(&typers, &mut list, &mut rows);
+        assert_eq!(rows, HashMap::new());
+        // Someone else's room the old backend never showed.
+        typers.typing(OTHER, names(&[BOB]), T0 + 4_000);
+        next(&typers, &mut list, &mut rows);
+        assert_eq!(rows, HashMap::from([(OTHER.to_owned(), names(&[BOB]))]));
+        // The end of the vouch changes nothing said already.
+        run_to(&mut typers, T0 + NOTICE_LIVES_MS);
+        next(&typers, &mut list, &mut rows);
+        assert_eq!(rows, HashMap::from([(OTHER.to_owned(), names(&[BOB]))]));
+    }
+
+    #[test]
+    fn a_heard_room_with_nobody_is_said_once() {
+        let mut typers = Typers::default();
+        typers.vouch_list(T0);
+        let (mut list, _) =
+            ListStream::open(typers.typing_rooms(&nobody_ignored()), typers.list_heard());
+        typers.typing(ROOM, vec![], T0 + 1_000);
+        assert_eq!(
+            list.next(typers.typing_rooms(&nobody_ignored()), typers.list_heard()),
+            vec![ListOut::Remove(ROOM.to_owned())]
+        );
+        typers.typing(ROOM, vec![], T0 + 2_000);
+        assert_eq!(
+            list.next(typers.typing_rooms(&nobody_ignored()), typers.list_heard()),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn dropping_in_the_room_ends_its_row_on_a_new_backend() {
+        let mut typers = Typers::default();
+        typers.vouch_list(T0);
+        let mut rows = rows_left();
+        let (mut list, out) =
+            ListStream::open(typers.typing_rooms(&nobody_ignored()), typers.list_heard());
+        apply(&mut rows, out);
+        // The room opened (vouched for), then Drop Typing Status.
+        typers.vouch(ROOM, T0 + 1_000);
+        next(&typers, &mut list, &mut rows);
+        assert_eq!(rows, rows_left());
+        assert!(typers.drop_shown(ROOM));
+        next(&typers, &mut list, &mut rows);
+        assert_eq!(rows, HashMap::from([(OTHER.to_owned(), names(&[BOB]))]));
+    }
+
+    #[test]
+    fn a_lost_sync_or_a_new_ignore_list_ends_every_vouch() {
+        for end in [Typers::forget as fn(&mut Typers) -> bool, Typers::unvouch] {
+            let mut typers = Typers::default();
+            typers.vouch_list(T0);
+            typers.vouch(ROOM, T0);
+            let mut rows = rows_left();
+            let (mut list, out) =
+                ListStream::open(typers.typing_rooms(&nobody_ignored()), typers.list_heard());
+            apply(&mut rows, out);
+            assert!(end(&mut typers));
+            next(&typers, &mut list, &mut rows);
+            assert_eq!(rows, HashMap::new());
+            assert_eq!(typers.shown(ROOM, &nobody_ignored()), Some(vec![]));
+            assert!(!typers.anyone());
+            assert!(!end(&mut typers));
+        }
+    }
+
+    #[test]
+    fn a_fresh_ui_on_a_new_backend_sees_only_what_is_heard() {
+        let mut typers = Typers::default();
+        typers.vouch_list(T0);
+        typers.typing(ROOM, names(&[ALICE]), T0 + 1_000);
+        let mut rows = HashMap::new();
+        let (mut list, out) =
+            ListStream::open(typers.typing_rooms(&nobody_ignored()), typers.list_heard());
+        assert!(matches!(&out[0], ListOut::Snap { partial: true, .. }));
+        apply(&mut rows, out);
+        assert_eq!(rows, HashMap::from([(ROOM.to_owned(), names(&[ALICE]))]));
+        run_to(&mut typers, T0 + NOTICE_LIVES_MS);
+        let out = list.next(typers.typing_rooms(&nobody_ignored()), typers.list_heard());
+        assert_eq!(
+            out,
+            vec![ListOut::Snap {
+                rooms: vec![(ROOM.to_owned(), names(&[ALICE]))],
+                partial: false
+            }]
+        );
     }
 
     fn held_with_alice() -> Held {

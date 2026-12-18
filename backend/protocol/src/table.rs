@@ -840,9 +840,12 @@ streams! {
     /// The events of a room that read differently from the moment it is
     /// subscribed: deleted or edited, as sync brings it.
     "eventChanges" => EventChangesStream(RoomParams) -> Shape::Value, EventChanges, Account;
-    /// The rooms someone is typing in, with who, without the account itself;
-    /// a room nobody is typing in is not there. It knows of typing from the
-    /// moment it is opened.
+    /// The rooms someone is typing in, with who, without the account itself
+    /// or users it ignores; a room nobody is typing in is not there. In the
+    /// first minute of a backend's run the snapshot is partial, so rows keep
+    /// what an earlier backend showed: a room the homeserver speaks of is
+    /// said at once (an upsert, or a removal when nobody types there), and a
+    /// complete snapshot follows within the minute.
     "typingRooms" => TypingRooms(Empty) -> Shape::Keyed { key: "roomId" }, RoomTyping, Account;
     /// The devices the account is logged in on.
     "devices" => Devices(Empty) -> Shape::Value, DeviceList, Account;

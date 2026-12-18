@@ -18014,9 +18014,114 @@ async fn typing_shows_for_every_room() {
     ui.request::<p::RoomSetTyping>(Some(&lena), set_typing(false))
         .await;
 
+    // A new backend on the same data (a new build, a restarted worker),
+    // which the UI reattaches to holding what the old one showed: the room
+    // and its row keep showing someone who goes on typing, with no gap,
+    // until the homeserver speaks of the room...
+    let held_room = || Replica::holding_value(json!([max]));
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    ui.wait(typing, "typing before the new backend", row_shows)
+        .await;
+    ui.wait(in_room, "typing in the room before the new backend", |r| {
+        shown_in(r, &[&max]).then_some(())
+    })
+    .await;
+    let held_rows = Replica::holding(ui.replica(typing).keyed.clone());
+    let (backend, mut ui) = start_again(ui, backend, &dir, 2).await;
+    let typing = ui
+        .subscribe_holding::<p::TypingRooms>(Some(&lena), Empty {}, &held_rows)
+        .await;
+    let in_room = ui
+        .subscribe_holding::<p::Typing>(Some(&lena), room_params(), &held_room())
+        .await;
+    let lost = ui
+        .done_within(
+            std::time::Duration::from_secs(10),
+            "the typing to stay",
+            |ui| {
+                let row = ui.replica(typing).keyed.contains_key(&room_id);
+                let room = shown_in(ui.replica(in_room), &[&max]);
+                (!row || !room).then_some((row, room))
+            },
+        )
+        .await;
+    assert_eq!(lost, None, "the new backend lost who types (row, room)");
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
+        .await;
+    ui.wait(typing, "the row ended by the homeserver", row_empty)
+        .await;
+    ui.wait(in_room, "the room ended by the homeserver", |r| {
+        shown_in(r, &[]).then_some(())
+    })
+    .await;
+
+    // ...or until a notice's life went by: someone the old backend showed
+    // last, whose end the new one never hears, goes by itself.
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(true))
+        .await;
+    ui.wait(typing, "typing before the second new backend", row_shows)
+        .await;
+    ui.wait(in_room, "typing in the room before it", |r| {
+        shown_in(r, &[&max]).then_some(())
+    })
+    .await;
+    let held_rows = Replica::holding(ui.replica(typing).keyed.clone());
+    ui.request::<p::RawRequest>(Some(&max), raw_typing(false))
+        .await;
+    ui.wait(typing, "the end, heard by the old backend", row_empty)
+        .await;
+    let (backend, mut ui) = start_again(ui, backend, &dir, 2).await;
+    let started = std::time::Instant::now();
+    let typing = ui
+        .subscribe_holding::<p::TypingRooms>(Some(&lena), Empty {}, &held_rows)
+        .await;
+    let in_room = ui
+        .subscribe_holding::<p::Typing>(Some(&lena), room_params(), &held_room())
+        .await;
+    let ended = ui
+        .done_within(
+            std::time::Duration::from_secs(80),
+            "the stale typer to go",
+            |ui| {
+                let row = ui.replica(typing).keyed.contains_key(&room_id);
+                (!row && shown_in(ui.replica(in_room), &[])).then_some(())
+            },
+        )
+        .await;
+    assert!(
+        ended.is_some(),
+        "a stale typer stayed: row {:?}, room {}",
+        ui.replica(typing).keyed,
+        ui.replica(in_room).value
+    );
+    eprintln!("the stale typer went after {:?}", started.elapsed());
+
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Stops a backend and starts another on its data, as a new build or a
+/// restarted worker does, and waits until its accounts are ready again.
+async fn start_again(
+    ui: Ui,
+    backend: Backend,
+    dir: &std::path::PathBuf,
+    accounts: usize,
+) -> (Backend, Ui) {
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let backend = start(dir).await;
+    let mut ui = Ui::connect(&backend);
+    let restored = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(restored, "the accounts restored", |r| {
+        (r.keyed.len() == accounts && r.keyed.values().all(|s| s["phase"] == "ready")).then_some(())
+    })
+    .await;
+    ui.unsubscribe(restored);
+    (backend, ui)
 }
 
 /// A path as the proxy sees it, with the characters of room IDs decoded.

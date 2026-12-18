@@ -5,7 +5,7 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use dirac_protocol::{
-    BackendError, ErrorCode, Json, MatrixErrorInfo, RawRequestParams,
+    BackendError, ErrorCode, Json, KeyedOp, MatrixErrorInfo, RawRequestParams,
     rooms::{
         AccountDataEntry, AccountDataParams, CreateRoomParams, EventAtParams, EventIdResult,
         GetStateParams, GetStatesParams, HistoryShare, InviteResult, JoinParams,
@@ -988,22 +988,38 @@ impl Active {
     }
 
     pub(super) async fn typing_rooms_stream(&self, emitter: &Emitter) -> Result<()> {
+        use super::typers::{ListOut, ListStream};
         let mut changed = self.typing_now.subscribe();
-        let rooms = || {
-            self.typing_now
-                .typing_rooms()
-                .into_iter()
-                .map(|(room_id, user_ids)| (room_id.clone(), RoomTyping { room_id, user_ids }))
-        };
-        let mut differ = KeyedDiffer::new();
-        let first: Vec<(String, RoomTyping)> = rooms().collect();
-        differ.reset(first.clone());
-        emitter.snap(&first.into_iter().map(|(_, room)| room).collect::<Vec<_>>());
-        while changed.changed().await.is_ok() {
-            let ops = differ.update(rooms());
-            if !ops.is_empty() {
-                emitter.diff(&ops);
+        let typing = |room_id: String, user_ids: Vec<String>| RoomTyping { room_id, user_ids };
+        // Partial while the run vouches for what the rows showed before it
+        // (see `typers`).
+        let send = |out: Vec<ListOut>| {
+            let mut ops = Vec::new();
+            for out in out {
+                match out {
+                    ListOut::Snap { rooms, partial } => {
+                        let rooms: Vec<RoomTyping> =
+                            rooms.into_iter().map(|(r, u)| typing(r, u)).collect();
+                        if partial {
+                            emitter.snap_partial(&rooms);
+                        } else {
+                            emitter.snap(&rooms);
+                        }
+                    }
+                    ListOut::Upsert(room_id, user_ids) => ops.push(KeyedOp::Upsert {
+                        value: typing(room_id, user_ids),
+                    }),
+                    ListOut::Remove(key) => ops.push(KeyedOp::Remove { key }),
+                }
             }
+            emitter.diff(&ops);
+        };
+        let (rooms, heard) = self.typing_now.room_list();
+        let (mut list, out) = ListStream::open(rooms, heard);
+        send(out);
+        while changed.changed().await.is_ok() {
+            let (rooms, heard) = self.typing_now.room_list();
+            send(list.next(rooms, heard));
         }
         Ok(())
     }
