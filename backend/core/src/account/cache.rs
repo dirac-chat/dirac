@@ -199,10 +199,24 @@ pub(super) async fn check(client: &Client, kept: &HashSet<OwnedRoomId>) -> Resul
 
 /// How long a clear waits for the homeserver to answer whether it can be
 /// reached, before it drops anything.
-#[cfg(not(test))]
 pub(super) const REACH_PATIENCE: std::time::Duration = std::time::Duration::from_secs(15);
+
 #[cfg(test)]
-pub(super) const REACH_PATIENCE: std::time::Duration = std::time::Duration::from_millis(200);
+tokio::task_local! {
+    /// What a test sets in place of [`REACH_PATIENCE`] for the clears it
+    /// runs, to see one given up without waiting as long.
+    pub(super) static TEST_REACH_PATIENCE: std::time::Duration;
+}
+
+/// [`REACH_PATIENCE`], or what the test running sets in its place.
+pub(super) fn reach_patience() -> std::time::Duration {
+    #[cfg(test)]
+    return TEST_REACH_PATIENCE
+        .try_with(|patience| *patience)
+        .unwrap_or(REACH_PATIENCE);
+    #[cfg(not(test))]
+    REACH_PATIENCE
+}
 
 /// How long a clear waits for the account's commands that run on the old
 /// client to finish before it stops them.
@@ -210,10 +224,7 @@ pub(super) const COMMANDS_PATIENCE: std::time::Duration = std::time::Duration::f
 
 /// How long a clear waits for the client it replaces to be held by nothing
 /// but itself.
-#[cfg(not(test))]
 pub(super) const ALONE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
-#[cfg(test)]
-pub(super) const ALONE_PATIENCE: std::time::Duration = std::time::Duration::from_millis(800);
 
 /// How long of that a request the homeserver has waits for its answer. What
 /// the send queue was sending stays queued without it, and goes out again
@@ -324,7 +335,7 @@ pub(super) mod hooks {
 mod tests {
     use std::sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     };
 
     use matrix_sdk::{
@@ -621,12 +632,14 @@ mod tests {
     /// reached) drops nothing and leaves the account running.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_clear_that_cannot_reach_the_homeserver_drops_nothing() {
-        let unreachable = Arc::new(AtomicBool::new(false));
-        let away = unreachable.clone();
+        // Once away, the homeserver answers whether it can be reached only
+        // after the clear has given up on it.
+        let away = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let gate = away.clone();
         let (account, active, dir, _) = signed_in(move |received| {
-            if received.path.ends_with("/account/whoami") && away.load(Ordering::SeqCst) {
-                // Longer than the clear waits for it.
-                std::thread::sleep(super::REACH_PATIENCE * 2);
+            if received.path.ends_with("/account/whoami") {
+                let (away, back) = &*gate;
+                let _back = back.wait_while(away.lock().unwrap(), |away| *away).unwrap();
             }
             joins(received)
         })
@@ -634,9 +647,15 @@ mod tests {
         in_two_rooms(&active).await;
         let hall = RoomId::parse(HALL).unwrap();
         drop(active);
-        unreachable.store(true, Ordering::SeqCst);
+        *away.0.lock().unwrap() = true;
 
-        let error = account.inner.clear_cache().await.expect_err("cleared");
+        let error = super::TEST_REACH_PATIENCE
+            .scope(std::time::Duration::from_millis(200), async {
+                account.inner.clear_cache().await.expect_err("cleared")
+            })
+            .await;
+        *away.0.lock().unwrap() = false;
+        away.1.notify_all();
         assert_eq!(error.code, ErrorCode::Network);
 
         let active = active_of(&account);
@@ -915,14 +934,17 @@ mod tests {
         let hall = RoomId::parse(HALL).unwrap();
         let client = active.client.clone();
         drop(active);
-        let started = Arc::new(tokio::sync::Notify::new());
-        let go = started.clone();
+        // Work under way holds the client as the clear starts, and queues
+        // its request once the account has stopped: before the clear can
+        // read the queue, which waits for the client to be let go.
+        let mut phase = account.inner.phase.subscribe();
         let late = tokio::spawn(async move {
-            go.notify_one();
-            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            phase
+                .wait_for(|phase| matches!(phase, Phase::Starting))
+                .await
+                .unwrap();
             queue_in(&client, &RoomId::parse(HALL).unwrap()).await;
         });
-        started.notified().await;
 
         account.inner.clear_cache().await.expect("cleared");
         late.await.unwrap();

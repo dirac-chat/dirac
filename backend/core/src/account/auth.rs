@@ -4708,7 +4708,7 @@ impl Inner {
             .with_request_config(
                 RequestConfig::default()
                     .disable_retry()
-                    .timeout(super::cache::REACH_PATIENCE),
+                    .timeout(super::cache::reach_patience()),
             )
             .await
             && !matches!(error, matrix_sdk::HttpError::Api(_))
