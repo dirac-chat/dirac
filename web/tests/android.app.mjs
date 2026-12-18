@@ -631,8 +631,8 @@ const untilPlayer = async (player, what, check, timeout = 30_000) => {
  * The videos of X link previews play in the app (reported: on Android the
  * player's frame stayed white, its controls out of sight, and nothing
  * played). A portrait and a landscape video, a GIF and the video of a quoted
- * post, served over HTTP by the suite, with fxTwitter's answers given to the
- * page's fetch. Each player's page is black, with the video's box filling it
+ * post, on X's own hosts as the suite answers them, with fxTwitter's answers
+ * given to the page's fetch. Each player's page is black, with the video's box filling it
  * inside its frame, which lies inside the screen and does not scroll; a tap
  * plays a video (its time advances), a GIF plays by itself, and a video
  * plays on in full screen. The players are srcdoc frames, which inherit the
@@ -662,56 +662,55 @@ const checkPreviewVideos = async () => {
   });
   stills.set('/gif-dark.jpg', xStill(320, 320, 'dark'));
   const stillsAsked = [];
-  const server = createServer((request, response) => {
-    const still = stills.get(request.url ?? '');
-    if (request.method === 'GET' && still) {
-      stillsAsked.push(request.url);
-      response.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': still.length });
-      response.end(still);
+  // On X's own hosts, as fxTwitter names a post's media: a video elsewhere
+  // waits for a press before anything asks its site (UrlPreviewCard). The
+  // page's routes answer them, in every frame of the page.
+  const videoBase = 'https://video.twimg.com/dirac-fixture';
+  const base = 'https://pbs.twimg.com/dirac-fixture';
+  const hosts = /^https:\/\/(video|pbs)\.twimg\.com\/dirac-fixture\//;
+  const serve = async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace(/^\/dirac-fixture/, '');
+    const still = stills.get(path);
+    if (request.method() === 'GET' && still) {
+      stillsAsked.push(path);
+      await route.fulfill({ status: 200, contentType: 'image/jpeg', body: still });
       return;
     }
-    const body = media.get(request.url ?? '');
-    if (request.method !== 'GET' || !body) {
-      response.writeHead(404).end();
+    const body = media.get(path);
+    if (request.method() !== 'GET' || !body) {
+      await route.fulfill({ status: 404, body: '' });
       return;
     }
-    const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? '');
+    const range = /^bytes=(\d+)-(\d*)$/.exec((await request.allHeaders()).range ?? '');
     if (!range) {
-      response.writeHead(200, {
-        'Content-Type': 'video/mp4',
-        'Content-Length': body.length,
-        'Accept-Ranges': 'bytes',
+      await route.fulfill({
+        status: 200,
+        contentType: 'video/mp4',
+        headers: { 'Accept-Ranges': 'bytes' },
+        body,
       });
-      response.end(body);
       return;
     }
     const start = Number(range[1]);
     const end = Math.min(range[2] ? Number(range[2]) : body.length - 1, body.length - 1);
-    response.writeHead(206, {
-      'Content-Type': 'video/mp4',
-      'Content-Length': end - start + 1,
-      'Content-Range': `bytes ${start}-${end}/${body.length}`,
-      'Accept-Ranges': 'bytes',
+    await route.fulfill({
+      status: 206,
+      contentType: 'video/mp4',
+      headers: {
+        'Content-Range': `bytes ${start}-${end}/${body.length}`,
+        'Accept-Ranges': 'bytes',
+      },
+      body: body.subarray(start, end + 1),
     });
-    response.end(body.subarray(start, end + 1));
-  });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve(undefined));
-  });
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
-  const port = `tcp:${address.port}`;
+  };
+  await page.route(hosts, serve);
   stopPreviewVideos = () => {
     stopPreviewVideos = () => {};
-    server.close();
-    server.closeAllConnections();
-    spawnSync('adb', ['-s', phone.serial(), 'reverse', '--remove', port], { timeout: 5000 });
+    page.unroute(hosts, serve).catch(() => {});
   };
-  execFileSync('adb', ['-s', phone.serial(), 'reverse', port, port]);
-  const base = `http://127.0.0.1:${address.port}`;
   const video = (path, [width, height], still, type = 'video') => ({
-    url: `${base}${path}`,
+    url: `${videoBase}${path}`,
     format: 'video/mp4',
     type,
     width,
