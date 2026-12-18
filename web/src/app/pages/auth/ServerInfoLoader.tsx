@@ -3,7 +3,13 @@ import { Box, Spinner } from 'folds';
 import { BackendError } from '../../../backend/client';
 import { useAppBackend } from '../../components/BackendLoader';
 import { AsyncState, AsyncStatus, useAsync } from '../../hooks/useAsyncCallback';
-import { AuthServerProvider, useAuthServer, useServerLookup } from '../../hooks/useAuthServer';
+import {
+  AuthServerProvider,
+  ServerPendingProvider,
+  useAuthServer,
+  useServerPending,
+  useServerLookup,
+} from '../../hooks/useAuthServer';
 import { DiscoveredServer, ServerInfoProvider } from '../../hooks/useServerInfo';
 import { AuthLayoutError, AuthLayoutLoading } from './AuthLayout';
 import { certificateRefused, notSecure, pendingAccount } from './login/loginUtil';
@@ -97,15 +103,21 @@ export function ServerInfoLoader({ children, lookup }: { children: ReactNode; lo
     discover().catch(() => undefined);
   }, [discover, attempt]);
 
+  // The field above shows another address than the server here: what is
+  // shown stays, but nothing in it may be used until that address is looked
+  // up.
+  const edited = useServerPending();
   const failed = state.status === AsyncStatus.Error;
   const busy = !failed && (state.status !== AsyncStatus.Success || answer?.server !== server);
   return (
     <Box direction="Column" style={{ position: 'relative' }} gap="300">
       {answer && (
-        <div inert={busy || failed} aria-busy={busy}>
+        <div inert={busy || failed || edited} aria-busy={busy}>
           <AuthServerProvider value={answer.server}>
             <ServerInfoProvider key={answer.server} value={answer}>
-              {children}
+              <ServerPendingProvider value={busy || failed || edited}>
+                {children}
+              </ServerPendingProvider>
             </ServerInfoProvider>
           </AuthServerProvider>
         </div>

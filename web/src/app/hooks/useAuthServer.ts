@@ -16,3 +16,13 @@ export const useAuthServer = (): string => {
 const ServerLookupContext = createContext(0);
 export const ServerLookupProvider = ServerLookupContext.Provider;
 export const useServerLookup = () => useContext(ServerLookupContext);
+
+/**
+ * Whether the page is not yet on the address the homeserver field shows:
+ * the field was edited, or that address is still being looked up or could
+ * not be. While it is, nothing below may sign in, since it would sign in to
+ * a server the user no longer sees.
+ */
+const ServerPendingContext = createContext(false);
+export const ServerPendingProvider = ServerPendingContext.Provider;
+export const useServerPending = () => useContext(ServerPendingContext);

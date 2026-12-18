@@ -30,7 +30,7 @@ import {
 } from '../../../components/drawer/focusTrap';
 import { getMxIdServer, isUserId } from '../../../utils/matrix';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { useAuthServer } from '../../../hooks/useAuthServer';
+import { useAuthServer, useServerPending } from '../../../hooks/useAuthServer';
 import { useClientConfig } from '../../../hooks/useClientConfig';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
@@ -136,6 +136,9 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
 
   const backend = useAppBackend();
   const { account, info, server: lookedUpServer } = useServerInfo();
+  // The page is not yet on the address the homeserver field shows: the
+  // password is never sent to a server the user does not see.
+  const serverPending = useServerPending();
 
   const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, [PasswordLogin]>(
     useCallback(
@@ -163,7 +166,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (submittingRef.current || loginPending) return;
+    if (submittingRef.current || loginPending || serverPending) return;
     const { usernameInput, passwordInput } = evt.target as HTMLFormElement & {
       usernameInput: HTMLInputElement;
       passwordInput: HTMLInputElement;
@@ -297,7 +300,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
         type="submit"
         variant="Primary"
         size="500"
-        disabled={loginPending}
+        disabled={loginPending || serverPending}
         aria-busy={loginPending}
         before={loginPending && <Spinner size="200" variant="Primary" />}
       >

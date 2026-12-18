@@ -24,7 +24,7 @@ import {
   clientDefaultServer,
   useClientConfig,
 } from '../../hooks/useClientConfig';
-import { AuthServerProvider } from '../../hooks/useAuthServer';
+import { AuthServerProvider, ServerPendingProvider } from '../../hooks/useAuthServer';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { SwitchOutcome, useSwitchAccount } from '../../hooks/useSwitchAccount';
@@ -254,6 +254,8 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
 
   // Picking the server that is already picked looks it up again.
   const [lookup, setLookup] = useState(0);
+  // The homeserver field shows another address than `server`.
+  const [edited, setEdited] = useState(false);
   const selectServer = useCallback(
     (picked: string) => {
       const next = normalizeServer(picked);
@@ -458,21 +460,24 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
           serverList={clientConfig.homeserverList ?? []}
           allowCustomServer={clientConfig.allowCustomHomeservers}
           onServerChange={selectServer}
+          onEditedChange={setEdited}
         />
       </Box>
       <AuthFlowProvider value={flow}>
         <AuthServerProvider value={server}>
-          <ServerInfoLoader key={generation} lookup={lookup}>
-            {ssoToken && (
-              <TokenLogin
-                key={ssoToken.departure}
-                token={ssoToken.token}
-                ssoAttempt={ssoToken.departure}
-                slot={ssoToken.slot}
-              />
-            )}
-            {page}
-          </ServerInfoLoader>
+          <ServerPendingProvider value={edited}>
+            <ServerInfoLoader key={generation} lookup={lookup}>
+              {ssoToken && (
+                <TokenLogin
+                  key={ssoToken.departure}
+                  token={ssoToken.token}
+                  ssoAttempt={ssoToken.departure}
+                  slot={ssoToken.slot}
+                />
+              )}
+              {page}
+            </ServerInfoLoader>
+          </ServerPendingProvider>
         </AuthServerProvider>
       </AuthFlowProvider>
     </Box>

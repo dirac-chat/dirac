@@ -3,7 +3,9 @@
 // device has signed in already, and switching to it fails. With
 // `?view=lookup` the lookup of the homeserver, which the homeserver limits
 // the first time. With `?view=slow` a password login whose answer and
-// account activation the suite releases by hand.
+// account activation the suite releases by hand. With `?view=picker` the
+// whole sign-in page with its homeserver field, on two homeservers, the
+// lookup of the second held until the suite releases it.
 
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -20,6 +22,8 @@ import type { AppBackend } from '../src/app/state/backend';
 import type { AccountSummary, ServerInfo } from '../src/backend/protocol.gen';
 import { BackendError } from '../src/backend/client';
 import { ServerInfoLoader } from '../src/app/pages/auth/ServerInfoLoader';
+import { AuthLayout } from '../src/app/pages/auth/AuthLayout';
+import { LOGIN_PATH } from '../src/app/pages/paths';
 
 type Deferred = {
   resolve: (value: unknown) => void;
@@ -30,9 +34,19 @@ let pendingLogin: Deferred | undefined;
 const accountListeners = new Set<() => void>();
 const accounts = new Map<string, AccountSummary>();
 
+let heldLookup: (() => void) | undefined;
+
 const api = {
   /** The commands the form sent, by name. */
   sent: [] as string[],
+  /** The servers looked up and the servers password logins went to, in order. */
+  calls: [] as { method: string; server?: string }[],
+  /** Answers the held lookup of the second homeserver. */
+  releaseLookup: () => {
+    const release = heldLookup;
+    heldLookup = undefined;
+    release?.();
+  },
   /** Fails the in-flight slow password login with an invalid-password error. */
   rejectLogin: () => {
     const current = pendingLogin;
@@ -76,6 +90,8 @@ const info = {
 const view = new URLSearchParams(window.location.search).get('view');
 const lookup = view === 'lookup';
 const slow = view === 'slow';
+const picker = view === 'picker';
+const servers = ['one.example', 'two.example', 'three.example'];
 if (!lookup) {
   accounts.set('pending:slot', { account: 'pending:slot', phase: 'pending' } as AccountSummary);
 }
@@ -108,8 +124,23 @@ const backend = {
   onLost: () => () => undefined,
   lastActive: undefined,
   client: {
-    request: async (method: string) => {
+    request: async (method: string, params?: { server?: string }) => {
       api.sent.push(method);
+      api.calls.push({ method, server: params?.server });
+      if (picker && method === 'auth.discover') {
+        const server = params?.server ?? '';
+        if (!servers.includes(server)) throw new BackendError({ code: 'not_found', message: '' });
+        if (server === 'two.example') {
+          await new Promise<void>((resolve) => {
+            heldLookup = resolve;
+          });
+        }
+        return { ...info, baseUrl: `https://matrix.${server}`, passwordLogin: true };
+      }
+      if (picker && method === 'auth.loginPassword') {
+        // Never answered: the suite only checks where it went.
+        return new Promise(() => {});
+      }
       if (method === 'accounts.beginLogin') {
         accounts.set('pending:slot', {
           account: 'pending:slot',
@@ -158,16 +189,37 @@ declare global {
 }
 window.loginHarness = api;
 createRoot(document.getElementById('root') as HTMLElement).render(
-  <ClientConfigProvider value={{}}>
+  <ClientConfigProvider
+    value={picker ? { allowCustomHomeservers: true, homeserverList: servers.slice(0, 2) } : {}}
+  >
     <AuthServerProvider value="example.org">
       <AppBackendProvider value={backend}>
         <ScreenSizeProvider value={ScreenSize.Desktop}>
-          <MemoryRouter initialEntries={[view === 'refresh' ? '/refresh' : '/']}>
-            {lookup ? (
+          <MemoryRouter
+            initialEntries={[
+              (view === 'refresh' && '/refresh') || (picker && '/login/one.example/') || '/',
+            ]}
+          >
+            {picker && (
+              <Routes>
+                <Route element={<AuthLayout />}>
+                  <Route
+                    path={LOGIN_PATH}
+                    element={
+                      <ServerInfoLoader>
+                        <PasswordLoginForm />
+                      </ServerInfoLoader>
+                    }
+                  />
+                </Route>
+              </Routes>
+            )}
+            {!picker && lookup && (
               <ServerInfoLoader>
                 <p>The homeserver was found.</p>
               </ServerInfoLoader>
-            ) : (
+            )}
+            {!picker && !lookup && (
               <Routes>
                 <Route path="/refresh" element={<RefreshLookup />} />
                 <Route path="/home/*" element={<p>Opened home.</p>} />

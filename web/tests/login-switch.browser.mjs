@@ -2,7 +2,9 @@
 // where the switch itself fails: the password form says why and is usable
 // again, instead of staying behind its spinner. And a homeserver that limits
 // being looked up: the page says so at once and looks it up again on Try
-// Again. Needs no homeserver: the harness plays the backend.
+// Again. And a homeserver address changed with the form filled in: the
+// password goes only to the server the field shows, never to the one before.
+// Needs no homeserver: the harness plays the backend.
 
 import assert from 'node:assert/strict';
 import { openHarnessBrowser } from './support/harnessBrowser.mjs';
@@ -127,6 +129,110 @@ try {
   await refresh.getByRole('button', { name: 'Login' }).click({ trial: true });
   assert.equal(await password.inputValue(), 'keep this password');
 
+  // Two homeservers: with the form filled in on the first, the field is
+  // changed to the second and Login pressed at once, before the second is
+  // looked up and while it is. The first is never sent the password, and
+  // what was typed stays.
+  const pick = await browser.newPage();
+  pick.on('pageerror', (error) => errors.push(error.message));
+  await pick.goto(`${base}/tests/login-switch.html?view=picker`);
+  const pickUser = pick.locator('input[name="usernameInput"]');
+  const pickPassword = pick.locator('input[name="passwordInput"]');
+  const pickServer = pick.locator('#auth-server');
+  const pickLogin = pick.getByRole('button', { name: 'Login' });
+  const logins = (target) =>
+    target.evaluate(() =>
+      window.loginHarness.calls.filter((call) => call.method === 'auth.loginPassword')
+    );
+  const lookups = () =>
+    pick.evaluate(() =>
+      window.loginHarness.calls
+        .filter((call) => call.method === 'auth.discover')
+        .map((call) => call.server)
+    );
+  const loginEnabled = (target) =>
+    target.waitForFunction(
+      () => document.querySelector('button[type="submit"]')?.hasAttribute('disabled') === false,
+      { timeout: 5_000 }
+    );
+  const submitAnyway = () =>
+    pick.evaluate(() => {
+      document.querySelector('button[type="submit"]')?.click();
+      document
+        .querySelector('form')
+        ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+  await pickUser.waitFor({ timeout: 10_000 });
+  await pickUser.fill('someone');
+  await pickPassword.fill('a password');
+  await pickServer.fill('two.example');
+  // Pressed at once: the field shows the second, the first is still the one
+  // looked up.
+  await submitAnyway();
+  await pick.waitForTimeout(200);
+  assert.deepEqual(await logins(pick), [], 'the first server is never sent the password');
+  assert.equal(await pickLogin.isDisabled(), true, 'Login waits for the shown server');
+  assert.equal(await pickPassword.evaluate((field) => !!field.closest('[inert]')), true);
+  // The second is looked up after the wait, and held: still no login.
+  await pick.waitForFunction(
+    () => window.loginHarness.calls.some((call) => call.server === 'two.example'),
+    { timeout: 5_000 }
+  );
+  await submitAnyway();
+  assert.equal(await pickLogin.isDisabled(), true, 'Login waits for the lookup');
+  assert.deepEqual(await logins(pick), []);
+  assert.equal(await pickUser.inputValue(), 'someone');
+  assert.equal(await pickPassword.inputValue(), 'a password');
+  // Once it is found, the page is the second's.
+  await pick.evaluate(() => window.loginHarness.releaseLookup());
+  await loginEnabled(pick);
+
+  // A field emptied signs in nowhere, and an address typed and then
+  // overruled by a pick from the list is never looked up.
+  await pickServer.fill('');
+  await pick.waitForTimeout(1_200);
+  await submitAnyway();
+  assert.equal(await pickLogin.isDisabled(), true, 'an empty field signs in nowhere');
+  assert.deepEqual(await lookups(), ['one.example', 'two.example']);
+  await pickServer.fill('three.example');
+  await pick.getByRole('button', { name: 'Choose homeserver' }).click();
+  await pick.locator('button[data-server="one.example"]').click();
+  await loginEnabled(pick);
+  await pick.waitForTimeout(1_200);
+  assert.deepEqual(await lookups(), ['one.example', 'two.example', 'one.example']);
+  assert.equal(await pickServer.inputValue(), 'one.example');
+  assert.deepEqual(await logins(pick), []);
+  await pickUser.fill('someone');
+  await pickPassword.fill('a password');
+  await pickLogin.click();
+  await pick.waitForFunction(
+    () => window.loginHarness.calls.some((call) => call.method === 'auth.loginPassword'),
+    { timeout: 5_000 }
+  );
+  assert.deepEqual(await logins(pick), [{ method: 'auth.loginPassword', server: 'one.example' }]);
+
+  // Changed to the second and pressed once it is looked up: it goes there.
+  const second = await browser.newPage();
+  second.on('pageerror', (error) => errors.push(error.message));
+  await second.goto(`${base}/tests/login-switch.html?view=picker`);
+  await second.locator('input[name="usernameInput"]').fill('someone');
+  await second.locator('input[name="passwordInput"]').fill('a password');
+  await second.locator('#auth-server').fill('two.example');
+  await second.waitForFunction(
+    () => window.loginHarness.calls.some((call) => call.server === 'two.example'),
+    { timeout: 5_000 }
+  );
+  await second.evaluate(() => window.loginHarness.releaseLookup());
+  await loginEnabled(second);
+  await second.locator('input[name="usernameInput"]').fill('someone');
+  await second.locator('input[name="passwordInput"]').fill('a password');
+  await second.getByRole('button', { name: 'Login' }).click();
+  await second.waitForFunction(
+    () => window.loginHarness.calls.some((call) => call.method === 'auth.loginPassword'),
+    { timeout: 5_000 }
+  );
+  assert.deepEqual(await logins(second), [{ method: 'auth.loginPassword', server: 'two.example' }]);
+
   assert.deepEqual(errors, []);
   process.stdout.write(
     `${JSON.stringify({
@@ -136,6 +242,7 @@ try {
       singleSubmit: true,
       limitedLookup: true,
       refreshKeepsPassword: true,
+      passwordOnlyToShownServer: true,
     })}\n`
   );
 } finally {

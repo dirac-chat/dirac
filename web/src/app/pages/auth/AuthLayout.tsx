@@ -22,7 +22,11 @@ import {
 } from '../../hooks/useClientConfig';
 import { LOGIN_PATH, REGISTER_PATH, RESET_PASSWORD_PATH } from '../paths';
 import { ServerPicker } from './ServerPicker';
-import { AuthServerProvider, ServerLookupProvider } from '../../hooks/useAuthServer';
+import {
+  AuthServerProvider,
+  ServerPendingProvider,
+  ServerLookupProvider,
+} from '../../hooks/useAuthServer';
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { AuthProxySetting } from './AuthProxySetting';
 import { DiracMark } from '../../components/dirac-mark';
@@ -100,6 +104,8 @@ export function AuthLayout() {
 
   // Picking the server that is already picked looks it up again.
   const [attempt, setAttempt] = useState(0);
+  // The homeserver field shows another address than `server`.
+  const [edited, setEdited] = useState(false);
 
   // if server is mismatches with path server, update path
   useEffect(() => {
@@ -150,10 +156,13 @@ export function AuthLayout() {
             serverList={clientConfig.homeserverList ?? []}
             allowCustomServer={clientConfig.allowCustomHomeservers}
             onServerChange={selectServer}
+            onEditedChange={setEdited}
           />
           <AuthServerProvider value={server}>
             <ServerLookupProvider value={attempt}>
-              <Outlet key={path} />
+              <ServerPendingProvider value={edited}>
+                <Outlet key={path} />
+              </ServerPendingProvider>
             </ServerLookupProvider>
           </AuthServerProvider>
           <AuthProxySetting />

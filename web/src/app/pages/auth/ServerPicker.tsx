@@ -2,6 +2,7 @@ import React, {
   ChangeEventHandler,
   KeyboardEventHandler,
   MouseEventHandler,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -25,37 +26,84 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
 
-import { useDebounce } from '../../hooks/useDebounce';
 import { stopPropagation } from '../../utils/keyboard';
 import { PopOut } from '../../components/popout';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
+
+/** How long typing in the field waits before the address it shows is looked up. */
+const TYPING_WAIT_MS = 700;
+
+/** An address as the pages take it: no surrounding spaces, no slash at the end. */
+const asPicked = (address: string): string => address.trim().replace(/\/+$/, '');
 
 export function ServerPicker({
   server,
   serverList,
   allowCustomServer,
   onServerChange,
+  onEditedChange,
 }: {
   server: string;
   serverList: string[];
   allowCustomServer?: boolean;
   onServerChange: (server: string) => void;
+  /**
+   * Told whether the field shows another address than `server`, from the
+   * first keystroke that makes it differ until the page is on the address
+   * it shows (`ServerPendingProvider`).
+   */
+  onEditedChange?: (edited: boolean) => void;
 }) {
   const [serverMenuAnchor, setServerMenuAnchor] = useState<RectCords>();
   const serverInputRef = useRef<HTMLInputElement>(null);
+
+  const serverRef = useRef(server);
+  serverRef.current = server;
+  const onEditedRef = useRef(onEditedChange);
+  onEditedRef.current = onEditedChange;
+  const onServerChangeRef = useRef(onServerChange);
+  onServerChangeRef.current = onServerChange;
+
+  const reportEdited = useCallback(() => {
+    const shown = serverInputRef.current?.value ?? serverRef.current;
+    onEditedRef.current?.(asPicked(shown) !== asPicked(serverRef.current));
+  }, []);
 
   useEffect(() => {
     // sync input with it outside server changes
     if (serverInputRef.current && serverInputRef.current.value !== server) {
       serverInputRef.current.value = server;
     }
-  }, [server]);
+    reportEdited();
+  }, [server, reportEdited]);
 
-  const debounceServerSelect = useDebounce(onServerChange, { wait: 700 });
+  // The lookup typing has scheduled, if any. Picking a server by other means
+  // drops it, so that it cannot move the page away afterward; so does leaving.
+  const typingTimer = useRef<number>(undefined);
+  const cancelTyping = useCallback(() => {
+    if (typingTimer.current !== undefined) {
+      window.clearTimeout(typingTimer.current);
+      typingTimer.current = undefined;
+    }
+  }, []);
+  useEffect(() => cancelTyping, [cancelTyping]);
+
+  const pick = (picked: string) => {
+    cancelTyping();
+    if (serverInputRef.current) serverInputRef.current.value = picked;
+    reportEdited();
+    onServerChange(picked);
+  };
 
   const handleServerChange: ChangeEventHandler<HTMLInputElement> = (evt) => {
+    cancelTyping();
+    reportEdited();
     const inputServer = evt.target.value.trim();
-    if (inputServer) debounceServerSelect(inputServer);
+    if (!inputServer) return;
+    typingTimer.current = window.setTimeout(() => {
+      typingTimer.current = undefined;
+      onServerChangeRef.current(inputServer);
+    }, TYPING_WAIT_MS);
   };
 
   const handleKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
@@ -66,7 +114,7 @@ export function ServerPicker({
     if (evt.key === 'Enter') {
       evt.preventDefault();
       const inputServer = evt.currentTarget.value.trim();
-      if (inputServer) onServerChange(inputServer);
+      if (inputServer) pick(inputServer);
     }
   };
 
@@ -79,9 +127,10 @@ export function ServerPicker({
     // Where the menu has an entry of its own in the history, it goes
     // first: the homeserver's page pushed on top of it would leave it
     // behind, for Back to land on even after signing in.
+    cancelTyping();
     navigateAfterModalHistory(() => {
       setServerMenuAnchor(undefined);
-      onServerChange(selectedServer);
+      pick(selectedServer);
     });
   };
 
