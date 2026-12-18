@@ -170,6 +170,14 @@ const TimelineDivider = as<'div', { variant?: ContainerColor | 'Inherit' }>(
  */
 const LATEST_ROWS = 80;
 /**
+ * How many rows a room opening at its newest message mounts first. While
+ * they do not fill the view, twice as many are mounted before it is drawn;
+ * the rest of `LATEST_ROWS` join above them once the room has shown and the
+ * page is idle. So a room with much history loaded (one opened again) shows
+ * as soon as one with little.
+ */
+const OPENING_ROWS = 12;
+/**
  * How many rows the window grows by at an edge as the view nears it, and how
  * many events a load asks for. Rows more than two screens past the other
  * edge leave the window (`useVirtualPaginator`), so that it stays near a
@@ -1252,6 +1260,38 @@ export function RoomTimeline({
   // While following, the rows the window took above the newest ones because
   // the view reached its older edge (a view taller than they are).
   const [followBack, setFollowBack] = useState<{ params: typeof params; rows: number }>();
+  // Rows at the newest message: the opening ones until the room has shown,
+  // and all of them at once when the line above the unread messages is among
+  // them, which the room opens at.
+  const [openedFor, setOpenedFor] = useState<typeof params>();
+  const [openingFill, setOpeningFill] = useState<{ params: typeof params; rows: number }>();
+  const unreadLineNear = useMemo(() => {
+    for (let index = allRows.length - 1; index >= allRows.length - LATEST_ROWS; index -= 1) {
+      if (index < 0) return false;
+      if (allRows[index].newDivider) return true;
+    }
+    return false;
+  }, [allRows]);
+  const openingRows = openingFill?.params === params ? openingFill.rows : OPENING_ROWS;
+  const latestRows = openedFor === params || unreadLineNear ? LATEST_ROWS : openingRows;
+  const hasRows = allRows.length > 0;
+  useEffect(() => {
+    if (openedFor === params || !hasRows) return undefined;
+    let idle: number | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // After the frame that shows the room, once the page is idle.
+    const frame = requestAnimationFrame(() => {
+      const open = () => setOpenedFor(params);
+      if (typeof requestIdleCallback === 'function')
+        idle = requestIdleCallback(open, { timeout: 500 });
+      else timer = setTimeout(open, 50);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (idle !== undefined) cancelIdleCallback(idle);
+      clearTimeout(timer);
+    };
+  }, [openedFor, params, hasRows]);
   const allRowsRef = useRef(allRows);
   allRowsRef.current = allRows;
   const rangeRef = useRef<ItemRange>({ start: 0, end: 0 });
@@ -1262,7 +1302,7 @@ export function RoomTimeline({
     let next: ItemRange;
     if (live && following) {
       const back = followBack?.params === params ? followBack.rows : 0;
-      next = { start: Math.max(0, count - LATEST_ROWS - back), end: count };
+      next = { start: Math.max(0, count - latestRows - back), end: count };
       // The message being edited stays mounted while the view follows.
       const edited = editId
         ? allRows.findIndex(
@@ -1271,7 +1311,7 @@ export function RoomTimeline({
         : -1;
       if (edited >= 0 && edited < next.start) next = { start: edited, end: count };
     } else if (!own) {
-      next = { start: live ? Math.max(0, count - LATEST_ROWS) : 0, end: count };
+      next = { start: live ? Math.max(0, count - latestRows) : 0, end: count };
     } else {
       const first = indexOf(own.first);
       const last = indexOf(own.last);
@@ -1282,7 +1322,7 @@ export function RoomTimeline({
       next = { start: Math.min(start, end), end };
     }
     return next;
-  }, [allRows, rowWindow, followBack, params, live, following, editId]);
+  }, [allRows, rowWindow, followBack, params, live, following, editId, latestRows]);
   rangeRef.current = range;
   const rows = useMemo(
     () =>
@@ -1299,6 +1339,8 @@ export function RoomTimeline({
       if (end === start) return;
       if (live && followingRef.current) {
         // Following, the window stays the newest rows; it grows back only.
+        // The view reached the older edge of the opening rows: all of them.
+        setOpenedFor(params);
         const back = all.length - LATEST_ROWS - start;
         if (back <= 0) return;
         setFollowBack((current) =>
@@ -1369,6 +1411,15 @@ export function RoomTimeline({
   // ---- scrolling
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Opening rows that do not fill the view: twice as many, before it is drawn.
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || !live || !following || latestRows >= LATEST_ROWS) return;
+    if (rows.length < latestRows) return;
+    const older = scroll.querySelector<HTMLElement>('[data-older-placeholders]');
+    if (scroll.scrollHeight - (older?.offsetHeight ?? 0) > scroll.clientHeight) return;
+    setOpeningFill({ params, rows: Math.min(LATEST_ROWS, latestRows * 2) });
+  }, [rows, latestRows, live, following, params]);
   const contentRef = useRef<HTMLDivElement>(null);
   // The row at the top of the view and where it sits, kept so the view can be
   // put back after rows were added above it or changed their height.
