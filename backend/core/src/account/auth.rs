@@ -8891,6 +8891,7 @@ pub(super) mod tests {
         let mut login = retired(&old_name, "@me:example.org", 0);
         login.keeps = RetiredKeeps::Keys;
         login.retired_at = now_ms() - u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap() + 350;
+        let time_up = login.retired_at + u64::try_from(RETIRED_KEYS_KEPT.as_millis()).unwrap();
         save_retired_logins(
             host.as_ref(),
             "slot",
@@ -8906,12 +8907,17 @@ pub(super) mod tests {
             .login_password(password(&homeserver.url))
             .await
             .expect("signed in");
-        assert!(
-            old.join("matrix-sdk-crypto.sqlite3").exists(),
-            "kept until the time is up"
-        );
+        // Kept until the time is up: gone, they were looked for after it.
+        // (How soon the login is done depends on the machine; this holds
+        // however long it took.)
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-        while old.join("matrix-sdk-crypto.sqlite3").exists() {
+        loop {
+            let kept = old.join("matrix-sdk-crypto.sqlite3").exists();
+            let looked_at = now_ms();
+            if !kept {
+                assert!(looked_at >= time_up, "kept until the time is up");
+                break;
+            }
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "the keys outlived their time while the account ran"
