@@ -246,6 +246,24 @@ pub(crate) fn patience_before(deadline: Instant, cap: Duration) -> Duration {
     )
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    /// What a test sets as the most a step of a push may wait, in place of
+    /// the short ones of the tests (`LOOKUP_PATIENCE`, the notifications'
+    /// patience for devices): one that holds the homeserver's answer itself
+    /// does not race a clock.
+    pub(crate) static TEST_PATIENCE: Duration;
+}
+
+/// `cap`, or what a test set for the steps it runs (`TEST_PATIENCE`).
+pub(crate) fn patience_cap(cap: Duration) -> Duration {
+    #[cfg(test)]
+    if let Ok(set) = TEST_PATIENCE.try_with(|set| *set) {
+        return set;
+    }
+    cap
+}
+
 /// The longest a push asks the homeserver for one sender's setting.
 #[cfg(not(test))]
 const LOOKUP_PATIENCE: Duration = Duration::from_secs(3);
@@ -341,7 +359,7 @@ pub(crate) async fn blocked_for_push(
         }
         return blocked;
     }
-    let patience = patience_before(push.deadline, LOOKUP_PATIENCE);
+    let patience = patience_before(push.deadline, patience_cap(LOOKUP_PATIENCE));
     let found = match &push.lookups {
         Some(lookups) => {
             let lookup = lookups.shared(&event_type, || {
@@ -1245,13 +1263,27 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lookup_is_sent_once_across_renewed_connections() {
         let sender = matrix_sdk::ruma::user_id!("@writer:example.org");
-        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|request| {
+        // The homeserver holds its answer to the first lookup until the
+        // connections are renewed. One sent again would be answered at once,
+        // and differently: before the first answer could decide.
+        let (reached, mut first_reached) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(Some(released));
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |request| {
             (request.method == "GET"
                 && request
                     .path
                     .contains("/account_data/chat.dirac.blocked_mentions.v1."))
             .then(|| {
-                std::thread::sleep(Duration::from_millis(150));
+                let Some(released) = held.lock().unwrap().take() else {
+                    return (
+                        200,
+                        json!({ "user_id": "@writer:example.org", "blocked": false }),
+                    );
+                };
+                let _ = reached.send(());
+                // Also let go when the test ends without releasing it.
+                let _ = released.recv();
                 (
                     200,
                     json!({ "user_id": "@writer:example.org", "blocked": true }),
@@ -1259,22 +1291,28 @@ mod tests {
             })
         })
         .await;
-        let push = ForPush {
-            current: false,
-            deadline: Instant::now() + Duration::from_secs(5),
-            lookups: None,
-        };
-        let asking = blocked_for_push(&active.client, &active.user_id, sender, false, &push);
-        let renewing = async {
-            while lookups_asked(&log) == 0 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            assert!(active.client.http_client().renew_if_silent(Duration::ZERO));
-        };
-        let (blocked, ()) = tokio::join!(asking, renewing);
-        assert!(blocked, "the answer on the first connection decides");
-        // Anything sent again would have arrived by now.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        TEST_PATIENCE
+            .scope(Duration::from_secs(30), async {
+                let push = ForPush {
+                    current: false,
+                    deadline: Instant::now() + Duration::from_secs(60),
+                    lookups: None,
+                };
+                let asking =
+                    blocked_for_push(&active.client, &active.user_id, sender, false, &push);
+                let renewing = async {
+                    tokio::time::timeout(Duration::from_secs(30), first_reached.recv())
+                        .await
+                        .expect("the lookup was sent");
+                    assert!(active.client.http_client().renew_if_silent(Duration::ZERO));
+                    release.send(()).unwrap();
+                };
+                let (blocked, ()) = tokio::join!(asking, renewing);
+                assert!(blocked, "the answer on the first connection decides");
+            })
+            .await;
+        // One sent again would have reached the homeserver before any
+        // answer was taken.
         assert_eq!(
             lookups_asked(&log),
             1,

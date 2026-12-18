@@ -848,8 +848,9 @@ async fn shield_known(
     // Finished also when it takes longer, for the next message.
     let (client, user) = (active.client.clone(), sender.to_owned());
     let asked = spawn(async move { client.encryption().request_user_identity(&user).await });
-    let patience = deadline.map_or(DEVICES_PATIENCE, |deadline| {
-        super::blocked_mentions::patience_before(deadline, DEVICES_PATIENCE)
+    let cap = super::blocked_mentions::patience_cap(DEVICES_PATIENCE);
+    let patience = deadline.map_or(cap, |deadline| {
+        super::blocked_mentions::patience_before(deadline, cap)
     });
     match matrix_sdk::timeout::timeout(asked, patience).await {
         Ok(Ok(Ok(_))) => now().await,
