@@ -4,8 +4,9 @@
 // all pass it, and a stand-in for RTCPeerConnection in every frame, which
 // reports what WebRTC is configured with, the candidates it offers and gets,
 // and the pair it connects over. Hosts on loopback are passed on, so the
-// test's own servers answer; any other host is refused, so that a test never
-// reaches the internet, and recorded all the same.
+// test's own servers answer; any other host is refused, unless the suite
+// routes it (to a stand-in, or on purpose to the host itself), so that a test
+// never reaches the internet by accident, and recorded all the same.
 
 import http from 'node:http';
 import net from 'node:net';
@@ -21,9 +22,15 @@ const hostPort = (url) => {
 
 /**
  * Starts the proxy. `phase` names what the suite is doing; each record
- * carries the phase it happened in.
+ * carries the phase it happened in. `route`, given a tunnel's host and port,
+ * may name where it goes instead (`[host, port]`, a stand-in or the host
+ * itself): any other host than loopback is refused without it.
  */
-export const trafficRecorder = async () => {
+export const trafficRecorder = async (
+  /** @type {{ route?: (host: string, port: number) => [string, number] | undefined }} */ {
+    route,
+  } = {}
+) => {
   /** @type {{ phase: string, kind: string, target: string, path?: string, method?: string }[]} */
   const seen = [];
   const state = { phase: 'start' };
@@ -93,20 +100,20 @@ export const trafficRecorder = async () => {
   server.on('connect', (incoming, socket, head) => {
     const target = new URL(`http://${incoming.url}`);
     record({ kind: 'connect', target: hostPort(target) });
-    if (!LOOPBACK.has(target.hostname)) {
+    /** @type {[string, number] | undefined} */
+    const routed = LOOPBACK.has(target.hostname)
+      ? [target.hostname.replace(/^\[|\]$/g, ''), Number(target.port)]
+      : route?.(target.hostname, Number(target.port || 443));
+    if (!routed) {
       socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
       return;
     }
-    const upstream = net.connect(
-      Number(target.port),
-      target.hostname.replace(/^\[|\]$/g, ''),
-      () => {
-        socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-        upstream.write(head);
-        upstream.pipe(socket);
-        socket.pipe(upstream);
-      }
-    );
+    const upstream = net.connect(routed[1], routed[0], () => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      upstream.write(head);
+      upstream.pipe(socket);
+      socket.pipe(upstream);
+    });
     upstream.on('error', () => socket.destroy());
     socket.on('error', () => upstream.destroy());
   });

@@ -464,6 +464,15 @@ try {
     // A post that only quotes another: the quote and its GIF.
     await message('quoted:').getByText(QUOTE_TEXT).waitFor(PATIENCE);
     await message('quoted:').locator('video').first().waitFor(PATIENCE);
+    // The GIF plays by itself, from the server.
+    await eventually(
+      () =>
+        message('quoted:')
+          .locator('video')
+          .first()
+          .evaluate((/** @type {any} */ element) => element.currentTime > 0.1),
+      PATIENCE
+    );
     await eventually(() => askedFor('video.twimg.com', '/tweet_video/steam.webm'), PATIENCE);
     assert.ok(!previews.some((u) => u.includes('4444')), 'a quote is enough for a card');
 

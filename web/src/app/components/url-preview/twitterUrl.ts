@@ -136,8 +136,9 @@ export function fxTwitterApiUrl(path: string): string {
 
 /**
  * Where the page loads a tweet's picture or video from: the address itself,
- * or on a page of a Dirac server its server's copy of it, and nothing for an
- * address its server does not fetch.
+ * or on a page of a Dirac server its server's copy of one on the hosts
+ * fxTwitter names for them. Anything else the page loads from where it is,
+ * as the desktop window and the web app do.
  */
 export function tweetMediaUrl(url: string): string {
   if (!url || !serverHostAvailable()) return url;
@@ -152,7 +153,7 @@ export function tweetMediaUrl(url: string): string {
   } catch {
     // not an address
   }
-  return '';
+  return url;
 }
 
 export function getTwitterStatusApiUrl(url: string, targetLang?: string): string | null {

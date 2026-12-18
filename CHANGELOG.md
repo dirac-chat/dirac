@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Videos in link previews play in browser tabs of the desktop app and of a Dirac server as in the app's window: a YouTube link shows its play button and plays in the card, and a page's own video plays in its preview (a server's tab still never contacts your homeserver; YouTube's player loads only once you press play). No preview shows a video player that can never start anymore: a page whose video is a player page of its own, or a file that cannot be loaded, shows its picture instead.
 - A large picture in a room no longer stays blurry after the window is made wider, moved to a sharper screen, or zoomed: it is redrawn at the new size once the window settles, without disappearing in between.
 - On phones, a picture viewer or Settings opened while its part of the app is still loading now has a close button, and Back closes it. Before, a slow connection could leave a blank screen with no way out but to restart; Back now also closes Settings when they could not be loaded.
 - Sign-in, registration, and password reset have a new layout, with the homeserver and sign-in options together and a compact view on phones.

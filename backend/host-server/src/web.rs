@@ -110,13 +110,20 @@ impl CallFrame {
     }
 }
 
+/// The one origin outside this server the app's page may frame.
+pub const YOUTUBE_FRAME: &str = "https://www.youtube-nocookie.com";
+
 /// The Content Security Policy the server sends beside the web client's
-/// own, with every answer: a page, frame or worker of this server loads
-/// from and connects to this server only, so that the browser contacts
-/// nothing else, even where a part of the client would try. Only
-/// Element Call's frame may use WebRTC, unless calls are off, and only
-/// [`CallFrame::Open`] lets it connect elsewhere. `origin` is the
-/// server's, for its WebSocket.
+/// own, with every answer: a page, frame or worker of this server connects
+/// (requests, sockets) to this server only, so that the browser never asks
+/// the homeserver, even where a part of the client would try: everything
+/// an account does, its media included, goes through this server. What a
+/// link preview shows loads as in the desktop app's window: pictures and
+/// videos from wherever they are, and YouTube's player framed from
+/// `www.youtube-nocookie.com` ([`YOUTUBE_FRAME`]), which a preview makes
+/// only once the user presses its play button. Only Element Call's frame
+/// may use WebRTC, unless calls are off, and only [`CallFrame::Open`] lets
+/// it connect elsewhere. `origin` is the server's, for its WebSocket.
 pub fn own_origin_policy(
     origin: Option<&str>,
     secure: Option<&str>,
@@ -148,10 +155,17 @@ pub fn own_origin_policy(
         policy.push_str("webrtc 'block'; ");
     }
     policy.push_str(
-        "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; \
-         style-src 'self' 'unsafe-inline'; frame-src 'self'; child-src 'self' blob:; \
-         worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; form-action 'self'; \
-         base-uri 'self'",
+        "img-src 'self' data: blob: https: http:; media-src 'self' data: blob: https: http:; \
+         font-src 'self' data:; style-src 'self' 'unsafe-inline'; ",
+    );
+    if call_frame {
+        policy.push_str("frame-src 'self'; ");
+    } else {
+        policy.push_str(&format!("frame-src 'self' {YOUTUBE_FRAME}; "));
+    }
+    policy.push_str(
+        "child-src 'self' blob:; worker-src 'self' blob:; manifest-src 'self'; \
+         object-src 'none'; form-action 'self'; base-uri 'self'",
     );
     policy
 }
@@ -502,15 +516,21 @@ mod tests {
             "connect-src 'self' blob: data: wss://dirac.example.org; webrtc 'block'; "
         ));
         for directive in [
-            "img-src 'self' data: blob:",
-            "media-src 'self' data: blob:",
+            "img-src 'self' data: blob: https: http:;",
+            "media-src 'self' data: blob: https: http:;",
             "font-src 'self' data:",
-            "frame-src 'self'",
+            "frame-src 'self' https://www.youtube-nocookie.com;",
             "worker-src 'self' blob:",
             "form-action 'self'",
         ] {
             assert!(page.contains(directive), "{directive}");
         }
+        // YouTube's player is the one frame from elsewhere, and only the
+        // app's page may hold it: no other origin, and not the call's frame.
+        // The page connects to nothing but this server.
+        assert_eq!(page.matches("frame-src").count(), 1);
+        assert!(!page.contains("youtube.com"));
+        assert!(!page.contains("child-src 'self' blob: https"));
         let plain = own_origin_policy(Some("http://127.0.0.1:8787"), None, "/", CallFrame::Off);
         assert!(plain.starts_with("connect-src 'self' blob: data: ws://127.0.0.1:8787; "));
         let call = "/public/element-call/index.html";
@@ -526,6 +546,7 @@ mod tests {
             relayed.starts_with("connect-src 'self' blob: data:; ") && !relayed.contains("webrtc")
         );
         assert!(relayed.contains("img-src 'self' data: blob:"));
+        assert!(relayed.contains("frame-src 'self'; ") && !relayed.contains("youtube"));
         // Open: the frame reaches the call service and the SFU itself.
         let open = own_origin_policy(None, None, call, CallFrame::Open);
         assert!(!open.contains("connect-src") && !open.contains("webrtc"));

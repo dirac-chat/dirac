@@ -70,7 +70,12 @@ import { loopsByRestart, notePause, notePlay, restartVideo } from '../../utils/m
 import { settingsAtom } from '../../state/settings';
 import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { timeDateAndTime } from '../../utils/time';
-import { parsePreviewVideo, PreviewVideo, previewVideoDocument } from './previewVideoDocument';
+import {
+  parsePreviewVideo,
+  PREVIEW_VIDEO_FAILED,
+  PreviewVideo,
+  previewVideoDocument,
+} from './previewVideoDocument';
 import {
   fxTwitterApiUrl,
   getPreviewUrl,
@@ -303,8 +308,6 @@ function useAuthenticatedImgSrc(
   const ready = (): Blob | string | null => {
     if (!httpUrl) return null;
     const mustFetch = isAppMediaUrl(httpUrl);
-    // A page of a Dirac server shows only what comes through the server.
-    if (!mustFetch && serverHostAvailable()) return null;
     const token = tokenForSameOrigin(httpUrl, baseUrl, accessToken);
     if (!mustFetch && (!useAuthentication || !token)) return httpUrl;
     return (
@@ -332,13 +335,6 @@ function useAuthenticatedImgSrc(
     // host rejects, failing the request before the catch below could fall back.
     const token = tokenForSameOrigin(httpUrl, baseUrl, accessToken);
     const mustFetch = isAppMediaUrl(httpUrl);
-    // A page of a Dirac server contacts nothing but the server: a picture
-    // elsewhere on the web is not shown at all.
-    if (!mustFetch && serverHostAvailable()) {
-      setImage(null);
-      setFailedFor(httpUrl);
-      return undefined;
-    }
     if (!mustFetch && (!useAuthentication || !token)) {
       setImage(httpUrl);
       return undefined;
@@ -706,8 +702,7 @@ function getFxTwitterPhotoUrl(media: Record<string, unknown> | null): string {
   const mosaicUrl = mosaicFormats
     ? getSafeText(mosaicFormats.webp) || getSafeText(mosaicFormats.jpeg)
     : '';
-  // The first one this page may show: on a page of a Dirac server, a mosaic
-  // elsewhere than the hosts its server fetches from is not.
+  // The mosaic where there is one, else the first photo.
   return tweetMediaUrl(mosaicUrl) || tweetMediaUrl(firstPhotoUrl);
 }
 
@@ -926,7 +921,7 @@ const readDataUrl = (blob: Blob): Promise<string> =>
  * the homeserver (`fromHomeserver`) is fetched by the page, signed in as
  * any of its media, and handed over as a data: URL: the player's opaque
  * origin could not fetch it. One elsewhere on the web the player fetches
- * itself, as it does its video, and never on a page of a Dirac server.
+ * itself, as it does its video.
  */
 function usePreviewPoster(
   src: string | null,
@@ -1031,17 +1026,17 @@ function PreviewVideoFrame({
   posterSrc,
   useAuthentication,
   accessToken,
+  onFailed,
   maxHeight = 400,
-  servedTweet = false,
 }: {
   video: PreviewVideo;
   posterSrc: PosterSource | null;
   useAuthentication: boolean;
   accessToken: string | null;
+  // The video could not be fetched or played: the card shows its picture
+  // in place of a player that would never start.
+  onFailed: () => void;
   maxHeight?: number;
-  // A post's own video from fxTwitter, which on a page of a Dirac server
-  // comes from that server.
-  servedTweet?: boolean;
 }) {
   const poster = usePreviewPoster(
     posterSrc?.url ?? null,
@@ -1072,10 +1067,24 @@ function PreviewVideoFrame({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [videoKey, chosen?.poster]
   );
-  // A tweet's video on a page of a Dirac server comes from the page's own
-  // server, which the sandboxed player's opaque origin may not ask: the page
-  // plays it itself, as the player would.
-  if (chosen && servedTweet && serverHostAvailable() && isAppMediaUrl(video.url)) {
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const failedRef = useRef(onFailed);
+  failedRef.current = onFailed;
+  // The sandboxed player says when its video cannot be played.
+  useEffect(() => {
+    const heard = (event: MessageEvent) => {
+      const frame = frameRef.current;
+      if (!frame || event.source !== frame.contentWindow) return;
+      if (event.data === PREVIEW_VIDEO_FAILED) failedRef.current();
+    };
+    window.addEventListener('message', heard);
+    return () => window.removeEventListener('message', heard);
+  }, []);
+  // A tweet's video on a page of a Dirac server, or a browser tab of the
+  // desktop app, comes from the page's own server, which the sandboxed
+  // player's opaque origin may not ask: the page plays it itself, as the
+  // player would. Every other video plays in the player, as in the window.
+  if (chosen && serverHostAvailable() && isAppMediaUrl(video.url)) {
     const autoplay = video.playback !== 'controls';
     const restart = video.playback === 'restart';
     return (
@@ -1091,6 +1100,7 @@ function PreviewVideoFrame({
         onPause={restart ? (e) => notePause(e.currentTarget) : undefined}
         onPlay={restart ? (e) => notePlay(e.currentTarget) : undefined}
         onEnded={restart ? (e) => restartVideo(e.currentTarget) : undefined}
+        onError={() => failedRef.current()}
         style={previewVideoFrameStyle(maxHeight)}
       />
     );
@@ -1099,6 +1109,7 @@ function PreviewVideoFrame({
   if (!player) return <div aria-hidden style={previewVideoFrameStyle(maxHeight)} />;
   return (
     <iframe
+      ref={frameRef}
       sandbox={player.sandbox}
       allow={player.allow}
       allowFullScreen
@@ -1107,6 +1118,20 @@ function PreviewVideoFrame({
       style={previewVideoFrameStyle(maxHeight)}
     />
   );
+}
+
+/**
+ * The videos of a card that could not be played, by their address, and how
+ * to add one: a card shows its picture in place of a player that would
+ * never start.
+ */
+function useFailedVideos(): [ReadonlySet<string>, (url: string) => void] {
+  const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const fail = useCallback(
+    (url: string) => setFailed((known) => (known.has(url) ? known : new Set(known).add(url))),
+    []
+  );
+  return [failed, fail];
 }
 
 function getTwitterVideoPlayback(isGif: boolean) {
@@ -1185,15 +1210,16 @@ function TwitterEmbed({
   // older preview of the page named.
   const postVideoUrl = status?.video?.url || '';
   const videoUrl = postVideoUrl || ogVideoUrl;
-  const videoType =
-    (postVideoUrl
-      ? status?.video?.format
-      : typeof prev['og:video:type'] === 'string' && prev['og:video:type'].trim()) || 'video/mp4';
-  const videoDocument = parsePreviewVideo(
+  // fxTwitter's videos are MP4 where it does not say; what a homeserver's
+  // preview names is a video only where it says so or its name does.
+  const videoType = postVideoUrl ? status?.video?.format || 'video/mp4' : prev['og:video:type'];
+  const [failedVideos, failVideo] = useFailedVideos();
+  const parsedVideo = parsePreviewVideo(
     videoUrl,
     videoType,
     getTwitterVideoPlayback(Boolean(postVideoUrl) && status?.video?.type === 'gif')
   );
+  const videoDocument = parsedVideo && !failedVideos.has(parsedVideo.url) ? parsedVideo : null;
   // Its still image: the one fxTwitter names for the post's video, else the
   // homeserver's copy of the page's picture, which belongs to the page's.
   let videoPosterSrc: PosterSource | null = null;
@@ -1299,7 +1325,7 @@ function TwitterEmbed({
         posterSrc={videoPosterSrc}
         useAuthentication={useAuthentication}
         accessToken={mx.getAccessToken()}
-        servedTweet={Boolean(postVideoUrl)}
+        onFailed={() => failVideo(videoDocument.url)}
       />
     );
   } else if (imgSrc && !imgErrored) {
@@ -1602,11 +1628,13 @@ function TwitterEmbed({
   // nested, bordered card below the main text — its author byline, text and any
   // image, mirroring how X displays a quote.
   const quote = isProfileLink ? undefined : status?.quote;
-  const quoteVideo = parsePreviewVideo(
+  const parsedQuoteVideo = parsePreviewVideo(
     quote?.video?.url,
-    quote?.video?.format,
+    quote?.video?.format || (quote?.video?.url ? 'video/mp4' : undefined),
     getTwitterVideoPlayback(quote?.video?.type === 'gif')
   );
+  const quoteVideo =
+    parsedQuoteVideo && !failedVideos.has(parsedQuoteVideo.url) ? parsedQuoteVideo : null;
   const quoteAuthorName = quote?.author?.name?.trim();
   const quoteAuthorScreenName = quote?.author?.screenName?.trim();
   const quoteText = quote?.text?.trim();
@@ -1680,7 +1708,7 @@ function TwitterEmbed({
           useAuthentication={useAuthentication}
           accessToken={mx.getAccessToken()}
           maxHeight={300}
-          servedTweet
+          onFailed={() => failVideo(quoteVideo.url)}
         />
       )}
       {!mediaGated && !quoteVideo && quote.photoUrl && (
@@ -1791,7 +1819,8 @@ export const UrlPreviewCard = as<
   const useAuthentication = useMediaAuthentication();
   const gallery = useContext(UrlPreviewGalleryContext);
   // fxTwitter is asked from the page itself, or by a page of a Dirac server
-  // (which contacts nothing but the server) through its server.
+  // (and a browser tab of the desktop app) through its server, with the
+  // same answer.
   const profileHandle = getTwitterProfileHandle(url);
   const twitterStatusApiUrl = getTwitterStatusApiUrl(url, getPreviewTargetLang());
   const profileKey = profileHandle ? twitterKey(owner, profileHandle) : '';
@@ -1813,6 +1842,9 @@ export const UrlPreviewCard = as<
     alt: string;
     downloadUrls?: string[];
   } | null>(null);
+  // The videos of this card that could not be played: the card shows its
+  // picture in place of each.
+  const [failedVideos, failVideo] = useFailedVideos();
   const [isExpanded, setIsExpanded] = useState(false);
   // Rule-based hiding resolves like attachments (state/mediaVisibility.ts),
   // keyed by the URL so it follows the link everywhere, but the two rules
@@ -2039,7 +2071,6 @@ export const UrlPreviewCard = as<
   const resolveGalleryImage = useCallback<UrlPreviewImageResolver>(async () => {
     if (!galleryImageInfo) return null;
     const mustFetch = isAppMediaUrl(galleryImageInfo.src);
-    if (!mustFetch && serverHostAvailable()) return null;
     if (useAuthentication || mustFetch) {
       try {
         const blob = await downloadMedia(galleryImageInfo.src, mx.getAccessToken());
@@ -2095,10 +2126,11 @@ export const UrlPreviewCard = as<
     const imgUrl = hasImage
       ? mxcUrlToHttp(mx, ogImage, useAuthentication, 256, 256, 'scale', false)
       : null;
-    const videoDocument = parsePreviewVideo(
+    const parsedVideo = parsePreviewVideo(
       prev['og:video'] || prev['og:video:url'],
       prev['og:video:type']
     );
+    const videoDocument = parsedVideo && !failedVideos.has(parsedVideo.url) ? parsedVideo : null;
     const description = getPreviewText(prev, [
       'og:description',
       'twitter:description',
@@ -2148,11 +2180,13 @@ export const UrlPreviewCard = as<
     }
 
     // YouTube embed
-    // YouTube's player is a frame of YouTube's: not on a page of a Dirac
-    // server, which shows the homeserver's preview instead.
-    const ytMatch = serverHostAvailable()
-      ? null
-      : url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]+)/);
+    // YouTube's player is a frame of YouTube's (www.youtube-nocookie.com),
+    // made only when its play button is pressed, on every page alike: the
+    // desktop window, the web app and the browser tabs of the desktop app
+    // and of a Dirac server.
+    const ytMatch = url.match(
+      /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]+)/
+    );
     if (ytMatch) {
       const videoId = ytMatch[1];
       const startSeconds = getYouTubeStartSeconds(url);
@@ -2350,6 +2384,7 @@ export const UrlPreviewCard = as<
                 posterSrc={hasImage ? previewPosterUrl(mx, ogImage, useAuthentication) : null}
                 useAuthentication={useAuthentication}
                 accessToken={mx.getAccessToken()}
+                onFailed={() => failVideo(videoDocument.url)}
               />
             )}
           </UrlPreviewContent>
