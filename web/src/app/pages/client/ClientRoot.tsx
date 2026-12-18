@@ -1,3 +1,4 @@
+import { notifier, notifiesHere } from '../../host/ways';
 import {
   Box,
   Button,
@@ -90,7 +91,6 @@ import { settingsAtom } from '../../state/settings';
 import {
   onShellNotificationClick,
   setShellNotificationSettings,
-  shellNotifications,
 } from '../../utils/desktop';
 import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
 import { clearSsoHistory } from '../auth/authHistory';
@@ -729,12 +729,13 @@ function useShellNotifications(active: string | undefined) {
   activeRef.current = active;
 
   useEffect(() => {
-    if (!shellNotifications()) return;
+    // The window tells the app for all its windows.
+    if (notifier() !== 'app' || !notifiesHere()) return;
     setShellNotificationSettings(enabled, content).catch(reportNotificationError);
   }, [enabled, content]);
 
   useEffect(() => {
-    if (!shellNotifications()) return undefined;
+    if (notifier() !== 'app' || !notifiesHere()) return undefined;
     return onShellNotificationClick((click) => {
       const { account, opens, roomId, eventId } = click;
       // A ring shows over whatever its account has open.

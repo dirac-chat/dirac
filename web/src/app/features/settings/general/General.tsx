@@ -1,3 +1,4 @@
+import { backendRuns, sessionsKeptBy } from '../../../host/ways';
 import React, {
   ChangeEventHandler,
   FormEventHandler,
@@ -57,7 +58,7 @@ import { inZone, isKnownTimeZone } from '../../../utils/time';
 import { matchesTimeZone, systemTimeZone, timeZoneOptions } from '../../../utils/timeZones';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { PopOut } from '../../../components/popout';
-import { SERVER_BASE, desktopTabHost, serverHostAvailable } from '../../../../backend/serverHost';
+import { SERVER_BASE } from '../../../../backend/serverHost';
 
 type ThemeSelectorProps = {
   themeNames: Record<string, string>;
@@ -906,11 +907,12 @@ function PresenceSetting() {
 }
 
 /**
- * On a Dirac server, this browser's sign-in to the server itself. It has no
+ * On a page that a program serves with its backend (a Dirac server, or the
+ * desktop app serving a browser tab), this browser's sign-in to it. It has no
  * time limit, so this is how it ends.
  */
 function ServerSignOut() {
-  const tab = desktopTabHost();
+  const tab = sessionsKeptBy() === 'desktop';
   return (
     <Box direction="Column" gap="100">
       <Text size="L400">{tab ? 'This Browser' : 'Dirac Server'}</Text>
@@ -961,7 +963,7 @@ export function General({ requestClose }: GeneralProps) {
               <DateAndTime />
               <Editor />
               <PresenceSetting />
-              {serverHostAvailable() && <ServerSignOut />}
+              {backendRuns() === 'server' && <ServerSignOut />}
             </Box>
           </PageContent>
         </Scroll>

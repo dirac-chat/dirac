@@ -1,5 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
-import { nativeHostAvailable } from './tauriTransport';
+import { appAnswers, appCommand, backendRuns } from '../app/host/ways';
 
 /** Reads the session already kept for authenticated media by the browser host. */
 const readMediaToken = (slot: string): Promise<string> =>
@@ -29,16 +28,19 @@ const readMediaToken = (slot: string): Promise<string> =>
 /**
  * Tells the native host which account's Developer Tools page is open with
  * the switch on (`null`: none). The host copies only that account's token,
- * and only for this page load. The browser has nothing to tell.
+ * and only for this page load (a browser tab of the desktop app: for its
+ * browser). The web client has nothing to tell.
  */
 export const showDeveloperTools = async (account: string | null): Promise<void> => {
-  if (!nativeHostAvailable()) return;
-  await invoke('plugin:dirac-host-tauri|show_developer_tools', { account });
+  if (backendRuns() !== 'app' && !appAnswers()) return;
+  await appCommand('plugin:dirac-host-tauri|show_developer_tools', { account });
 };
 
 export const copyAccessToken = async (account: string, slot: string): Promise<void> => {
-  if (nativeHostAvailable()) {
-    await invoke('plugin:dirac-host-tauri|copy_access_token', { account });
+  // The apps copy it themselves, for their windows and the desktop app's
+  // browser tabs alike: the page is never given it.
+  if (backendRuns() === 'app' || appAnswers()) {
+    await appCommand('plugin:dirac-host-tauri|copy_access_token', { account });
     return;
   }
   const { clipboard } = navigator;

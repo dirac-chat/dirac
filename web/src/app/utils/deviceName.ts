@@ -1,6 +1,5 @@
+import { sessionsKeptBy } from '../host/ways';
 import { ua, isAndroid } from './user-agent';
-import { isDesktopApp, isTauriApp } from './desktop';
-import { desktopTabHost, serverHostAvailable } from '../../backend/serverHost';
 
 // Two small wordlists combined into a "brave-otter" style id. ~70×70 ≈ 4900
 // combinations — more than enough to keep a handful of same-platform instances
@@ -155,18 +154,14 @@ const platformDescriptor = (): string => {
   const parsed = ua();
   const osName = normalizeOsName(parsed.os.name);
 
-  // Native Android shell. An Android *browser* is not a Tauri app, so it falls
-  // through to the web branch below and reads as "Web (Chrome on Android)".
-  if (isAndroid() && isTauriApp()) return 'Android';
-
-  // Tauri desktop shell.
-  if (isDesktopApp()) return osName ? `Desktop (${osName})` : 'Desktop';
-
-  // A browser tab of the desktop app: the session lives in the app.
-  if (desktopTabHost()) return osName ? `Desktop (${osName})` : 'Desktop';
-
-  // A Dirac server: the session lives on the server, whatever browser shows it.
-  if (serverHostAvailable()) return 'Server';
+  // Named after the program that keeps the session: the Android app (an
+  // Android *browser* reads as "Web (Chrome on Android)" below), the desktop
+  // app (its window and its browser tabs), a Dirac server, whatever browser
+  // shows it.
+  const keeper = sessionsKeptBy();
+  if (keeper === 'android') return 'Android';
+  if (keeper === 'desktop') return osName ? `Desktop (${osName})` : 'Desktop';
+  if (keeper === 'server') return 'Server';
 
   // Everything else is a browser build.
   const browserName = parsed.browser.name;

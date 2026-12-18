@@ -22,7 +22,6 @@ import {
   config,
 } from 'folds';
 import { isAppMediaUrl, receivedImage } from '../../utils/media/receivedMedia';
-import { serverHostAvailable } from '../../../backend/serverHost';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { MediaClient } from '../../utils/media/mediaClient';
@@ -1093,11 +1092,11 @@ function PreviewVideoFrame({
     window.addEventListener('message', heard);
     return () => window.removeEventListener('message', heard);
   }, []);
-  // A tweet's video on a page of a Dirac server, or a browser tab of the
-  // desktop app, comes from the page's own server, which the sandboxed
-  // player's opaque origin may not ask: the page plays it itself, as the
-  // player would. Every other video plays in the player, as in the window.
-  if (chosen && serverHostAvailable() && isAppMediaUrl(video.url)) {
+  // A video from the page's own origin (a tweet's on a page of a Dirac
+  // server, which fetches it for the page) or a blob of the page, which the
+  // sandboxed player's opaque origin may not ask: the page plays it itself,
+  // as the player would. Every other video plays in the player.
+  if (chosen && isAppMediaUrl(video.url)) {
     const autoplay = video.playback !== 'controls';
     const restart = video.playback === 'restart';
     return (

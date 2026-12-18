@@ -1,3 +1,4 @@
+import { notifier } from '../../../host/ways';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Box, Text, Switch, Button, color, Spinner } from 'folds';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -10,8 +11,7 @@ import { useEmailNotifications } from '../../../hooks/useEmailNotifications';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
 import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
-import { shellNotificationPermission, shellNotifications } from '../../../utils/desktop';
-import { androidNotifications } from '../../../utils/androidNotifications';
+import { shellNotificationPermission } from '../../../utils/desktop';
 import { AndroidSystemNotification } from './AndroidSystemNotification';
 
 function EmailNotification() {
@@ -98,7 +98,7 @@ function EmailNotification() {
 function useShellPermission(): 'granted' | 'denied' {
   const [denied, setDenied] = useState(false);
   useEffect(() => {
-    if (!shellNotifications()) return undefined;
+    if (notifier() !== 'app') return undefined;
     const look = () =>
       shellNotificationPermission().then(
         (permission) => setDenied(permission === 'denied'),
@@ -112,7 +112,7 @@ function useShellPermission(): 'granted' | 'denied' {
 }
 
 const blockedText = () => {
-  if (shellNotifications()) {
+  if (notifier() === 'app') {
     return /Windows/.test(navigator.userAgent)
       ? 'Notifications are turned off for Dirac. Turn them on in Windows Settings, under System, then Notifications.'
       : 'Notifications are turned off for Dirac. Allow them in System Settings, under Notifications.';
@@ -129,7 +129,7 @@ export function SystemNotification() {
   // The desktop app shows notifications itself, without the page's
   // permission.
   const shellPermission = useShellPermission();
-  const notifPermission = shellNotifications() ? shellPermission : browserPermission;
+  const notifPermission = notifier() === 'app' ? shellPermission : browserPermission;
   const [showNotifications, setShowNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [showContent, setShowContent] = useSetting(settingsAtom, 'showNotificationContent');
   const [isNotificationSounds, setIsNotificationSounds] = useSetting(
@@ -142,7 +142,7 @@ export function SystemNotification() {
   };
 
   // The Android app notifies natively, with Android's permission.
-  if (androidNotifications()) {
+  if (notifier() === 'android') {
     return (
       <Box direction="Column" gap="100">
         <AndroidSystemNotification />

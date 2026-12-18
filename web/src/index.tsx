@@ -1,13 +1,12 @@
 /* eslint-disable import/first, import/order */
 // First: it copies what the app stores from the first change on.
+import { backendRuns } from './app/host/ways';
 import { whenStorageIsWhole } from './app/state/storageCopy';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { configClass, varsClass } from 'folds';
 
 import { trimTrailingSlash } from './app/utils/common';
-import { nativeHostAvailable } from './backend/tauriTransport';
-import { serverHostAvailable } from './backend/serverHost';
 import { revalidateRestoredSso } from './app/pages/auth/authHistory';
 import { handleAndroidBack } from './app/pages/client/androidBack';
 import App from './app/pages/App';
@@ -25,7 +24,8 @@ window.addEventListener('pageshow', revalidateRestoredSso);
 // The activity asks the page to handle each committed system Back.
 (window as Window & { __diracHandleBack?: () => boolean }).__diracHandleBack = handleAndroidBack;
 
-if (!nativeHostAvailable()) startWebUpdateChecks();
+// A page from a site checks it for a newer build; the apps' pages come with them.
+if (backendRuns() !== 'app') startWebUpdateChecks();
 // An update's reload keeps the drafts; the reload that just happened may have left some.
 setUpdateReload(carryOverAndReload);
 restoreCarriedOver();
@@ -34,7 +34,7 @@ restoreCarriedOver();
 // backend serves media through a protocol of its own. Neither has a page a
 // Dirac server serves: the server serves media itself, to this browser's
 // session, and the page never holds a token.
-if ('serviceWorker' in navigator && !nativeHostAvailable() && !serverHostAvailable()) {
+if ('serviceWorker' in navigator && backendRuns() === 'page') {
   const production = import.meta.env.MODE === 'production';
   const swUrl = production
     ? `${trimTrailingSlash(import.meta.env.BASE_URL)}/sw.js`

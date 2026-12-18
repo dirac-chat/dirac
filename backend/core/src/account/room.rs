@@ -1056,27 +1056,22 @@ impl Active {
         params: AccountDataParams,
         emitter: &Emitter,
     ) -> Result<()> {
-        // The handlers only say that an event of this type arrived; the
-        // content is then read from the store, the same way as the snapshot.
-        let (changed, mut changes) = mpsc::unbounded_channel::<()>();
+        // The handlers pass on the content of each event of this type the
+        // sync brings: the handler may run before the store has it, so the
+        // store is read for the first answer only.
+        let (changed, mut changes) = mpsc::unbounded_channel::<Option<Json>>();
         let wanted = params.event_type.clone();
-        let matches = move |raw: &RawEvent| {
-            serde_json::from_str::<Value>(raw.get())
-                .ok()
-                .and_then(|event| {
-                    event
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .map(|t| t == wanted)
-                })
-                .unwrap_or(false)
+        let content_of = move |raw: &RawEvent| {
+            let event = serde_json::from_str::<Value>(raw.get()).ok()?;
+            (event.get("type").and_then(Value::as_str) == Some(wanted.as_str()))
+                .then(|| event.get("content").cloned())
         };
         let handle = match &params.room_id {
             None => {
                 self.client
                     .add_event_handler(move |_: AnyGlobalAccountDataEvent, raw: RawEvent| {
-                        if matches(&raw) {
-                            let _ = changed.send(());
+                        if let Some(content) = content_of(&raw) {
+                            let _ = changed.send(content);
                         }
                         async {}
                     })
@@ -1086,8 +1081,8 @@ impl Active {
                 self.client.add_room_event_handler(
                     &room_id,
                     move |_: AnyRoomAccountDataEvent, raw: RawEvent| {
-                        if matches(&raw) {
-                            let _ = changed.send(());
+                        if let Some(content) = content_of(&raw) {
+                            let _ = changed.send(content);
                         }
                         async {}
                     },
@@ -1095,6 +1090,14 @@ impl Active {
             }
         };
         let _guard = self.client.event_handler_drop_guard(handle);
+        // What this backend writes of the type, for any page of it (another
+        // window of the app, a browser tab): shown at once, as the page that
+        // wrote it shows it, until the sync brings the type again.
+        let mut written = self.account_data_written.subscribe();
+        let room = params
+            .room_id
+            .as_deref()
+            .and_then(|room_id| OwnedRoomId::try_from(room_id).ok());
 
         // The handler is in place first, so nothing that arrives meanwhile is
         // missed; the read below sees it anyway.
@@ -1102,15 +1105,28 @@ impl Active {
             self.first_sync().await;
         }
 
+        let mut current = self.account_data(&params).await?;
         let mut last = None;
         loop {
-            let content = self.account_data(&params).await?;
-            if last.as_ref() != Some(&content) {
-                emitter.snap(&content);
-                last = Some(content);
+            if last.as_ref() != Some(&current) {
+                emitter.snap(&current);
+                last = Some(current.clone());
             }
-            if changes.recv().await.is_none() {
-                return Ok(());
+            tokio::select! {
+                change = changes.recv() => match change {
+                    // What the sync brought, the write's answer or newer.
+                    Some(content) => current = content,
+                    None => return Ok(()),
+                },
+                write = written.recv() => match write {
+                    Ok((written_room, event_type, content)) => {
+                        if written_room == room && event_type == params.event_type {
+                            current = Some(content);
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return Ok(()),
+                },
             }
         }
     }
@@ -1139,13 +1155,18 @@ impl Active {
         emitter: &Emitter,
     ) -> Result<()> {
         let room_id = self.account_data_room(&params)?;
-        // The handlers say which type the sync brought; everything is then
-        // read from the store again, the same way as the snapshot.
-        let (changed, mut changes) = mpsc::unbounded_channel::<Option<String>>();
+        // The handlers pass on the type and content the sync brought; the
+        // rest is read from the store again, the same way as the snapshot.
+        // A handler may run before the store has its event, so what it
+        // brought is laid over the store until the store has it too.
+        let (changed, mut changes) = mpsc::unbounded_channel::<Option<(String, Json)>>();
         let type_of = |raw: &RawEvent| {
-            serde_json::from_str::<Value>(raw.get())
-                .ok()
-                .and_then(|event| event.get("type")?.as_str().map(str::to_owned))
+            let event = serde_json::from_str::<Value>(raw.get()).ok()?;
+            let event_type = event.get("type")?.as_str()?.to_owned();
+            Some((
+                event_type,
+                event.get("content").cloned().unwrap_or(Value::Null),
+            ))
         };
         let handle = match &room_id {
             None => {
@@ -1166,8 +1187,10 @@ impl Active {
         let _guard = self.client.event_handler_drop_guard(handle);
         let mut written = self.account_data_written.subscribe();
 
-        // What this device wrote, by type, shown until the sync brings that
-        // type again: the homeserver's answer to the write, or a newer one.
+        // The newest content of a type known here before the store has it:
+        // what this device wrote, until the sync brings that type again (the
+        // homeserver's answer to the write, or a newer one), then what the
+        // sync brought.
         let mut echoes = HashMap::<String, Json>::new();
         let keyed = |entries: Vec<AccountDataEntry>| {
             entries
@@ -1190,11 +1213,8 @@ impl Active {
                     while let Ok(event_type) = changes.try_recv() {
                         synced.push(event_type);
                     }
-                    for event_type in synced {
-                        match event_type {
-                            Some(event_type) => echoes.remove(&event_type),
-                            None => continue,
-                        };
+                    for (event_type, content) in synced.into_iter().flatten() {
+                        echoes.insert(event_type, content);
                     }
                 }
                 write = written.recv() => match write {

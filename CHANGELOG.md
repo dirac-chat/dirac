@@ -4,6 +4,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Browser tabs of the desktop app now offer what its window does: the Desktop page of Settings, the update button, developer tools and Copy Access Token, signing in through your homeserver's own sign-in page, and the app's version under About. Settings changed in the window or in a tab show in the others at once, and an incoming call rings in the tab you are looking at, otherwise in the window, never in both.
+- A choice kept in your account, such as a pinned space, shows in the desktop app's other views and browser tabs as soon as one of them makes it, without waiting for the homeserver to send it back.
+- Browser tabs of the desktop app and of a Dirac server tell the sites a page loads from what the app's window tells them, so a site that checks where it is shown works there as in the window. A server's tab still never contacts your homeserver.
+- In browser tabs of the desktop app, links to X (Twitter) posts are looked up at FxTwitter by the tab itself, as in the app's window.
+- In browser tabs of a Dirac server and of the desktop app, a file whose sending you cancel, or that fails to send, is deleted from the server at once instead of a day later, and a file larger than 8 GiB is refused before any of it is sent.
 - A video in a link preview from a site other than YouTube or X is no longer fetched from that site until you press play: until then the preview shows its picture as your homeserver gives it, so a link alone no longer tells the video's site that you have seen the message.
 - Videos in link previews play in browser tabs of the desktop app and of a Dirac server as in the app's window: a YouTube link shows its play button and plays in the card, and a page's own video plays in its preview (a server's tab still never contacts your homeserver; YouTube's player loads only once you press play). No preview shows a video player that can never start anymore: a page whose video is a player page of its own, or a file that cannot be loaded, shows its picture instead.
 - A large picture in a room no longer stays blurry after the window is made wider, moved to a sharper screen, or zoomed: it is redrawn at the new size once the window settles, without disappearing in between.

@@ -24,7 +24,7 @@ import type { CallEmbed } from '../../plugins/call/CallEmbed';
 import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
-import { serverCalls } from '../../../backend/serverHost';
+import { ownerCallMode } from '../../../backend/serverHost';
 import { RelayUnreachableMessage } from './CallEndedNotice';
 
 // Warning, not a block: joining stays the user's choice, but the proxy setting
@@ -70,7 +70,7 @@ function ServerDirectCallWarning() {
 /** What the call view says about calls and the device's address. */
 function AddressNotice() {
   const desktopSettings = useDesktopSettings();
-  const server = serverCalls();
+  const server = ownerCallMode();
   if (server === 'off') return <ServerCallsOffMessage />;
   if (server === 'direct') return <ServerDirectCallWarning />;
   return desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />;

@@ -29,6 +29,34 @@ fn temp(name: &str) -> PathBuf {
     dir
 }
 
+/// The web client's real headers file, which the tabs serve as it is.
+const HEADERS: &str = include_str!("../../../web/public/_headers");
+
+/// The policy `_headers` gives the app's pages (`/*`) or Element Call's.
+fn served_policy(call: bool) -> String {
+    let rule = if call { "/public/element-call/*" } else { "/*" };
+    let after = HEADERS
+        .lines()
+        .skip_while(|line| line.trim() != rule)
+        .skip(1);
+    for line in after {
+        if let Some(policy) = line.trim().strip_prefix("Content-Security-Policy:") {
+            return policy.trim().to_owned();
+        }
+    }
+    panic!("no policy for {rule} in web/public/_headers");
+}
+
+/// Every policy an answer carries.
+fn policies(response: &reqwest::Response) -> Vec<String> {
+    response
+        .headers()
+        .get_all("content-security-policy")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect()
+}
+
 fn assets() -> Assets {
     Arc::new(|path: &str| match path {
         "index.html" => Some(
@@ -36,6 +64,7 @@ fn assets() -> Assets {
                 .to_vec(),
         ),
         "assets/app.js" => Some(b"console.log(1)".to_vec()),
+        "_headers" => Some(HEADERS.as_bytes().to_vec()),
         "public/element-call/index.html" => Some(
             b"<!doctype html><html><head><title>Call</title></head><body></body></html>".to_vec(),
         ),
@@ -255,15 +284,14 @@ async fn only_a_browser_the_app_let_in_gets_in_and_stays_in() {
         .await
         .unwrap();
     assert_eq!(call.status(), 200);
-    let policies: Vec<String> = call
-        .headers()
-        .get_all("content-security-policy")
-        .iter()
-        .map(|v| v.to_str().unwrap().to_owned())
-        .collect();
+    // The web client's policy for the frame, and the definition's entry
+    // for a desktop tab's calls: through the app.
+    let sent = policies(&call);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert_eq!(sent[0], served_policy(true));
     assert!(
-        policies.iter().any(|p| p.contains("connect-src 'self'")),
-        "{policies:?}"
+        sent[1].starts_with("connect-src 'self' blob: data: ws"),
+        "{sent:?}"
     );
     let page = call.text().await.unwrap();
     assert!(
@@ -511,8 +539,10 @@ async fn a_tab_moves_to_https_with_its_session_and_what_it_kept() {
     // Over HTTP everything goes on as before; the page now asks, and may.
     let asking = page().await;
     assert_eq!(asking.status(), 200);
-    let policies = format!("{:?}", asking.headers().get_all("content-security-policy"));
-    assert!(policies.contains(&secure), "{policies}");
+    // The app's page is sent the web client's own policy alone, as the web
+    // client is (web/page-policy.json): nothing else, so nothing keeps it
+    // from what the window loads, HTTPS included.
+    assert_eq!(policies(&asking), [served_policy(false)]);
     let html = asking.text().await.unwrap();
     assert!(
         html.contains(&format!(
@@ -637,11 +667,7 @@ async fn a_tab_moves_to_https_with_its_session_and_what_it_kept() {
         .await
         .unwrap();
     assert_eq!(app.status(), 200);
-    let policies = format!("{:?}", app.headers().get_all("content-security-policy"));
-    assert!(
-        policies.contains(&format!("wss://{name}:{port}")),
-        "{policies}"
-    );
+    assert_eq!(policies(&app), [served_policy(false)]);
     assert!(!app.text().await.unwrap().contains("tabs.js"));
     for (origin, status) in [("http://evil.example", 403), (secure.as_str(), 303)] {
         let out = client

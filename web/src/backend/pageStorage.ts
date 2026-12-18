@@ -1,4 +1,5 @@
-import { invoke } from '@tauri-apps/api/core';
+import { appCommand, appListen, onAppEventsMissed } from '../app/host/ways';
+import { desktopTabHost } from './serverHost';
 
 /**
  * The desktop app keeps what the page keeps between starts (`localStorage`:
@@ -11,6 +12,12 @@ import { invoke } from '@tauri-apps/api/core';
  * is made. What the webview kept before moves over once, and the webview
  * then keeps only what the first paint needs for its theme (`index.html`).
  * In a browser and on Android nothing changes.
+ *
+ * Every window of the app keeps the same storage: its own window, and each
+ * of its browser tabs, which loads and writes it through the app
+ * (`app/host/ways.ts`). Each hears the others' changes as a page hears
+ * another tab's (`storage` events), and all end with what the app holds, as
+ * two browser tabs of one site do.
  */
 
 const PLUGIN = 'plugin:dirac-host-tauri';
@@ -18,6 +25,9 @@ const PLUGIN = 'plugin:dirac-host-tauri';
 /** An item set, or removed when its value is null. */
 export type Change = [string, string | null];
 export type WriteChanges = (clear: boolean, changes: Change[]) => Promise<void>;
+
+/** What another window of the app wrote, as the app tells every window. */
+export type Written = { from: string | null; clear: boolean; changes: Change[] };
 
 /** The settings the first paint reads from the webview's storage for its theme. */
 const THEME_KEY = 'settings';
@@ -64,6 +74,16 @@ export class BackendStorage {
 
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
 
+  /**
+   * The items this window changed that the app has not yet told it it
+   * wrote, how many times each, and its clears. Another window's change to
+   * one of them came before this window's, which the app is yet to write,
+   * and which wins.
+   */
+  private unconfirmed = new Map<string, number>();
+
+  private unconfirmedClears = 0;
+
   constructor(
     items: Iterable<[string, string]>,
     private write: WriteChanges,
@@ -100,7 +120,10 @@ export class BackendStorage {
 
   clear(): void {
     this.items.clear();
+    // Never sent: the clear goes in their place.
+    this.settle(false, this.pending);
     this.pending = [];
+    if (!this.clearPending) this.unconfirmedClears += 1;
     this.clearPending = true;
     this.schedule();
     this.onSet?.(THEME_KEY, null);
@@ -121,7 +144,76 @@ export class BackendStorage {
     return Array.from(this.items.keys());
   }
 
+  /** This window's changes that the app has written, or that went unsent. */
+  private settle(clear: boolean, changes: Change[]): void {
+    if (clear) this.unconfirmedClears = Math.max(0, this.unconfirmedClears - 1);
+    changes.forEach(([key]) => {
+      const left = (this.unconfirmed.get(key) ?? 0) - 1;
+      if (left > 0) this.unconfirmed.set(key, left);
+      else this.unconfirmed.delete(key);
+    });
+  }
+
+  /**
+   * Applies what a window of the app wrote, as the app tells it, in the
+   * order the app wrote it: `view` is this window's own name. What this
+   * window changed since and the app is yet to write stays, since the app
+   * writes it after. Answers the items that changed, with their values
+   * before and after.
+   */
+  written(view: string, { from, clear, changes }: Written): Array<[string, string | null, string | null]> {
+    if (from === view) {
+      this.settle(clear, changes);
+      return [];
+    }
+    // A clear of this window's is yet to come, and takes everything with it.
+    if (this.unconfirmedClears > 0) return [];
+    const changed: Array<[string, string | null, string | null]> = [];
+    if (clear) {
+      Array.from(this.items.keys()).forEach((key) => {
+        if (this.unconfirmed.has(key)) return;
+        changed.push([key, this.items.get(key) ?? null, null]);
+        this.items.delete(key);
+      });
+    }
+    changes.forEach(([key, value]) => {
+      if (this.unconfirmed.has(key)) return;
+      const before = this.items.get(key) ?? null;
+      if (before === value) return;
+      if (value === null) this.items.delete(key);
+      else this.items.set(key, value);
+      changed.push([key, before, value]);
+    });
+    changed.forEach(([key, , value]) => this.onSet?.(key, value));
+    return changed;
+  }
+
+  /**
+   * Takes what the app holds now, when this window may have missed some of
+   * what it was told: but for what this window is yet to have written.
+   */
+  reloaded(items: Iterable<[string, string]>): Array<[string, string | null, string | null]> {
+    if (this.unconfirmedClears > 0) return [];
+    const next = new Map(items);
+    this.unconfirmed.forEach((_, key) => {
+      const mine = this.items.get(key);
+      if (mine === undefined) next.delete(key);
+      else next.set(key, mine);
+    });
+    const changed: Array<[string, string | null, string | null]> = [];
+    const keys = new Set([...this.items.keys(), ...next.keys()]);
+    keys.forEach((key) => {
+      const before = this.items.get(key) ?? null;
+      const after = next.get(key) ?? null;
+      if (before !== after) changed.push([key, before, after]);
+    });
+    this.items = next;
+    changed.forEach(([key, , value]) => this.onSet?.(key, value));
+    return changed;
+  }
+
   private queue(change: Change): void {
+    this.unconfirmed.set(change[0], (this.unconfirmed.get(change[0]) ?? 0) + 1);
     this.pending.push(change);
     this.schedule();
     this.onSet?.(change[0], change[1]);
@@ -145,6 +237,10 @@ export class BackendStorage {
       // What failed before goes first, in its order; after a clear it is not needed.
       const before = this.failed;
       this.failed = undefined;
+      if (clear && before) {
+        // The clear goes in their place, and in the place of a clear of theirs.
+        this.settle(before.clear, before.changes);
+      }
       const batch = {
         clear: clear || (before?.clear ?? false),
         changes: clear ? changes : [...(before?.changes ?? []), ...changes],
@@ -361,26 +457,49 @@ export const flushPageStorage = async (): Promise<void> => {
   await installed?.flush();
 };
 
+/** This window's name among the app's windows, in what the app tells them. */
+const VIEW = typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `${Math.random()}`;
+
+/** The app's event that tells every window what one of them wrote. */
+const WRITTEN_EVENT = 'page-storage-changed';
+
+/** Tells this page what another window changed, as the browser tells another tab's. */
+const announce = (changed: Array<[string, string | null, string | null]>): void => {
+  changed.forEach(([key, oldValue, newValue]) => {
+    window.dispatchEvent(new StorageEvent('storage', { key, oldValue, newValue, url: location.href }));
+  });
+};
+
 export const installPageStorage = async (): Promise<void> => {
   // As `nativeHostAvailable` tells, without loading the transport first.
   const native = !!(window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
-  if (!native || /android/i.test(navigator.userAgent)) return;
+  // A browser tab of the desktop app is one more window of it, and keeps
+  // what its window keeps.
+  const tab = desktopTabHost();
+  if (!tab && (!native || /android/i.test(navigator.userAgent))) return;
   const webview = webviewStorage();
   let loaded: Array<[string, string]> | null;
+  const load = () => appCommand<Array<[string, string]> | null>(`${PLUGIN}|page_storage_load`);
   try {
-    loaded = await invoke<Array<[string, string]> | null>(`${PLUGIN}|page_storage_load`);
+    loaded = await load();
   } catch (error) {
     loadProblem = error instanceof Error ? error.message : String(error);
     install(asStorage(new BackendStorage([], async () => undefined)));
-    leaveWebviewDatabases();
+    if (!tab) leaveWebviewDatabases();
     return;
   }
   if (loaded === null) return;
-  leaveWebviewDatabases();
+  // The app keeps what the window would otherwise keep in the webview's
+  // databases. A tab keeps its own in its browser, as a second window of a
+  // browser would: what it is sending is its own (the outbox's journal),
+  // and two windows sending each other's messages would send them twice.
+  if (!tab) leaveWebviewDatabases();
   const write: WriteChanges = (clear, changes) =>
-    invoke<void>(`${PLUGIN}|page_storage_write`, { clear, changes });
+    appCommand<void>(`${PLUGIN}|page_storage_write`, { clear, changes, from: VIEW });
   const items = new Map(loaded);
-  if (webview) {
+  // What a tab's browser kept before stays there unused: the app's is the
+  // one storage of its windows, and a browser's is not the app's to merge.
+  if (webview && !tab) {
     const moved = takeOver(webview, items);
     if (moved.length > 0) {
       try {
@@ -394,21 +513,41 @@ export const installPageStorage = async (): Promise<void> => {
     }
     keepThemeOnly(webview, items.get(THEME_KEY), true);
   }
+  const paintTheme = (value: string | null) => {
+    if (!webview) return;
+    try {
+      if (!tab) {
+        keepThemeOnly(webview, value);
+        return;
+      }
+      const theme = value ? themeOnly(value) : undefined;
+      if (theme) webview.setItem(THEME_KEY, theme);
+    } catch {
+      // The theme of the first paint only.
+    }
+  };
+  if (tab) paintTheme(items.get(THEME_KEY) ?? null);
   const storage = new BackendStorage(
     items,
     write,
     (key, value) => {
-      if (key !== THEME_KEY || !webview) return;
-      try {
-        keepThemeOnly(webview, value);
-      } catch {
-        // The theme of the first paint only.
-      }
+      if (key === THEME_KEY) paintTheme(value);
     },
     setWriteProblem
   );
   install(asStorage(storage));
   installed = storage;
+  // What the app's other windows write, in the order the app wrote it.
+  appListen<Written>(WRITTEN_EVENT, (written) => announce(storage.written(VIEW, written))).catch(
+    (error) => console.warn('Dirac will not hear what its other windows save', error)
+  );
+  onAppEventsMissed(() => {
+    load()
+      .then((now) => {
+        if (now) announce(storage.reloaded(now));
+      })
+      .catch(() => undefined);
+  });
   // A change made just before the window closes still goes out.
   window.addEventListener('pagehide', () => {
     storage.flush().catch(() => undefined);

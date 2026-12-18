@@ -1,3 +1,4 @@
+import { sessionsKeptBy } from '../../host/ways';
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { TopBanner } from '../../components/TopBanner';
 import { useAccount, useReplica, useStreamValue } from '../../../backend/hooks';
@@ -5,7 +6,6 @@ import { Session } from '../../../backend/protocol.gen';
 import { unreachableText } from './unreachable';
 import { useReturnsFromAway } from '../../hooks/useReturnsFromAway';
 import { useServerLost } from '../../state/serverConnection';
-import { desktopTabHost } from '../../../backend/serverHost';
 import { onPageStorageWriteProblem, pageStorageWriteProblem } from '../../../backend/pageStorage';
 import { bridgeFault, onBridgeFault } from '../../../backend/bridgeHealth';
 import { carryOverAndRestart } from '../../state/updateCarry';
@@ -133,7 +133,7 @@ export function SyncStatus() {
   if (serverLost) {
     return (
       <TopBanner variant="Warning">
-        {desktopTabHost()
+        {sessionsKeptBy() === 'desktop'
           ? 'Dirac is not running. This tab connects again when Dirac starts.'
           : 'Connection to the Dirac server lost! Reconnecting...'}
       </TopBanner>

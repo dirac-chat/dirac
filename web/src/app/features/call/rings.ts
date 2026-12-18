@@ -1,3 +1,4 @@
+import { notifiesHere } from '../../host/ways';
 import type { IncomingCall, RingRef } from '../../../backend/protocol.gen';
 
 /** The ring as answering or declining it names it. */
@@ -93,8 +94,12 @@ export const claimRing = async (
   now: () => number = Date.now,
   store: RingStore | undefined = browserStore(),
   exclusive: Exclusive = browserExclusive,
-  focused: () => boolean = () => typeof document === 'undefined' || document.hasFocus()
+  focused: () => boolean = () => typeof document === 'undefined' || document.hasFocus(),
+  here: boolean = notifiesHere()
 ): Promise<boolean> => {
+  // A browser tab of the desktop app sounds a ring only while the user looks
+  // at it: otherwise the app's window does, as for every window of the app.
+  if (!here && !focused()) return false;
   // The tab the user is looking at asks first.
   if (!focused()) {
     await new Promise<void>((resolve) => {

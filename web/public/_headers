@@ -1,4 +1,7 @@
-# Headers Cloudflare sends with the deployed web client. Rules apply in file
+# Headers Cloudflare sends with the deployed web client, and a Dirac server and
+# the desktop app with the pages they serve to browser tabs. The policies are
+# those of web/page-policy.json, the one definition every view shares
+# (scripts/page-policy.test.mjs fails when they differ). Rules apply in file
 # order: a request takes the headers of every rule its path matches, and
 # `! Name` removes what an earlier rule set. The deployment
 # (.github/workflows/web.yml) adds its own rules below these, and
@@ -7,7 +10,7 @@
 
 # No other page may show the client in a frame, not even one of its own.
 /*
-  Content-Security-Policy: frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-B+iDkjtToTdGUxd7UWZ2Ic1mDvZV7o0bsft1RAr3Rak=' 'sha256-VB8Mmbg37ze3ynceLyFzMc5PT7nPi8duHjcLjvtZOnI=' 'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU=' 'sha256-g1L26j8c/vbN5VrILKhV49k76Fkon5ZfmBUE3YodTZI='; worker-src 'self'; frame-src 'self' https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'
+  Content-Security-Policy: frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-B+iDkjtToTdGUxd7UWZ2Ic1mDvZV7o0bsft1RAr3Rak=' 'sha256-VB8Mmbg37ze3ynceLyFzMc5PT7nPi8duHjcLjvtZOnI=' 'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU=' 'sha256-g1L26j8c/vbN5VrILKhV49k76Fkon5ZfmBUE3YodTZI='; worker-src 'self' blob:; frame-src 'self' https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
 

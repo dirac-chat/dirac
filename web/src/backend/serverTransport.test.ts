@@ -214,3 +214,40 @@ test('an open page asks after its session now and then, so its cookie is renewed
   await Promise.resolve();
   assert.equal(asked.length, after, 'a closed transport stops asking');
 });
+
+test('a file the page gives up on is dropped on the server, begun or whole', async () => {
+  FakeSocket.made = [];
+  const asked: { url: string; headers?: Record<string, string>; body?: unknown }[] = [];
+  let parts = 0;
+  const t = new ServerTransport({
+    url: 'ws://server.example/_dirac/ws',
+    WebSocketImpl: FakeSocket as unknown as typeof WebSocket,
+    fetchImpl: (async (url: string, init?: RequestInit) => {
+      asked.push({
+        url,
+        headers: init?.headers as Record<string, string> | undefined,
+        body: init?.body,
+      });
+      if (url.endsWith('/discard')) return { ok: true, status: 204 };
+      parts += 1;
+      // The second part fails: the server still holds the first.
+      if (parts === 2) return { ok: false, status: 500, text: async () => 'full' };
+      return { ok: true, status: 200, json: async () => ({ id: 'server-a' }) };
+    }) as unknown as typeof fetch,
+  });
+  const big = new Blob([new Uint8Array(9 * 1024 * 1024)]);
+  await assert.rejects(t.stage(undefined, big), /full/);
+  // The first part says how large the whole is, as in the app.
+  assert.equal(asked[0].headers?.['Dirac-Stage-Size'], String(big.size));
+  const dropped = asked.filter(({ url }) => url.endsWith('/discard'));
+  assert.deepEqual(
+    dropped.map(({ body }) => body),
+    [JSON.stringify({ id: 'server-a' })]
+  );
+  // A whole file a command will not take.
+  t.discard(undefined, { id: 'server-b' });
+  const last = asked[asked.length - 1];
+  assert.equal(last?.url, '/_dirac/discard');
+  assert.equal(last?.body, JSON.stringify({ id: 'server-b' }));
+  t.close();
+});

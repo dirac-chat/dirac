@@ -206,3 +206,95 @@ test('a write that fails is said, kept and sent again ahead of the next', async 
   await backend.flush();
   assert.deepEqual(lastWrite(), { clear: true, changes: [['after', '1']] });
 });
+
+/**
+ * The app as its windows see it: it writes each batch in the order it gets
+ * them, and tells every window, in that order, what was written.
+ */
+const sharedApp = () => {
+  const held = new Map<string, string>();
+  const windows: Array<{ name: string; storage: BackendStorage }> = [];
+  const told: Array<{ from: string; clear: boolean; changes: Change[] }> = [];
+  const writer =
+    (name: string) =>
+    async (clear: boolean, changes: Change[]): Promise<void> => {
+      if (clear) held.clear();
+      changes.forEach(([key, value]) => {
+        if (value === null) held.delete(key);
+        else held.set(key, value);
+      });
+      told.push({ from: name, clear, changes });
+    };
+  const open = (name: string) => {
+    const storage = new BackendStorage(held.entries(), writer(name));
+    windows.push({ name, storage });
+    return storage;
+  };
+  /** Delivers what the app told, to every window, in order. */
+  const tell = () => {
+    told.splice(0).forEach((written) => {
+      windows.forEach(({ name, storage }) => storage.written(name, written));
+    });
+  };
+  return { held, open, tell };
+};
+
+test("each window of the app hears the others' changes", async () => {
+  const app = sharedApp();
+  const window = app.open('window');
+  const tab = app.open('tab');
+  window.setItem('settings', 'dark');
+  await window.flush();
+  app.tell();
+  assert.equal(tab.getItem('settings'), 'dark');
+  tab.removeItem('settings');
+  await tab.flush();
+  app.tell();
+  assert.equal(window.getItem('settings'), null);
+});
+
+test('every window ends with what the app holds, whoever wrote last', async () => {
+  const app = sharedApp();
+  const window = app.open('window');
+  const tab = app.open('tab');
+  // Both change one item before either hears the other.
+  window.setItem('k', 'from the window');
+  tab.setItem('k', 'from the tab');
+  await window.flush();
+  // The tab hears the window's before its own is written: its own comes after.
+  app.tell();
+  assert.equal(tab.getItem('k'), 'from the tab');
+  await tab.flush();
+  app.tell();
+  assert.equal(app.held.get('k'), 'from the tab');
+  assert.equal(window.getItem('k'), 'from the tab');
+  assert.equal(tab.getItem('k'), 'from the tab');
+});
+
+test("a window's clear takes what the others wrote before it", async () => {
+  const app = sharedApp();
+  const window = app.open('window');
+  const tab = app.open('tab');
+  tab.setItem('a', '1');
+  window.clear();
+  await tab.flush();
+  await window.flush();
+  app.tell();
+  assert.deepEqual([...app.held], []);
+  assert.equal(window.getItem('a'), null);
+  assert.equal(tab.getItem('a'), null);
+});
+
+test('a window that missed what it was told takes what the app holds, but its own', async () => {
+  const app = sharedApp();
+  const window = app.open('window');
+  const tab = app.open('tab');
+  window.setItem('a', '1');
+  window.setItem('b', '2');
+  await window.flush();
+  // The tab missed it, and has a change of its own on the way.
+  tab.setItem('b', 'mine');
+  const changed = tab.reloaded(app.held.entries());
+  assert.deepEqual(changed, [['a', null, '1']]);
+  assert.equal(tab.getItem('b'), 'mine');
+});

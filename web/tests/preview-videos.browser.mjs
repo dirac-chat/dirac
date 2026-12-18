@@ -1,10 +1,12 @@
-// The videos of link previews in a browser tab of a Dirac server play as in
-// the desktop app's window, and a preview never shows a player that cannot
-// start:
+// The videos of link previews play the same in every view of the client
+// (`DIRAC_VIEW`: the web client, a browser tab of a Dirac server, a browser
+// tab of the desktop app; support/views.mjs), as in the desktop app's
+// window, and a preview never shows a player that cannot start:
 //
 // - a YouTube link shows the click-to-play card, with the homeserver's copy
-//   of its picture through the server; nothing asks YouTube before its play
-//   button is pressed, and then the page frames YouTube's player from
+//   of its picture (through the server, on a page that reaches the
+//   homeserver only so); nothing asks YouTube before its play button is
+//   pressed, and then the page frames YouTube's player from
 //   www.youtube-nocookie.com, which the page's policy allows;
 // - a page whose `og:video` is a video file shows the homeserver's copy of
 //   its picture under a play button, and nothing asks the video's site (one
@@ -16,16 +18,19 @@
 //
 // The homeserver's previews are a front's (the test homeservers fetch none),
 // with pictures uploaded to the homeserver. The video's site is a local
-// HTTPS stand-in the browser reaches through a recording proxy; the browser
-// contacts the homeserver never, as on every page of a Dirac server.
+// HTTPS stand-in the browser reaches through a recording proxy. No view's
+// policy refuses anything (`securitypolicyviolation` in every frame), and a
+// view that reaches the homeserver only through its server (page-policy.json)
+// never contacts it.
 // With PREVIEW_VIDEOS_YOUTUBE_ID (a real video's ID, never in this file) the
 // proxy lets YouTube's hosts through and the suite waits for YouTube's player
 // to play; without it, it checks that the frame was asked for.
 // PREVIEW_VIDEOS_SCREENSHOTS names a folder for pictures of the cards before
 // and after the YouTube click.
 //
-// Needs DIRAC_SERVER_BIN, DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS and
-// openssl on the PATH. The page names and the video ID are invented.
+// Needs DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS, openssl on the PATH
+// and what the view needs (support/views.mjs). The page names and the video
+// ID are invented.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -34,23 +39,23 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import https from 'node:https';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { chromium } from 'playwright-core';
-import { diracServer, signInToServer } from './support/diracServer.mjs';
+import { join } from 'node:path';
 import { device, eventually, png } from './support/homeserver.mjs';
 import { trafficRecorder } from './support/trafficRecorder.mjs';
+import { missingFor, openView, reachesHomeserver, viewOfRun, watchPage } from './support/views.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
-const binary = process.env.DIRAC_SERVER_BIN;
-if (!homeserver || accounts.length < 2 || !binary) {
+const view = viewOfRun();
+const missing = missingFor(view);
+if (!homeserver || accounts.length < 2 || missing.length > 0) {
   console.log(
-    'skipped: DIRAC_SERVER_BIN, DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set'
+    `skipped: DIRAC_TEST_HOMESERVER, two DIRAC_TEST_ACCOUNTS and ${
+      missing.join(', ') || 'nothing else'
+    } are not all set`
   );
   process.exit(0);
 }
-const web = resolve(process.env.DIRAC_SERVER_WEB ?? 'dist');
-const port = Number(process.env.SERVER_TEST_PORT ?? 8099);
 const liveId = process.env.PREVIEW_VIDEOS_YOUTUBE_ID ?? '';
 const shots = process.env.PREVIEW_VIDEOS_SCREENSHOTS ?? '';
 const PATIENCE = { timeout: 60_000 };
@@ -182,12 +187,23 @@ try {
   };
   // The homeserver, behind a front that answers its link previews.
   let frontUrl = '';
+  // A page of the web client asks it from its own origin, as it asks a
+  // homeserver: what the front answers itself allows that, as Synapse does.
+  const cors = {
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'access-control-allow-headers': 'Authorization, Content-Type',
+  };
   const front = http.createServer(async (incoming, outgoing) => {
     const path = incoming.url ?? '/';
     if (/\/preview_url(\?|$)/.test(path.split('?')[0])) {
+      if (incoming.method === 'OPTIONS') {
+        outgoing.writeHead(204, cors).end();
+        return;
+      }
       const named = new URL(path, 'http://front').searchParams.get('url') ?? '';
       const answer = previews[named];
-      outgoing.writeHead(answer ? 200 : 404, { 'content-type': 'application/json' });
+      outgoing.writeHead(answer ? 200 : 404, { 'content-type': 'application/json', ...cors });
       outgoing.end(JSON.stringify(answer ?? { errcode: 'M_NOT_FOUND', error: 'no preview' }));
       return;
     }
@@ -197,7 +213,7 @@ try {
       if (reply?.ok) {
         const found = await reply.json();
         found['m.homeserver'] = { base_url: frontUrl };
-        outgoing.writeHead(200, { 'content-type': 'application/json' });
+        outgoing.writeHead(200, { 'content-type': 'application/json', ...cors });
         outgoing.end(JSON.stringify(found));
         return;
       }
@@ -215,9 +231,6 @@ try {
   });
   frontUrl = `http://127.0.0.1:${await listen(front)}`;
 
-  const server = await diracServer({ binary, web, port, env: { DIRAC_SERVER_CALLS: 'off' } });
-  cleanups.push(() => server.remove());
-  await server.start();
   const recorder = await trafficRecorder({
     route: (host, hostPort) => {
       if (STAND_IN_HOSTS.includes(host) && hostPort === 443) return ['127.0.0.1', standInPort];
@@ -226,30 +239,20 @@ try {
     },
   });
   cleanups.push(() => recorder.close());
-  const browser = await chromium.launch({
-    headless: true,
-    args: [...recorder.browserArgs, '--ignore-certificate-errors'],
+  const opened = await openView(view, {
+    homeserver: frontUrl,
+    account: accounts[0],
+    proxy: recorder,
+    browserArgs: ['--ignore-certificate-errors'],
   });
-  cleanups.push(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
-  /** What the page's policy refused, in any frame. */
-  const refusals = [];
-  page.on('console', (message) => {
-    if (/Content Security Policy|Refused to (frame|load|connect)/i.test(message.text())) {
-      refusals.push(message.text());
-    }
-  });
+  cleanups.push(() => opened.close());
+  const { page, context, base } = opened;
+  /** What the page's policy refused, in any frame, and the console's errors. */
+  const watched = await watchPage(context, page);
   try {
-    await signInToServer(page, server.base);
-    await page.goto(`${server.base}/#/login/${encodeURIComponent(frontUrl)}/`);
-    await page.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
-    await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
-    await page.getByRole('button', { name: 'Login', exact: true }).click();
-    await page.waitForURL(/#\/home\//, PATIENCE);
-
     const room = await me.createRoom({ name: 'Videos in a tab', preset: 'public_chat' });
     await friend.join(room);
-    await page.goto(`${server.base}/#/home/`);
+    await page.goto(`${base}/#/home/`);
     await page
       .locator(`[data-room-id="${room}"]`)
       .getByText('Videos in a tab', { exact: true })
@@ -273,10 +276,12 @@ try {
       PATIENCE
     );
     const thumbnail = await play.locator('img').first().getAttribute('src');
-    assert.ok(
-      thumbnail?.startsWith('blob:') || thumbnail?.startsWith(server.base),
-      `the picture comes through the server: ${thumbnail}`
-    );
+    if (!reachesHomeserver(view)) {
+      assert.ok(
+        thumbnail?.startsWith('blob:') || thumbnail?.startsWith(base),
+        `the picture comes through the server: ${thumbnail}`
+      );
+    }
     await youtube.getByText('YouTube | ').first().waitFor(PATIENCE);
     await page.waitForTimeout(2000);
     assert.equal(await youtube.locator('iframe').count(), 0, 'no frame before the click');
@@ -410,25 +415,29 @@ try {
     );
     if (shots) await broken.screenshot({ path: join(shots, 'broken-video-picture.png') });
 
-    assert.deepEqual(refusals, [], 'the page refused nothing');
-    // The browser never asked the homeserver: that goes through the server.
+    if (watched.errors.length > 0) console.log(`console errors:\n${watched.errors.join('\n')}`);
+    assert.deepEqual(watched.refused, [], 'the page refused nothing');
+    // A view that reaches the homeserver through its server alone never
+    // asked it.
     const homeservers = new Set(
       [homeserver, frontUrl].map((url) => {
         const u = new URL(url);
         return `${u.hostname}:${u.port || (u.protocol === 'https:' ? 443 : 80)}`;
       })
     );
-    assert.deepEqual(
-      recorder.seen.filter((entry) => homeservers.has(entry.target)),
-      [],
-      'the browser asked the homeserver'
-    );
+    if (!reachesHomeserver(view)) {
+      assert.deepEqual(
+        recorder.seen.filter((entry) => homeservers.has(entry.target)),
+        [],
+        'the browser asked the homeserver'
+      );
+    }
     console.log(
       `hosts the browser asked: ${[...new Set(recorder.seen.map((e) => e.target))].join(', ')}`
     );
-    console.log('server-preview-videos: ok');
+    console.log(`preview-videos (${view}): ok`);
   } catch (error) {
-    console.error(server.tail());
+    console.error(opened.tail());
     if (shots) await page.screenshot({ path: join(shots, 'failure.png'), fullPage: true });
     throw error;
   }

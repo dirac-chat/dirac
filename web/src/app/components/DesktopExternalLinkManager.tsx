@@ -19,7 +19,8 @@ import { useElementSizeObserver } from '../hooks/useElementSizeObserver';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
-import { isDesktopApp, setExternalUrlConfirmationHandler } from '../utils/desktop';
+import { setExternalUrlConfirmationHandler } from '../utils/desktop';
+import { appAnswers } from '../host/ways';
 import { stopPropagation } from '../utils/keyboard';
 
 const COMPACT_DIALOG_BREAKPOINT = 520;
@@ -57,7 +58,8 @@ export function DesktopExternalLinkManager() {
   );
 
   useEffect(() => {
-    if (!isDesktopApp() || !confirmExternalLinks) {
+    // The app's setting: its window and its browser tabs ask alike.
+    if (!appAnswers() || !confirmExternalLinks) {
       if (pendingResolveRef.current) {
         resolvePending(false);
       }

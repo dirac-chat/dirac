@@ -374,6 +374,7 @@ export function OtherSpaceTile({ space, picture, unread, rooms, onOpen, actions 
         as="button"
         type="button"
         data-id={space.roomId}
+        data-pinned={actions.pinned || undefined}
         aria-label={space.name}
         onClick={onOpen}
         onContextMenu={onContextMenu}

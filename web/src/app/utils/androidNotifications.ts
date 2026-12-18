@@ -1,6 +1,4 @@
 import { addPluginListener, invoke, type PluginListener } from '@tauri-apps/api/core';
-import { isTauriApp } from './desktop';
-import { isAndroid } from './user-agent';
 import type { NotificationTap } from '../state/notificationTap';
 
 // Bridge to the Android app's notifications (`tauri-plugin-notifier`). The
@@ -8,9 +6,6 @@ import type { NotificationTap } from '../state/notificationTap';
 // not run; the page tells it the device's switches and what is on screen, and
 // shows the state of the permission in Settings. The plugin is registered on
 // Android only.
-
-/** Whether the app shows its notifications natively, without the page. */
-export const androidNotifications = (): boolean => isTauriApp() && isAndroid();
 
 /** The device's switches, which the app keeps for when the page does not run. */
 export type NotifierSettings = {

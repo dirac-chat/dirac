@@ -1,12 +1,19 @@
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { receivedBlob } from './media/receivedMedia';
-import { mobileOrTablet } from './user-agent';
+import {
+  appAnswers,
+  appCommand,
+  appListen,
+  isDesktopApp,
+  isTauriApp,
+  onAppEventsMissed,
+} from '../host/ways';
 import { NativeDestination, nativeSaveBytes } from './nativeSave';
 import type { DownloadSaveMode } from '../state/downloads';
 import { followHold } from './updateHold';
 import type { RingRef } from '../../backend/protocol.gen';
-import { serverCalls } from '../../backend/serverHost';
+import { ownerCallMode } from '../../backend/serverHost';
 import { flushPageStorage } from '../../backend/pageStorage';
 
 export type DesktopSettings = {
@@ -28,28 +35,11 @@ export type DesktopSettings = {
   callsDisabled: boolean;
 };
 
-type TauriWindow = Window & {
-  __TAURI__?: unknown;
-  __TAURI_INTERNALS__?: unknown;
-};
-
 const desktopSettingsChangedEvent = 'desktop-settings-changed';
 type ExternalUrlConfirmationHandler = (url: URL) => Promise<boolean>;
 
-// Running inside the Tauri shell at all — desktop OR mobile (Android). Tauri
-// injects its internals on every platform, so this is true on phones too. Use
-// this for anything that should behave the same in any native build, e.g.
-// opening external links through the OS rather than navigating the webview.
-export const isTauriApp = (): boolean => {
-  const tauriWindow = window as TauriWindow;
-  return isTauri() || !!tauriWindow.__TAURI__ || !!tauriWindow.__TAURI_INTERNALS__;
-};
-
-// The Tauri *desktop* shell specifically. Mobile is a Tauri app but not desktop,
-// so desktop-only surfaces (the "Desktop" settings section, the external-link
-// confirmation modal) must gate on this — not isTauriApp(), which is also true
-// on Android.
-export const isDesktopApp = (): boolean => isTauriApp() && !mobileOrTablet();
+// Which window this page is: `app/host/ways.ts` answers it.
+export { isTauriApp, isDesktopApp };
 
 let openerModulePromise: Promise<typeof import('@tauri-apps/plugin-opener')> | undefined;
 let externalUrlConfirmationHandler: ExternalUrlConfirmationHandler | undefined;
@@ -187,6 +177,54 @@ export const setExternalUrlConfirmationHandler = (
  * asks. Resolves to false when the user declined; fails when it could not
  * be opened.
  */
+/**
+ * Whether a click on a link to another site goes through the page
+ * (`useDesktopExternalLinks`): in the apps always, since their webview would
+ * otherwise go there itself and leave the app; in a browser while the user
+ * wants to be asked first (Warn Before Opening Links, a setting of the app
+ * its browser tabs share), so that a tab asks as the window does. Otherwise
+ * the browser opens the link in a new tab, as the page asked it to.
+ */
+export const linksGoThroughPage = (): boolean =>
+  isTauriApp() || externalUrlConfirmationHandler !== undefined;
+
+/**
+ * Whether a link clicked with a modifier key or the middle button goes
+ * through the page: in the apps, whose webview would open a window of its
+ * own without an address bar; a browser opens a tab of its own for it, as
+ * the user asked it to.
+ */
+export const modifiedClicksGoThroughPage = (): boolean => isTauriApp();
+
+/**
+ * Hears the address the app's shell kept the window from going to
+ * (`src-tauri/src/navigation.rs`); the returned function stops. A browser
+ * keeps nothing from the page: it goes there, as the user asked.
+ */
+export const onNavigationRefused = (hear: (address: string) => void): (() => void) => {
+  if (!isTauriApp()) return () => undefined;
+  let disposed = false;
+  let stop: () => void = () => undefined;
+  listen<string>('navigation-refused', (event) => hear(event.payload)).then(
+    (unlisten) => {
+      if (disposed) unlisten();
+      else stop = unlisten;
+    },
+    () => undefined
+  );
+  return () => {
+    disposed = true;
+    stop();
+  };
+};
+
+/**
+ * Whether a page of another site opens in the system's browser, which
+ * cannot tell the page when the user is done there: in the apps. In a
+ * browser it opens in a tab of the browser's own, which can.
+ */
+export const pagesOpenInSystemBrowser = (): boolean => isTauriApp();
+
 export const openExternalUrl = async (url: string | URL): Promise<boolean> => {
   const normalizedUrl = url instanceof URL ? url : new URL(url);
 
@@ -291,18 +329,18 @@ export const followUpdateInstall = (onChange: (installing: boolean) => void): ((
 };
 
 export const getDesktopSettings = async (): Promise<DesktopSettings> =>
-  invoke<DesktopSettings>('get_desktop_settings');
+  appCommand<DesktopSettings>('get_desktop_settings');
 
 export const setCloseToTrayEnabled = async (enabled: boolean): Promise<DesktopSettings> =>
-  invoke<DesktopSettings>('set_close_to_tray_enabled', { enabled });
+  appCommand<DesktopSettings>('set_close_to_tray_enabled', { enabled });
 
 export const setProxyUrl = async (url: string | null): Promise<DesktopSettings> =>
-  invoke<DesktopSettings>('set_proxy_url', { url });
+  appCommand<DesktopSettings>('set_proxy_url', { url });
 
 export const setCallsDisabled = async (disabled: boolean): Promise<DesktopSettings> =>
-  invoke<DesktopSettings>('set_calls_disabled', { disabled });
+  appCommand<DesktopSettings>('set_calls_disabled', { disabled });
 
-export const restartApp = async (): Promise<void> => invoke('restart_app');
+export const restartApp = async (): Promise<void> => appCommand('restart_app');
 
 /**
  * What the desktop app's menu says of updates, and whether it can be chosen
@@ -326,15 +364,15 @@ export type UpdatesItem = {
  * itself.
  */
 export const followUpdates = (onChange: (item: UpdatesItem) => void): (() => void) => {
-  if (!isDesktopApp()) return () => undefined;
+  if (!appAnswers()) return () => undefined;
   let heard = false;
   let stopped = false;
-  const unlisten = listen<UpdatesItem>('updates-changed', ({ payload }) => {
+  const unlisten = appListen<UpdatesItem>('updates-changed', (payload) => {
     heard = true;
     onChange(payload);
   });
   unlisten
-    .then(() => invoke<UpdatesItem | null>('updates_item'))
+    .then(() => appCommand<UpdatesItem | null>('updates_item'))
     .then((item) => {
       // What came meanwhile is newer.
       if (item && !heard && !stopped) onChange(item);
@@ -347,7 +385,7 @@ export const followUpdates = (onChange: (item: UpdatesItem) => void): (() => voi
 };
 
 /** Does what that menu item does. The app answers in a message box of its own. */
-export const chooseUpdates = (): Promise<void> => invoke<void>('updates_choose');
+export const chooseUpdates = (): Promise<void> => appCommand<void>('updates_choose');
 
 /** The app in browser tabs, as the desktop app reports it. */
 export type BrowserTabsStatus = {
@@ -368,7 +406,7 @@ export type BrowserTabsStatus = {
 export const browserTabsChangedEvent = 'browser-tabs-changed';
 
 export const getBrowserTabsStatus = (): Promise<BrowserTabsStatus> =>
-  invoke<BrowserTabsStatus>('browser_tabs_status');
+  appCommand<BrowserTabsStatus>('browser_tabs_status');
 
 const browserHttpsQuestionEvent = 'browser-tabs-https-question';
 const browserTabsFailedEvent = 'browser-tabs-failed';
@@ -380,7 +418,7 @@ const browserTabsFailedEvent = 'browser-tabs-failed';
  * the answer: whether to have the system trust it.
  */
 export const openInBrowser = async (https?: boolean): Promise<void> => {
-  await invoke<'browser' | 'question'>('browser_tabs_open', { https });
+  await appCommand<'browser' | 'question'>('browser_tabs_open', { https });
 };
 
 /** Hears when that question is to be asked; the returned function stops. */
@@ -405,16 +443,16 @@ export const onBrowserTabsFailed = (tell: (reason: string) => void): (() => void
 };
 
 /** Has the system trust the tabs' certificate, whatever was answered before. */
-export const turnOnBrowserHttps = (): Promise<void> => invoke<void>('browser_tabs_use_https');
+export const turnOnBrowserHttps = (): Promise<void> => appCommand<void>('browser_tabs_use_https');
 
 /** Turns the browser tabs on, or off, which signs every browser out. */
 export const setBrowserTabsEnabled = (enabled: boolean): Promise<void> =>
-  invoke<void>('browser_tabs_set_enabled', { enabled });
+  appCommand<void>('browser_tabs_set_enabled', { enabled });
 
 /** Follows the browser tabs' state; the returned function stops. */
 export const followBrowserTabs = (onChange: (status: BrowserTabsStatus) => void): (() => void) => {
   let stopped = false;
-  const unlisten = listen<BrowserTabsStatus>(browserTabsChangedEvent, ({ payload }) => {
+  const unlisten = appListen<BrowserTabsStatus>(browserTabsChangedEvent, (payload) => {
     if (!stopped) onChange(payload);
   });
   getBrowserTabsStatus()
@@ -435,14 +473,14 @@ export const followBrowserTabs = (onChange: (status: BrowserTabsStatus) => void)
  * an error `inAppUnavailable` recognizes when it cannot open as it must.
  */
 export const ssoInApp = (url: string, back: string): Promise<string> =>
-  invoke<string>('sso_in_app', { url, back });
+  appCommand<string>('sso_in_app', { url, back });
 
 /**
  * A page of the homeserver's (single sign-on to confirm who is there, a
  * CAPTCHA) in the same window as `ssoInApp`. Resolves once the user closes
  * it.
  */
-export const pageInApp = (url: string): Promise<void> => invoke<void>('page_in_app', { url });
+export const pageInApp = (url: string): Promise<void> => appCommand<void>('page_in_app', { url });
 
 const UNAVAILABLE = 'unavailable: ';
 
@@ -519,7 +557,7 @@ const whenDesktopSettings = (): Promise<DesktopSettings> => {
 // The desktop commands are only registered in the desktop shell (main.rs) —
 // Android is a Tauri app without them, so warming there would just retry into
 // a wall. Guards that fail closed below must use the same gate.
-const inDesktopShell = typeof window !== 'undefined' && isDesktopApp();
+const inDesktopShell = typeof window !== 'undefined' && appAnswers();
 
 if (inDesktopShell) {
   whenDesktopSettings().catch((err) => {
@@ -528,10 +566,16 @@ if (inDesktopShell) {
   // Process-lifetime subscription, intentionally never unlistened: the
   // snapshot must stay fresh for as long as the app runs so the synchronous
   // guards below answer correctly.
-  listen<DesktopSettings>(desktopSettingsChangedEvent, (event) => {
-    applyDesktopSettingsSnapshot(event.payload);
+  appListen<DesktopSettings>(desktopSettingsChangedEvent, (settings) => {
+    applyDesktopSettingsSnapshot(settings);
   }).catch((err) => {
     console.error('failed to subscribe to desktop settings changes:', err);
+  });
+  // A browser tab that may have missed a change reads them again.
+  onAppEventsMissed(() => {
+    getDesktopSettings()
+      .then(applyDesktopSettingsSnapshot)
+      .catch(() => undefined);
   });
 }
 
@@ -555,7 +599,7 @@ export const getDesktopSettingsSnapshot = (): DesktopSettings | undefined => des
 export const webrtcMissing = (): boolean => typeof window.RTCPeerConnection !== 'function';
 
 export const areCallsDisabled = (): boolean => {
-  if (serverCalls() === 'off') return true;
+  if (ownerCallMode() === 'off') return true;
   if (!inDesktopShell) return false;
   return desktopSettings === undefined || desktopSettings.callsDisabled;
 };
@@ -605,18 +649,13 @@ export type ShellNotificationClick = {
   eventId?: string;
 };
 
-/**
- * Whether notifications go through the desktop app itself, as the system's
- * own with Dirac's name. Elsewhere the page shows them as in a browser.
- */
-export const shellNotifications = (): boolean => isDesktopApp();
 
 /**
  * Whether the system lets the desktop app show its own notifications: macOS
  * asks the user once, and it and Windows have a switch in their settings.
  */
 export const shellNotificationPermission = (): Promise<PermissionState> =>
-  invoke('notification_permission');
+  appCommand('notification_permission');
 
 /**
  * Tells the desktop app whether the user wants notifications, and whether

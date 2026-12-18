@@ -1,3 +1,4 @@
+import { backendRuns } from '../../../host/ways';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Box,
@@ -22,7 +23,6 @@ import { useRooms, useRoomSummary } from '../../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
-import { isTauriApp } from '../../../utils/desktop';
 import {
   ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON,
   indexUnavailableReason,
@@ -30,7 +30,6 @@ import {
 } from '../../message-search/searchIndex';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { IndexRoomPick, IndexRoomPicker } from './IndexRoomPicker';
-import { serverHostAvailable } from '../../../../backend/serverHost';
 
 type IndexedRoomsSectionProps = {
   rooms: IndexedRoom[] | undefined;
@@ -612,7 +611,7 @@ export function Search({ requestClose }: SearchProps) {
   const unopenableReason =
     indexState?.unavailable === 'noStorage'
       ? undefined
-      : indexUnavailableReason(indexState?.unavailable, isTauriApp() || serverHostAvailable());
+      : indexUnavailableReason(indexState?.unavailable, backendRuns() !== 'page');
 
   const description = storageUnavailable
     ? ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON

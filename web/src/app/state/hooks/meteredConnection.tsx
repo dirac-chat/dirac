@@ -1,9 +1,9 @@
+import { has } from '../../host/ways';
 import { useEffect } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { meteredConnectionAtom } from '../meteredConnection';
 import {
   getMetered,
-  isMeteredSignalAvailable,
   listenMeteredChanged,
 } from '../../utils/connectivity';
 
@@ -19,7 +19,7 @@ export function MeteredConnectionBinder() {
   const setMetered = useSetAtom(meteredConnectionAtom);
 
   useEffect(() => {
-    if (!isMeteredSignalAvailable()) return undefined;
+    if (!has('meteredSignal')) return undefined;
 
     let disposed = false;
     let unlisten: (() => void) | undefined;

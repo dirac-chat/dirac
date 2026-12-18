@@ -36,6 +36,15 @@ const repoFile = (path: string) =>
   readFileSync(new URL(`../../../../../${path}`, import.meta.url), 'utf8');
 
 /** Whether the app's own policies (Tauri's and the web deployment's) allow a frame script. */
+/** The app page's script-src of the one policy definition (web/page-policy.json). */
+const definedAppScripts = (): string => {
+  const definition = JSON.parse(repoFile('web/page-policy.json'));
+  const sources = (definition.pages.app['script-src'] as string[]).flatMap((source) =>
+    source.startsWith('$') ? (definition.hashes[source.slice(1)] as string[]) : [source]
+  );
+  return `script-src ${sources.join(' ')}`;
+};
+
 const nativePoliciesAllow = (hash: string) => {
   const config = JSON.parse(repoFile('src-tauri/tauri.conf.json'));
   const scriptSources = [
@@ -43,7 +52,7 @@ const nativePoliciesAllow = (hash: string) => {
     ...repoFile('web/public/_headers')
       .split('\n')
       .filter((line) => line.trim().startsWith("Content-Security-Policy: frame-ancestors 'none'")),
-    repoFile('scripts/check-web-dist.mjs'),
+    definedAppScripts(),
   ];
   return scriptSources.every((policy) =>
     policy

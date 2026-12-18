@@ -110,64 +110,132 @@ impl CallFrame {
     }
 }
 
-/// The one origin outside this server the app's page may frame.
-pub const YOUTUBE_FRAME: &str = "https://www.youtube-nocookie.com";
+/// The one definition of the policy every view of the client is sent with
+/// (`web/page-policy.json`): the apps' window, the web client, and the pages
+/// this server serves, here and in the desktop app's browser tabs. The pages
+/// themselves get the web build's `_headers`, as the web client does; what a
+/// host adds besides is an entry of that file, read from there.
+const DEFINITION: &str = include_str!("../../../web/page-policy.json");
 
-/// The Content Security Policy the server sends beside the web client's
-/// own, with every answer: a page, frame or worker of this server connects
-/// (requests, sockets) to this server only, so that the browser never asks
-/// the homeserver, even where a part of the client would try: everything
-/// an account does, its media included, goes through this server. What a
-/// link preview shows loads as in the desktop app's window: pictures and
-/// videos from wherever they are, and YouTube's player framed from
-/// `www.youtube-nocookie.com` ([`YOUTUBE_FRAME`]), which a preview makes
-/// only once the user presses its play button. Only Element Call's frame
-/// may use WebRTC, unless calls are off, and only [`CallFrame::Open`] lets
-/// it connect elsewhere. `origin` is the server's, for its WebSocket.
-pub fn own_origin_policy(
+#[derive(serde::Deserialize)]
+struct Definition {
+    differences: Vec<Difference>,
+}
+
+#[derive(serde::Deserialize)]
+struct Difference {
+    hosts: Vec<String>,
+    page: Option<String>,
+    mode: Option<String>,
+    directive: Option<String>,
+    sources: Option<Vec<String>>,
+    header: Option<String>,
+    value: Option<String>,
+}
+
+fn definition() -> &'static Definition {
+    static DEFINED: std::sync::OnceLock<Definition> = std::sync::OnceLock::new();
+    DEFINED.get_or_init(|| {
+        serde_json::from_str(DEFINITION).expect("web/page-policy.json is well formed (tested)")
+    })
+}
+
+/// Which host of the definition this server is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Host {
+    /// A Dirac server.
+    Server,
+    /// The desktop app's browser tabs.
+    DesktopTab,
+}
+
+impl Host {
+    fn name(self) -> &'static str {
+        match self {
+            Host::Server => "server",
+            Host::DesktopTab => "desktopTab",
+        }
+    }
+}
+
+/// The headers this host adds to every answer, beside the page's own.
+pub fn host_headers(host: Host) -> Vec<(HeaderName, HeaderValue)> {
+    definition()
+        .differences
+        .iter()
+        .filter(|entry| entry.hosts.iter().any(|h| h == host.name()))
+        .filter_map(|entry| {
+            Some((
+                HeaderName::try_from(entry.header.as_deref()?).ok()?,
+                HeaderValue::try_from(entry.value.as_deref()?).ok()?,
+            ))
+        })
+        .collect()
+}
+
+/// The policy this host sends beside the web client's own with `path`, as
+/// the definition names it, if any. A Dirac server's pages connect to the
+/// server alone, so that the browser never asks the homeserver: everything
+/// an account does goes through the server. Element Call's frame is as its
+/// owner's call mode `frame` makes it: with calls relayed, its requests go
+/// through this host (which the frame's script holds it to); with calls
+/// off, it neither connects elsewhere nor uses WebRTC; open, it reaches the
+/// call service itself. `origin` is the host's, for its WebSocket.
+pub fn host_policy(
+    host: Host,
     origin: Option<&str>,
-    secure: Option<&str>,
     path: &str,
     frame: CallFrame,
-) -> String {
+) -> Option<String> {
+    let (page, mode) = if path.starts_with("/public/element-call/") {
+        let mode = match frame {
+            CallFrame::Off => "off",
+            CallFrame::Relayed => "relayed",
+            CallFrame::Open => "open",
+        };
+        ("call", Some(mode))
+    } else {
+        ("app", None)
+    };
     let socket = origin.and_then(|origin| {
         origin
             .strip_prefix("https://")
-            .map(|host| format!(" wss://{host}"))
+            .map(|host| format!("wss://{host}"))
             .or_else(|| {
                 origin
                     .strip_prefix("http://")
-                    .map(|host| format!(" ws://{host}"))
+                    .map(|host| format!("ws://{host}"))
             })
     });
-    let call_frame = path.starts_with("/public/element-call/");
-    let mut policy = String::new();
-    if !(call_frame && frame == CallFrame::Open) {
-        policy.push_str(&format!(
-            "connect-src 'self' blob: data:{}{}; ",
-            socket.unwrap_or_default(),
-            secure
-                .map(|origin| format!(" {origin}"))
-                .unwrap_or_default()
-        ));
-    }
-    if !(call_frame && frame != CallFrame::Off) {
-        policy.push_str("webrtc 'block'; ");
-    }
-    policy.push_str(
-        "img-src 'self' data: blob: https: http:; media-src 'self' data: blob: https: http:; \
-         font-src 'self' data:; style-src 'self' 'unsafe-inline'; ",
-    );
-    if call_frame {
-        policy.push_str("frame-src 'self'; ");
-    } else {
-        policy.push_str(&format!("frame-src 'self' {YOUTUBE_FRAME}; "));
-    }
-    policy.push_str(
-        "child-src 'self' blob:; worker-src 'self' blob:; manifest-src 'self'; \
-         object-src 'none'; form-action 'self'; base-uri 'self'",
-    );
-    policy
+    let directives: Vec<String> = definition()
+        .differences
+        .iter()
+        .filter(|entry| {
+            entry.hosts.iter().any(|h| h == host.name())
+                // The web build's `_headers` already has what the web
+                // client is sent: a host adds only its own entries.
+                && !entry.hosts.iter().any(|h| h == "web")
+                && entry.page.as_deref() == Some(page)
+                && entry.mode.as_deref() == mode
+        })
+        .filter_map(|entry| {
+            let sources = entry
+                .sources
+                .as_ref()?
+                .iter()
+                .filter_map(|source| match source.as_str() {
+                    "$socket" => socket.clone(),
+                    other => Some(other.to_owned()),
+                })
+                .collect::<Vec<_>>();
+            Some(format!(
+                "{} {}",
+                entry.directive.as_deref()?,
+                sources.join(" ")
+            ))
+        })
+        .collect();
+    (!directives.is_empty()).then(|| directives.join("; "))
 }
 
 pub struct Web {
@@ -505,52 +573,60 @@ mod tests {
     }
 
     #[test]
-    fn the_browser_contacts_this_server_only() {
-        let page = own_origin_policy(
-            Some("https://dirac.example.org"),
-            None,
-            "/",
-            CallFrame::Relayed,
-        );
-        assert!(page.starts_with(
-            "connect-src 'self' blob: data: wss://dirac.example.org; webrtc 'block'; "
-        ));
-        for directive in [
-            "img-src 'self' data: blob: https: http:;",
-            "media-src 'self' data: blob: https: http:;",
-            "font-src 'self' data:",
-            "frame-src 'self' https://www.youtube-nocookie.com;",
-            "worker-src 'self' blob:",
-            "form-action 'self'",
-        ] {
-            assert!(page.contains(directive), "{directive}");
+    fn a_host_adds_only_what_the_definition_names() {
+        // The app's pages: a server's connect to the server alone, so that the
+        // browser never asks the homeserver; the desktop app's tabs are sent
+        // the web client's policy alone, as its window is.
+        for frame in [CallFrame::Off, CallFrame::Relayed, CallFrame::Open] {
+            for path in ["/", "/index.html", "/home/", "/assets/index.js"] {
+                assert_eq!(
+                    host_policy(Host::Server, Some("https://dirac.example.org"), path, frame)
+                        .as_deref(),
+                    Some("connect-src 'self' blob: data: wss://dirac.example.org"),
+                    "{frame:?} {path}"
+                );
+                assert_eq!(
+                    host_policy(
+                        Host::DesktopTab,
+                        Some("http://dirac-a.localhost:1"),
+                        path,
+                        frame
+                    ),
+                    None,
+                    "{frame:?} {path}"
+                );
+            }
         }
-        // YouTube's player is the one frame from elsewhere, and only the
-        // app's page may hold it: no other origin, and not the call's frame.
-        // The page connects to nothing but this server.
-        assert_eq!(page.matches("frame-src").count(), 1);
-        assert!(!page.contains("youtube.com"));
-        assert!(!page.contains("child-src 'self' blob: https"));
-        let plain = own_origin_policy(Some("http://127.0.0.1:8787"), None, "/", CallFrame::Off);
-        assert!(plain.starts_with("connect-src 'self' blob: data: ws://127.0.0.1:8787; "));
+        for host in [Host::Server, Host::DesktopTab] {
+            assert!(host_headers(host).is_empty(), "{host:?}");
+        }
         let call = "/public/element-call/index.html";
         // Calls off: the frame neither connects elsewhere nor uses WebRTC.
-        assert!(
-            own_origin_policy(None, None, call, CallFrame::Off)
-                .starts_with("connect-src 'self' blob: data:; webrtc 'block'; ")
+        assert_eq!(
+            host_policy(
+                Host::Server,
+                Some("http://127.0.0.1:8787"),
+                call,
+                CallFrame::Off
+            )
+            .as_deref(),
+            Some("connect-src 'self' blob: data: ws://127.0.0.1:8787; webrtc 'block'")
         );
-        // Relayed (direct or relay): the frame connects to the server only,
-        // and may use WebRTC for the call's media.
-        let relayed = own_origin_policy(None, None, call, CallFrame::Relayed);
-        assert!(
-            relayed.starts_with("connect-src 'self' blob: data:; ") && !relayed.contains("webrtc")
-        );
-        assert!(relayed.contains("img-src 'self' data: blob:"));
-        assert!(relayed.contains("frame-src 'self'; ") && !relayed.contains("youtube"));
+        // Relayed: the frame connects through the server, and may use WebRTC.
+        for host in [Host::Server, Host::DesktopTab] {
+            assert_eq!(
+                host_policy(
+                    host,
+                    Some("https://dirac.example.org"),
+                    call,
+                    CallFrame::Relayed
+                )
+                .as_deref(),
+                Some("connect-src 'self' blob: data: wss://dirac.example.org")
+            );
+        }
         // Open: the frame reaches the call service and the SFU itself.
-        let open = own_origin_policy(None, None, call, CallFrame::Open);
-        assert!(!open.contains("connect-src") && !open.contains("webrtc"));
-        assert!(own_origin_policy(None, None, "/", CallFrame::Open).contains("webrtc 'block'"));
+        assert_eq!(host_policy(Host::Server, None, call, CallFrame::Open), None);
     }
 
     #[tokio::test]

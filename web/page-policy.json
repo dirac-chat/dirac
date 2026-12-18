@@ -1,0 +1,117 @@
+{
+  "about": "The one definition of the policy every view of the client is sent with: the desktop and Android apps' window (src-tauri/tauri.conf.json), the web client (web/public/_headers), and the pages a Dirac server and the desktop app serve to browser tabs (backend/host-server, which serves the web build's _headers). web/pagePolicy.mjs reads it; scripts/page-policy.test.mjs and the host-server's tests fail when a host sends anything else, or is stricter than the window in a directive without an entry in `differences` below. An entry says how the page is sent differently, never that a feature is off: its kind must be one of `kinds`, each of which is checked to leave every feature as the window has it.",
+  "pages": {
+    "app": {
+      "script-src": ["'self'", "'wasm-unsafe-eval'", "$indexScripts", "$previewPlayer"],
+      "worker-src": ["'self'", "blob:"],
+      "frame-src": ["'self'", "https://www.youtube-nocookie.com"],
+      "object-src": ["'none'"],
+      "base-uri": ["'self'"]
+    },
+    "call": {
+      "script-src": ["'self'", "'wasm-unsafe-eval'", "$callScripts"],
+      "worker-src": ["'self'", "blob:"],
+      "frame-src": ["'self'"],
+      "object-src": ["'none'"],
+      "base-uri": ["'self'"]
+    }
+  },
+  "hashes": {
+    "indexScripts": [
+      "'sha256-B+iDkjtToTdGUxd7UWZ2Ic1mDvZV7o0bsft1RAr3Rak='",
+      "'sha256-VB8Mmbg37ze3ynceLyFzMc5PT7nPi8duHjcLjvtZOnI='"
+    ],
+    "previewPlayer": [
+      "'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU='",
+      "'sha256-g1L26j8c/vbN5VrILKhV49k76Fkon5ZfmBUE3YodTZI='"
+    ],
+    "callScripts": [
+      "'sha256-pQY0fuQAnnVQH5nQfjo80rzGkQzeN3JeAtAJ+1KcD4k='",
+      "'sha256-3042zLa3JXvrJe/2n8P/XpIKwqBdNTu7fwbLZUNrzZQ='"
+    ]
+  },
+  "hosts": {
+    "window": "The desktop and Android apps' window, from tauri.conf.json: one policy for every page it serves, Element Call's frame included.",
+    "web": "The web client, from web/public/_headers.",
+    "server": "A browser tab of a Dirac server: the web build's _headers, and what backend/host-server adds.",
+    "desktopTab": "A browser tab of the desktop app: the same server code, in the app."
+  },
+  "kinds": {
+    "notFramed": "Another site may not show the client in a frame of its own. No feature frames the app's page; the window is never framed at all.",
+    "tauriHashesItself": "Tauri adds the hash of every inline script of a page it serves itself (scripts/tauri-csp.mjs models it), so the window lists only the hashes of what Tauri cannot see.",
+    "noHomeserver": "A Dirac server's pages connect to the server alone, so that the browser never asks the homeserver, the one thing a server's tab must not do: everything an account does goes through the server, and so does what the page would otherwise fetch from elsewhere (FxTwitter's answers for link previews). Pictures, videos and frames load from where they are, as in the window.",
+    "ownerCallMode": "The server's owner chose how calls go (DIRAC_SERVER_CALLS): with relay, Element Call's frame reaches the call service through the server, which the frame's script does anyway; with off, the call view says calls are off on this server, and why. A desktop tab's calls go through the app as its window's go out of it.",
+    "callFrameFramesItself": "Element Call's frame shows no frame but its own pages: a served copy of it may frame those alone. The window sends one policy with every page it serves, Element Call's included, so its copy has the app page's list."
+  },
+  "differences": [
+    {
+      "hosts": ["web", "server", "desktopTab"],
+      "page": "app",
+      "directive": "frame-ancestors",
+      "sources": ["'none'"],
+      "kind": "notFramed"
+    },
+    {
+      "hosts": ["web", "server", "desktopTab"],
+      "page": "call",
+      "directive": "frame-ancestors",
+      "sources": ["'self'"],
+      "kind": "notFramed"
+    },
+    {
+      "hosts": ["web", "server", "desktopTab"],
+      "page": "call",
+      "directive": "frame-src",
+      "sources": ["'self'"],
+      "kind": "callFrameFramesItself"
+    },
+    {
+      "hosts": ["window"],
+      "page": "app",
+      "directive": "script-src",
+      "omit": "$indexScripts",
+      "kind": "tauriHashesItself"
+    },
+    {
+      "hosts": ["server"],
+      "page": "app",
+      "directive": "connect-src",
+      "sources": ["'self'", "blob:", "data:", "$socket"],
+      "kind": "noHomeserver"
+    },
+    {
+      "hosts": ["server"],
+      "page": "call",
+      "mode": "off",
+      "directive": "connect-src",
+      "sources": ["'self'", "blob:", "data:", "$socket"],
+      "kind": "ownerCallMode"
+    },
+    {
+      "hosts": ["server"],
+      "page": "call",
+      "mode": "off",
+      "directive": "webrtc",
+      "sources": ["'block'"],
+      "kind": "ownerCallMode"
+    },
+    {
+      "hosts": ["server", "desktopTab"],
+      "page": "call",
+      "mode": "relayed",
+      "directive": "connect-src",
+      "sources": ["'self'", "blob:", "data:", "$socket"],
+      "kind": "ownerCallMode"
+    }
+  ],
+  "headers": {
+    "app": {
+      "X-Frame-Options": "DENY",
+      "X-Content-Type-Options": "nosniff"
+    },
+    "call": {
+      "X-Frame-Options": "SAMEORIGIN",
+      "X-Content-Type-Options": "nosniff"
+    }
+  }
+}

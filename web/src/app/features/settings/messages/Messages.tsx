@@ -35,7 +35,7 @@ import {
 } from '../../../state/settings';
 import { DownloadSuffixMode } from '../../../utils/downloadName';
 import { stopPropagation } from '../../../utils/keyboard';
-import { isMeteredSignalAvailable } from '../../../utils/connectivity';
+import { has } from '../../../host/ways';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { PopOut } from '../../../components/popout';
 
@@ -458,7 +458,7 @@ function ToggleMediaAutoLoad() {
  * inverted "Disable" phrasing people already know.
  */
 function MediaAutoLoadTile() {
-  if (isMeteredSignalAvailable()) {
+  if (has('meteredSignal')) {
     return (
       <SettingTile
         title="Media Auto Load"

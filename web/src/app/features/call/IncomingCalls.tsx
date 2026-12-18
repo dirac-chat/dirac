@@ -1,3 +1,4 @@
+import { notifier } from '../../host/ways';
 import React, { useEffect, useRef, useState } from 'react';
 import { Avatar, Box, Button, Icon, Icons, Text, color } from 'folds';
 import { useAtomValue } from 'jotai';
@@ -19,7 +20,6 @@ import { notificationPermission } from '../../utils/dom';
 import {
   areCallsDisabled,
   hideShellCallNotification,
-  shellNotifications,
   showShellCallNotification,
   webrtcMissing,
 } from '../../utils/desktop';
@@ -68,7 +68,7 @@ function useRinging(account: string, ring: Ring, title: string) {
       if (!mine || over || Date.now() >= ends) return;
       setClaimed(true);
       if (!settings.current.showNotifications || document.hasFocus()) return;
-      if (shellNotifications()) {
+      if (notifier() === 'app') {
         const named = ringRef(settings.current.ring);
         const showing = showShellCallNotification(account, named, settings.current.title).catch(
           ringFailed

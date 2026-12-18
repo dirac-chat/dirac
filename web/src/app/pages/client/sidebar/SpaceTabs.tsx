@@ -454,7 +454,8 @@ function SpaceTabView({
   standIn,
 }: Omit<SpaceTabProps, 'spaceId'> & { space: RoomSummary }) {
   // Collapsed, the group shows only its kept spaces: none is dragged.
-  const still = useRailGroup().collapsed || !!standIn;
+  const railGroup = useRailGroup();
+  const still = railGroup.collapsed || !!standIn;
   const rooms = useRooms();
   const targetRef = useRef<HTMLButtonElement | null>(null);
   const roomToParents = useAtomValue(roomToParentsAtom);
@@ -517,6 +518,7 @@ function SpaceTabView({
       data-drop-below={dropType === 'reorder-below'}
       data-inside-folder={!!folder}
       data-pinned-stand-in={standIn || undefined}
+      data-pinned={railGroup.pinned.has(space.roomId) || undefined}
       onClick={disabled ? undefined : onClick}
       onContextMenu={handleContextMenu}
     >

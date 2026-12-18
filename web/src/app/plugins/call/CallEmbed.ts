@@ -19,8 +19,7 @@ import { CallControlState } from './CallControlState';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
 import { CallBridge, WidgetActionEvent, WidgetMessage } from './CallBridge';
 import { FrameJoins } from './FrameJoins';
-import { isDesktopApp } from '../../utils/desktop';
-import { isMacOS } from '../../utils/user-agent';
+import { shellDecidesScreen } from '../../utils/captureGrant';
 
 /** The widget's ID; the bridge and the driver only take messages that carry it. */
 const WIDGET_ID = 'call-embed';
@@ -269,7 +268,7 @@ export class CallEmbed {
       }
       // The macOS app's shell always says; no word from it (an older shell, a failed
       // request) is no screen sharing there, whatever the page itself has.
-      const shell = this.capture.screen ?? (isDesktopApp() && isMacOS() ? false : undefined);
+      const shell = this.capture.screen ?? (shellDecidesScreen() ? false : undefined);
       const shareScreen = offersScreenSharing(engineCanShareScreen(), shell);
       this.control.setScreenshareOffered(shareScreen);
       this.teardown.start();

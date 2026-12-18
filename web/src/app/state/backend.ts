@@ -1,3 +1,4 @@
+import { backendRuns } from '../host/ways';
 import { BackendClient } from '../../backend/client';
 import {
   AccountSummary,
@@ -7,11 +8,11 @@ import {
 } from '../../backend/protocol.gen';
 import { KeyedStore, Replica } from '../../backend/replica';
 import { WebTransport, claimBackend } from '../../backend/webTransport';
-import { TauriTransport, nativeHostAvailable } from '../../backend/tauriTransport';
+import { TauriTransport } from '../../backend/tauriTransport';
 import { ServerTransport } from '../../backend/serverTransport';
 import { StoreProblem, pageStorageStartProblem, storeProblem } from '../../backend/storeEncryption';
 import { pageStorageProblem } from '../../backend/pageStorage';
-import { SERVER_BASE, serverHostAvailable } from '../../backend/serverHost';
+import { SERVER_BASE } from '../../backend/serverHost';
 import { setServerConnection } from './serverConnection';
 import type { Transport } from '../../backend/client';
 import { announceSessionLeft } from '../utils/sessionLeft';
@@ -209,12 +210,14 @@ const start = async (
   // The desktop and mobile apps run the backend natively, in their own
   // process; a Dirac server runs it for every tab it serves; the web app
   // runs it in workers that every tab shares.
-  const native = nativeHostAvailable();
+  const runs = backendRuns();
+  const native = runs === 'app';
   // The page runs on a storage that keeps nothing: settings, drafts and
-  // every change would be lost without a word.
-  const pageStorage = native ? pageStorageStartProblem(pageStorageProblem()) : undefined;
+  // every change would be lost without a word. Only where the app keeps the
+  // page's storage (its window and its browser tabs) is there a problem.
+  const pageStorage = pageStorageStartProblem(pageStorageProblem());
   if (pageStorage) throw new BackendStartError(pageStorage.reason, pageStorage.message);
-  const server = !native && serverHostAvailable();
+  const server = runs === 'server';
   const claim = native || server ? 'mine' : await claimBackend();
   if (claim === 'taken') {
     throw new BackendStartError('otherTab', 'Dirac is already open in another tab.');

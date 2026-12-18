@@ -18,7 +18,7 @@ import { RegisterPathSearchParams } from '../../paths';
 import { REGISTER_STAGES } from '../../../components/uia';
 import { tryAgainIn } from '../tryAgainIn';
 import { AuthLayoutError, AuthLayoutLoading } from '../AuthLayout';
-import { desktopTabHost } from '../../../../backend/serverHost';
+import { ssoReturn } from '../../../host/ways';
 import { TermsNotice } from '../TermsNotice';
 
 const useRegisterSearchParams = (searchParams: URLSearchParams): RegisterPathSearchParams =>
@@ -110,8 +110,8 @@ export function Register() {
       {open &&
         supportedFlows.length > 0 &&
         sso &&
-        (backend.capabilities.includes('ssoLoopback') || !desktopTabHost()) && <OrDivider />}
-      {sso && backend.capabilities.includes('ssoLoopback') && (
+        <OrDivider />}
+      {sso && ssoReturn(backend.capabilities) === 'backend' && (
         <BrowserSSOLogin
           providers={sso.providers.length > 0 ? sso.providers : undefined}
           action="register"
@@ -119,10 +119,8 @@ export function Register() {
           saveScreenSpace={open}
         />
       )}
-      {/* Single sign-on that comes back to this page: never in a tab of the
-          desktop app, whose address is its secret name (the app's backend
-          signs on through the system's browser instead). */}
-      {sso && !backend.capabilities.includes('ssoLoopback') && !desktopTabHost() && (
+      {/* Single sign-on that comes back to this page. */}
+      {sso && ssoReturn(backend.capabilities) === 'page' && (
         <SSOLogin
           providers={sso.providers.length > 0 ? sso.providers : undefined}
           popup={authFlow.sso.popup}
