@@ -1886,6 +1886,39 @@ async fn a_read_refused_during_a_count_is_not_published() {
     }
 }
 
+/// A read of the whole room up to its newest event shows at once, while a
+/// count of the room that started before it is still on its way (a busy
+/// device), and that count, which did not take the read in, does not show
+/// what was read again: the next one, which does, is published.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r4_a_whole_read_shows_at_once_under_a_count_on_its_way() {
+    let mut lab = Lab::new().await;
+    let messages: Vec<Value> = (0..3).map(|i| lab.message(&format!("$m{i}"))).collect();
+    lab.sync(messages, (3, 0)).await;
+    assert_eq!(lab.count().await.counts.messages, 3);
+    let hold = Arc::new(Hold::default());
+    *lab.book.hold.lock().unwrap() = Some(hold.clone());
+    let book = lab.book.clone();
+    let room = lab.room();
+    let rules = lab.rules.clone();
+    let counting = tokio::spawn(async move { book.count(&room, &rules).await });
+    hold.reached.notified().await;
+
+    let here = lab.read_here(Scope::All, "$m2").await;
+    let shown = |lab: &Lab| {
+        let published = lab.book.published(&lab.room_id).unwrap();
+        super::as_unread(&lab.rules, &lab.room(), &published)
+    };
+    assert_eq!(shown(&lab).messages, 0, "not shown read at once");
+    assert!(!shown(&lab).dot, "not shown read at once");
+    hold.go.notify_one();
+    assert_eq!(counting.await.unwrap().counts.messages, 3);
+    assert_eq!(shown(&lab).messages, 0, "the count from before showed it");
+    assert_eq!(lab.count().await.counts.messages, 0);
+    here.taken();
+    assert_eq!(lab.count().await.counts.messages, 0);
+}
+
 /// A thread read here to its newest reply takes what the homeserver counted
 /// of it with it at once, and nothing of the room's own timeline.
 #[tokio::test]

@@ -111,6 +111,9 @@ impl RoomReads {
 pub(super) struct OwnReads {
     last: std::sync::atomic::AtomicU64,
     rooms: Mutex<HashMap<OwnedRoomId, RoomReads>>,
+    /// The last read of each room that was shown as it was made
+    /// (`Book::show_all_read`), while no count published has taken it in.
+    pub shown: Mutex<HashMap<OwnedRoomId, u64>>,
 }
 
 impl OwnReads {
@@ -121,6 +124,22 @@ impl OwnReads {
 
     pub fn forget(&self, room_id: &RoomId) {
         self.rooms.lock().unwrap().remove(room_id);
+        self.shown.lock().unwrap().remove(room_id);
+    }
+
+    /// Whether a count that took in the reads up to `applied` comes too
+    /// early to be published: a read made since shows already, and the count
+    /// that takes it in follows. Forgets a shown read such a count takes in.
+    pub fn shown_after(&self, room_id: &RoomId, applied: u64) -> bool {
+        let mut shown = self.shown.lock().unwrap();
+        match shown.get(room_id) {
+            Some(read) if *read > applied => true,
+            Some(_) => {
+                shown.remove(room_id);
+                false
+            }
+            None => false,
+        }
     }
 }
 
@@ -132,12 +151,23 @@ pub(crate) struct ReadHere {
     room_id: OwnedRoomId,
     id: u64,
     taken: bool,
+    /// Reads made for the same act, which stand or go with it.
+    with: Vec<ReadHere>,
 }
 
 impl ReadHere {
     /// The homeserver has the read, or one that reads more.
     pub fn taken(mut self) {
         self.taken = true;
+        for read in &mut self.with {
+            read.taken = true;
+        }
+    }
+
+    /// One read of the two, standing or going with the other.
+    pub fn with(mut self, other: ReadHere) -> ReadHere {
+        self.with.push(other);
+        self
     }
 }
 
@@ -166,6 +196,11 @@ impl Drop for ReadHere {
             } else {
                 room.reads.retain(|read| read.id != self.id);
                 room.refused = room.refused.max(self.id);
+                // Taken back: what it cleared is counted again, and shows.
+                let mut shown = self.book.own.shown.lock().unwrap();
+                if shown.get(&self.room_id) == Some(&self.id) {
+                    shown.remove(&self.room_id);
+                }
             }
         }
         let _ = self.book.again.send(self.room_id.clone());
@@ -248,6 +283,11 @@ impl Book {
             Some(thread) => thread.after.is_empty(),
             None => newer.is_some(),
         };
+        // The whole room, up to the newest event held: nothing it counted
+        // stays unread.
+        let everything = scope == Scope::All
+            && thread.is_none()
+            && newer.as_ref().is_some_and(HashSet::is_empty);
         let id = {
             let mut rooms = self.own.rooms.lock().unwrap();
             // Numbered under the lock: in the order they are in.
@@ -267,12 +307,19 @@ impl Book {
             });
             id
         };
+        if everything {
+            // Shown as it is made, before the room is counted again: a count
+            // takes long on a busy device, and the user's own act does not
+            // wait for it.
+            self.show_all_read(room_id, id);
+        }
         let _ = self.again.send(room_id.to_owned());
         ReadHere {
             book: self.clone(),
             room_id: room_id.to_owned(),
             id,
             taken: false,
+            with: Vec::new(),
         }
     }
 }

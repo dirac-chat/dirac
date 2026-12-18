@@ -179,23 +179,42 @@ impl Active {
 
     pub(super) async fn mark_room_read(&self, params: MarkRoomReadParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
+        // Read here from now on, and shown so before anything else is done:
+        // on a busy device the count and the look for the room's own latest
+        // event take long, and the user's own act does not wait for them.
+        // The rest waits for the homeserver.
+        let mark = match params.keep_marked_unread {
+            true => None,
+            false => self.book.mark_here(&room, false),
+        };
         // The threads with something unread that notifies, as the room's
         // count found them: v1.9.3 marked those too from a room's own menu.
         let notifying = match params.main_only {
             true => None,
             false => Some(self.book.get(&room, &self.rules()).await.notifying),
         };
-        let target = read_target(&room, notifying.as_deref().map(Vec::as_slice)).await;
-        let room_id = params.room_id.clone();
-        // Read here from now on: the rest waits for the homeserver.
-        let mark = match params.keep_marked_unread {
-            true => None,
-            false => self.book.mark_here(&room, false),
-        };
-        let here = match &target {
+        let threads = notifying.as_deref().map(Vec::as_slice);
+        // Up to what is held first; further back only where nothing of the
+        // room's own timeline is, and read up to that too once it is found.
+        let (held, found_main) = held_read_target(&room, threads).await;
+        let first = match &held {
             Some(target) => Some(self.book.read_here(&room, Scope::All, target, None).await),
             None => None,
         };
+        let (target, here) = match found_main {
+            true => (held, first),
+            false => {
+                let target = read_target(&room, threads).await;
+                let here = match &target {
+                    Some(target) if Some(target) != held.as_ref() => {
+                        Some(self.book.read_here(&room, Scope::All, target, None).await)
+                    }
+                    _ => None,
+                };
+                (target, here.into_iter().chain(first).reduce(ReadHere::with))
+            }
+        };
+        let room_id = params.room_id.clone();
         let here = (here, mark);
         let writes = ReadWrites::for_one_room();
         self.write_room_read(&room_id, target, here, params, &writes)
@@ -393,6 +412,18 @@ pub(crate) async fn mark_read(
         }
     }
     Ok(())
+}
+
+/// The target of `read_target` among the events held, nothing fetched, and
+/// whether an event of the room's own timeline was among them.
+async fn held_read_target(
+    room: &Room,
+    threads: Option<&[OwnedEventId]>,
+) -> (Option<OwnedEventId>, bool) {
+    match crate::util::room_event_cache(room).await {
+        Some((cache, _handles)) => unread::read_target_in(room, &cache, threads).await,
+        None => (None, true),
+    }
 }
 
 async fn read_target(room: &Room, threads: Option<&[OwnedEventId]>) -> Option<OwnedEventId> {

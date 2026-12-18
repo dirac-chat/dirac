@@ -1619,6 +1619,34 @@ impl Book {
         }
     }
 
+    /// Shows the room read, as a read of all of it up to its newest event
+    /// held (`read`) leaves it, before the count that takes the read in:
+    /// nothing counted, nothing estimated, nothing that notifies. That count
+    /// alone is published next (`OwnReads::shown_after`): one that was on
+    /// its way before the read would show what the user just read.
+    pub(super) fn show_all_read(&self, room_id: &RoomId, read: u64) {
+        {
+            let mut published = self.published.lock().unwrap();
+            let Some(counting) = published.get_mut(room_id) else {
+                return;
+            };
+            self.own
+                .shown
+                .lock()
+                .unwrap()
+                .insert(room_id.to_owned(), read);
+            counting.counts = Counts::default();
+            counting.entries = Arc::default();
+            counting.unknown = Unknown::default();
+            counting.unknown_threads = Unknown::default();
+            counting.unknown_by_thread = Arc::default();
+            counting.latest_unread = false;
+            counting.notifying = Arc::default();
+            counting.floor = None;
+        }
+        let _ = self.changed.send(room_id.to_owned());
+    }
+
     /// The room's state: as last published, or counted now when it was not
     /// counted yet, or counted by other rules while nothing follows the
     /// rules. Where the driver follows them, a room counted by other rules
@@ -2455,6 +2483,11 @@ impl Book {
             // nothing by the old rules is published or kept after the
             // change has every room counted again.
             if self.outdated(rules) {
+                return counting;
+            }
+            // Counted before a read made here that shows already: the count
+            // that takes it in follows.
+            if self.own.shown_after(room_id, memory.own_applied) {
                 return counting;
             }
             // The marks as of now: one set since they were read above shows
