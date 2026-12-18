@@ -30829,6 +30829,34 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
             .map(|_| ())
     })
     .await;
+    // A homeserver that leaves the account's own member event out of the
+    // sync (Continuwuity) has the account fetch the room's members once for
+    // it (`own_membership_task`), whatever the preparation does: counted
+    // from when the event is stored, after which that fetch is not made.
+    let members = ui
+        .subscribe::<p::RoomState>(
+            Some(&alice),
+            RoomStateParams {
+                room_id: plain.clone(),
+                event_type: "m.room.member".to_owned(),
+            },
+        )
+        .await;
+    ui.wait(members, "Alice's own member event in the plain room", |r| {
+        (r.keyed.get(&alice)?["content"]["membership"] == "join").then_some(())
+    })
+    .await;
+    ui.unsubscribe(members);
+    let encoded = plain.replace('!', "%21").replace(':', "%3A");
+    let plain_fetches = |traffic: &KeyTraffic| -> Vec<String> {
+        traffic
+            .member_fetches
+            .iter()
+            .filter(|path| path.contains(&plain) || path.contains(&encoded))
+            .cloned()
+            .collect()
+    };
+    let fetched_before = plain_fetches(&*traffic.lock().unwrap());
     assert!(
         !ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&plain))
             .await,
@@ -30844,14 +30872,10 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
             "{:?}",
             traffic.shares
         );
-        let encoded = plain.replace('!', "%21").replace(':', "%3A");
-        assert!(
-            !traffic
-                .member_fetches
-                .iter()
-                .any(|path| path.contains(&plain) || path.contains(&encoded)),
-            "{:?}",
-            traffic.member_fetches
+        assert_eq!(
+            plain_fetches(&*traffic),
+            fetched_before,
+            "the preparation asked for members"
         );
     }
 
