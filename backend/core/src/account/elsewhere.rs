@@ -485,7 +485,17 @@ impl Active {
                     && !in_front::rings(event)
                     && self.elsewhere.in_front_here(room_id, now)
         };
-        self.until_read(room, event, waiting.deadline, &there).await
+        let started = Instant::now();
+        let silent = self.until_read(room, event, waiting.deadline, &there).await;
+        tracing::debug!(
+            target: "dirac::elsewhere",
+            %room_id,
+            event_id = ?event.event_id(),
+            silent,
+            waited = ?started.elapsed(),
+            "waited for the other devices"
+        );
+        silent
     }
 
     /// Waits until the account has read the event, or `there` says so, but

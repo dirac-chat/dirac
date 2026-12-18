@@ -257,6 +257,11 @@ impl Elsewhere {
 
     fn take_in_front(&self, content: Content) {
         let now = now_ms();
+        tracing::debug!(
+            target: "dirac::elsewhere",
+            rooms = ?content.rooms.iter().map(|(room_id, entry)| (room_id, &entry.device, entry.events.len())).collect::<Vec<_>>(),
+            "heard what is in front of the user"
+        );
         {
             let mut state = self.state.lock().unwrap();
             for (room_id, at) in state.in_front.take(content, now) {
@@ -387,10 +392,18 @@ impl Elsewhere {
             TYPE.into(),
             raw.cast_unchecked(),
         );
+        let started = Instant::now();
         let written = client
             .send(request)
             .with_request_config(RequestConfig::new().timeout(WRITE_PATIENCE).disable_retry())
             .await;
+        tracing::debug!(
+            target: "dirac::elsewhere",
+            said,
+            ok = written.is_ok(),
+            took = ?started.elapsed(),
+            "wrote what is in front of the user"
+        );
         let mut state = self.state.lock().unwrap();
         match written {
             Ok(_) => state.in_front.written = said,
@@ -489,6 +502,7 @@ impl Active {
                     return;
                 }
             }
+            tracing::debug!(target: "dirac::elsewhere", %event_id, "saying it came in front of the user");
             active.elsewhere.write(&active.client).await;
         });
     }
