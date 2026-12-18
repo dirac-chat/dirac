@@ -1374,6 +1374,10 @@ export function RoomTimeline({
   // put back after rows were added above it or changed their height.
   const anchorRef = useRef<{ id: string; top: number }>(undefined);
   const positionedRef = useRef(false);
+  // The same, for what waits for the view to be placed: a room held back
+  // while its count is decided (`holdOpening`) is placed later than it
+  // rendered, and what asked for older events meanwhile was not heard.
+  const [positioned, setPositioned] = useState(false);
   const placedLinkRef = useRef<string>(undefined);
   const eventAnchorRef = useRef<{ id: string; top: number; scrollTop: number }>(undefined);
   // The message a jump went to, highlighted for a moment. Each jump is a new
@@ -1844,6 +1848,7 @@ export function RoomTimeline({
       scrollTop: scroll.scrollTop,
     };
     positionedRef.current = true;
+    setPositioned(true);
     const atBottom = live && atMountedEnd(scroll, 2);
     setFollowingState(atBottom);
     if (atBottom) {
@@ -1979,6 +1984,7 @@ export function RoomTimeline({
     if (!positionedRef.current && holdOpening) return;
     if (!positionedRef.current) {
       positionedRef.current = true;
+      setPositioned(true);
       const divider = contentRef.current?.querySelector<HTMLElement>('[data-new-divider]');
       pinToBottom(scroll);
       const carried = liveHandoff?.highlight;
@@ -2076,7 +2082,8 @@ export function RoomTimeline({
   }, [restoreAfterResize, roomInputRef]);
 
   // A room that does not fill the view, or was opened near its top, loads
-  // more without waiting for a scroll.
+  // more without waiting for a scroll: also once it is placed, which can be
+  // after its rows came (`holdOpening`).
   useEffect(() => {
     if (status !== 'ready') return;
     if (rows.length === 0) {
@@ -2088,7 +2095,7 @@ export function RoomTimeline({
       return;
     }
     checkLoadOlder();
-  }, [status, rows.length, loadingBack, checkLoadOlder, loadOlder, loadNewer]);
+  }, [status, rows.length, loadingBack, positioned, checkLoadOlder, loadOlder, loadNewer]);
 
   const handleJumpToLatest = useCallback(() => {
     if (!live) {

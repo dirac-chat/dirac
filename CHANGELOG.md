@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, a video about to be sent shows a picture from it in the upload panel, and where a send that failed is listed, instead of a black box.
 - A thread whose only mention is from someone whose mentions you blocked no longer shows a red badge after Dirac restarts without a connection.
 - A room's unread count no longer stays out of date when a sync was interrupted halfway and the next one did not include that room.
+- A room opened, or open when the page was reloaded, no longer shows only its newest message under gray placeholders until you go to another room and back: its earlier messages load by themselves again.
 - Dirac uses significantly less memory on desktop and Android by fixing retained video, audio, PDF, upload, and image-decoder buffers, deferring off-screen media and YouTube embeds until needed, tightening database and media caches, and trimming memory when hidden or backgrounded.
 - Smaller desktop, Android, and web builds with faster initial page load.
 
