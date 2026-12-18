@@ -175,7 +175,10 @@ pub(crate) async fn route(
         )
     };
     if whole_size.is_some_and(|size| size > MAX_FILE) {
-        return refuse(StatusCode::PAYLOAD_TOO_LARGE, "the file is larger than 8 GiB");
+        return refuse(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the file is larger than 8 GiB",
+        );
     }
     let owner = Auth::session_key(&token);
     let staging = &server.stage;

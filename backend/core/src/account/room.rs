@@ -1155,7 +1155,10 @@ impl Active {
         let type_of = |raw: &RawEvent| {
             let event = serde_json::from_str::<Value>(raw.get()).ok()?;
             let event_type = event.get("type")?.as_str()?.to_owned();
-            Some((event_type, event.get("content").cloned().unwrap_or(Value::Null)))
+            Some((
+                event_type,
+                event.get("content").cloned().unwrap_or(Value::Null),
+            ))
         };
         let handle = match &room_id {
             None => {

@@ -228,7 +228,11 @@ pub fn host_policy(
                     other => Some(other.to_owned()),
                 })
                 .collect::<Vec<_>>();
-            Some(format!("{} {}", entry.directive.as_deref()?, sources.join(" ")))
+            Some(format!(
+                "{} {}",
+                entry.directive.as_deref()?,
+                sources.join(" ")
+            ))
         })
         .collect();
     (!directives.is_empty()).then(|| directives.join("; "))
@@ -582,7 +586,12 @@ mod tests {
                     "{frame:?} {path}"
                 );
                 assert_eq!(
-                    host_policy(Host::DesktopTab, Some("http://dirac-a.localhost:1"), path, frame),
+                    host_policy(
+                        Host::DesktopTab,
+                        Some("http://dirac-a.localhost:1"),
+                        path,
+                        frame
+                    ),
                     None,
                     "{frame:?} {path}"
                 );
@@ -594,23 +603,30 @@ mod tests {
         let call = "/public/element-call/index.html";
         // Calls off: the frame neither connects elsewhere nor uses WebRTC.
         assert_eq!(
-            host_policy(Host::Server, Some("http://127.0.0.1:8787"), call, CallFrame::Off)
-                .as_deref(),
+            host_policy(
+                Host::Server,
+                Some("http://127.0.0.1:8787"),
+                call,
+                CallFrame::Off
+            )
+            .as_deref(),
             Some("connect-src 'self' blob: data: ws://127.0.0.1:8787; webrtc 'block'")
         );
         // Relayed: the frame connects through the server, and may use WebRTC.
         for host in [Host::Server, Host::DesktopTab] {
             assert_eq!(
-                host_policy(host, Some("https://dirac.example.org"), call, CallFrame::Relayed)
-                    .as_deref(),
+                host_policy(
+                    host,
+                    Some("https://dirac.example.org"),
+                    call,
+                    CallFrame::Relayed
+                )
+                .as_deref(),
                 Some("connect-src 'self' blob: data: wss://dirac.example.org")
             );
         }
         // Open: the frame reaches the call service and the SFU itself.
-        assert_eq!(
-            host_policy(Host::Server, None, call, CallFrame::Open),
-            None
-        );
+        assert_eq!(host_policy(Host::Server, None, call, CallFrame::Open), None);
     }
 
     #[tokio::test]

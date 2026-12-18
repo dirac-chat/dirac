@@ -710,7 +710,7 @@ async fn listen<R: Runtime>(app: &AppHandle<R>, dir: &Path, port: u16) -> std::i
         assets(app),
         tab_bridge(app),
     )
-        .map_err(std::io::Error::other)?;
+    .map_err(std::io::Error::other)?;
     #[cfg(target_os = "linux")]
     if let Some(tabs) = server.tabs() {
         let app = app.clone();
@@ -972,7 +972,6 @@ pub async fn set_enabled<R: Runtime>(app: &AppHandle<R>, enabled: bool) -> Resul
     Ok(())
 }
 
-
 /// The app's commands and notices for its browser tabs, which every part of
 /// the app adds to (`dirac_host_server::app`): a tab asks the app what its
 /// window asks, and hears what the window hears.
@@ -1037,23 +1036,31 @@ pub fn bridge<R: Runtime>(app: &AppHandle<R>) {
             bridge.notice(event, payload);
         });
     }
-    tab_command(app, "plugin:dirac-host-tauri|page_storage_load", |app, _| async move {
-        let state = app.state::<HostState>();
-        let loaded = crate::load_page_storage(&state).await?;
-        serde_json::to_value(loaded).map_err(|e| e.to_string())
-    });
-    tab_command(app, "plugin:dirac-host-tauri|page_storage_write", |app, arguments| async move {
-        #[derive(Deserialize)]
-        struct Write {
-            clear: bool,
-            changes: Vec<dirac_core::page_storage::Change>,
-            from: Option<String>,
-        }
-        let write: Write = serde_json::from_value(arguments).map_err(|e| e.to_string())?;
-        let state = app.state::<HostState>();
-        crate::write_page_storage(&app, &state, write.clear, write.changes, write.from).await?;
-        Ok(serde_json::Value::Null)
-    });
+    tab_command(
+        app,
+        "plugin:dirac-host-tauri|page_storage_load",
+        |app, _| async move {
+            let state = app.state::<HostState>();
+            let loaded = crate::load_page_storage(&state).await?;
+            serde_json::to_value(loaded).map_err(|e| e.to_string())
+        },
+    );
+    tab_command(
+        app,
+        "plugin:dirac-host-tauri|page_storage_write",
+        |app, arguments| async move {
+            #[derive(Deserialize)]
+            struct Write {
+                clear: bool,
+                changes: Vec<dirac_core::page_storage::Change>,
+                from: Option<String>,
+            }
+            let write: Write = serde_json::from_value(arguments).map_err(|e| e.to_string())?;
+            let state = app.state::<HostState>();
+            crate::write_page_storage(&app, &state, write.clear, write.changes, write.from).await?;
+            Ok(serde_json::Value::Null)
+        },
+    );
     tab_command_of(
         app,
         "plugin:dirac-host-tauri|show_developer_tools",
@@ -1080,10 +1087,14 @@ pub fn bridge<R: Runtime>(app: &AppHandle<R>) {
             Ok(serde_json::Value::Null)
         },
     );
-    tab_command(app, "plugin:dirac-host-tauri|store_encryption", |app, _| async move {
-        serde_json::to_value(app.state::<HostState>().process.encryption())
-            .map_err(|e| e.to_string())
-    });
+    tab_command(
+        app,
+        "plugin:dirac-host-tauri|store_encryption",
+        |app, _| async move {
+            serde_json::to_value(app.state::<HostState>().process.encryption())
+                .map_err(|e| e.to_string())
+        },
+    );
 }
 
 #[cfg(test)]

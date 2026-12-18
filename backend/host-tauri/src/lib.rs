@@ -904,7 +904,9 @@ pub(crate) async fn write_page_storage<R: Runtime>(
         // Every page hears the writes in the order they were made, so that
         // each ends with what the storage holds.
         static ORDER: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _order = ORDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _order = ORDER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         storage.write(clear, &changes)?;
         webview_storage::note_moved(&root, &webview_storage::LOCAL_STORAGE);
         let _ = app.emit(

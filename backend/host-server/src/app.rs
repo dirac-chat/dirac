@@ -104,7 +104,10 @@ pub(crate) async fn command(
         return crate::web::status(StatusCode::NOT_FOUND, "not found");
     };
     let Some(command) = bridge.find(&name) else {
-        return crate::web::status(StatusCode::NOT_FOUND, "the app has no such command for tabs");
+        return crate::web::status(
+            StatusCode::NOT_FOUND,
+            "the app has no such command for tabs",
+        );
     };
     if body.len() > ARGUMENTS_LIMIT {
         return crate::web::status(StatusCode::PAYLOAD_TOO_LARGE, "too much at once");
