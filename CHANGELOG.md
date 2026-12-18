@@ -20,6 +20,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - While an encrypted chat is open in front of you on one device, your other devices stay silent for what comes in it also when that device first has to look up who sent it. Before, on a slow homeserver, a phone or another computer could alert for someone's first messages there, and for those right after them.
 - After someone is blocked from mentioning you, or allowed again, on another device, a notification on Android no longer goes by the old setting, and a mention arrives without the extra few seconds' delay it could take.
 - On the sign-in page and in Add Account, changing or clearing the homeserver address now holds Login until the address shown is found. Before, pressing Login right after typing a new address could send your username and password to the homeserver shown before.
+- In the light theme, the fields of the sign-in pages and Add Account stand out more clearly from the page.
 
 ## [v2.0.0-alpha.9] - 2026-12-17
 

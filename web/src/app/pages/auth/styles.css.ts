@@ -1,5 +1,5 @@
 import { globalStyle, style } from '@vanilla-extract/css';
-import { color, config, toRem } from 'folds';
+import { color, config, lightTheme, toRem } from 'folds';
 
 const compact = 'screen and (max-width: 48rem)';
 // A wide window too low for the form with its usual margins.
@@ -85,6 +85,14 @@ export const AuthFooter = style({
   const field = `${area} div:has(> input[id^="auth-"])`;
   globalStyle(field, {
     backgroundColor: 'color-mix(in srgb, currentColor 5%, transparent)',
+  });
+  // On the light page that fill alone barely sets them apart, and the
+  // theme's outline is lighter than it: a little more fill and a quiet line.
+  globalStyle(`:root.${lightTheme} ${field}`, {
+    backgroundColor: 'color-mix(in srgb, currentColor 7%, transparent)',
+  });
+  globalStyle(`:root.${lightTheme} ${field}:not(:has(input:focus))`, {
+    boxShadow: 'inset 0 0 0 1px #C9C9C9',
   });
   globalStyle(`${field} button:not(:hover):not(:active):not(:focus-visible)`, {
     backgroundColor: 'transparent',
