@@ -853,13 +853,46 @@ async fn two_accounts_talk_and_survive_a_restart() {
         )
         .await
         .room_id;
-    ui.wait(alice_rooms, "the new room in Alice's list", |r| {
-        r.keyed
-            .get(&room_id)
-            .filter(|room| room["name"] == "Launch plans" && room["topic"] == "What ships when")
-            .map(|_| ())
-    })
-    .await;
+    // Alice's room shows with its name and topic. A room that does not says
+    // where the topic is: in this device's store, on the homeserver, or
+    // neither (seen once, 2026-12-18, on Continuwuity, and not since).
+    let since = std::time::Instant::now();
+    loop {
+        let shown = ui.replica(alice_rooms).keyed.get(&room_id).cloned();
+        if shown.as_ref().is_some_and(|room| {
+            room["name"] == "Launch plans" && room["topic"] == "What ships when"
+        }) {
+            break;
+        }
+        if since.elapsed() > std::time::Duration::from_secs(60) {
+            let state = ui
+                .subscribe::<p::RoomState>(
+                    Some(&alice),
+                    RoomStateParams {
+                        room_id: room_id.clone(),
+                        event_type: "m.room.topic".to_owned(),
+                    },
+                )
+                .await;
+            let held = ui.replica(state).keyed.get("").cloned();
+            let served = ui
+                .try_request::<p::RawRequest>(
+                    Some(&alice),
+                    RawRequestParams {
+                        method: "GET".to_owned(),
+                        path: format!("/_matrix/client/v3/rooms/{room_id}/state/m.room.topic"),
+                        query: None,
+                        body: None,
+                    },
+                )
+                .await;
+            panic!(
+                "the new room in Alice's list never showed its topic: {shown:?}; \
+                 the topic held here: {held:?}; on the homeserver: {served:?}"
+            );
+        }
+        ui.pump(std::time::Duration::from_millis(200)).await;
+    }
     let summary = ui.replica(alice_rooms).keyed[&room_id].clone();
     assert_eq!(summary["membership"], "joined");
     assert_eq!(summary["isSpace"], false);
