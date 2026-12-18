@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- What you type right after opening an edit of a message, for example with the up arrow, now always goes into the edit. Before, on a busy computer, the first letters could land in the message box below instead.
 - On Linux, a video or sound in a room no longer sometimes fails to load, or makes the window freeze as it starts. The same goes for a video's preview when you attach it.
 - On Linux, if the window's page stops unexpectedly, it loads again by itself, in the room you were in and with your drafts, instead of staying frozen until Dirac is restarted.
 - Browser tabs of the desktop app now offer what its window does: the Desktop page of Settings, the update button, developer tools and Copy Access Token, signing in through your homeserver's own sign-in page, and the app's version under About. Settings changed in the window or in a tab show in the others at once, and an incoming call rings in the tab you are looking at, otherwise in the window, never in both.

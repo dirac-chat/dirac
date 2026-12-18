@@ -3,6 +3,7 @@ import React, {
   MouseEventHandler,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from 'react';
@@ -36,6 +37,7 @@ import {
   getAutocompleteQuery,
   getPrevWorldRange,
   moveCursor,
+  startEditorWith,
   useEditor,
 } from '../../../components/editor';
 import { useSetting } from '../../../state/hooks/settings';
@@ -207,20 +209,34 @@ export const MessageEditor = as<'div', MessageEditorProps>(
       moveCursor(editor);
     };
 
+    // The editor opens with the draft already in it, so it takes focus at
+    // once: what is typed right after it opens (the up arrow, then the
+    // text) lands in it, never in the field focused before.
+    const [startWith] = useState(() => {
+      initializedKey.current = item.id;
+      startEditorWith(
+        editor,
+        takeCarriedEditText(ownUserId, roomId, item.eventId) ??
+          getMessageEditInitialValue(item, isMarkdown)
+      );
+      return editor.children;
+    });
+    useLayoutEffect(() => {
+      if (!mobileOrTablet()) ReactEditor.focus(editor);
+    }, [editor]);
     useEffect(() => {
-      // The item changes when its echo is confirmed; the draft is seeded once.
+      // The item changes when its echo is confirmed; the draft is seeded
+      // once. Another message in the same editor starts its own.
       if (initializedKey.current === item.id) return;
       initializedKey.current = item.id;
-      const initialValue =
-        takeCarriedEditText(ownUserId, roomId, item.eventId) ??
-        getMessageEditInitialValue(item, isMarkdown);
-
       Transforms.select(editor, {
         anchor: Editor.start(editor, []),
         focus: Editor.end(editor, []),
       });
-
-      editor.insertFragment(initialValue);
+      editor.insertFragment(
+        takeCarriedEditText(ownUserId, roomId, item.eventId) ??
+          getMessageEditInitialValue(item, isMarkdown)
+      );
       if (!mobileOrTablet()) ReactEditor.focus(editor);
     }, [editor, item, isMarkdown, ownUserId, roomId]);
 
@@ -289,6 +305,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         )}
         <CustomEditor
           editor={editor}
+          initialValue={startWith}
           readOnly={saveState.status === AsyncStatus.Loading}
           placeholder="Edit message..."
           onKeyDown={handleKeyDown}

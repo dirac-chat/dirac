@@ -161,6 +161,16 @@ try {
 
   // The up arrow in the empty room composer edits the newest message, also
   // while that one is still on its way: never the older sent one.
+  // A busy machine runs short timers late: here every 10 ms timer waits
+  // 400 ms, so an editor that takes focus only on a later turn (as Slate
+  // does while changes are pending) is caught every time instead of once
+  // in a while, with what is typed going to the room composer.
+  await page.addInitScript(() => {
+    const later = window.setTimeout;
+    Object.assign(window, {
+      setTimeout: (run, wait, ...args) => later(run, wait === 10 ? 400 : wait, ...args),
+    });
+  });
   await page.goto(`${base}/tests/message-edit.html?pick`);
   const pickComposer = page.locator('[data-editable-name="RoomInput"]');
   const pickEditor = page.locator('[data-slate-editor]:not([data-editable-name])');
@@ -168,6 +178,11 @@ try {
   await page.keyboard.press('ArrowUp');
   await pickEditor.waitFor();
   assert.equal(await pickEditor.innerText(), 'Original message');
+  // Shown with its text, it has the focus: the next keys are typed in it.
+  assert.ok(
+    await pickEditor.evaluate((element) => element === document.activeElement),
+    'the editor opened without the focus'
+  );
   assert.equal(await page.evaluate(() => window.messageEditTests.snapshot().pickedId), 'item-1');
   // The echo becomes the sent event while its editor is open: the same
   // editor stays, with the draft and the caret where the user left them.

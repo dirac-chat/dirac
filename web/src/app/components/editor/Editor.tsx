@@ -112,6 +112,23 @@ export const useEditor = (scope?: string): Editor => {
   return state.editor;
 };
 
+/**
+ * Gives a new editor, before it is shown, the document a fresh one gets when
+ * `fragment` is inserted in it, with the caret at its end. The editor then
+ * starts with it, so nothing is pending when it takes focus: a focus while
+ * changes are pending waits for a later turn, and what is typed until then
+ * goes to the field focused before. Pass `editor.children` as
+ * `initialValue` to the `CustomEditor` that shows it.
+ */
+export const startEditorWith = (editor: Editor, fragment: Descendant[]): void => {
+  const scratch = createRoomEditor();
+  scratch.children = createInitialValue();
+  Transforms.select(scratch, Editor.end(scratch, []));
+  scratch.insertFragment(fragment);
+  editor.children = scratch.children;
+  editor.selection = scratch.selection;
+};
+
 export type EditorChangeHandler = (value: Descendant[]) => void;
 type CustomEditorProps = {
   editableName?: string;
@@ -121,6 +138,8 @@ type CustomEditorProps = {
   after?: ReactNode;
   maxHeight?: string;
   editor: Editor;
+  /** The document it starts with (see `startEditorWith`); empty by default. */
+  initialValue?: Descendant[];
   placeholder?: string;
   readOnly?: boolean;
   /** Keep external keyboard panels/search focused while moving the token insertion point. */
@@ -141,6 +160,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
       after,
       maxHeight = '50vh',
       editor,
+      initialValue: startWith,
       placeholder,
       readOnly,
       focusOnInlineVoidTap = true,
@@ -152,7 +172,7 @@ export const CustomEditor = forwardRef<HTMLDivElement, CustomEditorProps>(
     },
     ref
   ) => {
-    const [initialValue] = useState(createInitialValue);
+    const [initialValue] = useState(() => startWith ?? createInitialValue());
     const renderElement = useCallback(
       (props: RenderElementProps) => (
         <RenderElement {...props} focusOnInlineVoidTap={focusOnInlineVoidTap} />
