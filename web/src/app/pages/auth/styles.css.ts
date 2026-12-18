@@ -81,9 +81,6 @@ export const AuthFooter = style({
 });
 
 [AuthContent, AddAccountContent].forEach((area) => {
-  globalStyle(`${area} div:has(> input[id^="auth-"]):not(:focus-within)`, {
-    boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${color.Surface.OnContainer} 24%, transparent)`,
-  });
   globalStyle(`${area} button[type="submit"]`, { scrollMarginBottom: config.space.S400 });
   globalStyle(`${area} a:focus-visible`, {
     outline: `2px solid ${color.Other.FocusRing}`,
