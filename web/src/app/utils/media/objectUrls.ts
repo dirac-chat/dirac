@@ -10,7 +10,7 @@
  * holder let go, which leaves a row that is mounted again in the meantime
  * the same URL, loaded already.
  */
-import { useLayoutEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 /** How long a URL nobody holds lives on. */
 export const OBJECT_URL_GRACE_MS = 5_000;
@@ -138,4 +138,44 @@ export const useObjectUrl = (blob: Blob | undefined): string | undefined => {
     return holdObjectUrl(url);
   }, [url]);
   return url;
+};
+
+/**
+ * The address an image shows `next` by, changed only once the picture at the
+ * new address has decoded. Chromium paints nothing in an image whose address
+ * changed until the new picture is decoded, so swapping at once leaves the
+ * place empty for a frame or more (longer on a busy machine); here the
+ * picture shown stays, and stays alive, until its replacement can be drawn
+ * at once. A first picture shows at once, and none (`undefined`) at once.
+ * A picture that does not decode is shown all the same, so that the image's
+ * own error handling sees it.
+ */
+export const useSwapWhenDecoded = (next: string | undefined): string | undefined => {
+  const [shown, setShown] = useState(next);
+  // The off-screen image that decoded the next picture, kept until the
+  // shown image has taken it over.
+  const decodedRef = useRef<HTMLImageElement>(undefined);
+  const painted = next === undefined || shown === undefined ? next : shown;
+  useEffect(() => {
+    if (next === painted) {
+      if (shown !== next) setShown(next);
+      return undefined;
+    }
+    let live = true;
+    const image = new Image();
+    image.src = next as string;
+    const swap = () => {
+      if (!live) return;
+      decodedRef.current = image;
+      setShown(next);
+    };
+    image.decode().then(swap, swap);
+    return () => {
+      live = false;
+    };
+  }, [next, painted, shown]);
+  // The picture shown is kept alive while it shows, also after its Blob went
+  // from the view that made its address.
+  useLayoutEffect(() => (painted ? holdObjectUrl(painted) : undefined), [painted]);
+  return painted;
 };

@@ -48,7 +48,12 @@ import {
   loadCachedMedia,
   MediaPool,
 } from '../../../utils/media-cache';
-import { imageDecodes, objectUrlAlive, useObjectUrl } from '../../../utils/media/objectUrls';
+import {
+  imageDecodes,
+  objectUrlAlive,
+  useObjectUrl,
+  useSwapWhenDecoded,
+} from '../../../utils/media/objectUrls';
 import {
   InlinePreviewBox,
   InlinePreviewShape,
@@ -924,6 +929,11 @@ export const ImageContent = as<'div', ImageContentProps>(
     }, [generatedThumbnailFailed, autoPlay, pendingKey, requestKey, loadCurrentSrc]);
     const unbroken = resolvedSrc !== undefined && resolvedSrc === broken ? undefined : resolvedSrc;
     const srcForCurrent = cachedPack ? packDisplay.src : unbroken;
+    // What the image shows: a new picture (one made again for a grown tile,
+    // or the confirmed one after the cached one) replaces the one shown only
+    // once it has decoded, so the tile is never empty in between.
+    const paintedSrc = useSwapWhenDecoded(cachedPack ? undefined : srcForCurrent);
+    const imageSrc = cachedPack ? srcForCurrent : paintedSrc;
     // Fetching again by itself after a failure: said on the picture.
     const retrying =
       !cachedPack && !srcForCurrent && (retry.waiting || (retry.tries > 0 && requestInFlight));
@@ -1094,7 +1104,7 @@ export const ImageContent = as<'div', ImageContentProps>(
               </Button>
             </Box>
           )}
-        {typeof srcForCurrent === 'string' && (
+        {typeof srcForCurrent === 'string' && typeof imageSrc === 'string' && (
           <Box className={classNames(css.AbsoluteContainer, blurred && css.Blur)}>
             {cachedPack && packDisplay.poster && packDisplay.poster !== srcForCurrent && (
               <img
@@ -1120,7 +1130,7 @@ export const ImageContent = as<'div', ImageContentProps>(
             {renderImage({
               alt: body,
               title: body,
-              src: srcForCurrent,
+              src: imageSrc,
               loading: 'lazy',
               decoding: 'async',
               style:
@@ -1132,7 +1142,7 @@ export const ImageContent = as<'div', ImageContentProps>(
                 if (cachedPack) setPackReady(srcForCurrent);
               },
               onError: () => {
-                handleError(srcForCurrent);
+                handleError(imageSrc);
                 if (cachedPack) packDisplay.onError(srcForCurrent);
               },
               onClick: () => {
@@ -1141,7 +1151,7 @@ export const ImageContent = as<'div', ImageContentProps>(
                   return;
                 }
                 if (onImageViewerOpen) {
-                  onImageViewerOpen(srcForCurrent, body);
+                  onImageViewerOpen(imageSrc, body);
                   return;
                 }
                 setViewer(true);
