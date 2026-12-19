@@ -453,7 +453,7 @@ impl Active {
                 }
             }
 
-            let started = std::time::Instant::now();
+            let started = matrix_sdk::ruma::time::Instant::now();
             if reset {
                 emitter.snap(&self.rooms_snapshot(&mut sent).await);
                 tracing::debug!(target: "dirac_core::reads_trace", rooms = sent.len(), took = ?started.elapsed(), "rooms: snapshot again");
