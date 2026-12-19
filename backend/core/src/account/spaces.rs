@@ -179,6 +179,7 @@ impl Active {
 
     pub(super) async fn mark_room_read(&self, params: MarkRoomReadParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
+        tracing::debug!(target: "dirac_core::reads_trace", room_id = %params.room_id, "mark room read");
         // Read here from now on, and shown so before anything else is done:
         // on a busy device the count and the look for the room's own latest
         // event take long, and the user's own act does not wait for them.
@@ -193,6 +194,7 @@ impl Active {
             true => None,
             false => Some(self.book.get(&room, &self.rules()).await.notifying),
         };
+        tracing::debug!(target: "dirac_core::reads_trace", room_id = %params.room_id, "mark room read: counted");
         let threads = notifying.as_deref().map(Vec::as_slice);
         // Up to what is held, where it holds the room's own timeline;
         // further back otherwise. What stands for that timeline among the

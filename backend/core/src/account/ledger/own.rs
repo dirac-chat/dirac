@@ -470,6 +470,7 @@ impl Book {
     pub(crate) fn mark_here(self: &Arc<Self>, room: &Room, unread: bool) -> Option<MarkHere> {
         let room_id = room.room_id();
         let shown = self.marks.of(room_id);
+        tracing::debug!(target: "dirac_core::reads_trace", %room_id, unread, ?shown, flag = room.is_marked_unread(), "mark here");
         if shown.unwrap_or_else(|| room.is_marked_unread()) == unread {
             return None;
         }

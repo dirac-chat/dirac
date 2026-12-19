@@ -1607,10 +1607,12 @@ impl Book {
         let changed = {
             let mut published = self.published.lock().unwrap();
             let Some(counting) = published.get_mut(room_id) else {
+                tracing::debug!(target: "dirac_core::reads_trace", %room_id, "show mark: nothing published");
                 return;
             };
             let marked = self.marks.of(room_id);
             let changed = counting.marked_unread != marked;
+            tracing::debug!(target: "dirac_core::reads_trace", %room_id, ?marked, changed, "show mark");
             counting.marked_unread = marked;
             changed
         };
@@ -3801,6 +3803,7 @@ pub(super) async fn drive(
                         wakes
                     }
                     Err(RecvError::Lagged(_)) => {
+                        tracing::debug!(target: "dirac_core::reads_trace", "sync updates lagged");
                         book.marks.missed(|room_id| {
                             client.get_room(room_id).map(|room| room.is_marked_unread())
                         });

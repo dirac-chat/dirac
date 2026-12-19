@@ -453,8 +453,10 @@ impl Active {
                 }
             }
 
+            let started = std::time::Instant::now();
             if reset {
                 emitter.snap(&self.rooms_snapshot(&mut sent).await);
+                tracing::debug!(target: "dirac_core::reads_trace", rooms = sent.len(), took = ?started.elapsed(), "rooms: snapshot again");
                 continue;
             }
 
@@ -481,6 +483,7 @@ impl Active {
             if !ops.is_empty() {
                 emitter.diff(&ops);
             }
+            tracing::debug!(target: "dirac_core::reads_trace", ops = ops.len(), took = ?started.elapsed(), "rooms: touched");
         }
         Ok(())
     }
