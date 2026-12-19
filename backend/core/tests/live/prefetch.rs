@@ -1012,7 +1012,13 @@ async fn thumbnails_are_made_here_of_encrypted_pictures_once() {
             .list
             .iter()
             .find(|item| item["body"]["content"]["body"] == "developing")
-            .map(|item| (item["eventId"].clone(), item["local"].clone(), item["failed"].clone()));
+            .map(|item| {
+                (
+                    item["eventId"].clone(),
+                    item["local"].clone(),
+                    item["failed"].clone(),
+                )
+            });
         let mine: Vec<_> = ui
             .replica(my_timeline)
             .list
