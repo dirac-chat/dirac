@@ -33727,6 +33727,9 @@ async fn a_thread_summary_survives_a_restart() {
     drop(ui);
     backend.shutdown().await;
     drop(backend);
+    // The stores close a moment after: a backend started on them before
+    // finds the old one's lease on them, and a timeline opened then fails.
+    support::assert_closed(&dir, "the backend shut down").await;
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
