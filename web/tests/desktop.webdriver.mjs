@@ -1537,8 +1537,32 @@ const run = async () => {
   await click('[data-testid="account-tab"]');
   await clickText('button', 'Devices');
   await waitFor('[data-testid="local-backup"]');
-  await clickText('[data-testid="local-backup"] button', 'Expand');
-  await waitFor('input[name="passwordInput"]');
+  // The page grows above the section as its lists come (the device
+  // dashboard's card of some homeservers last), and WebDriver clicks where the
+  // button was when it measured it. So the click waits for the section to
+  // hold still, and goes again while the button still offers to expand.
+  const exportToggle = () =>
+    js(
+      `return [...document.querySelectorAll('[data-testid="local-backup"] button')]
+         .map((button) => button.innerText.trim())
+         .find((label) => label === 'Expand' || label === 'Collapse') ?? null`
+    );
+  const backupTop = () =>
+    js(`return document.querySelector('[data-testid="local-backup"]').getBoundingClientRect().top`);
+  await eventually(
+    async () => {
+      if (await exists('input[name="passwordInput"]')) return true;
+      if ((await exportToggle()) !== 'Expand') return undefined;
+      const top = await backupTop();
+      await new Promise((resolve) => {
+        setTimeout(resolve, 300);
+      });
+      if ((await backupTop()) !== top) return undefined;
+      await clickText('[data-testid="local-backup"] button', 'Expand');
+      return undefined;
+    },
+    { ...PATIENCE, interval: 500, what: 'the key export opened' }
+  );
   await typeInto('input[name="passwordInput"]', 'a passphrase for the file');
   await typeInto('input[name="confirmPasswordInput"]', 'a passphrase for the file');
   // The export always asks where to save it, and the backend writes it
