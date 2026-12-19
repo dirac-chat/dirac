@@ -29312,9 +29312,40 @@ async fn own_presence_is_idle_while_dirac_runs_unused_and_online_in_use() {
     drop(ui);
     backend.shutdown().await;
     drop(backend);
+    let quit = std::time::Instant::now();
     assert_eq!(puts(), puts_before);
     if !tuwunel && !continuwuity {
-        until("offline once Dirac quit", "offline", 120).await;
+        // What this device still asked after it quit, if anything: a sync
+        // still running would keep it from going offline.
+        let after_quit = || {
+            proxy
+                .lines("")
+                .into_iter()
+                .filter(|(at, line)| {
+                    // And the syncs of the last minute before, which may
+                    // still be open.
+                    *at >= quit
+                        || line.contains("sync")
+                            && quit.duration_since(*at) < std::time::Duration::from_secs(60)
+                })
+                .map(|(at, line)| match at.checked_duration_since(quit) {
+                    Some(after) => format!("+{after:?} {line}"),
+                    None => format!("-{:?} {line}", quit - at),
+                })
+                .collect::<Vec<_>>()
+        };
+        loop {
+            let now = seen().await;
+            if now["presence"] == "offline" {
+                break;
+            }
+            assert!(
+                quit.elapsed() < std::time::Duration::from_secs(120),
+                "offline once Dirac quit: still {now} after 120 s; asked since: {:?}",
+                after_quit()
+            );
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
     }
 }
 
