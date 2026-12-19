@@ -3801,7 +3801,9 @@ pub(super) async fn drive(
                         wakes
                     }
                     Err(RecvError::Lagged(_)) => {
-                        book.marks.missed();
+                        book.marks.missed(|room_id| {
+                            client.get_room(room_id).map(|room| room.is_marked_unread())
+                        });
                         // The names may have changed in what was missed.
                         book.matcher.forget_names();
                         vec![Wake::All]

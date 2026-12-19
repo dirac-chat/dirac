@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- A chat you had just marked as unread no longer sometimes stays marked when you mark it as read on a busy device: before, the mark could stay on, on every device, and the chat could briefly show as not marked before it came back.
 - When the connection dropped just as Dirac asked for a thread reply's edit, the reply in the room's thread list now shows its edit within seconds of the connection being back, instead of up to a minute later.
 - What you type right after opening an edit of a message, for example with the up arrow, now always goes into the edit. Before, on a busy computer, the first letters could land in the message box below instead.
 - On Linux, a video or sound in a room no longer sometimes fails to load, or makes the window freeze as it starts. The same goes for a video's preview when you attach it.

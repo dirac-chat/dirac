@@ -5314,6 +5314,58 @@ async fn an_unread_mark_shows_at_once_and_goes_back_only_if_refused() {
     assert!(shown(&lab).await);
 }
 
+/// A mark the homeserver took and whose sync is still to come stays as it
+/// shows when syncs were missed on the way here, and Mark as Read clears it
+/// at once (it showed marked while the read found nothing to clear, and the
+/// room stayed marked on the homeserver).
+#[tokio::test]
+async fn a_mark_waiting_for_its_sync_outlasts_missed_syncs() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (0, 0)).await;
+    lab.sync_with(vec![], (0, 0), None, Some(lab.receipt("$one", None)))
+        .await;
+    let published = |lab: &Lab| {
+        let counting = lab.book.published(&lab.room_id).expect("counted");
+        super::as_unread(&lab.rules, &lab.room(), &counting).marked_unread
+    };
+    lab.count().await;
+    assert!(!published(&lab));
+
+    // Taken, and its sync not here yet when syncs are missed.
+    lab.book.mark_here(&lab.room(), true).unwrap().taken();
+    assert!(published(&lab));
+    let flag = |lab: &Lab| {
+        let room = lab.room();
+        move |_: &matrix_sdk::ruma::RoomId| Some(room.is_marked_unread())
+    };
+    lab.book.marks.missed(flag(&lab));
+    lab.count().await;
+    assert!(published(&lab), "the mark still shows");
+    assert!(lab.book.may_be_marked(&lab.room()));
+
+    // The user reads: the mark goes at once.
+    let clear = lab.book.mark_here(&lab.room(), false);
+    assert!(clear.is_some(), "Mark as Read found no mark to clear");
+    assert!(!published(&lab));
+    clear.unwrap().taken();
+    assert!(!published(&lab));
+
+    // Its sync came and was missed here: the room's info has it, and the
+    // mark no longer waits for it.
+    lab.marked(&[true]).await;
+    lab.marked(&[false]).await;
+    lab.book.mark_here(&lab.room(), true).unwrap().taken();
+    lab.apply(json!({ "account_data": { "events": [
+        { "type": "m.marked_unread", "content": { "unread": true } }
+    ] } }))
+    .await;
+    lab.book.marks.missed(flag(&lab));
+    assert_eq!(lab.book.marks.of(&lab.room_id), None);
+    lab.count().await;
+    assert!(published(&lab));
+}
+
 /// The user's unread mark changes no count: it shows the moment it is set
 /// or taken back, also while a count of the room is under way (one that
 /// waited on a busy store kept it off the screen for over half a second),

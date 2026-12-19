@@ -375,11 +375,15 @@ impl OwnMarks {
         })
     }
 
-    /// Syncs were missed, and maybe the marks in them: those taken no longer
-    /// wait for theirs.
-    pub fn missed(&self) {
-        self.rooms.lock().unwrap().retain(|_, marks| {
-            marks.retain(|mark| !mark.taken);
+    /// Syncs were missed here, and maybe the marks in them, which the
+    /// room's info (`flag`) took in all the same: those taken whose word it
+    /// has no longer wait for theirs. One it does not have yet stands: its
+    /// sync is still to come, and letting it go would show the room as the
+    /// homeserver had it before, and leave a read with no mark to clear.
+    pub fn missed(&self, flag: impl Fn(&RoomId) -> Option<bool>) {
+        self.rooms.lock().unwrap().retain(|room_id, marks| {
+            let flag = flag(room_id);
+            marks.retain(|mark| !mark.taken || flag.is_some_and(|flag| flag != mark.unread));
             !marks.is_empty()
         });
     }
