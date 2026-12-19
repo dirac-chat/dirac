@@ -4416,6 +4416,8 @@ struct KeyQueryGate {
     forged: Arc<std::sync::Mutex<Option<(String, ForgedIdentity)>>>,
     /// How many answers went back to the client.
     answered: Arc<std::sync::atomic::AtomicU64>,
+    /// How many queries wait for the gate to open now.
+    waiting: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl KeyQueryGate {
@@ -4431,6 +4433,10 @@ impl KeyQueryGate {
 
     fn answered(&self) -> u64 {
         self.answered.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn waiting(&self) -> u64 {
+        self.waiting.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn forge(&self, user: &str) {
@@ -4451,12 +4457,17 @@ impl KeyQueryGate {
             answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             (status, body)
         }));
+        // Subscribed before the gate is read: an opening between the two
+        // would otherwise leave the query held for good.
+        let mut opened = self.opened.subscribe();
         if !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             return Some(edit);
         }
-        let mut opened = self.opened.subscribe();
+        let waiting = self.waiting.clone();
+        waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Some(Verdict::Wait(Box::pin(async move {
             let _ = opened.changed().await;
+            waiting.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
             edit
         })))
     }
@@ -5418,11 +5429,18 @@ async fn recovery_reads_this_devices_verification_when_it_decides() {
     sign_device_on(&other, &first_device).await;
     let answered = keys.answered();
     keys.open();
-    first
-        .until("this device to take the signature in", |_| {
+    let taken = first
+        .done_within(PATIENCE, "this device to take the signature in", |_| {
             (keys.answered() > answered).then_some(())
         })
         .await;
+    assert!(
+        taken.is_some(),
+        "this device did not take the signature in: {} key queries answered ({answered} before \
+         the signature), {} held at the gate",
+        keys.answered(),
+        keys.waiting(),
+    );
     stays_unverified(&mut first, session, "signed by the new identity").await;
     assert!(
         first.replica(backup).value.get("recoveryError").is_none(),
