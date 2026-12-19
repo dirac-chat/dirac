@@ -12425,6 +12425,9 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     backend.shutdown().await;
     drop(backend);
     asks.release();
+    // The stores close a moment after: a backend started on them before
+    // finds the old one's lease on them, and a timeline opened then fails.
+    support::assert_closed(&dir, "the backend shut down").await;
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let grace_rooms = ui.subscribe::<p::Rooms>(Some(&grace), Empty {}).await;
@@ -12493,6 +12496,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     drop(ui);
     backend.shutdown().await;
     drop(backend);
+    support::assert_closed(&dir, "the backend shut down again").await;
     rule.down.store(true, SeqCst);
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
