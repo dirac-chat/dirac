@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.10] - 2026-12-19
+
 - A chat you had just marked as unread no longer sometimes stays marked when you mark it as read on a busy device: before, the mark could stay on, on every device, and the chat could briefly show as not marked before it came back.
 - When the connection dropped just as Dirac asked for a thread reply's edit, the reply in the room's thread list now shows its edit within seconds of the connection being back, instead of up to a minute later.
 - What you type right after opening an edit of a message, for example with the up arrow, now always goes into the edit. Before, on a busy computer, the first letters could land in the message box below instead.
