@@ -167,6 +167,24 @@ test('production keeps three previous releases even if they are older than thirt
   assert.deepEqual((await deploy(8, 5 * 31 * 24 + 3)).retained, [7, 6, 5, 4]);
 });
 
+test('lets an immutable URL gain or lose only its source map comment', async (t) => {
+  const { deploy } = await fixture(t, 'staging');
+  const script = 'assets/kept-abcdefgh.js';
+  const sheet = 'assets/kept-abcdefgh.css';
+  await deploy(1, 0, {
+    extra: {
+      [script]: 'export{a};\n\n//# sourceMappingURL=kept-abcdefgh.js.map\n',
+      [sheet]: 'a{b:c}\n/*# sourceMappingURL=kept-abcdefgh.css.map */',
+    },
+  });
+  const two = await deploy(2, 1, { extra: { [script]: 'export{a};\n', [sheet]: 'a{b:c}' } });
+  assert.deepEqual(two.retained, [1]);
+  await assert.rejects(
+    deploy(3, 2, { extra: { [script]: 'export{b};\n', [sheet]: 'a{b:c}' } }),
+    /Hashed asset collision at assets\/kept-abcdefgh\.js/
+  );
+});
+
 test('counts unique bytes and refuses to overwrite an immutable URL with different content', async (t) => {
   const { deploy } = await fixture(t, 'staging');
   await deploy(1, 0, { extra: { [worker(1)]: 'a'.repeat(8000) } });

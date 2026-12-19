@@ -20,6 +20,10 @@ const targets = {
 };
 
 const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+const withoutSourceMapComment = (data) => Buffer.from(
+  data.toString('latin1').replace(/\/[/*]# sourceMappingURL=[^\n]*\s*$/, '').trimEnd(),
+  'latin1'
+);
 const isTime = (time) => Number.isSafeInteger(time) && time > 0;
 
 // Preserve both Vite bundles at their original URLs. A source map shares its
@@ -212,6 +216,7 @@ export async function mergeAssets({
   ];
   const previous = [];
   const downloads = [];
+  const changed = new Set();
   let fileCount = files.length + 1; // The inventory is itself a deployed file.
   let totalBytes = files.reduce((total, { bytes }) => total + bytes, 0);
   if (fileCount > maxFiles || totalBytes > maxBytes) {
@@ -224,7 +229,7 @@ export async function mergeAssets({
     for (const path of entry.paths) {
       const file = live.assets[path];
       if (Object.hasOwn(assets, path)) {
-        if (assets[path].digest !== file.digest) throw new Error(`Hashed asset collision at ${path}`);
+        if (assets[path].digest !== file.digest) changed.add(path);
       } else {
         additions.push(path);
         addedBytes += file.bytes;
@@ -251,6 +256,26 @@ export async function mergeAssets({
     }
   }
 
+  // The same URL may only change by gaining or losing its source map comment:
+  // a browser that kept the old bytes runs the same code as one that gets the new.
+  await parallel([...changed], async (path) => {
+    const data = await retry(async () => {
+      if (seedDirectory) return readFile(join(seedDirectory, path));
+      const response = await request(origin, path);
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`Could not compare ${path} (HTTP ${response.status})`);
+      }
+      return Buffer.from(await response.arrayBuffer());
+    });
+    const fresh = await readFile(join(dir, path));
+    if (
+      sha256(data) !== live.assets[path].digest ||
+      !withoutSourceMapComment(data).equals(withoutSourceMapComment(fresh))
+    ) {
+      throw new Error(`Hashed asset collision at ${path}`);
+    }
+  });
   await parallel(downloads, (path) => retry(async () => {
     let data;
     if (seedDirectory) {
