@@ -3107,18 +3107,30 @@ async fn busy_room_prefetch_and_cache_serving() {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 
-    // Wait for pre-fetch of everything sync delivered to finish: a picture
-    // kept whole may still have its smaller copy on the way, which would
-    // count against it. Done once nothing was asked for 2 s.
+    // Wait for pre-fetch of everything sync delivered to finish.
     tokio::time::sleep(Duration::from_secs(5)).await;
-    let mut hits = media_hits.load(Ordering::Relaxed);
-    loop {
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let now = media_hits.load(Ordering::Relaxed);
-        if now == hits {
-            break;
+    // A picture kept whole may still have its smaller copy queued behind
+    // other pictures' (the two are fetched apart): it is kept once that is
+    // too, and only then served from cache whole.
+    for (full, thumb) in &wave_a {
+        if stored(&service, &me, full, &Format::File) {
+            let (mxc, format) = match thumb {
+                Some(t) => (t, Format::File),
+                None => (full, TIMELINE),
+            };
+            until_stored(&format!("{full}: its smaller copy too"), || {
+                stored(&service, &me, mxc, &format)
+            })
+            .await;
         }
-        hits = now;
+    }
+    for full in &wave_b {
+        if stored(&service, &me, full, &Format::File) {
+            until_stored(&format!("{full}: its smaller copy too"), || {
+                stored(&service, &me, full, &TIMELINE)
+            })
+            .await;
+        }
     }
 
     let mut wave_a_kept = 0usize;
