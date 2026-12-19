@@ -11,8 +11,8 @@ use std::{
 };
 
 use super::{
-    Focus, OtherClient, Proxy, TimelineParams, Ui, Value, Verdict, data_dir, json, json_of, live,
-    live_timeline, login, messages, p, start, summary_text, tokio,
+    Focus, OtherClient, PATIENCE, Proxy, TimelineParams, Ui, Value, Verdict, data_dir, json,
+    json_of, live, live_timeline, login, messages, p, start, summary_text, tokio,
 };
 use dirac_protocol::{
     rooms::{CreateRoomParams, JoinParams, RoomParams},
@@ -1064,6 +1064,11 @@ async fn a_list_of_threads_that_could_not_be_asked_for_comes_by_itself() {
     let since: Arc<std::sync::Mutex<[Option<Instant>; 2]>> = Default::default();
     let failed = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
     let fails = failed.clone();
+    // Each of those requests, when and how it was answered, for a failure to
+    // tell which was never asked again.
+    let asks: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let asked = asks.clone();
+    let opened = Instant::now();
     let proxy = Proxy::start(&homeserver, move |request| {
         let which = if request.path.ends_with("/threads") {
             0
@@ -1073,7 +1078,14 @@ async fn a_list_of_threads_that_could_not_be_asked_for_comes_by_itself() {
             return Verdict::Forward;
         };
         let began = *since.lock().unwrap()[which].get_or_insert_with(Instant::now);
-        if began.elapsed() > FAILING {
+        let failing = began.elapsed() <= FAILING;
+        asked.lock().unwrap().push(format!(
+            "{:?} {} {}",
+            opened.elapsed(),
+            request.path,
+            if failing { "failed" } else { "forwarded" }
+        ));
+        if !failing {
             return Verdict::Forward;
         }
         fails[which].store(true, Ordering::SeqCst);
@@ -1105,14 +1117,28 @@ async fn a_list_of_threads_that_could_not_be_asked_for_comes_by_itself() {
         )
         .await;
     let started = Instant::now();
-    ui.wait(threads, "the thread as it reads now", |r| {
-        let thread = r.keyed.get(&root)?;
-        (r.complete
-            && summary_text(&thread["root"]) == Some("a question, edited")
-            && summary_text(&thread["latest"]) == Some("an answer, edited"))
-        .then_some(())
-    })
-    .await;
+    let read = ui
+        .done_within(PATIENCE, "the thread as it reads now", |ui| {
+            let r = ui.replica(threads);
+            let thread = r.keyed.get(&root)?;
+            (r.complete
+                && summary_text(&thread["root"]) == Some("a question, edited")
+                && summary_text(&thread["latest"]) == Some("an answer, edited"))
+            .then_some(())
+        })
+        .await;
+    if read.is_none() {
+        let r = ui.replica(threads);
+        let thread = r.keyed.get(&root);
+        panic!(
+            "the thread does not read as it does now: complete {}, root {:?}, latest {:?} \
+             (the answer is {answer}); asked: {:#?}",
+            r.complete,
+            thread.and_then(|thread| summary_text(&thread["root"])),
+            thread.and_then(|thread| summary_text(&thread["latest"])),
+            asks.lock().unwrap(),
+        );
+    }
     eprintln!(
         "the list came after {:?}; the list failed: {}, the edits failed: {}",
         started.elapsed(),
