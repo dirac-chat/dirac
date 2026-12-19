@@ -349,6 +349,13 @@ fn tell_in_front_as_it_comes(active: &Arc<Active>, rooms: &RoomUpdates) {
             .filter(|event| !is_sealed(event))
             .cloned()
             .collect();
+        tracing::debug!(
+            target: "dirac::elsewhere",
+            %room_id,
+            sealed = update.timeline.events.len() - events.len(),
+            open = events.len(),
+            "a sync brought messages in front of the user"
+        );
         let telling = active.clone();
         // Ends with the account.
         active.tasks.spawn_tracked(async move {

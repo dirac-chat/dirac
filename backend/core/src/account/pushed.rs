@@ -2197,6 +2197,7 @@ impl Active {
             .elsewhere
             .in_front_by(&fresh.client(), room_id, event_id)
             .await;
+        tracing::debug!(target: "dirac::elsewhere", %room_id, %event_id, there, said, "pushed: what the account's data says");
         if there {
             return true;
         }
@@ -2219,6 +2220,7 @@ impl Active {
                 }
             }
         };
+        tracing::debug!(target: "dirac::elsewhere", %room_id, %event_id, lately, "pushed: the user there lately");
         if !lately {
             return false;
         }
@@ -2284,9 +2286,11 @@ impl Active {
                 () = &mut there => {}
             }
         };
-        matrix_sdk::timeout::timeout(either, remaining)
+        let silent = matrix_sdk::timeout::timeout(either, remaining)
             .await
-            .is_ok()
+            .is_ok();
+        tracing::debug!(target: "dirac::elsewhere", %room_id, %event_id, silent, ?remaining, "pushed: waited for the other devices");
+        silent
     }
 
     async fn fetch_pushed(
