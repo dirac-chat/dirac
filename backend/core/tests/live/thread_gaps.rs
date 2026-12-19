@@ -896,6 +896,7 @@ async fn an_open_encrypted_thread_gets_the_replies_a_sync_skipped() {
     ui.wait(rooms, "the invite", |r| r.keyed.get(&room_id).map(|_| ()))
         .await;
     join(&mut ui, &reader, rooms, &room_id).await;
+    super::joined_in_list(&mut there, &writer, &room_id).await;
     let theirs = there
         .subscribe::<p::Timeline>(Some(&writer), live_timeline(&room_id))
         .await;

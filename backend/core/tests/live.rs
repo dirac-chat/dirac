@@ -184,6 +184,19 @@ fn live_timeline(room_id: &str) -> TimelineParams {
     }
 }
 
+/// Waits until `account`'s room list has `room_id` joined, as the app does
+/// before it opens a room. A room the account created is known to its client
+/// only once the client's own sync brings it: the creation is a plain
+/// request.
+async fn joined_in_list(ui: &mut Ui, account: &str, room_id: &str) {
+    let rooms = ui.subscribe::<p::Rooms>(Some(account), Empty {}).await;
+    ui.wait(rooms, "the room joined in the creator's list", |r| {
+        (r.keyed.get(room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    ui.unsubscribe(rooms);
+}
+
 /// The event items of a timeline replica that are messages, as (item, body text).
 fn messages(list: &[Value]) -> Vec<(&Value, &str)> {
     list.iter()

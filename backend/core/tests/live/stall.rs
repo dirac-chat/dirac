@@ -258,6 +258,7 @@ async fn run(
     let session = ui
         .subscribe::<p::SessionStream>(Some(&reader), super::Empty {})
         .await;
+    super::joined_in_list(&mut writer_ui, &writer, &room_id).await;
     let writer_timeline = writer_ui
         .subscribe::<p::Timeline>(Some(&writer), live_timeline(&room_id))
         .await;

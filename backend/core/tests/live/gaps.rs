@@ -985,6 +985,7 @@ async fn every_read_of_a_direct_chat_clears_its_count_at_once() {
             .then_some(())
     })
     .await;
+    super::joined_in_list(&mut there, &friend, &room_id).await;
     let theirs = there
         .subscribe::<p::Timeline>(Some(&friend), live_timeline(&room_id))
         .await;
