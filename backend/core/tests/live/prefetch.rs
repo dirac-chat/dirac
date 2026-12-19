@@ -995,13 +995,36 @@ async fn thumbnails_are_made_here_of_encrypted_pictures_once() {
             send(&room, json!({ "msgtype": "m.text", "body": "developing" })),
         )
         .await;
-    ui.wait(my_timeline, "the first message, read", |r| {
-        r.list
+    let read = ui
+        .done_within(PATIENCE, "the first message, read", |ui| {
+            ui.replica(my_timeline)
+                .list
+                .iter()
+                .any(|item| item["body"]["content"]["body"] == "developing")
+                .then_some(())
+        })
+        .await;
+    if read.is_none() {
+        // Whether it left the sender, and what the reader shows in its place.
+        sender_ui.pump_for(Duration::from_secs(1)).await;
+        let sent = sender_ui
+            .replica(timeline)
+            .list
             .iter()
-            .any(|item| item["body"]["content"]["body"] == "developing")
-            .then_some(())
-    })
-    .await;
+            .find(|item| item["body"]["content"]["body"] == "developing")
+            .map(|item| (item["eventId"].clone(), item["local"].clone(), item["failed"].clone()));
+        let mine: Vec<_> = ui
+            .replica(my_timeline)
+            .list
+            .iter()
+            .filter(|item| item["kind"] == "event" && item["body"]["t"] != "state")
+            .map(|item| (item["eventId"].clone(), item["body"]["t"].clone()))
+            .collect();
+        panic!(
+            "the first message did not reach the reader: the sender's copy (event ID, local, \
+             failed) {sent:?}; the reader's rows other than state {mine:?}"
+        );
+    }
     // Uncompressed, 360 KB: more than is shown as it is.
     let first = png(400, 300, 11);
 
