@@ -494,7 +494,11 @@ const AGAIN_WAITS: (Duration, Duration) = (Duration::from_secs(1), Duration::fro
 
 /// What failed and is asked again: after a wait that doubles with every
 /// failure, or the one the homeserver asked for; and at the room's next touch
-/// where the homeserver was not reached, since a touch tells that it is.
+/// where the homeserver was not reached, since a touch tells that it is. A
+/// touch's early try does not count as a failure of its own: the wait after
+/// it is the one it cut short, never a longer one, or a few touches while
+/// the way to the homeserver is still broken would leave the next try a
+/// minute away.
 #[derive(Default)]
 struct Again(Vec<Waiting>);
 
@@ -503,6 +507,8 @@ struct Waiting {
     times: u32,
     at: Instant,
     unreached: bool,
+    /// Brought forward by a touch.
+    early: bool,
 }
 
 impl Again {
@@ -524,6 +530,7 @@ impl Again {
             at: Instant::now() + after.unwrap_or(doubled.min(longest)),
             unreached: matches!(failed.error, matrix_sdk::Error::Http(_))
                 && failed.error.as_client_api_error().is_none(),
+            early: false,
         });
         true
     }
@@ -532,7 +539,10 @@ impl Again {
     fn touched(&mut self) {
         let now = Instant::now();
         for waiting in self.0.iter_mut().filter(|waiting| waiting.unreached) {
-            waiting.at = waiting.at.min(now);
+            if waiting.at > now {
+                waiting.at = now;
+                waiting.early = true;
+            }
         }
     }
 
@@ -546,7 +556,9 @@ impl Again {
     }
 
     /// Waits until something is to be asked again, and gives it with how many
-    /// times it failed. Dropped while it waits, it loses nothing.
+    /// times it failed, one less where a touch brought it forward: failing
+    /// again, it waits as long as it would have. Dropped while it waits, it
+    /// loses nothing.
     async fn due(&mut self) -> Vec<(Job, u32)> {
         let Some(first) = self.0.iter().map(|waiting| waiting.at).min() else {
             return std::future::pending().await;
@@ -555,7 +567,10 @@ impl Again {
         let now = Instant::now().max(first);
         self.0
             .extract_if(.., |waiting| waiting.at <= now)
-            .map(|waiting| (waiting.job, waiting.times))
+            .map(|waiting| {
+                let times = waiting.times - u32::from(waiting.early && waiting.times > 0);
+                (waiting.job, times)
+            })
             .collect()
     }
 }
@@ -1875,8 +1890,9 @@ mod tests {
     }
 
     /// What failed is asked again, later each time; what did not reach the
-    /// homeserver also at the room's next touch; what the homeserver refuses
-    /// for good is left, but for its list of threads and a thread's replies.
+    /// homeserver also at the room's next touch, which does not make the wait
+    /// after it longer; what the homeserver refuses for good is left, but for
+    /// its list of threads and a thread's replies.
     #[tokio::test]
     async fn what_failed_is_asked_again() {
         use matrix_sdk::ruma::time::{Duration, Instant};
@@ -1949,9 +1965,37 @@ mod tests {
         assert!(wait(&again) > Duration::from_secs(30), "{:?}", wait(&again));
         again.touched();
         let due = tokio::time::timeout(Duration::from_secs(5), again.due()).await;
+        assert!(matches!(due.as_deref(), Ok([(Job::List(_), 9)])), "{due:?}");
+
+        // Touched again and again while the way is still broken: each early
+        // try fails, and the wait after them stays the first one's.
+        let lose = |job: Job, times: u32| async move {
+            let error = matrix_sdk::reqwest::get("http://127.0.0.1:1")
+                .await
+                .expect_err("nobody answers");
+            Failed {
+                job,
+                times,
+                error: matrix_sdk::Error::Http(Box::new(matrix_sdk::HttpError::Reqwest(error))),
+            }
+        };
+        let mut again = Again::default();
+        assert!(again.take(&lose(edits.clone(), 1).await));
+        for touch in 0..8 {
+            again.touched();
+            let due = tokio::time::timeout(Duration::from_secs(5), again.due())
+                .await
+                .expect("asked again at the touch");
+            let [(job, times)] = &due[..] else {
+                panic!("touch {touch}: {due:?}");
+            };
+            // As the room's loop does: a failure counts one more than given.
+            assert!(again.take(&lose(job.clone(), times + 1).await));
+        }
         assert!(
-            matches!(due.as_deref(), Ok([(Job::List(_), 10)])),
-            "{due:?}"
+            wait(&again) <= Duration::from_secs(1),
+            "after eight early tries: {:?}",
+            wait(&again)
         );
     }
 
