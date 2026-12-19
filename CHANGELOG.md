@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- When your homeserver was slow, a room that Dirac had not loaded yet could show its first messages in the middle of its newest ones, with the messages in between missing, and a link to one of those messages could leave you at the wrong place or not go anywhere. A room's messages now always load in order.
+
 ## [v2.0.0-alpha.10] - 2026-12-19
 
 - A chat you had just marked as unread no longer sometimes stays marked when you mark it as read on a busy device: before, the mark could stay on, on every device, and the chat could briefly show as not marked before it came back.
