@@ -304,6 +304,24 @@ async fn within_limit(
         .unwrap_or_else(|_| Err("it did not finish in time".to_owned()))
 }
 
+/// How long a step of a login, or of the restore it waits for, goes before
+/// the log says it is still waiting.
+const SLOW_LOGIN_STEP: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Awaits `step`, which has no time limit of its own, and says in the log
+/// once it has taken `SLOW_LOGIN_STEP`, at the level every platform keeps: a
+/// login that never reaches the homeserver then tells where it waits.
+async fn noted_if_slow<T>(what: &'static str, step: impl std::future::Future<Output = T>) -> T {
+    let mut step = std::pin::pin!(step);
+    match matrix_sdk::timeout::timeout(step.as_mut(), SLOW_LOGIN_STEP).await {
+        Ok(done) => done,
+        Err(_) => {
+            tracing::warn!(step = what, "a login step is still waiting");
+            step.await
+        }
+    }
+}
+
 /// `REVOKE_PATIENCE`, or in tests the patience a test gave `homeserver`.
 fn revoke_patience(homeserver: &str) -> std::time::Duration {
     #[cfg(test)]
@@ -2422,7 +2440,7 @@ impl Inner {
         // A cleanup recorded for the slot goes on before anything else, and
         // the session it cleans up is never used. One that cannot be read
         // keeps the account down.
-        let pending = self.pending_cleanup().await;
+        let pending = noted_if_slow("the restore's cleanup", self.pending_cleanup()).await;
         let cleaned = match &pending {
             Ok(Some(cleanup)) => Some(self.finish(cleanup, None).await),
             _ => None,
@@ -2476,12 +2494,19 @@ impl Inner {
                 // A login that stopped before it stored its session may have
                 // claimed its user already. No login is under way: the
                 // lifecycle is this restore's.
-                if let Err(error) = self.claims.release(&self.slot, None).await {
+                if let Err(error) = noted_if_slow(
+                    "the restore's release",
+                    self.claims.release(&self.slot, None),
+                )
+                .await
+                {
                     tracing::warn!(%error, "could not give the account's user up");
                 }
                 // Whatever stores are left are an earlier login's. A slot
                 // that still holds some is not offered to a login.
-                if let Err(error) = self.clear_leftovers(None).await {
+                if let Err(error) =
+                    noted_if_slow("the restore's deletion", self.clear_leftovers(None)).await
+                {
                     self.teardown_failed(&error);
                     return;
                 }
@@ -3166,7 +3191,7 @@ impl Inner {
     ) -> Result<(LoggedIn, Option<Arc<Active>>)> {
         // Whatever else is under way on the slot ends first: its restore,
         // which may leave it logged in, another login, a logout.
-        let _turn = self.lifecycle.lock().await;
+        let _turn = noted_if_slow("the account's lifecycle", self.lifecycle.lock()).await;
         self.ready_for_login().await?;
         let discovered = self.discovered(server)?;
         discovered.check_can_sync()?;
@@ -3218,7 +3243,7 @@ impl Inner {
         if matches!(*self.phase.borrow(), Phase::Active(_)) {
             return Err(signed_in_already());
         }
-        match self.sign_out().await {
+        match noted_if_slow("ending an earlier session", self.sign_out()).await {
             Ok(None) => {}
             Ok(Some(_)) => {
                 self.blank_summary();
@@ -3255,7 +3280,12 @@ impl Inner {
                 "this account still has a stored session; remove the account first",
             ));
         }
-        if let Err(error) = self.clear_leftovers(None).await {
+        if let Err(error) = noted_if_slow(
+            "deleting what earlier logins left",
+            self.clear_leftovers(None),
+        )
+        .await
+        {
             self.teardown_failed(&error);
             return Err(error);
         }
@@ -5000,6 +5030,17 @@ pub(super) mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A login step past `SLOW_LOGIN_STEP` is noted and still waited for.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_login_step_is_waited_for_to_its_end() {
+        let step = async {
+            tokio::time::sleep(SLOW_LOGIN_STEP * 3).await;
+            7
+        };
+        assert_eq!(noted_if_slow("a test", step).await, 7);
+        assert_eq!(noted_if_slow("a test", async { 8 }).await, 8);
+    }
 
     #[tokio::test]
     async fn a_note_of_why_an_account_stopped_holds_no_words_of_anyone_else() {
