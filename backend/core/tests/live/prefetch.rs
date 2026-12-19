@@ -1871,12 +1871,28 @@ async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
     ]);
 
     let preview_hits = Arc::new(Mutex::new(Vec::<String>::new()));
+    // Only this test's own pictures count: the account is in rooms of other
+    // tests too, and their pictures are rightly fetched ahead meanwhile.
+    let own_media: Vec<String> = [
+        &article_mxc,
+        &image_only_mxc,
+        &video_poster_mxc,
+        &enc_mxc,
+        &retry_mxc,
+    ]
+    .iter()
+    .map(|mxc| format!("/{}", mxc.trim_start_matches("mxc://")))
+    .collect();
     let media_hits = Arc::new(AtomicUsize::new(0));
+    // Which media requests reached the homeserver, in order, for a failure
+    // to name them.
+    let media_paths = Arc::new(Mutex::new(Vec::<String>::new()));
     let retry_attempts = Arc::new(AtomicUsize::new(0));
     let proxy = {
         let previews = Arc::new(previews);
         let preview_hits = preview_hits.clone();
         let media_hits = media_hits.clone();
+        let media_paths = media_paths.clone();
         let retry_attempts = retry_attempts.clone();
         Proxy::start(&homeserver, move |seen| {
             if seen.path.ends_with("/preview_url") {
@@ -1901,8 +1917,12 @@ async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
                 }
                 return Verdict::Answer(200, json!({}));
             }
-            if seen.path.contains("/media/") {
+            if seen.path.contains("/media/") && own_media.iter().any(|m| seen.path.ends_with(m)) {
                 media_hits.fetch_add(1, Ordering::Relaxed);
+                media_paths
+                    .lock()
+                    .unwrap()
+                    .push(format!("{}?{}", seen.path, seen.query));
             }
             Verdict::Forward
         })
@@ -2201,10 +2221,20 @@ async fn link_preview_pictures_are_prefetched_and_served_from_cache() {
         preview_hits_before_open,
         "opening the room must serve all 3 /preview_url JSONs from cache"
     );
+    // Which of the four are kept now, for a failure to tell a picture gone
+    // from one asked for although kept.
+    let kept_now = [
+        stored(&service, &me, &article_mxc, &card_thumb),
+        stored(&service, &me, &article_mxc, &Format::File),
+        stored(&service, &me, &image_only_mxc, &Format::File),
+        stored(&service, &me, &video_poster_mxc, &poster_thumb),
+    ];
     assert_eq!(
         media_hits.load(Ordering::Relaxed),
         media_hits_before_open,
-        "opening the room must serve all 4 preview images from cache"
+        "opening the room must serve all 4 preview images from cache; asked meanwhile: {:?}; \
+         kept now (card, article, direct, poster): {kept_now:?}",
+        &media_paths.lock().unwrap()[media_hits_before_open..]
     );
 
     // 5. Excluded sender: never queried even when plain=true.
@@ -2480,6 +2510,11 @@ async fn busy_room_prefetch_and_cache_serving() {
         accounts.len() >= BUSY_ACCOUNTS.end,
         "this test needs accounts {BUSY_ACCOUNTS:?}"
     );
+    // Every media request is counted: the rooms earlier runs left the
+    // account in are full of pictures, which would be fetched ahead meanwhile.
+    super::clean_account(&homeserver, &accounts[BUSY_ACCOUNTS.start])
+        .await
+        .expect("the account leaves the rooms of earlier runs");
 
     let media_hits = Arc::new(AtomicUsize::new(0));
     let proxy = {
@@ -3072,8 +3107,19 @@ async fn busy_room_prefetch_and_cache_serving() {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 
-    // Wait for pre-fetch of everything sync delivered to finish.
+    // Wait for pre-fetch of everything sync delivered to finish: a picture
+    // kept whole may still have its smaller copy on the way, which would
+    // count against it. Done once nothing was asked for 2 s.
     tokio::time::sleep(Duration::from_secs(5)).await;
+    let mut hits = media_hits.load(Ordering::Relaxed);
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let now = media_hits.load(Ordering::Relaxed);
+        if now == hits {
+            break;
+        }
+        hits = now;
+    }
 
     let mut wave_a_kept = 0usize;
     let mut wave_a_served_hits = 0usize;
