@@ -52,6 +52,26 @@ async fn send(writer: &OtherClient, room_id: &str, text: String, txn: String) {
     .await;
 }
 
+/// Says that `writer` types in the room: what a sync brings at once, rows
+/// unchanged.
+async fn typing(writer: &OtherClient, room_id: &str) {
+    json_of(
+        writer
+            .http
+            .put(format!(
+                "{}/_matrix/client/v3/rooms/{room_id}/typing/{}",
+                writer.homeserver, writer.user_id
+            ))
+            .bearer_auth(&writer.token)
+            .header("Content-Type", "application/json")
+            .body(json!({ "typing": true, "timeout": 5_000 }).to_string())
+            .send()
+            .await
+            .expect("the writer can type"),
+    )
+    .await;
+}
+
 /// Makes a room as `writer` with `reader` (`invite`d along with `others`),
 /// writes `texts` into it (each by the client given), joins it as `reader`
 /// and opens it, scrolled back to its first message. Returns the room, the
@@ -551,8 +571,16 @@ async fn a_gap_is_filled_through_a_bad_connection_and_fails_only_when_refused() 
     };
     let link = Arc::new(AtomicU8::new(FINE));
     let dropped = Arc::new(AtomicU32::new(0));
+    // The pages passed on to the homeserver whose answer has not come back.
+    let pages_out = Arc::new(AtomicU32::new(0));
+    struct Out(Arc<AtomicU32>);
+    impl Drop for Out {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
     let proxy = Proxy::start(&homeserver, {
-        let (link, dropped) = (link.clone(), dropped.clone());
+        let (link, dropped, pages_out) = (link.clone(), dropped.clone(), pages_out.clone());
         move |request| {
             let page = request.path.contains("/messages");
             match link.load(Ordering::SeqCst) {
@@ -563,6 +591,14 @@ async fn a_gap_is_filled_through_a_bad_connection_and_fails_only_when_refused() 
                 DROPS_ALL => Verdict::Drop,
                 REFUSES_PAGES if page => {
                     Verdict::Answer(403, json!({ "errcode": "M_FORBIDDEN", "error": "no" }))
+                }
+                _ if page => {
+                    pages_out.fetch_add(1, Ordering::SeqCst);
+                    let out = Out(pages_out.clone());
+                    Verdict::Edit(Box::new(move |status, body| {
+                        drop(out);
+                        (status, body)
+                    }))
                 }
                 _ => Verdict::Forward,
             }
@@ -656,6 +692,9 @@ async fn a_gap_is_filled_through_a_bad_connection_and_fails_only_when_refused() 
         })
         .await;
     link.store(DROPS_ALL, Ordering::SeqCst);
+    // A connection that is lost loses the sync's long poll too, which the
+    // proxy holds open: the poll is answered now, and the next one dropped.
+    typing(&writer, &room_id).await;
     let fine = after(17, FINE);
     ui.request::<p::TimelineFillGap>(Some(&reader), fill(at))
         .await;
@@ -664,12 +703,36 @@ async fn a_gap_is_filled_through_a_bad_connection_and_fails_only_when_refused() 
     assert!(took < Duration::from_secs(11), "waited on: {took:?}");
 
     // Refused: said, and the gap stays marked for the user to try again.
-    ui.pump(Duration::from_secs(1)).await;
-    let at = gap(&ui).expect("more is missing");
+    // Not only the user's fills page: the room fills its newest gap by itself,
+    // and readying it does too. Once the homeserver refuses every page, the
+    // gap moves no more but for pages already on their way: those are waited
+    // for, and the timeline's rows for what they brought.
     link.store(REFUSES_PAGES, Ordering::SeqCst);
-    ui.try_request::<p::TimelineFillGap>(Some(&reader), fill(at.clone()))
+    ui.until("the pages on their way", |_| {
+        (pages_out.load(Ordering::SeqCst) == 0).then_some(())
+    })
+    .await;
+    let mut at = gap(&ui);
+    loop {
+        ui.pump_for(Duration::from_secs(1)).await;
+        let now = gap(&ui);
+        if now == at {
+            break;
+        }
+        at = now;
+    }
+    let at = at.expect("more is missing");
+    let refused = ui
+        .try_request::<p::TimelineFillGap>(Some(&reader), fill(at.clone()))
         .await
         .expect_err("the homeserver refuses the page");
+    assert_eq!(
+        refused.matrix.as_ref().map(|matrix| matrix.status),
+        Some(403),
+        "not the homeserver's refusal: {}",
+        refused.message
+    );
+    ui.pump_for(Duration::from_secs(1)).await;
     assert_eq!(gap(&ui), Some(at), "the gap stays marked");
     link.store(FINE, Ordering::SeqCst);
     while let Some(at) = gap(&ui) {
