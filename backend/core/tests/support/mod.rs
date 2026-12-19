@@ -538,7 +538,9 @@ impl Ui {
                 Ok(Some(down)) => self.apply(down),
                 Ok(None) => panic!("the backend went away while waiting for: {what}"),
                 Err(_) if next < deadline => {}
-                Err(_) => return None,
+                // Looked at once more: what it asks about may have come in
+                // the last 100 ms.
+                Err(_) => return done(self),
             }
         }
     }

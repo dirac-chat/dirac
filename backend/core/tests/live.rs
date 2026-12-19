@@ -4454,13 +4454,16 @@ impl KeyQueryGate {
             if let Some((user, forged)) = &*forged.lock().unwrap() {
                 forged.serve(user, &mut body);
             }
-            answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let n = answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            tracing::debug!(target: "dirac_core::keys_trace", status, n, "gate: key query answered");
             (status, body)
         }));
         // Subscribed before the gate is read: an opening between the two
         // would otherwise leave the query held for good.
         let mut opened = self.opened.subscribe();
-        if !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+        let closed = self.closed.load(std::sync::atomic::Ordering::SeqCst);
+        tracing::debug!(target: "dirac_core::keys_trace", closed, "gate: key query");
+        if !closed {
             return Some(edit);
         }
         let waiting = self.waiting.clone();
@@ -5340,6 +5343,20 @@ async fn recovery_reads_this_devices_verification_when_it_decides() {
             if let Some(verdict) = keys.verdict(request) {
                 return verdict;
             }
+            // What each sync says of changed device lists, for a failure to
+            // tell an unannounced change from a sync that stalled.
+            if request.path.ends_with("/sync") {
+                return Verdict::Edit(Box::new(|status, body| {
+                    tracing::debug!(
+                        target: "dirac_core::keys_trace",
+                        status,
+                        pos = %body["pos"],
+                        changed = %body["extensions"]["e2ee"]["device_lists"]["changed"],
+                        "gate: sync answered"
+                    );
+                    (status, body)
+                }));
+            }
             if request.method == "GET"
                 && request
                     .path
@@ -5426,13 +5443,21 @@ async fn recovery_reads_this_devices_verification_when_it_decides() {
     // The new identity signs this device, which leaves it unverified: a
     // failed recovery is not reported as one of a verified device.
     keys.close();
+    tracing::debug!(target: "dirac_core::keys_trace", "test: signing this device on the other");
     sign_device_on(&other, &first_device).await;
     let answered = keys.answered();
+    tracing::debug!(target: "dirac_core::keys_trace", answered, "test: signed; opening the gate");
     keys.open();
+    // The device asks for its keys again when a sync says that they changed.
+    // Continuwuity can leave the change out of the syncs that end in the
+    // next two long polls (30 s each) and tell of it only in the third.
+    const SIGNATURE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(100);
     let taken = first
-        .done_within(PATIENCE, "this device to take the signature in", |_| {
-            (keys.answered() > answered).then_some(())
-        })
+        .done_within(
+            SIGNATURE_PATIENCE,
+            "this device to take the signature in",
+            |_| (keys.answered() > answered).then_some(()),
+        )
         .await;
     assert!(
         taken.is_some(),
