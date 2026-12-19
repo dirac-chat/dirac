@@ -15,17 +15,31 @@ use dirac_protocol::{
     timeline::{EditParams, ReactParams, RedactParams},
 };
 
-/// Every read request a device made, with the homeserver's answer.
+/// Every read request a device made, when it went to the homeserver, with
+/// the homeserver's answer.
 type Wire = Arc<Mutex<Vec<(Instant, String, Value, u16, Value)>>>;
+
+/// How long a read took the device itself: until its first write went to the
+/// homeserver, or until it answered if it wrote nothing. What the homeserver
+/// takes after that is its own, and slow under load.
+fn own_part(wire: &Wire, asked: Instant, took: Duration) -> Duration {
+    let wire = wire.lock().unwrap();
+    wire.iter()
+        .filter(|(at, ..)| *at >= asked)
+        .map(|(at, ..)| *at - asked)
+        .min()
+        .unwrap_or(took)
+}
 
 async fn recording(homeserver: &str, wire: Wire) -> Proxy {
     Proxy::start(homeserver, move |request| {
         if request.path.ends_with("/read_markers") || request.path.contains("/receipt/") {
             let (wire, path, body) = (wire.clone(), request.path.to_owned(), request.body.clone());
+            let sent = Instant::now();
             return Verdict::Edit(Box::new(move |status, answer| {
                 wire.lock()
                     .unwrap()
-                    .push((Instant::now(), path, body, status, answer.clone()));
+                    .push((sent, path, body, status, answer.clone()));
                 (status, answer)
             }));
         }
@@ -144,6 +158,7 @@ impl Chat {
             )
             .await;
         let took = asked.elapsed();
+        let own = own_part(&self.wire, asked, took);
         let wire: Vec<String> = self
             .wire
             .lock()
@@ -162,8 +177,9 @@ impl Chat {
         if let Err(error) = &answer {
             self.faults.push(format!("{what}: refused: {error:?}"));
         }
-        if took > Duration::from_secs(1) {
-            self.faults.push(format!("{what}: the read took {took:?}"));
+        if own > Duration::from_secs(1) {
+            self.faults
+                .push(format!("{what}: the read took {own:?} before its write"));
         }
         let room_id = self.room_id.clone();
         self.cleared(what, rooms, &room_id).await;
@@ -723,6 +739,7 @@ async fn a_long_direct_chat_read_by_other_clients_is_read_here() {
                 },
             )
             .await;
+        let own = own_part(&wire, asked, asked.elapsed());
         let written: Vec<_> = wire
             .lock()
             .unwrap()
@@ -733,8 +750,8 @@ async fn a_long_direct_chat_read_by_other_clients_is_read_here() {
             "[{round}] read in {:?}: {answer:?} {written:?}",
             asked.elapsed()
         );
-        if asked.elapsed() > Duration::from_secs(1) {
-            faults.push(format!("{round}: the read took {:?}", asked.elapsed()));
+        if own > Duration::from_secs(1) {
+            faults.push(format!("{round}: the read took {own:?} before its write"));
         }
         if let Err(error) = answer {
             faults.push(format!("{round}: refused {error:?}"));
@@ -905,6 +922,7 @@ async fn a_read_clears_the_count_before_the_homeserver_answers() {
             for refused in [true, false] {
                 refuse.store(refused, std::sync::atomic::Ordering::SeqCst);
                 let asked = Instant::now();
+                tracing::debug!(target: "dirac_core::reads_trace", "test: {what}, refused: {refused}: marking unread");
                 ui.start::<p::AccountSetData>(
                     Some(&me),
                     SetAccountDataParams {
@@ -942,6 +960,7 @@ async fn a_read_clears_the_count_before_the_homeserver_answers() {
                 refuse.store(refused, std::sync::atomic::Ordering::SeqCst);
                 let before = shown(&ui);
                 let asked = Instant::now();
+                tracing::debug!(target: "dirac_core::reads_trace", "test: {what}, refused: {refused}: reading");
                 match read {
                     "at its end" => {
                         ui.start::<p::TimelineMarkRead>(
