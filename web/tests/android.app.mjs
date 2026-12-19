@@ -1575,8 +1575,26 @@ const run = async () => {
   proxy.holdSync(true);
   await friend.send(talk, 'wake the background sync');
   await eventually(() => proxy.heldSyncCount() > 0, { timeout: 20_000 });
-  await eventually(() => proxy.heldSyncCount() === 0, { timeout: 40_000 });
-  assert.ok(Date.now() - leftAt >= 27_000, 'the app stopped syncing before the grace period');
+  // A poll that gets no answer is given up when its answer is due, and
+  // another goes at once: syncing has stopped only once none is open and
+  // none came for a while.
+  const stoppedAt = await eventually(
+    () => {
+      const { came, ended } = proxy.heldSyncTimes();
+      return proxy.heldSyncCount() === 0 && Date.now() - Math.max(came, ended) >= 3_000
+        ? ended
+        : undefined;
+    },
+    { timeout: 45_000 }
+  );
+  const held = proxy
+    .heldSyncTimes()
+    .log.map(({ came, ended }) => `${came - leftAt}-${ended === undefined ? '?' : ended - leftAt}`);
+  console.log(`background sync: held polls, ms after leaving: ${held.join(' ')}`);
+  assert.ok(
+    stoppedAt - leftAt >= 27_000,
+    `the app stopped syncing before the grace period (${stoppedAt - leftAt} ms after it left)`
+  );
   proxy.holdSync(false);
   const polls = proxy.syncCount();
   const quietUntil = Date.now() + 2_000;

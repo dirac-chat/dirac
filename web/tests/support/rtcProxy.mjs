@@ -14,7 +14,9 @@ import http from 'node:http';
  * in order, as `{ path, device }` (the device the body names, as
  * `device_id` or `member.claimed_device_id`). `holdSync(true)` keeps new
  * sync requests open without forwarding them. The Android suite observes
- * their cancellation via `heldSyncCount()` and restart via `syncCount()`.
+ * their cancellation via `heldSyncCount()` and restart via `syncCount()`;
+ * `heldSyncTimes()` says when a held request last came and last ended, and
+ * lists each one's times.
  */
 export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
   new Promise((resolve, reject) => {
@@ -32,6 +34,9 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
     let holdSync = false;
     const heldSync = new Set();
     let syncRequests = 0;
+    let heldSyncCame = 0;
+    let heldSyncEnded = 0;
+    const heldSyncLog = [];
     const server = http.createServer(async (request, response) => {
       const path = request.url ?? '/';
       const cors = {
@@ -120,7 +125,14 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
         if (holdSync) {
           request.resume();
           heldSync.add(response);
-          response.once('close', () => heldSync.delete(response));
+          heldSyncCame = Date.now();
+          heldSyncLog.push({ came: heldSyncCame });
+          const logged = heldSyncLog[heldSyncLog.length - 1];
+          response.once('close', () => {
+            heldSync.delete(response);
+            heldSyncEnded = Date.now();
+            logged.ended = heldSyncEnded;
+          });
           return;
         }
       }
@@ -179,6 +191,7 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
           holdSync = hold;
         },
         heldSyncCount: () => heldSync.size,
+        heldSyncTimes: () => ({ came: heldSyncCame, ended: heldSyncEnded, log: heldSyncLog }),
         syncCount: () => syncRequests,
       });
     });
