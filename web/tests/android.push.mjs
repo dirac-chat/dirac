@@ -754,7 +754,8 @@ const checkCompatibility = async () => {
   await page.waitForFunction(
     (server) =>
       Array.from(document.querySelectorAll('input')).some((input) => input.value === server) &&
-      !document.body.innerText.includes('Looking for homeserver'),
+      !document.body.innerText.includes('Looking for homeserver') &&
+      !document.querySelector('[aria-label="Looking for homeserver"]'),
     homeserver,
     { timeout: PATIENCE }
   );

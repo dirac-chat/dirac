@@ -536,7 +536,7 @@ const run = async () => {
         `const user = document.querySelector('input[name="usernameInput"]');
          const server = Array.from(document.querySelectorAll('input'))
            .some((input) => input.value === arguments[0]);
-         return !!user && server && !document.body.innerText.includes('Looking for homeserver');`,
+         return !!user && server && !document.body.innerText.includes('Looking for homeserver') && !document.querySelector('[aria-label="Looking for homeserver"]');`,
         appHomeserver
       ),
     { what: "the homeserver's login form" }
@@ -2435,7 +2435,7 @@ const run = async () => {
         () =>
           js(
             `const form = document.querySelector(arguments[0] + ' input[name="usernameInput"]');
-             return (!!form && !document.body.innerText.includes('Looking for homeserver')) || null;`,
+             return (!!form && !document.body.innerText.includes('Looking for homeserver') && !document.querySelector('[aria-label="Looking for homeserver"]')) || null;`,
             dialog
           ),
         { ...PATIENCE, what: 'the Add Account dialog' }

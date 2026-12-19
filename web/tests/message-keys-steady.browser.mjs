@@ -222,7 +222,8 @@ const androidApp = async (server) => {
   await page.waitForFunction(
     (address) =>
       Array.from(document.querySelectorAll('input')).some((input) => input.value === address) &&
-      !document.body.innerText.includes('Looking for homeserver'),
+      !document.body.innerText.includes('Looking for homeserver') &&
+      !document.querySelector('[aria-label="Looking for homeserver"]'),
     server,
     PATIENCE
   );

@@ -56,7 +56,7 @@ await eventually(
       `const server = Array.from(document.querySelectorAll('input'))
          .some((input) => input.value === arguments[0]);
        return !!document.querySelector('input[name="usernameInput"]') && server
-         && !document.body.innerText.includes('Looking for homeserver');`,
+         && !document.body.innerText.includes('Looking for homeserver') && !document.querySelector('[aria-label="Looking for homeserver"]');`,
       homeserver
     ),
   { timeout: 60_000, what: "the homeserver's login form" }

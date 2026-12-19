@@ -152,7 +152,8 @@ const run = async (page) => {
   await page.waitForFunction(
     () =>
       !!document.querySelector('input[name="usernameInput"]') &&
-      !document.body.innerText.includes('Looking for homeserver'),
+      !document.body.innerText.includes('Looking for homeserver') &&
+      !document.querySelector('[aria-label="Looking for homeserver"]'),
     null,
     PATIENCE
   );

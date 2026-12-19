@@ -167,7 +167,7 @@ const signIn = async () => {
            .some((el) => el.value === server || el.textContent.trim() === server);
          if (!shown && location.hash !== page) location.hash = page;
          return shown && !!document.querySelector('input[name="usernameInput"]') &&
-           !document.body.innerText.includes('Looking for homeserver');`,
+           !document.body.innerText.includes('Looking for homeserver') && !document.querySelector('[aria-label="Looking for homeserver"]');`,
         homeserver,
         page
       ),

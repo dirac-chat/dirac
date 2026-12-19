@@ -407,7 +407,7 @@ const run = async () => {
       js(
         `return !!document.querySelector('input[name="usernameInput"]') &&
            Array.from(document.querySelectorAll('input')).some((i) => i.value === arguments[0]) &&
-           !document.body.innerText.includes('Looking for homeserver') || null`,
+           !document.body.innerText.includes('Looking for homeserver') && !document.querySelector('[aria-label="Looking for homeserver"]') || null`,
         homeserver
       ),
     { ...PATIENCE, what: "the homeserver's login form" }

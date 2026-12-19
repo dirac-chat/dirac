@@ -65,7 +65,7 @@ const signInWindow = async (session, homeserver, account) => {
         `const user = document.querySelector('input[name="usernameInput"]');
          return !!user && !user.disabled && !user.closest('fieldset:disabled, [inert]') &&
            Array.from(document.querySelectorAll('input')).some((i) => i.value === arguments[0]) &&
-           !document.body.innerText.includes('Looking for homeserver') || null`,
+           !document.body.innerText.includes('Looking for homeserver') && !document.querySelector('[aria-label="Looking for homeserver"]') || null`,
         homeserver
       ),
     { ...PATIENCE, what: "the homeserver's login form" }
@@ -201,7 +201,8 @@ export const openView = async (
             !!user &&
             !user.closest('fieldset:disabled, [inert]') &&
             Array.from(document.querySelectorAll('input')).some((i) => i.value === server) &&
-            !document.body.innerText.includes('Looking for homeserver')
+            !document.body.innerText.includes('Looking for homeserver') &&
+            !document.querySelector('[aria-label="Looking for homeserver"]')
           );
         },
         homeserver,
