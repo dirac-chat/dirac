@@ -6694,17 +6694,28 @@ async fn a_new_device_is_verified_by_another() {
     let third_flow = third
         .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
         .await;
+    let three = |r: &support::Replica| {
+        (r.value["devices"]
+            .as_array()?
+            .iter()
+            .filter(|d| d["hasKeys"] == true && d["verified"].is_boolean())
+            .count()
+            == 3)
+            .then_some(())
+    };
     first
-        .wait(devices, "the first to list three devices", |r| {
-            (r.value["devices"]
-                .as_array()?
-                .iter()
-                .filter(|d| d["hasKeys"] == true && d["verified"].is_boolean())
-                .count()
-                == 3)
-                .then_some(())
-        })
+        .wait(devices, "the first to list three devices", three)
         .await;
+    // The second is to say below that the first took the request up. A
+    // device that does not know the asking one's keys yet sets its request
+    // aside until it does, and shows nothing of one that another device has
+    // answered meanwhile: on a busy homeserver its keys can come after the
+    // first's answer.
+    let second_devices = second.subscribe::<p::Devices>(Some(&ivan), Empty {}).await;
+    second
+        .wait(second_devices, "the second to list three devices", three)
+        .await;
+    second.unsubscribe(second_devices);
     verify_by_qr_code(
         (&mut third, third_flow),
         (&mut first, first_flow),
