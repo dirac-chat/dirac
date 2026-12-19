@@ -1642,7 +1642,21 @@ const run = async (page) => {
     );
     const id = await row.getAttribute('data-message-id');
     for (let attempt = 1; ; attempt += 1) {
-      await row.scrollIntoViewIfNeeded(PATIENCE);
+      // A change of the window's size across the phone's width builds the
+      // room again: the row found may be taken off the page while it is
+      // brought into view, and the new one is brought into view instead.
+      await eventually(
+        async () => {
+          try {
+            await row.scrollIntoViewIfNeeded({ timeout: 5_000 });
+            return true;
+          } catch (error) {
+            if (String(error).includes('not attached')) return undefined;
+            throw error;
+          }
+        },
+        { timeout: 60_000, every: 300 }
+      );
       let last;
       await eventually(
         async () => {
