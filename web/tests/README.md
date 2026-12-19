@@ -10,7 +10,7 @@ Live browser suites open the real app and its WebAssembly backend against a home
 `home-list`, `home-phone`, `ignored-quotes`, `inbox`, `join`, `long-timeline`, `mark-read`,
 `media-filter`, `media-outage`, `member-sections`, `members`, `message-details`,
 `message-keys-steady`, `multi-account-send`, `name-colors`, `notification-late-key`,
-`notification-sounds`, `notifications`, `packs`, `painted-reads`, `people`, `phone-settings`,
+`notification-sounds`, `notifications`, `opening-rows`, `packs`, `painted-reads`, `people`, `phone-settings`,
 `prefetch`, `preview-revisit`, `preview-videos`, `private-storage`, `qr-sign-in`, `rail-touch`, `read-guards`,
 `read-position`, `recovery`, `reload-history`, `reply-fetch`, `reply-keys`, `reply-lines`, `room`, `room-settings`,
 `search`, `search-back`, `search-beside`, `search-encrypted`, `search-portraits`, `search-reload`,
