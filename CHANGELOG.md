@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- When your phone was busy or its connection slow, it could still show a notification for a message you were already reading on another device. It now checks with your other devices in time and stays silent.
+
 ## [v2.0.0-alpha.11] - 2026-12-20
 
 - When your homeserver was slow, a room that Dirac had not loaded yet could show its first messages in the middle of its newest ones, with the messages in between missing, and a link to one of those messages could leave you at the wrong place or not go anywhere. A room's messages now always load in order.

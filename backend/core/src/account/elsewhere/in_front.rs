@@ -333,26 +333,34 @@ impl Elsewhere {
         }
     }
 
-    /// Resolves once the homeserver has another device's word that the
-    /// message came in front of the user there: asked for again and again,
-    /// by a device that does not sync.
-    pub(in crate::account) async fn until_in_front_elsewhere(
+    /// Whether the homeserver has another device's word, by `deadline`, that
+    /// the message came in front of the user there: asked for at once, then
+    /// again and again by a device that does not sync, the last time at the
+    /// deadline, whose answer counts. A word written just before the
+    /// deadline is found however little of the wait was left when it began.
+    pub(in crate::account) async fn in_front_elsewhere_by(
         &self,
         client: &Client,
         room_id: &RoomId,
         event_id: &EventId,
-    ) {
+        deadline: Instant,
+    ) -> bool {
         const AGAIN: Duration = Duration::from_millis(300);
         let Some(user_id) = client.user_id() else {
-            return std::future::pending().await;
+            return false;
         };
         loop {
-            matrix_sdk::sleep::sleep(AGAIN).await;
+            let asked = Instant::now();
+            // An answer to the ask at the deadline is waited for one round
+            // more at most.
+            let patience = (deadline + AGAIN)
+                .saturating_duration_since(asked)
+                .min(WRITE_PATIENCE);
             let request =
                 get_global_account_data::v3::Request::new(user_id.to_owned(), TYPE.into());
             let answer = client
                 .send(request)
-                .with_request_config(RequestConfig::new().timeout(WRITE_PATIENCE).disable_retry())
+                .with_request_config(RequestConfig::new().timeout(patience).disable_retry())
                 .await;
             if let Ok(answer) = answer
                 && self
@@ -364,8 +372,14 @@ impl Elsewhere {
                     )
                     .0
             {
-                return;
+                return true;
             }
+            let now = Instant::now();
+            if asked >= deadline || now >= deadline + AGAIN {
+                return false;
+            }
+            let next = (asked + AGAIN).min(deadline);
+            matrix_sdk::sleep::sleep(next.saturating_duration_since(now)).await;
         }
     }
 
