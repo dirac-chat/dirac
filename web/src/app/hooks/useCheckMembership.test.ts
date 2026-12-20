@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { mock } from 'node:test';
-import { CHECK_MS, watchMembership } from './useCheckMembership';
+import { CHECK_MS, RETURN_MS, watchMembership } from './useCheckMembership';
 
 /** Lets the answers that came in be handled. */
 const settle = () =>
@@ -24,15 +24,15 @@ const page = (visible: boolean) => {
   return it;
 };
 
-test('the room on screen is checked half a minute after each answer, and only while the app is in front', async () => {
-  mock.timers.enable({ apis: ['setTimeout'] });
+test('the room on screen is checked ten minutes after each answer, and only while the app is in front', async () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   try {
     let checks = 0;
     const shown = page(true);
     const stop = watchMembership(async () => {
       checks += 1;
     }, shown as unknown as Document);
-    assert.equal(CHECK_MS, 30_000);
+    assert.equal(CHECK_MS, 600_000);
     mock.timers.tick(CHECK_MS);
     await settle();
     mock.timers.tick(CHECK_MS);
@@ -49,7 +49,15 @@ test('the room on screen is checked half a minute after each answer, and only wh
     shown.show(true);
     assert.equal(checks, 3);
     await settle();
-    mock.timers.tick(CHECK_MS);
+    // Switching away and back right after an answer asks nothing more.
+    shown.show(false);
+    shown.show(true);
+    await settle();
+    assert.equal(checks, 3);
+    mock.timers.tick(RETURN_MS);
+    await settle();
+    assert.equal(checks, 3);
+    mock.timers.tick(CHECK_MS - RETURN_MS);
     await settle();
     assert.equal(checks, 4);
 
@@ -65,7 +73,7 @@ test('the room on screen is checked half a minute after each answer, and only wh
 });
 
 test('the next check waits for the answer to the one before', async () => {
-  mock.timers.enable({ apis: ['setTimeout'] });
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   try {
     let checks = 0;
     let answer = () => {};
@@ -102,7 +110,7 @@ test('the next check waits for the answer to the one before', async () => {
 });
 
 test('a room opened while the app is in the background waits until it is in front', () => {
-  mock.timers.enable({ apis: ['setTimeout'] });
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   try {
     let checks = 0;
     const hidden = page(false);
