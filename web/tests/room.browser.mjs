@@ -165,11 +165,20 @@ const run = async (page) => {
   await mine.hover();
   await mine.getByRole('button', { name: 'Edit message' }).click();
   const editor = timeline.locator('[contenteditable="true"]');
-  await editor.waitFor();
-  await editor.click();
-  await page.keyboard.press('ControlOrMeta+A');
-  await page.keyboard.type('it finished two minutes ago');
-  await page.keyboard.press('Enter');
+  // The editor opens, then takes the message's text: selected before that,
+  // nothing is, and what is typed goes after the text (2026-12-20, twice).
+  const editorSays = (text) =>
+    eventually(async () => (await editor.innerText()).trim() === text, PATIENCE);
+  const rewrite = async (from, to) => {
+    await editor.waitFor();
+    await editorSays(from);
+    await editor.click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type(to);
+    await editorSays(to);
+    await page.keyboard.press('Enter');
+  };
+  await rewrite('it finished a minute ago', 'it finished two minutes ago');
   await message('it finished two minutes ago').getByText('(edited)').waitFor(PATIENCE);
   await eventually(async () =>
     (
@@ -418,11 +427,7 @@ const run = async (page) => {
     await reactedWith(eventId, '🎉');
     await row.hover();
     await row.getByRole('button', { name: 'Edit message' }).click();
-    await editor.waitFor(PATIENCE);
-    await editor.click();
-    await page.keyboard.press('ControlOrMeta+A');
-    await page.keyboard.type(edited);
-    await page.keyboard.press('Enter');
+    await rewrite(text, edited);
     await row.getByText(edited).waitFor(PATIENCE);
     await eventually(async () =>
       (
@@ -1033,6 +1038,50 @@ const run = async (page) => {
 
   // The message that an answer quotes is one click away as well, however
   // long ago it was written.
+  // What starts to blink, and when, kept for a failure below: the row, its
+  // node (the same one or a new one) and the address then.
+  await page.evaluate(() => {
+    const nodes = new WeakMap();
+    let next = 0;
+    const started = performance.now();
+    const blinking = new Set();
+    /** @type {{ ms: number, row: string | null, node: number, url: string }[]} */
+    const blinks = [];
+    /** @type {any} */ (window).diracBlinks = blinks;
+    const look = () => {
+      document.querySelectorAll('[data-item-id]').forEach((row) => {
+        const on = [row, ...row.querySelectorAll('*')].some((element) =>
+          getComputedStyle(element).animationName.includes('highlight')
+        );
+        if (on && !blinking.has(row)) {
+          if (!nodes.has(row)) nodes.set(row, (next += 1));
+          blinks.push({
+            ms: Math.round(performance.now() - started),
+            row: row.getAttribute('data-item-id'),
+            node: nodes.get(row),
+            url: window.location.hash,
+          });
+        }
+        if (on) blinking.add(row);
+        else blinking.delete(row);
+      });
+    };
+    let queued = false;
+    const soon = () => {
+      if (queued) return;
+      queued = true;
+      requestAnimationFrame(() => {
+        queued = false;
+        look();
+      });
+    };
+    new MutationObserver(soon).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+  });
   await message('a look back').locator(`[data-event-id="${entryIds[2]}"]`).click();
   await onScreen('entry 3');
   // It blinks once to say which it is, for two seconds as in v1.9.3, and
@@ -1057,7 +1106,12 @@ const run = async (page) => {
       // eslint-disable-next-line no-await-in-loop
       await page.waitForTimeout(150);
       // eslint-disable-next-line no-await-in-loop
-      assert.equal(await highlighted(), false, `highlighted again after ${what}`);
+      const again = await highlighted();
+      if (again) {
+        // eslint-disable-next-line no-await-in-loop
+        const blinks = await page.evaluate(() => /** @type {any} */ (window).diracBlinks);
+        assert.fail(`highlighted again after ${what}; blinks: ${JSON.stringify(blinks)}`);
+      }
     }
   };
   const windowSize = page.viewportSize();
@@ -1480,7 +1534,9 @@ const run = async (page) => {
     const now = new Date();
     const two = (n) => String(n).padStart(2, '0');
     return {
-      plain: `${now.getDate()} ${now.toLocaleDateString('en-US', { month: 'short' })} ${now.getFullYear()}`,
+      plain: `${now.getDate()} ${now.toLocaleDateString('en-US', {
+        month: 'short',
+      })} ${now.getFullYear()}`,
       iso: `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`,
     };
   });
