@@ -445,10 +445,10 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
     let (mut looked, mut looked_ms) = (Instant::now(), now_ms());
     loop {
         let state = states.get();
-        // An answer that got lost is found sooner while someone waits for
-        // messages.
-        let in_background = *active.background_now.borrow();
-        client.set_sync_attended(!in_background && active.presence.is_in_use());
+        // The syncs keep their full long poll also while someone is at the
+        // app: shorter polls tripled the sync requests a homeserver gets,
+        // and a lost answer is found by the SDK's own deadline (`health`)
+        // and at once when the device wakes or its network changes.
         let runs = matches!(state, State::Running | State::Offline | State::Error(_));
         let look = watch.look(&state, &sync.health(), Instant::now());
         silence.set_if_not_eq(look.silence);
