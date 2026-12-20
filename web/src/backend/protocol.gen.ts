@@ -2938,7 +2938,11 @@ until: number,
  * whether the room turned encryption on while this device was offline,
  * rather than for a pause between tries. It tries at `until` anyway.
  */
-forHomeserver: boolean, };
+forHomeserver: boolean,
+/**
+ * What stopped it, as far as the backend knows.
+ */
+reason?: SendWaitReason, };
 
 export type SendState = { "t": "pending", progress?: Progress, } | { "t": "failed", recoverable: boolean, error: string,
 /**
@@ -2951,6 +2955,11 @@ tooLarge: boolean,
  * waits for.
  */
 encryptionHold?: EncryptionHold, } | { "t": "sent" };
+
+/**
+ * What stopped a room's queue, for a message that waits to be tried again.
+ */
+export type SendWaitReason = { "t": "refused" } | { "t": "noAnswer", seconds: number, } | { "t": "noConnection" } | { "t": "status", code: number, };
 
 export type Sent = {
 /**

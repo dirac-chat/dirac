@@ -91,7 +91,13 @@ import { MessageEmojisItem } from './MessageEmojisItem';
 import { messageContent } from './messageEmojis';
 import { replyDraftOf } from './replyDraft';
 import { canEditMessage } from './messageEdit';
-import { EventItem, Focus, SendQueueWait, UserRef } from '../../../../backend/protocol.gen';
+import {
+  EventItem,
+  Focus,
+  SendQueueWait,
+  SendWaitReason,
+  UserRef,
+} from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useStreamValue } from '../../../../backend/hooks';
 import { usePushNotice } from '../../../hooks/useNotice';
 import { memberName, useMember } from '../../../hooks/useMembers';
@@ -673,13 +679,53 @@ type EchoProps = {
   showHidden: boolean;
   item: EventItem;
 };
+/** Why a message its room's queue tries again by itself is not sent yet. */
+const waitReasonText = (reason: SendWaitReason | undefined): string | undefined => {
+  switch (reason?.t) {
+    case 'refused':
+      return 'your homeserver is busy or limiting requests';
+    case 'noAnswer':
+      return `your homeserver did not answer within ${reason.seconds} seconds`;
+    case 'noConnection':
+      return 'no connection to your homeserver';
+    case 'status':
+      return `your homeserver answered with error ${reason.code}`;
+    default:
+      return undefined;
+  }
+};
+
 /** What a message its room's queue tries again by itself waits for. */
 export const queueWaitText = (wait: SendQueueWait | null | undefined, zone: TimeZone): string => {
   if (!wait) return 'Failed to send';
   const at = timeLocaleClock(wait.until, zone);
-  return wait.forHomeserver
-    ? `Not sent yet: waiting for the homeserver to answer, trying again by ${at}`
-    : `Not sent yet: trying again at ${at}`;
+  const why = waitReasonText(wait.reason);
+  if (wait.forHomeserver) {
+    return why
+      ? `Sending… Not sent yet: ${why}. Waiting for it to answer, trying again by ${at}`
+      : `Sending… Not sent yet: waiting for your homeserver to answer, trying again by ${at}`;
+  }
+  return why
+    ? `Sending… Not sent yet: ${why}. Trying again at ${at}`
+    : `Sending… Not sent yet: trying again at ${at}`;
+};
+
+/**
+ * Whether a message not sent is being tried again by Dirac itself, with
+ * nothing asked of the user: it shows as still sending, never in the error
+ * tone, until Dirac gives up or needs the user.
+ */
+export const isRetrying = (item: EventItem): boolean => {
+  const state = item.sendState;
+  if (state?.t !== 'failed') return false;
+  if (state.encryptionHold) {
+    return (
+      state.encryptionHold === 'storage' ||
+      state.encryptionHold === 'checking' ||
+      state.encryptionHold === 'waiting'
+    );
+  }
+  return state.recoverable && !state.tooLarge;
 };
 
 function QueueWait({ roomId }: { roomId: string }) {
@@ -699,10 +745,16 @@ export function MessageFailedToSend({ roomId, focus, showHidden, item }: EchoPro
   if (failed?.tooLarge) label = 'Too large for your homeserver';
   else if (failed?.recoverable) label = <QueueWait roomId={roomId} />;
 
+  const retrying = isRetrying(item);
   return (
-    <Box className={css.MessageFailedToSend} alignItems="Center" gap="200">
+    <Box
+      className={retrying ? css.MessageRetrying : css.MessageFailedToSend}
+      alignItems="Center"
+      gap="200"
+      data-send-state={retrying ? 'retrying' : 'failed'}
+    >
       <Box alignItems="Center" gap="100" shrink="No">
-        <Icon size="50" src={Icons.Warning} />
+        <Icon size="50" src={retrying ? Icons.RecentClock : Icons.Warning} />
         <Text as="span" size="T200">
           {label}
         </Text>
@@ -1092,7 +1144,12 @@ export const Message = as<'div', MessageProps>(
           quoted reply and reactions sit outside it so a failed reply never paints
           the original message in the error tone.
         */}
-        <div style={{ display: 'contents', color: failedToSend ? color.Critical.Main : undefined }}>
+        <div
+          style={{
+            display: 'contents',
+            color: failedToSend && !isRetrying(item) ? color.Critical.Main : undefined,
+          }}
+        >
           {editInline ? (
             <MessageEditor
               style={{

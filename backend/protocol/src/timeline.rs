@@ -206,6 +206,26 @@ pub struct SendQueueWait {
     /// whether the room turned encryption on while this device was offline,
     /// rather than for a pause between tries. It tries at `until` anyway.
     pub for_homeserver: bool,
+    /// What stopped it, as far as the backend knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub reason: Option<SendWaitReason>,
+}
+
+/// What stopped a room's queue, for a message that waits to be tried again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum SendWaitReason {
+    /// The homeserver, or a proxy in front of it, refused requests for a
+    /// while (429 or 503): it limits the rate, or is busy.
+    Refused,
+    /// The homeserver did not answer within `seconds`.
+    NoAnswer { seconds: u32 },
+    /// The homeserver could not be reached.
+    NoConnection,
+    /// The homeserver answered with this HTTP status.
+    Status { code: u16 },
 }
 
 /// How far an upload got, in units of the backend's choosing: an encrypted

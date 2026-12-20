@@ -35,7 +35,14 @@ type EncryptionHeldProps = {
  */
 export function EncryptionHeld({ hold, resend, discard }: EncryptionHeldProps) {
   return (
-    <Box className={css.MessageFailedToSend} alignItems="Center" gap="200" wrap="Wrap">
+    <Box
+      className={
+        hold === 'refused' || hold === 'reattach' ? css.MessageFailedToSend : css.MessageRetrying
+      }
+      alignItems="Center"
+      gap="200"
+      wrap="Wrap"
+    >
       <Box alignItems="Center" gap="100" shrink="No">
         <Icon size="50" src={Icons.Lock} />
         <Text as="span" size="T200">

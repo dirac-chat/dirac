@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - With Name Colors from Profile Pictures on, a person's name now has the same color everywhere: in the reply bar above the composer, in reply lines, in pinned messages, Recent Mentions, search results and Home's Notifications, not only in the room's messages.
 - After you scrolled back to a room's first messages, or followed a link to one of them, its newest messages no longer sometimes jump ahead of its oldest, so that Jump to Latest showed messages from the start of the room instead of the newest ones.
 - When your homeserver refuses requests for a while, as some do when they are busy, Dirac now pauses everything it asks of it for as long as the homeserver asks, or for a little longer each time when it does not say, instead of asking again every few seconds and keeping it busy. What keeps your encryption keys and messages arriving goes first once the pause is over.
+- A message that has not gone out yet because your homeserver is slow or busy now stays "Sending…" while Dirac tries again by itself, and says why in plain words: the homeserver is busy or limiting requests, did not answer within a number of seconds, cannot be reached, or answered with an error. It turns red only when it needs you. Dirac also gives a slow homeserver two minutes to take a message instead of 30 seconds, and the check whether a room is encrypted half a minute instead of 10 seconds.
 
 ## [v2.0.0-alpha.10] - 2026-12-19
 

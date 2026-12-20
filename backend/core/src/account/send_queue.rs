@@ -39,7 +39,11 @@ use matrix_sdk_ui::sync_service::State;
 use serde_json::Value;
 use tokio::sync::{broadcast::error::RecvError, watch};
 
-use dirac_protocol::{BackendError, ErrorCode, rooms::RoomParams, timeline::SendQueueWait};
+use dirac_protocol::{
+    BackendError, ErrorCode,
+    rooms::RoomParams,
+    timeline::{SendQueueWait, SendWaitReason},
+};
 
 use super::{
     Active,
@@ -104,7 +108,14 @@ impl Waits {
 
     /// Shows what the room waits for, while the wait is still its current
     /// one. Says whether it was.
-    fn show(&self, room_id: &RoomId, ticket: u64, for_homeserver: bool, wait: Duration) -> bool {
+    fn show(
+        &self,
+        room_id: &RoomId,
+        ticket: u64,
+        for_homeserver: bool,
+        wait: Duration,
+        reason: Option<SendWaitReason>,
+    ) -> bool {
         let current = self.current.lock().unwrap();
         if current.1.get(room_id) != Some(&ticket) {
             return false;
@@ -114,6 +125,7 @@ impl Waits {
         let shown = SendQueueWait {
             until,
             for_homeserver,
+            reason,
         };
         self.shown.send_modify(|waits| {
             waits.insert(room_id.to_owned(), shown);
@@ -607,19 +619,63 @@ pub(super) async fn propagate_requirements(active: Arc<Active>) {
     }
 }
 
+/// What stopped a room's queue, from the error that stopped it, as far as
+/// it tells.
+fn wait_reason(error: &matrix_sdk::Error) -> Option<SendWaitReason> {
+    let matrix_sdk::Error::Http(error) = error else {
+        return None;
+    };
+    if let Some(answer) = error.as_client_api_error() {
+        let code = answer.status_code.as_u16();
+        return Some(if matches!(code, 429 | 503) {
+            SendWaitReason::Refused
+        } else {
+            SendWaitReason::Status { code }
+        });
+    }
+    if error.is_unanswered() {
+        let seconds = matrix_sdk::send_queue::EVENT_SEND_TIMEOUT.as_secs();
+        return Some(SendWaitReason::NoAnswer {
+            seconds: u32::try_from(seconds).unwrap_or(u32::MAX),
+        });
+    }
+    match **error {
+        matrix_sdk::HttpError::Reqwest(_) | matrix_sdk::HttpError::Transport(_) => {
+            Some(SendWaitReason::NoConnection)
+        }
+        _ => None,
+    }
+}
+
+/// `pause`, or longer while the homeserver's rate limit pauses every request
+/// to it (`matrix_sdk::homeserver_refused_until`).
+fn past_refusal(active: &Active, pause: Duration) -> Duration {
+    let refused = matrix_sdk::homeserver_refused_until(&active.client.homeserver())
+        .map(|until| until.saturating_duration_since(matrix_sdk::ruma::time::Instant::now()))
+        .unwrap_or_default();
+    pause.max(refused)
+}
+
 /// Waits out a stopped queue's pause, then until sync has had a response if
 /// it lost the homeserver meanwhile, for `limit` at most: whether a room
 /// turned encryption on while this device was offline comes with that
 /// response, as for a file uploaded straight away. Shows what the room
 /// waits for meanwhile. Says whether the queue may start again: not when
 /// the session ended, nor when a retry or a later stop replaced this wait.
-async fn may_restart(gate: &Gate, room_id: &RoomId, pause: Duration, limit: Duration) -> bool {
+async fn may_restart(
+    gate: &Gate,
+    room_id: &RoomId,
+    pause: Duration,
+    limit: Duration,
+    reason: Option<SendWaitReason>,
+) -> bool {
     let ticket = gate.waits.start(room_id);
-    gate.waits.show(room_id, ticket, false, pause);
+    gate.waits
+        .show(room_id, ticket, false, pause, reason.clone());
     sleep(pause).await;
     if !limit.is_zero()
         && gate.behind.load(Ordering::SeqCst)
-        && gate.waits.show(room_id, ticket, true, limit)
+        && gate.waits.show(room_id, ticket, true, limit, reason)
     {
         let _ = gate.caught_up_within(limit).await;
     }
@@ -698,6 +754,8 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     let mut updates = queue.subscribe();
     // Recoverable failures in a row, by room.
     let mut failures: HashMap<OwnedRoomId, u32> = HashMap::new();
+    // What stopped each room's queue last, for showing it.
+    let mut reasons: HashMap<OwnedRoomId, Option<SendWaitReason>> = HashMap::new();
     let mut waiting: FuturesUnordered<matrix_sdk::BoxFuture<'static, (OwnedRoomId, bool)>> =
         FuturesUnordered::new();
     // The redactions queued, by transaction: what each removes. Those an
@@ -725,11 +783,12 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     if room.send_queue().is_enabled() || scheduled.contains_key(&room_id) {
                         continue;
                     }
-                    let delay = pause(failures.get(&room_id).copied().unwrap_or_default());
+                    let reason = reasons.get(&room_id).cloned().flatten();
+                    let delay = past_refusal(&active, pause(failures.get(&room_id).copied().unwrap_or_default()));
                     *scheduled.entry(room_id.clone()).or_default() += 1;
                     let active = active.clone();
                     waiting.push(Box::pin(async move {
-                        let restart = may_restart(&active.queue_gate, &room_id, delay, SYNC_WAIT).await;
+                        let restart = may_restart(&active.queue_gate, &room_id, delay, SYNC_WAIT, reason).await;
                         (room_id, restart)
                     }));
                 }
@@ -742,14 +801,19 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     // the homeserver itself.
                     let encryption = matches!(*error.error, matrix_sdk::Error::EncryptionHeld(_));
                     let delay = if encryption { encryption_pause(*count) } else { pause(*count) };
+                    // Never before the homeserver's refusal is over: the
+                    // send would only wait at its gate.
+                    let delay = past_refusal(&active, delay);
                     let limit = if encryption { Duration::ZERO } else { SYNC_WAIT };
                     *count = count.saturating_add(1);
+                    let reason = wait_reason(&error.error);
+                    reasons.insert(error.room_id.clone(), reason.clone());
                     tracing::info!(room_id = %error.room_id, ?delay, "the room's queue stopped; trying again later");
                     let active = active.clone();
                     let room_id = error.room_id;
                     *scheduled.entry(room_id.clone()).or_default() += 1;
                     waiting.push(Box::pin(async move {
-                        let restart = may_restart(&active.queue_gate, &room_id, delay, limit).await;
+                        let restart = may_restart(&active.queue_gate, &room_id, delay, limit, reason).await;
                         (room_id, restart)
                     }));
                 }
@@ -1170,6 +1234,7 @@ mod tests {
                     &room(),
                     Duration::from_millis(10),
                     Duration::from_secs(10),
+                    None,
                 )
                 .await
             })
@@ -1217,6 +1282,7 @@ mod tests {
                     &room(),
                     Duration::from_millis(50),
                     Duration::from_millis(300),
+                    None,
                 )
                 .await
             })
@@ -1267,6 +1333,7 @@ mod tests {
                     &room(),
                     Duration::from_millis(50),
                     Duration::from_secs(10),
+                    None,
                 )
                 .await
             })
