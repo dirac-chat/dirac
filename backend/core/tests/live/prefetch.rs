@@ -2546,15 +2546,27 @@ async fn busy_room_prefetch_and_cache_serving() {
         .expect("the account leaves the rooms of earlier runs");
 
     let media_hits = Arc::new(AtomicUsize::new(0));
+    // Which media requests reached the homeserver, in order: a picture read
+    // from cache is one with no request for it after the read began, whatever
+    // the pre-fetch still fetches for the pictures it has not kept yet.
+    let media_paths = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let proxy = {
         let media_hits = media_hits.clone();
+        let media_paths = media_paths.clone();
         Proxy::start(&homeserver, move |seen| {
             if seen.path.contains("/media/") {
                 media_hits.fetch_add(1, Ordering::Relaxed);
+                media_paths.lock().unwrap().push(seen.path.to_owned());
             }
             Verdict::Forward
         })
         .await
+    };
+    let fetched_since = |since: usize, mxcs: &[&str]| {
+        media_paths.lock().unwrap()[since..].iter().any(|path| {
+            mxcs.iter()
+                .any(|mxc| path.ends_with(mxc.trim_start_matches("mxc:/")))
+        })
     };
 
     // Four distinct posters posting concurrently via raw HTTP (`OtherClient`)
@@ -3168,7 +3180,7 @@ async fn busy_room_prefetch_and_cache_serving() {
         let has_full = stored(&service, &me, full, &Format::File);
         if has_full {
             wave_a_kept += 1;
-            let before = media_hits.load(Ordering::Relaxed);
+            let before = media_paths.lock().unwrap().len();
             match thumb {
                 Some(t) => {
                     let _ = backend
@@ -3225,7 +3237,10 @@ async fn busy_room_prefetch_and_cache_serving() {
                 )
                 .await
                 .unwrap();
-            if media_hits.load(Ordering::Relaxed) == before {
+            let read: Vec<&str> = std::iter::once(full.as_str())
+                .chain(thumb.as_deref())
+                .collect();
+            if !fetched_since(before, &read) {
                 wave_a_served_hits += 1;
             }
         }
@@ -3235,7 +3250,7 @@ async fn busy_room_prefetch_and_cache_serving() {
     for full in &wave_b {
         if stored(&service, &me, full, &Format::File) {
             wave_b_kept += 1;
-            let before = media_hits.load(Ordering::Relaxed);
+            let before = media_paths.lock().unwrap().len();
             let _ = backend
                 .media_content(
                     &me,
@@ -3261,7 +3276,7 @@ async fn busy_room_prefetch_and_cache_serving() {
                 )
                 .await
                 .unwrap();
-            if media_hits.load(Ordering::Relaxed) == before {
+            if !fetched_since(before, &[full.as_str()]) {
                 wave_b_served_hits += 1;
             }
         }
