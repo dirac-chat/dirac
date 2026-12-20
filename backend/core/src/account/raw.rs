@@ -390,6 +390,7 @@ impl Active {
         } else {
             http.raw()
         };
+        let homeserver = url.clone();
         let mut request = client.request(method, url).bearer_auth(token);
         let length = body.as_ref().map_or(0, |(_, bytes)| bytes.len());
         if let Some((content_type, bytes)) = body {
@@ -405,15 +406,27 @@ impl Active {
         #[cfg(target_family = "wasm")]
         let _ = (sends_body, length);
 
+        // The homeserver's rate limit gate, shared with every request of the
+        // SDK's (`matrix_sdk::wait_for_homeserver`).
+        matrix_sdk::wait_for_homeserver(&homeserver).await;
         let response = request
             .send()
             .await
             .map_err(|e| crate::error::from_reqwest(&e))?;
         let status = response.status();
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .map(|value| value.as_bytes().to_vec());
         let bytes = response
             .bytes()
             .await
             .map_err(|e| crate::error::from_reqwest(&e))?;
+        matrix_sdk::homeserver_answered(
+            &homeserver,
+            status.as_u16(),
+            crate::util::asked_wait(retry_after.as_deref(), &bytes),
+        );
         let body: Value = if bytes.is_empty() {
             Value::Null
         } else {

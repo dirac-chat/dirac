@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message in Recent Mentions no longer stays blank when the search index was busy for a moment while Dirac read it.
 - With Name Colors from Profile Pictures on, a person's name now has the same color everywhere: in the reply bar above the composer, in reply lines, in pinned messages, Recent Mentions, search results and Home's Notifications, not only in the room's messages.
 - After you scrolled back to a room's first messages, or followed a link to one of them, its newest messages no longer sometimes jump ahead of its oldest, so that Jump to Latest showed messages from the start of the room instead of the newest ones.
+- When your homeserver refuses requests for a while, as some do when they are busy, Dirac now pauses everything it asks of it for as long as the homeserver asks, or for a little longer each time when it does not say, instead of asking again every few seconds and keeping it busy. What keeps your encryption keys and messages arriving goes first once the pause is over.
 
 ## [v2.0.0-alpha.10] - 2026-12-19
 

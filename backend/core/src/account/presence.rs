@@ -1248,7 +1248,11 @@ async fn client_request_as(
         None => request,
     }
     .bearer_auth(token);
+    let homeserver = client.homeserver();
     let send = async {
+        // The homeserver's rate limit gate, shared with every request of the
+        // SDK's (`matrix_sdk::wait_for_homeserver`).
+        matrix_sdk::wait_for_homeserver(&homeserver).await;
         let response = request
             .send()
             .await
@@ -1262,6 +1266,11 @@ async fn client_request_as(
             .bytes()
             .await
             .map_err(|e| crate::error::from_reqwest(&e))?;
+        matrix_sdk::homeserver_answered(
+            &homeserver,
+            status,
+            crate::util::asked_wait(retry_after.as_deref(), &bytes),
+        );
         if (200..300).contains(&status) {
             Ok(bytes.to_vec())
         } else {
@@ -1285,20 +1294,8 @@ async fn client_request_as(
 /// seconds, or a date) before the body's `retry_after_ms`, as the spec
 /// has it.
 fn error_answer(status: u16, retry_after: Option<&[u8]>, body: &[u8]) -> BackendError {
-    use matrix_sdk::ruma::{api::error::RetryAfter, exports::http::HeaderValue};
     let json: serde_json::Value = crate::util::from_json_slice(body).unwrap_or_default();
-    let from_header = retry_after
-        .and_then(|value| HeaderValue::from_bytes(value).ok())
-        .and_then(|value| RetryAfter::try_from(&value).ok())
-        .map(|after| match after {
-            RetryAfter::Delay(delay) => delay,
-            RetryAfter::DateTime(when) => when
-                .duration_since(matrix_sdk::ruma::time::SystemTime::now())
-                .unwrap_or_default(),
-        });
-    let from_body = json["retry_after_ms"].as_u64().map(Duration::from_millis);
-    let retry_after_ms = from_header
-        .or(from_body)
+    let retry_after_ms = crate::util::asked_wait(retry_after, body)
         .map(|delay| delay.as_millis().min(u128::from(u32::MAX)) as u32);
     BackendError {
         code: dirac_protocol::ErrorCode::Matrix,

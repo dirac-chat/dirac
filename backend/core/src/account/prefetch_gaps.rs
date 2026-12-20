@@ -679,6 +679,8 @@ mod tests {
         excluded: Mutex<Vec<OwnedRoomId>>,
         gate: Mutex<Gate>,
         recorded: Mutex<Vec<Outcome>>,
+        /// When the first outcome was recorded.
+        first_recorded: Mutex<Option<Instant>>,
         /// When the pre-fetch was switched on, as the service keeps it.
         since: Mutex<Option<u64>>,
     }
@@ -711,6 +713,10 @@ mod tests {
 
         fn record(&self, outcome: Outcome) {
             self.gate.lock().unwrap().record(outcome, now_ms());
+            self.first_recorded
+                .lock()
+                .unwrap()
+                .get_or_insert_with(Instant::now);
             self.recorded.lock().unwrap().push(outcome);
         }
     }
@@ -1171,7 +1177,9 @@ mod tests {
             rig.fake.recorded.lock().unwrap()[0],
             Outcome::TooMany(Some(Duration::from_millis(600)))
         );
-        let told = Instant::now();
+        // From when the wait was asked for: the test's own syncs wait for it
+        // too (the homeserver's gate), so that noticing it comes later.
+        let told = rig.fake.first_recorded.lock().unwrap().unwrap();
         rig.leave_out(&[5]).await;
         until("read after the wait", Duration::from_secs(3), || {
             rig.asked.of(5) == 1

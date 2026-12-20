@@ -156,6 +156,28 @@ pub async fn room_event_cache(
     room.client().event_cache()?.room(room.room_id()).await.ok()
 }
 
+/// How long a homeserver that refused a request asked to wait: its
+/// `Retry-After` header (`retry_after`), else `retry_after_ms` in its answer
+/// (`body`).
+pub(crate) fn asked_wait(retry_after: Option<&[u8]>, body: &[u8]) -> Option<std::time::Duration> {
+    use matrix_sdk::ruma::{api::error::RetryAfter, exports::http::HeaderValue};
+    let from_header = retry_after
+        .and_then(|value| HeaderValue::from_bytes(value).ok())
+        .and_then(|value| RetryAfter::try_from(&value).ok())
+        .map(|after| match after {
+            RetryAfter::Delay(delay) => delay,
+            RetryAfter::DateTime(when) => when
+                .duration_since(matrix_sdk::ruma::time::SystemTime::now())
+                .unwrap_or_default(),
+        });
+    from_header.or_else(|| {
+        let json: serde_json::Value = from_json_slice(body).unwrap_or_default();
+        json["retry_after_ms"]
+            .as_u64()
+            .map(std::time::Duration::from_millis)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
