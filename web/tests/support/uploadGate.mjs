@@ -98,6 +98,12 @@ export const uploadGate = async (upstream, { uploadLimit } = {}) => {
         }
       );
       request.on('error', () => outgoing.destroy());
+      // A request the client gave up (a browser's long poll whose slot went
+      // to another account) ends at the homeserver too: left open, the sync
+      // gate behind this one kept it on its way, with its old position.
+      outgoing.on('close', () => {
+        if (!outgoing.writableFinished) request.destroy();
+      });
       incoming.pipe(request);
     };
     if (
