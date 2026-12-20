@@ -55,6 +55,20 @@ pub fn data_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// The files under `dir` this process holds open (only Linux lists them;
+/// elsewhere none).
+fn open_under(dir: &std::path::Path) -> Vec<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    std::fs::read_dir("/proc/self/fd")
+        .expect("the process's open files are readable in /proc/self/fd")
+        .map(|fd| fd.expect("an open file of the process"))
+        .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+        .filter(|target| target.starts_with(dir))
+        .collect()
+}
+
 /// Waits until this process holds no file under `dir` open, and fails if it
 /// still does after a few seconds: an account that stopped (logged out, or
 /// its backend shut down and dropped) closes its stores a moment after. Only
@@ -64,17 +78,9 @@ pub async fn assert_closed(dir: &std::path::Path, what: &str) {
         eprintln!("{what}: open files not checked (only on Linux)");
         return;
     }
-    let open = || -> Vec<PathBuf> {
-        std::fs::read_dir("/proc/self/fd")
-            .expect("the process's open files are readable in /proc/self/fd")
-            .map(|fd| fd.expect("an open file of the process"))
-            .filter_map(|fd| std::fs::read_link(fd.path()).ok())
-            .filter(|target| target.starts_with(dir))
-            .collect()
-    };
     let started = std::time::Instant::now();
     loop {
-        let held = open();
+        let held = open_under(dir);
         if held.is_empty() {
             return;
         }
@@ -88,6 +94,26 @@ pub async fn assert_closed(dir: &std::path::Path, what: &str) {
     }
 }
 
+/// Before a backend starts on `dir`: waits, at most 10 seconds and without
+/// failing, until the one that ran on it before has closed its stores. A
+/// backend shut down and dropped closes them a moment after, and one started
+/// on them before finds the old one's lease and fails its first reads ("the
+/// lock couldn't be obtained", 2026-12-19). An app that starts again is a new
+/// process, whose files the old one no longer holds.
+pub async fn wait_closed(dir: &std::path::Path) {
+    let started = std::time::Instant::now();
+    while !open_under(dir).is_empty() {
+        if started.elapsed() >= Duration::from_secs(10) {
+            eprintln!(
+                "{}: still open 10 s after the last backend on it; starting anyway",
+                dir.display()
+            );
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 pub async fn start(dir: &PathBuf) -> Backend {
     start_with_host(dir).await.0
 }
@@ -95,12 +121,14 @@ pub async fn start(dir: &PathBuf) -> Backend {
 /// Starts a backend whose accounts turn idle this long after the last input
 /// in a window (`Host::idle_after`).
 pub async fn start_idle_after(dir: &PathBuf, idle_after: Duration) -> Backend {
+    wait_closed(dir).await;
     let host = Arc::new(DirHost::new(dir, "Dirac test").with_idle_after(idle_after));
     Backend::start(host).await.expect("backend starts")
 }
 
 /// Starts a backend and also returns its host, for handing it files.
 pub async fn start_with_host(dir: &PathBuf) -> (Backend, Arc<DirHost>) {
+    wait_closed(dir).await;
     let host = Arc::new(DirHost::new(dir, "Dirac test"));
     let backend = Backend::start(host.clone()).await.expect("backend starts");
     (backend, host)

@@ -19957,6 +19957,7 @@ async fn an_account_stopped_while_it_restores_stays_stopped() {
     backend.shutdown().await;
 
     // Shut down while the restore is held.
+    support::wait_closed(&dir).await;
     let host = HeldHost::new(&dir, "unread-rules/");
     let backend = Backend::start(host.clone()).await.expect("backend starts");
     tokio::time::timeout(PATIENCE, host.reached())
@@ -19978,6 +19979,7 @@ async fn an_account_stopped_while_it_restores_stays_stopped() {
     drop(backend);
 
     // Removed while the restore is held.
+    support::wait_closed(&dir).await;
     let host = HeldHost::new(&dir, "unread-rules/");
     let backend = Backend::start(host.clone()).await.expect("backend starts");
     tokio::time::timeout(PATIENCE, host.reached())
