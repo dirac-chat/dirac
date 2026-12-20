@@ -1576,6 +1576,13 @@ try {
   const newDirectories = await loginDirectories(second, aliceSlot);
   assert.equal(newDirectories.length, 1, JSON.stringify(newDirectories));
   assert.notEqual(newDirectories[0], aliceDirectories[0]);
+  // The new login's first sync has the room before a message goes into it:
+  // "syncing" says the sync runs, not that its first answer is in, and a
+  // busy homeserver gives it later ("no room", 2026-12-19).
+  const roomsAgain = await open(second, 'rooms', {}, alice);
+  await until(second, roomsAgain, 'the sealed room in the new login', (s) =>
+    s.items.some((r) => r.name === 'Sealed' && r.membership === 'joined')
+  );
   await send(second, sealedId, 'herons on the breakwater', alice);
   await searchUntil(second, alice, [sealedId], 'herons', 'the new login indexing', (found) =>
     found.includes('herons on the breakwater')
