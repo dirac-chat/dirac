@@ -136,6 +136,8 @@ export const syncGate = async (
           return;
         }
       }
+      /** @type {{ pos: string | null, fail: () => void } | undefined} */
+      let entry;
       const request = http.request(
         target,
         {
@@ -172,6 +174,10 @@ export const syncGate = async (
                 // Not an answer to keep a position from.
               }
             }
+            // Answered: no longer on its way. Until its connection closed, a
+            // stall took its old position, while the client went on from the
+            // one this answer gives, which then never failed (2026-12-20).
+            if (entry) inFlight.delete(entry);
             const headers = { ...response.headers, 'content-length': text.length };
             delete headers['transfer-encoding'];
             if (!encryption) delete headers['content-encoding'];
@@ -185,7 +191,7 @@ export const syncGate = async (
         if (!outgoing.writableFinished) request.destroy();
       });
       if (encryption) {
-        const entry = {
+        entry = {
           pos,
           fail: () => {
             inFlight.delete(entry);
@@ -193,8 +199,9 @@ export const syncGate = async (
             if (!outgoing.headersSent) refuse(outgoing);
           },
         };
-        inFlight.add(entry);
-        outgoing.on('close', () => inFlight.delete(entry));
+        const added = entry;
+        inFlight.add(added);
+        outgoing.on('close', () => inFlight.delete(added));
       }
       request.end(body);
     });

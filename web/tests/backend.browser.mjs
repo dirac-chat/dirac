@@ -580,7 +580,10 @@ try {
   ).catch((error) => {
     throw new Error(`${error.message}; ${stalls.refused} requests at the failing position`);
   });
-  assert.ok(stalls.fresh > 0, 'the encryption sync left the failing position');
+  assert.ok(
+    stalls.fresh > 0,
+    `the encryption sync left the failing position (${stalls.refused} requests refused at it)`
+  );
   // Three failed syncs, each one request in a browser, and the one on its
   // way when the position started to fail.
   assert.ok(stalls.refused <= 5, `${stalls.refused} requests at the failing position`);
