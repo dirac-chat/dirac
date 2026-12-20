@@ -218,7 +218,15 @@ impl HostState {
             Some(attached) if attached.number == number => {
                 Ok((attached.connection.clone(), attached.link.clone()))
             }
-            Some(_) => Err("the page that sent this has been replaced".to_owned()),
+            Some(attached) => {
+                tracing::debug!(
+                    label,
+                    connection = number,
+                    current = attached.number,
+                    "a call names a window connection that was replaced"
+                );
+                Err("the page that sent this has been replaced".to_owned())
+            }
             None => Err("this window has not connected".to_owned()),
         }
     }
@@ -240,10 +248,16 @@ impl HostState {
     ) -> Result<Linked, String> {
         let key = matrix_sdk::ruma::TransactionId::new().to_string();
         let mut connections = self.connections.lock().unwrap();
-        if connections
+        if let Some(current) = connections
             .get(label)
-            .is_some_and(|current| current.number >= number)
+            .filter(|current| current.number >= number)
         {
+            tracing::debug!(
+                label,
+                connection = number,
+                current = current.number,
+                "a window's connection came after a newer one and is refused"
+            );
             return Err("the page that sent this has been replaced".to_owned());
         }
         let old = connections.insert(
@@ -260,6 +274,12 @@ impl HostState {
         self.drop_partial(label);
         self.drop_staged(label);
         self.saves.drop_window(label);
+        tracing::debug!(
+            label,
+            connection = number,
+            replaced = old.as_ref().map(|old| old.number),
+            "a window connected"
+        );
         // The window reloaded: what the old page had open goes.
         if let Some(old) = old {
             old.connection.close();
@@ -284,6 +304,13 @@ impl HostState {
 
     fn disconnect(&self, label: &str) {
         let old = self.connections.lock().unwrap().remove(label);
+        if let Some(old) = &old {
+            tracing::debug!(
+                label,
+                connection = old.number,
+                "a window's connection ended"
+            );
+        }
         self.developer_tools.lock().unwrap().remove(label);
         self.drop_partial(label);
         self.drop_staged(label);
@@ -569,6 +596,11 @@ async fn connect<R: Runtime>(
     state: State<'_, HostState>,
 ) -> Result<Linked, String> {
     let number = state.next_connection.fetch_add(1, Ordering::Relaxed);
+    tracing::debug!(
+        label = webview.label(),
+        connection = number,
+        "a window connects"
+    );
     let backend = state.backend().await?;
     let link = Arc::new(link::Link::new());
     let conn = backend.connect(Arc::new({
@@ -771,6 +803,11 @@ fn take_link<R: Runtime>(
     };
     let Some(link) = app.state::<HostState>().link(label, number, key) else {
         // Another page connected since, or none did with that key.
+        tracing::debug!(
+            label,
+            connection = number,
+            "a request for messages names a connection that is gone"
+        );
         responder.respond(answer(409, "\"the connection is gone\"".into()));
         return;
     };
@@ -788,7 +825,13 @@ fn take_link<R: Runtime>(
                 answer(200, json)
             }
             link::Taken::Lost => answer(410, "\"messages were lost\"".into()),
-            link::Taken::Closed => answer(409, "\"the connection is gone\"".into()),
+            link::Taken::Closed => {
+                tracing::debug!(
+                    connection = number,
+                    "a request for messages ends with its connection"
+                );
+                answer(409, "\"the connection is gone\"".into())
+            }
         };
         responder.respond(response);
     });
