@@ -10,6 +10,7 @@ import http from 'node:http';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
 import { watchKeptShown } from './support/keptShown.mjs';
+import { teardown } from './support/teardown.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -74,6 +75,7 @@ const errors = [];
 const consoleLines = [];
 /** @type {ReturnType<typeof keepPresence> | undefined} */
 let friendPresence;
+const down = teardown();
 
 /**
  * Keeps another account's presence at `state` as a client of theirs would:
@@ -585,10 +587,12 @@ try {
       commands: true,
     })
   );
-  await context.close();
+  await down.step('closing the page', () => context.close());
 } finally {
-  friendPresence?.stop();
-  proxy.close();
-  proxy.closeAllConnections();
-  await browser.close();
+  await down.step('stopping the friend', () => friendPresence?.stop());
+  await down.step('closing the proxy', () => {
+    proxy.close();
+    proxy.closeAllConnections();
+  });
+  await down.step('closing the browser', () => browser.close());
 }
