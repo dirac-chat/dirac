@@ -45,6 +45,7 @@ use matrix_sdk::{
         api::{Direction, client::message::get_message_events},
         events::{AnySyncTimelineEvent, AnyTimelineEvent},
         serde::Raw,
+        time::Instant,
     },
     sleep::sleep,
     sync::RoomUpdates,
@@ -1898,6 +1899,18 @@ impl Active {
         room_id: &str,
         event_ids: Vec<String>,
     ) -> Option<HashSet<String>> {
+        self.search_known_redacted_by(room_id, event_ids, None)
+            .await
+    }
+
+    /// As [`Self::search_known_redacted`], asking the index again while it
+    /// answers busy, until `deadline` (`patiently`).
+    pub(crate) async fn search_known_redacted_by(
+        &self,
+        room_id: &str,
+        event_ids: Vec<String>,
+        deadline: Option<Instant>,
+    ) -> Option<HashSet<String>> {
         if event_ids.is_empty() {
             return Some(HashSet::new());
         }
@@ -1905,17 +1918,23 @@ impl Active {
             room_id: room_id.to_owned(),
             event_ids,
         };
-        tombstones(self.search.run(op).await)
+        tombstones(patiently(deadline, || self.search.run(op.clone())).await)
     }
 
     /// Whether what the index knows redacted in `room_id` may be short of
     /// what was: it applied an invalidation of the room, or of everything,
-    /// whose targets were not known one by one. `None` while it cannot say.
-    pub(crate) async fn search_repaired(&self, room_id: &str) -> Option<bool> {
+    /// whose targets were not known one by one. `None` while it cannot say;
+    /// asked again while the index answers busy, until `deadline`
+    /// (`patiently`).
+    pub(crate) async fn search_repaired(
+        &self,
+        room_id: &str,
+        deadline: Option<Instant>,
+    ) -> Option<bool> {
         let op = Op::Invalidated {
             room_id: room_id.to_owned(),
         };
-        match self.search.run(op).await {
+        match patiently(deadline, || self.search.run(op.clone())).await {
             Ok(Reply::Count(count)) => Some(count > 0),
             Err(IndexError::Unavailable(IndexUnavailable::NoStorage)) => Some(false),
             _ => None,
@@ -2402,6 +2421,52 @@ const LEGACY_FRESH: &[u8] = b"dirac.search.fresh";
 /// What the index knows redacted, from its answer: `None` while it cannot
 /// say, whatever the reason, as an index that exists may know more than
 /// the SDK's copies. Only where no index can be kept does none know more.
+/// How long a read that must not hang (a mention's card) waits in all for
+/// an index that answered busy to answer again.
+pub(crate) const INDEX_PATIENCE: Duration = Duration::from_secs(3);
+/// The first wait before a request the index answered busy is made again;
+/// each wait doubles, up to `PATIENT_STEP_MAX`.
+const PATIENT_STEP: Duration = Duration::from_millis(100);
+const PATIENT_STEP_MAX: Duration = Duration::from_millis(800);
+
+/// A request to the index (`attempt`), made again while the index answers
+/// busy (behind on its requests, not broken: it answers again once it
+/// caught up) until `deadline`. The first try is made as without one; the
+/// tries after it end at `deadline`, which then answers busy. Without a
+/// deadline the first answer is the answer. Only the index is asked
+/// again, so nothing reaches the homeserver twice.
+async fn patiently<T, F, Fut>(
+    deadline: Option<Instant>,
+    mut attempt: F,
+) -> std::result::Result<T, IndexError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = std::result::Result<T, IndexError>>,
+{
+    let mut answer = attempt().await;
+    let Some(deadline) = deadline else {
+        return answer;
+    };
+    let mut step = PATIENT_STEP;
+    while matches!(answer, Err(IndexError::Unavailable(IndexUnavailable::Busy))) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        matrix_sdk::sleep::sleep(step.min(left)).await;
+        step = (step * 2).min(PATIENT_STEP_MAX);
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        answer = match matrix_sdk::timeout::timeout(attempt(), left).await {
+            Ok(answer) => answer,
+            Err(_) => break,
+        };
+    }
+    answer
+}
+
 fn tombstones(answer: std::result::Result<Reply, IndexError>) -> Option<HashSet<String>> {
     match answer {
         Ok(Reply::Strings(list)) => Some(list.into_iter().collect()),
@@ -4373,6 +4438,87 @@ fn taken_live(change: &Change, ts: Option<u64>, picked: bool, cutoff: u64) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn busy<T>() -> std::result::Result<T, IndexError> {
+        Err(IndexError::Unavailable(IndexUnavailable::Busy))
+    }
+
+    /// A card's read asks a busy index again and gets its answer once it
+    /// caught up.
+    #[tokio::test]
+    async fn a_moment_of_a_busy_index_still_gets_the_answer() {
+        let tries = std::cell::Cell::new(0);
+        let deadline = Instant::now() + INDEX_PATIENCE;
+        let answer = patiently(Some(deadline), || {
+            tries.set(tries.get() + 1);
+            let n = tries.get();
+            async move { if n < 3 { busy() } else { Ok(7) } }
+        })
+        .await;
+        assert!(matches!(answer, Ok(7)));
+        assert_eq!(tries.get(), 3);
+    }
+
+    /// An index that stays busy is answered busy at the deadline, also
+    /// when a try made again does not answer at all.
+    #[tokio::test]
+    async fn a_busy_index_is_waited_for_no_longer_than_the_deadline() {
+        let started = Instant::now();
+        let answer: std::result::Result<u32, _> =
+            patiently(Some(started + Duration::from_millis(400)), || async {
+                busy()
+            })
+            .await;
+        assert!(matches!(
+            answer,
+            Err(IndexError::Unavailable(IndexUnavailable::Busy))
+        ));
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(350), "{waited:?}");
+        assert!(waited < Duration::from_millis(1500), "{waited:?}");
+
+        let tries = std::cell::Cell::new(0);
+        let started = Instant::now();
+        let answer: std::result::Result<u32, _> =
+            patiently(Some(started + Duration::from_millis(400)), || {
+                tries.set(tries.get() + 1);
+                let first = tries.get() == 1;
+                async move {
+                    if first {
+                        busy()
+                    } else {
+                        std::future::pending().await
+                    }
+                }
+            })
+            .await;
+        assert!(matches!(
+            answer,
+            Err(IndexError::Unavailable(IndexUnavailable::Busy))
+        ));
+        assert!(started.elapsed() < Duration::from_millis(1500));
+    }
+
+    /// Only busy is asked again, and nothing is without a deadline.
+    #[tokio::test]
+    async fn only_a_busy_index_with_a_deadline_is_asked_again() {
+        let tries = std::cell::Cell::new(0);
+        let answer: std::result::Result<u32, _> = patiently(None, || {
+            tries.set(tries.get() + 1);
+            async { busy() }
+        })
+        .await;
+        assert!(answer.is_err());
+        assert_eq!(tries.get(), 1);
+        let answer: std::result::Result<u32, _> =
+            patiently(Some(Instant::now() + INDEX_PATIENCE), || {
+                tries.set(tries.get() + 1);
+                async { Err(IndexError::Failed("broken".to_owned())) }
+            })
+            .await;
+        assert!(matches!(answer, Err(IndexError::Failed(_))));
+        assert_eq!(tries.get(), 2);
+    }
 
     #[test]
     fn what_was_sent_before_the_device_existed_is_history() {
@@ -7154,7 +7300,7 @@ mod tests {
         // not this device's copy, as the invalidation's deletions are not
         // known one by one.
         let deadline = tokio::time::Instant::now() + LONG;
-        while active.search_repaired(HALL).await != Some(true) {
+        while active.search_repaired(HALL, None).await != Some(true) {
             assert!(tokio::time::Instant::now() < deadline, "not invalidated");
             sleep(Duration::from_millis(25)).await;
         }

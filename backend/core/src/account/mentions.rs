@@ -582,10 +582,19 @@ impl Active {
         // redacted there one by one: the card is read from the homeserver,
         // not from this device's copies. While it cannot say, and while an
         // edit could not be checked, the card is not shown.
-        let Some(fresh) = self.search_repaired(room.room_id().as_str()).await else {
+        // A busy index is asked again for a moment, never past
+        // `INDEX_PATIENCE` in all: the card's read does not hang, and what
+        // was read from the homeserver is not read again for it.
+        let deadline = Some(matrix_sdk::ruma::time::Instant::now() + super::search::INDEX_PATIENCE);
+        let Some(fresh) = self
+            .search_repaired(room.room_id().as_str(), deadline)
+            .await
+        else {
             return Ok(withheld(stamp));
         };
-        let (event, raw, shown, checked) = self.with_latest_edit(&room, &id, fresh).await?;
+        let (event, raw, shown, checked) = self
+            .with_latest_edit_by(&room, &id, fresh, deadline)
+            .await?;
         if !checked {
             return Ok(withheld(stamp));
         }
@@ -593,7 +602,7 @@ impl Active {
         // then it is no mention; and while the index cannot say, it is not
         // shown.
         match self
-            .search_known_redacted(room.room_id().as_str(), vec![id.to_string()])
+            .search_known_redacted_by(room.room_id().as_str(), vec![id.to_string()], deadline)
             .await
         {
             None => return Ok(withheld(stamp)),

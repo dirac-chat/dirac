@@ -4061,16 +4061,30 @@ impl Active {
         id: &EventId,
         fresh: bool,
     ) -> Result<(TimelineEvent, Value, Option<Value>, bool)> {
-        let (event, raw, shown, checked, _) = self.with_edits(room, id, fresh).await?;
+        self.with_latest_edit_by(room, id, fresh, None).await
+    }
+
+    /// As [`Self::with_latest_edit`], asking the search index again while
+    /// it answers busy, until `deadline`: what was read from the homeserver
+    /// is not read again for it.
+    pub(super) async fn with_latest_edit_by(
+        &self,
+        room: &matrix_sdk::Room,
+        id: &EventId,
+        fresh: bool,
+        deadline: Option<matrix_sdk::ruma::time::Instant>,
+    ) -> Result<(TimelineEvent, Value, Option<Value>, bool)> {
+        let (event, raw, shown, checked, _) = self.with_edits(room, id, fresh, deadline).await?;
         Ok((event, raw, shown, checked))
     }
 
-    /// As [`Self::with_latest_edit`], and the edits known here.
+    /// As [`Self::with_latest_edit_by`], and the edits known here.
     async fn with_edits(
         &self,
         room: &matrix_sdk::Room,
         id: &EventId,
         fresh: bool,
+        deadline: Option<matrix_sdk::ruma::time::Instant>,
     ) -> Result<(TimelineEvent, Value, Option<Value>, bool, Vec<KnownEdit>)> {
         let cache = if fresh {
             None
@@ -4141,7 +4155,7 @@ impl Active {
             .filter_map(|copy| copy["event_id"].as_str().map(str::to_owned))
             .collect();
         let checked = match self
-            .search_known_redacted(room.room_id().as_str(), edit_ids)
+            .search_known_redacted_by(room.room_id().as_str(), edit_ids, deadline)
             .await
         {
             Some(redacted) => {
@@ -4174,7 +4188,7 @@ impl Active {
     pub(super) async fn one_event_item(&self, params: EventParams) -> Result<EventItem> {
         let room = self.room(&params.room_id)?;
         let id = event_id(&params.event_id)?;
-        let (event, raw, shown, _, edits) = self.with_edits(&room, &id, params.fresh).await?;
+        let (event, raw, shown, _, edits) = self.with_edits(&room, &id, params.fresh, None).await?;
         // Nothing of a user the account ignores: their message cannot be
         // loaded, as the homeserver no longer gives it (a pinned message, a
         // quote in a search result).
