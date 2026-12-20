@@ -77,6 +77,20 @@ const pushWithoutNotifier = process.env.ANDROID_TEST_PUSH_NO_NOTIFIER === '1';
 const pushOnly = process.env.ANDROID_TEST_PUSH_ONLY === '1';
 // Sign in, then only the videos of link previews (checkPreviewVideos).
 const previewVideosOnly = process.env.ANDROID_TEST_PREVIEW_VIDEOS_ONLY === '1';
+// ANDROID_TEST_PART runs one part of the suite, on a device and with accounts of
+// its own, so that the parts of one server run at once on several emulators:
+// 'starts' (the app's starts in each theme), 'navfiles' (Back, background
+// sync, search, insets, files, shares, and the refused share on a cold
+// start), 'presence' (presence and the member list), 'mediarest'
+// (notifications, media, uploads and saving, recovery, settings, calls, Add
+// Account) and 'videos' (the preview videos). Unset: the whole suite in one
+// run, as before.
+const part = process.env.ANDROID_TEST_PART ?? '';
+if (part && !['starts', 'navfiles', 'presence', 'mediarest', 'videos'].includes(part)) {
+  throw new Error(`ANDROID_TEST_PART: no part ${part}`);
+}
+/** @param {string} name */
+const doing = (name) => !part || part === name;
 if ((pushWake || pushWithoutNotifier || pushOnly) && !pushGateway) {
   throw new Error('The Android push wake tests require the gateway and capture URLs');
 }
@@ -285,7 +299,7 @@ const cleanDevice = async () => {
 });
 // The first frames of a start in each theme (support/androidStart.mjs). The
 // app goes on running with no theme chosen and the system's light.
-if (!callPermissionsOnly && !previewVideosOnly) {
+if (!callPermissionsOnly && !previewVideosOnly && doing('starts')) {
   await checkAndroidStarts({ adb, android, serial, pkg, shots });
 }
 const { phone, page } = await (async () => {
@@ -1261,6 +1275,8 @@ const checkClosedAppPush = async (webPage) => {
 };
 
 const run = async () => {
+  // The starts run before the page is driven at all (checkAndroidStarts).
+  if (part === 'starts') return;
   // The UI comes from Tauri's own origin, with no service worker.
   const href = await page.evaluate(() => window.location.href);
   assert.ok(href.startsWith(origin), `loaded from ${href}`);
@@ -1268,76 +1284,79 @@ const run = async () => {
   // Let the login page attach before the suite takes over its connection.
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
 
-  if (tlsStep) {
-    // Android's own verifier decides, with what the device trusts: the
-    // authority in the user store makes one certificate good, and nothing
-    // makes the self-signed one good. The login screen opens only for
-    // homeservers the app's config.json allows.
-    const shown = await page.evaluate(
-      async (addresses) => {
-        const config = await fetch('config.json').then((answer) => answer.json());
-        return addresses.every(
-          (address) =>
-            config.allowCustomHomeservers || (config.homeserverList ?? []).includes(address)
+  // The https and cleartext steps, once per server: in the part 'navfiles'.
+  if (doing('navfiles')) {
+    if (tlsStep) {
+      // Android's own verifier decides, with what the device trusts: the
+      // authority in the user store makes one certificate good, and nothing
+      // makes the self-signed one good. The login screen opens only for
+      // homeservers the app's config.json allows.
+      const shown = await page.evaluate(
+        async (addresses) => {
+          const config = await fetch('config.json').then((answer) => answer.json());
+          return addresses.every(
+            (address) =>
+              config.allowCustomHomeservers || (config.homeserverList ?? []).includes(address)
+          );
+        },
+        [trustedTls, untrustedTls]
+      );
+      if (shown) {
+        // The screen says why it does not go on, and the app keeps running.
+        await openLogin(untrustedTls);
+        await page.getByText("The homeserver's certificate was refused").waitFor(PATIENCE);
+        await shot('0-certificate-refused');
+        assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
+        // The form shows once the homeserver was found, over TLS throughout:
+        // the address's well-known names itself. Its certificate comes from
+        // the authority this suite installed as a user's (decided: the app
+        // trusts authorities the user or a device administrator installed),
+        // so this fails if a change of the verifier or of the network
+        // security configuration stops trusting them.
+        await openLogin(trustedTls);
+        await page.waitForFunction(
+          () =>
+            document.querySelector('input[name="usernameInput"]') &&
+            !document.body.innerText.includes('Looking for homeserver') &&
+            !document.querySelector('[aria-label="Looking for homeserver"]') &&
+            !document.body.innerText.includes('certificate was refused'),
+          null,
+          PATIENCE
         );
-      },
-      [trustedTls, untrustedTls]
-    );
-    if (shown) {
-      // The screen says why it does not go on, and the app keeps running.
-      await openLogin(untrustedTls);
-      await page.getByText("The homeserver's certificate was refused").waitFor(PATIENCE);
-      await shot('0-certificate-refused');
-      assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
-      // The form shows once the homeserver was found, over TLS throughout:
-      // the address's well-known names itself. Its certificate comes from
-      // the authority this suite installed as a user's (decided: the app
-      // trusts authorities the user or a device administrator installed),
-      // so this fails if a change of the verifier or of the network
-      // security configuration stops trusting them.
-      await openLogin(trustedTls);
-      await page.waitForFunction(
-        () =>
-          document.querySelector('input[name="usernameInput"]') &&
-          !document.body.innerText.includes('Looking for homeserver') &&
-          !document.querySelector('[aria-label="Looking for homeserver"]') &&
-          !document.body.innerText.includes('certificate was refused'),
-        null,
-        PATIENCE
-      );
-      console.log(
-        `https: ${trustedTls} trusted (user-installed authority), ${untrustedTls} refused on the login screen`
-      );
+        console.log(
+          `https: ${trustedTls} trusted (user-installed authority), ${untrustedTls} refused on the login screen`
+        );
+      } else {
+        const trusted = await discoverInApp(trustedTls);
+        assert.deepEqual(
+          trusted,
+          { ok: true, baseUrl: `${trustedTls}/` },
+          `a homeserver whose certificate comes from a user-installed authority must work: ${JSON.stringify(
+            trusted
+          )}`
+        );
+        const refused = await discoverInApp(untrustedTls);
+        assert.equal(refused.error?.code, 'certificate', JSON.stringify(refused));
+        assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
+        console.log(
+          `https: ${trustedTls} trusted, ${untrustedTls} refused; note: the login screen part needs both addresses in config.json's homeserverList`
+        );
+      }
     } else {
-      const trusted = await discoverInApp(trustedTls);
-      assert.deepEqual(
-        trusted,
-        { ok: true, baseUrl: `${trustedTls}/` },
-        `a homeserver whose certificate comes from a user-installed authority must work: ${JSON.stringify(
-          trusted
-        )}`
-      );
-      const refused = await discoverInApp(untrustedTls);
-      assert.equal(refused.error?.code, 'certificate', JSON.stringify(refused));
-      assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
       console.log(
-        `https: ${trustedTls} trusted, ${untrustedTls} refused; note: the login screen part needs both addresses in config.json's homeserverList`
+        'note: ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set; the https step was skipped'
       );
     }
-  } else {
-    console.log(
-      'note: ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set; the https step was skipped'
-    );
-  }
 
-  // Cleartext reaches this device only, as when the WebView made these
-  // requests: an http homeserver anywhere else is refused before anything is
-  // sent (a documentation address, so nothing could answer anyway), while
-  // the whole suite runs over http to the loopback address.
-  const offDevice = await discoverInApp('http://192.0.2.10:8008');
-  assert.equal(offDevice.error?.code, 'insecure', JSON.stringify(offDevice));
-  assert.equal(offDevice.error?.message, 'This server does not use a secure connection.');
-  console.log(`http: refused off the device, used on it (${homeserver})`);
+    // Cleartext reaches this device only, as when the WebView made these
+    // requests: an http homeserver anywhere else is refused before anything is
+    // sent (a documentation address, so nothing could answer anyway), while
+    // the whole suite runs over http to the loopback address.
+    const offDevice = await discoverInApp('http://192.0.2.10:8008');
+    assert.equal(offDevice.error?.code, 'insecure', JSON.stringify(offDevice));
+    assert.equal(offDevice.error?.message, 'This server does not use a secure connection.');
+    console.log(`http: refused off the device, used on it (${homeserver})`);
+  }
 
   // The packaged test config allows only the rig's homeservers. Add the
   // ephemeral proxy to that list for this WebView session.
@@ -1406,7 +1425,7 @@ const run = async () => {
   await page.getByRole('button', { name: 'Always', exact: true }).click();
   await prompt.waitFor({ ...PATIENCE, state: 'hidden' });
 
-  if (previewVideosOnly) {
+  if (previewVideosOnly || part === 'videos') {
     await row.click(PATIENCE);
     await page.getByTestId('timeline').getByText('morning from the other side').waitFor(PATIENCE);
     await checkPreviewVideos();
@@ -1424,12 +1443,7 @@ const run = async () => {
   await phone.shell('settings put system user_rotation 0');
   await page.waitForFunction(() => window.innerWidth < window.innerHeight, undefined, PATIENCE);
 
-  // Back goes back in the app while there is somewhere to go back to, as
-  // from a room to the room list. On the room list it leaves the app, which
-  // stays in the background as after Home: signing in left none of the
-  // sign-in pages in the history, where Back used to land and be sent
-  // straight back to the room list. Opened again, the app shows the room
-  // list as it was, still signed in.
+  // What the parts after sign-in share.
   const inFront = async () =>
     (await phone.shell('dumpsys activity activities'))
       .toString()
@@ -1437,30 +1451,7 @@ const run = async () => {
       .some((line) => /ResumedActivity/.test(line) && line.includes(`${pkg}/`));
   const running = async () => (await phone.shell(`pidof ${pkg}`)).toString().trim();
   const appProcess = await running();
-  await row.click();
   const message = page.getByTestId('timeline').getByText('morning from the other side');
-  await message.waitFor(PATIENCE);
-  await message.scrollIntoViewIfNeeded(PATIENCE);
-  // Send a stationary hold through Android's input dispatcher. The
-  // landscape test below exercises the drawer's insets separately.
-  const target = await message.boundingBox();
-  assert.ok(target, 'the message has a screen position');
-  const ratio = await page.evaluate(() => window.devicePixelRatio);
-  const x = Math.round((target.x + target.width / 2) * ratio);
-  const y = Math.round((target.y + target.height / 2) * ratio);
-  await phone.shell(`input touchscreen swipe ${x} ${y} ${x} ${y} 750`);
-  const heldDrawer = page.locator('[data-vaul-drawer][data-state="open"]');
-  await heldDrawer.waitFor(PATIENCE);
-  await phone.shell('input keyevent 4');
-  await heldDrawer.waitFor({ ...PATIENCE, state: 'hidden' });
-  await message.waitFor(PATIENCE);
-  console.log('native long press: message actions opened and closed');
-  // With the keyboard up, Back would only close the keyboard.
-  await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
-  await eventually(
-    async () => !/mInputShown=true/.test((await phone.shell('dumpsys input_method')).toString()),
-    { timeout: 15_000 }
-  );
   // Back by the edge swipe where the emulator navigates by gestures, which
   // goes through the predictive back callbacks; by the Back key otherwise.
   const gestures =
@@ -1477,10 +1468,6 @@ const run = async () => {
         )
       : phone.shell('input keyevent 4');
   console.log(`Back by ${gestures ? 'gesture' : 'key'}`);
-  await back();
-  await page.getByTestId('timeline').waitFor({ ...PATIENCE, state: 'detached' });
-  await row.waitFor(PATIENCE);
-  assert.ok(await inFront(), 'Back from a room left the app');
   const reopen = async () => {
     await phone.shell(
       `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/.MainActivity`
@@ -1488,2000 +1475,2122 @@ const run = async () => {
     await eventually(inFront, { timeout: 15_000 });
     assert.equal(await running(), appProcess, 'leaving the app ended it');
   };
-  const navScrim = page.getByRole('button', { name: 'Close navigation' });
   const composer = page.locator('[data-editable-name="RoomInput"]');
-
-  assert.equal(await page.evaluate(() => window.history.state?.idx), 0);
-  await back();
-  await eventually(async () => !(await inFront()), { timeout: 5_000 });
-  await reopen();
-
-  // The header opens the list without changing the route. System Back
-  // leaves in one gesture even though the room entry has a predecessor.
-  await row.click();
-  const backTimeline = page.getByTestId('timeline');
-  await backTimeline.getByText('morning from the other side').waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
-  await navScrim.waitFor(PATIENCE);
-  assert.ok(await navScrim.isEnabled());
-  assert.ok((await page.evaluate(() => window.history.state?.idx)) > 0);
-  await back();
-  await eventually(async () => !(await inFront()), { timeout: 5_000 });
-  await reopen();
-  await navScrim.click();
-
-  // A room restored as the first entry still has a visible timeline.
-  // Its list can open without navigating away or unmounting the draft.
-  const roomUrl = page.url();
-  await page.evaluate(() => window.history.replaceState({ ...window.history.state, idx: 0 }, ''));
-  await page.reload();
-  await backTimeline.getByText('morning from the other side').waitFor(PATIENCE);
-  assert.equal(await page.evaluate(() => window.history.state?.idx), 0);
-  const draft = 'unsent through Android Back';
   const keyboardShown = async () =>
     /mInputShown=true/.test((await phone.shell('dumpsys input_method')).toString());
-  const composerEdges = () =>
-    composer.evaluate((editor) => {
-      // The app's first element with a box of its own: what only groups the
-      // app under a banner has none.
-      let first = document.getElementById('root').firstElementChild;
-      while (getComputedStyle(first).display === 'contents') first = first.firstElementChild;
-      const { bottom } = first.getBoundingClientRect();
-      // The phone's page reaches under the navigation bar and pads itself
-      // clear of it.
-      const page = document.querySelector('[data-testid="client-content"]');
-      const inset = page ? parseFloat(getComputedStyle(page).paddingBottom) : 0;
-      return {
-        bottom,
-        height: window.innerHeight,
-        gap: bottom - inset - editor.getBoundingClientRect().bottom,
-      };
-    });
-  const beforeKeyboard = await composerEdges();
-  await composer.click();
-  await composer.fill(draft);
-  await eventually(keyboardShown, { timeout: 15_000 });
-  await eventually(async () => {
-    const { bottom, height: viewHeight, gap } = await composerEdges();
-    return (
-      viewHeight < beforeKeyboard.height &&
-      Math.abs(bottom - viewHeight) < 2 &&
-      Math.abs(gap - beforeKeyboard.gap) < 3
-    );
-  }, PATIENCE);
-  await phone.shell('input keyevent 4');
-  await eventually(async () => !(await keyboardShown()), { timeout: 15_000 });
-  assert.equal(page.url(), roomUrl, 'first Back changed the room with the keyboard open');
-  assert.ok(await navScrim.isDisabled(), 'first Back opened the list with the keyboard open');
-  await composer.getByText(draft).waitFor(PATIENCE);
-  await back();
-  await eventually(() => navScrim.isEnabled(), PATIENCE);
-  assert.ok(await inFront(), 'Back from the restored room left the app');
-  assert.equal(page.url(), roomUrl);
-  await row.click();
-  await composer.getByText(draft).waitFor(PATIENCE);
+  const picker = page.getByText('Share', { exact: true }).first();
+  const timeline = page.getByTestId('timeline');
+  // The refused share on a cold start ends the page: it runs last, with the
+  // copy the part 'navfiles' leaves in the app's cache.
+  let coldRefusal = async () => {};
 
-  // A stray non-router entry on the list also leaves in one gesture.
-  await showRoomList();
-  await page.evaluate(() => window.history.pushState(null, '', window.location.href));
-  const leftAt = Date.now();
-  await back();
-  await eventually(async () => !(await inFront()), { timeout: 5_000 });
-  assert.equal(await running(), appProcess, 'leaving the app ended it');
-
-  // Watch the native backend's requests. The page can be frozen in the
-  // background and therefore cannot be used to tell if the backend synced.
-  // Leave the next poll open deliberately and watch the app cancel it.
-  proxy.holdSync(true);
-  await friend.send(talk, 'wake the background sync');
-  await eventually(() => proxy.heldSyncCount() > 0, { timeout: 20_000 });
-  // A poll that gets no answer is given up when its answer is due, and
-  // another goes at once: syncing has stopped only once none is open and
-  // none came for a while.
-  const stoppedAt = await eventually(
-    () => {
-      const { came, ended } = proxy.heldSyncTimes();
-      return proxy.heldSyncCount() === 0 && Date.now() - Math.max(came, ended) >= 3_000
-        ? ended
-        : undefined;
-    },
-    { timeout: 45_000 }
-  );
-  const held = proxy
-    .heldSyncTimes()
-    .log.map(({ came, ended }) => `${came - leftAt}-${ended === undefined ? '?' : ended - leftAt}`);
-  console.log(`background sync: held polls, ms after leaving: ${held.join(' ')}`);
-  assert.ok(
-    stoppedAt - leftAt >= 27_000,
-    `the app stopped syncing before the grace period (${stoppedAt - leftAt} ms after it left)`
-  );
-  proxy.holdSync(false);
-  const polls = proxy.syncCount();
-  const quietUntil = Date.now() + 2_000;
-  await eventually(
-    () => {
-      assert.equal(proxy.syncCount(), polls, 'sync restarted while the app was still hidden');
-      return Date.now() >= quietUntil;
-    },
-    { timeout: 5_000 }
-  );
-  const backgroundText = 'received when the app returns to the foreground';
-  await friend.send(talk, backgroundText);
-
-  await reopen();
-  await row.waitFor(PATIENCE);
-  await eventually(() => proxy.syncCount() > polls, PATIENCE);
-  await row.click();
-  await page.getByTestId('timeline').getByText(backgroundText).waitFor(PATIENCE);
-  await showRoomList();
-  await shot('1-room-list-again');
-
-  // Search, open a result far down, and go back by the system's Back: the
-  // same search at the same place, its rows on screen in every frame.
-  const logbook = await me.createRoom({ name: 'Logbook', preset: 'public_chat' });
-  for (let i = 1; i <= 70; i += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    await me.send(logbook, `Dropped anchor at mooring ${i}`);
-  }
-  await page.evaluate(() => {
-    window.location.hash = '#/home/search/?term=anchor';
-  });
-  const searchRows = page.getByTestId('search-result');
-  await eventually(
-    async () => {
-      if ((await searchRows.filter({ hasText: 'Dropped anchor' }).count()) > 0) return true;
-      await page
-        .locator('input[name="searchInput"]')
-        .press('Enter')
-        .catch(() => {});
-      await page.waitForTimeout(2_000);
-      return false;
-    },
-    { timeout: 120_000 }
-  );
-  const searchScroller = () =>
-    page.evaluate(() => {
-      const first = document.querySelector('[data-testid="search-result-group"]');
-      let scroller = first?.parentElement ?? null;
-      while (
-        scroller &&
-        !(
-          scroller.scrollHeight > scroller.clientHeight + 1 &&
-          ['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)
-        )
-      ) {
-        scroller = scroller.parentElement;
-      }
-      return scroller ? Math.round(scroller.scrollTop) : -1;
-    });
-  const rowsInView = () =>
-    page.evaluate(() =>
-      [...document.querySelectorAll('[data-testid="search-result"]')]
-        .filter((row) => {
-          const box = row.getBoundingClientRect();
-          return box.bottom > 0 && box.top < window.innerHeight;
-        })
-        .map((row) => row.getAttribute('data-event-id'))
-    );
-  for (let i = 0; i < 8; i += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    await searchRows.last().scrollIntoViewIfNeeded();
-    // eslint-disable-next-line no-await-in-loop
-    await page.waitForTimeout(1_200);
-  }
-  const farId = await searchRows.evaluateAll((rows) =>
-    rows.map((row) => row.getAttribute('data-event-id')).at(-3)
-  );
-  const farRow = page.locator(`[data-testid="search-result"][data-event-id="${farId}"]`);
-  await farRow.scrollIntoViewIfNeeded();
-  await page.waitForTimeout(600);
-  const placeBefore = await searchScroller();
-  assert.ok(placeBefore > 500, `the result is not far down: ${placeBefore}`);
-  const rowBefore = Math.round((await farRow.boundingBox())?.y ?? -1);
-  // Pressed where it is: a click by the driver would scroll it first.
-  await farRow.evaluate((element) =>
-    [...element.querySelectorAll('button')]
-      .find((button) => button.innerText.trim() === 'Open')
-      ?.click()
-  );
-  await page.getByTestId('room-title').getByText('Logbook').waitFor(PATIENCE);
-  await page.evaluate(() => {
-    const frames = [];
-    const w = /** @type {any} */ (window);
-    w.searchFrames = frames;
-    const sample = () => {
-      if (document.querySelector('input[name="searchInput"]')) {
-        frames.push(document.querySelectorAll('[data-testid="search-result"]').length);
-      }
-      if (frames.length < 60) requestAnimationFrame(sample);
-    };
-    requestAnimationFrame(sample);
-  });
-  await back();
-  await page.locator('input[name="searchInput"]').waitFor(PATIENCE);
-  await page.waitForTimeout(2_000);
-  const searchFrames = await page.evaluate(() => /** @type {any} */ (window).searchFrames);
-  const placeAfter = await searchScroller();
-  assert.ok(await inFront(), 'Back from a search result left the app');
-  assert.deepEqual(
-    searchFrames.filter((rows) => rows === 0),
-    [],
-    `frames without results after Back: ${JSON.stringify(searchFrames)}`
-  );
-  assert.ok(
-    (await rowsInView()).includes(farId),
-    `the opened result is not on screen after Back: list at ${await searchScroller()}, was ${placeBefore}; ${
-      (await rowsInView()).length
-    } rows on screen`
-  );
-  const rowAfter = Math.round((await farRow.boundingBox())?.y ?? -1);
-  assert.ok(
-    Math.abs(rowAfter - rowBefore) < 4,
-    `the opened result came back at ${rowAfter} px, left at ${rowBefore} (list at ${placeAfter}, was ${placeBefore})`
-  );
-  const searchFocused = await page.evaluate(
-    () => document.activeElement === document.querySelector('input[name="searchInput"]')
-  );
-  assert.ok(!searchFocused, 'Back from a search result focused the search box');
-  assert.ok(!(await keyboardShown()), 'Back from a search result opened the keyboard');
-  console.log(`search: Back from a result returned to the same place (${placeAfter} px)`);
-  await showRoomList();
-
-  // In both orientations the app keeps clear of the status bar, the
-  // navigation bar and the camera cutout that Android reports to it, also
-  // after a reload. Landscape used to have the status bar and the cutout
-  // over the app: the WebView's own safe-area insets follow the cutout alone.
-  const edges = () =>
-    page.evaluate(() => {
-      const sides = ['top', 'right', 'bottom', 'left'];
-      const root = getComputedStyle(document.documentElement);
-      const reported = Object.fromEntries(
-        sides.map((side) => [side, parseFloat(root.getPropertyValue(`--android-inset-${side}`))])
-      );
-      const probe = document.createElement('div');
-      probe.style.cssText =
-        'position:fixed;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)';
-      document.body.append(probe);
-      const padding = getComputedStyle(probe);
-      const env = {
-        top: parseFloat(padding.paddingTop),
-        right: parseFloat(padding.paddingRight),
-        bottom: parseFloat(padding.paddingBottom),
-        left: parseFloat(padding.paddingLeft),
-      };
-      probe.remove();
-      // What the app draws its content in. On a phone the layers reach
-      // under the bars and pad themselves clear of them: the rail's padding
-      // box gives the top, the bottom and the left, the page's the right.
-      let first = document.getElementById('root').firstElementChild;
-      while (getComputedStyle(first).display === 'contents') first = first.firstElementChild;
-      const whole = first.getBoundingClientRect();
-      const rail = document.querySelector('[data-testid="client-rail"]');
-      const page = document.querySelector('[data-testid="client-content"]');
-      let app = { top: whole.top, bottom: whole.bottom, left: whole.left, right: whole.right };
-      if (rail && page) {
-        const box = rail.getBoundingClientRect();
-        const pad = getComputedStyle(rail);
-        app = {
-          top: box.top + parseFloat(pad.paddingTop),
-          bottom: box.bottom - parseFloat(pad.paddingBottom),
-          left: box.left + parseFloat(pad.paddingLeft),
-          right: whole.right - parseFloat(getComputedStyle(page).paddingRight),
-        };
-      }
-      const header = Array.from(document.querySelectorAll('header')).find(
-        (element) => element.getBoundingClientRect().height > 0
-      );
-      return {
-        width: window.innerWidth,
-        height: window.innerHeight,
-        reported,
-        env,
-        app: { top: app.top, right: app.right, bottom: app.bottom, left: app.left },
-        header: header && header.getBoundingClientRect().top,
-      };
-    });
-  const keepsClear = async (name, landscape) => {
-    const seen = await edges();
-    console.log(`edges ${name}: ${JSON.stringify(seen)}`);
-    assert.equal(seen.width > seen.height, landscape, name);
-    ['top', 'right', 'bottom', 'left'].forEach((side) =>
-      assert.ok(Number.isFinite(seen.reported[side]), `${name}: no ${side} inset reported`)
-    );
-    // The status bar is reported in both orientations.
-    assert.ok(seen.reported.top > 0, name);
-    const gap = {
-      top: seen.app.top,
-      right: seen.width - seen.app.right,
-      bottom: seen.height - seen.app.bottom,
-      left: seen.app.left,
-    };
-    ['top', 'right', 'bottom', 'left'].forEach((side) => {
-      const expected = Math.max(seen.reported[side], seen.env[side]);
-      assert.ok(
-        Math.abs(gap[side] - expected) < 1,
-        `${name}: ${side}: ${gap[side]} vs ${expected}`
-      );
-    });
-    assert.ok(seen.header >= gap.top - 0.5, `${name}: the header is under the status bar`);
-    if (shots) writeFileSync(join(shots, `2-${name}.png`), await phone.screenshot());
-    return seen;
-  };
-  const turn = async (rotation, settled) => {
-    await phone.shell('settings put system accelerometer_rotation 0');
-    await phone.shell(`settings put system user_rotation ${rotation}`);
+  if (doing('navfiles')) {
+    // Back goes back in the app while there is somewhere to go back to, as
+    // from a room to the room list. On the room list it leaves the app, which
+    // stays in the background as after Home: signing in left none of the
+    // sign-in pages in the history, where Back used to land and be sent
+    // straight back to the room list. Opened again, the app shows the room
+    // list as it was, still signed in.
+    await row.click();
+    await message.waitFor(PATIENCE);
+    await message.scrollIntoViewIfNeeded(PATIENCE);
+    // Send a stationary hold through Android's input dispatcher. The
+    // landscape test below exercises the drawer's insets separately.
+    const target = await message.boundingBox();
+    assert.ok(target, 'the message has a screen position');
+    const ratio = await page.evaluate(() => window.devicePixelRatio);
+    const x = Math.round((target.x + target.width / 2) * ratio);
+    const y = Math.round((target.y + target.height / 2) * ratio);
+    await phone.shell(`input touchscreen swipe ${x} ${y} ${x} ${y} 750`);
+    const heldDrawer = page.locator('[data-vaul-drawer][data-state="open"]');
+    await heldDrawer.waitFor(PATIENCE);
+    await phone.shell('input keyevent 4');
+    await heldDrawer.waitFor({ ...PATIENCE, state: 'hidden' });
+    await message.waitFor(PATIENCE);
+    console.log('native long press: message actions opened and closed');
+    // With the keyboard up, Back would only close the keyboard.
+    await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
     await eventually(
-      async () => {
-        const seen = await edges();
-        return seen.width > seen.height === (rotation !== 0) && settled(seen.reported);
-      },
+      async () => !/mInputShown=true/.test((await phone.shell('dumpsys input_method')).toString()),
       { timeout: 15_000 }
     );
-  };
-  const portraitInsets = (reported) =>
-    reported.left === 0 && reported.right === 0 && reported.top > 0;
-  await turn(0, portraitInsets);
-  await keepsClear('portrait', false);
-  await turn(1, (reported) => reported.left + reported.right > 0);
-  const landscape = await keepsClear('landscape', true);
-  assert.ok(landscape.width > 750, 'Find Rooms needs the wide layout for this check');
-  const listUrl = page.url();
-  await page.getByTestId('find-room-bar').click(PATIENCE);
-  const findRooms = page.getByPlaceholder('Search in Room, DM, and Space names');
-  // Tap the search field and wait for the IME to open. The first Back
-  // dismisses the keyboard, and the next Back dismisses Find Rooms.
-  await findRooms.click(PATIENCE);
-  await eventually(keyboardShown, { timeout: 15_000 });
-  await phone.shell('input keyevent 4');
-  await eventually(async () => !(await keyboardShown()), { timeout: 15_000 });
-  await findRooms.waitFor(PATIENCE);
-  await phone.shell('input keyevent 4');
-  await findRooms.waitFor({ ...PATIENCE, state: 'detached' });
-  assert.ok(await inFront(), 'Back from wide Find Rooms left the app');
-  assert.equal(page.url(), listUrl, 'Back from wide Find Rooms changed the route');
-  await turn(
-    3,
-    (reported) =>
-      reported.left === landscape.reported.right && reported.right === landscape.reported.left
-  );
-  await keepsClear('landscape-reversed', true);
+    await back();
+    await page.getByTestId('timeline').waitFor({ ...PATIENCE, state: 'detached' });
+    await row.waitFor(PATIENCE);
+    assert.ok(await inFront(), 'Back from a room left the app');
+    const navScrim = page.getByRole('button', { name: 'Close navigation' });
 
-  // The insets are ready even on the first frame with the app header in a
-  // fresh document, before another Android insets dispatch can correct it.
-  await page.addInitScript(() => {
-    if (window !== window.top) return;
-    const frame = () => {
-      if (!document.querySelector('#root header')) {
-        requestAnimationFrame(frame);
-        return;
-      }
-      document.documentElement.dataset.firstAppTop = getComputedStyle(document.documentElement)
-        .getPropertyValue('--android-inset-top')
-        .trim();
-    };
-    requestAnimationFrame(frame);
-  });
-  await page.reload();
-  await row.waitFor(PATIENCE);
-  await page.waitForFunction(
-    () => document.documentElement.hasAttribute('data-first-app-top'),
-    undefined,
-    PATIENCE
-  );
-  const reloaded = await keepsClear('landscape-reloaded', true);
-  const firstTop = await page.locator('html').getAttribute('data-first-app-top');
-  assert.equal(
-    parseFloat(firstTop ?? ''),
-    reloaded.reported.top,
-    'the status bar inset on the first frame'
-  );
+    assert.equal(await page.evaluate(() => window.history.state?.idx), 0);
+    await back();
+    await eventually(async () => !(await inFront()), { timeout: 5_000 });
+    await reopen();
 
-  await row.click();
-  // Long-press a message to open its bottom sheet, which is portaled
-  // outside the already-inset app root.
-  await message.waitFor(PATIENCE);
-  await message.scrollIntoViewIfNeeded(PATIENCE);
-  const box = await message.boundingBox();
-  assert.ok(box);
-  const touch = await page.context().newCDPSession(page);
-  try {
-    await touch.send('Input.dispatchTouchEvent', {
-      type: 'touchStart',
-      touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+    // The header opens the list without changing the route. System Back
+    // leaves in one gesture even though the room entry has a predecessor.
+    await row.click();
+    const backTimeline = page.getByTestId('timeline');
+    await backTimeline.getByText('morning from the other side').waitFor(PATIENCE);
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await navScrim.waitFor(PATIENCE);
+    assert.ok(await navScrim.isEnabled());
+    assert.ok((await page.evaluate(() => window.history.state?.idx)) > 0);
+    await back();
+    await eventually(async () => !(await inFront()), { timeout: 5_000 });
+    await reopen();
+    await navScrim.click();
+
+    // A room restored as the first entry still has a visible timeline.
+    // Its list can open without navigating away or unmounting the draft.
+    const roomUrl = page.url();
+    await page.evaluate(() => window.history.replaceState({ ...window.history.state, idx: 0 }, ''));
+    await page.reload();
+    await backTimeline.getByText('morning from the other side').waitFor(PATIENCE);
+    assert.equal(await page.evaluate(() => window.history.state?.idx), 0);
+    const draft = 'unsent through Android Back';
+    const composerEdges = () =>
+      composer.evaluate((editor) => {
+        // The app's first element with a box of its own: what only groups the
+        // app under a banner has none.
+        let first = document.getElementById('root').firstElementChild;
+        while (getComputedStyle(first).display === 'contents') first = first.firstElementChild;
+        const { bottom } = first.getBoundingClientRect();
+        // The phone's page reaches under the navigation bar and pads itself
+        // clear of it.
+        const page = document.querySelector('[data-testid="client-content"]');
+        const inset = page ? parseFloat(getComputedStyle(page).paddingBottom) : 0;
+        return {
+          bottom,
+          height: window.innerHeight,
+          gap: bottom - inset - editor.getBoundingClientRect().bottom,
+        };
+      });
+    const beforeKeyboard = await composerEdges();
+    await composer.click();
+    await composer.fill(draft);
+    await eventually(keyboardShown, { timeout: 15_000 });
+    await eventually(async () => {
+      const { bottom, height: viewHeight, gap } = await composerEdges();
+      return (
+        viewHeight < beforeKeyboard.height &&
+        Math.abs(bottom - viewHeight) < 2 &&
+        Math.abs(gap - beforeKeyboard.gap) < 3
+      );
+    }, PATIENCE);
+    await phone.shell('input keyevent 4');
+    await eventually(async () => !(await keyboardShown()), { timeout: 15_000 });
+    assert.equal(page.url(), roomUrl, 'first Back changed the room with the keyboard open');
+    assert.ok(await navScrim.isDisabled(), 'first Back opened the list with the keyboard open');
+    await composer.getByText(draft).waitFor(PATIENCE);
+    await back();
+    await eventually(() => navScrim.isEnabled(), PATIENCE);
+    assert.ok(await inFront(), 'Back from the restored room left the app');
+    assert.equal(page.url(), roomUrl);
+    await row.click();
+    await composer.getByText(draft).waitFor(PATIENCE);
+
+    // A stray non-router entry on the list also leaves in one gesture.
+    await showRoomList();
+    await page.evaluate(() => window.history.pushState(null, '', window.location.href));
+    const leftAt = Date.now();
+    await back();
+    await eventually(async () => !(await inFront()), { timeout: 5_000 });
+    assert.equal(await running(), appProcess, 'leaving the app ended it');
+
+    // Watch the native backend's requests. The page can be frozen in the
+    // background and therefore cannot be used to tell if the backend synced.
+    // Leave the next poll open deliberately and watch the app cancel it.
+    proxy.holdSync(true);
+    await friend.send(talk, 'wake the background sync');
+    await eventually(() => proxy.heldSyncCount() > 0, { timeout: 20_000 });
+    // A poll that gets no answer is given up when its answer is due, and
+    // another goes at once: syncing has stopped only once none is open and
+    // none came for a while.
+    const stoppedAt = await eventually(
+      () => {
+        const { came, ended } = proxy.heldSyncTimes();
+        return proxy.heldSyncCount() === 0 && Date.now() - Math.max(came, ended) >= 3_000
+          ? ended
+          : undefined;
+      },
+      { timeout: 45_000 }
+    );
+    const held = proxy
+      .heldSyncTimes()
+      .log.map(
+        ({ came, ended }) => `${came - leftAt}-${ended === undefined ? '?' : ended - leftAt}`
+      );
+    console.log(`background sync: held polls, ms after leaving: ${held.join(' ')}`);
+    assert.ok(
+      stoppedAt - leftAt >= 27_000,
+      `the app stopped syncing before the grace period (${stoppedAt - leftAt} ms after it left)`
+    );
+    proxy.holdSync(false);
+    const polls = proxy.syncCount();
+    const quietUntil = Date.now() + 2_000;
+    await eventually(
+      () => {
+        assert.equal(proxy.syncCount(), polls, 'sync restarted while the app was still hidden');
+        return Date.now() >= quietUntil;
+      },
+      { timeout: 5_000 }
+    );
+    const backgroundText = 'received when the app returns to the foreground';
+    await friend.send(talk, backgroundText);
+
+    await reopen();
+    await row.waitFor(PATIENCE);
+    await eventually(() => proxy.syncCount() > polls, PATIENCE);
+    await row.click();
+    await page.getByTestId('timeline').getByText(backgroundText).waitFor(PATIENCE);
+    await showRoomList();
+    await shot('1-room-list-again');
+
+    // Search, open a result far down, and go back by the system's Back: the
+    // same search at the same place, its rows on screen in every frame.
+    const logbook = await me.createRoom({ name: 'Logbook', preset: 'public_chat' });
+    for (let i = 1; i <= 70; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await me.send(logbook, `Dropped anchor at mooring ${i}`);
+    }
+    await page.evaluate(() => {
+      window.location.hash = '#/home/search/?term=anchor';
     });
-    const drawer = page.locator('[data-vaul-drawer][data-state="open"]');
-    await drawer.waitFor(PATIENCE);
-    // The sheet reaches the screen's bottom edge; its padding keeps its
-    // content above the navigation bar.
-    const padding = await drawer.evaluate((el) => {
-      const { left, right, bottom, paddingBottom } = getComputedStyle(el);
+    const searchRows = page.getByTestId('search-result');
+    await eventually(
+      async () => {
+        if ((await searchRows.filter({ hasText: 'Dropped anchor' }).count()) > 0) return true;
+        await page
+          .locator('input[name="searchInput"]')
+          .press('Enter')
+          .catch(() => {});
+        // Up to 2 s for the answer before Enter again.
+        await searchRows
+          .filter({ hasText: 'Dropped anchor' })
+          .first()
+          .waitFor({ timeout: 2_000 })
+          .catch(() => {});
+        return false;
+      },
+      { timeout: 120_000 }
+    );
+    const searchScroller = () =>
+      page.evaluate(() => {
+        const first = document.querySelector('[data-testid="search-result-group"]');
+        let scroller = first?.parentElement ?? null;
+        while (
+          scroller &&
+          !(
+            scroller.scrollHeight > scroller.clientHeight + 1 &&
+            ['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)
+          )
+        ) {
+          scroller = scroller.parentElement;
+        }
+        return scroller ? Math.round(scroller.scrollTop) : -1;
+      });
+    const rowsInView = () =>
+      page.evaluate(() =>
+        [...document.querySelectorAll('[data-testid="search-result"]')]
+          .filter((row) => {
+            const box = row.getBoundingClientRect();
+            return box.bottom > 0 && box.top < window.innerHeight;
+          })
+          .map((row) => row.getAttribute('data-event-id'))
+      );
+    for (let i = 0; i < 8; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      const shown = await searchRows.count();
+      // eslint-disable-next-line no-await-in-loop
+      await searchRows.last().scrollIntoViewIfNeeded();
+      // Up to 1.2 s for the next page of results.
+      // eslint-disable-next-line no-await-in-loop
+      await page
+        .waitForFunction(
+          (count) => document.querySelectorAll('[data-testid="search-result"]').length > count,
+          shown,
+          { timeout: 1_200 }
+        )
+        .catch(() => {});
+    }
+    const farId = await searchRows.evaluateAll((rows) =>
+      rows.map((row) => row.getAttribute('data-event-id')).at(-3)
+    );
+    const farRow = page.locator(`[data-testid="search-result"][data-event-id="${farId}"]`);
+    await farRow.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(600);
+    const placeBefore = await searchScroller();
+    assert.ok(placeBefore > 500, `the result is not far down: ${placeBefore}`);
+    const rowBefore = Math.round((await farRow.boundingBox())?.y ?? -1);
+    // Pressed where it is: a click by the driver would scroll it first.
+    await farRow.evaluate((element) =>
+      [...element.querySelectorAll('button')]
+        .find((button) => button.innerText.trim() === 'Open')
+        ?.click()
+    );
+    await page.getByTestId('room-title').getByText('Logbook').waitFor(PATIENCE);
+    await page.evaluate(() => {
+      const frames = [];
+      const w = /** @type {any} */ (window);
+      w.searchFrames = frames;
+      const sample = () => {
+        if (document.querySelector('input[name="searchInput"]')) {
+          frames.push(document.querySelectorAll('[data-testid="search-result"]').length);
+        }
+        if (frames.length < 60) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    });
+    await back();
+    await page.locator('input[name="searchInput"]').waitFor(PATIENCE);
+    await page.waitForTimeout(2_000);
+    const searchFrames = await page.evaluate(() => /** @type {any} */ (window).searchFrames);
+    const placeAfter = await searchScroller();
+    assert.ok(await inFront(), 'Back from a search result left the app');
+    assert.deepEqual(
+      searchFrames.filter((rows) => rows === 0),
+      [],
+      `frames without results after Back: ${JSON.stringify(searchFrames)}`
+    );
+    assert.ok(
+      (await rowsInView()).includes(farId),
+      `the opened result is not on screen after Back: list at ${await searchScroller()}, was ${placeBefore}; ${
+        (await rowsInView()).length
+      } rows on screen`
+    );
+    const rowAfter = Math.round((await farRow.boundingBox())?.y ?? -1);
+    assert.ok(
+      Math.abs(rowAfter - rowBefore) < 4,
+      `the opened result came back at ${rowAfter} px, left at ${rowBefore} (list at ${placeAfter}, was ${placeBefore})`
+    );
+    const searchFocused = await page.evaluate(
+      () => document.activeElement === document.querySelector('input[name="searchInput"]')
+    );
+    assert.ok(!searchFocused, 'Back from a search result focused the search box');
+    assert.ok(!(await keyboardShown()), 'Back from a search result opened the keyboard');
+    console.log(`search: Back from a result returned to the same place (${placeAfter} px)`);
+    await showRoomList();
+
+    // In both orientations the app keeps clear of the status bar, the
+    // navigation bar and the camera cutout that Android reports to it, also
+    // after a reload. Landscape used to have the status bar and the cutout
+    // over the app: the WebView's own safe-area insets follow the cutout alone.
+    const edges = () =>
+      page.evaluate(() => {
+        const sides = ['top', 'right', 'bottom', 'left'];
+        const root = getComputedStyle(document.documentElement);
+        const reported = Object.fromEntries(
+          sides.map((side) => [side, parseFloat(root.getPropertyValue(`--android-inset-${side}`))])
+        );
+        const probe = document.createElement('div');
+        probe.style.cssText =
+          'position:fixed;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)';
+        document.body.append(probe);
+        const padding = getComputedStyle(probe);
+        const env = {
+          top: parseFloat(padding.paddingTop),
+          right: parseFloat(padding.paddingRight),
+          bottom: parseFloat(padding.paddingBottom),
+          left: parseFloat(padding.paddingLeft),
+        };
+        probe.remove();
+        // What the app draws its content in. On a phone the layers reach
+        // under the bars and pad themselves clear of them: the rail's padding
+        // box gives the top, the bottom and the left, the page's the right.
+        let first = document.getElementById('root').firstElementChild;
+        while (getComputedStyle(first).display === 'contents') first = first.firstElementChild;
+        const whole = first.getBoundingClientRect();
+        const rail = document.querySelector('[data-testid="client-rail"]');
+        const page = document.querySelector('[data-testid="client-content"]');
+        let app = { top: whole.top, bottom: whole.bottom, left: whole.left, right: whole.right };
+        if (rail && page) {
+          const box = rail.getBoundingClientRect();
+          const pad = getComputedStyle(rail);
+          app = {
+            top: box.top + parseFloat(pad.paddingTop),
+            bottom: box.bottom - parseFloat(pad.paddingBottom),
+            left: box.left + parseFloat(pad.paddingLeft),
+            right: whole.right - parseFloat(getComputedStyle(page).paddingRight),
+          };
+        }
+        const header = Array.from(document.querySelectorAll('header')).find(
+          (element) => element.getBoundingClientRect().height > 0
+        );
+        return {
+          width: window.innerWidth,
+          height: window.innerHeight,
+          reported,
+          env,
+          app: { top: app.top, right: app.right, bottom: app.bottom, left: app.left },
+          header: header && header.getBoundingClientRect().top,
+        };
+      });
+    const keepsClear = async (name, landscape) => {
+      const seen = await edges();
+      console.log(`edges ${name}: ${JSON.stringify(seen)}`);
+      assert.equal(seen.width > seen.height, landscape, name);
+      ['top', 'right', 'bottom', 'left'].forEach((side) =>
+        assert.ok(Number.isFinite(seen.reported[side]), `${name}: no ${side} inset reported`)
+      );
+      // The status bar is reported in both orientations.
+      assert.ok(seen.reported.top > 0, name);
+      const gap = {
+        top: seen.app.top,
+        right: seen.width - seen.app.right,
+        bottom: seen.height - seen.app.bottom,
+        left: seen.app.left,
+      };
+      ['top', 'right', 'bottom', 'left'].forEach((side) => {
+        const expected = Math.max(seen.reported[side], seen.env[side]);
+        assert.ok(
+          Math.abs(gap[side] - expected) < 1,
+          `${name}: ${side}: ${gap[side]} vs ${expected}`
+        );
+      });
+      assert.ok(seen.header >= gap.top - 0.5, `${name}: the header is under the status bar`);
+      if (shots) writeFileSync(join(shots, `2-${name}.png`), await phone.screenshot());
+      return seen;
+    };
+    const turn = async (rotation, settled) => {
+      await phone.shell('settings put system accelerometer_rotation 0');
+      await phone.shell(`settings put system user_rotation ${rotation}`);
+      await eventually(
+        async () => {
+          const seen = await edges();
+          return seen.width > seen.height === (rotation !== 0) && settled(seen.reported);
+        },
+        { timeout: 15_000 }
+      );
+    };
+    const portraitInsets = (reported) =>
+      reported.left === 0 && reported.right === 0 && reported.top > 0;
+    await turn(0, portraitInsets);
+    await keepsClear('portrait', false);
+    await turn(1, (reported) => reported.left + reported.right > 0);
+    const landscape = await keepsClear('landscape', true);
+    assert.ok(landscape.width > 750, 'Find Rooms needs the wide layout for this check');
+    const listUrl = page.url();
+    await page.getByTestId('find-room-bar').click(PATIENCE);
+    const findRooms = page.getByPlaceholder('Search in Room, DM, and Space names');
+    // Tap the search field and wait for the IME to open. The first Back
+    // dismisses the keyboard, and the next Back dismisses Find Rooms.
+    await findRooms.click(PATIENCE);
+    await eventually(keyboardShown, { timeout: 15_000 });
+    await phone.shell('input keyevent 4');
+    await eventually(async () => !(await keyboardShown()), { timeout: 15_000 });
+    await findRooms.waitFor(PATIENCE);
+    await phone.shell('input keyevent 4');
+    await findRooms.waitFor({ ...PATIENCE, state: 'detached' });
+    assert.ok(await inFront(), 'Back from wide Find Rooms left the app');
+    assert.equal(page.url(), listUrl, 'Back from wide Find Rooms changed the route');
+    await turn(
+      3,
+      (reported) =>
+        reported.left === landscape.reported.right && reported.right === landscape.reported.left
+    );
+    await keepsClear('landscape-reversed', true);
+
+    // The insets are ready even on the first frame with the app header in a
+    // fresh document, before another Android insets dispatch can correct it.
+    await page.addInitScript(() => {
+      if (window !== window.top) return;
+      const frame = () => {
+        if (!document.querySelector('#root header')) {
+          requestAnimationFrame(frame);
+          return;
+        }
+        document.documentElement.dataset.firstAppTop = getComputedStyle(document.documentElement)
+          .getPropertyValue('--android-inset-top')
+          .trim();
+      };
+      requestAnimationFrame(frame);
+    });
+    await page.reload();
+    await row.waitFor(PATIENCE);
+    await page.waitForFunction(
+      () => document.documentElement.hasAttribute('data-first-app-top'),
+      undefined,
+      PATIENCE
+    );
+    const reloaded = await keepsClear('landscape-reloaded', true);
+    const firstTop = await page.locator('html').getAttribute('data-first-app-top');
+    assert.equal(
+      parseFloat(firstTop ?? ''),
+      reloaded.reported.top,
+      'the status bar inset on the first frame'
+    );
+
+    await row.click();
+    // Long-press a message to open its bottom sheet, which is portaled
+    // outside the already-inset app root.
+    await message.waitFor(PATIENCE);
+    await message.scrollIntoViewIfNeeded(PATIENCE);
+    const box = await message.boundingBox();
+    assert.ok(box);
+    const touch = await page.context().newCDPSession(page);
+    try {
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchStart',
+        touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+      });
+      const drawer = page.locator('[data-vaul-drawer][data-state="open"]');
+      await drawer.waitFor(PATIENCE);
+      // The sheet reaches the screen's bottom edge; its padding keeps its
+      // content above the navigation bar.
+      const padding = await drawer.evaluate((el) => {
+        const { left, right, bottom, paddingBottom } = getComputedStyle(el);
+        return {
+          left: parseFloat(left),
+          right: parseFloat(right),
+          bottom: parseFloat(bottom) + parseFloat(paddingBottom),
+        };
+      });
+      assert.ok(padding.left >= Math.max(reloaded.reported.left, reloaded.env.left) - 0.5);
+      assert.ok(padding.right >= Math.max(reloaded.reported.right, reloaded.env.right) - 0.5);
+      assert.ok(padding.bottom >= Math.max(reloaded.reported.bottom, reloaded.env.bottom) - 0.5);
+      if (shots) writeFileSync(join(shots, '2-landscape-drawer.png'), await phone.screenshot());
+    } finally {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await touch.detach();
+    }
+    await phone.shell('input keyevent 4');
+    await page
+      .locator('[data-vaul-drawer][data-state="open"]')
+      .waitFor({ ...PATIENCE, state: 'hidden' });
+    await turn(0, portraitInsets);
+    await showRoomList();
+    await keepsClear('portrait-again', false);
+
+    // The page cannot read or write any file through the fs plugin, which the
+    // app no longer has, nor open a document through the backend's own
+    // Android side: the backend keeps account data and keys in the app's
+    // directories and saves files itself.
+    const probes = await page.evaluate(async () => {
+      const { invoke } = window.__TAURI_INTERNALS__;
+      const outcome = (p) =>
+        p.then(
+          () => 'allowed',
+          (e) => `refused: ${String(e)}`
+        );
+      const data = await invoke('plugin:path|resolve_directory', { directory: 14 });
+      const config = await invoke('plugin:path|resolve_directory', { directory: 13 });
+      const write = (path) =>
+        invoke('plugin:fs|write_file', new Uint8Array([1, 2, 3]), {
+          headers: { path: encodeURIComponent(path), options: JSON.stringify({}) },
+        });
+      const registry = `${data}/backend/values/registry.json`;
       return {
-        left: parseFloat(left),
-        right: parseFloat(right),
-        bottom: parseFloat(bottom) + parseFloat(paddingBottom),
+        readKeys: await outcome(invoke('plugin:fs|read_file', { path: registry })),
+        writeData: await outcome(write(`${data}/backend/values/probe`)),
+        writeConfig: await outcome(write(`${config}/probe`)),
+        // The plugin hands a URL to Android's ContentResolver without its
+        // scope: a file:// URL reached the app's private files that way.
+        writeFileUrl: await outcome(write(`file://${data}/backend/values/probe`)),
+        writeContent: await outcome(
+          write(
+            'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe'
+          )
+        ),
+        saveDialog: await outcome(invoke('plugin:dialog|save', { options: {} })),
+        exists: await outcome(invoke('plugin:fs|exists', { path: registry })),
+        openDialog: await outcome(invoke('plugin:dialog|open', { options: {} })),
+        // Both spellings: Tauri checks the name a call asks for before it
+        // maps it to the Kotlin method.
+        openPicked: await outcome(
+          invoke('plugin:dirac-host-tauri|openPicked', {
+            uri: 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe',
+          })
+        ),
+        open_picked: await outcome(
+          invoke('plugin:dirac-host-tauri|open_picked', {
+            uri: 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe',
+          })
+        ),
       };
     });
-    assert.ok(padding.left >= Math.max(reloaded.reported.left, reloaded.env.left) - 0.5);
-    assert.ok(padding.right >= Math.max(reloaded.reported.right, reloaded.env.right) - 0.5);
-    assert.ok(padding.bottom >= Math.max(reloaded.reported.bottom, reloaded.env.bottom) - 0.5);
-    if (shots) writeFileSync(join(shots, '2-landscape-drawer.png'), await phone.screenshot());
-  } finally {
-    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await touch.detach();
-  }
-  await phone.shell('input keyevent 4');
-  await page
-    .locator('[data-vaul-drawer][data-state="open"]')
-    .waitFor({ ...PATIENCE, state: 'hidden' });
-  await turn(0, portraitInsets);
-  await showRoomList();
-  await keepsClear('portrait-again', false);
-
-  // The page cannot read or write any file through the fs plugin, which the
-  // app no longer has, nor open a document through the backend's own
-  // Android side: the backend keeps account data and keys in the app's
-  // directories and saves files itself.
-  const probes = await page.evaluate(async () => {
-    const { invoke } = window.__TAURI_INTERNALS__;
-    const outcome = (p) =>
-      p.then(
-        () => 'allowed',
-        (e) => `refused: ${String(e)}`
-      );
-    const data = await invoke('plugin:path|resolve_directory', { directory: 14 });
-    const config = await invoke('plugin:path|resolve_directory', { directory: 13 });
-    const write = (path) =>
-      invoke('plugin:fs|write_file', new Uint8Array([1, 2, 3]), {
-        headers: { path: encodeURIComponent(path), options: JSON.stringify({}) },
-      });
-    const registry = `${data}/backend/values/registry.json`;
-    return {
-      readKeys: await outcome(invoke('plugin:fs|read_file', { path: registry })),
-      writeData: await outcome(write(`${data}/backend/values/probe`)),
-      writeConfig: await outcome(write(`${config}/probe`)),
-      // The plugin hands a URL to Android's ContentResolver without its
-      // scope: a file:// URL reached the app's private files that way.
-      writeFileUrl: await outcome(write(`file://${data}/backend/values/probe`)),
-      writeContent: await outcome(
-        write('content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe')
-      ),
-      saveDialog: await outcome(invoke('plugin:dialog|save', { options: {} })),
-      exists: await outcome(invoke('plugin:fs|exists', { path: registry })),
-      openDialog: await outcome(invoke('plugin:dialog|open', { options: {} })),
-      // Both spellings: Tauri checks the name a call asks for before it
-      // maps it to the Kotlin method.
-      openPicked: await outcome(
-        invoke('plugin:dirac-host-tauri|openPicked', {
-          uri: 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe',
-        })
-      ),
-      open_picked: await outcome(
-        invoke('plugin:dirac-host-tauri|open_picked', {
-          uri: 'content://com.android.externalstorage.documents/document/primary%3ADownload%2Fprobe',
-        })
-      ),
-    };
-  });
-  console.log(`fs probes: ${JSON.stringify(probes)}`);
-  // Every call is refused by the command ACL: the share target copies shared
-  // files for the backend, and the backend saves files. A release build
-  // words a missing plugin and a denied one alike; a debug build (with
-  // ANDROID_TEST_ORIGIN) says the fs plugin is not registered at all.
-  // scripts/app-permissions.test.mjs checks that nothing grants either.
-  for (const [what, result] of Object.entries(probes)) {
-    assert.match(result, /^refused: .*not allowed\b/, `${what}: ${result}`);
-    if (!/by ACL/.test(result) && /^(readKeys|write|exists)/.test(what)) {
-      assert.match(result, /Plugin not found/, `${what}: ${result}`);
+    console.log(`fs probes: ${JSON.stringify(probes)}`);
+    // Every call is refused by the command ACL: the share target copies shared
+    // files for the backend, and the backend saves files. A release build
+    // words a missing plugin and a denied one alike; a debug build (with
+    // ANDROID_TEST_ORIGIN) says the fs plugin is not registered at all.
+    // scripts/app-permissions.test.mjs checks that nothing grants either.
+    for (const [what, result] of Object.entries(probes)) {
+      assert.match(result, /^refused: .*not allowed\b/, `${what}: ${result}`);
+      if (!/by ACL/.test(result) && /^(readKeys|write|exists)/.test(what)) {
+        assert.match(result, /Plugin not found/, `${what}: ${result}`);
+      }
     }
-  }
 
-  // Plain http goes only to the hosts the app's network security config
-  // names (scripts/prepare-android.mjs). If wry ever gives up on a media
-  // answer, the webview asks the network for http://dirac-media.localhost/
-  // itself: a *.localhost name on the homeserver's port must not get through.
-  const blocked = [];
-  const onFailed = (request) => {
-    if (request.url().includes('dirac-probe.localhost')) blocked.push(request.failure()?.errorText);
-  };
-  page.on('requestfailed', onFailed);
-  const cleartext = await page.evaluate(async (port) => {
-    const get = (host) =>
-      fetch(`http://${host}:${port}/_matrix/client/versions`).then(
-        (r) => `status ${r.status}`,
-        (e) => `failed: ${String(e)}`
+    // Plain http goes only to the hosts the app's network security config
+    // names (scripts/prepare-android.mjs). If wry ever gives up on a media
+    // answer, the webview asks the network for http://dirac-media.localhost/
+    // itself: a *.localhost name on the homeserver's port must not get through.
+    const blocked = [];
+    const onFailed = (request) => {
+      if (request.url().includes('dirac-probe.localhost'))
+        blocked.push(request.failure()?.errorText);
+    };
+    page.on('requestfailed', onFailed);
+    const cleartext = await page.evaluate(async (port) => {
+      const get = (host) =>
+        fetch(`http://${host}:${port}/_matrix/client/versions`).then(
+          (r) => `status ${r.status}`,
+          (e) => `failed: ${String(e)}`
+        );
+      return { named: await get('127.0.0.1'), other: await get('dirac-probe.localhost') };
+    }, new URL(homeserver).port);
+    console.log(`cleartext: ${JSON.stringify(cleartext)}`);
+    assert.equal(cleartext.named, 'status 200');
+    assert.match(cleartext.other, /^failed/);
+    // The name resolves to this device, where the homeserver answers: what
+    // stops the request is the cleartext policy, as the webview reports it.
+    page.off('requestfailed', onFailed);
+    assert.deepEqual(blocked, ['net::ERR_CLEARTEXT_NOT_PERMITTED']);
+
+    // A picture shared from another app goes to a room: the share target
+    // copies it into the app's cache, and the backend takes it from there by
+    // its ID, deletes the copy, and sends it.
+    const sharedPicture = png(80, [30, 90, 160]);
+    const sharedName = `dirac-share-${Date.now()}.png`;
+    const sharedPath = `/sdcard/Pictures/${sharedName}`;
+    await phone.push(sharedPicture, sharedPath);
+    await phone.shell(
+      `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${sharedPath}`
+    );
+    const sharedId = await eventually(async () => {
+      const found = await phone.shell(
+        `content query --uri content://media/external/images/media --projection _id --where "_display_name='${sharedName}'"`
       );
-    return { named: await get('127.0.0.1'), other: await get('dirac-probe.localhost') };
-  }, new URL(homeserver).port);
-  console.log(`cleartext: ${JSON.stringify(cleartext)}`);
-  assert.equal(cleartext.named, 'status 200');
-  assert.match(cleartext.other, /^failed/);
-  // The name resolves to this device, where the homeserver answers: what
-  // stops the request is the cleartext policy, as the webview reports it.
-  page.off('requestfailed', onFailed);
-  assert.deepEqual(blocked, ['net::ERR_CLEARTEXT_NOT_PERMITTED']);
-
-  // A picture shared from another app goes to a room: the share target
-  // copies it into the app's cache, and the backend takes it from there by
-  // its ID, deletes the copy, and sends it.
-  const sharedPicture = png(80, [30, 90, 160]);
-  const sharedName = `dirac-share-${Date.now()}.png`;
-  const sharedPath = `/sdcard/Pictures/${sharedName}`;
-  await phone.push(sharedPicture, sharedPath);
-  await phone.shell(
-    `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${sharedPath}`
-  );
-  const sharedId = await eventually(async () => {
-    const found = await phone.shell(
-      `content query --uri content://media/external/images/media --projection _id --where "_display_name='${sharedName}'"`
+      return /_id=(\d+)/.exec(found.toString())?.[1];
+    });
+    const sharedUri = `content://media/external/images/media/${sharedId}`;
+    // The share target logs each copy it makes; only what this share logs counts.
+    await phone.shell('logcat -c');
+    // An app that shares passes the stream with a read grant, which the system
+    // carries in the intent's clip data. `am` does not move the stream there,
+    // so the address goes in the intent's data too, which is what it grants.
+    const shareStarted = await phone.shell(
+      `am start -a android.intent.action.SEND -d ${sharedUri} -t image/png --eu android.intent.extra.STREAM ${sharedUri} --grant-read-uri-permission -p ${pkg}`
     );
-    return /_id=(\d+)/.exec(found.toString())?.[1];
-  });
-  const sharedUri = `content://media/external/images/media/${sharedId}`;
-  // The share target logs each copy it makes; only what this share logs counts.
-  await phone.shell('logcat -c');
-  // An app that shares passes the stream with a read grant, which the system
-  // carries in the intent's clip data. `am` does not move the stream there,
-  // so the address goes in the intent's data too, which is what it grants.
-  const shareStarted = await phone.shell(
-    `am start -a android.intent.action.SEND -d ${sharedUri} -t image/png --eu android.intent.extra.STREAM ${sharedUri} --grant-read-uri-permission -p ${pkg}`
-  );
-  console.log(`share intent: ${shareStarted.toString().trim()}`);
-  const picker = page.getByText('Share', { exact: true }).first();
-  await picker.waitFor(PATIENCE).catch(async (error) => {
-    const log = await phone.shell('logcat -d -s ShareTarget:*');
-    console.log(`share log: ${log.toString().split('\n').slice(-15).join(' | ')}`);
-    console.log(scrub(`share console: ${shareConsole.join(' | ')}`));
-    throw error;
-  });
-  await page.getByText('Talk', { exact: true }).last().click();
-  await page.getByText(sharedName).first().waitFor(PATIENCE);
-  // The draft left in this room through Android Back is kept, across the
-  // reload since too; the caption replaces it.
-  const shareComposer = page.locator('[data-editable-name="RoomInput"]');
-  await shareComposer.getByText('unsent through Android Back').waitFor(PATIENCE);
-  await shareComposer.click();
-  await page.keyboard.press('ControlOrMeta+A');
-  await page.keyboard.type('shared from another app');
-  await page.keyboard.press('Enter');
-  const sharedEvent = await eventually(
-    async () =>
-      (
-        await friend.latest(talk)
-      ).find((e) => e.sender === me.userId && e.content?.body === 'shared from another app'),
-    { timeout: PATIENCE.timeout, every: 500 }
-  );
-  assert.equal(sharedEvent.content.msgtype, 'm.image');
-  assert.equal(sharedEvent.content.filename, sharedName);
-  assert.equal(sharedEvent.content.info?.size, sharedPicture.length);
-  // A shared file's copy, as the backend serves it to the page: one byte of
-  // it, and the whole size it states.
-  const servedCopy = (id) =>
-    page.evaluate(async (copy) => {
-      const base = window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media');
-      const response = await fetch(`${base}share/${copy}`, { headers: { Range: 'bytes=0-0' } });
-      return { status: response.status, range: response.headers.get('Content-Range') };
-    }, id);
-  // The share target copied the picture into the app's cache under an ID.
-  const shareLog = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
-  const copies = [...shareLog.matchAll(/copyShare: copied ([\w-]+) \((\d+) bytes\)/g)];
-  assert.equal(copies.length, 1, shareLog);
-  const [, share, copied] = copies[0];
-  assert.equal(Number(copied), sharedPicture.length);
-  // The backend took the copy by its ID and deleted it once it had read it:
-  // nothing else removes a copy before the app starts again, so a file sent
-  // by its bytes would have left it there.
-  assert.equal((await servedCopy(share)).status, 404);
-  await phone.shell(`rm ${sharedPath}`);
-
-  // Another app cannot have the app's own files shared out of it: the share
-  // target reads a stream with the app's rights, so an address of the app's
-  // own files is refused however it is written, and the user is told. The
-  // file asked for is the test's own: a picture shared and then not sent,
-  // whose copy stays in the app's cache.
-  const fixtureName = `dirac-fixture-${Date.now()}.png`;
-  const fixturePath = `/sdcard/Pictures/${fixtureName}`;
-  await phone.push(png(40, [200, 60, 60]), fixturePath);
-  await phone.shell(
-    `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${fixturePath}`
-  );
-  const fixtureMedia = await eventually(async () => {
-    const found = await phone.shell(
-      `content query --uri content://media/external/images/media --projection _id --where "_display_name='${fixtureName}'"`
+    console.log(`share intent: ${shareStarted.toString().trim()}`);
+    await picker.waitFor(PATIENCE).catch(async (error) => {
+      const log = await phone.shell('logcat -d -s ShareTarget:*');
+      console.log(`share log: ${log.toString().split('\n').slice(-15).join(' | ')}`);
+      console.log(scrub(`share console: ${shareConsole.join(' | ')}`));
+      throw error;
+    });
+    await page.getByText('Talk', { exact: true }).last().click();
+    await page.getByText(sharedName).first().waitFor(PATIENCE);
+    // The draft left in this room through Android Back is kept, across the
+    // reload since too; the caption replaces it.
+    const shareComposer = page.locator('[data-editable-name="RoomInput"]');
+    await shareComposer.getByText('unsent through Android Back').waitFor(PATIENCE);
+    await shareComposer.click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('shared from another app');
+    await page.keyboard.press('Enter');
+    const sharedEvent = await eventually(
+      async () =>
+        (
+          await friend.latest(talk)
+        ).find((e) => e.sender === me.userId && e.content?.body === 'shared from another app'),
+      { timeout: PATIENCE.timeout, every: 500 }
     );
-    return /_id=(\d+)/.exec(found.toString())?.[1];
-  });
-  const fixtureUri = `content://media/external/images/media/${fixtureMedia}`;
-  await phone.shell('logcat -c');
-  await phone.shell(
-    `am start -a android.intent.action.SEND -d ${fixtureUri} -t image/png --eu android.intent.extra.STREAM ${fixtureUri} --grant-read-uri-permission -p ${pkg}`
-  );
-  // The page copies a share's files before it offers the rooms; the picker
-  // names how many there are, not what they are called.
-  const fixturePicker = page.getByText('Share 1 file', { exact: true });
-  await fixturePicker.waitFor(PATIENCE);
-  const fixture = await eventually(
-    async () =>
-      /copyShare: copied ([\w-]+)/.exec(
-        (await phone.shell('logcat -d -s ShareTarget:*')).toString()
-      )?.[1],
-    { timeout: PATIENCE.timeout, every: 500 }
-  );
-  await page.keyboard.press('Escape');
-  await fixturePicker.waitFor({ timeout: 5000, state: 'hidden' }).catch(async () => {
-    await phone.shell('input keyevent KEYCODE_BACK');
-    await fixturePicker.waitFor({ ...PATIENCE, state: 'hidden' });
-  });
-  await phone.shell(`rm ${fixturePath}`);
-  const cacheDir = await page.evaluate(() =>
-    window.__TAURI_INTERNALS__.invoke('plugin:path|resolve_directory', { directory: 2 })
-  );
-  const ownStreams = [
-    `content://${pkg}.fileprovider/my_cache_images/shares/${fixture}`,
-    `content://0@${pkg}.fileprovider/my_cache_images/shares/${fixture}`,
-    `file://${cacheDir}/shares/${fixture}`,
-  ];
-  const refusedNotice = page.getByTestId('share-refused');
-  const refuseShare = async (stream, from = page, dismiss = 'button') => {
-    const enqueued = await eventually(
+    assert.equal(sharedEvent.content.msgtype, 'm.image');
+    assert.equal(sharedEvent.content.filename, sharedName);
+    assert.equal(sharedEvent.content.info?.size, sharedPicture.length);
+    // A shared file's copy, as the backend serves it to the page: one byte of
+    // it, and the whole size it states.
+    const servedCopy = (id) =>
+      page.evaluate(async (copy) => {
+        const base = window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media');
+        const response = await fetch(`${base}share/${copy}`, { headers: { Range: 'bytes=0-0' } });
+        return { status: response.status, range: response.headers.get('Content-Range') };
+      }, id);
+    // The share target copied the picture into the app's cache under an ID.
+    const shareLog = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+    const copies = [...shareLog.matchAll(/copyShare: copied ([\w-]+) \((\d+) bytes\)/g)];
+    assert.equal(copies.length, 1, shareLog);
+    const [, share, copied] = copies[0];
+    assert.equal(Number(copied), sharedPicture.length);
+    // The backend took the copy by its ID and deleted it once it had read it:
+    // nothing else removes a copy before the app starts again, so a file sent
+    // by its bytes would have left it there.
+    assert.equal((await servedCopy(share)).status, 404);
+    await phone.shell(`rm ${sharedPath}`);
+
+    // Another app cannot have the app's own files shared out of it: the share
+    // target reads a stream with the app's rights, so an address of the app's
+    // own files is refused however it is written, and the user is told. The
+    // file asked for is the test's own: a picture shared and then not sent,
+    // whose copy stays in the app's cache.
+    const fixtureName = `dirac-fixture-${Date.now()}.png`;
+    const fixturePath = `/sdcard/Pictures/${fixtureName}`;
+    await phone.push(png(40, [200, 60, 60]), fixturePath);
+    await phone.shell(
+      `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${fixturePath}`
+    );
+    const fixtureMedia = await eventually(async () => {
+      const found = await phone.shell(
+        `content query --uri content://media/external/images/media --projection _id --where "_display_name='${fixtureName}'"`
+      );
+      return /_id=(\d+)/.exec(found.toString())?.[1];
+    });
+    const fixtureUri = `content://media/external/images/media/${fixtureMedia}`;
+    await phone.shell('logcat -c');
+    await phone.shell(
+      `am start -a android.intent.action.SEND -d ${fixtureUri} -t image/png --eu android.intent.extra.STREAM ${fixtureUri} --grant-read-uri-permission -p ${pkg}`
+    );
+    // The page copies a share's files before it offers the rooms; the picker
+    // names how many there are, not what they are called.
+    const fixturePicker = page.getByText('Share 1 file', { exact: true });
+    await fixturePicker.waitFor(PATIENCE);
+    const fixture = await eventually(
+      async () =>
+        /copyShare: copied ([\w-]+)/.exec(
+          (await phone.shell('logcat -d -s ShareTarget:*')).toString()
+        )?.[1],
+      { timeout: PATIENCE.timeout, every: 500 }
+    );
+    await page.keyboard.press('Escape');
+    await fixturePicker.waitFor({ timeout: 5000, state: 'hidden' }).catch(async () => {
+      await phone.shell('input keyevent KEYCODE_BACK');
+      await fixturePicker.waitFor({ ...PATIENCE, state: 'hidden' });
+    });
+    await phone.shell(`rm ${fixturePath}`);
+    const cacheDir = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.invoke('plugin:path|resolve_directory', { directory: 2 })
+    );
+    const ownStreams = [
+      `content://${pkg}.fileprovider/my_cache_images/shares/${fixture}`,
+      `content://0@${pkg}.fileprovider/my_cache_images/shares/${fixture}`,
+      `file://${cacheDir}/shares/${fixture}`,
+    ];
+    const refusedNotice = page.getByTestId('share-refused');
+    const refuseShare = async (stream, from = page, dismiss = 'button') => {
+      const enqueued = await eventually(
+        async () => {
+          const log = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+          return /enqueue share: .*refused=\d+/.test(log) && log;
+        },
+        { timeout: PATIENCE.timeout, every: 500 }
+      );
+      assert.match(enqueued, /items=0 refused=1/, stream);
+      // The notice names the file, with the reason, instead of the room
+      // picker: it was the share's only file.
+      const notice = from.getByTestId('share-refused');
+      await notice
+        .getByTestId('share-refused-item')
+        .getByText('It is not a file of the app that shared it.')
+        .waitFor(PATIENCE)
+        .catch(async (error) => {
+          console.log(`share console: ${shareConsole.join(' | ')}`);
+          throw error;
+        });
+      assert.equal(await notice.getByTestId('share-refused-item').count(), 1, stream);
+      assert.equal(await from.getByText('Share 1 file', { exact: true }).count(), 0, stream);
+      if (dismiss === 'back') {
+        await from.waitForFunction(
+          () => window.history.state?.__diracModalHistoryToken?.startsWith('share-refused:'),
+          undefined,
+          PATIENCE
+        );
+        // An interrupted touch at the edge must not dismiss the notice
+        // before Android commits (or cancels) the system gesture.
+        await from.evaluate(
+          () =>
+            new Promise((resolve) => {
+              const edge = document.elementFromPoint(1, window.innerHeight / 2);
+              edge?.dispatchEvent(new Event('touchstart', { bubbles: true, cancelable: true }));
+              requestAnimationFrame(() => {
+                edge?.dispatchEvent(new Event('touchcancel', { bubbles: true }));
+                resolve(undefined);
+              });
+            })
+        );
+        assert.ok(await notice.isVisible(), 'touching the backdrop dismissed the notice early');
+        const before = from.url();
+        assert.ok(await inFront(), 'the share notice opened while the app was in the background');
+        await back();
+        await notice.waitFor({ ...PATIENCE, state: 'hidden' });
+        await eventually(inFront, { timeout: 5000 }).catch(() => {
+          throw new Error('Back from the refusal left the app');
+        });
+        assert.equal(from.url(), before);
+      } else {
+        await notice.getByRole('button', { name: 'OK' }).click();
+        await notice.waitFor({ ...PATIENCE, state: 'hidden' });
+      }
+      const after = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
+      assert.doesNotMatch(after, /copyShare: copied/, stream);
+    };
+    coldRefusal = async () => {
+      // The same on a cold start, where the refused share is the intent that
+      // starts the app; this runs last, as it ends the page the suite drives.
+      await phone.shell(`am force-stop ${pkg}`);
+      await phone.shell('logcat -c');
+      await phone.shell(
+        `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${ownStreams[1]} -p ${pkg}`
+      );
+      const cold = await (await phone.webView({ pkg })).page();
+      await refuseShare(ownStreams[1], cold);
+      console.log('refused share on a cold start: told');
+      if (pushGateway && pushCapture) await checkClosedAppPush(cold);
+    };
+    await showRoomList();
+    // eslint-disable-next-line no-restricted-syntax
+    for (const stream of ownStreams) {
+      // eslint-disable-next-line no-await-in-loop
+      await phone.shell('logcat -c');
+      // eslint-disable-next-line no-await-in-loop
+      await phone.shell(
+        `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${stream} -p ${pkg}`
+      );
+      // eslint-disable-next-line no-await-in-loop
+      await refuseShare(stream, page, stream === ownStreams[0] ? 'back' : 'button');
+    }
+    assert.equal(await refusedNotice.count(), 0);
+
+    // A long video from the gallery goes to a room without the page holding
+    // it: the share target copies it (a share may take up to 1 GB, which the
+    // page could never have held), the page shows it from the copy the backend
+    // serves a range at a time, and the copy stays on the device for the send.
+    // It is larger than the largest answer the backend gives whole on Android,
+    // so reading it whole through the page would be refused.
+    const bigSize = 40 * 1024 * 1024;
+    const bigName = `dirac-video-${Date.now()}.mp4`;
+    const bigPath = `/sdcard/Movies/${bigName}`;
+    await phone.shell(`dd if=/dev/zero of=${bigPath} bs=1048576 count=${bigSize / 1048576}`);
+    await phone.shell(
+      `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${bigPath}`
+    );
+    const bigId = await eventually(async () => {
+      const found = await phone.shell(
+        `content query --uri content://media/external/file --projection _id --where "_display_name='${bigName}'"`
+      );
+      return /_id=(\d+)/.exec(found.toString())?.[1];
+    });
+    const bigUri = `content://media/external/file/${bigId}`;
+    await phone.shell('logcat -c');
+    await phone.shell(
+      `am start -a android.intent.action.SEND -d ${bigUri} -t video/mp4 --eu android.intent.extra.STREAM ${bigUri} --grant-read-uri-permission -p ${pkg}`
+    );
+    const bigLog = await eventually(
       async () => {
         const log = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
-        return /enqueue share: .*refused=\d+/.test(log) && log;
+        return /copyShare: (copied|refused)/.test(log) && log;
+      },
+      { timeout: 60_000, every: 500 }
+    );
+    const bigCopy = /copyShare: copied ([\w-]+) \((\d+) bytes\)/.exec(bigLog);
+    assert.ok(bigCopy, bigLog);
+    const [, bigShare, bigCopied] = bigCopy;
+    assert.equal(Number(bigCopied), bigSize);
+    await page.getByText('Share 1 file', { exact: true }).waitFor(PATIENCE);
+    assert.equal(await refusedNotice.count(), 0);
+    await page.getByText('Talk', { exact: true }).last().click();
+    await page.getByText(bigName).first().waitFor(PATIENCE);
+    // The copy is still there for the send, served a range at a time.
+    const served = await servedCopy(bigShare);
+    assert.deepEqual(served, { status: 206, range: `bytes 0-0/${bigSize}` });
+    const bigWhole = await page.evaluate(async (copy) => {
+      const base = window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media');
+      const response = await fetch(`${base}share/${copy}`);
+      return { status: response.status, size: response.headers.get('Dirac-Size') };
+    }, bigShare);
+    assert.deepEqual(bigWhole, { status: 413, size: String(bigSize) });
+    // Not sent here: the user takes it back off the composer.
+    await page.getByRole('button', { name: 'Cancel Upload' }).first().click();
+    await page
+      .getByText(bigName)
+      .first()
+      .waitFor({ ...PATIENCE, state: 'hidden' });
+    await phone.shell(`rm ${bigPath}`);
+
+    // Text shared from another app, such as a link, lands in the composer of
+    // the room picked for it, to be sent from there.
+    const sharedText = `worth a read https://example.org/notes/${Date.now()}`;
+    await phone.shell(
+      `am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT '${sharedText}' -p ${pkg}`
+    );
+    await picker.waitFor(PATIENCE);
+    await page.getByText('Talk', { exact: true }).last().click();
+    await composer.getByText(sharedText).waitFor(PATIENCE);
+    const editedText = `${sharedText} (edited)`;
+    const sharedEvents = async (text) =>
+      (await friend.latest(talk, 50)).filter(
+        (e) => e.sender === me.userId && e.content?.body === text
+      );
+    await composer.press('Control+End');
+    await page.keyboard.type(' (edited)');
+    await composer.getByText(editedText, { exact: true }).waitFor(PATIENCE);
+    assert.deepEqual(await sharedEvents(sharedText), []);
+    await composer.press('Enter');
+    const sentShare = await eventually(
+      async () => {
+        const events = await sharedEvents(editedText);
+        return events.length > 0 && events;
       },
       { timeout: PATIENCE.timeout, every: 500 }
     );
-    assert.match(enqueued, /items=0 refused=1/, stream);
-    // The notice names the file, with the reason, instead of the room
-    // picker: it was the share's only file.
-    const notice = from.getByTestId('share-refused');
-    await notice
-      .getByTestId('share-refused-item')
-      .getByText('It is not a file of the app that shared it.')
-      .waitFor(PATIENCE)
-      .catch(async (error) => {
-        console.log(`share console: ${shareConsole.join(' | ')}`);
-        throw error;
-      });
-    assert.equal(await notice.getByTestId('share-refused-item').count(), 1, stream);
-    assert.equal(await from.getByText('Share 1 file', { exact: true }).count(), 0, stream);
-    if (dismiss === 'back') {
-      await from.waitForFunction(
-        () => window.history.state?.__diracModalHistoryToken?.startsWith('share-refused:'),
-        undefined,
-        PATIENCE
-      );
-      // An interrupted touch at the edge must not dismiss the notice
-      // before Android commits (or cancels) the system gesture.
-      await from.evaluate(
-        () =>
-          new Promise((resolve) => {
-            const edge = document.elementFromPoint(1, window.innerHeight / 2);
-            edge?.dispatchEvent(new Event('touchstart', { bubbles: true, cancelable: true }));
-            requestAnimationFrame(() => {
-              edge?.dispatchEvent(new Event('touchcancel', { bubbles: true }));
-              resolve(undefined);
-            });
-          })
-      );
-      assert.ok(await notice.isVisible(), 'touching the backdrop dismissed the notice early');
-      const before = from.url();
-      assert.ok(await inFront(), 'the share notice opened while the app was in the background');
-      await back();
-      await notice.waitFor({ ...PATIENCE, state: 'hidden' });
-      await eventually(inFront, { timeout: 5000 }).catch(() => {
-        throw new Error('Back from the refusal left the app');
-      });
-      assert.equal(from.url(), before);
-    } else {
-      await notice.getByRole('button', { name: 'OK' }).click();
-      await notice.waitFor({ ...PATIENCE, state: 'hidden' });
-    }
-    const after = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
-    assert.doesNotMatch(after, /copyShare: copied/, stream);
-  };
-  await showRoomList();
-  // eslint-disable-next-line no-restricted-syntax
-  for (const stream of ownStreams) {
-    // eslint-disable-next-line no-await-in-loop
-    await phone.shell('logcat -c');
-    // eslint-disable-next-line no-await-in-loop
-    await phone.shell(
-      `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${stream} -p ${pkg}`
-    );
-    // eslint-disable-next-line no-await-in-loop
-    await refuseShare(stream, page, stream === ownStreams[0] ? 'back' : 'button');
-  }
-  assert.equal(await refusedNotice.count(), 0);
+    assert.equal(sentShare.length, 1);
+    assert.equal(sentShare[0].content.msgtype, 'm.text');
+    assert.deepEqual(await sharedEvents(sharedText), []);
+    // Back to the room list.
+    await page.getByRole('button', { name: 'Back' }).first().click();
+    await row.waitFor(PATIENCE);
 
-  // A long video from the gallery goes to a room without the page holding
-  // it: the share target copies it (a share may take up to 1 GB, which the
-  // page could never have held), the page shows it from the copy the backend
-  // serves a range at a time, and the copy stays on the device for the send.
-  // It is larger than the largest answer the backend gives whole on Android,
-  // so reading it whole through the page would be refused.
-  const bigSize = 40 * 1024 * 1024;
-  const bigName = `dirac-video-${Date.now()}.mp4`;
-  const bigPath = `/sdcard/Movies/${bigName}`;
-  await phone.shell(`dd if=/dev/zero of=${bigPath} bs=1048576 count=${bigSize / 1048576}`);
-  await phone.shell(
-    `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${bigPath}`
-  );
-  const bigId = await eventually(async () => {
-    const found = await phone.shell(
-      `content query --uri content://media/external/file --projection _id --where "_display_name='${bigName}'"`
-    );
-    return /_id=(\d+)/.exec(found.toString())?.[1];
-  });
-  const bigUri = `content://media/external/file/${bigId}`;
-  await phone.shell('logcat -c');
-  await phone.shell(
-    `am start -a android.intent.action.SEND -d ${bigUri} -t video/mp4 --eu android.intent.extra.STREAM ${bigUri} --grant-read-uri-permission -p ${pkg}`
-  );
-  const bigLog = await eventually(
-    async () => {
-      const log = (await phone.shell('logcat -d -s ShareTarget:*')).toString();
-      return /copyShare: (copied|refused)/.test(log) && log;
-    },
-    { timeout: 60_000, every: 500 }
-  );
-  const bigCopy = /copyShare: copied ([\w-]+) \((\d+) bytes\)/.exec(bigLog);
-  assert.ok(bigCopy, bigLog);
-  const [, bigShare, bigCopied] = bigCopy;
-  assert.equal(Number(bigCopied), bigSize);
-  await page.getByText('Share 1 file', { exact: true }).waitFor(PATIENCE);
-  assert.equal(await refusedNotice.count(), 0);
-  await page.getByText('Talk', { exact: true }).last().click();
-  await page.getByText(bigName).first().waitFor(PATIENCE);
-  // The copy is still there for the send, served a range at a time.
-  const served = await servedCopy(bigShare);
-  assert.deepEqual(served, { status: 206, range: `bytes 0-0/${bigSize}` });
-  const bigWhole = await page.evaluate(async (copy) => {
-    const base = window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media');
-    const response = await fetch(`${base}share/${copy}`);
-    return { status: response.status, size: response.headers.get('Dirac-Size') };
-  }, bigShare);
-  assert.deepEqual(bigWhole, { status: 413, size: String(bigSize) });
-  // Not sent here: the user takes it back off the composer.
-  await page.getByRole('button', { name: 'Cancel Upload' }).first().click();
-  await page
-    .getByText(bigName)
-    .first()
-    .waitFor({ ...PATIENCE, state: 'hidden' });
-  await phone.shell(`rm ${bigPath}`);
+    await row.click();
+    await timeline.getByText('morning from the other side').waitFor(PATIENCE);
+    await friend.send(talk, 'still there?');
+    await timeline.getByText('still there?').waitFor(PATIENCE);
 
-  // Text shared from another app, such as a link, lands in the composer of
-  // the room picked for it, to be sent from there.
-  const sharedText = `worth a read https://example.org/notes/${Date.now()}`;
-  await phone.shell(
-    `am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT '${sharedText}' -p ${pkg}`
-  );
-  await picker.waitFor(PATIENCE);
-  await page.getByText('Talk', { exact: true }).last().click();
-  await composer.getByText(sharedText).waitFor(PATIENCE);
-  const editedText = `${sharedText} (edited)`;
-  const sharedEvents = async (text) =>
-    (await friend.latest(talk, 50)).filter(
-      (e) => e.sender === me.userId && e.content?.body === text
-    );
-  await composer.press('Control+End');
-  await page.keyboard.type(' (edited)');
-  await composer.getByText(editedText, { exact: true }).waitFor(PATIENCE);
-  assert.deepEqual(await sharedEvents(sharedText), []);
-  await composer.press('Enter');
-  const sentShare = await eventually(
-    async () => {
-      const events = await sharedEvents(editedText);
-      return events.length > 0 && events;
-    },
-    { timeout: PATIENCE.timeout, every: 500 }
-  );
-  assert.equal(sentShare.length, 1);
-  assert.equal(sentShare[0].content.msgtype, 'm.text');
-  assert.deepEqual(await sharedEvents(sharedText), []);
-  // Back to the room list.
-  await page.getByRole('button', { name: 'Back' }).first().click();
-  await row.waitFor(PATIENCE);
-
-  await row.click();
-  const timeline = page.getByTestId('timeline');
-  await timeline.getByText('morning from the other side').waitFor(PATIENCE);
-  await friend.send(talk, 'still there?');
-  await timeline.getByText('still there?').waitFor(PATIENCE);
-
-  await page.locator('[data-editable-name="RoomInput"]').click();
-  await page.keyboard.type('sent from the phone');
-  await page.keyboard.press('Enter');
-  const deadline = Date.now() + PATIENCE.timeout;
-  for (;;) {
-    // eslint-disable-next-line no-await-in-loop
-    const latest = await friend.latest(talk);
-    if (latest.some((e) => e.content?.body === 'sent from the phone' && e.sender === me.userId)) {
-      break;
-    }
-    if (Date.now() > deadline) throw new Error('the message never reached the homeserver');
-    // eslint-disable-next-line no-await-in-loop
-    await new Promise((resolve) => {
-      setTimeout(resolve, 500);
-    });
-  }
-  // The next send bounds the interval we inspect on the receiving account.
-  assert.equal((await sharedEvents(editedText)).length, 1);
-  assert.deepEqual(await sharedEvents(sharedText), []);
-
-  // The account is online for as long as the app is in front. In the
-  // background it tells nothing and its sync says offline, so the homeserver
-  // lets it go after its own timeout, as it did for Dirac 1.9, whose page
-  // Android froze: Synapse within about a minute, Tuwunel at the next sync
-  // request. Continuwuity keeps an account online for half an hour; there,
-  // no change in the background shows in the last-active time, which every
-  // change sets back to zero, and none reaches the other account's sync: the
-  // last-active time is left out while Continuwuity holds the account as
-  // currently active, as a read marker leaves it. Back in front, it is
-  // online again.
-  const presenceOf = async () => friend.get(`/presence/${encodeURIComponent(me.userId)}/status`);
-  const presenceFilter = encodeURIComponent(
-    JSON.stringify({ room: { rooms: [] }, presence: { senders: [me.userId] } })
-  );
-  const presenceSync = async (since) =>
-    friend.get(
-      `/sync?timeout=0&filter=${presenceFilter}${
-        since ? `&since=${encodeURIComponent(since)}` : ''
-      }`
-    );
-  const myPresence = async () => (await presenceOf()).presence;
-  const isServer = async (name) => {
-    try {
-      return (await fetch(`${homeserver}/_${name}/server_version`)).ok;
-    } catch {
-      return false;
-    }
-  };
-  const continuwuity = await isServer('continuwuity');
-  const sample = async (ms) => {
-    const seen = [];
-    const until = Date.now() + ms;
-    while (Date.now() < until) {
-      // eslint-disable-next-line no-await-in-loop
-      seen.push(await presenceOf());
-      // eslint-disable-next-line no-await-in-loop
-      await new Promise((resolve) => {
-        setTimeout(resolve, 5_000);
-      });
-    }
-    return seen;
-  };
-  await eventually(async () => (await myPresence()) === 'online', PATIENCE);
-  // Longer than Synapse keeps a device it does not hear from.
-  const front = await sample(70_000);
-  console.log(`  presence in front, every 5 s: ${front.map((p) => p.presence).join(' ')}`);
-  assert.ok(
-    front.every((p) => p.presence === 'online'),
-    `offline in front: ${front.map((p) => p.presence).join(' ')}`
-  );
-  await phone.shell('input keyevent KEYCODE_HOME');
-  const AWAY = 100_000;
-  // What reaches the other account from a few seconds into the background,
-  // once anything the app sent just before has landed.
-  const awaySince = continuwuity
-    ? new Promise((resolve) => {
-        setTimeout(resolve, 5_000);
-      }).then(async () => (await presenceSync()).next_batch)
-    : undefined;
-  const away = await sample(AWAY);
-  console.log(
-    `  presence in the background, every 5 s: ${away
-      .map((p) =>
-        p.last_active_ago === undefined
-          ? `${p.presence}/active`
-          : `${p.presence}/${Math.round(p.last_active_ago / 1000)}s`
-      )
-      .join(' ')}`
-  );
-  const last = away[away.length - 1];
-  if (continuwuity) {
-    const told = ((await presenceSync(await awaySince)).presence?.events ?? []).filter(
-      (event) => event.sender === me.userId
-    );
-    assert.deepEqual(told, [], `told in the background: ${JSON.stringify(told)}`);
-    if (last.last_active_ago !== undefined || !last.currently_active) {
-      assert.ok(
-        last.last_active_ago >= AWAY - 15_000,
-        `told in the background: ${JSON.stringify(last)}`
-      );
-    }
-  } else {
-    assert.equal(last.presence, 'offline', `online after the timeout: ${JSON.stringify(last)}`);
-  }
-  // Gone offline, it stays so: nothing tells it online again behind the
-  // homeserver's back.
-  const firstOffline = away.findIndex((p) => p.presence === 'offline');
-  if (firstOffline >= 0) {
-    assert.ok(
-      away.slice(firstOffline).every((p) => p.presence === 'offline'),
-      `online again in the background: ${away.map((p) => p.presence).join(' ')}`
-    );
-  }
-  await phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
-  await eventually(async () => (await myPresence()) === 'online', PATIENCE);
-  await timeline.getByText('sent from the phone').waitFor(PATIENCE);
-
-  // In the member list, the user of the app and a friend who just wrote,
-  // with a client that tells no presence, are both listed as here.
-  await friend.send(talk, 'here I am');
-  await timeline.getByText('here I am').waitFor(PATIENCE);
-  await page.getByRole('button', { name: 'More options', exact: true }).first().click(PATIENCE);
-  await page.getByTestId('room-menu-members').click(PATIENCE);
-  const members = page.getByTestId('members-drawer');
-  await members.locator('[data-user-id]').first().waitFor(PATIENCE);
-  await checkListedAsHere(() => page.evaluate(readMemberSections), [me.userId, friend.userId]);
-  await shot('5-members');
-  await back();
-  await members.waitFor({ ...PATIENCE, state: 'detached' });
-
-  // Notifications: the app shows them itself, natively, also while its page
-  // is frozen in the background (the permission was given at sign-in).
-  const notificationRecords = async () =>
-    (await phone.shell('dumpsys notification --noredact'))
-      .toString()
-      .split(/\n(?=\s*NotificationRecord\()/)
-      .filter((record) => record.includes(`pkg=${pkg}`));
-  const roomTag = `room|${me.userId}|${talk}`;
-  const roomNotification = async () =>
-    (await notificationRecords()).find((record) => record.includes(`tag=${roomTag}`));
-  // A mention notifies in any room, whatever its level.
-  const mentionMe = (text) =>
-    friend.sendEvent(talk, 'm.room.message', {
-      msgtype: 'm.text',
-      body: `${me.userId} ${text}`,
-      'm.mentions': { user_ids: [me.userId] },
-    });
-  // Pictures of one color each, which the shade has to draw.
-  /** @type {[number, number, number]} */
-  const friendColor = [235, 190, 18];
-  /** @type {[number, number, number]} */
-  const talkColor = [191, 55, 231];
-  const [friendPicture, talkPicture] = await Promise.all(
-    [friendColor, talkColor].map((color) => friend.upload(png(96, color)))
-  );
-  const friendMember = await friend.get(
-    `/rooms/${encodeURIComponent(talk)}/state/m.room.member/${encodeURIComponent(friend.userId)}`
-  );
-  await friend.setState(talk, 'm.room.member', friend.userId, {
-    ...friendMember,
-    avatar_url: friendPicture,
-  });
-  await me.setState(talk, 'm.room.avatar', '', { url: talkPicture });
-  // Nothing for the room the user has in front of them. (After the
-  // presence steps: reading the room is the user's own activity, which
-  // Tuwunel counts for minutes.)
-  await showRoomList();
-  await row.click();
-  await mentionMe('seen right here');
-  await page.getByTestId('timeline').getByText('seen right here').waitFor(PATIENCE);
-  await new Promise((resolve) => {
-    setTimeout(resolve, 3_000);
-  });
-  assert.equal(await roomNotification(), undefined, 'a notification for the room in front');
-  await showRoomList();
-  // In the background: one notification for the room, in the channel for
-  // mentions, with the message, private on the lock screen.
-  await back();
-  await eventually(async () => !(await inFront()), { timeout: 5_000 });
-  await mentionMe('lunch at noon?');
-  const posted = await eventually(roomNotification, { timeout: 25_000 });
-  assert.match(posted, /channel=messages_mentions/);
-  assert.match(posted, /lunch at noon\?/);
-  assert.match(posted, /vis=PRIVATE/);
-  // A second message joins the room's notification.
-  const second = await mentionMe('or at one?');
-  const both = await eventually(
-    async () => {
-      const record = await roomNotification();
-      return /or at one\?/.test(record ?? '') && record;
-    },
-    { timeout: 25_000 }
-  );
-  assert.match(both, /lunch at noon\?/);
-  // Android lists a notification twice for the moment it is updated.
-  assert.equal(
-    new Set(
-      (await notificationRecords())
-        .map((record) => /id=\d+ tag=room\|\S+/.exec(record)?.[0])
-        .filter(Boolean)
-    ).size,
-    1,
-    'more than one notification for one room'
-  );
-  console.log(`notification: ${scrub(both.split('\n').slice(0, 3).join(' ').trim())}`);
-  const screen = {
-    serial: phone.serial(),
-    save: shots ? (image) => writeFileSync(`${shots}/notification-pictures.png`, image) : undefined,
-  };
-  await pictureDrawn(screen, 'or at one?', talkColor);
-  await pictureDrawn(screen, 'or at one?', friendColor, { expand: true });
-  console.log("notification: Android draws the room's picture and the sender's");
-  // Read on another device of the account, it goes.
-  await reopen();
-  await row.waitFor(PATIENCE);
-  await new Promise((resolve) => {
-    setTimeout(resolve, 3_000);
-  });
-  assert.ok(await roomNotification(), 'opening the app took the notification down');
-  await me.post(
-    `/rooms/${encodeURIComponent(talk)}/receipt/m.read/${encodeURIComponent(second)}`,
-    {}
-  );
-  await eventually(async () => (await roomNotification()) === undefined, { timeout: 30_000 });
-  // Only now: an event of the account's own reads the room as well.
-  await friend.setState(talk, 'm.room.member', friend.userId, friendMember);
-  await me.setState(talk, 'm.room.avatar', '', {});
-  // A tap in the shade opens the app at the room, at the message.
-  await back();
-  await eventually(async () => !(await inFront()), { timeout: 5_000 });
-  const tapped = await mentionMe('tap to open');
-  await eventually(async () => /tap to open/.test((await roomNotification()) ?? ''), {
-    timeout: 25_000,
-  });
-  await phone.shell('cmd statusbar expand-notifications');
-  await eventually(
-    async () => {
-      await phone.shell('uiautomator dump /sdcard/dirac-ui.xml');
-      const node = (await phone.shell('cat /sdcard/dirac-ui.xml'))
-        .toString()
-        .split('<node ')
-        .find((n) => / text="[^"]*tap to open[^"]*"/.test(n));
-      const bounds = node && /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
-      if (!bounds) return false;
-      const [x1, y1, x2, y2] = bounds.slice(1).map(Number);
-      await phone.shell(`input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
-      return true;
-    },
-    { timeout: 20_000, every: 1_000 }
-  );
-  await eventually(inFront, { timeout: 15_000 });
-  await eventually(
-    () =>
-      page.evaluate(
-        ([room, event]) => {
-          const at = decodeURIComponent(window.location.hash);
-          return at.includes(room) && at.includes(event);
-        },
-        [talk, tapped]
-      ),
-    { timeout: 30_000 }
-  );
-  await page.getByTestId('timeline').getByText('tap to open').waitFor(PATIENCE);
-  console.log('notification tap: opened the room at the message');
-
-  // A picture, through the backend's media scheme, which answers ranges.
-  const sunsetPng = png(64, [200, 80, 40]);
-  const picture = await friend.upload(sunsetPng);
-  await friend.sendEvent(talk, 'm.room.message', {
-    msgtype: 'm.image',
-    body: 'sunset.png',
-    url: picture,
-    info: { w: 64, h: 64, mimetype: 'image/png', size: 200 },
-  });
-  await page.waitForFunction(
-    () => {
-      const img = document.querySelector('[data-testid="timeline"] img[alt="sunset.png"]');
-      return img && img.complete && img.naturalWidth > 0;
-    },
-    null,
-    PATIENCE
-  );
-  const base = await page.evaluate(() =>
-    window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media')
-  );
-  assert.equal(base, 'http://dirac-media.localhost/');
-  const ranged = await page.evaluate(
-    async ([media, account, mxc]) => {
-      const [, server, id] = mxc.match(/^mxc:\/\/([^/]+)\/(.+)$/);
-      const response = await fetch(
-        `${media}${encodeURIComponent(account)}/download/${server}/${id}`,
-        { headers: { Range: 'bytes=0-7' } }
-      );
-      return { status: response.status, length: (await response.arrayBuffer()).byteLength };
-    },
-    [base, me.userId, picture]
-  );
-  assert.deepEqual(ranged, { status: 206, length: 8 });
-
-  // A video streams from the scheme itself.
-  if (clip) {
-    const video = await friend.upload(clip, 'video/webm');
-    await friend.sendEvent(talk, 'm.room.message', {
-      msgtype: 'm.video',
-      body: 'pattern.webm',
-      url: video,
-      info: { mimetype: 'video/webm', size: clip.length, w: 64, h: 64 },
-    });
-    const played = await page.waitForFunction(
-      () => {
-        const rows = Array.from(
-          document.querySelectorAll('[data-testid="timeline"] [data-item-id]')
-        );
-        const item = rows.filter((r) => r.innerText.includes('pattern.webm')).pop();
-        const player = item?.querySelector('video');
-        if (item && !player) {
-          Array.from(item.querySelectorAll('button'))
-            .find((button) => button.innerText.trim() === 'Watch')
-            ?.click();
-        }
-        return player && player.readyState >= 1 ? player.currentSrc || player.src : null;
-      },
-      null,
-      PATIENCE
-    );
-    const src = await played.jsonValue();
-    assert.ok(src.startsWith(base), `played from ${src}`);
-  }
-
-  // Sound larger than one range answer plays, and plays to its end from a
-  // seek past what the first answer carried: the scheme answers `bytes=0-`
-  // with the first 4 MiB only, and the player asks on for the rest.
-  if (longSound) {
-    const MAX_RANGE = 4 * 1024 * 1024;
-    assert.ok(longSound.length > 2 * MAX_RANGE, `the long sound is ${longSound.length} bytes`);
-    const sound = await friend.upload(longSound, 'audio/wav');
-    await friend.sendEvent(talk, 'm.room.message', {
-      msgtype: 'm.audio',
-      body: 'noise.wav',
-      url: sound,
-      info: { mimetype: 'audio/wav', size: longSound.length, duration: 60_000 },
-    });
-    const open = await page.evaluate(
-      async ([media, account, mxc]) => {
-        const [, server, id] = mxc.match(/^mxc:\/\/([^/]+)\/(.+)$/);
-        // The backend answers within 8 s on Android: until it has the file,
-        // a 503 says when to ask again.
-        let waited = 0;
-        const ask = async () => {
-          const response = await fetch(
-            `${media}${encodeURIComponent(account)}/download/${server}/${id}`,
-            { headers: { Range: 'bytes=0-' } }
-          );
-          if (response.status !== 503 || !response.headers.get('Retry-After')) return response;
-          waited += 1;
-          await new Promise((resolve) => {
-            setTimeout(resolve, 1000);
-          });
-          return ask();
-        };
-        const response = await ask();
-        const opened = {
-          status: response.status,
-          range: response.headers.get('Content-Range'),
-          length: (await response.arrayBuffer()).byteLength,
-          waited,
-        };
-        // A range from the middle comes back as exactly those bytes. Android's
-        // webview skips to a range's first byte in the answer it is given;
-        // wry keeps that skip off the body. Without wry's part, the skip
-        // would run past the end of the 100 bytes and the fetch would fail.
-        let middle;
-        try {
-          const answer = await fetch(
-            `${media}${encodeURIComponent(account)}/download/${server}/${id}`,
-            { headers: { Range: 'bytes=5000000-5000099' } }
-          );
-          middle = {
-            status: answer.status,
-            range: answer.headers.get('Content-Range'),
-            bytes: Array.from(new Uint8Array(await answer.arrayBuffer())),
-          };
-        } catch (error) {
-          middle = { error: String(error) };
-        }
-        return { ...opened, middle };
-      },
-      [base, me.userId, sound]
-    );
-    console.log(`the long sound was asked for again ${open.waited} times`);
-    delete open.waited;
-    const { middle } = open;
-    delete open.middle;
-    assert.equal(middle.status, 206, scrub(JSON.stringify(middle)).slice(0, 300));
-    assert.equal(middle.range, `bytes 5000000-5000099/${longSound.length}`);
-    assert.deepEqual(middle.bytes, Array.from(longSound.subarray(5_000_000, 5_000_100)));
-
-    // Every other way of writing a range: the right bytes, or a clean
-    // failure (a refused fetch or a 416), never other bytes or a wrong
-    // length. The webview reads a Range more leniently than wry does.
-    const len = longSound.length;
-    const shapes = await page.evaluate(
-      async ([media, account, mxc, size, max]) => {
-        const [, server, id] = mxc.match(/^mxc:\/\/([^/]+)\/(.+)$/);
-        const src = `${media}${encodeURIComponent(account)}/download/${server}/${id}`;
-        const ask = async (range, method = 'GET') => {
-          try {
-            const answer = await fetch(src, {
-              method,
-              headers: range === undefined ? {} : { Range: range },
-            });
-            const bytes = new Uint8Array(await answer.arrayBuffer());
-            return {
-              status: answer.status,
-              range: answer.headers.get('Content-Range'),
-              length: answer.headers.get('Content-Length'),
-              size: bytes.length,
-              head: Array.from(bytes.subarray(0, 16)),
-              tail: Array.from(bytes.subarray(Math.max(0, bytes.length - 16))),
-            };
-          } catch (error) {
-            return { failed: String(error) };
-          }
-        };
-        const out = {};
-        for (const range of [
-          'bytes= 100-199',
-          'bytes=100 - 199',
-          'Bytes=100-199',
-          'bytes=100-199,300-399',
-          `bytes=${size}-`,
-          `bytes=${size + 10}-${size + 20}`,
-        ]) {
-          // eslint-disable-next-line no-await-in-loop
-          out[range] = await ask(range);
-        }
-        out.suffix = await ask('bytes=-100');
-        out.longSuffix = await ask(`bytes=-${max + 5}`);
-        out.head = await ask('bytes=5000000-5000099', 'HEAD');
-        out.wholeHead = await ask(undefined, 'HEAD');
-        return out;
-      },
-      [base, me.userId, sound, len, MAX_RANGE]
-    );
-    console.log(
-      `range shapes: ${JSON.stringify(shapes, (k, v) =>
-        k === 'head' || k === 'tail' ? undefined : v
-      )}`
-    );
-    const slice = (from, to) => ({
-      head: Array.from(longSound.subarray(from, Math.min(to, from + 16))),
-      tail: Array.from(longSound.subarray(Math.max(from, to - 16), to)),
-    });
-    for (const range of [
-      'bytes= 100-199',
-      'bytes=100 - 199',
-      'Bytes=100-199',
-      'bytes=100-199,300-399',
-      `bytes=${len}-`,
-      `bytes=${len + 10}-${len + 20}`,
-    ]) {
-      const got = shapes[range];
-      const clean = got.failed !== undefined || (got.status === 416 && got.size === 0);
-      assert.ok(clean, `${range}: ${JSON.stringify(got)}`);
-    }
-    const { suffix, longSuffix, head, wholeHead } = shapes;
-    assert.equal(suffix.status, 206, JSON.stringify(suffix));
-    assert.equal(suffix.range, `bytes ${len - 100}-${len - 1}/${len}`);
-    assert.equal(suffix.size, 100);
-    assert.deepEqual({ head: suffix.head, tail: suffix.tail }, slice(len - 100, len));
-    const from = len - MAX_RANGE - 5;
-    assert.equal(longSuffix.status, 206, JSON.stringify(longSuffix));
-    assert.equal(longSuffix.range, `bytes ${from}-${from + MAX_RANGE - 1}/${len}`);
-    assert.equal(longSuffix.size, MAX_RANGE);
-    assert.deepEqual(
-      { head: longSuffix.head, tail: longSuffix.tail },
-      slice(from, from + MAX_RANGE)
-    );
-    assert.equal(head.status, 206, JSON.stringify(head));
-    assert.equal(head.range, `bytes 5000000-5000099/${len}`);
-    // The backend keeps a ranged HEAD's body on Android, where wry skips to
-    // the range's start, and this webview hands that body to the page: it
-    // is the requested bytes, never others.
-    assert.equal(head.size, 100, JSON.stringify(head));
-    assert.deepEqual({ head: head.head, tail: head.tail }, slice(5000000, 5000100));
-    assert.ok(head.length === null || head.length === '100', JSON.stringify(head));
-    assert.equal(wholeHead.status, 200, JSON.stringify(wholeHead));
-    assert.equal(wholeHead.size, 0);
-    assert.deepEqual(open, {
-      status: 206,
-      range: `bytes 0-${MAX_RANGE - 1}/${longSound.length}`,
-      length: MAX_RANGE,
-    });
-    await page.waitForFunction(
-      () => {
-        const rows = Array.from(
-          document.querySelectorAll('[data-testid="timeline"] [data-item-id]')
-        );
-        const item = rows.filter((r) => r.innerText.includes('noise.wav')).pop();
-        const player = item?.querySelector('audio');
-        if (item && !player?.currentSrc) {
-          Array.from(item.querySelectorAll('button'))
-            .find((button) => button.innerText.trim() === 'Play')
-            ?.click();
-        }
-        return player && player.readyState >= 1;
-      },
-      null,
-      PATIENCE
-    );
-    const watched = await page.evaluate(async () => {
-      const rows = Array.from(document.querySelectorAll('[data-testid="timeline"] [data-item-id]'));
-      const player = rows
-        .filter((r) => r.innerText.includes('noise.wav'))
-        .pop()
-        .querySelector('audio');
-      player.muted = true;
-      const until = (event, test = () => true) =>
-        new Promise((resolve) => {
-          const listening = new AbortController();
-          const done = (value) => {
-            listening.abort();
-            resolve(value);
-          };
-          const { signal } = listening;
-          player.addEventListener(event, () => test() && done(event), { signal });
-          player.addEventListener(
-            'error',
-            () => done(`error ${player.error?.code} at ${player.currentTime}`),
-            { signal }
-          );
-          setTimeout(() => done(`stuck at ${player.currentTime}`), 60_000);
-        });
-      const started = until('timeupdate', () => player.currentTime > 0.3);
-      await player.play();
-      const playing = await started;
-      // Near the end, far past the first answer.
-      const ended = until('ended');
-      player.currentTime = player.duration - 1;
-      const outcome = playing === 'timeupdate' ? await ended : playing;
-      // Back into the middle, which needs a range that starts there.
-      const seeked = until('seeked');
-      player.currentTime = player.duration / 2;
-      return {
-        outcome,
-        seeked: await seeked,
-        src: player.currentSrc,
-        duration: Math.round(player.duration),
-      };
-    });
-    assert.equal(watched.outcome, 'ended');
-    assert.equal(watched.seeked, 'seeked', 'the long sound did not seek');
-    assert.ok(watched.src.startsWith(base), `played from ${watched.src}`);
-    assert.equal(watched.duration, 60);
-  }
-  await shot('2-room');
-
-  // A file larger than one part of the hand-over reaches the backend in
-  // parts and arrives whole. The page's file input is put in the document
-  // when the page clicks it, instead of opening the system's picker, so
-  // that the suite can give it the file.
-  await page.evaluate(() => {
-    const { click } = HTMLInputElement.prototype;
-    HTMLInputElement.prototype.click = function pick() {
-      if (this.type === 'file' && !this.isConnected) {
-        this.setAttribute('data-test-picker', '');
-        document.body.appendChild(this);
-        return undefined;
-      }
-      return click.call(this);
-    };
-  });
-  /** Picks a file in the composer, sends it, and checks what arrived. */
-  const sendFile = async (name, buffer) => {
-    await page.locator('button[aria-label="Attach"]').click();
-    // On a phone the button opens a sheet first.
-    await page.getByText('Files', { exact: true }).click(PATIENCE);
-    await page
-      .locator('input[data-test-picker]')
-      .last()
-      .setInputFiles({ name, mimeType: 'text/plain', buffer });
-    await page.getByText(name).first().waitFor(PATIENCE);
     await page.locator('[data-editable-name="RoomInput"]').click();
+    await page.keyboard.type('sent from the phone');
     await page.keyboard.press('Enter');
-    const until = Date.now() + PATIENCE.timeout;
-    let sent;
-    while (!sent) {
-      if (Date.now() > until) throw new Error(`${name} never reached the homeserver`);
+    const deadline = Date.now() + PATIENCE.timeout;
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop
+      const latest = await friend.latest(talk);
+      if (latest.some((e) => e.content?.body === 'sent from the phone' && e.sender === me.userId)) {
+        break;
+      }
+      if (Date.now() > deadline) throw new Error('the message never reached the homeserver');
       // eslint-disable-next-line no-await-in-loop
       await new Promise((resolve) => {
         setTimeout(resolve, 500);
       });
+    }
+    // The next send bounds the interval we inspect on the receiving account.
+    assert.equal((await sharedEvents(editedText)).length, 1);
+    assert.deepEqual(await sharedEvents(sharedText), []);
+  }
+  if (part === 'presence') {
+    // From the room list the sign-in leaves: the room, and a message of the
+    // phone's own, as the shares leave them in the whole suite.
+    await row.click();
+    await timeline.getByText('morning from the other side').waitFor(PATIENCE);
+    await friend.send(talk, 'still there?');
+    await timeline.getByText('still there?').waitFor(PATIENCE);
+
+    await page.locator('[data-editable-name="RoomInput"]').click();
+    await page.keyboard.type('sent from the phone');
+    await page.keyboard.press('Enter');
+    const deadline = Date.now() + PATIENCE.timeout;
+    for (;;) {
       // eslint-disable-next-line no-await-in-loop
-      sent = (await friend.latest(talk)).find(
-        (e) => e.content?.msgtype === 'm.file' && e.content.body === name
+      const latest = await friend.latest(talk);
+      if (latest.some((e) => e.content?.body === 'sent from the phone' && e.sender === me.userId)) {
+        break;
+      }
+      if (Date.now() > deadline) throw new Error('the message never reached the homeserver');
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, 500);
+      });
+    }
+  }
+
+  if (doing('presence')) {
+    // The account is online for as long as the app is in front. In the
+    // background it tells nothing and its sync says offline, so the homeserver
+    // lets it go after its own timeout, as it did for Dirac 1.9, whose page
+    // Android froze: Synapse within about a minute, Tuwunel at the next sync
+    // request. Continuwuity keeps an account online for half an hour; there,
+    // no change in the background shows in the last-active time, which every
+    // change sets back to zero, and none reaches the other account's sync: the
+    // last-active time is left out while Continuwuity holds the account as
+    // currently active, as a read marker leaves it. Back in front, it is
+    // online again.
+    const presenceOf = async () => friend.get(`/presence/${encodeURIComponent(me.userId)}/status`);
+    const presenceFilter = encodeURIComponent(
+      JSON.stringify({ room: { rooms: [] }, presence: { senders: [me.userId] } })
+    );
+    const presenceSync = async (since) =>
+      friend.get(
+        `/sync?timeout=0&filter=${presenceFilter}${
+          since ? `&since=${encodeURIComponent(since)}` : ''
+        }`
+      );
+    const myPresence = async () => (await presenceOf()).presence;
+    const isServer = async (name) => {
+      try {
+        return (await fetch(`${homeserver}/_${name}/server_version`)).ok;
+      } catch {
+        return false;
+      }
+    };
+    const continuwuity = await isServer('continuwuity');
+    const sample = async (ms) => {
+      const seen = [];
+      const until = Date.now() + ms;
+      while (Date.now() < until) {
+        // eslint-disable-next-line no-await-in-loop
+        seen.push(await presenceOf());
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5_000);
+        });
+      }
+      return seen;
+    };
+    await eventually(async () => (await myPresence()) === 'online', PATIENCE);
+    // Longer than Synapse keeps a device it does not hear from.
+    const front = await sample(70_000);
+    console.log(`  presence in front, every 5 s: ${front.map((p) => p.presence).join(' ')}`);
+    assert.ok(
+      front.every((p) => p.presence === 'online'),
+      `offline in front: ${front.map((p) => p.presence).join(' ')}`
+    );
+    await phone.shell('input keyevent KEYCODE_HOME');
+    const AWAY = 100_000;
+    // What reaches the other account from a few seconds into the background,
+    // once anything the app sent just before has landed.
+    const awaySince = continuwuity
+      ? new Promise((resolve) => {
+          setTimeout(resolve, 5_000);
+        }).then(async () => (await presenceSync()).next_batch)
+      : undefined;
+    const away = await sample(AWAY);
+    console.log(
+      `  presence in the background, every 5 s: ${away
+        .map((p) =>
+          p.last_active_ago === undefined
+            ? `${p.presence}/active`
+            : `${p.presence}/${Math.round(p.last_active_ago / 1000)}s`
+        )
+        .join(' ')}`
+    );
+    const last = away[away.length - 1];
+    if (continuwuity) {
+      const told = ((await presenceSync(await awaySince)).presence?.events ?? []).filter(
+        (event) => event.sender === me.userId
+      );
+      assert.deepEqual(told, [], `told in the background: ${JSON.stringify(told)}`);
+      if (last.last_active_ago !== undefined || !last.currently_active) {
+        assert.ok(
+          last.last_active_ago >= AWAY - 15_000,
+          `told in the background: ${JSON.stringify(last)}`
+        );
+      }
+    } else {
+      assert.equal(last.presence, 'offline', `online after the timeout: ${JSON.stringify(last)}`);
+    }
+    // Gone offline, it stays so: nothing tells it online again behind the
+    // homeserver's back.
+    const firstOffline = away.findIndex((p) => p.presence === 'offline');
+    if (firstOffline >= 0) {
+      assert.ok(
+        away.slice(firstOffline).every((p) => p.presence === 'offline'),
+        `online again in the background: ${away.map((p) => p.presence).join(' ')}`
       );
     }
-    const [, fileServer, fileId] = sent.content.url.match(/^mxc:\/\/([^/]+)\/(.+)$/);
-    const stored = await friend.download(fileServer, fileId);
-    assert.equal(stored.length, buffer.length, `${name} arrived at another size`);
-    assert.ok(stored === buffer.toString(), `${name} arrived changed`);
-  };
-  const notes = Buffer.from(
-    'notes taken on the phone, line after line\n'.repeat(Math.ceil((9 * 1024 * 1024 + 123) / 42))
-  );
-  await sendFile('phone-notes.txt', notes);
-  // An empty file goes too; Synapse refuses an upload without a length.
-  await sendFile('empty-note.txt', Buffer.alloc(0));
-  await shot('3-file-sent');
+    await phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+    await eventually(async () => (await myPresence()) === 'online', PATIENCE);
+    await timeline.getByText('sent from the phone').waitFor(PATIENCE);
 
-  // Saving: the backend downloads the file and writes it to the place the
-  // system's Save picker, which it opens, returns. The bytes never pass
-  // through the page or the Java heap.
-  const notesBefore = await onDevice('phone-notes');
-  await clickDownload('phone-notes.txt');
-  await pressSystemButton(/^save$/i, PATIENCE);
-  await downloadSays(/^Downloaded phone-notes/);
-  const notesSaved = await savedOnDevice('phone-notes', notes.length, notesBefore, PATIENCE);
-  assert.equal(notesSaved.hash, sha256(notes), notesSaved.path);
-  // Backing out of the picker saves nothing.
-  await clickDownload('phone-notes.txt');
-  await pressSystemButton(/^save$/i, { ...PATIENCE, press: false });
-  await phone.shell('input keyevent 4');
-  await downloadSays(/^Canceled phone-notes/);
-  await savedOnDevice('phone-notes', notes.length, notesBefore, { timeout: 0 });
+    // In the member list, the user of the app and a friend who just wrote,
+    // with a client that tells no presence, are both listed as here.
+    await friend.send(talk, 'here I am');
+    await timeline.getByText('here I am').waitFor(PATIENCE);
+    await page.getByRole('button', { name: 'More options', exact: true }).first().click(PATIENCE);
+    await page.getByTestId('room-menu-members').click(PATIENCE);
+    const members = page.getByTestId('members-drawer');
+    await members.locator('[data-user-id]').first().waitFor(PATIENCE);
+    await checkListedAsHere(() => page.evaluate(readMemberSections), [me.userId, friend.userId]);
+    await shot('5-members');
+    await back();
+    await members.waitFor({ ...PATIENCE, state: 'detached' });
+  }
 
-  /**
-   * Loads the room list afresh, which closes whatever is open. A plain
-   * reload would keep the open room, and on a phone the room covers the
-   * list and the sidebar.
-   */
-  const toRoomList = async () => {
-    await page.evaluate(() => {
-      window.location.hash = '#/home/';
-    });
-    await page.reload();
-    await page.locator(`[data-room-id="${talk}"]`).waitFor(PATIENCE);
-  };
-
-  // The picture viewer saves the whole picture it shows, through the
-  // picker.
-  const sunsetBefore = await onDevice('sunset');
-  await page.locator('[data-testid="timeline"] img[alt="sunset.png"]').last().click(PATIENCE);
-  await page
-    .locator('button[aria-label="Download image"]')
-    .or(page.getByRole('button', { name: 'Download', exact: true }))
-    .first()
-    .click(PATIENCE);
-  await pressSystemButton(/^save$/i, PATIENCE);
-  const sunsetSaved = await savedOnDevice('sunset', sunsetPng.length, sunsetBefore, PATIENCE);
-  assert.equal(sunsetSaved.hash, sha256(sunsetPng), sunsetSaved.path);
-  await toRoomList();
-
-  // Recovery is set up, and its key saved with the dialog's Download
-  // button.
-  await page.locator('[data-testid="recovery-tab"][data-need="setup"]').click(PATIENCE);
-  const setup = page.getByTestId('recovery-dialog');
-  await setup.getByRole('button', { name: 'Continue' }).click(PATIENCE);
-  await setup.getByTestId('recovery-key').waitFor(PATIENCE);
-  const keyBefore = await onDevice('recovery-key');
-  // The dialog goes on only once the key is kept: not at first, and not
-  // when the picker is closed without saving.
-  const keyDone = setup.getByRole('button', { name: 'I Have Saved It' });
-  assert.equal(await keyDone.isDisabled(), true, 'the dialog can go on with no copy of the key');
-  await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
-  await pressSystemButton(/^save$/i, { ...PATIENCE, press: false });
-  await phone.shell('input keyevent 4');
-  assert.match(
-    await setup.getByTestId('recovery-key-notice').innerText(PATIENCE),
-    /not saved: the Save dialog was closed/
-  );
-  assert.equal(await keyDone.isDisabled(), true, 'the dialog can go on after the picker closed');
-  // Shown, the key can be written down: that lets the dialog go on too.
-  await setup.getByText('Show', { exact: true }).click(PATIENCE);
-  const recoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
-  secretMatches(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/, 'the key shown');
-  assert.equal(
-    await keyDone.isDisabled(),
-    false,
-    'the dialog cannot go on after the key was shown'
-  );
-  await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
-  await pressSystemButton(/^save$/i, PATIENCE);
-  const keySaved = await savedOnDevice('recovery-key', recoveryKey.length, keyBefore, PATIENCE);
-  sameSecret(await readOnDevice(keySaved.path), recoveryKey, 'the saved key');
-  await setup.getByRole('button', { name: 'I Have Saved It' }).click(PATIENCE);
-  await setup.waitFor({ state: 'detached', ...PATIENCE });
-
-  // The room keys are exported to a file with a passphrase.
-  await page.getByTestId('account-tab').click(PATIENCE);
-  await page.getByRole('button', { name: 'Devices', exact: true }).click(PATIENCE);
-  const backup = page.getByTestId('local-backup');
-  await backup.getByRole('button', { name: 'Expand' }).click(PATIENCE);
-  await backup.locator('input[name="passwordInput"]').fill('a passphrase for the file');
-  await backup.locator('input[name="confirmPasswordInput"]').fill('a passphrase for the file');
-  const keysBefore = await onDevice('dirac-keys');
-  await backup.getByRole('button', { name: 'Export', exact: true }).click(PATIENCE);
-  await pressSystemButton(/^save$/i, PATIENCE);
-  const keysSaved = await savedOnDevice('dirac-keys', null, keysBefore, PATIENCE);
-  assert.match(await readOnDevice(keysSaved.path), /^-----BEGIN MEGOLM SESSION DATA-----/);
-  await toRoomList();
-
-  // Settings > Notifications on Android: what Android allows, the switches,
-  // and a test notification, which Android shows.
-  await page.getByTestId('account-tab').click(PATIENCE);
-  await page.getByRole('button', { name: 'Notifications', exact: true }).click(PATIENCE);
-  await page.getByText('Show notifications for new messages and invitations.').waitFor(PATIENCE);
-  await page.getByText('Show Message Content', { exact: true }).waitFor(PATIENCE);
-  await shot('5-settings-notifications');
-  await page.getByRole('button', { name: 'Send a test notification' }).click(PATIENCE);
-  await page.getByText('Sent. It shows as a direct message would.').waitFor(PATIENCE);
-  await eventually(
-    async () => (await notificationRecords()).some((record) => record.includes('tag=test')),
-    { timeout: 15_000 }
-  );
-  await toRoomList();
-
-  // Clear Cache & Reload on the About page: the backend drops its caches in
-  // the app's process and syncs again on the same device, while the page
-  // shows the splash over what it had open, and is not reloaded. The room
-  // list comes back, and its room opens on its history.
-  const devices = async () =>
-    (await me.get('/devices')).devices.map((entry) => entry.device_id).sort();
-  const devicesBeforeClear = await devices();
-  await page.getByTestId('account-tab').click(PATIENCE);
-  await page.getByRole('button', { name: 'About', exact: true }).click(PATIENCE);
-  await page.evaluate('window.diracKept = true');
-  const clearButton = page.getByRole('button', { name: 'Clear Cache', exact: true });
-  await clearButton.click(PATIENCE);
-  // Done once the account runs again: no splash, no error, no reload.
-  await page.getByTestId('client-restarting').waitFor({ state: 'detached', ...PATIENCE });
-  // The whole settings close once the clear is done, as on wide screens, with
-  // none of their history entries left for Back to spend.
-  await clearButton.waitFor({ state: 'detached', ...PATIENCE });
-  await page
-    .getByRole('button', { name: 'About', exact: true })
-    .waitFor({ state: 'detached', ...PATIENCE });
-  assert.equal(await page.getByTestId('clear-cache-error').count(), 0, 'the clear failed');
-  assert.equal(await page.evaluate('window.diracKept'), true, 'the page reloaded');
-  assert.doesNotMatch(
-    await page.evaluate('JSON.stringify(window.history.state)'),
-    /__diracModalHistoryToken/,
-    'a settings history entry is left'
-  );
-  await toRoomList();
-  await page.locator(`[data-room-id="${talk}"]`).waitFor(PATIENCE);
-  // The app updates through its store or its own download: the web client's
-  // update tile never shows on its rail.
-  assert.equal(await page.getByTestId('update-tab').count(), 0, 'the web update tile shows');
-  assert.deepEqual(await devices(), devicesBeforeClear, 'the devices after the clear');
-  await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click(PATIENCE);
-  await page.getByTestId('timeline').getByText('phone-notes.txt').first().waitFor(PATIENCE);
-
-  // The preview and original have different bytes. Serve the original over
-  // plain HTTP on a separate origin without CORS, so the user's Save has the
-  // backend fetch it after the system picker, as v1.9.3 did.
-  // Give each run its own name. Android's picker limits copies of one name.
-  const linkedName = `dirac-fixture-linked-${Date.now()}`;
-  const linkedPath = `/${linkedName}.png`;
-  const linkedBytes = png(48, [40, 160, 90]);
-  const linkedCover = `data:image/png;base64,${png(16, [40, 160, 90]).toString('base64')}`;
-  const linkedPicture = createServer((request, response) => {
-    if (request.method !== 'GET' || request.url !== linkedPath) {
-      response.writeHead(404).end();
-      return;
+  if (doing('mediarest')) {
+    if (part === 'mediarest') {
+      // From the room list the sign-in leaves: the room, as the member list
+      // leaves it in the whole suite.
+      await row.click();
+      await timeline.getByText('morning from the other side').waitFor(PATIENCE);
     }
-    response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': linkedBytes.length });
-    response.end(linkedBytes);
-  });
-  await new Promise((resolve, reject) => {
-    linkedPicture.once('error', reject);
-    linkedPicture.listen(0, '127.0.0.1', () => resolve(undefined));
-  });
-  const linkedAddress = linkedPicture.address();
-  assert.ok(linkedAddress && typeof linkedAddress !== 'string');
-  const linkedPort = `tcp:${linkedAddress.port}`;
-  stopLinkedPicture = () => {
-    linkedPicture.close();
-    linkedPicture.closeAllConnections();
-    spawnSync('adb', ['-s', phone.serial(), 'reverse', '--remove', linkedPort], { timeout: 5000 });
-  };
-  execFileSync('adb', ['-s', phone.serial(), 'reverse', linkedPort, linkedPort]);
-  const linkedOriginal = `http://127.0.0.1:${linkedAddress.port}${linkedPath}`;
-  const linkedStatus = '991230042';
-  await page.evaluate(
-    ({ id, cover, original }) => {
-      const pageFetch = window.fetch;
-      window.fetch = function fixture(input, ...rest) {
-        const url = new URL(input instanceof Request ? input.url : input, window.location.href);
-        if (url.hostname === 'api.fxtwitter.com' && url.pathname.includes(`/status/${id}`)) {
-          return Promise.resolve(
-            Response.json({
-              tweet: {
-                text: 'linked-picture',
-                media: { photos: [{ url: original }], mosaic: { formats: { jpeg: cover } } },
-              },
-            })
-          );
-        }
-        return pageFetch.call(this, input, ...rest);
-      };
-    },
-    { id: linkedStatus, cover: linkedCover, original: linkedOriginal }
-  );
-  const linkedEvent = await friend.send(talk, `https://x.com/diracfixture/status/${linkedStatus}`);
-  const linkedRow = page.getByTestId('timeline').locator(`[data-message-id="${linkedEvent}"]`);
-  const linkedImage = linkedRow.locator(`button > img[src="${linkedCover}"]`).last();
-  const linkedReveal = linkedRow.getByRole('button', { name: 'View image' });
-  await linkedImage.or(linkedReveal).first().waitFor(PATIENCE);
-  if (await linkedReveal.count()) await linkedReveal.first().click(PATIENCE);
-  await linkedImage.click(PATIENCE);
-  const linkedBefore = await onDevice(linkedName);
-  await page
-    .getByRole('button', { name: /^Download(?: image)?$/ })
-    .first()
-    .click(PATIENCE);
-  await pressSystemButton(/^save$/i, PATIENCE);
-  await downloadSays(new RegExp(`^Downloaded ${linkedName}`));
-  const linkedSaved = await savedOnDevice(linkedName, linkedBytes.length, linkedBefore, PATIENCE);
-  assert.equal(linkedSaved.hash, sha256(linkedBytes), linkedSaved.path);
-  await page.getByRole('button', { name: 'Close image viewer' }).first().click(PATIENCE);
-  await checkPreviewVideos();
+    // Notifications: the app shows them itself, natively, also while its page
+    // is frozen in the background (the permission was given at sign-in).
+    const notificationRecords = async () =>
+      (await phone.shell('dumpsys notification --noredact'))
+        .toString()
+        .split(/\n(?=\s*NotificationRecord\()/)
+        .filter((record) => record.includes(`pkg=${pkg}`));
+    const roomTag = `room|${me.userId}|${talk}`;
+    const roomNotification = async () =>
+      (await notificationRecords()).find((record) => record.includes(`tag=${roomTag}`));
+    // A mention notifies in any room, whatever its level.
+    const mentionMe = (text) =>
+      friend.sendEvent(talk, 'm.room.message', {
+        msgtype: 'm.text',
+        body: `${me.userId} ${text}`,
+        'm.mentions': { user_ids: [me.userId] },
+      });
+    // Pictures of one color each, which the shade has to draw.
+    /** @type {[number, number, number]} */
+    const friendColor = [235, 190, 18];
+    /** @type {[number, number, number]} */
+    const talkColor = [191, 55, 231];
+    const [friendPicture, talkPicture] = await Promise.all(
+      [friendColor, talkColor].map((color) => friend.upload(png(96, color)))
+    );
+    const friendMember = await friend.get(
+      `/rooms/${encodeURIComponent(talk)}/state/m.room.member/${encodeURIComponent(friend.userId)}`
+    );
+    await friend.setState(talk, 'm.room.member', friend.userId, {
+      ...friendMember,
+      avatar_url: friendPicture,
+    });
+    await me.setState(talk, 'm.room.avatar', '', { url: talkPicture });
+    // Nothing for the room the user has in front of them. (After the
+    // presence steps: reading the room is the user's own activity, which
+    // Tuwunel counts for minutes.)
+    await showRoomList();
+    await row.click();
+    await mentionMe('seen right here');
+    await page.getByTestId('timeline').getByText('seen right here').waitFor(PATIENCE);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 3_000);
+    });
+    assert.equal(await roomNotification(), undefined, 'a notification for the room in front');
+    await showRoomList();
+    // In the background: one notification for the room, in the channel for
+    // mentions, with the message, private on the lock screen.
+    await back();
+    await eventually(async () => !(await inFront()), { timeout: 5_000 });
+    await mentionMe('lunch at noon?');
+    const posted = await eventually(roomNotification, { timeout: 25_000 });
+    assert.match(posted, /channel=messages_mentions/);
+    assert.match(posted, /lunch at noon\?/);
+    assert.match(posted, /vis=PRIVATE/);
+    // A second message joins the room's notification.
+    const second = await mentionMe('or at one?');
+    const both = await eventually(
+      async () => {
+        const record = await roomNotification();
+        return /or at one\?/.test(record ?? '') && record;
+      },
+      { timeout: 25_000 }
+    );
+    assert.match(both, /lunch at noon\?/);
+    // Android lists a notification twice for the moment it is updated.
+    assert.equal(
+      new Set(
+        (await notificationRecords())
+          .map((record) => /id=\d+ tag=room\|\S+/.exec(record)?.[0])
+          .filter(Boolean)
+      ).size,
+      1,
+      'more than one notification for one room'
+    );
+    console.log(`notification: ${scrub(both.split('\n').slice(0, 3).join(' ').trim())}`);
+    const screen = {
+      serial: phone.serial(),
+      save: shots
+        ? (image) => writeFileSync(`${shots}/notification-pictures.png`, image)
+        : undefined,
+    };
+    await pictureDrawn(screen, 'or at one?', talkColor);
+    await pictureDrawn(screen, 'or at one?', friendColor, { expand: true });
+    console.log("notification: Android draws the room's picture and the sender's");
+    // Read on another device of the account, it goes.
+    await reopen();
+    await row.waitFor(PATIENCE);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 3_000);
+    });
+    assert.ok(await roomNotification(), 'opening the app took the notification down');
+    await me.post(
+      `/rooms/${encodeURIComponent(talk)}/receipt/m.read/${encodeURIComponent(second)}`,
+      {}
+    );
+    await eventually(async () => (await roomNotification()) === undefined, { timeout: 30_000 });
+    // Only now: an event of the account's own reads the room as well.
+    await friend.setState(talk, 'm.room.member', friend.userId, friendMember);
+    await me.setState(talk, 'm.room.avatar', '', {});
+    // A tap in the shade opens the app at the room, at the message.
+    await back();
+    await eventually(async () => !(await inFront()), { timeout: 5_000 });
+    const tapped = await mentionMe('tap to open');
+    await eventually(async () => /tap to open/.test((await roomNotification()) ?? ''), {
+      timeout: 25_000,
+    });
+    await phone.shell('cmd statusbar expand-notifications');
+    await eventually(
+      async () => {
+        await phone.shell('uiautomator dump /sdcard/dirac-ui.xml');
+        const node = (await phone.shell('cat /sdcard/dirac-ui.xml'))
+          .toString()
+          .split('<node ')
+          .find((n) => / text="[^"]*tap to open[^"]*"/.test(n));
+        const bounds = node && /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
+        if (!bounds) return false;
+        const [x1, y1, x2, y2] = bounds.slice(1).map(Number);
+        await phone.shell(`input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
+        return true;
+      },
+      { timeout: 20_000, every: 1_000 }
+    );
+    await eventually(inFront, { timeout: 15_000 });
+    await eventually(
+      () =>
+        page.evaluate(
+          ([room, event]) => {
+            const at = decodeURIComponent(window.location.hash);
+            return at.includes(room) && at.includes(event);
+          },
+          [talk, tapped]
+        ),
+      { timeout: 30_000 }
+    );
+    await page.getByTestId('timeline').getByText('tap to open').waitFor(PATIENCE);
+    console.log('notification tap: opened the room at the message');
 
-  // A file far larger than the Java heap (ANDROID_TEST_LARGE: "<mxc> <sha256>
-  // <size>", a WebM video put on the homeserver beforehand: the test
-  // servers refuse uploads that large). It plays and seeks as a video, and
-  // saves whole. Asked for at once, it once ended the app with an
-  // OutOfMemoryError.
-  if (process.env.ANDROID_TEST_LARGE) {
-    const [mxc, hash, size] = process.env.ANDROID_TEST_LARGE.split(' ');
-    const length = Number(size);
-    // Saved first, before anything previews it: the save reads the file
-    // from the homeserver, a part at a time.
+    // A picture, through the backend's media scheme, which answers ranges.
+    const sunsetPng = png(64, [200, 80, 40]);
+    const picture = await friend.upload(sunsetPng);
     await friend.sendEvent(talk, 'm.room.message', {
-      msgtype: 'm.file',
-      body: 'large-copy.webm',
-      url: mxc,
-      info: { mimetype: 'video/webm', size: length },
+      msgtype: 'm.image',
+      body: 'sunset.png',
+      url: picture,
+      info: { w: 64, h: 64, mimetype: 'image/png', size: 200 },
     });
-    const largeBefore = await onDevice('large-copy');
-    await clickDownload('large-copy.webm');
-    await pressSystemButton(/^save$/i, { timeout: 600_000 });
-    await downloadSays(/^Downloaded large-copy/, { timeout: 600_000 });
-    const largeSaved = await savedOnDevice('large-copy', length, largeBefore, {
-      timeout: 120_000,
-    });
-    assert.equal(largeSaved.hash, hash, largeSaved.path);
-    const pid = (await phone.shell(`pidof ${pkg}`)).toString().trim();
-    assert.ok(pid, 'the app is still running');
-    await friend.sendEvent(talk, 'm.room.message', {
-      msgtype: 'm.video',
-      body: 'large-pattern.webm',
-      url: mxc,
-      info: { mimetype: 'video/webm', size: length, w: 640, h: 360, duration: 300_000 },
-    });
-    const watched = await page.waitForFunction(
+    await page.waitForFunction(
       () => {
+        const img = document.querySelector('[data-testid="timeline"] img[alt="sunset.png"]');
+        return img && img.complete && img.naturalWidth > 0;
+      },
+      null,
+      PATIENCE
+    );
+    const base = await page.evaluate(() =>
+      window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media')
+    );
+    assert.equal(base, 'http://dirac-media.localhost/');
+    const ranged = await page.evaluate(
+      async ([media, account, mxc]) => {
+        const [, server, id] = mxc.match(/^mxc:\/\/([^/]+)\/(.+)$/);
+        const response = await fetch(
+          `${media}${encodeURIComponent(account)}/download/${server}/${id}`,
+          { headers: { Range: 'bytes=0-7' } }
+        );
+        return { status: response.status, length: (await response.arrayBuffer()).byteLength };
+      },
+      [base, me.userId, picture]
+    );
+    assert.deepEqual(ranged, { status: 206, length: 8 });
+
+    // A video streams from the scheme itself.
+    if (clip) {
+      const video = await friend.upload(clip, 'video/webm');
+      await friend.sendEvent(talk, 'm.room.message', {
+        msgtype: 'm.video',
+        body: 'pattern.webm',
+        url: video,
+        info: { mimetype: 'video/webm', size: clip.length, w: 64, h: 64 },
+      });
+      const played = await page.waitForFunction(
+        () => {
+          const rows = Array.from(
+            document.querySelectorAll('[data-testid="timeline"] [data-item-id]')
+          );
+          const item = rows.filter((r) => r.innerText.includes('pattern.webm')).pop();
+          const player = item?.querySelector('video');
+          if (item && !player) {
+            Array.from(item.querySelectorAll('button'))
+              .find((button) => button.innerText.trim() === 'Watch')
+              ?.click();
+          }
+          return player && player.readyState >= 1 ? player.currentSrc || player.src : null;
+        },
+        null,
+        PATIENCE
+      );
+      const src = await played.jsonValue();
+      assert.ok(src.startsWith(base), `played from ${src}`);
+    }
+
+    // Sound larger than one range answer plays, and plays to its end from a
+    // seek past what the first answer carried: the scheme answers `bytes=0-`
+    // with the first 4 MiB only, and the player asks on for the rest.
+    if (longSound) {
+      const MAX_RANGE = 4 * 1024 * 1024;
+      assert.ok(longSound.length > 2 * MAX_RANGE, `the long sound is ${longSound.length} bytes`);
+      const sound = await friend.upload(longSound, 'audio/wav');
+      await friend.sendEvent(talk, 'm.room.message', {
+        msgtype: 'm.audio',
+        body: 'noise.wav',
+        url: sound,
+        info: { mimetype: 'audio/wav', size: longSound.length, duration: 60_000 },
+      });
+      const open = await page.evaluate(
+        async ([media, account, mxc]) => {
+          const [, server, id] = mxc.match(/^mxc:\/\/([^/]+)\/(.+)$/);
+          // The backend answers within 8 s on Android: until it has the file,
+          // a 503 says when to ask again.
+          let waited = 0;
+          const ask = async () => {
+            const response = await fetch(
+              `${media}${encodeURIComponent(account)}/download/${server}/${id}`,
+              { headers: { Range: 'bytes=0-' } }
+            );
+            if (response.status !== 503 || !response.headers.get('Retry-After')) return response;
+            waited += 1;
+            await new Promise((resolve) => {
+              setTimeout(resolve, 1000);
+            });
+            return ask();
+          };
+          const response = await ask();
+          const opened = {
+            status: response.status,
+            range: response.headers.get('Content-Range'),
+            length: (await response.arrayBuffer()).byteLength,
+            waited,
+          };
+          // A range from the middle comes back as exactly those bytes. Android's
+          // webview skips to a range's first byte in the answer it is given;
+          // wry keeps that skip off the body. Without wry's part, the skip
+          // would run past the end of the 100 bytes and the fetch would fail.
+          let middle;
+          try {
+            const answer = await fetch(
+              `${media}${encodeURIComponent(account)}/download/${server}/${id}`,
+              { headers: { Range: 'bytes=5000000-5000099' } }
+            );
+            middle = {
+              status: answer.status,
+              range: answer.headers.get('Content-Range'),
+              bytes: Array.from(new Uint8Array(await answer.arrayBuffer())),
+            };
+          } catch (error) {
+            middle = { error: String(error) };
+          }
+          return { ...opened, middle };
+        },
+        [base, me.userId, sound]
+      );
+      console.log(`the long sound was asked for again ${open.waited} times`);
+      delete open.waited;
+      const { middle } = open;
+      delete open.middle;
+      assert.equal(middle.status, 206, scrub(JSON.stringify(middle)).slice(0, 300));
+      assert.equal(middle.range, `bytes 5000000-5000099/${longSound.length}`);
+      assert.deepEqual(middle.bytes, Array.from(longSound.subarray(5_000_000, 5_000_100)));
+
+      // Every other way of writing a range: the right bytes, or a clean
+      // failure (a refused fetch or a 416), never other bytes or a wrong
+      // length. The webview reads a Range more leniently than wry does.
+      const len = longSound.length;
+      const shapes = await page.evaluate(
+        async ([media, account, mxc, size, max]) => {
+          const [, server, id] = mxc.match(/^mxc:\/\/([^/]+)\/(.+)$/);
+          const src = `${media}${encodeURIComponent(account)}/download/${server}/${id}`;
+          const ask = async (range, method = 'GET') => {
+            try {
+              const answer = await fetch(src, {
+                method,
+                headers: range === undefined ? {} : { Range: range },
+              });
+              const bytes = new Uint8Array(await answer.arrayBuffer());
+              return {
+                status: answer.status,
+                range: answer.headers.get('Content-Range'),
+                length: answer.headers.get('Content-Length'),
+                size: bytes.length,
+                head: Array.from(bytes.subarray(0, 16)),
+                tail: Array.from(bytes.subarray(Math.max(0, bytes.length - 16))),
+              };
+            } catch (error) {
+              return { failed: String(error) };
+            }
+          };
+          const out = {};
+          for (const range of [
+            'bytes= 100-199',
+            'bytes=100 - 199',
+            'Bytes=100-199',
+            'bytes=100-199,300-399',
+            `bytes=${size}-`,
+            `bytes=${size + 10}-${size + 20}`,
+          ]) {
+            // eslint-disable-next-line no-await-in-loop
+            out[range] = await ask(range);
+          }
+          out.suffix = await ask('bytes=-100');
+          out.longSuffix = await ask(`bytes=-${max + 5}`);
+          out.head = await ask('bytes=5000000-5000099', 'HEAD');
+          out.wholeHead = await ask(undefined, 'HEAD');
+          return out;
+        },
+        [base, me.userId, sound, len, MAX_RANGE]
+      );
+      console.log(
+        `range shapes: ${JSON.stringify(shapes, (k, v) =>
+          k === 'head' || k === 'tail' ? undefined : v
+        )}`
+      );
+      const slice = (from, to) => ({
+        head: Array.from(longSound.subarray(from, Math.min(to, from + 16))),
+        tail: Array.from(longSound.subarray(Math.max(from, to - 16), to)),
+      });
+      for (const range of [
+        'bytes= 100-199',
+        'bytes=100 - 199',
+        'Bytes=100-199',
+        'bytes=100-199,300-399',
+        `bytes=${len}-`,
+        `bytes=${len + 10}-${len + 20}`,
+      ]) {
+        const got = shapes[range];
+        const clean = got.failed !== undefined || (got.status === 416 && got.size === 0);
+        assert.ok(clean, `${range}: ${JSON.stringify(got)}`);
+      }
+      const { suffix, longSuffix, head, wholeHead } = shapes;
+      assert.equal(suffix.status, 206, JSON.stringify(suffix));
+      assert.equal(suffix.range, `bytes ${len - 100}-${len - 1}/${len}`);
+      assert.equal(suffix.size, 100);
+      assert.deepEqual({ head: suffix.head, tail: suffix.tail }, slice(len - 100, len));
+      const from = len - MAX_RANGE - 5;
+      assert.equal(longSuffix.status, 206, JSON.stringify(longSuffix));
+      assert.equal(longSuffix.range, `bytes ${from}-${from + MAX_RANGE - 1}/${len}`);
+      assert.equal(longSuffix.size, MAX_RANGE);
+      assert.deepEqual(
+        { head: longSuffix.head, tail: longSuffix.tail },
+        slice(from, from + MAX_RANGE)
+      );
+      assert.equal(head.status, 206, JSON.stringify(head));
+      assert.equal(head.range, `bytes 5000000-5000099/${len}`);
+      // The backend keeps a ranged HEAD's body on Android, where wry skips to
+      // the range's start, and this webview hands that body to the page: it
+      // is the requested bytes, never others.
+      assert.equal(head.size, 100, JSON.stringify(head));
+      assert.deepEqual({ head: head.head, tail: head.tail }, slice(5000000, 5000100));
+      assert.ok(head.length === null || head.length === '100', JSON.stringify(head));
+      assert.equal(wholeHead.status, 200, JSON.stringify(wholeHead));
+      assert.equal(wholeHead.size, 0);
+      assert.deepEqual(open, {
+        status: 206,
+        range: `bytes 0-${MAX_RANGE - 1}/${longSound.length}`,
+        length: MAX_RANGE,
+      });
+      await page.waitForFunction(
+        () => {
+          const rows = Array.from(
+            document.querySelectorAll('[data-testid="timeline"] [data-item-id]')
+          );
+          const item = rows.filter((r) => r.innerText.includes('noise.wav')).pop();
+          const player = item?.querySelector('audio');
+          if (item && !player?.currentSrc) {
+            Array.from(item.querySelectorAll('button'))
+              .find((button) => button.innerText.trim() === 'Play')
+              ?.click();
+          }
+          return player && player.readyState >= 1;
+        },
+        null,
+        PATIENCE
+      );
+      const watched = await page.evaluate(async () => {
         const rows = Array.from(
           document.querySelectorAll('[data-testid="timeline"] [data-item-id]')
         );
-        const item = rows.filter((r) => r.innerText.includes('large-pattern.webm')).pop();
-        const player = item?.querySelector('video');
-        if (item && !player) {
-          Array.from(item.querySelectorAll('button'))
-            .find((button) => button.innerText.trim() === 'Watch')
-            ?.click();
+        const player = rows
+          .filter((r) => r.innerText.includes('noise.wav'))
+          .pop()
+          .querySelector('audio');
+        player.muted = true;
+        const until = (event, test = () => true) =>
+          new Promise((resolve) => {
+            const listening = new AbortController();
+            const done = (value) => {
+              listening.abort();
+              resolve(value);
+            };
+            const { signal } = listening;
+            player.addEventListener(event, () => test() && done(event), { signal });
+            player.addEventListener(
+              'error',
+              () => done(`error ${player.error?.code} at ${player.currentTime}`),
+              { signal }
+            );
+            setTimeout(() => done(`stuck at ${player.currentTime}`), 60_000);
+          });
+        const started = until('timeupdate', () => player.currentTime > 0.3);
+        await player.play();
+        const playing = await started;
+        // Near the end, far past the first answer.
+        const ended = until('ended');
+        player.currentTime = player.duration - 1;
+        const outcome = playing === 'timeupdate' ? await ended : playing;
+        // Back into the middle, which needs a range that starts there.
+        const seeked = until('seeked');
+        player.currentTime = player.duration / 2;
+        return {
+          outcome,
+          seeked: await seeked,
+          src: player.currentSrc,
+          duration: Math.round(player.duration),
+        };
+      });
+      assert.equal(watched.outcome, 'ended');
+      assert.equal(watched.seeked, 'seeked', 'the long sound did not seek');
+      assert.ok(watched.src.startsWith(base), `played from ${watched.src}`);
+      assert.equal(watched.duration, 60);
+    }
+    await shot('2-room');
+
+    // A file larger than one part of the hand-over reaches the backend in
+    // parts and arrives whole. The page's file input is put in the document
+    // when the page clicks it, instead of opening the system's picker, so
+    // that the suite can give it the file.
+    await page.evaluate(() => {
+      const { click } = HTMLInputElement.prototype;
+      HTMLInputElement.prototype.click = function pick() {
+        if (this.type === 'file' && !this.isConnected) {
+          this.setAttribute('data-test-picker', '');
+          document.body.appendChild(this);
+          return undefined;
         }
-        return player && player.readyState >= 1 ? player.currentSrc || player.src : null;
-      },
-      null,
-      { timeout: 300_000 }
-    );
-    const media = await page.evaluate(() =>
-      window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media')
-    );
-    assert.ok((await watched.jsonValue()).startsWith(media));
-    const seeks = await page.evaluate(async () => {
-      const rows = Array.from(document.querySelectorAll('[data-testid="timeline"] [data-item-id]'));
-      const player = rows
-        .filter((r) => r.innerText.includes('large-pattern.webm'))
-        .pop()
-        .querySelector('video');
-      player.muted = true;
-      const seekTo = (time) =>
-        new Promise((resolve) => {
-          const listening = new AbortController();
-          const done = (value) => {
-            listening.abort();
-            resolve(value);
-          };
-          const { signal } = listening;
-          player.addEventListener('seeked', () => done(Math.round(player.currentTime)), { signal });
-          player.addEventListener('error', () => done(`error ${player.error?.code}`), { signal });
-          setTimeout(() => done(`stuck at ${player.currentTime}`), 120_000);
-          player.currentTime = time;
-        });
-      return { end: await seekTo(290), middle: await seekTo(150), duration: player.duration };
+        return click.call(this);
+      };
     });
-    console.log(`large video seeks: ${JSON.stringify(seeks)}`);
-    assert.equal(seeks.end, 290);
-    assert.equal(seeks.middle, 150);
-    // A whole-file request for it is refused by the backend and asked for
-    // in ranges by the page, so that no answer fills the Java heap.
-    const whole = await page.evaluate(
-      async ([scheme, account, address]) => {
-        const [, server, id] = address.match(/^mxc:\/\/([^/]+)\/(.+)$/);
-        const response = await fetch(
-          `${scheme}${encodeURIComponent(account)}/download/${server}/${id}`
+    /** Picks a file in the composer, sends it, and checks what arrived. */
+    const sendFile = async (name, buffer) => {
+      await page.locator('button[aria-label="Attach"]').click();
+      // On a phone the button opens a sheet first.
+      await page.getByText('Files', { exact: true }).click(PATIENCE);
+      await page
+        .locator('input[data-test-picker]')
+        .last()
+        .setInputFiles({ name, mimeType: 'text/plain', buffer });
+      await page.getByText(name).first().waitFor(PATIENCE);
+      await page.locator('[data-editable-name="RoomInput"]').click();
+      await page.keyboard.press('Enter');
+      const until = Date.now() + PATIENCE.timeout;
+      let sent;
+      while (!sent) {
+        if (Date.now() > until) throw new Error(`${name} never reached the homeserver`);
+        // eslint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => {
+          setTimeout(resolve, 500);
+        });
+        // eslint-disable-next-line no-await-in-loop
+        sent = (await friend.latest(talk)).find(
+          (e) => e.content?.msgtype === 'm.file' && e.content.body === name
         );
-        return { status: response.status };
-      },
-      [media, me.userId, mxc]
-    );
-    assert.equal(whole.status, 413);
-  }
-  // A call in a room: Element Call in the app's webview, with the
-  // microphone and the camera, which the app asks Android for.
-  await page.evaluate((hash) => {
-    window.location.hash = hash;
-  }, `#/home/${encodeURIComponent(talk)}/`);
-  const callButton = page.getByTestId('room-call');
-  await callButton.waitFor(PATIENCE);
-  // Without a JWT service of the test's own no call starts: the button is
-  // there exactly when the homeserver offers a transport itself (Synapse on
-  // the test stacks names one whose service the suite cannot use).
-  const offered = focus ? [] : await me.callTransports();
-  offered.forEach((transport) => learn(transport.livekit_service_url ?? transport.url));
-  if (!focus && offered.length) {
-    // The button turns on once the app has found the transport.
-    await eventually(async () => !(await callButton.isDisabled()), PATIENCE);
-    console.log("call: the homeserver's own transport; no call without DIRAC_TEST_RTC_FOCUS");
-  } else if (!focus) {
-    assert.ok(await callButton.isDisabled(), 'a call button without a call transport');
-    console.log('call: no transport');
-  } else {
-    const webUrl = process.env.CALL_TEST_WEB_URL;
-    assert.ok(webUrl, 'CALL_TEST_WEB_URL: the web client, for the other side of the call');
-    await checkCallPermissions(callButton);
-    await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
-    await shot('4-call');
-    // Dirac's script in the call's frame, as the app packages it: loaded
-    // before Element Call's module, and a token request at an older
-    // service's missing `/get_token` is offered at its `/sfu/get`.
-    const old = await startOldService();
-    try {
-      execFileSync('adb', ['-s', phone.serial(), 'reverse', `tcp:${old.port}`, `tcp:${old.port}`]);
-      const found = await page
-        .frameLocator('iframe[title="Call Embed"]')
-        .locator('body')
-        .evaluate(probeFrame, old.url);
-      checkFrame(assert, found, old.requests);
-      console.log('call frame: legacy-jwt.js runs first, /sfu/get is asked after /get_token');
-    } finally {
-      old.close();
-      try {
-        execFileSync('adb', ['-s', phone.serial(), 'reverse', '--remove', `tcp:${old.port}`]);
-      } catch {
-        // The device went away: nothing to remove.
       }
+      const [, fileServer, fileId] = sent.content.url.match(/^mxc:\/\/([^/]+)\/(.+)$/);
+      const stored = await friend.download(fileServer, fileId);
+      assert.equal(stored.length, buffer.length, `${name} arrived at another size`);
+      assert.ok(stored === buffer.toString(), `${name} arrived changed`);
+    };
+    const notes = Buffer.from(
+      'notes taken on the phone, line after line\n'.repeat(Math.ceil((9 * 1024 * 1024 + 123) / 42))
+    );
+    await sendFile('phone-notes.txt', notes);
+    // An empty file goes too; Synapse refuses an upload without a length.
+    await sendFile('empty-note.txt', Buffer.alloc(0));
+    await shot('3-file-sent');
+
+    // Saving: the backend downloads the file and writes it to the place the
+    // system's Save picker, which it opens, returns. The bytes never pass
+    // through the page or the Java heap.
+    const notesBefore = await onDevice('phone-notes');
+    await clickDownload('phone-notes.txt');
+    await pressSystemButton(/^save$/i, PATIENCE);
+    await downloadSays(/^Downloaded phone-notes/);
+    const notesSaved = await savedOnDevice('phone-notes', notes.length, notesBefore, PATIENCE);
+    assert.equal(notesSaved.hash, sha256(notes), notesSaved.path);
+    // Backing out of the picker saves nothing.
+    await clickDownload('phone-notes.txt');
+    await pressSystemButton(/^save$/i, { ...PATIENCE, press: false });
+    await phone.shell('input keyevent 4');
+    await downloadSays(/^Canceled phone-notes/);
+    await savedOnDevice('phone-notes', notes.length, notesBefore, { timeout: 0 });
+
+    /**
+     * Loads the room list afresh, which closes whatever is open. A plain
+     * reload would keep the open room, and on a phone the room covers the
+     * list and the sidebar.
+     */
+    const toRoomList = async () => {
+      await page.evaluate(() => {
+        window.location.hash = '#/home/';
+      });
+      await page.reload();
+      await page.locator(`[data-room-id="${talk}"]`).waitFor(PATIENCE);
+    };
+
+    // The picture viewer saves the whole picture it shows, through the
+    // picker.
+    const sunsetBefore = await onDevice('sunset');
+    await page.locator('[data-testid="timeline"] img[alt="sunset.png"]').last().click(PATIENCE);
+    await page
+      .locator('button[aria-label="Download image"]')
+      .or(page.getByRole('button', { name: 'Download', exact: true }))
+      .first()
+      .click(PATIENCE);
+    await pressSystemButton(/^save$/i, PATIENCE);
+    const sunsetSaved = await savedOnDevice('sunset', sunsetPng.length, sunsetBefore, PATIENCE);
+    assert.equal(sunsetSaved.hash, sha256(sunsetPng), sunsetSaved.path);
+    await toRoomList();
+
+    // Recovery is set up, and its key saved with the dialog's Download
+    // button.
+    await page.locator('[data-testid="recovery-tab"][data-need="setup"]').click(PATIENCE);
+    const setup = page.getByTestId('recovery-dialog');
+    await setup.getByRole('button', { name: 'Continue' }).click(PATIENCE);
+    await setup.getByTestId('recovery-key').waitFor(PATIENCE);
+    const keyBefore = await onDevice('recovery-key');
+    // The dialog goes on only once the key is kept: not at first, and not
+    // when the picker is closed without saving.
+    const keyDone = setup.getByRole('button', { name: 'I Have Saved It' });
+    assert.equal(await keyDone.isDisabled(), true, 'the dialog can go on with no copy of the key');
+    await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
+    await pressSystemButton(/^save$/i, { ...PATIENCE, press: false });
+    await phone.shell('input keyevent 4');
+    assert.match(
+      await setup.getByTestId('recovery-key-notice').innerText(PATIENCE),
+      /not saved: the Save dialog was closed/
+    );
+    assert.equal(await keyDone.isDisabled(), true, 'the dialog can go on after the picker closed');
+    // Shown, the key can be written down: that lets the dialog go on too.
+    await setup.getByText('Show', { exact: true }).click(PATIENCE);
+    const recoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
+    secretMatches(recoveryKey, /^[A-Za-z0-9]{4}( [A-Za-z0-9]{4})+$/, 'the key shown');
+    assert.equal(
+      await keyDone.isDisabled(),
+      false,
+      'the dialog cannot go on after the key was shown'
+    );
+    await setup.getByRole('button', { name: 'Download', exact: true }).click(PATIENCE);
+    await pressSystemButton(/^save$/i, PATIENCE);
+    const keySaved = await savedOnDevice('recovery-key', recoveryKey.length, keyBefore, PATIENCE);
+    sameSecret(await readOnDevice(keySaved.path), recoveryKey, 'the saved key');
+    await setup.getByRole('button', { name: 'I Have Saved It' }).click(PATIENCE);
+    await setup.waitFor({ state: 'detached', ...PATIENCE });
+
+    // The room keys are exported to a file with a passphrase.
+    await page.getByTestId('account-tab').click(PATIENCE);
+    await page.getByRole('button', { name: 'Devices', exact: true }).click(PATIENCE);
+    const backup = page.getByTestId('local-backup');
+    await backup.getByRole('button', { name: 'Expand' }).click(PATIENCE);
+    await backup.locator('input[name="passwordInput"]').fill('a passphrase for the file');
+    await backup.locator('input[name="confirmPasswordInput"]').fill('a passphrase for the file');
+    const keysBefore = await onDevice('dirac-keys');
+    await backup.getByRole('button', { name: 'Export', exact: true }).click(PATIENCE);
+    await pressSystemButton(/^save$/i, PATIENCE);
+    const keysSaved = await savedOnDevice('dirac-keys', null, keysBefore, PATIENCE);
+    assert.match(await readOnDevice(keysSaved.path), /^-----BEGIN MEGOLM SESSION DATA-----/);
+    await toRoomList();
+
+    // Settings > Notifications on Android: what Android allows, the switches,
+    // and a test notification, which Android shows.
+    await page.getByTestId('account-tab').click(PATIENCE);
+    await page.getByRole('button', { name: 'Notifications', exact: true }).click(PATIENCE);
+    await page.getByText('Show notifications for new messages and invitations.').waitFor(PATIENCE);
+    await page.getByText('Show Message Content', { exact: true }).waitFor(PATIENCE);
+    await shot('5-settings-notifications');
+    await page.getByRole('button', { name: 'Send a test notification' }).click(PATIENCE);
+    await page.getByText('Sent. It shows as a direct message would.').waitFor(PATIENCE);
+    await eventually(
+      async () => (await notificationRecords()).some((record) => record.includes('tag=test')),
+      { timeout: 15_000 }
+    );
+    await toRoomList();
+
+    // Clear Cache & Reload on the About page: the backend drops its caches in
+    // the app's process and syncs again on the same device, while the page
+    // shows the splash over what it had open, and is not reloaded. The room
+    // list comes back, and its room opens on its history.
+    const devices = async () =>
+      (await me.get('/devices')).devices.map((entry) => entry.device_id).sort();
+    const devicesBeforeClear = await devices();
+    await page.getByTestId('account-tab').click(PATIENCE);
+    await page.getByRole('button', { name: 'About', exact: true }).click(PATIENCE);
+    await page.evaluate('window.diracKept = true');
+    const clearButton = page.getByRole('button', { name: 'Clear Cache', exact: true });
+    await clearButton.click(PATIENCE);
+    // Done once the account runs again: no splash, no error, no reload.
+    await page.getByTestId('client-restarting').waitFor({ state: 'detached', ...PATIENCE });
+    // The whole settings close once the clear is done, as on wide screens, with
+    // none of their history entries left for Back to spend.
+    await clearButton.waitFor({ state: 'detached', ...PATIENCE });
+    await page
+      .getByRole('button', { name: 'About', exact: true })
+      .waitFor({ state: 'detached', ...PATIENCE });
+    assert.equal(await page.getByTestId('clear-cache-error').count(), 0, 'the clear failed');
+    assert.equal(await page.evaluate('window.diracKept'), true, 'the page reloaded');
+    assert.doesNotMatch(
+      await page.evaluate('JSON.stringify(window.history.state)'),
+      /__diracModalHistoryToken/,
+      'a settings history entry is left'
+    );
+    await toRoomList();
+    await page.locator(`[data-room-id="${talk}"]`).waitFor(PATIENCE);
+    // The app updates through its store or its own download: the web client's
+    // update tile never shows on its rail.
+    assert.equal(await page.getByTestId('update-tab').count(), 0, 'the web update tile shows');
+    assert.deepEqual(await devices(), devicesBeforeClear, 'the devices after the clear');
+    await page
+      .locator(`[data-room-id="${talk}"]`)
+      .getByText('Talk', { exact: true })
+      .click(PATIENCE);
+    await page.getByTestId('timeline').getByText('phone-notes.txt').first().waitFor(PATIENCE);
+
+    // The preview and original have different bytes. Serve the original over
+    // plain HTTP on a separate origin without CORS, so the user's Save has the
+    // backend fetch it after the system picker, as v1.9.3 did.
+    // Give each run its own name. Android's picker limits copies of one name.
+    const linkedName = `dirac-fixture-linked-${Date.now()}`;
+    const linkedPath = `/${linkedName}.png`;
+    const linkedBytes = png(48, [40, 160, 90]);
+    const linkedCover = `data:image/png;base64,${png(16, [40, 160, 90]).toString('base64')}`;
+    const linkedPicture = createServer((request, response) => {
+      if (request.method !== 'GET' || request.url !== linkedPath) {
+        response.writeHead(404).end();
+        return;
+      }
+      response.writeHead(200, {
+        'Content-Type': 'image/png',
+        'Content-Length': linkedBytes.length,
+      });
+      response.end(linkedBytes);
+    });
+    await new Promise((resolve, reject) => {
+      linkedPicture.once('error', reject);
+      linkedPicture.listen(0, '127.0.0.1', () => resolve(undefined));
+    });
+    const linkedAddress = linkedPicture.address();
+    assert.ok(linkedAddress && typeof linkedAddress !== 'string');
+    const linkedPort = `tcp:${linkedAddress.port}`;
+    stopLinkedPicture = () => {
+      linkedPicture.close();
+      linkedPicture.closeAllConnections();
+      spawnSync('adb', ['-s', phone.serial(), 'reverse', '--remove', linkedPort], {
+        timeout: 5000,
+      });
+    };
+    execFileSync('adb', ['-s', phone.serial(), 'reverse', linkedPort, linkedPort]);
+    const linkedOriginal = `http://127.0.0.1:${linkedAddress.port}${linkedPath}`;
+    const linkedStatus = '991230042';
+    await page.evaluate(
+      ({ id, cover, original }) => {
+        const pageFetch = window.fetch;
+        window.fetch = function fixture(input, ...rest) {
+          const url = new URL(input instanceof Request ? input.url : input, window.location.href);
+          if (url.hostname === 'api.fxtwitter.com' && url.pathname.includes(`/status/${id}`)) {
+            return Promise.resolve(
+              Response.json({
+                tweet: {
+                  text: 'linked-picture',
+                  media: { photos: [{ url: original }], mosaic: { formats: { jpeg: cover } } },
+                },
+              })
+            );
+          }
+          return pageFetch.call(this, input, ...rest);
+        };
+      },
+      { id: linkedStatus, cover: linkedCover, original: linkedOriginal }
+    );
+    const linkedEvent = await friend.send(
+      talk,
+      `https://x.com/diracfixture/status/${linkedStatus}`
+    );
+    const linkedRow = page.getByTestId('timeline').locator(`[data-message-id="${linkedEvent}"]`);
+    const linkedImage = linkedRow.locator(`button > img[src="${linkedCover}"]`).last();
+    const linkedReveal = linkedRow.getByRole('button', { name: 'View image' });
+    await linkedImage.or(linkedReveal).first().waitFor(PATIENCE);
+    if (await linkedReveal.count()) await linkedReveal.first().click(PATIENCE);
+    await linkedImage.click(PATIENCE);
+    const linkedBefore = await onDevice(linkedName);
+    await page
+      .getByRole('button', { name: /^Download(?: image)?$/ })
+      .first()
+      .click(PATIENCE);
+    await pressSystemButton(/^save$/i, PATIENCE);
+    await downloadSays(new RegExp(`^Downloaded ${linkedName}`));
+    const linkedSaved = await savedOnDevice(linkedName, linkedBytes.length, linkedBefore, PATIENCE);
+    assert.equal(linkedSaved.hash, sha256(linkedBytes), linkedSaved.path);
+    await page.getByRole('button', { name: 'Close image viewer' }).first().click(PATIENCE);
+    await checkPreviewVideos();
+
+    // A file far larger than the Java heap (ANDROID_TEST_LARGE: "<mxc> <sha256>
+    // <size>", a WebM video put on the homeserver beforehand: the test
+    // servers refuse uploads that large). It plays and seeks as a video, and
+    // saves whole. Asked for at once, it once ended the app with an
+    // OutOfMemoryError.
+    if (process.env.ANDROID_TEST_LARGE) {
+      const [mxc, hash, size] = process.env.ANDROID_TEST_LARGE.split(' ');
+      const length = Number(size);
+      // Saved first, before anything previews it: the save reads the file
+      // from the homeserver, a part at a time.
+      await friend.sendEvent(talk, 'm.room.message', {
+        msgtype: 'm.file',
+        body: 'large-copy.webm',
+        url: mxc,
+        info: { mimetype: 'video/webm', size: length },
+      });
+      const largeBefore = await onDevice('large-copy');
+      await clickDownload('large-copy.webm');
+      await pressSystemButton(/^save$/i, { timeout: 600_000 });
+      await downloadSays(/^Downloaded large-copy/, { timeout: 600_000 });
+      const largeSaved = await savedOnDevice('large-copy', length, largeBefore, {
+        timeout: 120_000,
+      });
+      assert.equal(largeSaved.hash, hash, largeSaved.path);
+      const pid = (await phone.shell(`pidof ${pkg}`)).toString().trim();
+      assert.ok(pid, 'the app is still running');
+      await friend.sendEvent(talk, 'm.room.message', {
+        msgtype: 'm.video',
+        body: 'large-pattern.webm',
+        url: mxc,
+        info: { mimetype: 'video/webm', size: length, w: 640, h: 360, duration: 300_000 },
+      });
+      const watched = await page.waitForFunction(
+        () => {
+          const rows = Array.from(
+            document.querySelectorAll('[data-testid="timeline"] [data-item-id]')
+          );
+          const item = rows.filter((r) => r.innerText.includes('large-pattern.webm')).pop();
+          const player = item?.querySelector('video');
+          if (item && !player) {
+            Array.from(item.querySelectorAll('button'))
+              .find((button) => button.innerText.trim() === 'Watch')
+              ?.click();
+          }
+          return player && player.readyState >= 1 ? player.currentSrc || player.src : null;
+        },
+        null,
+        { timeout: 300_000 }
+      );
+      const media = await page.evaluate(() =>
+        window.__TAURI_INTERNALS__.convertFileSrc('', 'dirac-media')
+      );
+      assert.ok((await watched.jsonValue()).startsWith(media));
+      const seeks = await page.evaluate(async () => {
+        const rows = Array.from(
+          document.querySelectorAll('[data-testid="timeline"] [data-item-id]')
+        );
+        const player = rows
+          .filter((r) => r.innerText.includes('large-pattern.webm'))
+          .pop()
+          .querySelector('video');
+        player.muted = true;
+        const seekTo = (time) =>
+          new Promise((resolve) => {
+            const listening = new AbortController();
+            const done = (value) => {
+              listening.abort();
+              resolve(value);
+            };
+            const { signal } = listening;
+            player.addEventListener('seeked', () => done(Math.round(player.currentTime)), {
+              signal,
+            });
+            player.addEventListener('error', () => done(`error ${player.error?.code}`), { signal });
+            setTimeout(() => done(`stuck at ${player.currentTime}`), 120_000);
+            player.currentTime = time;
+          });
+        return { end: await seekTo(290), middle: await seekTo(150), duration: player.duration };
+      });
+      console.log(`large video seeks: ${JSON.stringify(seeks)}`);
+      assert.equal(seeks.end, 290);
+      assert.equal(seeks.middle, 150);
+      // A whole-file request for it is refused by the backend and asked for
+      // in ranges by the page, so that no answer fills the Java heap.
+      const whole = await page.evaluate(
+        async ([scheme, account, address]) => {
+          const [, server, id] = address.match(/^mxc:\/\/([^/]+)\/(.+)$/);
+          const response = await fetch(
+            `${scheme}${encodeURIComponent(account)}/download/${server}/${id}`
+          );
+          return { status: response.status };
+        },
+        [media, me.userId, mxc]
+      );
+      assert.equal(whole.status, 413);
+    }
+    // A call in a room: Element Call in the app's webview, with the
+    // microphone and the camera, which the app asks Android for.
+    await page.evaluate((hash) => {
+      window.location.hash = hash;
+    }, `#/home/${encodeURIComponent(talk)}/`);
+    const callButton = page.getByTestId('room-call');
+    await callButton.waitFor(PATIENCE);
+    // Without a JWT service of the test's own no call starts: the button is
+    // there exactly when the homeserver offers a transport itself (Synapse on
+    // the test stacks names one whose service the suite cannot use).
+    const offered = focus ? [] : await me.callTransports();
+    offered.forEach((transport) => learn(transport.livekit_service_url ?? transport.url));
+    if (!focus && offered.length) {
+      // The button turns on once the app has found the transport.
+      await eventually(async () => !(await callButton.isDisabled()), PATIENCE);
+      console.log("call: the homeserver's own transport; no call without DIRAC_TEST_RTC_FOCUS");
+    } else if (!focus) {
+      assert.ok(await callButton.isDisabled(), 'a call button without a call transport');
+      console.log('call: no transport');
+    } else {
+      const webUrl = process.env.CALL_TEST_WEB_URL;
+      assert.ok(webUrl, 'CALL_TEST_WEB_URL: the web client, for the other side of the call');
+      await checkCallPermissions(callButton);
+      await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
+      await shot('4-call');
+      // Dirac's script in the call's frame, as the app packages it: loaded
+      // before Element Call's module, and a token request at an older
+      // service's missing `/get_token` is offered at its `/sfu/get`.
+      const old = await startOldService();
+      try {
+        execFileSync('adb', [
+          '-s',
+          phone.serial(),
+          'reverse',
+          `tcp:${old.port}`,
+          `tcp:${old.port}`,
+        ]);
+        const found = await page
+          .frameLocator('iframe[title="Call Embed"]')
+          .locator('body')
+          .evaluate(probeFrame, old.url);
+        checkFrame(assert, found, old.requests);
+        console.log('call frame: legacy-jwt.js runs first, /sfu/get is asked after /get_token');
+      } finally {
+        old.close();
+        try {
+          execFileSync('adb', ['-s', phone.serial(), 'reverse', '--remove', `tcp:${old.port}`]);
+        } catch {
+          // The device went away: nothing to remove.
+        }
+      }
+
+      // The other side: the second account in a browser, with the web client,
+      // joins and must hear the phone.
+      const browser = await chromium.launch({
+        headless: true,
+        args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+      });
+      try {
+        const context = await browser.newContext({ permissions: ['microphone', 'camera'] });
+        await context.route(
+          (url) => url.pathname === '/config.json',
+          (route) =>
+            route.fulfill({
+              json: {
+                defaultHomeserver: 0,
+                homeserverList: [appHomeserver],
+                allowCustomHomeservers: false,
+                hashRouter: { enabled: true, basename: '/' },
+              },
+            })
+        );
+        const peer = await context.newPage();
+        await peer.goto(`${webUrl}/#/login/${encodeURIComponent(appHomeserver)}/`);
+        await peer.locator('input[name="usernameInput"]').fill(accounts[1].user);
+        await peer.locator('input[name="passwordInput"]').fill(accounts[1].password);
+        await peer.getByRole('button', { name: 'Login', exact: true }).click();
+        await peer.locator(`[data-room-id="${talk}"]`).getByText('Talk').click(PATIENCE);
+        const peerButton = peer.getByTestId('room-call');
+        await eventually(
+          async () => (await peerButton.getAttribute('aria-label')) === 'Join Call',
+          PATIENCE
+        );
+        await peerButton.click();
+        await eventually(async () => (await callMemberships(friend)) === 1, PATIENCE);
+        // A remote track turns unmuted once its media arrives.
+        const heard = await eventually(
+          async () => {
+            const audio = await peer
+              .frameLocator('iframe[title="Call Embed"]')
+              .locator('body')
+              .evaluate(
+                () =>
+                  Array.from(document.querySelectorAll('audio'))
+                    .flatMap((element) =>
+                      element.srcObject instanceof MediaStream
+                        ? element.srcObject.getAudioTracks()
+                        : []
+                    )
+                    .filter((track) => track.readyState === 'live' && !track.muted).length
+              )
+              .catch(() => 0);
+            return audio > 0 ? audio : undefined;
+          },
+          { timeout: 90_000, every: 1_000 }
+        );
+        console.log(`call: the phone joined, and the other side hears it (${heard} audio)`);
+        await peer.getByRole('button', { name: 'End', exact: true }).first().click();
+        await eventually(async () => (await callMemberships(friend)) === 0, PATIENCE);
+      } finally {
+        await browser.close();
+      }
+      await endPermissionTestCall();
+    }
+    // The same, encrypted (ANDROID_TEST_LARGE_ENCRYPTED: "<mxc> <sha256 of the
+    // plaintext> <size> <the event's file, as base64url JSON, without url>"):
+    // saved through the picker, decrypted a part at a time.
+    if (process.env.ANDROID_TEST_LARGE_ENCRYPTED) {
+      const [mxc, hash, size, encoded] = process.env.ANDROID_TEST_LARGE_ENCRYPTED.split(' ');
+      const length = Number(size);
+      const file = { ...JSON.parse(Buffer.from(encoded, 'base64url').toString()), url: mxc };
+      await friend.sendEvent(talk, 'm.room.message', {
+        msgtype: 'm.file',
+        body: 'sealed-large.webm',
+        file,
+        info: { mimetype: 'video/webm', size: length },
+      });
+      const sealedBefore = await onDevice('sealed-large');
+      const started = Date.now();
+      await clickDownload('sealed-large.webm');
+      await pressSystemButton(/^save$/i, { timeout: 600_000 });
+      await downloadSays(/^Downloaded sealed-large/, { timeout: 600_000 });
+      const sealedSaved = await savedOnDevice('sealed-large', length, sealedBefore, {
+        timeout: 120_000,
+      });
+      assert.equal(sealedSaved.hash, hash, sealedSaved.path);
+      console.log(
+        `encrypted ${length} bytes saved in ${Math.round((Date.now() - started) / 1000)} s`
+      );
+      assert.ok((await phone.shell(`pidof ${pkg}`)).toString().trim(), 'the app is still running');
+      // Shown inline, the same file is decrypted whole in the backend's
+      // memory (a later item streams it): what happens is reported, not
+      // asserted.
+      const sealedVideo = await friend.sendEvent(talk, 'm.room.message', {
+        msgtype: 'm.video',
+        body: 'sealed-pattern.webm',
+        file,
+        info: { mimetype: 'video/webm', size: length, w: 640, h: 360, duration: 300_000 },
+      });
+      const inline = await (async () => {
+        const item = page.getByTestId('timeline').locator(`[data-message-id="${sealedVideo}"]`);
+        const watch = item.getByRole('button', { name: 'Watch', exact: true });
+        const video = item.locator('video');
+        const tooLarge = item.getByText('Too large to play here', { exact: true });
+        const patience = { timeout: 300_000 };
+        await watch.or(video).or(tooLarge).first().waitFor(patience);
+        if (await watch.isVisible()) await watch.click(patience);
+        await video.or(tooLarge).first().waitFor(patience);
+        if (await tooLarge.isVisible()) return `does not play: ${await tooLarge.innerText()}`;
+        await video.evaluate(
+          (player) => {
+            if (!(player instanceof HTMLVideoElement)) return;
+            player.muted = true;
+            player.play().catch(() => undefined);
+          },
+          undefined,
+          patience
+        );
+        // Loading metadata alone leaves a video at HAVE_METADATA without
+        // proving that it can decode and play any of the attachment.
+        const played = await page.waitForFunction(
+          (id) => {
+            const item = document.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
+            const player = item?.querySelector('video');
+            return player && player.currentTime >= 0.25 && player.readyState >= 2 && !player.error
+              ? player.duration
+              : null;
+          },
+          sealedVideo,
+          patience
+        );
+        return `plays (${await played.jsonValue()} s)`;
+      })().catch((error) => `does not play: ${error.message.split('\n')[0]}`);
+      const alive = (await phone.shell(`pidof ${pkg}`)).toString().trim();
+      console.log(`encrypted large video inline: ${inline}; app ${alive ? 'running' : 'gone'}`);
+    } else {
+      console.log('note: ANDROID_TEST_LARGE_ENCRYPTED is not set');
+    }
+    if (!process.env.ANDROID_TEST_LARGE) {
+      console.log('note: ANDROID_TEST_LARGE is not set; the 500 MB steps were skipped');
     }
 
-    // The other side: the second account in a browser, with the web client,
-    // joins and must hear the phone.
-    const browser = await chromium.launch({
-      headless: true,
-      args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
-    });
-    try {
-      const context = await browser.newContext({ permissions: ['microphone', 'camera'] });
-      await context.route(
-        (url) => url.pathname === '/config.json',
-        (route) =>
-          route.fulfill({
-            json: {
-              defaultHomeserver: 0,
-              homeserverList: [appHomeserver],
-              allowCustomHomeservers: false,
-              hashRouter: { enabled: true, basename: '/' },
-            },
-          })
-      );
-      const peer = await context.newPage();
-      await peer.goto(`${webUrl}/#/login/${encodeURIComponent(appHomeserver)}/`);
-      await peer.locator('input[name="usernameInput"]').fill(accounts[1].user);
-      await peer.locator('input[name="passwordInput"]').fill(accounts[1].password);
-      await peer.getByRole('button', { name: 'Login', exact: true }).click();
-      await peer.locator(`[data-room-id="${talk}"]`).getByText('Talk').click(PATIENCE);
-      const peerButton = peer.getByTestId('room-call');
-      await eventually(
-        async () => (await peerButton.getAttribute('aria-label')) === 'Join Call',
+    // A second account with Add Account, over the room list. Back closes the
+    // dialog and leaves the first account as it was; signing in opens the new
+    // account at its Home. Signing in to the first account again switches
+    // back to it and says so.
+    const secondOnly = await friend.createRoom({ name: 'Only the second account' });
+    await showRoomList();
+    const addAccount = page.getByTestId('add-account');
+    const openAddAccount = async () => {
+      await page.evaluate((server) => {
+        window.location.hash = `#/home/?addAccount=1&addAccountServer=${encodeURIComponent(
+          server
+        )}`;
+      }, appHomeserver);
+      await addAccount.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+      await page.waitForFunction(
+        () =>
+          !document.body.innerText.includes('Looking for homeserver') &&
+          !document.querySelector('[aria-label="Looking for homeserver"]'),
+        undefined,
         PATIENCE
       );
-      await peerButton.click();
-      await eventually(async () => (await callMemberships(friend)) === 1, PATIENCE);
-      // A remote track turns unmuted once its media arrives.
-      const heard = await eventually(
-        async () => {
-          const audio = await peer
-            .frameLocator('iframe[title="Call Embed"]')
-            .locator('body')
-            .evaluate(
-              () =>
-                Array.from(document.querySelectorAll('audio'))
-                  .flatMap((element) =>
-                    element.srcObject instanceof MediaStream
-                      ? element.srcObject.getAudioTracks()
-                      : []
-                  )
-                  .filter((track) => track.readyState === 'live' && !track.muted).length
-            )
-            .catch(() => 0);
-          return audio > 0 ? audio : undefined;
-        },
-        { timeout: 90_000, every: 1_000 }
-      );
-      console.log(`call: the phone joined, and the other side hears it (${heard} audio)`);
-      await peer.getByRole('button', { name: 'End', exact: true }).first().click();
-      await eventually(async () => (await callMemberships(friend)) === 0, PATIENCE);
-    } finally {
-      await browser.close();
-    }
-    await endPermissionTestCall();
-  }
-  // The same, encrypted (ANDROID_TEST_LARGE_ENCRYPTED: "<mxc> <sha256 of the
-  // plaintext> <size> <the event's file, as base64url JSON, without url>"):
-  // saved through the picker, decrypted a part at a time.
-  if (process.env.ANDROID_TEST_LARGE_ENCRYPTED) {
-    const [mxc, hash, size, encoded] = process.env.ANDROID_TEST_LARGE_ENCRYPTED.split(' ');
-    const length = Number(size);
-    const file = { ...JSON.parse(Buffer.from(encoded, 'base64url').toString()), url: mxc };
-    await friend.sendEvent(talk, 'm.room.message', {
-      msgtype: 'm.file',
-      body: 'sealed-large.webm',
-      file,
-      info: { mimetype: 'video/webm', size: length },
-    });
-    const sealedBefore = await onDevice('sealed-large');
-    const started = Date.now();
-    await clickDownload('sealed-large.webm');
-    await pressSystemButton(/^save$/i, { timeout: 600_000 });
-    await downloadSays(/^Downloaded sealed-large/, { timeout: 600_000 });
-    const sealedSaved = await savedOnDevice('sealed-large', length, sealedBefore, {
-      timeout: 120_000,
-    });
-    assert.equal(sealedSaved.hash, hash, sealedSaved.path);
-    console.log(
-      `encrypted ${length} bytes saved in ${Math.round((Date.now() - started) / 1000)} s`
+    };
+    const signInThere = async ({ user, password }) => {
+      await addAccount.locator('input[name="usernameInput"]').fill(user);
+      await addAccount.locator('input[name="passwordInput"]').fill(password);
+      await addAccount.getByRole('button', { name: 'Login', exact: true }).click();
+    };
+    await openAddAccount();
+    await shot('4-add-account');
+    await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
+    await eventually(async () => !(await keyboardShown()), { timeout: 15_000 });
+    await back();
+    await addAccount.waitFor({ ...PATIENCE, state: 'detached' });
+    await row.waitFor(PATIENCE);
+    assert.ok(await inFront(), 'Back from Add Account left the app');
+    await openAddAccount();
+    await signInThere(accounts[1]);
+    await page.locator(`[data-room-id="${secondOnly}"]`).waitFor(PATIENCE);
+    await addAccount.waitFor({ ...PATIENCE, state: 'detached' });
+    await openAddAccount();
+    await signInThere(accounts[0]);
+    const alreadyIn = page.getByTestId('already-signed-in-notice');
+    await alreadyIn.getByText(/^Switched to @.+, which was already signed in\.$/).waitFor(PATIENCE);
+    await alreadyIn.getByRole('button', { name: 'OK' }).click();
+    await row.waitFor(PATIENCE);
+    assert.equal(await page.locator(`[data-room-id="${secondOnly}"]`).count(), 0);
+    // The steps after this one expect the one account they had: the second
+    // goes again, over a connection of the suite's own (the page reloads).
+    await page.evaluate(installRawLink);
+    const removed = await page.evaluate(
+      (account) =>
+        new Promise((resolve) => {
+          let asked = false;
+          /** @type {any} */
+          let link;
+          /** @type {any} */ (window)
+            .__diracRawLink((/** @type {any} */ down) => {
+              if (down?.t === 'res' && down.id === 1) resolve(down.ok ? true : down.error);
+              // Removed as the user's press does: for the sign-in the account
+              // list shows.
+              if (down?.t === 'snap' && down.sub === 999 && !asked) {
+                asked = true;
+                const signIn = (down.data ?? []).find(
+                  (/** @type {any} */ each) => each.account === account
+                )?.signIn;
+                const params = { account, reason: 'user', signIn };
+                link
+                  .send([{ t: 'req', id: 1, method: 'accounts.remove', params }])
+                  .catch((/** @type {any} */ error) => resolve(String(error)));
+              }
+            })
+            .then((/** @type {any} */ made) => {
+              link = made;
+              return link.send([{ t: 'sub', id: 999, stream: 'accounts', params: {} }]);
+            })
+            .catch((/** @type {any} */ error) => resolve(String(error)));
+          setTimeout(() => resolve('no answer in 60 s'), 60_000);
+        }),
+      friend.userId
     );
-    assert.ok((await phone.shell(`pidof ${pkg}`)).toString().trim(), 'the app is still running');
-    // Shown inline, the same file is decrypted whole in the backend's
-    // memory (a later item streams it): what happens is reported, not
-    // asserted.
-    const sealedVideo = await friend.sendEvent(talk, 'm.room.message', {
-      msgtype: 'm.video',
-      body: 'sealed-pattern.webm',
-      file,
-      info: { mimetype: 'video/webm', size: length, w: 640, h: 360, duration: 300_000 },
-    });
-    const inline = await (async () => {
-      const item = page.getByTestId('timeline').locator(`[data-message-id="${sealedVideo}"]`);
-      const watch = item.getByRole('button', { name: 'Watch', exact: true });
-      const video = item.locator('video');
-      const tooLarge = item.getByText('Too large to play here', { exact: true });
-      const patience = { timeout: 300_000 };
-      await watch.or(video).or(tooLarge).first().waitFor(patience);
-      if (await watch.isVisible()) await watch.click(patience);
-      await video.or(tooLarge).first().waitFor(patience);
-      if (await tooLarge.isVisible()) return `does not play: ${await tooLarge.innerText()}`;
-      await video.evaluate(
-        (player) => {
-          if (!(player instanceof HTMLVideoElement)) return;
-          player.muted = true;
-          player.play().catch(() => undefined);
-        },
-        undefined,
-        patience
-      );
-      // Loading metadata alone leaves a video at HAVE_METADATA without
-      // proving that it can decode and play any of the attachment.
-      const played = await page.waitForFunction(
-        (id) => {
-          const item = document.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
-          const player = item?.querySelector('video');
-          return player && player.currentTime >= 0.25 && player.readyState >= 2 && !player.error
-            ? player.duration
-            : null;
-        },
-        sealedVideo,
-        patience
-      );
-      return `plays (${await played.jsonValue()} s)`;
-    })().catch((error) => `does not play: ${error.message.split('\n')[0]}`);
-    const alive = (await phone.shell(`pidof ${pkg}`)).toString().trim();
-    console.log(`encrypted large video inline: ${inline}; app ${alive ? 'running' : 'gone'}`);
-  } else {
-    console.log('note: ANDROID_TEST_LARGE_ENCRYPTED is not set');
+    assert.equal(removed, true, JSON.stringify(removed));
+    await page.reload();
+    await row.waitFor(PATIENCE);
+    console.log('add account: second account signed in, Back and the switch back work');
   }
-  if (!process.env.ANDROID_TEST_LARGE) {
-    console.log('note: ANDROID_TEST_LARGE is not set; the 500 MB steps were skipped');
-  }
-
-  // A second account with Add Account, over the room list. Back closes the
-  // dialog and leaves the first account as it was; signing in opens the new
-  // account at its Home. Signing in to the first account again switches
-  // back to it and says so.
-  const secondOnly = await friend.createRoom({ name: 'Only the second account' });
-  await showRoomList();
-  const addAccount = page.getByTestId('add-account');
-  const openAddAccount = async () => {
-    await page.evaluate((server) => {
-      window.location.hash = `#/home/?addAccount=1&addAccountServer=${encodeURIComponent(server)}`;
-    }, appHomeserver);
-    await addAccount.locator('input[name="usernameInput"]').waitFor(PATIENCE);
-    await page.waitForFunction(
-      () =>
-        !document.body.innerText.includes('Looking for homeserver') &&
-        !document.querySelector('[aria-label="Looking for homeserver"]'),
-      undefined,
-      PATIENCE
-    );
-  };
-  const signInThere = async ({ user, password }) => {
-    await addAccount.locator('input[name="usernameInput"]').fill(user);
-    await addAccount.locator('input[name="passwordInput"]').fill(password);
-    await addAccount.getByRole('button', { name: 'Login', exact: true }).click();
-  };
-  await openAddAccount();
-  await shot('4-add-account');
-  await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
-  await eventually(async () => !(await keyboardShown()), { timeout: 15_000 });
-  await back();
-  await addAccount.waitFor({ ...PATIENCE, state: 'detached' });
-  await row.waitFor(PATIENCE);
-  assert.ok(await inFront(), 'Back from Add Account left the app');
-  await openAddAccount();
-  await signInThere(accounts[1]);
-  await page.locator(`[data-room-id="${secondOnly}"]`).waitFor(PATIENCE);
-  await addAccount.waitFor({ ...PATIENCE, state: 'detached' });
-  await openAddAccount();
-  await signInThere(accounts[0]);
-  const alreadyIn = page.getByTestId('already-signed-in-notice');
-  await alreadyIn.getByText(/^Switched to @.+, which was already signed in\.$/).waitFor(PATIENCE);
-  await alreadyIn.getByRole('button', { name: 'OK' }).click();
-  await row.waitFor(PATIENCE);
-  assert.equal(await page.locator(`[data-room-id="${secondOnly}"]`).count(), 0);
-  // The steps after this one expect the one account they had: the second
-  // goes again, over a connection of the suite's own (the page reloads).
-  await page.evaluate(installRawLink);
-  const removed = await page.evaluate(
-    (account) =>
-      new Promise((resolve) => {
-        let asked = false;
-        /** @type {any} */
-        let link;
-        /** @type {any} */ (window)
-          .__diracRawLink((/** @type {any} */ down) => {
-            if (down?.t === 'res' && down.id === 1) resolve(down.ok ? true : down.error);
-            // Removed as the user's press does: for the sign-in the account
-            // list shows.
-            if (down?.t === 'snap' && down.sub === 999 && !asked) {
-              asked = true;
-              const signIn = (down.data ?? []).find(
-                (/** @type {any} */ each) => each.account === account
-              )?.signIn;
-              const params = { account, reason: 'user', signIn };
-              link
-                .send([{ t: 'req', id: 1, method: 'accounts.remove', params }])
-                .catch((/** @type {any} */ error) => resolve(String(error)));
-            }
-          })
-          .then((/** @type {any} */ made) => {
-            link = made;
-            return link.send([{ t: 'sub', id: 999, stream: 'accounts', params: {} }]);
-          })
-          .catch((/** @type {any} */ error) => resolve(String(error)));
-        setTimeout(() => resolve('no answer in 60 s'), 60_000);
-      }),
-    friend.userId
-  );
-  assert.equal(removed, true, JSON.stringify(removed));
-  await page.reload();
-  await row.waitFor(PATIENCE);
-  console.log('add account: second account signed in, Back and the switch back work');
-
-  // The same on a cold start, where the refused share is the intent that
-  // starts the app; this runs last, as it ends the page the suite drives.
-  await phone.shell(`am force-stop ${pkg}`);
-  await phone.shell('logcat -c');
-  await phone.shell(
-    `am start -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM ${ownStreams[1]} -p ${pkg}`
-  );
-  const cold = await (await phone.webView({ pkg })).page();
-  await refuseShare(ownStreams[1], cold);
-  console.log('refused share on a cold start: told');
-  if (pushGateway && pushCapture) await checkClosedAppPush(cold);
+  if (doing('navfiles')) await coldRefusal();
 };
 
 try {
@@ -3489,6 +3598,11 @@ try {
   if (pushWithoutNotifier || pushOnly) console.log('android push steps: ok');
   else if (previewVideosOnly) console.log('android preview video steps: ok');
   else if (callPermissionsOnly) console.log('android call permission steps: ok');
+  else if (part && (part !== 'navfiles' || tlsStep)) console.log(`android app, part ${part}: ok`);
+  else if (part)
+    console.log(
+      'android app, part navfiles: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)'
+    );
   else if (tlsStep) console.log('android app: ok');
   else
     console.log(
