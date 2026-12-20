@@ -2251,9 +2251,11 @@ export function RoomTimeline({
     setFollowingState(true);
     setHighlight(undefined);
     if (scroll) pinToBottom(scroll);
-    // The event the address named has been left behind.
-    if (eventId) onJump(undefined);
-  }, [live, onJump, setFollowingState, pinToBottom, eventId]);
+    // The event the address named has been left behind: also when this live
+    // timeline took over from one around it (`liveHandoff`), which kept the
+    // address while it was only scrolled to the newest messages.
+    if (eventId || liveHandoff) onJump(undefined);
+  }, [live, onJump, setFollowingState, pinToBottom, eventId, liveHandoff]);
   useImperativeHandle(ref, () => ({ restoreAfterResize, showSent: handleJumpToLatest }), [
     restoreAfterResize,
     handleJumpToLatest,

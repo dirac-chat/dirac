@@ -6,6 +6,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - When your homeserver was slow, a room that Dirac had not loaded yet could show its first messages in the middle of its newest ones, with the messages in between missing, and a link to one of those messages could leave you at the wrong place or not go anywhere. A room's messages now always load in order.
 - Messages in Home's Notifications no longer disappear while you scroll through the list when Dirac cannot yet tell whether you have read them, or when the list is fetched again after new notifications arrive.
+- Jump to Latest takes the old message out of the address after you have scrolled from a linked message down to the newest ones.
 
 ## [v2.0.0-alpha.10] - 2026-12-19
 
