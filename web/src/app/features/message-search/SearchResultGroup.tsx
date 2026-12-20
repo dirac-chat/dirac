@@ -54,7 +54,9 @@ import { useSpoilerClickHandler } from '../../hooks/useSpoilerClickHandler';
 import { useMediaClient, useMediaUrl } from '../../hooks/useMediaClient';
 import { useRooms } from '../../hooks/useRooms';
 import { roomAvatarMxc, roomIdForAlias } from '../../state/rooms';
-import { useSenderLook } from '../../hooks/usePowerTags';
+import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
+import { useMemberNameColor } from '../../hooks/useNameColor';
+import type { NameLook } from '../../utils/nameColorRule';
 import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { PowerIcon } from '../../components/power';
@@ -183,18 +185,51 @@ function AttachmentPlaceholder({ label, name }: { label: string; name?: string }
   );
 }
 
+/**
+ * A result's sender, in the color the room's timeline gives their name: of
+ * their current picture as the room's members have it, else the picture
+ * the result came with.
+ */
+function ResultSender({
+  roomId,
+  userId,
+  displayName,
+  look,
+  avatarUrl,
+  ts,
+}: {
+  roomId: string;
+  userId: string;
+  displayName: string;
+  look: SenderLook;
+  avatarUrl?: string;
+  ts: number;
+}) {
+  const nameColor = useMemberNameColor(roomId, userId, look, { avatarUrl }, ts);
+  return (
+    <Box alignItems="Center" gap="200">
+      <Username style={{ color: nameColor }}>
+        <Text as="span" truncate>
+          <UsernameBold>{displayName}</UsernameBold>
+        </Text>
+      </Username>
+      {look.tagIcon && <PowerIcon size="100" iconSrc={look.tagIcon} name={look.tagName} />}
+    </Box>
+  );
+}
+
 function ResultReply({
   roomId,
   eventId,
   threadRootId,
   onOpen,
-  senderColor,
+  senderLook,
 }: {
   roomId: string;
   eventId: string;
   threadRootId?: string;
   onOpen: SearchResultGroupProps['onOpen'];
-  senderColor: (userId: string) => string | undefined;
+  senderLook: (userId: string) => NameLook;
 }) {
   const account = useAccount();
   const command = useCommand();
@@ -229,7 +264,7 @@ function ResultReply({
       roomId={roomId}
       reply={{ eventId, event: quoted }}
       threadRootId={threadRootId}
-      senderColor={senderColor}
+      senderLook={senderLook}
       onClick={(event) => {
         const target = event.currentTarget.getAttribute('data-event-id');
         if (target) onOpen(roomId, target);
@@ -551,16 +586,14 @@ function SearchResultGroupView({
               >
                 <Box gap="300" justifyContent="SpaceBetween" alignItems="Center" grow="Yes">
                   <Box gap="200" alignItems="Baseline">
-                    <Box alignItems="Center" gap="200">
-                      <Username style={{ color: look.color }}>
-                        <Text as="span" truncate>
-                          <UsernameBold>{displayName}</UsernameBold>
-                        </Text>
-                      </Username>
-                      {look.tagIcon && (
-                        <PowerIcon size="100" iconSrc={look.tagIcon} name={look.tagName} />
-                      )}
-                    </Box>
+                    <ResultSender
+                      roomId={room.roomId}
+                      userId={event.sender}
+                      displayName={displayName}
+                      look={look}
+                      avatarUrl={profile?.avatar_url}
+                      ts={event.origin_server_ts}
+                    />
                     <Time
                       ts={event.origin_server_ts}
                       hour24Clock={hour24Clock}
@@ -614,7 +647,7 @@ function SearchResultGroupView({
                     eventId={replyId}
                     threadRootId={threadRootId}
                     onOpen={onOpen}
-                    senderColor={(sender) => senderLook(sender).color}
+                    senderLook={senderLook}
                   />
                 )}
                 <MediaShownForProvider roomId={room.roomId} eventId={event.event_id}>

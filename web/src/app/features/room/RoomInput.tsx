@@ -126,6 +126,7 @@ import { onUpdateReload, takeCarriedEditText, takeCarriedFiles } from '../../sta
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout, ThreadIndicator } from '../../components/message';
 import { useSenderLook } from '../../hooks/usePowerTags';
+import { useMemberNameColor } from '../../hooks/useNameColor';
 import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { useComposingCheck } from '../../hooks/useComposingCheck';
 import { PopOut } from '../../components/popout';
@@ -314,8 +315,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // one, after the dialog would have closed; so it is not offered then.
     const pollPermission = useCanStartPoll(roomId);
     const canPoll = canSend && pollPermission;
-    const replyUsernameColor =
-      replyUserID && !replyIgnored ? senderLook(replyUserID).color : undefined;
+    // The replied-to name in the color the timeline gives it.
+    const replyColorUser = replyUserID && !replyIgnored ? replyUserID : undefined;
+    const replyUsernameColor = useMemberNameColor(
+      roomId,
+      replyColorUser,
+      replyColorUser ? senderLook(replyColorUser) : undefined
+    );
 
     const [toolbar, setToolbar] = useSetting(settingsAtom, 'editorToolbar');
     const [draftQuery, setAutocompleteQuery] = useState<AutocompleteQuery<AutocompletePrefix>>();

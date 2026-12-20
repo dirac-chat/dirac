@@ -11,7 +11,8 @@ import {
 import { ReplyLayout, ThreadIndicator } from './Reply';
 import { EventBody, InReplyTo } from '../../../backend/protocol.gen';
 import { memberName, useMember } from '../../hooks/useMembers';
-import { usePictureNameColor } from '../../hooks/usePictureNameColor';
+import { useNameColor } from '../../hooks/useNameColor';
+import type { NameLook } from '../../utils/nameColorRule';
 import { namePictureUrl } from '../../utils/nameHue';
 import { useLastKnownPortrait } from '../../utils/currentPortraits';
 
@@ -57,10 +58,8 @@ type EmbeddedReplyProps = {
   threadRootId?: string;
   showThreadIndicator?: boolean;
   onClick?: MouseEventHandler;
-  /** The color of a sender's name, as the timeline shows it. */
-  senderColor?: (userId: string) => string | undefined;
-  /** The sender's name may take its color from their profile picture (the timeline). */
-  pictureNameColor?: boolean;
+  /** What the room gives a sender's name (`useSenderLook`), for its color. */
+  senderLook?: (userId: string) => NameLook;
 };
 
 /**
@@ -69,16 +68,7 @@ type EmbeddedReplyProps = {
  */
 export const EmbeddedReply = as<'div', EmbeddedReplyProps>(
   (
-    {
-      roomId,
-      reply,
-      threadRootId,
-      showThreadIndicator = true,
-      onClick,
-      senderColor,
-      pictureNameColor,
-      ...props
-    },
+    { roomId, reply, threadRootId, showThreadIndicator = true, onClick, senderLook, ...props },
     ref
   ) => {
     const placeholderWidth = useMemo(() => randomNumberBetween(40, 400), []);
@@ -87,11 +77,11 @@ export const EmbeddedReply = as<'div', EmbeddedReplyProps>(
     const member = useMember(roomId, sender ?? '');
     const lastPortrait = useLastKnownPortrait(roomId, sender, member, event?.ts);
 
-    const pictureColor = usePictureNameColor(
+    const usernameColor = useNameColor(
+      sender ? senderLook?.(sender) : undefined,
       namePictureUrl(member, event?.senderProfile, lastPortrait),
-      !!pictureNameColor && !!sender
+      !!sender
     );
-    const usernameColor = pictureColor ?? (sender ? senderColor?.(sender) : undefined);
 
     let content: ReactNode;
     if (event) {

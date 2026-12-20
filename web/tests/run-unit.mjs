@@ -42,6 +42,7 @@ const ISOLATE_NAME = [
   'pageStorage',
   'shownDataGuards.test.mjs',
   'hostGuards.test.mjs',
+  'nameColorGuards.test.mjs',
   'signIns',
   'sessionLeft',
   'diagnostics',

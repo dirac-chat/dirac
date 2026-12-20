@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, ReactNode, useCallback } from 'react';
+import React, { MouseEventHandler, ReactNode } from 'react';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import { Opts as LinkifyOpts } from 'linkifyjs';
 import { Avatar, Box, Chip, Icon, Icons, Text, color } from 'folds';
@@ -35,6 +35,9 @@ import { useRoomDetails } from '../../../hooks/useRoomDetails';
 import { memberName, useMember, useMemberLookup } from '../../../hooks/useMembers';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { useMessageParsing } from '../useMessageParsing';
+import { useNameColor } from '../../../hooks/useNameColor';
+import { namePictureUrl } from '../../../utils/nameHue';
+import { useLastKnownPortrait } from '../../../utils/currentPortraits';
 import { getEventDisplayBody } from '../../../utils/room';
 
 const asObject = (value: unknown): Record<string, unknown> =>
@@ -66,7 +69,6 @@ export type RoomEventSummaryRenderer = {
   htmlReactParserOptions: HTMLReactParserOptions;
   linkifyOpts: LinkifyOpts;
   senderLook: (userId: string) => SenderLook;
-  senderColor: (userId: string) => string | undefined;
   hour24Clock: boolean;
   dateFormatString: string;
 };
@@ -87,7 +89,6 @@ export function useRoomEventSummaryRenderer(
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   // Names in the color of their power tag, with its icon, as in the timeline.
   const senderLook = useSenderLook(roomId, useRoomDetails(roomId), direct);
-  const senderColor = useCallback((userId: string) => senderLook(userId).color, [senderLook]);
 
   return {
     roomId,
@@ -96,7 +97,6 @@ export function useRoomEventSummaryRenderer(
     htmlReactParserOptions,
     linkifyOpts,
     senderLook,
-    senderColor,
     hour24Clock,
     dateFormatString,
   };
@@ -200,6 +200,13 @@ export function RoomEventSummaryCard({
   // The member list can arrive after the event: the card shows the
   // sender's name and picture once it does.
   const member = useMember(renderer.roomId, item?.sender ?? '');
+  // The name in the color the timeline gives it.
+  const lastPortrait = useLastKnownPortrait(renderer.roomId, item?.sender, member, item?.ts);
+  const nameColor = useNameColor(
+    item ? renderer.senderLook(item.sender) : undefined,
+    namePictureUrl(member, item?.senderProfile, lastPortrait),
+    !!item
+  );
 
   const handleOpenClick: MouseEventHandler = (evt) => {
     evt.stopPropagation();
@@ -254,7 +261,7 @@ export function RoomEventSummaryCard({
       <Box gap="300" justifyContent="SpaceBetween" alignItems="Center" grow="Yes">
         <Box gap="200" alignItems="Baseline">
           <Box alignItems="Center" gap="200">
-            <Username style={{ color: look.color }} data-user-id={sender}>
+            <Username style={{ color: nameColor }} data-user-id={sender}>
               <Text as="span" truncate>
                 <UsernameBold>{displayName}</UsernameBold>
               </Text>
@@ -275,7 +282,7 @@ export function RoomEventSummaryCard({
           reply={item.inReplyTo}
           threadRootId={item.threadRoot}
           onClick={handleOpenClick}
-          senderColor={renderer.senderColor}
+          senderLook={renderer.senderLook}
         />
       )}
       {renderContent(item, displayName, renderer)}

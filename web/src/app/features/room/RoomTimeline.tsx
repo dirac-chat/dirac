@@ -344,7 +344,6 @@ type TimelineRowContext = {
   linkifyOpts: LinkifyOpts;
   /** The color of a sender's name and the icon of their power tag. */
   senderLook: (userId: string) => SenderLook;
-  senderColor: (userId: string) => string | undefined;
   hour24Clock: boolean;
   dateFormatString: string;
   nameOf: (userId: string) => string;
@@ -731,7 +730,6 @@ function TimelineRowInner({
         hideReadReceipts={ctx.hideActivity}
         showDeveloperTools={ctx.showDeveloperTools}
         senderLook={ctx.senderLook(item.sender)}
-        pictureNameColor
         hour24Clock={ctx.hour24Clock}
         dateFormatString={ctx.dateFormatString}
         hideSendState
@@ -813,8 +811,7 @@ function TimelineRowInner({
               roomId={ctx.roomId}
               reply={item.inReplyTo}
               onClick={ctx.onOpenReply}
-              senderColor={ctx.senderColor}
-              pictureNameColor
+              senderLook={ctx.senderLook}
             />
           )
         }
@@ -832,7 +829,6 @@ function TimelineRowInner({
         hideReadReceipts={ctx.hideActivity}
         showDeveloperTools={ctx.showDeveloperTools}
         senderLook={ctx.senderLook(item.sender)}
-        pictureNameColor
         hour24Clock={ctx.hour24Clock}
         dateFormatString={ctx.dateFormatString}
       >
@@ -1047,7 +1043,6 @@ export function RoomTimeline({
   // Names in the color of their power tag; in a direct chat, and with the
   // legacy setting, in a color of each user's own.
   const senderLook = useSenderLook(roomId, details, direct);
-  const senderColor = useCallback((userId: string) => senderLook(userId).color, [senderLook]);
 
   // ---- what the room holds
 
@@ -3189,7 +3184,6 @@ export function RoomTimeline({
       htmlReactParserOptions,
       linkifyOpts,
       senderLook,
-      senderColor,
       hour24Clock,
       dateFormatString,
       nameOf,
@@ -3227,7 +3221,6 @@ export function RoomTimeline({
       htmlReactParserOptions,
       linkifyOpts,
       senderLook,
-      senderColor,
       hour24Clock,
       dateFormatString,
       nameOf,

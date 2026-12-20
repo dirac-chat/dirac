@@ -12,14 +12,6 @@ import { getNameHue, setNameHue, subscribeNameHue, touchNameHue } from '../utils
 import { createHueQueue } from '../utils/pictureHueQueue';
 import { onSignInsChanged } from '../state/signIns';
 
-/**
- * Whether members whose role sets them apart (moderators, admins, creators:
- * anyone above the room's default level) take their picture's color too.
- * `true`: the picture's color for everyone. `false`: those members keep
- * their role's color, and only the others take their picture's.
- */
-export const PICTURE_COLOR_OVERRIDES_ROLE_COLOR = true;
-
 /** The smallest thumbnail the homeserver is asked for (see `avatarSize`). */
 const THUMBNAIL_SIZE = 64;
 /** Pictures read in one idle slice. */
@@ -114,7 +106,8 @@ const NO_SUBSCRIPTION = () => () => undefined;
  * The color of a name drawn from the profile picture `mxc`, when the
  * setting is on and the picture has a usable hue; `undefined` otherwise,
  * for the name to keep the color it has. A picture not read yet is read
- * after paint, and its hue remembered for the sign-in.
+ * after paint, and its hue remembered for the sign-in. A name is colored
+ * through `useNameColor`, never with this alone.
  */
 export const usePictureNameColor = (
   mxc: string | undefined,

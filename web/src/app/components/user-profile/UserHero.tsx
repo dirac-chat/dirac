@@ -10,7 +10,7 @@ import { UserPresence } from '../../hooks/useUserPresence';
 import { AvatarPresence, PresenceBadge } from '../presence';
 import { useAvatarMedia } from '../../hooks/useAvatarMedia';
 import { AvatarViewer } from '../avatar/AvatarViewer';
-import { usePictureNameColor } from '../../hooks/usePictureNameColor';
+import { useNameColor } from '../../hooks/useNameColor';
 
 type UserHeroProps = {
   userId: string;
@@ -83,7 +83,8 @@ type UserHeroNameProps = {
 };
 export function UserHeroName({ displayName, userId, avatarUrl }: UserHeroNameProps) {
   const username = getMxIdLocalPart(userId);
-  const pictureColor = usePictureNameColor(avatarUrl);
+  // A profile shows no role: the picture's color, or the text's own.
+  const pictureColor = useNameColor(undefined, avatarUrl);
 
   return (
     <Box grow="Yes" direction="Column" gap="0">
