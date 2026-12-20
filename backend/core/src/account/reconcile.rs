@@ -77,8 +77,11 @@ use crate::error::{Context, Result};
 const SETTLE: Duration = Duration::from_secs(20);
 /// How often every room is compared after that. The room on screen, a room
 /// where the homeserver refuses what the account does, and a room in doubt
-/// are asked about on their own and at once; this catches the others.
-const INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// are asked about on their own and at once, and every room is compared
+/// `SETTLE` after the sync comes back from losing the homeserver (when a
+/// leave is most likely to have been missed); this slow pass catches the
+/// rest.
+const INTERVAL: Duration = Duration::from_secs(20 * 60);
 /// How long after the room list's count of rooms says that rooms are missing
 /// a pass starts, so that changes that come together are compared together.
 /// (The SDK applies a response's rooms before its count: a leave that the
@@ -958,10 +961,13 @@ fn after_pass(pass: &Result<Pass>, was_urgent: bool, limited_for: Duration) -> (
 
 /// Compares this device's rooms with the homeserver's list of joined rooms
 /// (`Active::reconcile_joined_rooms`): `SETTLE` after the room list loads,
-/// then every `INTERVAL`, and `NUDGE` after the room list's count of rooms
-/// says that rooms are missing (`rooms_missing`), then asking about each room
-/// that differs even if it was asked about a moment ago.
+/// then every `INTERVAL`, `SETTLE` after the sync comes back online, and
+/// `NUDGE` after the room list's count of rooms says that rooms are missing
+/// (`rooms_missing`), then asking about each room that differs even if it
+/// was asked about a moment ago.
 pub(super) async fn reconcile_task(active: Arc<Active>) {
+    let mut states = active.sync.state();
+    let mut offline = matches!(states.get(), SyncState::Offline);
     let mut loading = active.room_list.loading_state();
     let mut count = loop {
         if let RoomListLoadingState::Loaded {
@@ -1020,6 +1026,15 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                     tracing::debug!(?before, ?count, "the room list counts a room that did not come");
                     let limited_for = active.checks().limited_for();
                     next = next.min(Instant::now() + UNHEARD.max(limited_for));
+                }
+            }
+            state = states.next() => {
+                let Some(state) = state else {
+                    return;
+                };
+                if back_online(&mut offline, &state) {
+                    let limited_for = active.checks().limited_for();
+                    next = next.min(Instant::now() + SETTLE.max(limited_for));
                 }
             }
         }
