@@ -34,7 +34,7 @@ import {
   withoutIgnored,
   withoutUnchecked,
 } from './mergeNotifications';
-import { nextNotificationCursor } from './pagination';
+import { keepListedTail, nextNotificationCursor } from './pagination';
 import { useHeldRows } from './useHeldRows';
 import { useKeptRead } from '../../../hooks/useKeptRead';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
@@ -69,6 +69,10 @@ const notificationsQuery = (command: Command, account: string, onlyHighlights: b
     pageParams: string[]
   ) => nextNotificationCursor(lastPage.nextToken, pageParams),
 });
+
+/** A row of the homeserver's list: its room and its own event. */
+const listedKey = (notification: ListedNotification): string =>
+  `${notification.roomId} ${(notification.event as { event_id?: unknown } | null)?.event_id}`;
 
 /** Whether two rooms-to-`listed` maps hold the same counts. */
 const sameListed = (a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean =>
@@ -217,13 +221,24 @@ export function Notifications() {
     },
   });
 
+  // What the homeserver listed, also past the end of its pages fetched
+  // again (`keepListedTail`): a list asked again on a visit, a refresh or a
+  // mark as read never ends above rows it showed.
+  const listedView = `${account} ${onlyHighlights} ${blockedKey}`;
+  const lastListed = useRef<{ view: string; rows: ListedNotification[] }>(undefined);
+  const listedRows = useMemo(() => {
+    const fresh = (data?.pages ?? []).flatMap((page) => page.notifications);
+    const previous = lastListed.current?.view === listedView ? lastListed.current.rows : [];
+    const rows = keepListedTail(fresh, previous, hasNextPage, listedKey);
+    lastListed.current = { view: listedView, rows };
+    return rows;
+  }, [data, hasNextPage, listedView]);
   const server = useMemo(
     () =>
-      (data?.pages ?? [])
-        .flatMap((page) => page.notifications)
+      listedRows
         // Invitations and other state events have their own UI.
         .filter((notification) => !isStateEvent(notification) && rooms.has(notification.roomId)),
-    [data, rooms]
+    [listedRows, rooms]
   );
 
   // Whether each of the homeserver's unread rows is still unread, as the

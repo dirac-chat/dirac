@@ -219,3 +219,27 @@ test('dropAccountQueries removes kept-read queries with account nested in view',
   assert.deepEqual(remaining[0].queryKey, ['kept-read', ['@b:example.org', 'devices'], 1]);
   client.clear();
 });
+
+test('an answer to a superseded revision that comes late never replaces a newer one', async () => {
+  const client = new QueryClient();
+  const { read, asked } = held<string>();
+  const view = ['@a:example.org', 'late-answer'];
+  const seen = watch(client, { view, revision: ['A'], read });
+  await tick();
+  seen.set({ view, revision: ['A', 'B'], read });
+  await tick();
+  asked[1].resolve('answer of A and B');
+  await tick();
+  assert.equal(seen.latest().data, 'answer of A and B');
+  // The read of the first revision was asked first and answers last.
+  asked[0].resolve('answer of A');
+  await tick();
+  assert.equal(seen.latest().data, 'answer of A and B');
+  assert.equal(seen.latest().current, true);
+  assert.ok(
+    seen.shown.every((answer) => answer.data !== 'answer of A'),
+    'the late answer is never shown'
+  );
+  seen.stop();
+  client.clear();
+});

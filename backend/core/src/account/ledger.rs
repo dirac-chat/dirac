@@ -1003,6 +1003,16 @@ pub(crate) enum Evidence {
     Uncertain,
 }
 
+impl Evidence {
+    /// Whether a message the homeserver listed unread may still be: only
+    /// what reads or removes it says otherwise. A message the device cannot
+    /// place yet stays as the homeserver listed it, so a row on screen never
+    /// leaves for a check that could not decide.
+    pub(crate) fn may_still_be_unread(self) -> bool {
+        !matches!(self, Evidence::Read | Evidence::Removed)
+    }
+}
+
 /// What the first pass over the events held finds.
 #[derive(Default)]
 struct Scan {

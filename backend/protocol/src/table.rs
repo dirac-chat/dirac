@@ -421,9 +421,11 @@ commands! {
     "notifications.list" => NotificationsList(ListNotificationsParams) -> NotificationsPage, Account;
     /// Which of these messages of the homeserver's record may still be
     /// unread, in the same order, as the rooms' counts have them now: a
-    /// message held here is unread while its room counts it, one not held
-    /// while no receipt held reads it. A message of a room left, or not
-    /// counted yet, is unread or read as the record said.
+    /// message is read only once something held here reads or removes it
+    /// (a receipt, an own message, a redaction); one the device cannot
+    /// place yet, or that its room's count has not caught up with, stays
+    /// unread as the record said. A message of a room left is unread or
+    /// read as the record said.
     "notifications.stillUnread" => NotificationsStillUnread(StillUnreadParams) -> Vec<bool>, Account;
     /// Whether a pending alert's room is still joined and the event has
     /// not been read or redacted since sync announced it.

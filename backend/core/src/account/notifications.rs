@@ -1630,7 +1630,10 @@ impl Active {
     }
 
     /// Which messages of the homeserver's record may still be unread, as
-    /// the rooms' counts have them now (`may_be_unread`).
+    /// the rooms' counts have them now (`may_be_unread`): `false` only for
+    /// one that something the device holds reads or removes. One it cannot
+    /// place yet stays unread, as the homeserver listed it
+    /// (`Evidence::may_still_be_unread`).
     pub(super) async fn still_unread(&self, params: StillUnreadParams) -> Vec<bool> {
         let rules = self.rules();
         let mut asked = Vec::with_capacity(params.messages.len());
@@ -1653,7 +1656,7 @@ impl Active {
         }
         let verdicts = self.book.server_rows(&rules, &asked).await;
         at.into_iter()
-            .map(|at| at.is_none_or(|at| verdicts[at] == Evidence::Unread))
+            .map(|at| at.is_none_or(|at| verdicts[at].may_still_be_unread()))
             .collect()
     }
 

@@ -4745,6 +4745,8 @@ async fn a_listed_message_ahead_of_its_room_count_is_not_read() {
     let rows = [(lab.room(), id("$next"), None)];
     let verdict = lab.book.server_rows(&lab.rules, &rows).await;
     assert_eq!(verdict, [super::Evidence::Uncertain]);
+    // Not known to be read: the Inbox keeps the homeserver's row.
+    assert!(verdict[0].may_still_be_unread());
 
     let next = lab.mention("$next");
     lab.sync(vec![next], (2, 2)).await;
