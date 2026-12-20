@@ -126,12 +126,14 @@ use super::Active;
 use crate::conn::Emitter;
 
 /// How many requests may be sent in a second, of every kind: users never
-/// asked about, users asked about again, and the account's own.
+/// asked about, users asked about again, and the account's own. One: five a
+/// second as a list opened came in bursts that homeservers which limit the
+/// rate refused (2026-12-20); twenty rows in view still fill in as many
+/// seconds.
 pub(crate) const FILL: Pace = Pace {
-    max: 5,
+    max: 1,
     per: Duration::from_secs(1),
-    // Evenly spread: a homeserver never sees more than five in a second.
-    gap: Duration::from_millis(200),
+    gap: Duration::from_secs(1),
 };
 /// How many times a minute users asked about before may be asked about
 /// again, of every kind together: the person of a profile or a direct
@@ -151,17 +153,17 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 /// message (a look at no more than [`PROFILE_USERS`]) is due again, also one
 /// nothing is known of: someone Continuwuity never had presence of may come
 /// online at any moment.
-const DUE_PROFILE: Duration = Duration::from_secs(20);
+const DUE_PROFILE: Duration = Duration::from_secs(60);
 /// The same for a row in view: online or idle, offline, unknown.
-const DUE_SHOWN: Duration = Duration::from_secs(60);
-const DUE_SHOWN_OFFLINE: Duration = Duration::from_secs(2 * 60);
-const DUE_SHOWN_UNKNOWN: Duration = Duration::from_secs(5 * 60);
+const DUE_SHOWN: Duration = Duration::from_secs(3 * 60);
+const DUE_SHOWN_OFFLINE: Duration = Duration::from_secs(10 * 60);
+const DUE_SHOWN_UNKNOWN: Duration = Duration::from_secs(15 * 60);
 /// The same for a member of an open list who is not shown.
-const DUE_LISTED_ACTIVE: Duration = Duration::from_secs(2 * 60);
-const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(10 * 60);
+const DUE_LISTED_ACTIVE: Duration = Duration::from_secs(10 * 60);
+const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(30 * 60);
 /// A member out of view the homeserver would not tell about (a 404 for
 /// someone who never had presence) is asked about again this rarely.
-const DUE_LISTED_UNKNOWN: Duration = Duration::from_secs(10 * 60);
+const DUE_LISTED_UNKNOWN: Duration = Duration::from_secs(30 * 60);
 /// Activity puts a member first in line once their answer is this old.
 pub(crate) const NUDGE_AFTER: Duration = Duration::from_secs(10);
 /// How long someone counts as there after a message, a typing notice or a
@@ -205,9 +207,9 @@ const BEAT_LATE: Duration = Duration::from_secs(27);
 /// How often the account's presence is read there while it is kept online:
 /// the homeserver may have let it go all the same (it started again), which
 /// the beats do not show.
-const OWN_READ_KEPT: Duration = Duration::from_secs(60);
+const OWN_READ_KEPT: Duration = Duration::from_secs(5 * 60);
 /// The same while it is kept idle, where each beat says so anew.
-const OWN_READ_IDLE: Duration = Duration::from_secs(5 * 60);
+const OWN_READ_IDLE: Duration = Duration::from_secs(10 * 60);
 /// How often the account's presence is read, and a read marker sent, on
 /// Continuwuity, which keeps an account online for half an hour, writes
 /// nothing for a marker within a minute of the last, and makes it idle 5
@@ -248,9 +250,11 @@ const FRESH_READ: Duration = Duration::from_secs(1);
 /// Finding out the homeserver's [`Teller`] is asked again after this,
 /// doubling up to [`MOST_BACKOFF`], when it was not answered plainly.
 const LEARN_AGAIN: Duration = Duration::from_secs(30);
-/// How long one of the account's own requests may take: a beat that hangs
-/// does not hold the next one.
-const OWN_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long one of the account's own requests may take. Long enough for a
+/// slow homeserver: one cut off sooner was followed by the next at once, so
+/// that a homeserver taking 15 to 30 seconds to answer got them back to back.
+/// Only one is ever under way.
+const OWN_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a change of the sync, of input or of the windows waits before
 /// it is looked at, so that changes in a burst are looked at once.
 const OWN_SETTLE: Duration = Duration::from_millis(500);
@@ -3539,7 +3543,7 @@ mod tests {
         let sent = run(
             &mut schedule,
             Instant::now(),
-            Duration::from_secs(200),
+            Duration::from_secs(12 * 60),
             |_| state(PresenceState::Offline),
         );
         let fills: Vec<_> = sent.iter().filter(|s| s.2 == Kind::Fill).collect();
@@ -3549,10 +3553,10 @@ mod tests {
         assert!(most_in_all(&sent, Duration::from_secs(1)) <= FILL.max);
         let gaps = sent.windows(2).map(|w| w[1].0 - w[0].0);
         assert!(gaps.min().unwrap() >= FILL.gap);
-        // Five a second: 300 in about a minute, and the rows in view are
+        // One a second: 300 in about five minutes, and the rows in view are
         // asked about again beside it, six a minute in all.
         assert!(
-            fills.last().unwrap().0 <= Duration::from_secs(62),
+            fills.last().unwrap().0 <= Duration::from_secs(340),
             "{:?}",
             fills.last().unwrap().0
         );
@@ -3567,13 +3571,13 @@ mod tests {
     #[test]
     fn rechecks_keep_to_six_a_minute_rows_in_view_first() {
         let mut schedule = Schedule::default();
-        let roster: Vec<_> = (0..40).map(user).collect();
-        let shown: Vec<_> = (0..20).map(user).collect();
+        let roster: Vec<_> = (0..60).map(user).collect();
+        let shown: Vec<_> = (0..40).map(user).collect();
         demand(&mut schedule, shown, roster);
-        // Even users are online. Twenty rows in view are due more often
-        // than six a minute allows: they take every recheck, each waiting
-        // about as long as the others for how often it is due, and the
-        // members out of view wait.
+        // Even users are online. Forty rows in view are due more often than
+        // six a minute allows: they take every recheck, each waiting about
+        // as long as the others for how often it is due, and the members
+        // out of view wait.
         let answer = |u: &UserId| {
             state(if number(u).is_multiple_of(2) {
                 PresenceState::Online
@@ -3590,16 +3594,18 @@ mod tests {
             .iter()
             .filter(|s| matches!(s.2, Kind::Recheck | Kind::Listed))
             .count();
-        assert!((50..=56).contains(&rechecks), "{rechecks}");
+        // Six a minute from when the rows are first due again.
+        assert!((38..=48).contains(&rechecks), "{rechecks}");
         let count = |n: usize| sent.iter().filter(|s| number(&s.1) == n).count();
-        // A row in view online twice as often as one offline: 4 and 2
-        // rechecks each in ten minutes, with the first look.
-        for n in 0..20 {
-            let c = count(n);
-            let expected = if n % 2 == 0 { 5 } else { 3 };
-            assert!((expected - 1..=expected + 1).contains(&c), "row {n}: {c}");
-        }
-        for n in 20..40 {
+        let counts: Vec<usize> = (0..40).map(count).collect();
+        // A row in view online is asked about more often than one offline,
+        // and every row at least once again after its first look.
+        let online: usize = counts.iter().step_by(2).sum();
+        let offline: usize = counts.iter().skip(1).step_by(2).sum();
+        assert!(online > offline, "{counts:?}");
+        assert!(counts.iter().all(|c| *c >= 1), "{counts:?}");
+        assert!(counts.iter().step_by(2).all(|c| *c >= 2), "{counts:?}");
+        for n in 40..60 {
             assert_eq!(count(n), 1, "member {n}");
         }
     }
@@ -3625,18 +3631,18 @@ mod tests {
                 .map(|s| s.0)
                 .collect()
         };
-        // The person of the direct message: every twenty seconds or so.
+        // The person of the direct message: about every `DUE_PROFILE`.
         let dm = asked(500);
         assert!(
             dm.windows(2)
                 .all(|w| w[1] - w[0] <= DUE_PROFILE + RECHECK.gap),
             "{dm:?}"
         );
-        assert!(dm.len() >= 75, "{}", dm.len());
+        assert!(dm.len() >= 25, "{}", dm.len());
         // The rows in view share the rest, each still asked about again.
         for n in 0..5 {
             let rows = asked(n);
-            assert!(rows.len() >= 10, "row {n}: {rows:?}");
+            assert!(rows.len() >= 8, "row {n}: {rows:?}");
         }
         let rechecks = sent
             .iter()
@@ -3659,7 +3665,7 @@ mod tests {
             })
         };
         let start = Instant::now();
-        let sent = run(&mut schedule, start, Duration::from_secs(5 * 60), answer);
+        let sent = run(&mut schedule, start, Duration::from_secs(7 * 60), answer);
         let later = start + sent.last().unwrap().0 + Duration::from_millis(1);
         // The profile of the member out of view answered for longest ago.
         let target = (20..300)
@@ -3730,7 +3736,7 @@ mod tests {
         });
         schedule.demands.retain(|(id, _)| *id != before);
         // A list of 300 opens half a minute later, before member 5 is due
-        // again: a sweep of half a minute. Member 5 writes while it is
+        // again: a sweep of five minutes. Member 5 writes while it is
         // under way.
         let opened = start + Duration::from_secs(30);
         demand(&mut schedule, vec![], (0..300).map(user).collect());
@@ -3739,7 +3745,7 @@ mod tests {
         });
         let wrote = opened + Duration::from_secs(2);
         assert!(schedule.nudge([user(5)], wrote));
-        let sent = run(&mut schedule, wrote, Duration::from_secs(80), |u| {
+        let sent = run(&mut schedule, wrote, Duration::from_secs(330), |u| {
             state(if *u == user(5) {
                 PresenceState::Online
             } else {
@@ -3752,7 +3758,7 @@ mod tests {
             .find(|s| s.1 == user(5))
             .expect("member 5 is rechecked");
         assert_eq!(recheck.2, Kind::Recheck);
-        assert!(recheck.0 <= Duration::from_secs(1), "{:?}", recheck.0);
+        assert!(recheck.0 <= FILL.gap, "{:?}", recheck.0);
         assert!(
             recheck.0 < fills[fills.len() / 2].0,
             "long before the sweep ends"
@@ -3774,13 +3780,14 @@ mod tests {
                 (0..10).map(user).collect(),
             );
             let start = Instant::now();
-            run(&mut schedule, start, Duration::from_secs(5), |_| {
+            // Everyone answered for, one a second.
+            run(&mut schedule, start, Duration::from_secs(12), |_| {
                 state(PresenceState::Online)
             });
             assert!(schedule.entries.values().all(|e| !e.stale));
             // The homeserver stops answering: the answers stay, current,
             // for a while, then none of them is.
-            let down = start + Duration::from_secs(5);
+            let down = start + Duration::from_secs(12);
             let failing = |_: &UserId| match &*failure.borrow() {
                 Some(Outcome::Limited(pause)) => Outcome::Limited(*pause),
                 _ => Outcome::Failed,
@@ -3788,10 +3795,12 @@ mod tests {
             run(&mut schedule, down, Duration::from_secs(60), failing);
             assert!(schedule.entries.values().any(|e| !e.stale));
             assert!(schedule.pending.is_empty());
+            // The first check fails once an answer is due again (`DUE_SHOWN`),
+            // and the outage counts from it (noticed after a limit's pause).
             run(
                 &mut schedule,
                 down + Duration::from_secs(60),
-                Duration::from_secs(90),
+                DUE_SHOWN + OUTAGE + Duration::from_secs(600),
                 failing,
             );
             assert!(
@@ -3805,8 +3814,8 @@ mod tests {
             assert!(schedule.pending.iter().all(|p| p.stale));
             // Back: an answer is current again.
             failure.borrow_mut().take();
-            let back = down + Duration::from_secs(20 * 60);
-            run(&mut schedule, back, Duration::from_secs(5), |_| {
+            let back = down + Duration::from_secs(40 * 60);
+            run(&mut schedule, back, Duration::from_secs(60), |_| {
                 state(PresenceState::Online)
             });
             assert!(schedule.entries.values().any(|e| !e.stale));
@@ -3820,14 +3829,14 @@ mod tests {
         let roster: Vec<_> = (0..50).map(user).collect();
         let first = demand(&mut schedule, vec![], roster.clone());
         let start = Instant::now();
-        run(&mut schedule, start, Duration::from_secs(20), |_| {
+        run(&mut schedule, start, Duration::from_secs(60), |_| {
             state(PresenceState::Offline)
         });
         schedule.demands.retain(|(id, _)| *id != first);
-        // The list opens again eleven minutes later: everyone is overdue,
-        // and asked about again once each at the pace of rechecks, still
-        // shown meanwhile.
-        let later = start + Duration::from_secs(11 * 60);
+        // The list opens again later than an offline member is due again:
+        // everyone is overdue, and asked about again once each at the pace
+        // of rechecks, still shown meanwhile.
+        let later = start + DUE_LISTED_OFFLINE + Duration::from_secs(60);
         schedule.open(vec![], roster, later);
         assert!(schedule.entries[&user(7)].known.is_some());
         let sent = run(&mut schedule, later, Duration::from_secs(9 * 60), |_| {
@@ -4058,20 +4067,23 @@ mod tests {
         let start = Instant::now();
         let alice = user(1);
         demand(&mut schedule, vec![alice.clone()], vec![user(2)]);
-        let sent = run(&mut schedule, start, Duration::from_secs(11 * 60), |_| {
-            not_found()
-        });
+        let span = DUE_LISTED_UNKNOWN + Duration::from_secs(60);
+        let sent = run(&mut schedule, start, span, |_| not_found());
         // A 404 for someone who never had presence is Continuwuity's answer
         // for someone who never set any: nothing known at once, and asked
-        // about again every 20 s in a profile, every ten minutes while
-        // only listed.
+        // about again every `DUE_PROFILE` in a profile, every
+        // `DUE_LISTED_UNKNOWN` while only listed.
         assert_eq!(
             sent.iter().filter(|s| s.1 == user(2)).count(),
             2,
             "{sent:?}"
         );
         let asked: Vec<_> = sent.iter().filter(|s| s.1 == alice).map(|s| s.0).collect();
-        assert!((32..=34).contains(&asked.len()), "{asked:?}");
+        let expected = (span.as_secs() / DUE_PROFILE.as_secs()) as usize;
+        assert!(
+            (expected - 1..=expected + 1).contains(&asked.len()),
+            "{asked:?}"
+        );
         assert!(
             asked.windows(2).all(|w| w[1] - w[0] >= DUE_PROFILE),
             "{asked:?}"
@@ -4238,7 +4250,7 @@ mod tests {
             Some((now + MARKER_BEAT, Beat::Read))
         );
         // Synapse: a marker every beat; a read every twelve seconds until
-        // the account is kept online, then every minute.
+        // the account is kept online, then every five minutes.
         own.teller = Some(Teller::Change);
         assert_eq!(
             own_due(&own, PresenceState::Online, now),
@@ -4254,7 +4266,7 @@ mod tests {
             own_due(&own, PresenceState::Online, now),
             Some((now + OWN_BEAT, Beat::Marker))
         );
-        let later = now + Duration::from_secs(55);
+        let later = now + OWN_READ_KEPT - Duration::from_secs(5);
         own.marked_at = Some(later);
         assert_eq!(
             own_due(&own, PresenceState::Online, later),
@@ -4637,18 +4649,21 @@ mod tests {
     #[test]
     fn reads_that_fail_never_hold_the_beats_that_keep_the_account() {
         let now = Instant::now();
+        // The read is due `OWN_READ_KEPT` after the last; the marker times
+        // below are set relative to it.
+        let k = OWN_READ_KEPT - Duration::from_secs(60);
         let mut own = Own {
             windows: 1,
             teller: Some(Teller::Change),
             read_at: Some(now),
-            marked_at: Some(now + Duration::from_secs(45)),
+            marked_at: Some(now + k + Duration::from_secs(45)),
             kept: true,
             ..Own::default()
         };
-        let beat = now + Duration::from_secs(65);
-        let paused = Some(now + Duration::from_secs(300));
+        let beat = now + k + Duration::from_secs(65);
+        let paused = Some(now + k + Duration::from_secs(300));
         let next = |own: &Own, wanted, paused| own_next(own, wanted, paused, now);
-        // The minute's read comes first, unless reads wait: then the marker
+        // The read comes first, unless reads wait: then the marker
         // goes on time, also once the account is not sure to be kept.
         assert_eq!(
             next(&own, PresenceState::Online, None),
@@ -4666,15 +4681,15 @@ mod tests {
             next(
                 &own,
                 PresenceState::Online,
-                Some(now + Duration::from_secs(62))
+                Some(now + k + Duration::from_secs(62))
             ),
-            Some((now + Duration::from_secs(62), Beat::Read))
+            Some((now + k + Duration::from_secs(62), Beat::Read))
         );
         // A limit of the marker itself holds it.
-        own.beats_after = Some(now + Duration::from_secs(90));
+        own.beats_after = Some(now + k + Duration::from_secs(90));
         assert_eq!(
             next(&own, PresenceState::Online, paused),
-            Some((now + Duration::from_secs(90), Beat::Marker))
+            Some((now + k + Duration::from_secs(90), Beat::Marker))
         );
         own.beats_after = None;
         // Idle alike.
@@ -4688,20 +4703,20 @@ mod tests {
         own.deferring = true;
         assert_eq!(
             next(&own, PresenceState::Online, paused),
-            Some((now + Duration::from_secs(300), Beat::Read))
+            Some((now + k + Duration::from_secs(300), Beat::Read))
         );
         own.deferring = false;
         own.read_at = None;
         assert_eq!(
             next(&own, PresenceState::Online, paused),
-            Some((now + Duration::from_secs(300), Beat::Read))
+            Some((now + k + Duration::from_secs(300), Beat::Read))
         );
         // Elsewhere, nothing is told but after a read.
         own.read_at = Some(now);
         own.teller = Some(Teller::Marker);
         assert_eq!(
             next(&own, PresenceState::Online, paused),
-            Some((now + Duration::from_secs(300), Beat::Read))
+            Some((now + k + Duration::from_secs(300), Beat::Read))
         );
     }
 

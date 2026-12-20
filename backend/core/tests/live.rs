@@ -28345,7 +28345,7 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
 
     // Another client of the other account changes its presence, while no
     // Dirac window shows that account: a look at one person, as an open
-    // profile or direct message is, asks again every 20 s, and no change
+    // profile or direct message is, asks again every minute, and no change
     // takes longer than that to show.
     {
         let delays = presence_delays(&mut ui, row, &changer, 6, support::PATIENCE).await;
@@ -28357,7 +28357,7 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
         assert!(
             delays
                 .iter()
-                .all(|d| *d <= std::time::Duration::from_secs(25)),
+                .all(|d| *d <= std::time::Duration::from_secs(65)),
             "{delays:?}"
         );
     }
@@ -28372,9 +28372,12 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     })
     .await;
     let opened = std::time::Instant::now();
-    ui.wait(row, "the other account online", |r| {
-        (presence_of(r, &other).as_deref() == Some("online")).then_some(())
-    })
+    // At the latest with the next check, a minute after the last.
+    ui.until_within(
+        support::PATIENCE + std::time::Duration::from_secs(15),
+        "the other account online",
+        |ui| (presence_of(ui.replica(row), &other).as_deref() == Some("online")).then_some(()),
+    )
     .await;
     // The viewer's own row shows it online from what its Dirac knows,
     // without waiting for the homeserver to answer so (which it was asked
@@ -28406,9 +28409,9 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     })
     .await;
     assert!(checked.elapsed() < std::time::Duration::from_secs(3));
-    // It was asked about every 20 s all along, and no more often.
+    // It was asked about every minute all along, and no more often.
     let checks = asked() - checks_before;
-    assert!((2..=5).contains(&checks), "{checks} checks in 70 s");
+    assert!((1..=2).contains(&checks), "{checks} checks in 70 s");
     // The account's status message is never changed: Tuwunel takes the
     // presence from the sync, and nothing is told; Continuwuity takes it
     // from an empty read marker every two minutes; on Synapse a read marker
