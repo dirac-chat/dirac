@@ -443,10 +443,14 @@ try {
   console.log(
     adb('logcat', '-d', '-t', '4000')
       .split('\n')
-      .filter((line) =>
-        /a push was handled|DiracPush|verification|notification was not/i.test(line)
+      .filter(
+        (line) =>
+          /a push was handled|DiracPush|verification|notification was not/i.test(line) ||
+          // Every warning and error of the app's backend, where the crypto
+          // crate says why it set a verification message aside.
+          /\sDirac\s*: \S+\s+(WARN|ERROR)\s/.test(line)
       )
-      .slice(-30)
+      .slice(-60)
       .join('\n')
       .replaceAll(new URL(homeserver).host, '<homeserver>')
   );
