@@ -263,6 +263,13 @@ const PING_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20)
 #[cfg(test)]
 const PING_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_millis(350);
 
+/// The same for an HTTP/1.1 connection, which has no pings: the system asks
+/// the other end for a sign after this long without one, this many times, so
+/// that a dead one is found within half a minute as well. Neither this nor a
+/// ping is a request the homeserver counts.
+const TCP_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(7);
+const TCP_PROBES: u32 = 3;
+
 /// How long the homeserver may have been silent before a push is fetched
 /// over new connections. A push mostly wakes a device that slept, and what
 /// its connections went through is found out only by [`PING_ANSWER_WAIT`]:
@@ -329,6 +336,9 @@ fn client_builder(
         .http2_keep_alive_interval(PING_INTERVAL)
         .http2_keep_alive_timeout(PING_ANSWER_WAIT)
         .http2_keep_alive_while_idle(true)
+        .tcp_keepalive(TCP_PROBE_INTERVAL)
+        .tcp_keepalive_interval(TCP_PROBE_INTERVAL)
+        .tcp_keepalive_retries(TCP_PROBES)
         .timeout(std::time::Duration::from_secs(30))
         .redirect(redirect);
     if bodies {
@@ -1859,6 +1869,30 @@ mod tests {
         assert_eq!(response.version(), reqwest::Version::HTTP_2);
         assert_eq!(response.text().await.unwrap(), "{}");
         assert!(started.elapsed() >= Duration::from_millis(280));
+    }
+
+    /// A long poll on a connection that died without a word ends once a ping
+    /// went unanswered, long before its own time, and with no other request
+    /// sent to find out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_long_poll_on_a_dead_connection_ends_by_the_ping_alone() {
+        use std::{sync::atomic::Ordering, time::Duration};
+        let homeserver = h2_homeserver(Duration::from_secs(30), 0, Duration::from_secs(60)).await;
+        let client = trusting(&homeserver, true);
+        let started = std::time::Instant::now();
+        client
+            .post(format!(
+                "https://localhost:{}/_matrix/client/v3/sync",
+                homeserver.port
+            ))
+            .body("{}")
+            .send()
+            .await
+            .expect_err("the connection is dead");
+        let took = started.elapsed();
+        assert!(took >= super::PING_ANSWER_WAIT, "{took:?}");
+        assert!(took < Duration::from_secs(5), "{took:?}");
+        assert_eq!(homeserver.asked.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

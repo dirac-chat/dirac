@@ -445,8 +445,8 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
     let (mut looked, mut looked_ms) = (Instant::now(), now_ms());
     loop {
         let state = states.get();
-        // An answer that got lost is found sooner while someone waits for
-        // messages.
+        // Someone who comes back to the app learns at once whether the
+        // connection still works.
         let in_background = *active.background_now.borrow();
         client.set_sync_attended(!in_background && active.presence.is_in_use());
         let runs = matches!(state, State::Running | State::Offline | State::Error(_));

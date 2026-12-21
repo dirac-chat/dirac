@@ -151,8 +151,9 @@ struct Run<'a> {
     /// The page says that the network changed, this long after the faults
     /// began.
     network_changed_at: Option<Duration>,
-    /// Someone uses the reader's app.
-    in_use: bool,
+    /// Someone comes back to the reader's app, this long after the faults
+    /// began.
+    in_use_at: Option<Duration>,
 }
 
 impl<'a> Run<'a> {
@@ -165,7 +166,7 @@ impl<'a> Run<'a> {
             tail: Duration::from_secs(240),
             new_device_at: None,
             network_changed_at: None,
-            in_use: false,
+            in_use_at: None,
         }
     }
 }
@@ -278,10 +279,6 @@ async fn run(
             .then_some(())
     })
     .await;
-    if run.in_use {
-        ui.request::<p::PresenceInUse>(Some(&reader), super::Empty {})
-            .await;
-    }
     // Both connections wait in a long poll.
     ui.pump_for(Duration::from_secs(3)).await;
 
@@ -330,7 +327,13 @@ async fn run(
     let mut shown: HashMap<String, Instant> = HashMap::new();
     let mut states: Vec<(Duration, String)> = Vec::new();
     let mut network_changed_at = run.network_changed_at;
+    let mut in_use_at = run.in_use_at;
     loop {
+        if in_use_at.is_some_and(|at| start_at.elapsed() >= at) {
+            in_use_at = None;
+            ui.request::<p::PresenceInUse>(Some(&reader), super::Empty {})
+                .await;
+        }
         if network_changed_at.is_some_and(|at| start_at.elapsed() >= at) {
             network_changed_at = None;
             ui.request::<p::SessionNetworkChanged>(Some(&reader), super::Empty {})
@@ -578,21 +581,22 @@ const SECOND: Duration = Duration::from_secs(1);
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_answer_delays_messages_no_longer_than_its_long_poll() {
     // The poll of 30 s and a margin of 10 s, and what the rig takes.
-    lost_answer("lost-answer", false, SECOND * 50).await;
+    lost_answer("lost-answer", None, SECOND * 50).await;
 }
 
-/// The same while someone uses the app: the polls are short then.
+/// The same when someone comes back to the app meanwhile: the connection is
+/// tried at once, and the messages are there.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lost_answer_is_found_soon_while_the_app_is_in_use() {
-    // The poll of 10 s and a margin of 5 s, and what the rig takes.
-    lost_answer("lost-answer-in-use", true, SECOND * 22).await;
+async fn a_lost_answer_is_found_as_someone_comes_back_to_the_app() {
+    // Ten seconds after the answer was lost, and what the rig takes.
+    lost_answer("lost-answer-in-use", Some(SECOND * 16), SECOND * 20).await;
 }
 
-async fn lost_answer(name: &str, in_use: bool, most: Duration) {
+async fn lost_answer(name: &str, in_use_at: Option<Duration>, most: Duration) {
     let lost = std::sync::atomic::AtomicBool::new(false);
     let Some(report) = run(
         Run {
-            in_use,
+            in_use_at,
             ..Run::plain(name, SECOND * 60)
         },
         move |at, request| {
@@ -610,36 +614,6 @@ async fn lost_answer(name: &str, in_use: bool, most: Duration) {
         return;
     };
     assert!(report.worst() < most, "late by {:?}", report.worst());
-}
-
-/// No sync is answered while someone uses the app: the page shows it within
-/// half a minute.
-#[tokio::test(flavor = "multi_thread")]
-async fn silence_is_shown_soon_while_the_app_is_in_use() {
-    const ENDS: Duration = Duration::from_secs(45);
-    let Some(report) = run(
-        Run {
-            in_use: true,
-            ..Run::plain("silence-in-use", SECOND * 55)
-        },
-        move |at, request| {
-            if at < ENDS && connection(request).is_some() {
-                return Verdict::Hang;
-            }
-            Verdict::Forward
-        },
-    )
-    .await
-    else {
-        return;
-    };
-    let banner = report.banner();
-    let [(from, to)] = banner[..] else {
-        panic!("one banner: {banner:?}, states {:?}", report.states);
-    };
-    // The poll, its margin, and the moments before the page shows it.
-    assert!(from < SECOND * 30, "shown only after {from:?}");
-    assert!(to > ENDS, "taken away at {to:?}, while nothing came");
 }
 
 /// No sync is answered for a while, and everything else is: the session
