@@ -1666,6 +1666,12 @@ impl Presence {
         }
     }
 
+    /// Whether the user gave input in a window that shows the account within
+    /// the idle time.
+    pub(crate) fn is_in_use(&self) -> bool {
+        self.own.lock().unwrap().in_use(Instant::now())
+    }
+
     /// The user gave input in a window that shows the account: online at
     /// once if it was idle, and for the idle time from now.
     pub(crate) fn in_use(&self) {
