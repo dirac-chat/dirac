@@ -4975,6 +4975,16 @@ mod tests {
         );
     }
 
+    /// The roster as a reread takes it, without the account's limits on
+    /// how often a member list is fetched (`Active::sync_roster`): the
+    /// list loaded where it is not all here, then read.
+    async fn sync_roster(room: &Room, presence: &Presence) -> Vec<OwnedUserId> {
+        if !room.are_members_synced() {
+            room.sync_members().await.unwrap();
+        }
+        roster(room, presence).await
+    }
+
     #[tokio::test]
     async fn rereading_the_roster_loads_a_member_list_marked_missing_and_not_a_complete_one() {
         use matrix_sdk::{
