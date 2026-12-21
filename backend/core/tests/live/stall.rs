@@ -20,10 +20,10 @@ use super::{
 use crate::support::{Proxy, Seen};
 use tokio::time::Instant;
 
-/// The accounts only these tests use.
-const STALL_ACCOUNTS: std::ops::Range<usize> = 51..53;
+/// The accounts only these tests and those of `request_counts` use.
+pub(super) const STALL_ACCOUNTS: std::ops::Range<usize> = 51..53;
 /// The tests share them: one at a time.
-static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// How long the page waits before it shows the banner, and before it takes
 /// it away (SyncStatus.tsx).

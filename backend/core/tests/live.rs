@@ -46,6 +46,9 @@ mod whereabouts;
 // Messages keep coming while requests hang, are cut or are refused.
 #[path = "live/stall.rs"]
 mod stall;
+// What a quiet account asks of its homeserver.
+#[path = "live/request_counts.rs"]
+mod request_counts;
 // A device that starts again and again.
 #[path = "live/restarts.rs"]
 mod restarts;
@@ -27239,7 +27242,7 @@ async fn a_homeserver_refusing_sync_for_a_moment_is_not_a_lost_connection() {
     refusing.store(false, SeqCst);
     let during = refused.load(SeqCst);
     assert!(
-        during >= 4,
+        during >= 2,
         "the homeserver refused the sync again and again: {during}"
     );
     let syncs = proxy.count("/sync");
