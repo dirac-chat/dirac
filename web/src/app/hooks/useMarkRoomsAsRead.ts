@@ -3,6 +3,7 @@ import { useStore } from 'jotai';
 import { useCommand } from '../../backend/hooks';
 import { ReadFailuresContext } from '../features/room/NoticeToasts';
 import { settingsAtom } from '../state/settings';
+import { retryQuietly, wasCancelled } from '../utils/quietRetry';
 import { markAsReadFailure, roomSetKey } from '../utils/markRoomsRead';
 
 /** Marks the main timeline of every room in a list. */
@@ -19,10 +20,12 @@ export const useMarkRoomsAsRead = () => {
       const run = async (attempt: string[]): Promise<void> => {
         if (attempt.length === 0) return;
         reportFailure(key);
-        const failed = await command('rooms.markRead', {
-          roomIds: attempt,
-          private: store.get(settingsAtom).hideActivity,
-        }).catch(() => attempt);
+        const failed = await retryQuietly(() =>
+          command('rooms.markRead', {
+            roomIds: attempt,
+            private: store.get(settingsAtom).hideActivity,
+          })
+        ).catch((error) => (wasCancelled(error) ? [] : attempt));
         if (failed.length > 0) {
           reportFailure(key, {
             message: markAsReadFailure(failed.length, attempt.length),

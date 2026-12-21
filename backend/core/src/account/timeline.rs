@@ -65,6 +65,7 @@ use super::{
         fill_until_answered,
     },
     ledger::{Scope, ThreadView},
+    spaces::ReadWrites,
 };
 use crate::{
     conn::Emitter,
@@ -3758,9 +3759,12 @@ impl Active {
                 receipts.public_read_receipt(target.to_owned())
             };
         }
-        room.send_multiple_receipts(receipts)
-            .await
-            .context("marking as read")?;
+        let writes = ReadWrites::for_one_room();
+        writes
+            .write("marking as read", || {
+                room.send_multiple_receipts(receipts.clone())
+            })
+            .await?;
         if let Some(here) = here {
             here.taken();
         }
@@ -3770,9 +3774,11 @@ impl Active {
             } else {
                 matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType::Read
             };
-            room.send_single_receipt(kind, ReceiptThread::Main, target.to_owned())
-                .await
-                .context("marking as read")?;
+            writes
+                .write("marking as read", || {
+                    room.send_single_receipt(kind.clone(), ReceiptThread::Main, target.to_owned())
+                })
+                .await?;
         }
         Ok(())
     }
@@ -3786,6 +3792,7 @@ impl Active {
         } else {
             ReceiptType::Read
         };
+        let writes = ReadWrites::for_one_room();
         // The event the user has seen, for a read the page makes on its own:
         // nothing after it that the timeline shows is read with it.
         let seen = params.up_to.as_deref().map(event_id).transpose()?;
@@ -3894,10 +3901,11 @@ impl Active {
                     };
                     self.reading_here(timeline.room().room_id(), &event_id)
                         .await;
-                    timeline
-                        .send_single_receipt(receipt_type, event_id)
-                        .await
-                        .context("marking as read")?;
+                    writes
+                        .write("marking as read", || {
+                            timeline.send_single_receipt(receipt_type.clone(), event_id.clone())
+                        })
+                        .await?;
                     if let Some(here) = here {
                         here.taken();
                     }
@@ -3915,27 +3923,31 @@ impl Active {
                         ));
                     }
                     self.reading_here(timeline.room().room_id(), seen).await;
-                    timeline
-                        .send_single_receipt(receipt_type, seen.clone())
-                        .await
-                        .context("marking as read")?;
+                    writes
+                        .write("marking as read", || {
+                            timeline.send_single_receipt(receipt_type.clone(), seen.clone())
+                        })
+                        .await?;
                 }
                 None => {
                     if let Some(latest) = timeline.latest_event_id().await {
                         self.reading_here(timeline.room().room_id(), &latest).await;
                     }
-                    timeline
-                        .mark_as_read(receipt_type)
-                        .await
-                        .context("marking as read")?;
+                    writes
+                        .write("marking as read", || {
+                            timeline.mark_as_read(receipt_type.clone())
+                        })
+                        .await?;
                 }
             },
         }
         let room = timeline.room();
         if self.book.may_be_marked(room) {
-            room.set_account_data(MarkedUnreadEventContent::new(false))
-                .await
-                .context("clearing the unread mark")?;
+            writes
+                .write("clearing the unread mark", || {
+                    room.set_account_data(MarkedUnreadEventContent::new(false))
+                })
+                .await?;
         }
         if let Some(mark) = mark {
             mark.taken();

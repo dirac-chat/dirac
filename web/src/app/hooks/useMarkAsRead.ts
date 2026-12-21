@@ -5,6 +5,7 @@ import { useRooms } from './useRooms';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
 import { diagnostics } from '../utils/diagnostics';
+import { retryQuietly, wasCancelled } from '../utils/quietRetry';
 import { markAsReadFailure, markRoomsRead, roomSetKey } from '../utils/markRoomsRead';
 
 /**
@@ -14,8 +15,10 @@ import { markAsReadFailure, markRoomsRead, roomSetKey } from '../utils/markRooms
  * has each room's own timeline marked read, as v1.9.3 did. Marking read
  * clears a room's manual unread mark, unless `keepMarkedUnread` (the Inbox's
  * Mark as Read, which v1.9.3 left it to). One room that could not be marked
- * is told of, with a way to try again; a caller with a list tells of its
- * own. Resolves to the rooms that could not be marked; never rejects.
+ * (a homeserver that is busy or refuses requests for a while is asked again,
+ * without a word) is told of, with a way to try again; a caller with a list
+ * tells of its own. Resolves to the rooms that could not be marked; never
+ * rejects.
  */
 export const useMarkAsRead = () => {
   const command = useCommand();
@@ -33,14 +36,18 @@ export const useMarkAsRead = () => {
       const keepMarkedUnread = options?.keepMarkedUnread ?? false;
       const mark = async (): Promise<string[]> => {
         const failed = await markRoomsRead(ids, (roomId) => {
-          const answer = command('room.markRead', {
-            roomId,
-            private: hideActivity,
-            mainOnly,
-            keepMarkedUnread,
-          });
+          const answer = retryQuietly(() =>
+            command('room.markRead', {
+              roomId,
+              private: hideActivity,
+              mainOnly,
+              keepMarkedUnread,
+            })
+          );
           diagnostics.read('asked', roomId, undefined, () => rooms.get(roomId)?.unread, answer);
-          return answer;
+          return answer.catch((error) => {
+            if (!wasCancelled(error)) throw error;
+          });
         });
         if (!mainOnly) {
           reportFailure(

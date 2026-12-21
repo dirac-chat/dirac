@@ -136,6 +136,8 @@ import {
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
+import { changePins } from '../../utils/changePins';
+import { retryQuietly, wasCancelled } from '../../utils/quietRetry';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
 import { CompactedImageGroup } from './message/CompactedImageGroup';
@@ -2845,7 +2847,9 @@ export function RoomTimeline({
     const offer = unreadTargetRef.current;
     const acted = { line: visit.divider };
     const mark = () => {
-      const answer = command('timeline.markRead', { ...params, private: hideActivity });
+      const answer = retryQuietly(() =>
+        command('timeline.markRead', { ...params, private: hideActivity })
+      );
       diagnostics.read('asked', roomId, newestKind(), () => unreadRef.current, answer);
       answer
         .then(() => {
@@ -2855,6 +2859,7 @@ export function RoomTimeline({
         })
         .catch((error) => {
           console.error('[RoomTimeline] Failed to mark the room as read:', error);
+          if (wasCancelled(error)) return;
           reportReadFailure(roomSetKey([roomId]), {
             message: markAsReadFailure(1, 1),
             retry: mark,
@@ -3058,18 +3063,14 @@ export function RoomTimeline({
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds]);
   const handlePinToggle = useCallback(
     (targetId: string) => {
-      const next = pinnedIds.filter((id) => id !== targetId);
-      if (next.length === pinnedIds.length) next.push(targetId);
-      command('room.setState', {
-        roomId,
-        type: 'm.room.pinned_events',
-        stateKey: '',
-        content: { pinned: next },
-      }).catch((error) => {
+      const pin = !pinnedIds.includes(targetId);
+      changePins(command, roomId, targetId, pin, pinnedIds).catch((error) => {
         console.error('[RoomTimeline] Failed to change the pinned messages:', error);
+        if (wasCancelled(error)) return;
+        pushNotice(pin ? 'Could not pin the message.' : 'Could not unpin the message.', 'error');
       });
     },
-    [command, roomId, pinnedIds]
+    [command, roomId, pinnedIds, pushNotice]
   );
 
   // The message being edited comes into view, its rows mounted first if the

@@ -8,6 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - After your homeserver refused requests for a moment, new messages are back within seconds. Before, Dirac could wait up to half a minute before it asked again, and another half a minute until it knew that it was answered.
 - Dirac never gives up on a message because of what a server in front of your homeserver answers, or because the homeserver is busy, slow or cannot be reached: it keeps trying until the message is sent or you cancel it. Large files sent from a browser are no longer given up on after five tries either.
 - A reaction, a deletion or a vote in a poll that your homeserver refuses for good no longer silently holds back every message you send in that room afterward. Dirac drops it, tells you, and sends the rest.
+- Marking a room as read, or pinning a message, no longer fails because your homeserver is busy, refuses requests for a moment or cannot be reached: Dirac keeps trying quietly. "Could not mark the room as read." appears only when trying again would not help.
 
 ## [v2.0.0-alpha.14] - 2026-12-21
 

@@ -7,13 +7,10 @@ use std::{
     time::Duration,
 };
 
-use dirac_protocol::{
-    ErrorCode,
-    rooms::{MarkRoomReadParams, MarkRoomsReadParams, SpaceChild, SpaceNode},
-};
+use dirac_protocol::rooms::{MarkRoomReadParams, MarkRoomsReadParams, SpaceChild, SpaceNode};
 use futures_util::{StreamExt, stream};
 use matrix_sdk::{
-    Room, RoomState, SendOutsideWasm,
+    HttpError, Room, RoomState, SendOutsideWasm,
     deserialized_responses::RawAnySyncOrStrippedState,
     room::Receipts,
     ruma::{
@@ -38,7 +35,7 @@ use super::{
 };
 use crate::{
     conn::Emitter,
-    error::{Context, Result},
+    error::{Context, IntoBackendError, Result},
     util::{KeyedDiffer, raw_value},
 };
 
@@ -488,14 +485,11 @@ async fn write_markers(
     request.private_read_receipt = receipts.private_read_receipt;
     let client = room.client();
     writes
-        .write(|| async {
-            client
-                .send_until_answered(
-                    request.clone(),
-                    Some(client.request_config().disable_retry()),
-                )
-                .await
-                .context("marking the room as read")
+        .write("marking the room as read", || {
+            client.send_until_answered(
+                request.clone(),
+                Some(client.request_config().disable_retry()),
+            )
         })
         .await?;
     Ok(())
@@ -510,48 +504,84 @@ async fn clear_unread_mark(room: &Room, writes: &ReadWrites) -> Result<()> {
     )
     .context("preparing unread account data")?;
     writes
-        .write(|| async {
+        .write("clearing the unread mark", || async {
             client
                 .send(request.clone())
                 .with_request_config(client.request_config().disable_retry())
                 .await
-                .context("clearing the unread mark")
         })
         .await?;
     Ok(())
 }
 
-/// How long marking one room read goes on before the user is told that it
-/// could not be done: through a homeserver's rate limits, which say when it
-/// will be taken, and through failures, which do not.
-const LIMITED_PATIENCE: Duration = Duration::from_secs(15);
-const FAILING_PATIENCE: Duration = Duration::from_secs(5);
+/// What a read's write failed with.
+pub(super) trait ReadError: IntoBackendError {
+    /// Whether the same write may still be taken: anything but Matrix's own
+    /// refusal of it.
+    fn may_pass(&self) -> bool;
+}
 
-/// The writes of one Mark as Read, tried again where the homeserver limits
-/// how fast they come, cannot be reached or fails.
+impl ReadError for HttpError {
+    fn may_pass(&self) -> bool {
+        HttpError::may_pass(self)
+    }
+}
+
+impl ReadError for matrix_sdk::Error {
+    fn may_pass(&self) -> bool {
+        matches!(self, matrix_sdk::Error::Http(error) if error.may_pass())
+    }
+}
+
+impl ReadError for matrix_sdk_ui::timeline::Error {
+    fn may_pass(&self) -> bool {
+        matches!(self, matrix_sdk_ui::timeline::Error::Sdk(error) if ReadError::may_pass(error))
+    }
+}
+
+/// The waits between the tries of a write the homeserver did not take, when
+/// it does not say how long: 2, 4 and then 8 seconds, and 30 once it went on
+/// for more than a minute.
+fn next_try(attempt: u32) -> Duration {
+    Duration::from_secs(match attempt {
+        0 => 2,
+        1 => 4,
+        2..=9 => 8,
+        _ => 30,
+    })
+}
+
+/// The writes of a read. One that the homeserver limits, does not answer or
+/// cannot take now is tried again until it is taken: the room is read here
+/// already, and the user has nothing to do about it. Only Matrix's own
+/// refusal ends it. The reads of a room go in the order asked
+/// (`Active::read_turn`), and none goes back behind the last, so that the
+/// latest stands.
 #[derive(Default)]
-struct ReadWrites {
+pub(super) struct ReadWrites {
     /// When the homeserver takes the next write, for all rooms of a list.
     resume_at: Mutex<Option<Instant>>,
-    /// One room, whose user waits for the answer: as many tries as fit into
-    /// the patience above. For a list of rooms, each write is tried three
-    /// times, however long the homeserver has it wait.
+    /// One room, rather than a list of them.
     one_room: bool,
 }
 
 impl ReadWrites {
-    fn for_one_room() -> Self {
+    pub(super) fn for_one_room() -> Self {
         Self {
             resume_at: Mutex::default(),
             one_room: true,
         }
     }
 
-    async fn write<T, F: std::future::Future<Output = Result<T>> + SendOutsideWasm>(
+    pub(super) async fn write<T, E, F>(
         &self,
+        what: &str,
         mut send: impl FnMut() -> F + SendOutsideWasm,
-    ) -> Result<T> {
-        let started = Instant::now();
+    ) -> Result<T>
+    where
+        E: ReadError,
+        F: std::future::Future<Output = std::result::Result<T, E>> + SendOutsideWasm,
+    {
         let mut attempt = 0;
         loop {
             loop {
@@ -561,45 +591,22 @@ impl ReadWrites {
                     None => break,
                 }
             }
+            // The SDK's error is not held over the wait.
             let error = match send().await {
                 Ok(result) => return Ok(result),
-                Err(error) => error,
+                Err(error) if error.may_pass() => error.into_backend_error(),
+                Err(error) => return Err(error).context(what),
             };
-            let limited = error
+            let asked = error
                 .matrix
                 .as_ref()
-                .filter(|info| info.status == 429)
-                .map(|info| Duration::from_millis(u64::from(info.retry_after_ms.unwrap_or(1000))));
-            let failing = error.code == ErrorCode::Network
-                || error.matrix.as_ref().is_some_and(|info| info.status >= 500);
-            let delay = match limited {
-                Some(delay) => delay,
-                None if failing => Duration::from_millis(500 << attempt.min(3)),
-                None => return Err(error),
-            };
-            if self.one_room {
-                let patience = match limited {
-                    Some(_) => LIMITED_PATIENCE,
-                    None => FAILING_PATIENCE,
-                };
-                if started.elapsed() + delay > patience {
-                    return Err(error);
-                }
-            }
-            if limited.is_some() {
-                let mut resume_at = self.resume_at.lock().unwrap();
-                *resume_at = (*resume_at).max(Some(Instant::now() + delay));
-            }
-            let last = !self.one_room && attempt == 2;
-            // After the last of a limited write too: the notice's Retry can
-            // start a new batch as soon as this one returns.
-            if limited.is_some() || !last {
-                sleep(delay).await;
-            }
-            if last {
-                return Err(error);
-            }
+                .and_then(|info| info.retry_after_ms)
+                .map(|ms| Duration::from_millis(u64::from(ms)));
+            let delay = asked.unwrap_or_default().max(next_try(attempt));
+            tracing::info!(%error, ?delay, "{what} did not go through, trying again");
             attempt += 1;
+            let mut resume_at = self.resume_at.lock().unwrap();
+            *resume_at = (*resume_at).max(Some(Instant::now() + delay));
         }
     }
 }

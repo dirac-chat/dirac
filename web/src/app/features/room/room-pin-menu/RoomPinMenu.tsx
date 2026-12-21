@@ -40,6 +40,7 @@ import {
   RoomEventSummaryCard,
   useRoomEventSummaryRenderer,
 } from '../room-event-summary/RoomEventSummary';
+import { changePins } from '../../../utils/changePins';
 import { PinnedReader, pinnedReader } from './pinnedReads';
 
 const PINNED: Focus = { t: 'pinned' };
@@ -173,46 +174,8 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
       overscan: 4,
     });
 
-    // Unpins one at a time, each from the list as the room has it then, less
-    // what this menu already unpinned that sync has not brought back yet.
-    // Once sync shows an unpin, it is forgotten: a pin someone adds back
-    // afterwards stays.
-    const unpinned = useRef(new Set<string>());
-    const syncedPins = useRef(pinnedEventIds);
-    syncedPins.current = pinnedEventIds;
-    useEffect(() => {
-      const pins = new Set(pinnedEventIds);
-      unpinned.current.forEach((id) => {
-        if (!pins.has(id)) unpinned.current.delete(id);
-      });
-    }, [pinnedEventIds]);
-    const unpinQueue = useRef<Promise<unknown>>(Promise.resolve());
     const unpin = useCallback(
-      (eventId: string) => {
-        const run = async () => {
-          const [state] = await command('room.getState', {
-            roomId,
-            type: 'm.room.pinned_events',
-            stateKey: '',
-          });
-          const current = (state as { content?: { pinned?: unknown } } | undefined)?.content
-            ?.pinned;
-          const pinned = (Array.isArray(current) ? current : pinnedEventIds).filter(
-            (id): id is string =>
-              typeof id === 'string' && id !== eventId && !unpinned.current.has(id)
-          );
-          await command('room.setState', {
-            roomId,
-            type: 'm.room.pinned_events',
-            stateKey: '',
-            content: { pinned },
-          });
-          if (syncedPins.current.includes(eventId)) unpinned.current.add(eventId);
-        };
-        const next = unpinQueue.current.then(run, run);
-        unpinQueue.current = next.catch(() => undefined);
-        return next;
-      },
+      (eventId: string) => changePins(command, roomId, eventId, false, pinnedEventIds),
       [command, roomId, pinnedEventIds]
     );
 
