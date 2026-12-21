@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.13] - 2026-12-21
+
 - Recent Mentions no longer says "Failed to Load Mentions" when a message in the room was just deleted and the search index is busy: it keeps what it shows and goes on once the index is ready. Closing the menu, or switching its tab, at the wrong moment no longer leaves the room out of search and Recent Mentions until Dirac is restarted.
 - A message that your homeserver is slow to take, or refuses for a moment, no longer shows "Failed to send" while Dirac is still sending it. For the first 45 seconds it only says "Sending…"; after that it also says why it is not sent yet and offers to cancel it. "Failed to send" now appears only when Dirac has given up or needs you, and always says why and what you can do. This goes for files, too.
 - You can cancel a message that is still being sent from its menu.
