@@ -4,15 +4,16 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- On Synapse and Tuwunel, reading along in a room no longer asks the homeserver to count its unread threads again with every message while no thread has anything unread.
+- Dirac asks your homeserver about other people's presence far less often. Someone who writes, types or reads still shows as online at once. Someone who comes or goes without doing any of that can show it later than before: usually within half a minute and at most after about 5 minutes in an open profile or direct message (before, half a minute), and at most after about 10 minutes for people in view in a member list (before, about 3 minutes in a long list). While you have not touched Dirac for a few minutes nobody is checked, and it catches up when you come back.
+- Keeping your own account online takes fewer requests: about a third fewer on Synapse homeservers and half as many on Continuwuity. It still shows as online while you use Dirac and as idle while Dirac is open and you do not.
+
 ## [v2.0.0-alpha.13] - 2026-12-21
 
 - Recent Mentions no longer says "Failed to Load Mentions" when a message in the room was just deleted and the search index is busy: it keeps what it shows and goes on once the index is ready. Closing the menu, or switching its tab, at the wrong moment no longer leaves the room out of search and Recent Mentions until Dirac is restarted.
 - A message that your homeserver is slow to take, or refuses for a moment, no longer shows "Failed to send" while Dirac is still sending it. For the first 45 seconds it only says "Sending…"; after that it also says why it is not sent yet and offers to cancel it. "Failed to send" now appears only when Dirac has given up or needs you, and always says why and what you can do. This goes for files, too.
 - You can cancel a message that is still being sent from its menu.
 - A message or file is no longer given up on when a busy homeserver refuses the question which versions of Matrix it supports. Dirac tries again, as for any other such refusal.
-- On Synapse and Tuwunel, reading along in a room no longer asks the homeserver to count its unread threads again with every message while no thread has anything unread.
-- Dirac asks your homeserver about other people's presence far less often. Someone who writes, types or reads still shows as online at once. Someone who comes or goes without doing any of that can show it later than before: usually within half a minute and at most after about 5 minutes in an open profile or direct message (before, half a minute), and at most after about 10 minutes for people in view in a member list (before, about 3 minutes in a long list). While you have not touched Dirac for a few minutes nobody is checked, and it catches up when you come back.
-- Keeping your own account online takes fewer requests: about a third fewer on Synapse homeservers and half as many on Continuwuity. It still shows as online while you use Dirac and as idle while Dirac is open and you do not.
 
 ## [v2.0.0-alpha.12] - 2026-12-21
 
