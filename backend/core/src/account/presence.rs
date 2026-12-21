@@ -1239,6 +1239,8 @@ async fn client_request_as(
     // A body goes over the client for bodies, which never sends it again
     // on its own (`transport::configure`).
     let http = client.http_client();
+    // For the homeserver's rate limit gate: where it goes, and how.
+    let (gated, verb) = (url.clone(), method.as_str().to_owned());
     let request = if body.is_some() {
         http.raw_for_bodies()
     } else {
@@ -1252,11 +1254,10 @@ async fn client_request_as(
         None => request,
     }
     .bearer_auth(token);
-    let homeserver = client.homeserver();
     let send = async {
         // The homeserver's rate limit gate, shared with every request of the
         // SDK's (`matrix_sdk::wait_for_homeserver`).
-        matrix_sdk::wait_for_homeserver(&homeserver).await;
+        matrix_sdk::wait_for_homeserver(&verb, &gated).await;
         let response = request
             .send()
             .await
@@ -1271,8 +1272,9 @@ async fn client_request_as(
             .await
             .map_err(|e| crate::error::from_reqwest(&e))?;
         matrix_sdk::homeserver_answered(
-            &homeserver,
+            &gated,
             status,
+            &bytes,
             crate::util::asked_wait(retry_after.as_deref(), &bytes),
         );
         if (200..300).contains(&status) {

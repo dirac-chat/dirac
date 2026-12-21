@@ -391,6 +391,7 @@ impl Active {
             http.raw()
         };
         let homeserver = url.clone();
+        let verb = method.as_str().to_owned();
         let mut request = client.request(method, url).bearer_auth(token);
         let length = body.as_ref().map_or(0, |(_, bytes)| bytes.len());
         if let Some((content_type, bytes)) = body {
@@ -408,7 +409,7 @@ impl Active {
 
         // The homeserver's rate limit gate, shared with every request of the
         // SDK's (`matrix_sdk::wait_for_homeserver`).
-        matrix_sdk::wait_for_homeserver(&homeserver).await;
+        matrix_sdk::wait_for_homeserver(&verb, &homeserver).await;
         let response = request
             .send()
             .await
@@ -425,6 +426,7 @@ impl Active {
         matrix_sdk::homeserver_answered(
             &homeserver,
             status.as_u16(),
+            &bytes,
             crate::util::asked_wait(retry_after.as_deref(), &bytes),
         );
         let body: Value = if bytes.is_empty() {
