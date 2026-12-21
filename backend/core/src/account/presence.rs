@@ -2217,7 +2217,11 @@ pub(crate) async fn own_task(active: Arc<Active>, idle_after: Duration) {
             });
             (wanted, due, idle_at, own.teller, schedule.disabled)
         };
-        let for_sync = if disabled {
+        let for_sync = if matches!(teller, None | Some(Teller::Change)) {
+            // Synapse ignores what the sync says: a change of it would only
+            // cancel both long polls and send them again.
+            PresenceState::Offline
+        } else if disabled {
             wanted
         } else {
             presence.own.lock().unwrap().for_sync(wanted)
