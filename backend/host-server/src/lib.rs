@@ -29,6 +29,7 @@ pub mod app;
 pub mod auth;
 pub mod config;
 pub mod https;
+mod linked;
 pub mod media;
 mod page;
 pub mod relay;
@@ -396,6 +397,7 @@ impl Server {
             // Over HTTP/2 a socket opens with `CONNECT`, not `GET`.
             .route("/_dirac/ws", any(socket::upgrade))
             .route("/_dirac/media/{*path}", any(media_route))
+            .route("/_dirac/linked", get(linked::route))
             .route("/_dirac/stage", post(stage::route))
             .route("/_dirac/discard", post(stage::discard))
             .route("/_dirac/tweets/api/{*path}", get(tweets::api))

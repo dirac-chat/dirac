@@ -162,6 +162,9 @@ export type ResolveDownloadNameOptions = {
   filename?: string;
   // The message body — the filename when there is no `filename`, otherwise a caption.
   body?: string;
+  // What a picture without a file name is of: a person's or room's name. An
+  // ending of it is not a file's ("@ada:example.org", "Node.js").
+  title?: string;
   mimeType?: string;
   // Media URL, used to recover a name/extension for link-preview images.
   url?: string;
@@ -176,22 +179,25 @@ export type ResolveDownloadNameOptions = {
 export const resolveDownloadName = ({
   filename,
   body,
+  title,
   mimeType,
   url,
   stableId,
   kind = 'image',
   suffixMode = 'off',
 }: ResolveDownloadNameOptions): string => {
-  const raw = (filename ?? body ?? '').trim();
+  const raw = (filename ?? body ?? title ?? '').trim();
+  const named = filename !== undefined || body !== undefined;
   const generic = !raw || looksLikeUrl(raw) ? !baseNameFromUrl(url) : isGenericAttachmentName(raw);
 
   let base: string;
   // A real, uploader-supplied filename → keep it verbatim (just sanitized).
   if (raw && !looksLikeUrl(raw) && !isGenericAttachmentName(raw)) {
     const sane = sanitizeFileName(raw);
-    base = hasFileExtension(sane)
-      ? sane
-      : `${sane}.${extensionFromUrl(url) ?? extensionFromMime(mimeType) ?? 'bin'}`;
+    base =
+      named && hasFileExtension(sane)
+        ? sane
+        : `${sane}.${extensionFromUrl(url) ?? extensionFromMime(mimeType) ?? 'bin'}`;
   } else {
     const ext =
       extensionFromUrl(url) ?? extensionFromMime(mimeType) ?? extensionFromName(raw) ?? 'bin';

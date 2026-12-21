@@ -85,6 +85,15 @@ export const mxcUrlToHttp = (
     useAuthentication
   );
 
+/** Whether `src` is an address of the site at `baseUrl`. */
+export const isSameOrigin = (src: string, baseUrl: string): boolean => {
+  try {
+    return new URL(src).origin === new URL(baseUrl).origin;
+  } catch {
+    return false;
+  }
+};
+
 // The access token must only ever ride on requests to our own homeserver. Some
 // media URLs (X/Twitter preview photos, remote og:image links) point at
 // third-party hosts; a bearer header there would leak the token and trip a
@@ -94,13 +103,7 @@ export const tokenForSameOrigin = (
   src: string,
   baseUrl: string,
   token: string | null | undefined
-): string | null | undefined => {
-  try {
-    return new URL(src).origin === new URL(baseUrl).origin ? token : undefined;
-  } catch {
-    return undefined;
-  }
-};
+): string | null | undefined => (isSameOrigin(src, baseUrl) ? token : undefined);
 
 /**
  * A file, read whole; with `maxBytes`, read no further than that, and a
@@ -176,7 +179,7 @@ export type DownloadMediaOptions = {
   onProgress?: (progress: DownloadProgress) => void;
   // Drop-in replacement for the global fetch. Native builds pass the Tauri HTTP
   // client here to download cross-origin URLs the webview's CORS policy blocks.
-  fetchImpl?: typeof fetch;
+  fetchImpl?: (src: string, init?: RequestInit) => Promise<Response>;
 };
 
 // Like downloadMedia, but streams the response body so callers can report

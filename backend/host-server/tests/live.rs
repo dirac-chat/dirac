@@ -800,6 +800,34 @@ async fn tabs_share_one_backend_that_outlives_them() {
             .starts_with("attachment")
     );
     assert_eq!(download.bytes().await.unwrap().to_vec(), content);
+    // Started first, for the page to say why when it cannot be had, then
+    // taken by the browser.
+    let get = async |address: &str| {
+        client
+            .get(running.url(address))
+            .header("cookie", &cookie)
+            .send()
+            .await
+            .unwrap()
+    };
+    let prepared = get(&format!("{media}?download=file&prepare=one")).await;
+    assert_eq!(prepared.status(), 204);
+    let taken = get(&format!("{media}?download=numbers.bin&prepared=one")).await;
+    assert_eq!(taken.status(), 200);
+    assert_eq!(taken.bytes().await.unwrap().to_vec(), content);
+    // Taken once: asked for again, it is started anew.
+    let again = get(&format!("{media}?download=numbers.bin&prepared=one")).await;
+    assert_eq!(again.bytes().await.unwrap().to_vec(), content);
+    let missing = get(&format!(
+        "{}/neverUploaded?download=file&prepare=two",
+        media.rsplit_once('/').unwrap().0
+    ))
+    .await;
+    assert_eq!(missing.status(), 404);
+    assert!(!missing.text().await.unwrap().is_empty());
+    // A linked picture only from a public website, over https.
+    let private = get("/_dirac/linked?url=http%3A%2F%2F127.0.0.1%2Fa.png&prepare=three").await;
+    assert_eq!(private.status(), 400);
     // Without the session, nothing.
     let refused = client.get(running.url(&media)).send().await.unwrap();
     assert_eq!(refused.status(), 401);

@@ -201,6 +201,20 @@ pub fn playable_type(body: &[u8]) -> Option<&'static str> {
         .map(|kind| kind.mime_type())
 }
 
+/// The media type and extension of a picture, read from its first bytes;
+/// `None` for anything else.
+pub fn picture_kind(head: &[u8]) -> Option<(&'static str, &'static str)> {
+    infer::get(head)
+        .filter(|kind| matches!(kind.matcher_type(), infer::MatcherType::Image))
+        .map(|kind| (kind.mime_type(), kind.extension()))
+}
+
+/// How many of a file's first bytes [`picture_kind`] is told.
+pub const PICTURE_HEAD: usize = 64;
+
+/// What the user sees for a linked file that is not a picture.
+pub const NOT_A_PICTURE: &str = "This link does not lead to a picture, so Dirac did not save it.";
+
 /// The media type to answer with. Only pictures, sound and video say what
 /// they are: anything else is plain bytes, never a page or a script.
 pub fn content_type(body: &[u8]) -> &'static str {

@@ -15,7 +15,11 @@
 //! held whole. Each part is sent once the next has come, and the last once
 //! the file is complete and its hash matched: a file that fails its check
 //! at the end stops one part short of its length, and the browser calls the
-//! download failed. Only pictures, sound and video are named by their type, and
+//! download failed. A page that shows why a download cannot start, which no
+//! browser does, starts it first with `prepare=<a key it made up>`: the
+//! answer is empty once the homeserver gave the file, else the failure with
+//! its reason, and the same address with `prepared=<the key>` instead then
+//! streams that same file ([`Prepared`]). Only pictures, sound and video are named by their type, and
 //! every answer forbids running anything, so that no file can act as a page
 //! of the server's origin.
 
@@ -32,8 +36,11 @@ use axum::{
 };
 pub use dirac_core::media_http::{MediaUrl, parse};
 use dirac_core::{
-    Backend, Within,
-    media_http::{self, content_type, failure_status, is_queued as queued, mxc_of},
+    Backend, MediaDownload, Within,
+    media_http::{
+        self, PICTURE_HEAD, content_type, failure_status, is_queued as queued, mxc_of, picture_kind,
+    },
+    protocol::BackendError,
 };
 use futures_util::{FutureExt, future::BoxFuture};
 use matrix_sdk::ruma::{MxcUri, events::room::MediaSource};
@@ -56,6 +63,48 @@ const TOO_LARGE: u16 = 413;
 /// The status of the media of a message deleted while the server ran.
 const GONE: u16 = 410;
 
+/// How long a download that was started waits for the browser to take it,
+/// and how many wait at once at most.
+const PREPARED_LIFE: Duration = Duration::from_secs(30);
+const PREPARED: usize = 16;
+
+/// A download that was started and that the browser is about to take.
+pub(crate) struct Prepared {
+    file: MediaDownload,
+    /// What was read of it already, which shows whether it is a picture.
+    read: Vec<u8>,
+    /// Whether that is all of it.
+    ended: bool,
+}
+
+impl Prepared {
+    /// Reads the first bytes of a download.
+    pub(crate) async fn begin(mut file: MediaDownload) -> Result<Self, BackendError> {
+        let mut read = Vec::new();
+        let mut ended = false;
+        while !ended && read.len() < PICTURE_HEAD {
+            match file.next_part().await? {
+                Some(part) => read.extend_from_slice(&part),
+                None => ended = true,
+            }
+        }
+        Ok(Self { file, read, ended })
+    }
+
+    /// The type of the picture it is, if it is one.
+    pub(crate) fn picture(&self) -> Option<&'static str> {
+        picture_kind(&self.read).map(|(mime, _)| mime)
+    }
+}
+
+/// The value of `name` in a query.
+pub(crate) fn asked(query: Option<&str>, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(query?.as_bytes())
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+}
+
 type Fetched = Result<Arc<Vec<u8>>, (u16, String)>;
 
 /// Recent bodies, and fetches under way that several requests wait on.
@@ -74,6 +123,8 @@ pub struct Bodies {
     /// Where the answer of each fetch under way comes. Who waits for it
     /// subscribes while holding this lock.
     fetching: Mutex<HashMap<String, Arc<watch::Sender<Option<Fetched>>>>>,
+    /// The downloads a page prepared, by what they are of and its key.
+    prepared: Mutex<VecDeque<(String, Prepared)>>,
 }
 
 impl std::ops::Deref for Cache {
@@ -130,6 +181,10 @@ impl Bodies {
             .lock()
             .unwrap()
             .retain(|k, _| !k.starts_with(&prefix));
+        self.prepared
+            .lock()
+            .unwrap()
+            .retain(|(k, _)| !k.starts_with(&prefix));
         self.kept
             .lock()
             .unwrap()
@@ -138,6 +193,31 @@ impl Bodies {
 }
 
 impl Cache {
+    /// Keeps a download that was started for the browser to take with
+    /// [`Self::take_prepared`], for [`PREPARED_LIFE`].
+    pub(crate) fn keep_prepared(&self, key: String, download: Prepared) {
+        {
+            let mut prepared = self.prepared.lock().unwrap();
+            prepared.retain(|(k, _)| *k != key);
+            prepared.push_back((key.clone(), download));
+            while prepared.len() > PREPARED {
+                prepared.pop_front();
+            }
+        }
+        let cache = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(PREPARED_LIFE).await;
+            drop(cache.take_prepared(&key));
+        });
+    }
+
+    /// The download prepared at `key`, once.
+    pub(crate) fn take_prepared(&self, key: &str) -> Option<Prepared> {
+        let mut prepared = self.prepared.lock().unwrap();
+        let at = prepared.iter().position(|(k, _)| k == key)?;
+        prepared.remove(at).map(|(_, download)| download)
+    }
+
     /// The body at `key`: kept, being fetched, or fetched now with `fetch`.
     async fn get_or_fetch(
         &self,
@@ -338,6 +418,13 @@ pub async fn respond(
         return failure(403, "not logged in");
     }
     let head = method == Method::HEAD;
+    // A download is the user's own, of a message on their screen: the
+    // homeserver says whether it still has the file, as it does for the
+    // app's window (`host-tauri/src/save.rs`), also when another message
+    // with the same file was deleted. Nothing is kept of it here.
+    if let Some(name) = &media.download {
+        return download(backend, cache, &media, name, path, query, head).await;
+    }
     // The media of a message deleted while this server ran are gone, in
     // every form and from every cache: nothing is kept of them in memory,
     // and they are not fetched again.
@@ -347,9 +434,6 @@ pub async fn respond(
     {
         cache.forget_media(&media.account, mxc_of(&media.request.source));
         return failure(GONE, "the message was deleted");
-    }
-    if let Some(name) = &media.download {
-        return download(backend, &media, name, head).await;
     }
     let decrypted = matches!(media.request.source, MediaSource::Encrypted(_));
     let queued = queued(&media.request.source);
@@ -432,14 +516,68 @@ pub async fn respond(
 }
 
 /// Streams a whole file from the homeserver as an attachment.
-async fn download(backend: &Backend, media: &MediaUrl, name: &str, head: bool) -> Response<Body> {
-    let started = backend
-        .download(&media.account, &media.request.source, None)
-        .await;
-    let file = match started {
-        Ok(file) => file,
-        Err(error) => return failure(failure_status(&error), &error.message),
+async fn download(
+    backend: &Backend,
+    cache: &Cache,
+    media: &MediaUrl,
+    name: &str,
+    path: &str,
+    query: Option<&str>,
+    head: bool,
+) -> Response<Body> {
+    let start = async || -> Result<Prepared, BackendError> {
+        let file = backend
+            .download(&media.account, &media.request.source, None)
+            .await?;
+        Prepared::begin(file).await
     };
+    // The account first, for `forget_account`; the path names the file.
+    let of = format!("{}\n{path}", media.account);
+    let refused = |error: &BackendError| failure(failure_status(error), &error.message);
+    answer_download(cache, &of, query, name, head, start, refused).await
+}
+
+/// Answers a download of what `of` names, which `start` starts: prepared,
+/// taken as it was prepared, or started now.
+pub(crate) async fn answer_download(
+    cache: &Cache,
+    of: &str,
+    query: Option<&str>,
+    name: &str,
+    head: bool,
+    start: impl AsyncFnOnce() -> Result<Prepared, BackendError>,
+    refused: impl Fn(&BackendError) -> Response<Body>,
+) -> Response<Body> {
+    let key = |value: String| format!("{of}\n{value}");
+    if let Some(prepare) = asked(query, "prepare") {
+        return match start().await {
+            Ok(prepared) => {
+                let kind = prepared.picture();
+                cache.keep_prepared(key(prepare), prepared);
+                let mut answer = base(204).header(header::CACHE_CONTROL, "no-store");
+                if let Some(kind) = kind {
+                    answer = answer.header("dirac-type", kind);
+                }
+                answer.body(Body::empty()).unwrap()
+            }
+            Err(error) => refused(&error),
+        };
+    }
+    let kept = asked(query, "prepared").and_then(|value| cache.take_prepared(&key(value)));
+    let prepared = match kept {
+        Some(prepared) => prepared,
+        None => match start().await {
+            Ok(prepared) => prepared,
+            Err(error) => return refused(&error),
+        },
+    };
+    stream(prepared, name, head)
+}
+
+/// A download as the browser saves it, named `name`.
+fn stream(prepared: Prepared, name: &str, head: bool) -> Response<Body> {
+    use futures_util::StreamExt;
+    let Prepared { file, read, ended } = prepared;
     let mut response = base(200)
         .header(header::CONTENT_TYPE, "application/octet-stream")
         .header(header::CONTENT_DISPOSITION, attachment(name))
@@ -453,7 +591,7 @@ async fn download(backend: &Backend, media: &MediaUrl, name: &str, head: bool) -
     if let Some(length) = file.length() {
         response = response.header(header::CONTENT_LENGTH, length);
     }
-    let parts = futures_util::stream::unfold(Some(file), |file| async move {
+    let rest = futures_util::stream::unfold((!ended).then_some(file), |file| async move {
         let mut file = file?;
         match file.next_part().await {
             Ok(Some(part)) => Some((Ok(part), Some(file))),
@@ -461,6 +599,8 @@ async fn download(backend: &Backend, media: &MediaUrl, name: &str, head: bool) -
             Err(error) => Some((Err(error.message), None)),
         }
     });
+    let read = (!read.is_empty()).then_some(Ok(read));
+    let parts = futures_util::stream::iter(read).chain(rest);
     response.body(Body::from_stream(held_back(parts))).unwrap()
 }
 

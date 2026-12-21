@@ -41,7 +41,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dirac_core::{Backend, Session};
+use dirac_core::{
+    Backend, Session,
+    media_http::{NOT_A_PICTURE, PICTURE_HEAD, picture_kind},
+};
 use matrix_sdk::{media::MediaFormat, ruma::events::room::MediaSource};
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, Runtime};
@@ -617,7 +620,7 @@ fn url_of(src: &str) -> Result<tauri::Url, String> {
 }
 
 /// How many first bytes are kept to tell what a file is.
-const HEAD: usize = 64;
+const HEAD: usize = PICTURE_HEAD;
 
 /// A file being written, with what was learned on the way.
 struct Writer {
@@ -706,17 +709,6 @@ async fn write_download(
         },
         extension,
     ))
-}
-
-/// What the user sees for a linked file that is not a picture.
-const NOT_A_PICTURE: &str = "This link does not lead to a picture, so Dirac did not save it.";
-
-/// The media type and extension of a picture, read from its first bytes;
-/// `None` for anything else.
-fn picture_kind(head: &[u8]) -> Option<(&'static str, &'static str)> {
-    infer::get(head)
-        .filter(|kind| matches!(kind.matcher_type(), infer::MatcherType::Image))
-        .map(|kind| (kind.mime_type(), kind.extension()))
 }
 
 /// `name` with `extension` in place of its own.

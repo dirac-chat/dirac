@@ -1361,7 +1361,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         downloadUrls.forEach((downloadUrl, index) => {
           startDownload({
             src: downloadUrl,
-            body: downloadUrls.length > 1 ? `${alt} ${index + 1}` : alt,
+            title: downloadUrls.length > 1 ? `${alt} ${index + 1}` : alt,
             nameUrl: downloadUrl,
             stableId: downloadUrl,
             kind: 'image',

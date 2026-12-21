@@ -36,7 +36,13 @@ export function FileDownloadButton({ filename, url, mimeType, encInfo }: FileDow
   };
 
   return (
-    <IconButton onClick={handleDownload} variant="SurfaceVariant" size="300" radii="300">
+    <IconButton
+      onClick={handleDownload}
+      variant="SurfaceVariant"
+      size="300"
+      radii="300"
+      aria-label="Download"
+    >
       <Icon size="100" src={Icons.Download} />
     </IconButton>
   );

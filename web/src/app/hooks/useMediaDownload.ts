@@ -1,7 +1,7 @@
-import { backendRuns } from '../host/ways';
 import { useCallback } from 'react';
 import { useSetAtom } from 'jotai';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
+import { backendRuns, otherSitesFetchedBy } from '../host/ways';
 import { useMediaClient } from './useMediaClient';
 import {
   DownloadTask,
@@ -15,8 +15,8 @@ import { useSetting } from '../state/hooks/settings';
 import {
   DownloadProgress,
   decryptFile,
-  downloadMedia,
   downloadMediaWithProgress,
+  isSameOrigin,
   tokenForSameOrigin,
 } from '../utils/matrix';
 import { getTauriFetch, nativeDestinationFor, saveFile } from '../utils/desktop';
@@ -26,6 +26,11 @@ import {
   mayRetryOutsideWebview,
   nativeDecryptingSrc,
 } from '../utils/media/mediaClient';
+import {
+  fetchThroughRefusal,
+  prepareServedDownload,
+  servedLinkedSrc,
+} from '../utils/media/browserDownload';
 import {
   nativeBeginDownload,
   nativeCancelSave,
@@ -38,6 +43,15 @@ import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
 // How long a finished/canceled bar lingers before removing itself.
 const AUTO_DISMISS_MS = 4000;
+
+// How long a download in a browser may take to start before the page shows
+// that it is on its way.
+const SLOW_START_MS = 800;
+
+// What the web client says of a picture whose website keeps it to itself: a
+// page with no backend of its own can neither read nor save it.
+const LINKED_REFUSED =
+  'its website does not let other sites download it. Open the link to save it from there.';
 
 // Native download fetch. Tries the webview fetch first (works for same-origin
 // homeserver media, which sends permissive CORS, and for blob: URLs). On the
@@ -90,6 +104,7 @@ export type StartDownloadParams = {
   // Inputs for resolveDownloadName (the final on-disk filename).
   filename?: string;
   body?: string;
+  title?: string;
   // Deterministic per-upload id for the filename suffix (see mediaStableId).
   stableId?: string;
   // Original media URL for name/extension derivation (defaults to `src`).
@@ -150,16 +165,53 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
     [setTasks]
   );
 
-  // Web has no in-app progress bar by design — the browser shows its own
-  // download UI, so the toast/fetch machinery is native-only. This mirrors the
-  // pre-rewrite behavior exactly: fetch the resolved media and hand the blob to
-  // the browser saver. Never fall back to navigating to the URL — for a
-  // cross-origin image the browser ignores the `download` attribute and just
-  // opens it in a tab, which is not a download.
+  // The browser shows a download's progress itself, so a page in one shows a
+  // bar only while the download takes long to start (a homeserver that
+  // refuses for a moment is asked again), and when it did not start: a
+  // browser names no reason, or shows nothing at all.
+  const runInBrowser = useCallback(
+    async (filename: string, start: (signal: AbortSignal) => Promise<void>) => {
+      const id = nextDownloadId();
+      const controller = new AbortController();
+      registerDownloadController(id, controller);
+      const show = (task: Pick<DownloadTask, 'status' | 'error'>) =>
+        setTasks((tasks) => [
+          { id, filename, received: 0, ...task },
+          ...tasks.filter((t) => t.id !== id),
+        ]);
+      const waiting = window.setTimeout(() => show({ status: 'downloading' }), SLOW_START_MS);
+      try {
+        await start(controller.signal);
+        setTasks((tasks) => tasks.filter((t) => t.id !== id));
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          show({
+            status: 'error',
+            error: err instanceof Error ? err.message : String(err ?? 'Download failed'),
+          });
+        }
+      } finally {
+        window.clearTimeout(waiting);
+        unregisterDownloadController(id);
+      }
+    },
+    [setTasks]
+  );
+
+  // The page fetches the media and hands it to the browser to save. Never
+  // fall back to navigating to the address: for a picture on another site
+  // the browser ignores the `download` attribute and just opens it in a tab,
+  // which is not a download.
   const runWebDownload = useCallback(
-    async (params: StartDownloadParams) => {
-      const token = tokenForSameOrigin(params.src, mx.getHomeserverUrl(), mx.getAccessToken());
-      const downloaded = await downloadMedia(params.src, token);
+    async (params: StartDownloadParams, signal: AbortSignal) => {
+      const homeserver = mx.getHomeserverUrl();
+      const token = tokenForSameOrigin(params.src, homeserver, mx.getAccessToken());
+      const downloaded = await downloadMediaWithProgress(params.src, {
+        accessToken: token,
+        signal,
+        fetchImpl: (src, init) =>
+          fetchThroughRefusal(src, init, { ofHomeserver: isSameOrigin(src, homeserver) }),
+      });
       const blob = params.encInfo
         ? await decryptFile(
             await downloaded.arrayBuffer(),
@@ -170,56 +222,85 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
       const name = resolveDownloadName({
         filename: params.filename,
         body: params.body,
+        title: params.title,
         mimeType: namingType(blob.type, params.mimeType),
         url: params.nameUrl ?? params.src,
         stableId: params.stableId,
         kind: params.kind ?? 'image',
         suffixMode,
       });
+      if (signal.aborted) return;
       await saveFile(blob, name);
     },
     [mx, suffixMode]
   );
 
-  // A Dirac server streams the whole file, decrypted, as a download of the
-  // browser's own: it never passes through the page.
-  const runServerDownload = useCallback(
-    (params: StartDownloadParams): boolean => {
-      if (backendRuns() !== 'server') return false;
-      const src = nativeDownloadSrc(params);
-      if (!src) return false;
+  // The program that served the page (a Dirac server, or the desktop app for
+  // its browser tab) streams the whole file, decrypted, as a download of the
+  // browser's own: it never passes through the page. It is started first, so
+  // that the page can say why when it cannot be had.
+  const runServedDownload = useCallback(
+    async (params: StartDownloadParams, address: string, signal: AbortSignal) => {
+      const prepared = await prepareServedDownload(address, signal);
+      if (signal.aborted) return;
       const name = resolveDownloadName({
         filename: params.filename,
         body: params.body,
-        mimeType: params.mimeType,
+        title: params.title,
+        mimeType: prepared.type ?? params.mimeType,
         url: params.nameUrl ?? params.src,
         stableId: params.stableId,
         kind: params.kind ?? 'image',
         suffixMode,
       });
-      const url = new URL(src);
-      url.searchParams.set('download', name);
       const link = document.createElement('a');
-      link.href = url.href;
+      link.href = prepared.addressFor(name);
       link.download = name;
       link.rel = 'noopener';
       document.body.appendChild(link);
       link.click();
       link.remove();
-      return true;
     },
     [suffixMode]
+  );
+
+  const startInBrowser = useCallback(
+    async (params: StartDownloadParams, signal: AbortSignal) => {
+      const served = backendRuns() === 'server';
+      const src = served ? nativeDownloadSrc(params) : undefined;
+      if (src) {
+        await runServedDownload(params, src, signal);
+        return;
+      }
+      const linked =
+        !params.encInfo &&
+        fetchedByBackendOnFailure(params.src) &&
+        !isSameOrigin(params.src, window.location.origin) &&
+        !isSameOrigin(params.src, mx.getHomeserverUrl());
+      // A Dirac server's page connects to its server alone.
+      if (served && linked && otherSitesFetchedBy() === 'server') {
+        await runServedDownload(params, servedLinkedSrc(params.src), signal);
+        return;
+      }
+      try {
+        await runWebDownload(params, signal);
+      } catch (err) {
+        // A fetch-level failure (CORS) of a picture on another site.
+        if (signal.aborted || !linked || !(err instanceof TypeError)) throw err;
+        if (!served) throw new Error(LINKED_REFUSED);
+        await runServedDownload(params, servedLinkedSrc(params.src), signal);
+      }
+    },
+    [mx, runServedDownload, runWebDownload]
   );
 
   return useCallback(
     (params: StartDownloadParams) => {
       // The apps save it themselves; a page has its browser download it.
       if (backendRuns() !== 'app') {
-        if (runServerDownload(params)) return;
-        runWebDownload(params).catch((err) => {
-          // eslint-disable-next-line no-console
-          console.error('Media download failed', err);
-        });
+        runInBrowser(params.filename ?? params.body ?? params.title ?? 'file', (signal) =>
+          startInBrowser(params, signal)
+        );
         return;
       }
 
@@ -227,7 +308,7 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
       const controller = new AbortController();
       registerDownloadController(id, controller);
 
-      const initialName = params.filename ?? params.body ?? 'file';
+      const initialName = params.filename ?? params.body ?? params.title ?? 'file';
       setTasks((tasks) => [
         { id, filename: initialName, status: 'downloading', received: 0 },
         ...tasks,
@@ -237,6 +318,7 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
         resolveDownloadName({
           filename: params.filename,
           body: params.body,
+          title: params.title,
           mimeType,
           url: params.nameUrl ?? params.src,
           stableId: params.stableId,
@@ -336,15 +418,6 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
 
       run();
     },
-    [
-      mx,
-      setTasks,
-      updateTask,
-      scheduleDismiss,
-      suffixMode,
-      saveMode,
-      runWebDownload,
-      runServerDownload,
-    ]
+    [mx, setTasks, updateTask, scheduleDismiss, suffixMode, saveMode, runInBrowser, startInBrowser]
   );
 };

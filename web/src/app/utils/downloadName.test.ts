@@ -111,3 +111,10 @@ test('the declared type names a file the homeserver sends as plain bytes', () =>
     'sunset.heic'
   );
 });
+
+test('a picture named by a person or room gets the ending of its type', () => {
+  const name = (title: string) => resolveDownloadName({ title, mimeType: 'image/png' });
+  assert.equal(name('@ada:example.org'), '@ada_example.org.png');
+  assert.equal(name('Node.js'), 'Node.js.png');
+  assert.equal(name('Ada'), 'Ada.png');
+});

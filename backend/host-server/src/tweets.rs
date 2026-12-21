@@ -56,7 +56,7 @@ fn session_places(session: &str) -> Arc<Semaphore> {
 /// Image As, a picture opened in a tab of its own), which no page can. A
 /// browser sends `Sec-Fetch-Site` with every request; one that does
 /// not is held to `Origin` where it sends one.
-fn from_own_page(server: &Server, request: &Request, by_the_user: bool) -> bool {
+pub(crate) fn from_own_page(server: &Server, request: &Request, by_the_user: bool) -> bool {
     let headers = request.headers();
     let site_ok = match headers.get("sec-fetch-site").map(|v| v.to_str()) {
         None => true,
@@ -71,11 +71,11 @@ fn from_own_page(server: &Server, request: &Request, by_the_user: bool) -> bool 
     site_ok && origin_ok
 }
 
-fn not_from_own_page() -> Response<Body> {
+pub(crate) fn not_from_own_page() -> Response<Body> {
     media::failure(403, "this request does not come from this server's page")
 }
 
-fn failure(error: &dirac_core::protocol::BackendError) -> Response<Body> {
+pub(crate) fn failure(error: &dirac_core::protocol::BackendError) -> Response<Body> {
     use dirac_core::protocol::ErrorCode;
     let status = match error.code {
         ErrorCode::BadRequest | ErrorCode::Insecure => 400,
