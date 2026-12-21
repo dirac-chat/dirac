@@ -16,6 +16,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In browser tabs of the desktop app and of a Dirac server, a file can be downloaded again when another message with the same file was deleted.
 - The picture of a person or room is now saved with its type's file name ending. For someone without a display name it could be missing, and in browser tabs of the desktop app and of a Dirac server it was `.bin`.
 - Screen readers now name the download button of videos and sounds.
+- Recent Mentions no longer says "Failed to Load Mentions" when a message in the room was just deleted and the search index is busy: it keeps what it shows and goes on once the index is ready. Closing the menu, or switching its tab, at the wrong moment no longer leaves the room out of search and Recent Mentions until Dirac is restarted.
 
 ## [v2.0.0-alpha.11] - 2026-12-20
 

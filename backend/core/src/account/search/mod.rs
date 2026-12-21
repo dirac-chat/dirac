@@ -83,8 +83,12 @@ const PAGE_PAUSE: Duration = Duration::from_millis(5);
 /// however many rooms it covers.
 const LONG_PAUSE: Duration = Duration::from_secs(3);
 /// How long a Recent Mentions scan waits for a deletion in its room to be
-/// applied (`Active::mention_shown`), and how often it looks.
+/// applied (`Active::mention_shown`), and how often it looks. A busy index
+/// is waited for past it.
+#[cfg(not(test))]
 const MENTION_SCAN_WAIT: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const MENTION_SCAN_WAIT: Duration = Duration::from_secs(2);
 #[cfg(not(test))]
 const MENTION_SCAN_PAUSE: Duration = Duration::from_millis(50);
 #[cfg(test)]
@@ -130,6 +134,11 @@ const INDEX_QUEUE: usize = 256;
 /// How often redactions the index did not take are tried again, while
 /// nothing else comes.
 const RETRY_REMOVALS: Duration = Duration::from_secs(30);
+/// How soon they are tried again after an index that was only busy, or not
+/// open yet: twice as long each time, up to `RETRY_BUSY_MOST`. Their rooms
+/// are withheld until then.
+const RETRY_BUSY: Duration = Duration::from_millis(250);
+const RETRY_BUSY_MOST: Duration = Duration::from_secs(5);
 /// How many redaction targets are applied in one request.
 const TARGETS_BATCH: usize = 500;
 /// How many times a read is tried when what it may show changed while it
@@ -614,6 +623,10 @@ pub(crate) struct SearchIndex {
     /// Held while whether indexing is on is checked and published (`load`,
     /// a choice of the user's), so that the two never cross.
     publishing: tokio::sync::Mutex<()>,
+    /// Whether the index is taking the deletions that wait, or is asked
+    /// again for them soon as it was only busy (`drain_targets`): their
+    /// rooms are withheld for a while, not for as long as it is broken.
+    applying: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     drain_held: tokio::sync::RwLock<()>,
     /// For tests: a reader (`Active::as_known_here`) tells the first and
@@ -627,6 +640,20 @@ pub(crate) struct SearchIndex {
     /// For tests: the index's look-up of what it knows deleted fails.
     #[cfg(test)]
     pub(crate) tombstones_fail: std::sync::atomic::AtomicBool,
+    /// For tests: why the index answers no deletion, if it does not.
+    #[cfg(test)]
+    removals_fail: Mutex<Option<IndexUnavailable>>,
+}
+
+/// How far the redaction targets waiting were applied
+/// (`SearchIndex::drain_targets`).
+enum Drained {
+    /// None waits any more.
+    All,
+    /// The index is busy, or not open yet: it takes the rest soon.
+    Busy,
+    /// Not all, for a reason that may last.
+    Failed,
 }
 
 /// Who an index is for: the account's user ID and this device. A login
@@ -715,6 +742,7 @@ impl SearchIndex {
             lost_rooms: Mutex::new(None),
             choices: std::sync::atomic::AtomicU64::new(0),
             publishing: tokio::sync::Mutex::new(()),
+            applying: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             drain_held: tokio::sync::RwLock::new(()),
             #[cfg(test)]
@@ -723,6 +751,8 @@ impl SearchIndex {
             state_between: Mutex::new(None),
             #[cfg(test)]
             tombstones_fail: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            removals_fail: Mutex::new(None),
         })
     }
 
@@ -909,6 +939,10 @@ impl SearchIndex {
 
     /// Answers one request.
     async fn run(&self, op: Op) -> std::result::Result<Reply, IndexError> {
+        #[cfg(test)]
+        if let (Op::Remove { .. }, Some(why)) = (&op, *self.removals_fail.lock().unwrap()) {
+            return Err(IndexError::Unavailable(why));
+        }
         match &self.transport {
             #[cfg(not(target_family = "wasm"))]
             Transport::Thread {
@@ -1352,8 +1386,21 @@ impl SearchIndex {
     /// once the index applied it and wrote what it deleted out of its files.
     /// Whether none waits any more.
     async fn drain_targets(&self) -> bool {
+        let drained = self.drain_waiting().await;
+        self.applying.store(
+            matches!(drained, Drained::Busy),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        matches!(drained, Drained::All)
+    }
+
+    async fn drain_waiting(&self) -> Drained {
         if matches!(self.transport, Transport::None) {
-            return self.drain_targets_without_index().await;
+            return if self.drain_targets_without_index().await {
+                Drained::All
+            } else {
+                Drained::Failed
+            };
         }
         #[cfg(test)]
         let _held = self.drain_held.read().await;
@@ -1362,12 +1409,14 @@ impl SearchIndex {
                 Ok(targets) => targets,
                 Err(error) => {
                     tracing::warn!(%error, "could not read the redactions waiting for the search index");
-                    return false;
+                    return Drained::Failed;
                 }
             };
             let Some(first) = targets.first() else {
-                return true;
+                return Drained::All;
             };
+            self.applying
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             let mut events = Vec::new();
             let (op, last) = match &first.what {
                 // The whole index is rebuilt, its picks, choice and what it
@@ -1432,18 +1481,21 @@ impl SearchIndex {
                         && let Err(error) = self.targets.applied(&events).await
                     {
                         tracing::warn!(%error, "could not release the redactions the search index applied; tried again later");
-                        return false;
+                        return Drained::Failed;
                     }
                     if let Err(error) = self.targets.acknowledge(last).await {
                         tracing::warn!(%error, "could not acknowledge redactions the search index applied");
-                        return false;
+                        return Drained::Failed;
                     }
                     self.changed.send_modify(|n| *n += 1);
                 }
-                Err(IndexError::Unavailable(_)) => return false,
+                Err(IndexError::Unavailable(
+                    IndexUnavailable::Opening | IndexUnavailable::Busy,
+                )) => return Drained::Busy,
+                Err(IndexError::Unavailable(_)) => return Drained::Failed,
                 Err(IndexError::Failed(error)) => {
                     tracing::warn!(%error, "could not remove from the search index; tried again later");
-                    return false;
+                    return Drained::Failed;
                 }
             }
         }
@@ -1804,13 +1856,15 @@ impl Active {
     }
 
     /// Waits until `room_id` may be shown, as a deletion in it is applied,
-    /// for `MENTION_SCAN_WAIT` at most: the session it is shown under, or
+    /// for `MENTION_SCAN_WAIT` at most, or for as long as the index is only
+    /// busy with it (`SearchIndex::applying`): the session it is shown under, or
     /// `None` if it may not be shown by then, or the account's run ended.
     /// A Recent Mentions scan lists nothing of a withheld room, and a page
     /// of history that brings a redaction withholds its own room for a
     /// moment.
     pub(crate) async fn mention_shown(&self, room_id: &str) -> Option<String> {
-        for _ in 0..MENTION_SCAN_WAIT.as_millis() / MENTION_SCAN_PAUSE.as_millis() {
+        let mut looks = MENTION_SCAN_WAIT.as_millis() / MENTION_SCAN_PAUSE.as_millis();
+        loop {
             if self.ended.get() {
                 return None;
             }
@@ -1818,9 +1872,17 @@ impl Active {
             if shown {
                 return Some(stamp.session);
             }
+            looks = looks.saturating_sub(1);
+            let busy = self
+                .search
+                .applying
+                .load(std::sync::atomic::Ordering::SeqCst)
+                && self.is_joined(room_id);
+            if looks == 0 && !busy {
+                return None;
+            }
             sleep(MENTION_SCAN_PAUSE).await;
         }
-        None
     }
 
     /// Whether a `room.mention` card read under `stamp` still holds now.
@@ -2722,11 +2784,20 @@ async fn drainer(active: Arc<Active>) {
         tracing::warn!(%error, "could not read the redactions waiting for the search index; trying again");
         sleep(RETRY_REMOVALS).await;
     }
+    let mut busy = RETRY_BUSY;
     loop {
         let done = search.drain_targets().await;
+        let again = if search.applying.load(std::sync::atomic::Ordering::SeqCst) {
+            let again = busy;
+            busy = (busy * 2).min(RETRY_BUSY_MOST);
+            again
+        } else {
+            busy = RETRY_BUSY;
+            RETRY_REMOVALS
+        };
         tokio::select! {
             changed = revision.changed() => if changed.is_err() { return },
-            () = sleep(RETRY_REMOVALS), if !done => {}
+            () = sleep(again), if !done => {}
         }
     }
 }
@@ -5528,6 +5599,174 @@ mod tests {
             gone,
             "the message redacted past `until` stayed in the index"
         );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An account in a room whose history is one message, its index on.
+    async fn in_a_quiet_hall() -> (
+        crate::account::AccountBackend,
+        Arc<Active>,
+        std::path::PathBuf,
+        dirac_protocol::timeline::MentionsParams,
+    ) {
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.method == "GET" && path.ends_with("/messages") {
+                Some((
+                    200,
+                    json!({ "start": "s1", "chunk": [{
+                        "type": "m.room.message", "event_id": "$new", "room_id": HALL,
+                        "sender": "@other:example.org", "origin_server_ts": 30,
+                        "content": { "msgtype": "m.text", "body": "hello" },
+                    }] }),
+                ))
+            } else {
+                None
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let params = dirac_protocol::timeline::MentionsParams {
+            room_id: HALL.to_owned(),
+            names: false,
+            from: None,
+            until: None,
+            limit: 10,
+            scan: None,
+        };
+        (account, active, dir, params)
+    }
+
+    /// A deletion of `event_id` in `room_id`, as an answer that tells of it
+    /// writes it down.
+    fn deletion(
+        room_id: &str,
+        event_id: &str,
+    ) -> matrix_sdk_base::store::redaction_targets::RedactionTargetsWrite {
+        let mut write = matrix_sdk_base::store::redaction_targets::RedactionTargetsWrite::default();
+        write
+            .events
+            .entry(room_id.try_into().unwrap())
+            .or_default()
+            .insert(event_id.try_into().unwrap());
+        write
+    }
+
+    /// Recent Mentions stopped (its menu closed, its other tab opened)
+    /// while it writes down what a page says was deleted: wherever the
+    /// write is dropped, its room is shown again once the index applied the
+    /// deletion. It stayed withheld until the app started again, from
+    /// search and from every later look for mentions.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_write_of_a_deletion_dropped_halfway_does_not_keep_its_room() {
+        let (account, active, dir, params) = in_a_quiet_hall().await;
+        let targets = active.client.redaction_targets();
+        let mut dropped = 0;
+        for steps in 1..=12 {
+            let mut writing =
+                Box::pin(targets.record(deletion(&params.room_id, &format!("$gone{steps}"))));
+            let mut done = false;
+            for _ in 0..steps {
+                done = futures_util::poll!(writing.as_mut()).is_ready();
+                if done {
+                    break;
+                }
+                sleep(Duration::from_millis(3)).await;
+            }
+            dropped += usize::from(!done);
+            drop(writing);
+            let released = matrix_sdk::timeout::timeout(
+                async {
+                    while active
+                        .search
+                        .targets
+                        .pending_rooms()
+                        .is_none_or(|pending| pending.contains(&params.room_id))
+                    {
+                        sleep(Duration::from_millis(5)).await;
+                    }
+                },
+                Duration::from_secs(5),
+            )
+            .await;
+            assert!(released.is_ok(), "withheld for good, dropped at {steps}");
+        }
+        assert!(dropped > 0, "no write was dropped halfway");
+        active.mentions(params).await.expect("looked through");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While the index is busy, or opens again, a deletion waits for it, and
+    /// so does Recent Mentions: it gets its page once the index applied the
+    /// deletion, which is soon after the index is back, never a failure.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mention_scan_waits_for_a_busy_index() {
+        let (account, active, dir, params) = in_a_quiet_hall().await;
+        for why in [IndexUnavailable::Busy, IndexUnavailable::Opening] {
+            *active.search.removals_fail.lock().unwrap() = Some(why);
+            active
+                .client
+                .redaction_targets()
+                .record(deletion(&params.room_id, &format!("${why:?}")))
+                .await
+                .unwrap();
+            let scan = {
+                let (active, params) = (active.clone(), params.clone());
+                tokio::spawn(async move { active.mentions(params).await })
+            };
+            sleep(MENTION_SCAN_WAIT + Duration::from_secs(1)).await;
+            assert!(!scan.is_finished(), "answered while the index is {why:?}");
+            *active.search.removals_fail.lock().unwrap() = None;
+            let page = matrix_sdk::timeout::timeout(scan, Duration::from_secs(10))
+                .await
+                .expect("the deletion is applied soon after the index is back")
+                .unwrap()
+                .expect("looked through");
+            assert_eq!(page.scanned, 1);
+        }
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An index that is broken, not busy, applies nothing: Recent Mentions
+    /// says so after a moment instead of waiting without end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_mention_scan_says_when_the_index_is_broken() {
+        let (account, active, dir, params) = in_a_quiet_hall().await;
+        *active.search.removals_fail.lock().unwrap() = Some(IndexUnavailable::Failed);
+        active
+            .client
+            .redaction_targets()
+            .record(deletion(&params.room_id, "$gone"))
+            .await
+            .unwrap();
+        let answer = matrix_sdk::timeout::timeout(
+            active.mentions(params),
+            MENTION_SCAN_WAIT + Duration::from_secs(5),
+        )
+        .await
+        .expect("answered");
+        assert!(answer.is_err());
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
