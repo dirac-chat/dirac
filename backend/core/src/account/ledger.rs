@@ -32,11 +32,11 @@
 //! as v1.9.3 had them: per scope, what the homeserver counted beyond the
 //! pushes of the unread messages held in that scope, never below nothing,
 //! where the scope is not covered (its history may be missing) or something
-//! unread in it is still sealed (`Parts`). On Synapse and Tuwunel, which
-//! count the room's own timeline and each thread apart, those counts come
-//! from a sample of the room's own (`samples`). Continuwuity gives one count
-//! for the room, never sampled: the one its sync gave stands for the room's
-//! own timeline, as it did in v1.9.3.
+//! unread in it is still sealed (`Parts`). Those counts are the ones the
+//! account's own sync gave for the room, standing for the room's own
+//! timeline (Synapse's are placeholders that say nothing). No homeserver is
+//! sampled any more (`samples`); what is said of samples below holds in the
+//! tests alone.
 //! A sample counts for the room while its newest event is held and its
 //! receipts are the ones held here; meanwhile the last one's parts stand,
 //! where their scope is still uncovered, and the room is sampled again.
@@ -1470,12 +1470,6 @@ impl Default for Book {
 }
 
 impl Book {
-    /// The presence the unread sampler's classic request carries
-    /// (`presence::own_task`).
-    pub(crate) fn set_sync_presence(&self, presence: matrix_sdk::ruma::presence::PresenceState) {
-        self.samples.set_presence(presence);
-    }
-
     /// The room's state for a list: as last published, or, before the room
     /// was counted, what the SDK counts from the events the sync gave. Never
     /// counts, nor waits for a sync response being taken in, so a list waits

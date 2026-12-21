@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { GATED, check, classicSyncRequests, findingsIn, isChecked, withoutRustTests } from './check-classic-sync.mjs';
+import { check, classicSyncRequests, findingsIn, isChecked, withoutRustTests } from './check-classic-sync.mjs';
 
 // A classic sync from the app's own device takes the room keys sent to it
 // before its encryption sync reads them, and Continuwuity deletes them:
 // the messages they open stay unreadable. See check-classic-sync.mjs.
-test("the app's own code requests a classic sync only at the named call site", () => {
+test("the app's own code never requests a classic sync", () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   assert.deepEqual(check(root), []);
 });
@@ -95,13 +95,8 @@ test("leaves a Rust source's test module alone, and only it", () => {
   );
 });
 
-test('a named file passes with exactly its named lines, and fails with one more or none', () => {
-  const [file, { lines }] = [...GATED][0];
+test('no file may request one', () => {
   const line = '    let request = sync_events::v3::Request::new();';
-  const source = (n) => Array.from({ length: n }, () => line).join('\n');
-  assert.deepEqual(findingsIn(file, source(lines)), []);
-  assert.equal(findingsIn(file, source(lines + 1)).length, lines + 1);
-  assert.equal(findingsIn(file, 'fn nothing() {}').length, 1);
-  // Anywhere else, a single one is found.
   assert.equal(findingsIn('backend/core/src/account/rooms.rs', line).length, 1);
+  assert.equal(findingsIn('backend/core/src/account/ledger/samples.rs', line).length, 1);
 });

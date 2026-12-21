@@ -1,8 +1,6 @@
 #!/usr/bin/env node
 // Fails when the app's own code makes a classic sync request
-// (`GET /_matrix/client/v3/sync`, or an older version of it) anywhere but
-// the named call site in `GATED`, which is sent only where
-// `backend/core/src/account/classic_sync.rs` allows one.
+// (`GET /_matrix/client/v3/sync`, or an older version of it) anywhere.
 //
 // Why: the app syncs with the SDK's sliding syncs, and its encryption sync
 // reads what the homeserver holds for this device, the room keys and the
@@ -10,15 +8,13 @@
 // the same device hands those to whoever asked too. Synapse and Tuwunel
 // keep them for the device's own sync; Continuwuity deletes them from the
 // device's inbox once it has answered, and the SDK then never sees the room
-// key, so the messages it opens stay unreadable for good. So the rule is:
-// on Continuwuity (any homeserver `classic_sync::allowed` does not name) no
-// classic sync at all; elsewhere only the unread counts' samples. Dirac 2.0
-// once made such requests to look for emoji usage and to ask about the
-// account's membership of a room; both go without one now. The backend
+// key, so the messages it opens stay unreadable for good. And one without
+// `since` is an initial sync: the homeserver goes through every room of the
+// account whatever the filter leaves out, and goes on after the client gave
+// up. So the rule is: no classic sync at all, on any homeserver. The backend
 // refuses every classic sync made through `raw.request` at run time
 // (`is_classic_sync` in `backend/core/src/account/raw.rs`), and the live
-// test `a_room_key_sent_while_away_is_read_on_return` asserts at a proxy
-// that none reaches Continuwuity and only the samples reach the others.
+// test `a_room_key_sent_while_away_is_read_on_return` looks for one at a proxy.
 //
 // Checked: the backend's sources (not the SDK fork in `backend/sdk`, whose
 // classic sync API the patterns below keep the backend from calling), the
@@ -60,17 +56,8 @@ export const REFUSING = new Map([
   ['backend/core/src/account/raw.rs', 'refuses the request at run time and tests that it does'],
 ]);
 
-/**
- * The only classic syncs the app makes: in each file, exactly this many
- * lines name one, each sent only where `classic_sync::allowed` says. One
- * more, or one gone, fails the check until this list says it.
- */
-export const GATED = new Map([
-  [
-    'backend/core/src/account/ledger/samples.rs',
-    { lines: 1, why: "the unread counts' samples (the request's import)" },
-  ],
-]);
+/** Named call sites and their number of lines: none, the app makes no classic sync at all. */
+export const GATED = new Map();
 
 /** Whether a tracked file is the app's own code that this check reads. */
 export function isChecked(file) {
@@ -193,7 +180,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const found = check(root);
   for (const { file, line, what, text } of found) console.error(`${file}:${line}: ${what}: ${text}`);
   if (found.length > 0) {
-    console.error('The app makes a classic sync request only at the named, gated call site: see scripts/check-classic-sync.mjs.');
+    console.error('The app makes no classic sync request: see scripts/check-classic-sync.mjs.');
     process.exit(1);
   }
 }
