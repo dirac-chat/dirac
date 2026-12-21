@@ -3649,7 +3649,8 @@ impl Active {
             event.event_id() == Some(last)
         };
         let context = room
-            .event_with_context(target, false, READ_ORDER_CONTEXT.into(), None)
+            // The members of the events alone, not the room's whole state.
+            .event_with_context(target, true, READ_ORDER_CONTEXT.into(), None)
             .await
             .ok()?;
         if context.events_after.iter().any(names_last) {
