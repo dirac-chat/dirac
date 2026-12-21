@@ -50,6 +50,9 @@ mod stall;
 #[path = "live/request_counts.rs"]
 mod request_counts;
 // A device that starts again and again.
+#[path = "live/quiet_sends.rs"]
+mod quiet_sends;
+
 #[path = "live/restarts.rs"]
 mod restarts;
 // Deleting an account on its homeserver.
@@ -9178,15 +9181,6 @@ async fn a_stopped_queue_goes_on_without_sync() {
     let timeline = ui
         .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
         .await;
-    let waits = ui
-        .subscribe::<p::SendQueueWaitStream>(
-            Some(&me),
-            RoomParams {
-                room_id: room_id.clone(),
-            },
-        )
-        .await;
-    assert!(ui.replica(waits).value.is_null(), "nothing waits yet");
     let send = |body: &str| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
@@ -9196,14 +9190,15 @@ async fn a_stopped_queue_goes_on_without_sync() {
         reply_to: None,
         txn_id: None,
     };
-    let failed = |body: &'static str| {
+    let waiting = |body: &'static str, for_homeserver: bool| {
         move |r: &support::Replica| {
             messages(&r.list)
                 .iter()
                 .find(|(item, text)| {
                     *text == body
-                        && item["sendState"]["t"] == "failed"
-                        && item["sendState"]["recoverable"] == true
+                        && item["sendState"]["t"] == "waiting"
+                        && item["sendState"]["until"].is_u64()
+                        && item["sendState"]["forHomeserver"] == for_homeserver
                 })
                 .and_then(|(item, _)| item["id"].as_str().map(str::to_owned))
         }
@@ -9227,12 +9222,8 @@ async fn a_stopped_queue_goes_on_without_sync() {
     ui.request::<p::TimelineSend>(Some(&me), send("first"))
         .await;
     let item_id = ui
-        .wait(timeline, "the first to fail for now", failed("first"))
+        .wait(timeline, "the first to wait", waiting("first", false))
         .await;
-    ui.wait(waits, "the wait to be shown", |r| {
-        r.value["until"].is_u64().then_some(())
-    })
-    .await;
 
     // It takes messages again; sync still gets no answer. A retry sends at
     // once, long before the pause and the wait for sync would end.
@@ -9255,21 +9246,19 @@ async fn a_stopped_queue_goes_on_without_sync() {
         "the retry waited {:?}",
         retried.elapsed()
     );
-    ui.wait(waits, "the wait to end", |r| {
-        r.value.is_null().then_some(())
-    })
-    .await;
 
     // Without a retry, the queue waits out its pause, then waits for sync,
     // and says so, and then tries anyway.
     sends_fail.store(true, Ordering::SeqCst);
     ui.request::<p::TimelineSend>(Some(&me), send("second"))
         .await;
-    ui.wait(timeline, "the second to fail for now", failed("second"))
+    ui.wait(timeline, "the second to wait", waiting("second", false))
         .await;
-    ui.wait(waits, "the wait for the homeserver", |r| {
-        (r.value["forHomeserver"] == true).then_some(())
-    })
+    ui.wait(
+        timeline,
+        "the wait for the homeserver",
+        waiting("second", true),
+    )
     .await;
     sends_fail.store(false, Ordering::SeqCst);
     ui.wait(
@@ -9277,11 +9266,6 @@ async fn a_stopped_queue_goes_on_without_sync() {
         "the second to be sent without a retry",
         sent("second"),
     )
-    .await;
-    // Every sync since the outage began got the proxy's 503.
-    ui.wait(waits, "the wait to end", |r| {
-        r.value.is_null().then_some(())
-    })
     .await;
 
     drop(ui);
@@ -9681,13 +9665,11 @@ async fn a_cleared_cache_keeps_the_keys_and_what_waits_to_go_out() {
     sends_fail.store(true, Ordering::SeqCst);
     ui.request::<p::TimelineSend>(Some(&alice), send("waited out the clear"))
         .await;
-    ui.wait(timeline, "Alice's message to fail for now", |r| {
+    ui.wait(timeline, "Alice's message to wait", |r| {
         messages(&r.list)
             .iter()
             .any(|(item, text)| {
-                *text == "waited out the clear"
-                    && item["sendState"]["t"] == "failed"
-                    && item["sendState"]["recoverable"] == true
+                *text == "waited out the clear" && item["sendState"]["t"] == "waiting"
             })
             .then_some(())
     })
@@ -9919,12 +9901,10 @@ async fn a_cleared_cache_drops_the_media_and_keeps_the_files_that_wait_to_go_out
         attachment(&room_id, Focus::Live, "waited.png", "waited.png", json!({})),
     )
     .await;
-    ui.wait(timeline, "Alice's file to fail for now", |r| {
+    ui.wait(timeline, "Alice's file to wait", |r| {
         attachments(&r.list, "waited.png")
             .iter()
-            .any(|item| {
-                item["sendState"]["t"] == "failed" && item["sendState"]["recoverable"] == true
-            })
+            .any(|item| item["sendState"]["t"] == "waiting")
             .then_some(())
     })
     .await;
@@ -14073,11 +14053,11 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
     )
     .await;
     let end_item = ui
-        .wait(franks, "Frank's end to fail for now", |r| {
+        .wait(franks, "Frank's end to wait", |r| {
             let end = poll_ends(&r.list, &poll_id)
                 .into_iter()
                 .find(|(sender, _)| *sender == frank.as_str())?;
-            (end.1["sendState"]["t"] == "failed")
+            (end.1["sendState"]["t"] == "waiting")
                 .then(|| end.1["id"].as_str().map(str::to_owned))
                 .flatten()
         })
@@ -25793,10 +25773,9 @@ async fn attachments_go_through_the_send_queue() {
         attachment(&room_id, Focus::Live, "second", "second.png", extra.clone()),
     )
     .await;
-    ui.wait(timeline, "the upload to fail for now", |r| {
+    ui.wait(timeline, "the upload to wait", |r| {
         let echo = *attachments(&r.list, "second.png").first()?;
-        (echo["sendState"]["t"] == "failed" && echo["sendState"]["recoverable"] == true)
-            .then_some(())
+        (echo["sendState"]["t"] == "waiting").then_some(())
     })
     .await;
     gate.set(Uploads::Pass);
@@ -25857,7 +25836,7 @@ async fn attachments_go_through_the_send_queue() {
     let item_id = ui
         .wait(timeline, "the refused file", |r| {
             let echo = *attachments(&r.list, "fourth.png").first()?;
-            (echo["sendState"]["t"] == "failed" && echo["sendState"]["recoverable"] == false)
+            (echo["sendState"]["t"] == "failed" && echo["sendState"]["reason"]["t"] == "tooLarge")
                 .then(|| echo["id"].as_str().unwrap().to_owned())
         })
         .await;
