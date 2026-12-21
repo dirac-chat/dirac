@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.14] - 2026-12-21
+
 - Dirac no longer sends your homeserver a kind of request that made it go through all your rooms. It did so about twice a minute on Synapse homeservers to keep you shown as online or idle, and on Synapse and Tuwunel to count unread messages, which could keep a busy homeserver working for long. On Synapse, the unread count of a room with many new messages can now be too low until you open the room.
 - Dirac asks your homeserver about other people's presence far less often. Someone who writes, types or reads still shows as online at once. Someone who comes or goes without doing any of that can show it later than before: usually within half a minute and at most after about 5 minutes in an open profile or direct message (before, half a minute), and at most after about 10 minutes for people in view in a member list (before, about 3 minutes in a long list). While you have not touched Dirac for a few minutes nobody is checked, and it catches up when you come back.
 - Your own account still shows as online while you use Dirac and as idle while Dirac is open and you do not.
