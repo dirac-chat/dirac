@@ -48,8 +48,10 @@ export const syncGate = async (
      * later one at that position.
      */
     stall() {
-      const [first] = inFlight;
-      gate.stuckAt = first ? first.pos : gate.nextPos;
+      // The newest request on its way carries the client's position: an
+      // older one still open is one it gave up.
+      const newest = [...inFlight].pop();
+      gate.stuckAt = newest ? newest.pos : gate.nextPos;
       inFlight.forEach((entry) => entry.fail());
     },
     /** Lets every request through again. */

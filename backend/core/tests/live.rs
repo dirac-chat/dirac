@@ -22807,7 +22807,7 @@ async fn the_inbox_marks_the_room_read_in_its_own_timeline_and_keeps_the_mark() 
     assert_eq!(
         marker["event_id"].as_str(),
         Some(reaction.as_str()),
-        "{marker}"
+        "{marker}: root {root}, later {later}, reply {reply}, reaction {reaction}"
     );
     ui.wait(rooms, "only the mark left", |r| {
         let unread = &r.keyed.get(&room_id)?["unread"];

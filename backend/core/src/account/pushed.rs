@@ -2270,25 +2270,25 @@ impl Active {
             }
             false
         };
-        // Or the other device says that it came in front of the user there.
+        // Or the other device says that it came in front of the user there:
+        // asked at once and at the deadline as well, for the fetch may have
+        // taken most of the wait (a device under load).
         let client = fresh.client();
         let there = self
             .elsewhere
-            .until_in_front_elsewhere(&client, room_id, event_id);
-        let either = async {
-            pin_mut!(waiting, there);
+            .in_front_elsewhere_by(&client, room_id, event_id, deadline);
+        let read = async {
+            matrix_sdk::timeout::timeout(waiting, remaining)
+                .await
+                .unwrap_or(false)
+        };
+        let silent = {
+            pin_mut!(read, there);
             tokio::select! {
-                read = &mut waiting => {
-                    if !read {
-                        there.await;
-                    }
-                }
-                () = &mut there => {}
+                read_there = &mut read => read_there || there.await,
+                said = &mut there => said || read.await,
             }
         };
-        let silent = matrix_sdk::timeout::timeout(either, remaining)
-            .await
-            .is_ok();
         tracing::debug!(target: "dirac::elsewhere", %room_id, %event_id, silent, ?remaining, "pushed: waited for the other devices");
         silent
     }

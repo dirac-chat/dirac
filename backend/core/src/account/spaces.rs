@@ -205,6 +205,14 @@ impl Active {
             true => held,
             false => read_target(&room, threads).await,
         };
+        tracing::debug!(
+            target: "dirac_core::reads_trace",
+            room_id = %params.room_id,
+            ?threads,
+            found_main,
+            ?target,
+            "mark room read: target"
+        );
         let here = match &target {
             Some(target) => Some(self.book.read_here(&room, Scope::All, target, None).await),
             None => None,

@@ -672,4 +672,67 @@ mod tests {
         assert!(next.mine(&mine));
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// Another device's word, written while the pushed device waited and
+    /// with less of its wait left than one round of asking, is found: the
+    /// homeserver is asked at once and at the deadline.
+    #[tokio::test]
+    async fn a_word_written_late_in_a_short_wait_is_found() {
+        use matrix_sdk::test_utils::{
+            mocks::MatrixMockServer,
+            wiremock::{
+                Mock, ResponseTemplate,
+                matchers::{method, path_regex},
+            },
+        };
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = room_id!("!hall:example.org");
+        let word = |events: Vec<&str>| {
+            json!({ "rooms": { room.as_str(): {
+                "at": now_ms(), "device": "THERE", "events": events,
+            } } })
+        };
+        let path = || path_regex(r"/account_data/chat\.dirac\.in_front$");
+        Mock::given(method("GET"))
+            .and(path())
+            .respond_with(ResponseTemplate::new(200).set_body_json(word(vec![])))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(server.server())
+            .await;
+        Mock::given(method("GET"))
+            .and(path())
+            .respond_with(ResponseTemplate::new(200).set_body_json(word(vec!["$late"])))
+            .with_priority(2)
+            .mount(server.server())
+            .await;
+        let (elsewhere, dir) = elsewhere();
+        let event = matrix_sdk::ruma::event_id!("$late");
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(150);
+        assert!(
+            elsewhere
+                .in_front_elsewhere_by(&client, room, event, deadline)
+                .await
+        );
+        let asked = server.server().received_requests().await.unwrap();
+        let asked = asked
+            .iter()
+            .filter(|request| request.url.path().ends_with("chat.dirac.in_front"))
+            .count();
+        assert_eq!(asked, 2, "at once and at the deadline");
+
+        // A word that never comes: no longer than one round past it.
+        let other = matrix_sdk::ruma::event_id!("$never");
+        let started = Instant::now();
+        let deadline = started + Duration::from_millis(150);
+        assert!(
+            !elsewhere
+                .in_front_elsewhere_by(&client, room, other, deadline)
+                .await
+        );
+        assert!(started.elapsed() < Duration::from_millis(150 + 300 + 200));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

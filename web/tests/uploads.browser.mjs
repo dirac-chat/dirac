@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, png } from './support/homeserver.mjs';
+import { teardown } from './support/teardown.mjs';
 import { uploadGate } from './support/uploadGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -885,7 +886,8 @@ try {
     })
   );
 } finally {
-  await session?.context.close().catch(() => undefined);
-  gate.close();
+  const down = teardown();
+  await down.step('closing the browser', () => session?.context.close().catch(() => undefined));
+  await down.step('closing the gate', () => gate.close());
   rmSync(profile, { recursive: true, force: true });
 }

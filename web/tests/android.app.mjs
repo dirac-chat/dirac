@@ -392,7 +392,22 @@ const pressSystemButton = async (label, { timeout, press = true }) => {
     else if (node && !press) return;
     // eslint-disable-next-line no-await-in-loop
     else if (node && (await tapNode(node))) return;
-    if (Date.now() > deadline) throw new Error(`no ${label} button on screen`);
+    if (Date.now() > deadline) {
+      // What was in front instead: the picker that never came, or one that
+      // came with other labels.
+      // eslint-disable-next-line no-await-in-loop
+      const inFront = await phone
+        .shell('dumpsys window | grep -m 2 -E "mCurrentFocus|mFocusedApp"')
+        .then((out) => out.toString().trim().replace(/\s+/g, ' '))
+        .catch(() => 'unknown');
+      const shown = nodes
+        .filter((n) => / clickable="true"/.test(n))
+        .map((n) => / text="([^"]*)"/.exec(n)?.[1] || / content-desc="([^"]*)"/.exec(n)?.[1])
+        .filter(Boolean);
+      throw new Error(
+        `no ${label} button on screen; in front: ${inFront}; clickable: ${JSON.stringify(shown)}`
+      );
+    }
     // eslint-disable-next-line no-await-in-loop
     await new Promise((resolve) => {
       setTimeout(resolve, 1000);
