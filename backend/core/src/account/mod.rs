@@ -1523,7 +1523,7 @@ impl AccountBackend {
 
     /// Starts a download of a whole file, a part at a time, for a native host
     /// that writes it to disk. Waits for a session that is still being
-    /// restored.
+    /// restored, and out a homeserver that refuses for a moment.
     #[cfg(not(target_family = "wasm"))]
     pub fn download<'a>(
         &'a self,
@@ -1531,13 +1531,16 @@ impl AccountBackend {
         declared: Option<u64>,
     ) -> impl std::future::Future<Output = Result<download::MediaDownload>> + 'a {
         let bound = self.inner.bind(None);
-        async move {
-            self.inner
-                .bound(&bound)
-                .await?
-                .download(source, declared)
-                .await
-        }
+        download::through_a_refusal(move || {
+            let bound = bound.clone();
+            async move {
+                self.inner
+                    .bound(&bound)
+                    .await?
+                    .download(source, declared)
+                    .await
+            }
+        })
     }
 
     /// A whole file, as [`Self::media_content`] answers it, if it has at

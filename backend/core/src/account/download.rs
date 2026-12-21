@@ -487,6 +487,63 @@ async fn send(
     }
 }
 
+/// How long a download the user asked for goes on asking a homeserver that
+/// refuses for a moment.
+const REFUSED_PATIENCE: Duration = Duration::from_secs(60);
+
+/// The pauses before a refused download is asked for again; the last one
+/// repeats.
+const REFUSED_PAUSES: [Duration; 5] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+];
+
+/// Whether a refusal is about the moment and not about the file: a rate
+/// limit, or a proxy whose homeserver is overloaded, restarting or slow.
+fn refused_for_now(error: &BackendError) -> bool {
+    error
+        .matrix
+        .as_ref()
+        .is_some_and(|m| matches!(m.status, 429 | 502..=504))
+}
+
+/// Starts a download the user asked for with `start`, again after a pause
+/// while the homeserver refuses only for the moment
+/// ([`refused_for_now`]), for up to [`REFUSED_PATIENCE`]: a download is
+/// one press of a button, and nothing else would ask again. A homeserver
+/// that says when to come back is not asked sooner; one that says later
+/// than that is not waited for.
+pub(super) async fn through_a_refusal<T, F>(mut start: impl FnMut() -> F) -> Result<T>
+where
+    F: Future<Output = Result<T>>,
+{
+    let until = tokio::time::Instant::now() + REFUSED_PATIENCE;
+    let mut pauses = REFUSED_PAUSES.iter();
+    let mut pause = REFUSED_PAUSES[0];
+    loop {
+        let error = match start().await {
+            Err(error) if refused_for_now(&error) => error,
+            answer => return answer,
+        };
+        pause = pauses.next().copied().unwrap_or(pause);
+        let stated = error
+            .matrix
+            .as_ref()
+            .and_then(|m| m.retry_after_ms)
+            .map(|ms| Duration::from_millis(ms.into()))
+            .unwrap_or_default();
+        let wait = pause.max(stated);
+        if tokio::time::Instant::now() + wait > until {
+            return Err(error);
+        }
+        tracing::info!(%error.message, ?wait, "a download was refused for now");
+        tokio::time::sleep(wait).await;
+    }
+}
+
 /// The media cache, as [`cached_within`] reads it.
 trait MediaCache {
     /// How many bytes the cache holds for an address, in all its forms (the
@@ -984,6 +1041,60 @@ mod tests {
     };
 
     use super::*;
+
+    fn refusal_of(status: u16, retry_after_ms: Option<u32>) -> BackendError {
+        BackendError {
+            code: ErrorCode::Matrix,
+            message: "Server is unavailable".to_owned(),
+            matrix: Some(MatrixErrorInfo {
+                errcode: "M_UNKNOWN".to_owned(),
+                status,
+                retry_after_ms,
+            }),
+        }
+    }
+
+    /// Runs a download refused with `refusals` in turn, then given; answers
+    /// what came, how often it was asked for and how long it took.
+    async fn refused_with(refusals: Vec<BackendError>) -> (Result<()>, usize, Duration) {
+        let began = tokio::time::Instant::now();
+        let asked = std::cell::Cell::new(0);
+        let answer = through_a_refusal(|| {
+            let answer = refusals.get(asked.get()).cloned().map_or(Ok(()), Err);
+            asked.set(asked.get() + 1);
+            async move { answer }
+        })
+        .await;
+        (answer, asked.get(), began.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_download_refused_for_a_moment_is_asked_for_again() {
+        for status in [429, 502, 503, 504] {
+            let (answer, asked, took) = refused_with(vec![refusal_of(status, None); 3]).await;
+            assert!(answer.is_ok(), "{status}");
+            assert_eq!((asked, took.as_secs()), (4, 7), "{status}");
+        }
+        // Not sooner than the homeserver says.
+        let (answer, _, took) = refused_with(vec![refusal_of(429, Some(20_000))]).await;
+        assert!(answer.is_ok());
+        assert_eq!(took.as_secs(), 20);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_download_refused_for_good_or_too_long_fails() {
+        for status in [400, 403, 404, 500] {
+            let (answer, asked, _) = refused_with(vec![refusal_of(status, None)]).await;
+            assert_eq!(answer.unwrap_err().matrix.unwrap().status, status);
+            assert_eq!(asked, 1, "{status}");
+        }
+        let (answer, asked, _) = refused_with(vec![refusal_of(429, Some(600_000))]).await;
+        assert!(answer.is_err());
+        assert_eq!(asked, 1);
+        let (answer, _, took) = refused_with(vec![refusal_of(503, None); 100]).await;
+        assert_eq!(answer.unwrap_err().message, "Server is unavailable");
+        assert!(took <= REFUSED_PATIENCE);
+    }
 
     fn encrypt(plain: &[u8]) -> (Vec<u8>, MediaEncryptionInfo) {
         let mut reader = plain;
