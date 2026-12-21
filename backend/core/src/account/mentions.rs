@@ -56,7 +56,9 @@ use crate::{
 };
 
 /// The most events a page asks the homeserver for.
-const PAGE_LIMIT: u32 = 1000;
+const PAGE_LIMIT: u32 = 100;
+/// The most of the events this device holds that are looked through at once.
+const LOADED_LIMIT: u32 = 1000;
 
 /// How many messages older than a page are loaded at once for it.
 const LOADS_AT_ONCE: usize = 8;
@@ -469,7 +471,7 @@ impl Active {
         let page: Vec<(Value, TimelineEvent)> = events
             .into_iter()
             .rev()
-            .take(params.limit.clamp(1, PAGE_LIMIT) as usize)
+            .take(params.limit.clamp(1, LOADED_LIMIT) as usize)
             .filter_map(|event| Some((raw_value(event.raw())?, event)))
             .collect();
         let (found, _) = self.look_through(&room, page, &names).await;

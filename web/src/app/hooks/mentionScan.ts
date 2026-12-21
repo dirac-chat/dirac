@@ -1,7 +1,7 @@
 import type { FoundMention, Mentions } from '../../backend/protocol.gen';
 
 /** The most events one request asks the homeserver for. */
-export const PAGE_LIMIT = 1000;
+export const PAGE_LIMIT = 100;
 /** The most pages one scan asks for, however many come back empty. */
 export const PAGES_PER_SCAN = 10;
 
@@ -323,6 +323,8 @@ export type AutoScanOptions = {
   largest: number;
   /** A batch slower than this halves the next. */
   slowMs: number;
+  /** Stops after asking for this many events in all; the user can go on from there. */
+  most?: number;
   now?: () => number;
 };
 
@@ -334,13 +336,15 @@ export type AutoScanOptions = {
 export const scanUntilFound = async (
   step: (batch: number) => Promise<ScanStep>,
   active: () => boolean,
-  { smallest, largest, slowMs, now = Date.now }: AutoScanOptions
+  { smallest, largest, slowMs, most = Infinity, now = Date.now }: AutoScanOptions
 ): Promise<void> => {
   let batch = smallest;
-  while (active()) {
+  let asked = 0;
+  while (active() && asked < most) {
     const startedAt = now();
     // eslint-disable-next-line no-await-in-loop
     const result = await step(batch);
+    asked += batch;
     if (result.found || !result.hasMore || !result.moved) return;
     batch =
       now() - startedAt > slowMs

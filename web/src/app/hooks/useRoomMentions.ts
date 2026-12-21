@@ -40,8 +40,10 @@ const NOBODY: string[] = [];
 // Adaptive auto-scan bounds: the batch grows through empty stretches but never
 // exceeds SCAN_MAX_BATCH (large pages get slow/flaky server-side), and backs off
 // — halving, floored at HISTORY_BATCH_SIZE — after any batch slower than SCAN_SLOW_MS.
-const SCAN_MAX_BATCH = 1500;
+const SCAN_MAX_BATCH = 1000;
 const SCAN_SLOW_MS = 4000;
+// The most events one press looks through; the next goes on from there.
+const SCAN_MOST = 10000;
 // The most of the loaded events looked through when the menu opens.
 const LOADED_LIMIT = 1000;
 
@@ -809,7 +811,12 @@ export function useRoomMentions(
       await scanUntilFound(
         (batch) => loadMore(batch),
         () => autoScanRef.current && activeRef.current,
-        { smallest: HISTORY_BATCH_SIZE, largest: SCAN_MAX_BATCH, slowMs: SCAN_SLOW_MS }
+        {
+          smallest: HISTORY_BATCH_SIZE,
+          largest: SCAN_MAX_BATCH,
+          slowMs: SCAN_SLOW_MS,
+          most: SCAN_MOST,
+        }
       );
     } finally {
       autoScanRef.current = false;
