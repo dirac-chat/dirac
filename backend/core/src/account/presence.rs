@@ -26,7 +26,8 @@
 //! - **Nothing while hidden**: the web client closes its presence streams
 //!   while its page is hidden, and with no stream open nothing is asked.
 //!
-//! Checks of every kind together never exceed [`FILL`] a second.
+//! Checks of every kind together never exceed [`FILL`] a second; the
+//! account's own few requests keep to [`OWN`] beside them.
 //!
 //! A homeserver that limits the checks (429) pauses the schedule for as long
 //! as it says; failures back off. A request that fails never turns a known
@@ -125,8 +126,8 @@ use matrix_sdk_ui::sync_service::State as SyncState;
 use super::Active;
 use crate::conn::Emitter;
 
-/// How many requests may be sent in a second, of every kind: users never
-/// asked about, users asked about again, and the account's own. One: five a
+/// How many checks may be sent in a second, of every kind: users never
+/// asked about, and users asked about again. One: five a
 /// second as a list opened came in bursts that homeservers which limit the
 /// rate refused (2026-12-20); twenty rows in view still fill in as many
 /// seconds.
@@ -134,6 +135,14 @@ pub(crate) const FILL: Pace = Pace {
     max: 1,
     per: Duration::from_secs(1),
     gap: Duration::from_secs(1),
+};
+/// How many of the account's own requests (its reads, the beats that keep it
+/// online) may be sent in a second: they are few, and never wait behind the
+/// list of a large room as it fills in.
+const OWN: Pace = Pace {
+    max: 5,
+    per: Duration::from_secs(1),
+    gap: Duration::from_millis(200),
 };
 /// How many times a minute users asked about before may be asked about
 /// again, of every kind together: the person of a profile or a direct
@@ -437,6 +446,8 @@ struct Schedule {
     in_flight: HashSet<OwnedUserId>,
     /// Every check sent, held to [`FILL`].
     fill: Window,
+    /// The account's own requests, held to [`OWN`].
+    own_sent: Window,
     /// Checks of users asked about before, of every kind, also held to
     /// [`RECHECK`].
     recheck: Window,
@@ -3143,8 +3154,8 @@ fn own_answer(presence: &Presence, user: &UserId, outcome: Outcome) {
     }
 }
 
-/// Waits until a check may be sent, and counts it: the account's own reads
-/// keep to the pace of the others, and to the pause of a limit.
+/// Waits until a read of the account's own may be sent, and counts it: it
+/// keeps to [`OWN`], and to the pause of a limit.
 async fn turn(presence: &Presence) {
     while !read_turn(presence).await {
         let until = presence.schedule.lock().unwrap().paused(Instant::now());
@@ -3165,9 +3176,9 @@ async fn read_turn(presence: &Presence) -> bool {
             if schedule.paused(now).is_some() {
                 return false;
             }
-            let free = schedule.fill.free_at(FILL, now);
+            let free = schedule.own_sent.free_at(OWN, now);
             if free <= now {
-                schedule.fill.record(now);
+                schedule.own_sent.record(now);
             }
             free
         };
@@ -3185,9 +3196,9 @@ async fn beat_turn(presence: &Presence) {
         let now = Instant::now();
         let free = {
             let mut schedule = presence.schedule.lock().unwrap();
-            let free = schedule.fill.free_at(FILL, now);
+            let free = schedule.own_sent.free_at(OWN, now);
             if free <= now {
-                schedule.fill.record(now);
+                schedule.own_sent.record(now);
             }
             free
         };
