@@ -130,6 +130,8 @@ use crate::util::{BoxStream, boxed, clamp_u32};
 mod checkpoint;
 mod highlights;
 mod own;
+// Only the tests sample (see its head).
+#[cfg_attr(not(test), allow(dead_code))]
 mod samples;
 use checkpoint::{Checkpoint, Membership, Now, Policy, Record, Seen, Stamp, Stored};
 use highlights::{AttributionContext, Highlights, proven_blocked};
