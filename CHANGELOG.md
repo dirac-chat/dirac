@@ -11,6 +11,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - You can cancel a message that is still being sent from its menu.
 - A message or file is no longer given up on when a busy homeserver refuses the question which versions of Matrix it supports. Dirac tries again, as for any other such refusal.
 - On Synapse and Tuwunel, reading along in a room no longer asks the homeserver to count its unread threads again with every message while no thread has anything unread.
+- Dirac asks your homeserver about other people's presence far less often. Someone who writes, types or reads still shows as online at once. Someone who comes or goes without doing any of that can show it later than before: usually within half a minute and at most after about 5 minutes in an open profile or direct message (before, half a minute), and at most after about 10 minutes for people in view in a member list (before, about 3 minutes in a long list). While you have not touched Dirac for a few minutes nobody is checked, and it catches up when you come back.
+- Keeping your own account online takes fewer requests: about a third fewer on Synapse homeservers and half as many on Continuwuity. It still shows as online while you use Dirac and as idle while Dirac is open and you do not.
 
 ## [v2.0.0-alpha.12] - 2026-12-21
 

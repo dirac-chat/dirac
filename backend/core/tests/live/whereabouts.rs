@@ -202,8 +202,10 @@ async fn an_account_in_use_is_back_online_soon_after_the_homeserver_let_it_go() 
     let swallow = Arc::new(AtomicBool::new(false));
     let swallowing = swallow.clone();
     let Some(mut pair) = Pair::new(0, "whereabouts-lapse", move |seen| {
-        if swallowing.load(SeqCst) && seen.path.ends_with("/read_markers") {
-            Verdict::Answer(200, json!({}))
+        let beat = seen.path.ends_with("/read_markers")
+            || seen.path.ends_with("/v3/sync") && seen.query.contains("set_presence=online");
+        if swallowing.load(SeqCst) && beat {
+            Verdict::Answer(200, json!({ "next_batch": "nothing" }))
         } else {
             Verdict::Forward
         }

@@ -66,9 +66,9 @@ appHomeserver = `http://127.0.0.1:${
 
 const loginUrl = `${base}/#/login/${encodeURIComponent(appHomeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
-// The app asks again about the person of an open profile every twenty
-// seconds, within six rechecks a minute for the account: a change of theirs
-// shows within half a minute or so.
+// The app asks again about someone whose presence stays the same ever less
+// often, up to every five minutes in a profile, and at once when a profile
+// opens: opened again (`lookAgain`), a change of theirs shows at once.
 const PRESENCE_PATIENCE = { timeout: 40_000 };
 
 const errors = [];
@@ -290,8 +290,8 @@ const run = async (page) => {
   // device it does not hear from, as Dirac 1.9 stayed online while it ran.
   // Nothing is changed meanwhile, so a status message stays as it is:
   // Tuwunel takes the state from the sync, Continuwuity an empty read
-  // marker every two minutes, and Synapse keeps the device from a read
-  // marker every 20 seconds.
+  // marker every few minutes, and Synapse from a classic sync that asks for
+  // nothing every 27 seconds.
   const setHidden = (hidden) =>
     page.evaluate((value) => {
       Object.defineProperty(document, 'visibilityState', {
@@ -370,15 +370,26 @@ const run = async (page) => {
   }
   await setHidden(false);
 
-  // Their presence follows them within seconds: away from the keyboard,
-  // then gone, each in the list and on the profile.
+  // Their presence follows them once their profile opens: away from the
+  // keyboard, then gone, each in the list and on the profile.
+  const lookAgain = async () => {
+    await page.keyboard.press('Escape');
+    await profile.waitFor({ state: 'detached' });
+    // An answer of the last ten seconds counts still.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 11_000);
+    });
+    await row(friend.userId).click();
+  };
   await friendPresence.set('unavailable');
   let changed = Date.now();
+  await lookAgain();
   await presenceIn(row(friend.userId), 'unavailable').waitFor(PRESENCE_PATIENCE);
   await presenceIn(profile, 'unavailable').waitFor(PRESENCE_PATIENCE);
   const shownAway = Date.now() - changed;
   await friendPresence.set('offline');
   changed = Date.now();
+  await lookAgain();
   try {
     await eventually(
       async () => (await row(friend.userId).locator('[data-presence]').count()) === 0,

@@ -14,15 +14,20 @@
 //!   every ten seconds at the most (the pace decided on 2026-12-02: a
 //!   homeserver sees no more of Dirac than of a person). The six go first
 //!   to the person of an open profile or direct message (due every
-//!   [`DUE_PROFILE`]), then to someone active lately, then to the rows in
-//!   view (every [`DUE_SHOWN`] for someone there, less often for someone
-//!   offline or unknown), then to the other members of an open list who are
-//!   online, idle or active lately, and last to the silent ones.
+//!   [`DUE_PROFILE`]), then to someone active lately. At most [`ROUTINE`] of
+//!   them go to the rows in view (every [`DUE_SHOWN`] for someone there,
+//!   less often for someone offline or unknown), then to the other members
+//!   of an open list who are online, idle or active lately, and last to the
+//!   silent ones. Everyone whose answers stay the same is due ever less
+//!   often, up to [`MOST_PROFILE`], [`MOST_SHOWN`] and [`MOST_LISTED`].
 //! - **Activity first**: a member who sends a message, a receipt or a typing
-//!   notice in an open list's room, and a user whose profile opens, goes
-//!   ahead of the others of their kind once their answer is older than
-//!   [`NUDGE_AFTER`]; a message, typing notice or receipt shows them online
-//!   at once without a check ([`ACTIVE_FOR`]).
+//!   notice in an open list's room, unless they are online already, and a
+//!   user whose profile opens, goes ahead of the others of their kind once
+//!   their answer is older than [`NUDGE_AFTER`]; a message, typing notice or
+//!   receipt shows them online at once without a check ([`ACTIVE_FOR`]).
+//! - **Nothing old while nobody is there**: without input for
+//!   [`IN_FRONT_FOR`], as in a window behind another, no answer is asked for
+//!   again for being old; the next input brings what is due up to date.
 //! - **Nothing while hidden**: the web client closes its presence streams
 //!   while its page is hidden, and with no stream open nothing is asked.
 //!
@@ -56,19 +61,20 @@
 //!   of its rooms, keeping the status message.
 //! - On Synapse, and any other homeserver, a classic `/sync` that asks for
 //!   nothing but says `online` takes this device online, keeping the status
-//!   message, and an empty read marker every [`OWN_BEAT`] keeps it so
-//!   (Synapse lets a device go half a minute after it last heard from it
-//!   outside a classic `/sync`, and no read marker brings one back). The
-//!   account is read every [`OWN_READ_KEPT`], and after any beat that came
-//!   late, and taken online again if it was let go. Where the `/sync` does
-//!   not do it (Synapse takes one in ten seconds for presence), the account
+//!   message, and one every [`OWN_BEAT`] keeps it so (Synapse lets a device
+//!   go half a minute after it last heard from it) and brings it back where
+//!   it was let go all the same: after a beat that came late, or a
+//!   homeserver that started again. The account is read every
+//!   [`OWN_READ_KEPT`], for a state set by hand. Where the first `/sync`
+//!   does not do it (Synapse takes one in ten seconds for presence), the account
 //!   is changed, with the status message just read: the API has no
 //!   conditional change, so a status message set elsewhere between the read
 //!   and the change would be put back.
 //! - Idle, a read marker would take the account online again on both. On
 //!   Synapse the same `/sync` says `unavailable` instead, every
-//!   [`OWN_BEAT`]: no more requests than the read markers. Continuwuity
-//!   keeps a change for half an hour: idle is read and changed every
+//!   [`IDLE_BEAT`], with a window or without: an account that Dirac runs is
+//!   never offline for want of a user. Continuwuity keeps a change for half
+//!   an hour: idle is read and changed every
 //!   [`IDLE_TOLD_KEPT`], with the status message read, unless another
 //!   client of the account keeps it online.
 //!
@@ -154,10 +160,28 @@ pub(crate) const RECHECK: Pace = Pace {
     per: Duration::from_secs(60),
     gap: Duration::from_secs(10),
 };
+/// The same for those of them asked about only because their answer grew old:
+/// the rows in view and the other members of an open list. What someone does
+/// shows at once without it, so this is for those who come and go silently.
+pub(crate) const ROUTINE: Pace = Pace {
+    max: 2,
+    per: Duration::from_secs(60),
+    gap: Duration::from_secs(20),
+};
+/// How long after the last input told of (a window tells at most once a
+/// minute) the user still counts as in front of Dirac. Afterwards nobody is
+/// asked about again for an old answer until input comes.
+const IN_FRONT_FOR: Duration = Duration::from_secs(150);
 /// Checks under way at once.
 const IN_FLIGHT: usize = 4;
 /// How long one check may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+/// Each `DUE_*` below doubles with every answer that says the same as the
+/// one before, up to these: someone online all day, or gone for weeks, is
+/// asked about ever less, and someone who came or went lately soon again.
+const MOST_PROFILE: Duration = Duration::from_secs(5 * 60);
+const MOST_SHOWN: Duration = Duration::from_secs(10 * 60);
+const MOST_LISTED: Duration = Duration::from_secs(30 * 60);
 /// How long after its last answer the person of a profile or a direct
 /// message (a look at no more than [`PROFILE_USERS`]) is due again, also one
 /// nothing is known of: someone Continuwuity never had presence of may come
@@ -173,7 +197,10 @@ const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(15 * 60);
 /// A member out of view the homeserver would not tell about (a 404 for
 /// someone who never had presence) is asked about again this rarely.
 const DUE_LISTED_UNKNOWN: Duration = Duration::from_secs(15 * 60);
-/// Activity puts a member first in line once their answer is this old.
+/// Activity puts a member first in line once their answer is this old, twice
+/// that after a check for it changed nothing, and so on up to
+/// [`ACTIVE_FOR`]. One the homeserver has online already is not asked about:
+/// what they did says the same.
 pub(crate) const NUDGE_AFTER: Duration = Duration::from_secs(10);
 /// How long someone counts as there after a message, a typing notice or a
 /// receipt of theirs, where the homeserver says nothing of them or takes
@@ -206,31 +233,32 @@ const RECENT_EVENTS: usize = 100;
 /// How often an open list reads its room's members again, at most.
 const ROSTER_EVERY: Duration = Duration::from_secs(10);
 
-/// How often an empty read marker keeps the device online on a homeserver
-/// that takes a change ([`Teller::Change`]): Synapse forgets a device it has
-/// not heard from in 30 s, and looks every 5 s.
-pub(crate) const OWN_BEAT: Duration = Duration::from_secs(20);
-/// A beat this long after the one before may have come too late: Synapse
-/// let the device go then, and no read marker brings it back.
-const BEAT_LATE: Duration = Duration::from_secs(27);
-/// How often the account's presence is read there while it is kept online:
-/// the homeserver may have let it go all the same (it started again), which
-/// the beats do not show.
-const OWN_READ_KEPT: Duration = Duration::from_secs(60);
-/// The same while it is kept idle, where each beat says so anew.
-const OWN_READ_IDLE: Duration = Duration::from_secs(5 * 60);
+/// How often a classic sync that asks for nothing says the device online on
+/// a homeserver that takes a change ([`Teller::Change`]): Synapse lets a
+/// device go 30 s after it last heard from it, noticed up to 5 s later
+/// (measured 2026-12-21).
+pub(crate) const OWN_BEAT: Duration = Duration::from_secs(27);
+/// How often idle is told there: each says so anew, so that one that comes
+/// late costs a moment at most.
+const IDLE_BEAT: Duration = Duration::from_secs(30);
+/// How often the account's presence is read there while it is kept online or
+/// idle, to find a state set by hand: each beat says anew what it is.
+const OWN_READ_KEPT: Duration = Duration::from_secs(15 * 60);
+/// A read due this shortly before a beat waits for it: only one of the
+/// account's own requests is under way at a time.
+const READ_BEFORE_BEAT: Duration = Duration::from_secs(20);
 /// How often the account's presence is read, and a read marker sent, on
-/// Continuwuity, which keeps an account online for half an hour, writes
-/// nothing for a marker within a minute of the last, and makes it idle 5
-/// minutes after the last.
-const MARKER_BEAT: Duration = Duration::from_secs(2 * 60);
+/// Continuwuity, which writes nothing for a marker within a minute of the
+/// last, makes the account idle 5 minutes after the last (measured
+/// 2026-12-21: 300 s) and offline half an hour after that.
+const MARKER_BEAT: Duration = Duration::from_secs(270);
 /// An account Continuwuity has online this long after Dirac's last read
 /// marker is kept so by another client: its own idle comes after five
 /// minutes.
 const ONLINE_BY_ANOTHER: Duration = Duration::from_secs(6 * 60);
 /// How often idle is told again on Continuwuity, which keeps a change for
 /// half an hour.
-const IDLE_TOLD_KEPT: Duration = Duration::from_secs(10 * 60);
+const IDLE_TOLD_KEPT: Duration = Duration::from_secs(25 * 60);
 /// How soon after a read that told nothing idle is tried again there.
 const IDLE_RETRY: Duration = Duration::from_secs(5);
 /// How often the account's presence is read while this device is not known
@@ -374,6 +402,10 @@ struct Entry {
     stale: bool,
     /// When a list last wanted the user, to drop the least wanted first.
     used: u64,
+    /// How many answers in a row said the same as the one before.
+    same: u32,
+    /// How many checks in a row for something the user did changed nothing.
+    vain: u32,
     /// Asked about ahead of everyone else: the user was active in an open
     /// list's room, or their profile opened.
     nudged: bool,
@@ -395,7 +427,7 @@ impl Entry {
                 Some(PresenceState::Online | PresenceState::Unavailable)
             );
         let offline = state == Some(PresenceState::Offline);
-        Some(match look {
+        let first = match look {
             Look::Profile => DUE_PROFILE,
             Look::Shown if there => DUE_SHOWN,
             Look::Shown if offline => DUE_SHOWN_OFFLINE,
@@ -404,7 +436,32 @@ impl Entry {
             Look::Listed if there => DUE_LISTED_ACTIVE,
             Look::Listed if offline => DUE_LISTED_OFFLINE,
             Look::Listed => DUE_LISTED_UNKNOWN,
-        })
+        };
+        let most = match look {
+            Look::Profile => MOST_PROFILE,
+            Look::Shown => MOST_SHOWN,
+            Look::Listed => MOST_LISTED,
+        };
+        Some(doubled(first, self.same, most))
+    }
+
+    /// Puts the user first in line for something they did, unless that says
+    /// no more than what is known, or they were answered for lately.
+    fn did_something(&mut self, now: Instant) {
+        let online = self
+            .known
+            .as_ref()
+            .is_some_and(|k| k.presence == PresenceState::Online);
+        if online && !self.stale {
+            return;
+        }
+        let after = doubled(NUDGE_AFTER, self.vain, ACTIVE_FOR);
+        if self
+            .answered
+            .is_none_or(|answered| now.saturating_duration_since(answered) >= after)
+        {
+            self.nudged = true;
+        }
     }
 
     /// Puts the user first in line, unless they were answered for lately.
@@ -451,6 +508,8 @@ struct Schedule {
     /// Checks of users asked about before, of every kind, also held to
     /// [`RECHECK`].
     recheck: Window,
+    /// Those of them made for an old answer alone, also held to [`ROUTINE`].
+    routine: Window,
     /// No presence request is sent before this, the account's own
     /// included: the homeserver limited us, or failed.
     paused_until: Option<Instant>,
@@ -494,9 +553,11 @@ enum Next {
 enum Kind {
     /// A user never asked about.
     Fill,
-    /// The person of a profile, a row in view or someone active lately,
-    /// asked about again.
+    /// The person of a profile, or someone who just did something, asked
+    /// about again.
     Recheck,
+    /// A row in view asked about again, its answer being old.
+    Shown,
     /// The person of a profile or direct message just opened, asked about
     /// again at once: a look the user asked for, counted with first looks.
     Opened,
@@ -573,7 +634,7 @@ impl Schedule {
         // waits the same multiple of their interval.
         type Rank = (u8, std::cmp::Reverse<u128>);
         let mut fill: Option<(bool, bool, &OwnedUserId)> = None;
-        let mut pick: Option<(Rank, &OwnedUserId)> = None;
+        let mut pick: Option<(Rank, &OwnedUserId, bool)> = None;
         let mut opened: Option<&OwnedUserId> = None;
         let mut later: Option<Instant> = None;
         let mut seen = HashSet::new();
@@ -593,6 +654,7 @@ impl Schedule {
                 continue;
             }
             let lately = self.active.get(user).is_some_and(|(until, _)| *until > now);
+            let known = entry.is_some_and(|e| e.answered.is_some());
             let mut offer = |overdue: u128, there: bool| {
                 let class = match look {
                     Look::Profile => 0,
@@ -602,8 +664,8 @@ impl Schedule {
                     Look::Listed => 4,
                 };
                 let rank = (class, std::cmp::Reverse(overdue));
-                if pick.is_none_or(|(best, _)| rank < best) {
-                    pick = Some((rank, user));
+                if pick.is_none_or(|(best, _, _)| rank < best) {
+                    pick = Some((rank, user, known));
                 }
             };
             let there = |entry: &Entry| {
@@ -642,6 +704,10 @@ impl Schedule {
                         }
                         continue;
                     };
+                    if own.away && !nudged {
+                        // Input wakes the schedule.
+                        continue;
+                    }
                     let due = answered + interval;
                     if !nudged && due > now {
                         later = Some(later.map_or(due, |l| l.min(due)));
@@ -667,16 +733,23 @@ impl Schedule {
         // good.
         let opened = opened.cloned();
         let fill = fill.map(|(nudged, shown, user)| (nudged || shown, user.clone()));
-        let pick = pick.map(|((class, _), user)| {
-            let kind = if class >= 3 {
-                Kind::Listed
-            } else {
-                Kind::Recheck
+        let pick = pick.map(|((class, _), user, known)| {
+            let kind = match class {
+                // Nothing is known of them yet: not an old answer.
+                _ if !known => Kind::Recheck,
+                0 | 1 => Kind::Recheck,
+                2 => Kind::Shown,
+                _ => Kind::Listed,
             };
             (class == 0, user.clone(), kind)
         });
         let all_free = self.fill.free_at(FILL, now);
         let recheck_free = self.recheck.free_at(RECHECK, now).max(all_free);
+        let routine_free = self.routine.free_at(ROUTINE, now).max(recheck_free);
+        let again_free = |kind: Kind| match kind {
+            Kind::Shown | Kind::Listed => routine_free,
+            _ => recheck_free,
+        };
         let mut wait = later;
         let mut consider = |free: Instant| {
             wait = Some(wait.map_or(free, |w| w.min(free)));
@@ -686,11 +759,11 @@ impl Schedule {
             opened.map(|user| (user, Kind::Opened, all_free)),
             pick.clone()
                 .filter(|(profile, _, _)| *profile)
-                .map(|(_, user, kind)| (user, kind, recheck_free)),
+                .map(|(_, user, kind)| (user, kind, again_free(kind))),
             fill.clone()
                 .filter(|(first, _)| *first)
                 .map(|(_, user)| (user, Kind::Fill, all_free)),
-            pick.map(|(_, user, kind)| (user, kind, recheck_free)),
+            pick.map(|(_, user, kind)| (user, kind, again_free(kind))),
             fill.map(|(_, user)| (user, Kind::Fill, all_free)),
         ];
         for (user, kind, free) in order.into_iter().flatten() {
@@ -707,7 +780,11 @@ impl Schedule {
         self.fill.record(now);
         match kind {
             Kind::Fill | Kind::Opened => {}
-            Kind::Recheck | Kind::Listed => self.recheck.record(now),
+            Kind::Recheck => self.recheck.record(now),
+            Kind::Shown | Kind::Listed => {
+                self.recheck.record(now);
+                self.routine.record(now);
+            }
         }
     }
 
@@ -742,6 +819,21 @@ impl Schedule {
         };
         match outcome {
             Outcome::Known(known) => {
+                let same = was.as_ref().is_some_and(|was| {
+                    was.presence == known.presence
+                        && was.status_msg == known.status_msg
+                        && known.active_since(was).is_none()
+                });
+                entry.same = if same {
+                    entry.same.saturating_add(1)
+                } else {
+                    0
+                };
+                entry.vain = match (same, entry.nudged && !entry.opened) {
+                    (false, _) => 0,
+                    (true, true) => entry.vain.saturating_add(1),
+                    (true, false) => entry.vain,
+                };
                 entry.known = Some(known);
                 entry.answered = Some(now);
                 entry.nudged = false;
@@ -1029,12 +1121,13 @@ impl Schedule {
         id
     }
 
-    /// Puts these users first in line; whether any of them now is.
+    /// These users did something ([`Entry::did_something`]); whether any of
+    /// them is now first in line.
     fn nudge(&mut self, users: impl IntoIterator<Item = OwnedUserId>, now: Instant) -> bool {
         let mut any = false;
         for user in users {
             let entry = self.entries.entry(user).or_default();
-            entry.nudge(now);
+            entry.did_something(now);
             any |= entry.nudged;
         }
         any
@@ -1064,6 +1157,11 @@ impl Schedule {
             self.entries.remove(&user);
         }
     }
+}
+
+/// `first`, doubled `times` times, at most `most`.
+fn doubled(first: Duration, times: u32, most: Duration) -> Duration {
+    first.saturating_mul(1 << times.min(16)).min(most)
 }
 
 /// A pause to `until`, or the one under way if it ends later.
@@ -1406,6 +1504,9 @@ struct OwnView {
     hold: bool,
     /// The app is in the background: nothing is asked.
     background: bool,
+    /// The user is not in front of Dirac ([`IN_FRONT_FOR`]): no old answer
+    /// is asked for again.
+    away: bool,
 }
 
 /// The account's own presence, as Dirac keeps it.
@@ -1441,10 +1542,10 @@ struct Own {
     proven: bool,
     /// How many syncs said this device online since it was not kept.
     raises: u32,
-    /// When a read marker last kept the account online, and by the wall
-    /// clock, which goes on while a computer sleeps.
+    /// When the last beat that kept the account online was sent (Synapse's
+    /// classic sync, Continuwuity's read marker): the next goes that long
+    /// after it, however long the homeserver took.
     marked_at: Option<Instant>,
-    marked_ts: u64,
     /// The homeserver limits changes of presence until then: it is told by
     /// its sync alone.
     changes_after: Option<Instant>,
@@ -1482,9 +1583,12 @@ impl Own {
     /// read back, and whether they wait while it is under way. Nothing else
     /// of the account's own holds them: a failing beat leaves the others'
     /// presence to be asked about as usual.
-    fn view(&self, background: bool) -> OwnView {
+    fn view(&self, background: bool, now: Instant) -> OwnView {
         OwnView {
             background,
+            away: self
+                .last_input
+                .is_none_or(|at| now.saturating_duration_since(at) >= IN_FRONT_FOR),
             probe: self.probe == Probe::NotDone,
             hold: self.probe == Probe::InFlight,
         }
@@ -1562,17 +1666,10 @@ impl Own {
         self.kept = self.proven || self.raises >= RAISES_UNSEEN;
     }
 
-    /// A read marker arrived: whether it came so late after the one before
-    /// that the homeserver may have let this device go meanwhile.
-    fn marked(&mut self, now: Instant, ts: u64) -> bool {
-        let late = self.marked_at.is_some_and(|at| {
-            now.saturating_duration_since(at) > BEAT_LATE
-                || ts.saturating_sub(self.marked_ts) > BEAT_LATE.as_millis() as u64
-        });
-        self.marked_at = Some(now);
-        self.marked_ts = ts;
-        self.told = Some((PresenceState::Online, now));
-        late
+    /// The homeserver took a beat sent at `sent` that says online.
+    fn marked(&mut self, sent: Instant) {
+        self.marked_at = Some(sent);
+        self.told = Some((PresenceState::Online, sent));
     }
 
     /// What the account's sync says (Tuwunel takes it): the state wanted
@@ -1696,6 +1793,8 @@ impl Presence {
             }
             was
         };
+        // Old answers are asked for again while the user is there.
+        self.wake.notify_one();
         if !was {
             self.show_own();
             self.own_wake.notify_one();
@@ -1778,7 +1877,7 @@ pub(crate) async fn check_task(active: Arc<Active>) {
     let presence = &active.presence;
     loop {
         let now = Instant::now();
-        let own = presence.own.lock().unwrap().view(in_background());
+        let own = presence.own.lock().unwrap().view(in_background(), now);
         // Decided and counted under one lock: a check the account's own
         // state reads at the same time (`turn`) sees it.
         let (next, expired) = {
@@ -2229,10 +2328,10 @@ pub(crate) async fn own_task(active: Arc<Active>, idle_after: Duration) {
             match beat {
                 Beat::Learn => learn_teller(&active).await,
                 Beat::Read => read_own(&active).await,
-                Beat::Marker => {
+                Beat::Online => {
                     beat_turn(presence).await;
                     if still_wanted(&active) == PresenceState::Online {
-                        send_marker(&active).await;
+                        sync_online(&active).await;
                     }
                 }
                 Beat::Idle => {
@@ -2273,8 +2372,8 @@ enum Beat {
     Learn,
     /// Read the account's presence, and act on it ([`read_own`]).
     Read,
-    /// Send an empty read marker ([`Teller::Change`]).
-    Marker,
+    /// Say this device online with a classic sync ([`Teller::Change`]).
+    Online,
     /// Take this device idle with a classic sync ([`Teller::Change`]).
     Idle,
     /// Look whether a homeserver that kept no presence does now.
@@ -2292,10 +2391,10 @@ enum Beat {
 ///   state set by hand holds.
 /// - Continuwuity: online, a read and a read marker every [`MARKER_BEAT`];
 ///   idle, a read and a change every [`IDLE_TOLD_KEPT`].
-/// - Otherwise (Synapse): a read marker every [`OWN_BEAT`] online, with a
+/// - Otherwise (Synapse): a classic sync every [`OWN_BEAT`] online, with a
 ///   read every [`OWN_READ_KEPT`] once the account is kept, every
-///   [`OWN_RAISE_AGAIN`] until then; a classic sync that says idle as often
-///   idle, with a read every [`OWN_READ_IDLE`].
+///   [`OWN_RAISE_AGAIN`] until then; idle, one that says so every
+///   [`IDLE_BEAT`], with the same reads.
 fn own_due(own: &Own, wanted: PresenceState, now: Instant) -> Option<(Instant, Beat)> {
     if wanted == PresenceState::Offline {
         return None;
@@ -2331,16 +2430,19 @@ fn own_due(own: &Own, wanted: PresenceState, now: Instant) -> Option<(Instant, B
                 own.kept
             };
             let read = read_every(match (kept, idle) {
-                (true, false) => OWN_READ_KEPT,
-                (true, true) => OWN_READ_IDLE,
+                (true, _) => OWN_READ_KEPT,
                 (false, false) => OWN_RAISE_AGAIN,
                 (false, true) => OWN_READ_UNSURE,
             });
             let beat = if idle {
-                (own.idle_told.map_or(now, |at| at + OWN_BEAT), Beat::Idle)
+                (own.idle_told.map_or(now, |at| at + IDLE_BEAT), Beat::Idle)
             } else {
-                (own.marked_at.map_or(now, |at| at + OWN_BEAT), Beat::Marker)
+                (own.marked_at.map_or(now, |at| at + OWN_BEAT), Beat::Online)
             };
+            if !idle && kept && beat.0 < read.0 + READ_BEFORE_BEAT && read.0 < beat.0 {
+                // The beat first, so that a slow read never holds it up.
+                return Some((read.0, Beat::Online));
+            }
             if beat.0 >= read.0 { read } else { beat }
         }
     })
@@ -2359,14 +2461,14 @@ fn own_next(
 ) -> Option<(Instant, Beat)> {
     let (at, beat) = own_due(own, wanted, now)?;
     let free = |at: Instant| own.beats_after.map_or(at, |until| until.max(at));
-    if matches!(beat, Beat::Marker | Beat::Idle) {
+    if matches!(beat, Beat::Online | Beat::Idle) {
         return Some((free(at), beat));
     }
     let held = paused.map_or(at, |until| until.max(at));
     let keeps = match wanted {
         _ if own.teller != Some(Teller::Change) || own.deferring || own.read_at.is_none() => None,
-        PresenceState::Online => own.marked_at.map(|at| (at + OWN_BEAT, Beat::Marker)),
-        PresenceState::Unavailable => own.idle_told.map(|at| (at + OWN_BEAT, Beat::Idle)),
+        PresenceState::Online => own.marked_at.map(|at| (at + OWN_BEAT, Beat::Online)),
+        PresenceState::Unavailable => own.idle_told.map(|at| (at + IDLE_BEAT, Beat::Idle)),
         _ => None,
     };
     Some(match keeps {
@@ -2869,7 +2971,7 @@ async fn raise(active: &Active, already: bool) {
             let mut own = presence.own.lock().unwrap();
             own.raised(already);
             own.probe = Probe::Done;
-            own.marked(now, now_ms());
+            own.marked(now);
             own.taken();
         }
         presence
@@ -2924,7 +3026,7 @@ async fn change_state(
                 if state == PresenceState::Online {
                     own.kept = true;
                     own.proven = true;
-                    own.marked(Instant::now(), now_ms());
+                    own.marked(Instant::now());
                 } else {
                     own.idle_told = Some(Instant::now());
                 }
@@ -2977,7 +3079,7 @@ async fn send_marker(active: &Active) {
         tracing::debug!("the account is in no room: no read marker");
         {
             let mut own = presence.own.lock().unwrap();
-            own.marked(now, now_ms());
+            own.marked(now);
             own.taken();
         }
         // Shown as Dirac keeps it, though nobody sees it.
@@ -3001,15 +3103,9 @@ async fn send_marker(active: &Active) {
         Ok(_) => {
             let online = {
                 let mut own = presence.own.lock().unwrap();
-                let late = own.marked(Instant::now(), now_ms());
-                let change = own.teller == Some(Teller::Change);
-                if late && change {
-                    // Looked at at once: a device let go stays offline
-                    // whatever marker comes after.
-                    own.let_go();
-                    own.read_now = true;
-                }
-                let online = own.kept || !change;
+                own.marked(now);
+                // A marker alone brings no device back on Synapse.
+                let online = own.kept || own.teller != Some(Teller::Change);
                 if online {
                     own.taken();
                 }
@@ -3112,10 +3208,43 @@ async fn look_again(active: &Active) {
     }
 }
 
+/// Says this device online with a classic sync that asks for nothing
+/// (Synapse): it keeps one online, and brings back one that was let go.
+async fn sync_online(active: &Active) {
+    let presence = &active.presence;
+    let now = Instant::now();
+    if !active.client.joined_rooms().is_empty()
+        && let Err(error) = empty_sync(active, "online").await
+    {
+        {
+            let mut own = presence.own.lock().unwrap();
+            // Read the account again before relying on this device.
+            own.let_go();
+            own.marked_at = Some(now);
+        }
+        beat_failed(presence, error);
+        return;
+    }
+    // In no room, shown as Dirac keeps it, though nobody sees it.
+    let kept = {
+        let mut own = presence.own.lock().unwrap();
+        own.marked(now);
+        if own.kept {
+            own.taken();
+        }
+        own.kept
+    };
+    if kept {
+        presence
+            .own_shown
+            .send_modify(|own| own.presence = PresenceState::Online);
+    }
+}
+
 /// Takes this device idle with a classic sync that asks for nothing and
 /// says `unavailable` (Synapse): unlike a change, it keeps the status
 /// message as it is, and the homeserver keeps the device idle for about
-/// half a minute after it, as it keeps a device online after a read marker.
+/// half a minute after it, as it keeps a device online after one that says so.
 async fn sync_idle(active: &Active) {
     let presence = &active.presence;
     if idle_untold(active) {
@@ -3490,7 +3619,7 @@ mod tests {
     fn most_rechecks(sent: &[(Duration, OwnedUserId, Kind)], span: Duration) -> usize {
         let times: Vec<Duration> = sent
             .iter()
-            .filter(|s| matches!(s.2, Kind::Recheck | Kind::Listed))
+            .filter(|s| !matches!(s.2, Kind::Fill | Kind::Opened))
             .map(|s| s.0)
             .collect();
         most_of(&times, span)
@@ -3501,13 +3630,20 @@ mod tests {
         assert!(most_rechecks(sent, RECHECK.per) <= RECHECK.max, "{sent:?}");
         let times: Vec<Duration> = sent
             .iter()
-            .filter(|s| matches!(s.2, Kind::Recheck | Kind::Listed))
+            .filter(|s| !matches!(s.2, Kind::Fill | Kind::Opened))
             .map(|s| s.0)
             .collect();
         assert!(
             times.windows(2).all(|w| w[1] - w[0] >= RECHECK.gap),
             "{times:?}"
         );
+        // And those made for an old answer alone to `ROUTINE`.
+        let old: Vec<Duration> = sent
+            .iter()
+            .filter(|s| matches!(s.2, Kind::Shown | Kind::Listed))
+            .map(|s| s.0)
+            .collect();
+        assert!(most_of(&old, ROUTINE.per) <= ROUTINE.max, "{old:?}");
     }
 
     /// Runs the schedule from `from` until its next check, and sends it.
@@ -3573,7 +3709,7 @@ mod tests {
         let gaps = sent.windows(2).map(|w| w[1].0 - w[0].0);
         assert!(gaps.min().unwrap() >= FILL.gap);
         // One a second: 300 in about five minutes, and the rows in view are
-        // asked about again beside it, six a minute in all.
+        // asked about again beside it, two a minute in all.
         assert!(
             fills.last().unwrap().0 <= Duration::from_secs(340),
             "{:?}",
@@ -3582,19 +3718,19 @@ mod tests {
         keeps_to_recheck(&sent);
         let shown_rechecks = sent
             .iter()
-            .filter(|s| s.2 == Kind::Recheck && s.1 == user(295))
+            .filter(|s| s.2 == Kind::Shown && s.1 == user(295))
             .count();
         assert!(shown_rechecks >= 1, "{shown_rechecks}");
     }
 
     #[test]
-    fn rechecks_keep_to_six_a_minute_rows_in_view_first() {
+    fn rechecks_keep_to_two_a_minute_rows_in_view_first() {
         let mut schedule = Schedule::default();
         let roster: Vec<_> = (0..60).map(user).collect();
         let shown: Vec<_> = (0..40).map(user).collect();
         demand(&mut schedule, shown, roster);
         // Even users are online. Forty rows in view are due more often than
-        // six a minute allows: they take every recheck, each waiting about
+        // two a minute allow: they take every recheck, each waiting about
         // as long as the others for how often it is due, and the members
         // out of view wait.
         let answer = |u: &UserId| {
@@ -3605,16 +3741,16 @@ mod tests {
             })
         };
         let start = Instant::now();
-        let span = Duration::from_secs(10 * 60);
+        let span = Duration::from_secs(40 * 60);
         let sent = run(&mut schedule, start, span, answer);
         keeps_to_recheck(&sent);
         assert!(most_in_all(&sent, Duration::from_secs(1)) <= FILL.max);
         let rechecks = sent
             .iter()
-            .filter(|s| matches!(s.2, Kind::Recheck | Kind::Listed))
+            .filter(|s| !matches!(s.2, Kind::Fill | Kind::Opened))
             .count();
-        // Six a minute once the rows are first due again.
-        assert!((38..=56).contains(&rechecks), "{rechecks}");
+        // Two a minute once the rows are first due again.
+        assert!((70..=80).contains(&rechecks), "{rechecks}");
         let count = |n: usize| sent.iter().filter(|s| number(&s.1) == n).count();
         let counts: Vec<usize> = (0..40).map(count).collect();
         // A row in view online is asked about more often than one offline,
@@ -3650,24 +3786,32 @@ mod tests {
                 .map(|s| s.0)
                 .collect()
         };
-        // The person of the direct message: about every `DUE_PROFILE`.
+        // The person of the direct message: after `DUE_PROFILE`, then half
+        // as often each time, down to every `MOST_PROFILE`.
         let dm = asked(500);
+        assert!(dm[1] - dm[0] <= DUE_PROFILE + RECHECK.gap, "{dm:?}");
         assert!(
             dm.windows(2)
-                .all(|w| w[1] - w[0] <= DUE_PROFILE + RECHECK.gap),
+                .all(|w| w[1] - w[0] <= MOST_PROFILE + RECHECK.gap),
             "{dm:?}"
         );
-        assert!(dm.len() >= 25, "{}", dm.len());
-        // The rows in view share the rest, each still asked about again.
+        assert!((8..=11).contains(&dm.len()), "{dm:?}");
+        // The rows in view each still asked about again, never longer apart
+        // than `MOST_SHOWN`.
         for n in 0..5 {
             let rows = asked(n);
-            assert!(rows.len() >= 8, "row {n}: {rows:?}");
+            assert!(
+                rows.windows(2)
+                    .all(|w| w[1] - w[0] <= MOST_SHOWN + ROUTINE.per),
+                "row {n}: {rows:?}"
+            );
+            assert!(rows.len() >= 4, "row {n}: {rows:?}");
         }
         let rechecks = sent
             .iter()
-            .filter(|s| matches!(s.2, Kind::Recheck | Kind::Listed))
+            .filter(|s| !matches!(s.2, Kind::Fill | Kind::Opened))
             .count();
-        assert!(rechecks <= 6 * 30, "{rechecks}");
+        assert!(rechecks <= 2 * 30 + dm.len(), "{rechecks}");
     }
 
     #[test]
@@ -3726,6 +3870,8 @@ mod tests {
         // Member 200, out of view and last seen offline, writes.
         online.borrow_mut().insert(200);
         assert!(schedule.nudge([user(200)], at));
+        // One known to be online says nothing new by it.
+        assert!(!schedule.nudge([user(3)], at + Duration::from_secs(60)));
         let sent = run(&mut schedule, at, Duration::from_secs(60), answer);
         let first = sent.first().expect("something is checked");
         // First of every check, within one gap of the pace.
@@ -3742,6 +3888,92 @@ mod tests {
         // Writing again at once costs nothing more.
         let soon = at + first.0 + Duration::from_secs(1);
         assert!(!schedule.nudge([user(200)], soon));
+    }
+
+    #[test]
+    fn someone_whose_answers_stay_the_same_is_asked_about_ever_less() {
+        let mut schedule = Schedule::default();
+        let alice = user(1);
+        demand(&mut schedule, vec![alice.clone()], vec![]);
+        let start = Instant::now();
+        let hour = Duration::from_secs(60 * 60);
+        let online = run(&mut schedule, start, hour, |_| state(PresenceState::Online));
+        assert!((14..=16).contains(&online.len()), "{online:?}");
+        // She goes: found within `MOST_PROFILE`, and looked at closely again
+        // from then on.
+        let later = start + hour;
+        let gone = run(&mut schedule, later, Duration::from_secs(400), |_| {
+            state(PresenceState::Offline)
+        });
+        assert!(gone[0].0 <= MOST_PROFILE, "{gone:?}");
+        assert!(
+            gone[1].0 - gone[0].0 <= DUE_PROFILE + RECHECK.gap,
+            "{gone:?}"
+        );
+    }
+
+    #[test]
+    fn someone_the_homeserver_keeps_offline_costs_ever_less_as_they_write() {
+        let mut schedule = Schedule::default();
+        demand(&mut schedule, vec![], (0..5).map(user).collect());
+        let start = Instant::now();
+        run(&mut schedule, start, Duration::from_secs(60), |_| {
+            state(PresenceState::Offline)
+        });
+        // Member 1 writes every quarter of a minute for ten minutes.
+        let mut asked = Vec::new();
+        for n in 0..40u32 {
+            let at = start + Duration::from_secs(60) + Duration::from_secs(15) * n;
+            schedule.nudge([user(1)], at);
+            asked.extend(
+                run(&mut schedule, at, Duration::from_secs(15), |_| {
+                    state(PresenceState::Offline)
+                })
+                .into_iter()
+                .filter(|s| s.1 == user(1)),
+            );
+        }
+        // At once, then after 20 s, 40 s, 80 s and so on.
+        assert!((4..=7).contains(&asked.len()), "{asked:?}");
+        // Found online for it, the next deed after they went counts at once.
+        let entry = schedule.entries.get_mut(&user(1)).unwrap();
+        assert!(entry.vain >= 3);
+        schedule.answered(&user(1), state(PresenceState::Unavailable), start);
+        assert_eq!(schedule.entries[&user(1)].vain, 0);
+    }
+
+    #[test]
+    fn no_old_answer_is_asked_for_while_nobody_is_there() {
+        let mut schedule = Schedule::default();
+        demand(&mut schedule, (0..5).map(user).collect(), vec![]);
+        demand(&mut schedule, vec![user(9)], vec![]);
+        let start = Instant::now();
+        run(&mut schedule, start, Duration::from_secs(20), |_| {
+            state(PresenceState::Offline)
+        });
+        let away = OwnView {
+            away: true,
+            ..Default::default()
+        };
+        let later = start + Duration::from_secs(60 * 60);
+        assert_eq!(schedule.next(later, away), Next::Idle);
+        // What someone does still brings a look at them.
+        assert!(schedule.nudge([user(2)], later));
+        assert_eq!(
+            schedule.next(later, away),
+            Next::Check(user(2), Kind::Recheck)
+        );
+        // Back: the person of the direct message at once.
+        assert_eq!(
+            schedule.next(later, OwnView::default()),
+            Next::Check(user(9), Kind::Recheck)
+        );
+        // Input counts for `IN_FRONT_FOR`.
+        let mut own = Own::default();
+        assert!(own.view(false, start).away);
+        own.last_input = Some(start);
+        assert!(!own.view(false, start + Duration::from_secs(120)).away);
+        assert!(own.view(false, start + IN_FRONT_FOR).away);
     }
 
     #[test]
@@ -3858,7 +4090,7 @@ mod tests {
         let later = start + DUE_LISTED_OFFLINE + Duration::from_secs(60);
         schedule.open(vec![], roster, later);
         assert!(schedule.entries[&user(7)].known.is_some());
-        let sent = run(&mut schedule, later, Duration::from_secs(9 * 60), |_| {
+        let sent = run(&mut schedule, later, Duration::from_secs(25 * 60), |_| {
             state(PresenceState::Offline)
         });
         assert!(sent.iter().all(|s| s.2 == Kind::Listed), "{sent:?}");
@@ -4090,19 +4322,16 @@ mod tests {
         let sent = run(&mut schedule, start, span, |_| not_found());
         // A 404 for someone who never had presence is Continuwuity's answer
         // for someone who never set any: nothing known at once, and asked
-        // about again every `DUE_PROFILE` in a profile, every
-        // `DUE_LISTED_UNKNOWN` while only listed.
+        // about again after `DUE_PROFILE` in a profile, then ever less, and
+        // after `DUE_LISTED_UNKNOWN` while only listed.
         assert_eq!(
             sent.iter().filter(|s| s.1 == user(2)).count(),
             2,
             "{sent:?}"
         );
         let asked: Vec<_> = sent.iter().filter(|s| s.1 == alice).map(|s| s.0).collect();
-        let expected = (span.as_secs() / DUE_PROFILE.as_secs()) as usize;
-        assert!(
-            (expected - 1..=expected + 1).contains(&asked.len()),
-            "{asked:?}"
-        );
+        // After 30 s, 1, 2 and 4 minutes, then every five.
+        assert_eq!(asked.len(), 6, "{asked:?}");
         assert!(
             asked.windows(2).all(|w| w[1] - w[0] >= DUE_PROFILE),
             "{asked:?}"
@@ -4183,7 +4412,7 @@ mod tests {
         let hold = OwnView {
             probe: true,
             hold: true,
-            background: false,
+            ..Default::default()
         };
         match schedule.next(start, hold) {
             Next::Until(at) => assert!(at <= start + Duration::from_millis(250)),
@@ -4191,8 +4420,7 @@ mod tests {
         }
         let told = OwnView {
             probe: true,
-            hold: false,
-            background: false,
+            ..Default::default()
         };
         assert_eq!(schedule.next(start, told), Next::Probe);
         let done = OwnView::default();
@@ -4261,19 +4489,20 @@ mod tests {
             own_due(&own, PresenceState::Online, now),
             Some((now + OWN_READ_UNSURE, Beat::Read))
         );
-        // Continuwuity: a read, then a marker, every two minutes.
+        // Continuwuity: a read, then a marker, before its five minutes end.
         own.deferring = false;
         own.teller = Some(Teller::Marker);
         assert_eq!(
             own_due(&own, PresenceState::Online, now),
             Some((now + MARKER_BEAT, Beat::Read))
         );
-        // Synapse: a marker every beat; a read every twelve seconds until
-        // the account is kept online, then every five minutes.
+        // Synapse: a sync that says so every beat; a read every twelve
+        // seconds until the account is kept online, then every fifteen
+        // minutes.
         own.teller = Some(Teller::Change);
         assert_eq!(
             own_due(&own, PresenceState::Online, now),
-            Some((now, Beat::Marker))
+            Some((now, Beat::Online))
         );
         own.marked_at = Some(now);
         assert_eq!(
@@ -4283,7 +4512,7 @@ mod tests {
         own.kept = true;
         assert_eq!(
             own_due(&own, PresenceState::Online, now),
-            Some((now + OWN_BEAT, Beat::Marker))
+            Some((now + OWN_BEAT, Beat::Online))
         );
         let later = now + OWN_READ_KEPT - Duration::from_secs(5);
         own.marked_at = Some(later);
@@ -4291,9 +4520,15 @@ mod tests {
             own_due(&own, PresenceState::Online, later),
             Some((now + OWN_READ_KEPT, Beat::Read))
         );
-        // Synapse forgets a device after 30 s, and looks every 5 s.
-        assert!(OWN_BEAT + Duration::from_secs(5) < Duration::from_secs(30));
-        assert!(OWN_BEAT < BEAT_LATE && BEAT_LATE < Duration::from_secs(30));
+        // Due shortly before a marker, the read lets it go first.
+        own.marked_at = Some(now + OWN_READ_KEPT - Duration::from_secs(20));
+        assert_eq!(
+            own_due(&own, PresenceState::Online, later),
+            Some((now + OWN_READ_KEPT, Beat::Online))
+        );
+        own.marked_at = Some(later);
+        // Synapse forgets a device after 30 s.
+        assert!(OWN_BEAT + Duration::from_secs(2) < Duration::from_secs(30));
         // A state set by hand: no marker, a read every half minute.
         own.deferring = true;
         assert_eq!(
@@ -4301,7 +4536,7 @@ mod tests {
             Some((now + OWN_READ_UNSURE, Beat::Read))
         );
         // Idle on Synapse: a classic sync that says idle at once and every
-        // beat, no marker; a read every five minutes once idle was told.
+        // half minute; a read every fifteen minutes once idle was told.
         own.deferring = false;
         own.read_at = Some(later);
         assert_eq!(
@@ -4311,10 +4546,10 @@ mod tests {
         own.idle_told = Some(later);
         assert_eq!(
             own_due(&own, PresenceState::Unavailable, later),
-            Some((later + OWN_BEAT, Beat::Idle))
+            Some((later + IDLE_BEAT, Beat::Idle))
         );
         // Idle on Continuwuity: a read, and a change after it, at once,
-        // then every ten minutes, no marker.
+        // then every twenty-five minutes, no marker.
         own.teller = Some(Teller::Marker);
         own.idle_told = None;
         assert_eq!(
@@ -4361,18 +4596,6 @@ mod tests {
         ] {
             assert!(!set_by_hand(&state));
         }
-    }
-
-    #[test]
-    fn a_beat_that_came_late_may_have_lost_the_device() {
-        let now = Instant::now();
-        let mut own = Own::default();
-        assert!(!own.marked(now, 1_000_000));
-        assert!(!own.marked(now + OWN_BEAT, 1_020_000));
-        // Held up for long.
-        assert!(own.marked(now + OWN_BEAT * 3, 1_060_000));
-        // A computer that slept: the time that counts beats stood still.
-        assert!(own.marked(now + OWN_BEAT * 4, 9_000_000));
     }
 
     #[test]
@@ -4675,11 +4898,11 @@ mod tests {
             windows: 1,
             teller: Some(Teller::Change),
             read_at: Some(now),
-            marked_at: Some(now + k + Duration::from_secs(45)),
+            marked_at: Some(now + k + Duration::from_secs(58)),
             kept: true,
             ..Own::default()
         };
-        let beat = now + k + Duration::from_secs(65);
+        let beat = now + k + Duration::from_secs(58) + OWN_BEAT;
         let paused = Some(now + k + Duration::from_secs(300));
         let next = |own: &Own, wanted, paused| own_next(own, wanted, paused, now);
         // The read comes first, unless reads wait: then the marker
@@ -4692,7 +4915,7 @@ mod tests {
             own.kept = kept;
             assert_eq!(
                 next(&own, PresenceState::Online, paused),
-                Some((beat, Beat::Marker))
+                Some((beat, Beat::Online))
             );
         }
         // A pause over before the marker is due holds only the read.
@@ -4708,14 +4931,14 @@ mod tests {
         own.beats_after = Some(now + k + Duration::from_secs(90));
         assert_eq!(
             next(&own, PresenceState::Online, paused),
-            Some((now + k + Duration::from_secs(90), Beat::Marker))
+            Some((now + k + Duration::from_secs(90), Beat::Online))
         );
         own.beats_after = None;
         // Idle alike.
         own.idle_told = Some(now);
         assert_eq!(
             next(&own, PresenceState::Unavailable, paused),
-            Some((now + OWN_BEAT, Beat::Idle))
+            Some((now + IDLE_BEAT, Beat::Idle))
         );
         // A state set by hand is left alone, and the account is read before
         // anything is told of it.
@@ -4749,9 +4972,12 @@ mod tests {
             ..Default::default()
         };
         let now = Instant::now();
-        assert_eq!(schedule.next(now, own.view(true)), Next::Idle);
         assert_eq!(
-            schedule.next(now, own.view(false)),
+            schedule.next(now, own.view(true, Instant::now())),
+            Next::Idle
+        );
+        assert_eq!(
+            schedule.next(now, own.view(false, Instant::now())),
             Next::Check(user(1), Kind::Fill)
         );
     }
@@ -4768,15 +4994,18 @@ mod tests {
             failures: 5,
             ..Default::default()
         };
-        assert!(!own.view(false).hold);
+        assert!(!own.view(false, Instant::now()).hold);
         let now = Instant::now();
-        assert_eq!(schedule.next(now, own.view(false)), Next::Probe);
+        assert_eq!(
+            schedule.next(now, own.view(false, Instant::now())),
+            Next::Probe
+        );
         let done = Own {
             probe: Probe::Done,
             ..own
         };
         assert_eq!(
-            schedule.next(now, done.view(false)),
+            schedule.next(now, done.view(false, Instant::now())),
             Next::Check(user(1), Kind::Fill)
         );
     }
@@ -4794,9 +5023,9 @@ mod tests {
         };
         // No list probes it again, and nothing holds the checks; the first
         // change reads it back.
-        assert!(!own.view(false).probe);
+        assert!(!own.view(false, Instant::now()).probe);
         own.windows = 1;
-        assert!(!own.view(false).hold);
+        assert!(!own.view(false, Instant::now()).hold);
         assert!(own.probes_after(PresenceState::Online));
         assert!(!own.probes_after(PresenceState::Offline));
         // Read after telling online: the homeserver keeps nothing.
@@ -4900,7 +5129,7 @@ mod tests {
             if first.insert(user.clone()) {
                 assert_eq!(*kind, Kind::Fill, "{user} at {at:?}");
             } else {
-                assert_eq!(*kind, Kind::Recheck, "{user} again at {at:?}");
+                assert_ne!(*kind, Kind::Fill, "{user} again at {at:?}");
             }
         }
         assert!(sent.len() > users.len(), "{sent:?}");

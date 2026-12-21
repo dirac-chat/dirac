@@ -28192,6 +28192,7 @@ fn most_within(times: &[std::time::Instant], span: std::time::Duration) -> usize
 /// does not take with a 200 all the same (seen at 12 s apart).
 async fn presence_delays(
     ui: &mut Ui,
+    viewer: &str,
     row: u32,
     changer: &OtherClient,
     rounds: usize,
@@ -28220,6 +28221,8 @@ async fn presence_delays(
     let mut delays = Vec::new();
     for round in 0..rounds {
         let state = if round % 2 == 0 { "online" } else { "offline" };
+        // The viewer is at Dirac: nobody is asked about again otherwise.
+        ui.request::<p::PresenceInUse>(Some(viewer), Empty {}).await;
         let before = presence_of(ui.replica(row), &user);
         assert_ne!(before.as_deref(), Some(state), "shown before the change");
         let changed = std::time::Instant::now();
@@ -28327,10 +28330,18 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
 
     // Another client of the other account changes its presence, while no
     // Dirac window shows that account: a look at one person, as an open
-    // profile or direct message is, asks again every half minute, and no
-    // change takes longer than that to show.
+    // profile or direct message is, asks again half a minute after an
+    // answer that changed, and a minute after one that did not.
     {
-        let delays = presence_delays(&mut ui, row, &changer, 6, support::PATIENCE).await;
+        let delays = presence_delays(
+            &mut ui,
+            &viewer,
+            row,
+            &changer,
+            6,
+            std::time::Duration::from_secs(75),
+        )
+        .await;
         eprintln!(
             "MEASURE presence delay, a row in view of a room of 2: {:?} (median {:?})",
             delays,
@@ -28339,7 +28350,7 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
         assert!(
             delays
                 .iter()
-                .all(|d| *d <= std::time::Duration::from_secs(35)),
+                .all(|d| *d <= std::time::Duration::from_secs(65)),
             "{delays:?}"
         );
     }
@@ -28354,9 +28365,11 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     })
     .await;
     let opened = std::time::Instant::now();
-    // At the latest with the next check, half a minute after the last.
+    // At the latest with the next check, a minute or two after the last.
+    ui.request::<p::PresenceInUse>(Some(&viewer), Empty {})
+        .await;
     ui.until_within(
-        support::PATIENCE + std::time::Duration::from_secs(15),
+        support::PATIENCE + std::time::Duration::from_secs(105),
         "the other account online",
         |ui| (presence_of(ui.replica(row), &other).as_deref() == Some("online")).then_some(()),
     )
@@ -28377,7 +28390,10 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     // Dirac 1.9 was while it synced. Nothing tells the backend a window is
     // hidden; its subscription stays.
     let puts = || other_proxy.count("PUT /_matrix/client/v3/presence/");
-    let beats = || other_proxy.count("/read_markers");
+    let beats = || {
+        other_proxy.count("/read_markers")
+            + other_proxy.count_all(&["/v3/sync", "set_presence=online"])
+    };
     let (told_before, beats_before) = (puts(), beats());
     let own_before = other_proxy.count("/presence/");
     let other_local = other.trim_start_matches('@').split(':').next().unwrap();
@@ -28391,19 +28407,18 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     })
     .await;
     assert!(checked.elapsed() < std::time::Duration::from_secs(3));
-    // It was asked about every half minute all along, and no more often.
+    // It was asked about half a minute after it came online and a minute
+    // after that, and no more often.
     let checks = asked() - checks_before;
-    assert!((2..=3).contains(&checks), "{checks} checks in 70 s");
+    assert!((1..=2).contains(&checks), "{checks} checks in 70 s");
     // The account's status message is never changed: Tuwunel takes the
     // presence from the sync, and nothing is told; Continuwuity takes it
-    // from an empty read marker every two minutes; on Synapse a read marker
-    // every 20 s keeps the device online, and only one change was needed,
+    // from an empty read marker every few minutes; on Synapse a sync
+    // that says so every 27 s keeps the device online, and only one change was needed,
     // when the window first showed the account while it read as offline.
     // Hidden or not, as Dirac 1.9's sync, the account's own presence costs
     // a few requests a minute at most (master: twelve).
-    let own_requests = other_proxy.count("/read_markers") + other_proxy.count("/presence/")
-        - beats_before
-        - own_before;
+    let own_requests = beats() + other_proxy.count("/presence/") - beats_before - own_before;
     eprintln!("MEASURE the account's own presence: {own_requests} requests in 70 s");
     assert_eq!(puts(), told_before, "{:?}", other_proxy.lines("/presence/"));
     if tuwunel {
@@ -28415,7 +28430,7 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     } else {
         assert!(told_before <= 1, "{:?}", other_proxy.lines("/presence/"));
         assert!(
-            (3..=6).contains(&own_requests),
+            (2..=5).contains(&own_requests),
             "the beat: {:?}",
             other_proxy.lines("")
         );
@@ -28434,7 +28449,7 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
     })
     .await;
     if !tuwunel && !continuwuity {
-        // Synapse's beat, every 20 s (Continuwuity's is every two minutes).
+        // Synapse's beat, every 27 s (Continuwuity takes one in minutes).
         assert!(beats() > beats_closed, "{:?}", other_proxy.lines(""));
     }
     assert_eq!(puts(), told_before, "{:?}", other_proxy.lines("/presence/"));
@@ -28985,7 +29000,9 @@ async fn a_status_set_elsewhere_stays() {
         slow_reads.clone(),
     );
     let proxy = Proxy::start(&homeserver, move |seen| {
-        if seen.path.ends_with("/read_markers") && blocked.load(SeqCst) {
+        let beat = seen.path.ends_with("/read_markers")
+            || seen.path.ends_with("/v3/sync") && seen.query.contains("set_presence=online");
+        if beat && blocked.load(SeqCst) {
             Verdict::Answer(500, json!({ "errcode": "M_UNKNOWN", "error": "Try again" }))
         } else if !seen.path.contains("/presence/") {
             Verdict::Forward
@@ -29168,7 +29185,7 @@ async fn a_status_set_elsewhere_stays() {
 /// minimized) leaves it idle; input in a window takes it online at once, and
 /// it is idle again once there was none for the idle time (here 20 s, ten
 /// minutes in the apps). Idle costs no more than online: on Synapse a
-/// classic sync that asks for nothing every 20 s, on Continuwuity a read
+/// classic sync that asks for nothing every 30 s, on Continuwuity a read
 /// and a change every ten minutes, on Tuwunel nothing but its sync. Dirac
 /// quitting tells nothing: the homeserver takes the account offline.
 #[tokio::test(flavor = "multi_thread")]
@@ -29419,9 +29436,9 @@ async fn presence_follows_a_row_in_view_of_a_big_room() {
         presence_of(r, &user).map(|_| ())
     })
     .await;
-    // Twenty rows share six checks a minute.
-    let within = std::time::Duration::from_secs(7 * 60);
-    let delays = presence_delays(&mut ui, rows, &changer, 6, within).await;
+    // Twenty rows share two checks a minute.
+    let within = std::time::Duration::from_secs(20 * 60);
+    let delays = presence_delays(&mut ui, &viewer, rows, &changer, 6, within).await;
     let checks = proxy.times("GET /_matrix/client/v3/presence/");
     eprintln!(
         "MEASURE presence delay, one of 20 rows in view of a room of {}: {:?} (median {:?}); \
@@ -29433,7 +29450,7 @@ async fn presence_follows_a_row_in_view_of_a_big_room() {
         most_within(&checks, std::time::Duration::from_secs(1)),
     );
     assert!(
-        median(&delays) <= std::time::Duration::from_secs(5 * 60),
+        median(&delays) <= std::time::Duration::from_secs(12 * 60),
         "{delays:?}"
     );
     assert!(most_within(&checks, std::time::Duration::from_secs(1)) <= 12);
