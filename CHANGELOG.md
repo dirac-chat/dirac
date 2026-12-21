@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac asks less work of a busy homeserver. It asks for at most 100 messages of a room's history at a time, never reads the same room's history twice at once, and after a request that got no answer waits at least as long as that request took before it asks again. Scanning a long history in Recent Mentions can take a little longer, and stops after 10,000 messages; press the button again to go on from there.
 - Dirac fetches the full member list of a room by itself at most once an hour. Joins, leaves and name changes still show as they arrive; after a long time offline, the member list of a large room can miss some changes until then or until you open the list.
 - When your homeserver refused a request while Dirac started, Dirac no longer goes on asking it for your devices and encryption keys every few minutes for as long as it is open.
+- While your key backup is not set up on this device, or your account has no cross-signing identity yet, Dirac asks your homeserver about them less and less often, down to every 10 minutes, instead of every half minute or minute. It still asks at once when something that could change the answer arrives, or when you open your security settings.
 
 ## [v2.0.0-alpha.14] - 2026-12-21
 

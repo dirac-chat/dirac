@@ -3875,6 +3875,7 @@ impl Inner {
             dropped: eyeball::SharedObservable::new(None),
             served_own_keys: Default::default(),
             served_own_keys_answers: eyeball::SharedObservable::new(0),
+            key_looks: eyeball::SharedObservable::new(0),
             own_keys_tickets: Default::default(),
             known_provider: Default::default(),
             staged_reset_key: Default::default(),

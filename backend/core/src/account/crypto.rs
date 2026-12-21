@@ -549,10 +549,18 @@ pub(super) async fn identity_damage_task(active: Arc<Active>) {
         }
     };
     let mut invalid_since: Option<matrix_sdk::ruma::time::Instant> = None;
+    // While the SDK holds no identity of the account, the homeserver is
+    // asked again after `ASK_AGAIN`, then less and less often while its
+    // answer stays the same, and at once on whatever may change it.
+    let mut wakes = active.key_wakes().await;
+    let mut last: Option<Option<Served>> = None;
+    let mut slow = ASK_AGAIN;
+    let mut asked: matrix_sdk::ruma::time::Instant;
     loop {
         // Not while the identity is set up after a login, or reset here.
         let served = {
             let _resetting = active.resetting.lock().await;
+            asked = matrix_sdk::ruma::time::Instant::now();
             served_now(&active).await
         };
         active
@@ -585,6 +593,13 @@ pub(super) async fn identity_damage_task(active: Arc<Active>) {
             }
             Some(Served::Unknown) | None => Some(ASK_AGAIN_UNKNOWN),
         };
+        // Confirming a damaged identity keeps its own time.
+        let confirming = matches!(served, Some(Served::Invalid)) && !active.identity_damaged.get();
+        if last.is_some() {
+            slow = super::key_wakes::next_wait(slow, ASK_AGAIN, last == Some(served));
+        }
+        last = Some(served);
+        let wait = wait.map(|wait| if confirming { wait } else { wait.max(slow) });
         let again = async {
             match wait {
                 Some(wait) => sleep(wait).await,
@@ -598,6 +613,10 @@ pub(super) async fn identity_damage_task(active: Arc<Active>) {
                 }
             }
             () = again => {}
+            _ = wakes.stream.next() => {
+                slow = ASK_AGAIN;
+                super::key_wakes::not_before(Some(asked), ASK_AGAIN).await;
+            }
         }
     }
 }
@@ -646,6 +665,7 @@ impl Active {
     }
 
     pub(super) async fn recover(&self, params: RecoverParams) -> Result<()> {
+        self.looked_at_keys();
         // Under the lock a reset's commands hold, from the import on: a reset
         // is never finished for an identity this recovery puts in use.
         let _resetting = self.resetting.lock().await;

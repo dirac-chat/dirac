@@ -33,6 +33,7 @@ pub use notification_text::cut_text;
 mod fake;
 mod gaps;
 mod joined;
+mod key_wakes;
 mod ledger;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
@@ -357,6 +358,9 @@ pub(crate) struct Active {
     /// withdraws its verification, see `Active::own_device_verification()`.
     pub served_own_keys: std::sync::Mutex<devices::OwnKeysEvidence>,
     pub served_own_keys_answers: SharedObservable<u64>,
+    /// Counts the user's looks at the account's security and acts there,
+    /// see `Active::looked_at_keys`.
+    pub key_looks: SharedObservable<u64>,
     /// Numbers the account's own-key queries in the order they are sent,
     /// see `Active::ask_own_keys()`.
     pub own_keys_tickets: std::sync::atomic::AtomicU64,

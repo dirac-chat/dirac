@@ -534,6 +534,10 @@ pub(super) async fn auto_restore_task(active: Arc<Active>) {
     }
 }
 
+/// How soon the homeserver is asked again at first while the backup is
+/// awaited, see `backup_status_task`.
+const POLL_FIRST: Duration = Duration::from_secs(30);
+
 /// Follow the backup version even when no Devices view is open. A version
 /// check can wait for HTTP without holding up local changes in trust or recovery.
 pub(super) async fn backup_status_task(active: Arc<Active>) {
@@ -542,35 +546,64 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
     let recovery = encryption.recovery();
     let restoring = &active.restoring;
     let availability_changed = &restoring.availability_changed;
+    let wakes = active.key_wakes().await;
+    // While it waits for the backup to turn up, or a notice to go, the
+    // homeserver is asked again after `POLL_FIRST`, then less and less
+    // often while its answer stays the same, and at once on whatever may
+    // change it (`Active::key_wakes`).
     let versions = futures_util::stream::unfold(
         (
-            true,
+            None::<BackupAvailability>,
+            POLL_FIRST,
+            None::<matrix_sdk::ruma::time::Instant>,
             backups.state_stream(),
             recovery.state_stream(),
             restoring.recovery_error.subscribe(),
+            wakes.stream,
         ),
-        |(initial, mut states, mut recovery_states, mut errors)| {
+        |(last, mut wait, asked, mut states, mut recovery_states, mut errors, mut wakes)| {
             let backups = &backups;
             let recovery = &recovery;
             async move {
-                if !initial {
+                if last.is_some() {
                     let poll = restoring.recovery_error.get().is_some()
                         || (backups.state() != BackupState::Enabled
                             && recovery.state() == RecoveryState::Incomplete);
-                    tokio::select! {
-                        _ = states.next() => {},
-                        _ = recovery_states.next() => {},
-                        _ = errors.next() => {},
-                        () = availability_changed.notified() => {},
-                        () = sleep(Duration::from_secs(30)), if poll => {},
+                    let (polled, woke) = tokio::select! {
+                        _ = states.next() => (false, false),
+                        _ = recovery_states.next() => (false, false),
+                        _ = errors.next() => (false, false),
+                        _ = wakes.next() => (false, true),
+                        () = availability_changed.notified() => (false, false),
+                        () = sleep(wait), if poll => (true, false),
+                    };
+                    if !polled {
+                        wait = POLL_FIRST;
+                    }
+                    if woke {
+                        super::key_wakes::not_before(asked, POLL_FIRST).await;
                     }
                 }
+                let asked = Some(matrix_sdk::ruma::time::Instant::now());
                 let available = match backups.deletion_plan().await {
                     Ok(Some(backup)) => BackupAvailability::Present(backup),
                     Ok(None) => BackupAvailability::Absent,
                     Err(_) => BackupAvailability::Unknown,
                 };
-                Some((available, (false, states, recovery_states, errors)))
+                let same = last.as_ref() == Some(&available);
+                if last.is_some() {
+                    wait = super::key_wakes::next_wait(wait, POLL_FIRST, same);
+                }
+                let state = (
+                    Some(available.clone()),
+                    wait,
+                    asked,
+                    states,
+                    recovery_states,
+                    errors,
+                    wakes,
+                );
+                Some((available, state))
             }
         },
     );
@@ -634,6 +667,7 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
 
 impl Active {
     pub(super) async fn key_backup_stream(&self, emitter: &Emitter) -> Result<()> {
+        self.looked_at_keys();
         let backups = self.client.encryption().backups();
         // The upload task's state, starting with the current one.
         let uploads = backups
@@ -811,6 +845,7 @@ impl Active {
     }
 
     pub(super) async fn backup_info(&self) -> Result<BackupInfo> {
+        self.looked_at_keys();
         // A backup another client deleted or replaced is no longer shown as
         // this device's.
         let backups = self.client.encryption().backups();
