@@ -25,7 +25,8 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, LazyLock, Mutex as StdMutex, Weak},
+    sync::{Arc, LazyLock, Mutex as StdMutex},
+    time::Duration,
 };
 
 use dirac_protocol::{
@@ -43,7 +44,8 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     event_cache::RoomEventCacheUpdate,
     room::MessagesOptions,
-    ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId, serde::Raw},
+    ruma::{OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId, serde::Raw, time::Instant},
+    sleep::sleep,
 };
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -215,17 +217,24 @@ impl Active {
         let room = self.room(&params.room_id)?;
         // One look at a room's history at a time, whoever asks: a menu opened
         // again, the other tab of it, another window.
+        // A page at a time, and the next only after a pause as long as the
+        // last took, of at least `SCAN_PAUSE`: a slow homeserver is asked
+        // less often by itself.
         let lock = scan_lock(&self.user_id, room.room_id());
-        let _held = lock.lock().await;
+        let mut next = lock.lock().await;
+        if let Some(at) = *next {
+            sleep(at.saturating_duration_since(Instant::now())).await;
+        }
         let mut options = MessagesOptions::backward();
         options.from = params.from.clone();
         options.limit = params.limit.clamp(1, PAGE_LIMIT).into();
         options.request_config = Some(page_config(&self.client));
         let walk = Walk::of_history(&self.user_id, room.room_id()).await;
-        let messages = room
-            .messages(options)
-            .await
-            .context("loading the room's history")?;
+        let asked = Instant::now();
+        let messages = room.messages(options).await;
+        let now = Instant::now();
+        *next = Some(now + now.saturating_duration_since(asked).max(SCAN_PAUSE));
+        let messages = messages.context("loading the room's history")?;
         walk.finish();
         let names = self.mention_names(&room, params.names).await;
         // The whole page may be the first to say what was redacted, past
@@ -672,19 +681,32 @@ fn next_page(from: Option<&str>, end: Option<String>, stop: bool) -> Result<Opti
 /// An account and a room.
 type ScanKey = (OwnedUserId, OwnedRoomId);
 
-/// The lock that keeps looks at one room's history by one account apart.
-fn scan_lock(user_id: &UserId, room_id: &RoomId) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: LazyLock<StdMutex<HashMap<ScanKey, Weak<tokio::sync::Mutex<()>>>>> =
-        LazyLock::new(Default::default);
+/// The least pause between two pages of a Recent Mentions scan of a room.
+#[cfg(not(test))]
+const SCAN_PAUSE: Duration = Duration::from_millis(250);
+#[cfg(test)]
+const SCAN_PAUSE: Duration = Duration::from_millis(5);
+
+/// When the next look at a room's history may be asked for, held by the
+/// look under way.
+type ScanLock = Arc<tokio::sync::Mutex<Option<Instant>>>;
+
+/// The lock that keeps looks at one room's history by one account apart,
+/// and paced (`SCAN_PAUSE`).
+fn scan_lock(user_id: &UserId, room_id: &RoomId) -> ScanLock {
+    static LOCKS: LazyLock<StdMutex<HashMap<ScanKey, ScanLock>>> = LazyLock::new(Default::default);
     let mut locks = LOCKS.lock().unwrap();
-    locks.retain(|_, lock| lock.strong_count() > 0);
-    let key = (user_id.to_owned(), room_id.to_owned());
-    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
-        return lock;
-    }
-    let lock = Arc::new(tokio::sync::Mutex::new(()));
-    locks.insert(key, Arc::downgrade(&lock));
-    lock
+    // Those nobody holds or waits for and whose pause is over say nothing.
+    locks.retain(|_, lock| {
+        Arc::strong_count(lock) > 1
+            || lock
+                .try_lock()
+                .is_ok_and(|next| next.is_some_and(|next| next > Instant::now()))
+    });
+    locks
+        .entry((user_id.to_owned(), room_id.to_owned()))
+        .or_default()
+        .clone()
 }
 
 #[cfg(test)]

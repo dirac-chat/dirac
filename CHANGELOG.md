@@ -15,6 +15,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - While your key backup is not set up on this device, or your account has no cross-signing identity yet, Dirac asks your homeserver about them less and less often, down to every 10 minutes, instead of every half minute or minute. It still asks at once when something that could change the answer arrives, or when you open your security settings.
 - Dirac no longer asks a slow homeserver the same thing again while it may still be working on it. The first sync, which can take a large account's homeserver minutes, is waited for up to four minutes, and any sync that gets no answer is asked again less and less often. Before, the unfinished requests piled up on the homeserver and made it slower still.
 - A room's mention badge, unread count and dot no longer flicker on and off while Dirac is still working out whether something in it is unread. They change once the answer is settled, about a second later; what you read here still clears at once.
+- The search index fetches your rooms' history more gently. It asks your homeserver for one page at a time, whatever the number of accounts you have there, waits at least two seconds after each, and longer when the homeserver is slow to answer; when it gets no answer, it waits longer each time, up to ten minutes. Filling the index after a new sign-in can take longer on a busy homeserver; search finds what is indexed so far meanwhile.
 
 ## [v2.0.0-alpha.14] - 2026-12-21
 

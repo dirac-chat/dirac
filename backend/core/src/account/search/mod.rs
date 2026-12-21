@@ -19,6 +19,7 @@
 //! can hold the browser's file handle, and is sent the same requests.
 
 mod extract;
+mod pace;
 mod targets;
 
 use std::{
@@ -68,15 +69,11 @@ use crate::{conn::Emitter, error::Result, host::Host, util::raw_value};
 pub(crate) const FILE: &str = "search.sqlite3";
 /// The most events a page of history asks the homeserver for.
 const PAGE_LIMIT: u32 = 100;
-/// The pause between two pages of history, so that fetching history never
-/// crowds out the sync and the user's own requests.
 /// How long a page of history may take: one try, then the job's own
-/// back-off, so that one room's trouble does not hold up the others.
+/// back-off, so that one room's trouble does not hold up the others. The
+/// pause between two pages is the homeserver's (`pace`), so that fetching
+/// history never crowds out the sync and the user's own requests.
 const PAGE_DEADLINE: Duration = Duration::from_secs(60);
-#[cfg(not(test))]
-const PAGE_PAUSE: Duration = Duration::from_millis(250);
-#[cfg(test)]
-const PAGE_PAUSE: Duration = Duration::from_millis(5);
 /// The least time between two pages of a long read (`Job::is_long`): what
 /// syncs skipped in rooms not picked, back to when this device was made,
 /// at most 1,200 pages an hour, so that it never weighs on the homeserver
@@ -176,6 +173,11 @@ struct FetchFailure {
     /// itself (400), or handed out the same page again: asked for again
     /// as it is, it will most likely be refused again.
     refused: bool,
+    /// No answer came (none in time, or the connection dropped), or the
+    /// homeserver was not up to the request (502, 503, 504, 520 to 524):
+    /// it may still be at work on it, and is given longer and longer
+    /// pauses (`pace`).
+    unanswered: bool,
 }
 
 impl From<String> for FetchFailure {
@@ -185,8 +187,15 @@ impl From<String> for FetchFailure {
             wait_ms: None,
             limited: false,
             refused: false,
+            unanswered: false,
         }
     }
+}
+
+/// Whether a homeserver that answered `status` was not up to the request
+/// (see `FetchFailure::unanswered`).
+fn not_up_to_it(status: Option<u16>) -> bool {
+    matches!(status, Some(502 | 503 | 504 | 520..=524))
 }
 
 /// When a page the homeserver refused (`FetchFailure::refused`) is asked
@@ -2925,10 +2934,24 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
             walk = Some(started);
             (pause, refusals) = (RETRY_PAUSE, 0);
         }
+        // In turn with the history fetch, as it asks the same homeserver.
+        let server = active.client.homeserver().to_string();
+        if let Some(left) = held(&server, now_ms()) {
+            sleep(left).await;
+        }
+        let mut turn = pace::Turn::take(&server).await;
         let step = match &mut walk {
-            None => replay_page(active, &lost).await.map(Recovered::Done),
-            Some(walk) => walk_page(active, walk).await,
+            None => replay_page(active, &lost, &mut turn)
+                .await
+                .map(Recovered::Done),
+            Some(walk) => walk_page(active, walk, &mut turn).await,
         };
+        drop(turn);
+        hold_after(
+            &server,
+            now_ms(),
+            step.as_ref().err().and_then(Option::as_ref),
+        );
         match step {
             Ok(Recovered::Done(redacted)) => {
                 match targets
@@ -2964,7 +2987,6 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
                 {
                     tracing::debug!(%error, "could not keep where finding a lost page got to");
                 }
-                sleep(PAGE_PAUSE).await;
                 continue;
             }
             Err(failure) => {
@@ -3077,18 +3099,22 @@ fn through_history(walk: targets::Rescan) -> targets::Rescan {
 async fn replay_page(
     active: &Active,
     lost: &targets::LostPage,
+    turn: &mut pace::Turn,
 ) -> std::result::Result<Vec<String>, Option<FetchFailure>> {
     let room = joined_room(active, &lost.room_id)?;
     if let Some(path) = &lost.path {
-        let answer = get_listed(active, path, None).await?;
+        let answer = asked(turn, get_listed(active, path, None)).await?;
         return Ok(read_answer_targets(active, &room, path, &answer)
             .await
             .into_iter()
             .collect());
     }
-    let response = page_of(&active.client, room.room_id(), lost.token.clone())
-        .await
-        .map_err(Some)?;
+    let response = asked(turn, async {
+        page_of(&active.client, room.room_id(), lost.token.clone())
+            .await
+            .map_err(Some)
+    })
+    .await?;
     let (_, found) = page_targets(active, &room, &response.chunk).await;
     Ok(found.into_iter().collect())
 }
@@ -3098,11 +3124,12 @@ async fn replay_page(
 async fn walk_page(
     active: &Active,
     walk: &mut targets::Rescan,
+    turn: &mut pace::Turn,
 ) -> std::result::Result<Recovered, Option<FetchFailure>> {
     let room = joined_room(active, &walk.room_id)?;
     let (found, next, times) = match &walk.endpoint {
         Some(path) => {
-            let answer = get_listed(active, path, walk.from.as_deref()).await?;
+            let answer = asked(turn, get_listed(active, path, walk.from.as_deref())).await?;
             let next = ["end", "next_batch"]
                 .iter()
                 .find_map(|key| answer.get(*key).and_then(Value::as_str))
@@ -3118,9 +3145,12 @@ async fn walk_page(
             (found, next, times)
         }
         None => {
-            let response = page_of(&active.client, room.room_id(), walk.from.clone())
-                .await
-                .map_err(Some)?;
+            let response = asked(turn, async {
+                page_of(&active.client, room.room_id(), walk.from.clone())
+                    .await
+                    .map_err(Some)
+            })
+            .await?;
             let times = response
                 .chunk
                 .iter()
@@ -3160,6 +3190,20 @@ async fn walk_page(
     }
     walk.from = next;
     Ok(Recovered::More)
+}
+
+/// What `request` got from the homeserver, told to `turn`.
+async fn asked<T>(
+    turn: &mut pace::Turn,
+    request: impl std::future::Future<Output = std::result::Result<T, Option<FetchFailure>>>,
+) -> std::result::Result<T, Option<FetchFailure>> {
+    turn.asking();
+    let answer = request.await;
+    turn.came(match &answer {
+        Ok(_) => true,
+        Err(failure) => !failure.as_ref().is_some_and(|f| f.unanswered),
+    });
+    answer
 }
 
 /// The room `room_id` while the account is in it.
@@ -3214,13 +3258,15 @@ async fn get_listed(
     let answer = matrix_sdk::timeout::timeout(sent, PAGE_DEADLINE)
         .await
         .map_err(|_| {
-            Some(FetchFailure::from(
-                "The homeserver did not answer in time.".to_owned(),
-            ))
+            Some(FetchFailure {
+                unanswered: true,
+                ..FetchFailure::from("The homeserver did not answer in time.".to_owned())
+            })
         })?;
     answer.map_err(|error| {
         let status = error.matrix.as_ref().map(|m| m.status);
         Some(FetchFailure {
+            unanswered: error.code == ErrorCode::Network || not_up_to_it(status),
             limited: error
                 .matrix
                 .as_ref()
@@ -3666,14 +3712,14 @@ fn not_there(room: Option<&Room>) -> Option<String> {
 /// account of that homeserver here (`HOLDS`),
 /// rather than the SDK waiting it out behind the scenes. A connection that
 /// drops before the answer is not the homeserver's answer: the page is
-/// asked for again at once, on a new connection, a few times
-/// (`RESENDS`) before it counts as failed.
+/// asked for again at once, on a new connection, once (the first of
+/// `RESENDS`) before it counts as failed.
 async fn page_of(
     client: &matrix_sdk::Client,
     room_id: &matrix_sdk::ruma::RoomId,
     token: Option<String>,
 ) -> std::result::Result<get_message_events::v3::Response, FetchFailure> {
-    let mut resends = crate::error::RESENDS.iter();
+    let mut resends = crate::error::RESENDS.iter().take(1);
     loop {
         let mut request =
             get_message_events::v3::Request::new(room_id.to_owned(), Direction::Backward);
@@ -3685,9 +3731,10 @@ async fn page_of(
             .into_future();
         let error = match matrix_sdk::timeout::timeout(sent, PAGE_DEADLINE).await {
             Err(_) => {
-                return Err(FetchFailure::from(
-                    crate::error::NO_ANSWER_IN_TIME.to_owned(),
-                ));
+                return Err(FetchFailure {
+                    unanswered: true,
+                    ..FetchFailure::from(crate::error::NO_ANSWER_IN_TIME.to_owned())
+                });
             }
             Ok(Ok(page)) => return Ok(page),
             Ok(Err(error)) => error,
@@ -3699,8 +3746,12 @@ async fn page_of(
             matrix_sdk::sleep::sleep(*wait).await;
             continue;
         }
+        let dropped = crate::error::dropped(&error);
         let error = crate::error::IntoBackendError::into_backend_error(error);
         return Err(FetchFailure {
+            unanswered: dropped
+                || error.code == ErrorCode::Network
+                || not_up_to_it(error.matrix.as_ref().map(|m| m.status)),
             limited: error
                 .matrix
                 .as_ref()
@@ -4044,8 +4095,19 @@ async fn page_targets(
     (page, redacted)
 }
 
-/// Fetches one page of a job.
+/// Fetches one page of a job, in a turn of its own.
+#[cfg(test)]
 async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailure> {
+    let mut turn = pace::Turn::take(active.client.homeserver().as_str()).await;
+    fetch_in(active, job, &mut turn).await
+}
+
+/// Fetches one page of a job in `turn`.
+async fn fetch_in(
+    active: &Active,
+    job: &Job,
+    turn: &mut pace::Turn,
+) -> std::result::Result<(), FetchFailure> {
     let seen = active.search.seen();
     let (room_id, token, epoch) = match job {
         Job::Back {
@@ -4075,7 +4137,15 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
     let intent = targets.begin_fetch(room_id, token.as_deref()).await?;
     #[cfg(test)]
     active.search.fetch_step("asked").await;
-    let response = match page_of(&active.client, room.room_id(), token.clone()).await {
+    turn.asking();
+    let response = page_of(&active.client, room.room_id(), token.clone()).await;
+    turn.came(
+        response
+            .as_ref()
+            .err()
+            .is_none_or(|failure| !failure.unanswered),
+    );
+    let response = match response {
         Ok(response) => response,
         Err(failure) => {
             targets.finish_fetch(intent, room_id, Vec::new()).await?;
@@ -4264,6 +4334,14 @@ async fn history(active: Arc<Active>) {
             sleep(left).await;
             continue;
         }
+        // One page asked of the homeserver at a time, by every account and
+        // every fetch of this process, at its pace (`pace`). The job is
+        // chosen once the turn is there, so that it is the latest; a turn
+        // that asks nothing changes nothing.
+        let mut turn = pace::Turn::take(&server).await;
+        if !(*enabled.borrow() && *settled.borrow()) || held(&server, now_ms()).is_some() {
+            continue;
+        }
         let now = now_ms();
         let job = match search.run(Op::NextJob { now }).await {
             Ok(Reply::Job(job)) => job,
@@ -4279,6 +4357,7 @@ async fn history(active: Arc<Active>) {
             let left =
                 LONG_PAUSE.saturating_sub(Duration::from_millis(now_ms().saturating_sub(at)));
             if !left.is_zero() {
+                drop(turn);
                 tokio::select! {
                     _ = search.wake.notified() => {}
                     _ = sleep(left) => {}
@@ -4290,6 +4369,7 @@ async fn history(active: Arc<Active>) {
             last_long = Some(now_ms());
         }
         let Some(job) = job else {
+            drop(turn);
             let idle = match soonest.take() {
                 Some(at) if at > now => {
                     soonest = Some(at);
@@ -4306,7 +4386,8 @@ async fn history(active: Arc<Active>) {
         let room_id = match &job {
             Job::Back { room_id, .. } | Job::Gap { room_id, .. } => room_id.clone(),
         };
-        let fetched = fetch(&active, &job).await;
+        let fetched = fetch_in(&active, &job, &mut turn).await;
+        drop(turn);
         hold_after(&server, now_ms(), fetched.as_ref().err());
         match fetched {
             Ok(()) => {
@@ -4349,7 +4430,6 @@ async fn history(active: Arc<Active>) {
                 }
             }
         }
-        sleep(PAGE_PAUSE).await;
     }
 }
 
@@ -5338,10 +5418,8 @@ mod tests {
         let Err(failure) = failure else {
             panic!("a page came");
         };
-        assert_eq!(
-            asked.load(Ordering::SeqCst),
-            crate::error::RESENDS.len() + 1
-        );
+        // Asked again once, at once, on a new connection.
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
         assert_eq!(failure.message, crate::error::CONNECTION_LOST);
         assert!(!failure.limited && !failure.refused);
     }
@@ -9650,6 +9728,7 @@ mod tests {
             wait_ms,
             limited: true,
             refused: false,
+            unanswered: false,
         };
         let mut hold = Hold::default();
         assert_eq!(hold.left(1_000), None);
