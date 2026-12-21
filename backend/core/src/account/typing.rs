@@ -1,17 +1,11 @@
 //! The user's own typing notices.
 //!
-//! A start goes through the SDK's `Room::typing_notice`, which sends one only
-//! when its last one is more than 3 seconds old and announces 4 seconds each
-//! time. The web client asks for a renewal every 3.5 seconds while the user
-//! types, which that rule always lets through, so the two never disagree.
-//!
-//! A stop goes out here directly. The SDK drops a stop once its notice is
-//! more than 4 seconds old, but a homeserver may show the user typing for
-//! longer than it was asked to (Continuwuity and Tuwunel keep a notice at
-//! least 15 seconds). The SDK's own stop is asked for right after, so that
-//! the SDK forgets its start and lets the next one through at once. When its
-//! start is under 4 seconds old the SDK sends that stop too, so the homeserver
-//! then gets it twice.
+//! A start announces [`SHOWN_FOR`]. The web client asks for a renewal every
+//! 3.5 seconds while the user types; one goes to the homeserver only when the
+//! last start is [`RENEW_AFTER`] old, as each is a request, and wakes the
+//! syncs of everyone in the room. Notices go out here rather than through the
+//! SDK's `Room::typing_notice`, which announces 4 seconds at a time and drops
+//! a stop once its notice is older than that.
 //!
 //! The user stops typing when the web client says so (a message sent, the
 //! composer emptied) or when no renewal came for 5 seconds. A room's notices
@@ -34,7 +28,8 @@ use matrix_sdk::{
     Room,
     ruma::{
         OwnedRoomId, RoomId,
-        api::client::typing::create_typing_event::v3::{Request, Typing},
+        api::client::typing::create_typing_event::v3::{Request, Typing, TypingInfo},
+        time::Instant,
     },
     sleep::sleep,
 };
@@ -45,6 +40,14 @@ use crate::error::{Context, Result};
 /// How long after the last start the user is said to have stopped typing.
 /// v1.9.3 waited as long.
 const STOP_AFTER: Duration = Duration::from_secs(5);
+
+/// How long the homeserver is asked to show the user typing after a start. A
+/// stop ends it sooner; this is for a stop that never arrives.
+const SHOWN_FOR: Duration = Duration::from_secs(20);
+
+/// How old the last start must be for a renewal to go out: the one after it
+/// comes at most 3.5 seconds later, still well within [`SHOWN_FOR`].
+const RENEW_AFTER: Duration = Duration::from_secs(14);
 
 /// When a stop that failed is tried again, after the first try.
 const RETRY_STOP_AFTER: [Duration; 3] = [
@@ -107,26 +110,23 @@ impl OwnTyping {
     }
 }
 
-/// Sends a start through the SDK, or a stop past it (see the module).
+/// Sends a start or a stop.
 async fn send(room: Room, typing: bool) -> Result<()> {
-    if typing {
-        return room
-            .typing_notice(true)
-            .await
-            .context("sending the typing notice");
-    }
+    let (state, context) = if typing {
+        (
+            Typing::Yes(TypingInfo::new(SHOWN_FOR)),
+            "sending the typing notice",
+        )
+    } else {
+        (Typing::No, "ending the typing notice")
+    };
     let request = Request::new(
         room.own_user_id().to_owned(),
         room.room_id().to_owned(),
-        Typing::No,
+        state,
     );
-    room.client()
-        .send(request)
-        .await
-        .context("ending the typing notice")?;
-    room.typing_notice(false)
-        .await
-        .context("ending the typing notice")
+    room.client().send(request).await.context(context)?;
+    Ok(())
 }
 
 /// Tries a stop that failed again after each of `delays`, until it is sent
@@ -154,9 +154,18 @@ struct Notices {
     asked: AtomicU64,
     /// The number of the latest start asked for.
     last_start: AtomicU64,
-    /// Held while a notice goes out. True while a start went out and no stop
-    /// after it.
-    shown: tokio::sync::Mutex<bool>,
+    /// Held while a notice goes out.
+    shown: tokio::sync::Mutex<Shown>,
+}
+
+/// What the homeserver was last told.
+#[derive(Default)]
+struct Shown {
+    /// A start went out and no stop after it.
+    typing: bool,
+    /// When the last start went out, while the homeserver surely shows it:
+    /// not once a stop was tried, which may have arrived unanswered.
+    started: Option<Instant>,
 }
 
 impl Notices {
@@ -174,7 +183,8 @@ impl Notices {
     }
 
     /// Sends the start numbered `asked`, unless something was asked for
-    /// since: a newer start does its work, and a newer stop would end it.
+    /// since (a newer start does its work, and a newer stop would end it), or
+    /// the last one is still young.
     async fn start<F, S>(&self, asked: u64, send: F) -> Result<()>
     where
         F: FnOnce(bool) -> S,
@@ -184,8 +194,18 @@ impl Notices {
         if self.latest() != asked {
             return Ok(());
         }
+        let now = Instant::now();
+        if shown
+            .started
+            .is_some_and(|at| now.saturating_duration_since(at) < RENEW_AFTER)
+        {
+            return Ok(());
+        }
         send(true).await?;
-        *shown = true;
+        *shown = Shown {
+            typing: true,
+            started: Some(now),
+        };
         Ok(())
     }
 
@@ -198,11 +218,12 @@ impl Notices {
         S: Future<Output = Result<()>>,
     {
         let mut shown = self.shown.lock().await;
-        if !*shown || self.last_start.load(Ordering::SeqCst) > since {
+        if !shown.typing || self.last_start.load(Ordering::SeqCst) > since {
             return Ok(());
         }
+        shown.started = None;
         send(false).await?;
-        *shown = false;
+        shown.typing = false;
         Ok(())
     }
 }
@@ -252,9 +273,31 @@ mod tests {
         notices.start(second, &send).await.unwrap();
         // The first start's stop comes due while the second is shown.
         notices.stop(first, &send).await.unwrap();
-        assert_eq!(*sent.lock().unwrap(), [true, true]);
+        assert_eq!(*sent.lock().unwrap(), [true]);
         notices.stop(second, &send).await.unwrap();
-        assert_eq!(*sent.lock().unwrap(), [true, true, false]);
+        assert_eq!(*sent.lock().unwrap(), [true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_renewal_goes_out_only_once_the_last_start_is_old() {
+        let notices = Notices::default();
+        let (sent, send) = sent();
+        for _ in 0..3 {
+            let start = notices.ask(true);
+            notices.start(start, &send).await.unwrap();
+        }
+        assert_eq!(*sent.lock().unwrap(), [true]);
+        let old = Instant::now().checked_sub(RENEW_AFTER).unwrap();
+        notices.shown.lock().await.started = Some(old);
+        let start = notices.ask(true);
+        notices.start(start, &send).await.unwrap();
+        assert_eq!(*sent.lock().unwrap(), [true, true]);
+        // Typing again after a stop is told at once.
+        let stop = notices.ask(false);
+        notices.stop(stop, &send).await.unwrap();
+        let start = notices.ask(true);
+        notices.start(start, &send).await.unwrap();
+        assert_eq!(*sent.lock().unwrap(), [true, true, false, true]);
     }
 
     #[tokio::test]
@@ -298,7 +341,7 @@ mod tests {
         let start = notices.ask(true);
         notices.start(start, &send).await.unwrap();
         notices.stop(stop, &send).await.unwrap();
-        assert_eq!(*sent.lock().unwrap(), [true, true]);
+        assert_eq!(*sent.lock().unwrap(), [true]);
     }
 
     #[tokio::test]
