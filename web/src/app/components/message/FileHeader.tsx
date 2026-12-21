@@ -55,7 +55,7 @@ export type FileHeaderProps = {
 };
 export const FileHeader = as<'div', FileHeaderProps>(({ body, mimeType, after, ...props }, ref) => (
   <Box alignItems="Center" gap="200" grow="Yes" {...props} ref={ref}>
-    <Box shrink="No">
+    <Box data-copy="skip" shrink="No">
       <Badge style={badgeStyles} variant="Secondary" radii="Pill">
         <Text size="O400" truncate>
           {mimeTypeToExt(mimeType)}

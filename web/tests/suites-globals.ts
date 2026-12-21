@@ -72,6 +72,8 @@ declare global {
     calledFrames: boolean[];
     contextHits: (string | null)[];
     copies: any;
+    copied: any;
+    composerCopy: any;
     deletionWaits: any;
     done: any;
     /**

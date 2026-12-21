@@ -114,6 +114,7 @@ export const EmbeddedReply = as<'div', EmbeddedReplyProps>(
           <ThreadIndicator as="button" data-event-id={threadRootId} onClick={onClick} />
         )}
         <ReplyLayout
+          data-copy="reply"
           as="button"
           userColor={usernameColor}
           username={

@@ -57,6 +57,8 @@ export const MessageOptionsBase = style([
     top: toRem(-30),
     right: 0,
     zIndex: 1,
+    userSelect: 'none',
+    WebkitUserSelect: 'none',
     // Mounted lazily (see Message.tsx's `everInteracted`) and then kept
     // mounted for the row's lifetime; from
     // then on CSS alone drives show/hide so an ordinary pointerenter/leave

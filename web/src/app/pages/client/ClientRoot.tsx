@@ -81,6 +81,7 @@ import {
   unresolvedDeletion,
 } from '../../features/settings/account/DeletionNotKnown';
 import { clearCacheAndReload } from '../../utils/clearCache';
+import { listenForChatLogCopies } from '../../utils/copyChatLog';
 import { forgetAccountMessages, openMessageCache } from '../../plugins/message-cache';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
@@ -88,10 +89,7 @@ import { getHomePath, getLoginPath } from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
 import { useSetting, useTimeZone } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
-import {
-  onShellNotificationClick,
-  setShellNotificationSettings,
-} from '../../utils/desktop';
+import { onShellNotificationClick, setShellNotificationSettings } from '../../utils/desktop';
 import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
 import { clearSsoHistory } from '../auth/authHistory';
 import { isModalHistoryEntry } from '../../hooks/useModalHistoryClose';
@@ -984,6 +982,7 @@ export function ClientRoot({ children }: ClientRootProps) {
   // A tap on one of the Android app's notifications opens its account there.
   useAndroidNotificationTaps(accountsStatus === 'ready' && active !== undefined, active?.account);
   useSwitchForTests();
+  useEffect(listenForChatLogCopies, []);
   // An account removed in another tab leaves this tab's list: what this tab
   // kept for it goes too.
   const listed = useRef<Set<string>>(new Set());

@@ -1064,6 +1064,7 @@ export const Message = as<'div', MessageProps>(
 
     const headerJSX = !collapse && (
       <Box
+        data-copy="skip"
         gap="300"
         direction={messageLayout === MessageLayout.Compact ? 'RowReverse' : 'Row'}
         justifyContent="SpaceBetween"
@@ -1074,6 +1075,7 @@ export const Message = as<'div', MessageProps>(
           <Username
             as="button"
             style={{ color: usernameColor }}
+            data-copy="name"
             data-user-id={senderId}
             onContextMenu={onUserClick}
             onClick={onUsernameClick}
@@ -1106,7 +1108,7 @@ export const Message = as<'div', MessageProps>(
     );
 
     const avatarJSX = !collapse && messageLayout !== MessageLayout.Compact && (
-      <AvatarBase>
+      <AvatarBase data-copy="skip">
         <Avatar
           className={css.MessageAvatar}
           as="button"
@@ -1158,15 +1160,17 @@ export const Message = as<'div', MessageProps>(
             children
           )}
         </div>
-        {(unsent || failedToSend) && !hideSendState && (
-          <MessageSendStatus roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
-        )}
-        {item.keyForwarder && <MessageKeyForwarder forwarder={item.keyForwarder} />}
-        {isUploading(item) && !hideSendState && (
-          <MessageUploading roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
-        )}
-        {reactions}
-        {threadSummary}
+        <div data-copy="skip" style={{ display: 'contents' }}>
+          {(unsent || failedToSend) && !hideSendState && (
+            <MessageSendStatus roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
+          )}
+          {item.keyForwarder && <MessageKeyForwarder forwarder={item.keyForwarder} />}
+          {isUploading(item) && !hideSendState && (
+            <MessageUploading roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
+          )}
+          {reactions}
+          {threadSummary}
+        </div>
       </Box>
     );
 
@@ -1265,6 +1269,7 @@ export const Message = as<'div', MessageProps>(
         />
         {!edit && (everInteracted || !!menuAnchor || !!emojiBoardAnchor) && (
           <div
+            data-copy="skip"
             className={classNames(css.MessageOptionsBase, {
               [css.MessageOptionsBaseActive]: !!menuAnchor || !!emojiBoardAnchor,
             })}
@@ -1704,7 +1709,11 @@ export const Event = as<'div', EventProps>(
         ref={ref}
       >
         {(hover || !!menuAnchor) && (
-          <div className={css.MessageOptionsBase} hidden={menuOpenedByTouchRef.current}>
+          <div
+            data-copy="skip"
+            className={css.MessageOptionsBase}
+            hidden={menuOpenedByTouchRef.current}
+          >
             <Menu className={css.MessageOptionsBar} variant="SurfaceVariant">
               <Box gap="100">
                 <PopOut

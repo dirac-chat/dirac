@@ -321,7 +321,7 @@ export function CodeBlock({ children, content }: { children: ChildNode[]; conten
 
   return (
     <Text size="T300" as="pre" className={css.CodeBlock}>
-      <Header variant="Surface" size="400" className={css.CodeBlockHeader}>
+      <Header data-copy="skip" variant="Surface" size="400" className={css.CodeBlockHeader}>
         <Box grow="Yes">
           <Text size="L400" truncate>
             {customLabel ?? language ?? 'Code'}

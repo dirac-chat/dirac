@@ -70,6 +70,7 @@ const SUITES = {
   'call-share': { prefix: 'CALL_SHARE', html: ['tests/call-share.html'] },
   'emoji-usage': { prefix: 'EMOJI', html: ['tests/emoji-usage.html'] },
   'login-switch': { prefix: 'LOGIN', html: ['tests/login-switch.html'] },
+  'copy-chat-log': { prefix: 'COPY_LOG', html: ['tests/copy-chat-log.html'] },
 };
 
 /**

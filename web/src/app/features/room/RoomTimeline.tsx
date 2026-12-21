@@ -864,6 +864,7 @@ function TimelineRowInner({
         messageLayout={ctx.messageLayout}
         time={
           <Time
+            data-copy="skip"
             ts={item.ts}
             compact={ctx.messageLayout === MessageLayout.Compact}
             hour24Clock={ctx.hour24Clock}

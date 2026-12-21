@@ -191,6 +191,7 @@ function CompactedImageTile({
       )}
       {item.reactions.length > 0 && (
         <Reactions
+          data-copy="skip"
           className={css.TileReactions}
           roomId={roomId}
           item={item}
@@ -198,7 +199,7 @@ function CompactedImageTile({
           onReactionToggle={onReactionToggle}
         />
       )}
-      <div className={css.TileOptions}>
+      <div data-copy="skip" className={css.TileOptions}>
         <PopOut
           anchor={menuAnchor}
           position="Bottom"

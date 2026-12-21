@@ -21,6 +21,8 @@ export const Reaction = style([
     backgroundColor: Container,
     border: `${config.borderWidth.B300} solid ${ContainerLine}`,
     borderRadius: config.radii.R300,
+    userSelect: 'none',
+    WebkitUserSelect: 'none',
 
     selectors: {
       'button&': {
