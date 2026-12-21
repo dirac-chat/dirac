@@ -361,8 +361,12 @@ const pressSystemButton = async (label, { timeout, press = true }) => {
     const bounds = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
     if (!bounds) return false;
     const [x1, y1, x2, y2] = bounds.slice(1).map(Number);
-    await phone.shell(`input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
-    return true;
+    const at = [(x1 + x2) / 2, (y1 + y2) / 2].map(Math.round);
+    const since = (await phone.shell("date '+%m-%d %H:%M:%S.000'")).toString().trim();
+    await phone.shell(`input tap ${at.join(' ')}`);
+    // A tap while the window is still coming in meets nothing; Android's log says so.
+    const log = await phone.shell(`logcat -d -T '${since}' -s InputDispatcher`);
+    return !log.toString().includes(`No new touched window at (${at[0]}.0, ${at[1]}.0)`);
   };
   // A dump can hang for good (uiautomator waits for the screen to settle):
   // each adb call gets what is left of the time, and fails the step after.
