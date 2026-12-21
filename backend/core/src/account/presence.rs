@@ -125,7 +125,7 @@ use tokio::sync::{Notify, broadcast};
 
 use matrix_sdk_ui::sync_service::State as SyncState;
 
-use super::Active;
+use super::{Active, room::MembersFor};
 use crate::conn::Emitter;
 
 /// How many checks may be sent in a second, of every kind: users never
@@ -1979,18 +1979,14 @@ async fn roster(room: &Room, presence: &Presence) -> Vec<OwnedUserId> {
     recent
 }
 
-/// Loads the room's member list if it is marked missing, through the same
-/// shared request as the member list, then reads the presence roster.
-async fn sync_roster(room: &Room, presence: &Presence) -> Vec<OwnedUserId> {
-    if !room.are_members_synced()
-        && let Err(error) = room.sync_members().await
-    {
-        tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
-    }
-    roster(room, presence).await
-}
-
 impl Active {
+    /// Loads the room's member list if it is not all here and was not
+    /// fetched lately, then reads the presence roster.
+    async fn sync_roster(&self, room: &Room, why: MembersFor) -> Vec<OwnedUserId> {
+        self.fetch_members(room, why).await;
+        roster(room, &self.presence).await
+    }
+
     pub(super) async fn presence_stream(
         &self,
         params: PresenceParams,
@@ -2014,7 +2010,8 @@ impl Active {
         let mut updates = room.as_ref().map(|room| room.subscribe_to_updates());
 
         let members = match &room {
-            Some(room) => sync_roster(room, presence).await,
+            // Asked for by the member list the user has open.
+            Some(room) => self.sync_roster(room, MembersFor::Opened).await,
             None => Vec::new(),
         };
         let mut wanted: HashSet<OwnedUserId> = shown.iter().chain(&members).cloned().collect();
@@ -2111,7 +2108,7 @@ impl Active {
                     let Some(room) = &room else { continue };
                     roster_behind = false;
                     roster_read = Instant::now();
-                    let members = sync_roster(room, presence).await;
+                    let members = self.sync_roster(room, MembersFor::ItsOwn).await;
                     wanted = shown.iter().chain(&members).cloned().collect();
                     demand.set_roster(members);
                     snap_known(emitter, presence, &wanted);

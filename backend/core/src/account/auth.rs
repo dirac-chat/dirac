@@ -3938,6 +3938,7 @@ impl Inner {
             #[cfg(test)]
             deletion_look_done: watch::channel(false).0,
             opening: Default::default(),
+            member_fetches: Default::default(),
             tasks: Default::default(),
         });
 

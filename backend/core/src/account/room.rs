@@ -2,7 +2,11 @@
 //! the commands that act on a room. Also `typingRooms`, the typing in every
 //! room.
 
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use dirac_protocol::{
     BackendError, ErrorCode, Json, KeyedOp, MatrixErrorInfo, RawRequestParams,
@@ -33,6 +37,7 @@ use matrix_sdk::{
         },
         room_version_rules::RoomVersionRules,
         serde::Raw,
+        time::Instant,
     },
     sleep::sleep,
     sync::RoomUpdate,
@@ -166,6 +171,71 @@ async fn members_behind(room: &Room, events: &[TimelineEvent]) -> bool {
         }
     }
     false
+}
+
+/// How often a room's whole member list is fetched at most without the user
+/// opening it: what a homeserver does for it grows with the room.
+const MEMBERS_BY_ITSELF: Duration = Duration::from_secs(60 * 60);
+/// How often at most when the user opens the list and it is not all here.
+const MEMBERS_OPENED: Duration = Duration::from_secs(5 * 60);
+/// How long at least after a fetch that failed.
+const MEMBERS_FAILED: Duration = Duration::from_secs(60);
+
+/// Why a room's whole member list is fetched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MembersFor {
+    /// The user opened it.
+    Opened,
+    /// What is stored is not all, or fell behind.
+    ItsOwn,
+}
+
+/// The last fetch of a room's whole member list.
+#[derive(Clone, Copy, Debug)]
+struct MembersFetched {
+    at: Instant,
+    /// How long it ran, if it failed.
+    failed: Option<Duration>,
+}
+
+impl MembersFetched {
+    fn next(&self, why: MembersFor) -> Instant {
+        self.at
+            + match (self.failed, why) {
+                (Some(ran), _) => ran.max(MEMBERS_FAILED),
+                (None, MembersFor::Opened) => MEMBERS_OPENED,
+                (None, MembersFor::ItsOwn) => MEMBERS_BY_ITSELF,
+            }
+    }
+}
+
+/// A room, and whom its list was fetched for where that was one member.
+type MembersKey = (OwnedRoomId, Option<OwnedUserId>);
+
+/// The fetches of whole member lists in this run.
+pub(crate) struct MemberFetches {
+    last: Mutex<HashMap<MembersKey, Arc<tokio::sync::Mutex<Option<MembersFetched>>>>>,
+    /// The rooms whose list just came.
+    came: tokio::sync::broadcast::Sender<OwnedRoomId>,
+}
+
+impl MemberFetches {
+    /// The account joined the room anew: its list may be fetched at once.
+    pub(super) fn joined_anew(&self, room_id: &RoomId) {
+        self.last
+            .lock()
+            .unwrap()
+            .retain(|(room, _), _| room != room_id);
+    }
+}
+
+impl Default for MemberFetches {
+    fn default() -> Self {
+        Self {
+            last: Default::default(),
+            came: tokio::sync::broadcast::channel(16).0,
+        }
+    }
 }
 
 /// What a member event says, as the member list shows it.
@@ -572,9 +642,81 @@ impl Active {
         }
     }
 
+    /// Fetches the room's whole member list if it is not all here and was not
+    /// fetched lately (`MEMBERS_BY_ITSELF`, `MEMBERS_OPENED`). True once it
+    /// is all here.
+    ///
+    /// What sends an encrypted message still loads the list on its own where
+    /// it needs it to share the message's key (the SDK's part).
+    pub(super) async fn fetch_members(&self, room: &Room, why: MembersFor) -> bool {
+        if room.are_members_synced() {
+            return true;
+        }
+        self.fetch_members_now(room, None, why, false).await
+    }
+
+    /// Fetches the room's whole member list although it may count as all
+    /// here, for `user`, whom it lacks. As rarely as `fetch_members`.
+    pub(super) async fn fetch_members_lacking(&self, room: &Room, user: &UserId) {
+        // The account itself is one of the reasons any room has.
+        let user = (user != self.user_id).then(|| user.to_owned());
+        self.fetch_members_now(room, user, MembersFor::ItsOwn, true)
+            .await;
+    }
+
+    async fn fetch_members_now(
+        &self,
+        room: &Room,
+        user: Option<OwnedUserId>,
+        why: MembersFor,
+        lacking: bool,
+    ) -> bool {
+        let last = self
+            .member_fetches
+            .last
+            .lock()
+            .unwrap()
+            .entry((room.room_id().to_owned(), user))
+            .or_default()
+            .clone();
+        // One under way is waited for, and is this one's too.
+        let mut last = last.lock().await;
+        if !lacking && room.are_members_synced() {
+            return true;
+        }
+        let started = Instant::now();
+        if last.is_some_and(|last| last.next(why) > started) {
+            return room.are_members_synced();
+        }
+        // Until it answers: also where it is given up on the way.
+        *last = Some(MembersFetched {
+            at: started,
+            failed: Some(Duration::ZERO),
+        });
+        if lacking {
+            room.mark_members_missing();
+        }
+        let fetched = room.sync_members().await;
+        let at = Instant::now();
+        let failed = fetched
+            .is_err()
+            .then(|| at.saturating_duration_since(started));
+        *last = Some(MembersFetched { at, failed });
+        match fetched {
+            Ok(_) => {
+                let _ = self.member_fetches.came.send(room.room_id().to_owned());
+            }
+            Err(error) => {
+                tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
+            }
+        }
+        room.are_members_synced()
+    }
+
     pub(super) async fn members_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
         let room = self.room(&params.room_id)?;
         let mut updates = room.subscribe_to_updates();
+        let mut came = self.member_fetches.came.subscribe();
         let mut differ = KeyedDiffer::new();
 
         let load = |room: Room| async move {
@@ -620,9 +762,7 @@ impl Active {
             // stored, and the members' devices asked for (see
             // `Active::note_opening`); not while the list is shown.
             let opening = self.note_opening(room.room_id());
-            if let Err(error) = room.sync_members().await {
-                tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
-            }
+            self.fetch_members(&room, MembersFor::ItsOwn).await;
             self.learn_member_devices(&room);
             drop(opening);
             send(&mut differ, &mut complete, load(room.clone()).await?);
@@ -634,24 +774,29 @@ impl Active {
             // The stored list falls behind in two ways: a sync with a gap
             // marks it incomplete, and some homeservers show a membership
             // change in the timeline without sending the state that goes
-            // with it. Either way the list is fetched again.
-            let behind = match updates.recv().await {
-                Ok(RoomUpdate::Joined { updates, .. }) => {
+            // with it. Either way the list is fetched again, but rarely
+            // (`MEMBERS_BY_ITSELF`): what the sync brings of the members is
+            // shown meanwhile. Marked missing it stays, so that nothing that
+            // must know every member goes by it.
+            let update = tokio::select! {
+                update = updates.recv() => Some(update),
+                came = came.recv() => match came {
+                    Ok(room_id) if room_id != room.room_id() => continue,
+                    _ => None,
+                },
+            };
+            let behind = match update {
+                Some(Ok(RoomUpdate::Joined { updates, .. })) => {
                     members_behind(&room, &updates.timeline.events).await
                 }
-                Ok(_) | Err(RecvError::Lagged(_)) => false,
-                Err(RecvError::Closed) => return Ok(()),
+                None | Some(Ok(_) | Err(RecvError::Lagged(_))) => false,
+                Some(Err(RecvError::Closed)) => return Ok(()),
             };
             if behind {
                 room.mark_members_missing();
             }
-            if !room.are_members_synced() {
-                match room.sync_members().await {
-                    Ok(_) => self.learn_member_devices(&room),
-                    Err(error) => {
-                        tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
-                    }
-                }
+            if !room.are_members_synced() && self.fetch_members(&room, MembersFor::ItsOwn).await {
+                self.learn_member_devices(&room);
             }
             send(&mut differ, &mut complete, load(room.clone()).await?);
         }

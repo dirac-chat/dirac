@@ -570,6 +570,7 @@ impl Active {
                     self.prefetch_left(room_id).await;
                 }
                 if after == RoomState::Joined {
+                    self.member_fetches.joined_anew(room_id);
                     self.ensure_own_membership(room).await;
                     self.resend_after_restore(room).await;
                     // Made where no sync told of it, nor of what came then.
@@ -1118,10 +1119,7 @@ impl Active {
         if joined_known(room, user).await {
             return;
         }
-        room.mark_members_missing();
-        if let Err(error) = room.sync_members().await {
-            tracing::debug!(room = %room.room_id(), %error, "could not fetch the member list");
-        }
+        self.fetch_members_lacking(room, user).await;
     }
 }
 

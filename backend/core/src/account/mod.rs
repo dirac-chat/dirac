@@ -445,6 +445,8 @@ pub(crate) struct Active {
     pub background_now: watch::Receiver<bool>,
     /// The rooms opening now, see `Active::note_opening`.
     pub opening: Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
+    /// The fetches of rooms' whole member lists, see `Active::fetch_members`.
+    pub member_fetches: room::MemberFetches,
     /// When the user last wrote or sent, in milliseconds since the epoch,
     /// see `Active::note_foreground`.
     pub foreground: Mutex<u64>,
