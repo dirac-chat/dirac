@@ -9,6 +9,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac never gives up on a message because of what a server in front of your homeserver answers, or because the homeserver is busy, slow or cannot be reached: it keeps trying until the message is sent or you cancel it. Large files sent from a browser are no longer given up on after five tries either.
 - A reaction, a deletion or a vote in a poll that your homeserver refuses for good no longer silently holds back every message you send in that room afterward. Dirac drops it, tells you, and sends the rest.
 - Marking a room as read, or pinning a message, no longer fails because your homeserver is busy, refuses requests for a moment or cannot be reached: Dirac keeps trying quietly. "Could not mark the room as read." appears only when trying again would not help.
+- Dirac asks less work of a busy homeserver. It asks for at most 100 messages of a room's history at a time, never reads the same room's history twice at once, and after a request that got no answer waits at least as long as that request took before it asks again. Scanning a long history in Recent Mentions can take a little longer, and stops after 10,000 messages; press the button again to go on from there.
+- Dirac fetches the full member list of a room by itself at most once an hour. Joins, leaves and name changes still show as they arrive; after a long time offline, the member list of a large room can miss some changes until then or until you open the list.
 
 ## [v2.0.0-alpha.14] - 2026-12-21
 
