@@ -66,6 +66,7 @@ use super::{
     },
     ledger::{Scope, ThreadView},
     spaces::ReadWrites,
+    walks::{Walk, page_config},
 };
 use crate::{
     conn::Emitter,
@@ -3641,6 +3642,9 @@ impl Active {
         // end). Times are not used: they can tie, or disagree between
         // homeservers. Too far to read, or the homeserver not answering: not
         // known.
+        // One look at the room's history at a time; none right after one the
+        // homeserver did not answer.
+        let walk = Walk::try_of_history(&self.user_id, room.room_id()).await?;
         let names_last = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
             event.event_id() == Some(last)
         };
@@ -3649,9 +3653,11 @@ impl Active {
             .await
             .ok()?;
         if context.events_after.iter().any(names_last) {
+            walk.finish();
             return Some(true);
         }
         if context.events_before.iter().any(names_last) {
+            walk.finish();
             return Some(false);
         }
         // How many events after `target` the context holds is the
@@ -3669,13 +3675,16 @@ impl Active {
             };
             let mut options = matrix_sdk::room::MessagesOptions::forward().from(token.as_str());
             options.limit = READ_ORDER_PAGE.into();
+            options.request_config = Some(page_config(&self.client));
             let page = room.messages(options).await.ok()?;
             if page.chunk.iter().any(names_last) {
+                walk.finish();
                 return Some(true);
             }
             end_reached = page.chunk.is_empty() || page.end.is_none();
             from = page.end;
         }
+        walk.finish();
         // Not after `target`: before it, or not in the room at all.
         end_reached.then_some(false)
     }

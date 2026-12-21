@@ -57,6 +57,7 @@ use super::{
     replies::{self, Outcome},
     rooms::body_from_raw,
     unread::{self, Counts, Touch},
+    walks::{Walk, page_config},
 };
 use crate::{
     conn::Emitter,
@@ -70,6 +71,12 @@ mod listing;
 /// How many of a thread's newest replies are asked for at a time when every
 /// reply the stream knows of was removed.
 const REFETCHED: u32 = 20;
+
+/// How many after the first page, and how many pages in all. A thread whose
+/// newest replies past that were all removed keeps its row, its latest reply
+/// shown as removed.
+const REFETCHED_NEXT: u32 = 100;
+const REFETCHED_PAGES: usize = 5;
 
 /// How many of an event's newest edits are asked for where the homeserver
 /// bundled none.
@@ -477,6 +484,8 @@ enum Fetched {
     List(Vec<TimelineEvent>, Option<String>),
     Root(OwnedEventId, TimelineEvent),
     Replies(OwnedEventId, Vec<TimelineEvent>),
+    /// Every reply of the thread that was read is removed, and it has more.
+    NoReplyFound(OwnedEventId),
     /// The thread's root, and the edits found.
     Edits(OwnedEventId, Vec<Value>),
 }
@@ -486,6 +495,8 @@ struct Failed {
     job: Job,
     /// How many times it failed in a row.
     times: u32,
+    /// How long asking took, up to the failure.
+    ran: Duration,
     error: matrix_sdk::Error,
 }
 
@@ -506,6 +517,8 @@ struct Waiting {
     job: Job,
     times: u32,
     at: Instant,
+    /// No touch brings it forward to before this.
+    earliest: Instant,
     unreached: bool,
     /// Brought forward by a touch.
     early: bool,
@@ -524,10 +537,15 @@ impl Again {
         };
         let (shortest, longest) = AGAIN_WAITS;
         let doubled = shortest * 2u32.pow(failed.times.saturating_sub(1).min(10));
+        let now = Instant::now();
+        // The homeserver may still be at work on what it did not answer in
+        // time: not asked again before as long has passed.
+        let earliest = now + failed.ran;
         self.0.push(Waiting {
             job: failed.job.clone(),
             times: failed.times,
-            at: Instant::now() + after.unwrap_or(doubled.min(longest)),
+            at: earliest.max(now + after.unwrap_or(doubled.min(longest))),
+            earliest,
             unreached: matches!(failed.error, matrix_sdk::Error::Http(_))
                 && failed.error.as_client_api_error().is_none(),
             early: false,
@@ -539,8 +557,9 @@ impl Again {
     fn touched(&mut self) {
         let now = Instant::now();
         for waiting in self.0.iter_mut().filter(|waiting| waiting.unreached) {
-            if waiting.at > now {
-                waiting.at = now;
+            let soonest = now.max(waiting.earliest);
+            if waiting.at > soonest {
+                waiting.at = soonest;
                 waiting.early = true;
             }
         }
@@ -550,7 +569,7 @@ impl Again {
     fn hurry_list(&mut self) {
         for waiting in &mut self.0 {
             if matches!(waiting.job, Job::List(_)) {
-                waiting.at = Instant::now();
+                waiting.at = waiting.earliest.max(Instant::now());
             }
         }
     }
@@ -582,9 +601,11 @@ async fn fetch(
     job: Job,
     times: u32,
 ) -> std::result::Result<Fetched, Failed> {
+    let started = Instant::now();
     ask(&room, &gone, &job).await.map_err(|error| Failed {
         job,
         times: times + 1,
+        ran: Instant::now().saturating_duration_since(started),
         error,
     })
 }
@@ -607,16 +628,23 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
         Job::Replies(id) => {
             // Page by page, newest first, until a reply that is not removed
             // turns up or the thread has no more.
+            let walk = Walk::of_replies(room.own_user_id(), room.room_id()).await;
             let mut from = None;
-            loop {
+            for page in 0..REFETCHED_PAGES {
                 let options = RelationsOptions {
                     from: from.take(),
                     dir: Direction::Backward,
-                    limit: Some(UInt::from(REFETCHED)),
+                    limit: Some(UInt::from(if page == 0 {
+                        REFETCHED
+                    } else {
+                        REFETCHED_NEXT
+                    })),
                     include_relations: IncludeRelations::RelationsOfType(RelationType::Thread),
                     ..Default::default()
                 };
-                let page = room.relations(id.clone(), options).await?;
+                let page = room
+                    .relations_with_config(id.clone(), options, page_config(&room.client()))
+                    .await?;
                 let alive: Vec<TimelineEvent> = page
                     .chunk
                     .into_iter()
@@ -628,10 +656,13 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
                     })
                     .collect();
                 if !alive.is_empty() || page.next_batch_token.is_none() {
+                    walk.finish();
                     return Ok(Fetched::Replies(id.clone(), alive));
                 }
                 from = page.next_batch_token;
             }
+            walk.finish();
+            Ok(Fetched::NoReplyFound(id.clone()))
         }
         Job::Edits(root_id, id) => {
             let options = RelationsOptions {
@@ -1401,6 +1432,13 @@ fn take_fetched(
                 changes.dirty.insert(id);
             }
         }
+        Fetched::NoReplyFound(id) => {
+            if let Some(known) = threads.get_mut(&id) {
+                known.asking = false;
+                known.failed = true;
+                changes.dirty.insert(id);
+            }
+        }
         Fetched::Edits(id, edits) => {
             if let Some(known) = threads.get_mut(&id)
                 && !edits.is_empty()
@@ -1905,6 +1943,7 @@ mod tests {
         let failed = |job: Job, times: u32, status: u16, body: Value| Failed {
             job,
             times,
+            ran: Duration::ZERO,
             error: http_error(status, body),
         };
         let wait = |again: &Again| again.0[0].at.saturating_duration_since(Instant::now());
@@ -1959,6 +1998,7 @@ mod tests {
         let lost = Failed {
             job: Job::List(first()),
             times: 10,
+            ran: Duration::ZERO,
             error: matrix_sdk::Error::Http(Box::new(matrix_sdk::HttpError::Reqwest(unreached))),
         };
         assert!(again.take(&lost));
@@ -1976,6 +2016,7 @@ mod tests {
             Failed {
                 job,
                 times,
+                ran: Duration::ZERO,
                 error: matrix_sdk::Error::Http(Box::new(matrix_sdk::HttpError::Reqwest(error))),
             }
         };

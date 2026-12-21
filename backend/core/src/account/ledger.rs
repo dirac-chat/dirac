@@ -124,6 +124,7 @@ use super::{
         is_join, is_message, is_notice, is_replacement, latest_revision, level_of, peek, pushed,
         redaction_target, sdk_counts, specials_shown, thread_root, with_unknown,
     },
+    walks::{self, page_config},
 };
 use crate::util::{BoxStream, boxed, clamp_u32};
 
@@ -804,6 +805,12 @@ async fn read_on_server(
     fresh: Option<&Room>,
 ) -> Judged {
     let placing = async {
+        // One look at the room's history at a time; none right after one the
+        // homeserver did not answer.
+        let Some(walk) = walks::Walk::try_of_history(room.own_user_id(), room.room_id()).await
+        else {
+            return Judged::Unknown;
+        };
         let context = match room
             .event_with_context(
                 event_id,
@@ -811,7 +818,7 @@ async fn read_on_server(
                 true,
                 // Before and after it, about half each.
                 (2 * PLACED_AFTER).into(),
-                Some(matrix_sdk::config::RequestConfig::short_retry()),
+                Some(page_config(&room.client())),
             )
             .await
         {
@@ -822,15 +829,18 @@ async fn read_on_server(
             }
         };
         if context.events_after.iter().any(|event| by.later(event)) {
+            walk.finish();
             return Judged::Read;
         }
         let mut from = context.next_batch_token;
         for _ in 0..PLACED_PAGES {
             let Some(token) = from.take() else {
+                walk.finish();
                 return Judged::Unread;
             };
             let mut options = matrix_sdk::room::MessagesOptions::forward().from(token.as_str());
             options.limit = 100u32.into();
+            options.request_config = Some(page_config(&room.client()));
             let page = match room.messages(options).await {
                 Ok(page) => page,
                 Err(error) => {
@@ -840,13 +850,16 @@ async fn read_on_server(
             };
             // The room's newest event passed: nothing after it read it.
             if page.chunk.is_empty() {
+                walk.finish();
                 return Judged::Unread;
             }
             if page.chunk.iter().any(|event| by.later(event)) {
+                walk.finish();
                 return Judged::Read;
             }
             from = page.end;
         }
+        walk.finish();
         // The homeserver's own record of what it notified says, event by
         // event, whether the account read past it.
         if let Some(read) = read_in_record(room, event_id).await {
@@ -875,12 +888,17 @@ const RECORD_PAGES: usize = 10;
 /// have it within `RECORD_PAGES` pages, or cannot be read.
 async fn read_in_record(room: &Room, event_id: &EventId) -> Option<bool> {
     use matrix_sdk::ruma::api::client::push::get_notifications;
+    let walk = walks::Walk::try_of_record(room.own_user_id()).await?;
     let mut from: Option<String> = None;
     for _ in 0..RECORD_PAGES {
         let mut request = get_notifications::v3::Request::new();
         request.from = from.take();
         request.limit = Some(100u32.into());
-        let response = match room.client().send(request).await {
+        let sent = room
+            .client()
+            .send(request)
+            .with_request_config(page_config(&room.client()));
+        let response = match sent.await {
             Ok(response) => response,
             Err(error) => {
                 tracing::debug!(%error, "could not read the homeserver's record of notifications");
@@ -896,11 +914,15 @@ async fn read_in_record(room: &Room, event_id: &EventId) -> Option<bool> {
                     .as_deref()
                     == Some(event_id)
         }) {
+            walk.finish();
             return Some(found.read);
         }
         from = response.next_token;
-        from.as_ref()?;
+        if from.is_none() {
+            break;
+        }
     }
+    walk.finish();
     None
 }
 

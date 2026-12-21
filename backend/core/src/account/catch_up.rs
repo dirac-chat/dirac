@@ -9,7 +9,7 @@ use std::sync::Arc;
 use dirac_protocol::{BackendError, RawRequestParams};
 use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, time::Instant};
 
-use super::Active;
+use super::{Active, walks::Walk};
 use crate::push::{CATCH_UP_PER_ROOM, CatchUpRooms, Push, PushOutcome};
 
 /// Events a catch-up reads of a room per request, and requests at most.
@@ -98,6 +98,7 @@ impl Active {
             // own messages) does not count, so it cannot hide one.
             let mut found: Vec<OwnedEventId> = Vec::new();
             let mut from: Option<String> = None;
+            let walk = Walk::of_history(&self.user_id, &room_id).await;
             for _ in 0..MESSAGE_PAGES {
                 let mut query = vec![
                     ("dir".to_owned(), "b".to_owned()),
@@ -156,6 +157,7 @@ impl Active {
                     break;
                 }
             }
+            walk.finish();
             found.reverse();
             alerts.extend(found.into_iter().map(|event| (room_id.clone(), event)));
         }

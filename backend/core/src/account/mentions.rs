@@ -48,7 +48,10 @@ use matrix_sdk::{
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{Active, matching};
+use super::{
+    Active, matching,
+    walks::{Walk, page_config},
+};
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -217,10 +220,13 @@ impl Active {
         let mut options = MessagesOptions::backward();
         options.from = params.from.clone();
         options.limit = params.limit.clamp(1, PAGE_LIMIT).into();
+        options.request_config = Some(page_config(&self.client));
+        let walk = Walk::of_history(&self.user_id, room.room_id()).await;
         let messages = room
             .messages(options)
             .await
             .context("loading the room's history")?;
+        walk.finish();
         let names = self.mention_names(&room, params.names).await;
         // The whole page may be the first to say what was redacted, past
         // `until` too.

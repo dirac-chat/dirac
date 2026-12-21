@@ -286,6 +286,7 @@ impl Highlights {
             if batch.is_empty() {
                 continue;
             }
+            let started = Instant::now();
             let outcome = {
                 let fetch = std::pin::pin!(fetch_highlights(client));
                 let deadline = std::pin::pin!(sleep(LOOKUP_AT_MOST));
@@ -297,8 +298,17 @@ impl Highlights {
                     }
                 }
             };
+            let failed = matches!(outcome, FetchOutcome::Failed);
             for room_id in self.take(batch, outcome) {
                 let _ = self.arrived.send(room_id);
+            }
+            if failed {
+                // The homeserver may still be at work on it: not asked again
+                // before as long has passed as the lookup ran.
+                let now = Instant::now();
+                let ran = now + now.saturating_duration_since(started);
+                let mut state = self.state.lock().unwrap();
+                state.next_try = state.next_try.max(Some(ran));
             }
         }
     }

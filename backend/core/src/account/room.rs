@@ -48,6 +48,7 @@ use super::{
     ledger::Book,
     rooms::summarize,
     unread::{self, Rules, Touch},
+    walks::{Walk, page_config},
 };
 use crate::{
     conn::Emitter,
@@ -1753,8 +1754,14 @@ impl Active {
                 }
             })
         };
+        let walk = Walk::of_history(&self.user_id, room.room_id()).await;
         let context = room
-            .event_with_context(&found, true, UInt::from(PAGE * 2), None)
+            .event_with_context(
+                &found,
+                true,
+                UInt::from(PAGE * 2),
+                Some(page_config(&self.client)),
+            )
             .await
             .map_err(IntoBackendError::into_backend_error)?;
         let seen: Vec<Value> = context
@@ -1766,6 +1773,7 @@ impl Active {
             .collect();
         self.search_saw_all(room.room_id().as_str(), &seen).await;
         if let Some(next) = first_shown(&context.events_after) {
+            walk.finish();
             return Ok(EventIdResult {
                 event_id: next.to_string(),
             });
@@ -1777,6 +1785,7 @@ impl Active {
             };
             let mut options = MessagesOptions::forward().from(Some(from.as_str()));
             options.limit = UInt::from(PAGE);
+            options.request_config = Some(page_config(&self.client));
             let page = room
                 .messages(options)
                 .await
@@ -1788,6 +1797,7 @@ impl Active {
                 .collect();
             self.search_saw_all(room.room_id().as_str(), &seen).await;
             if let Some(next) = first_shown(&page.chunk) {
+                walk.finish();
                 return Ok(EventIdResult {
                     event_id: next.to_string(),
                 });
@@ -1799,6 +1809,7 @@ impl Active {
                 break;
             }
         }
+        walk.finish();
         Err(match token {
             None => BackendError {
                 code: ErrorCode::Matrix,

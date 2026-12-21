@@ -76,6 +76,7 @@ mod typing;
 mod uia;
 mod unread;
 mod verification;
+mod walks;
 mod warm;
 
 #[cfg(all(test, debug_assertions, target_arch = "x86_64", target_os = "linux"))]
