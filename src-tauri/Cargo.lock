@@ -1637,7 +1637,6 @@ dependencies = [
  "dirac-protocol",
  "dispatch2",
  "futures-util",
- "infer",
  "jni 0.22.4",
  "keyring-core",
  "libc",
