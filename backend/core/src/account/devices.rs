@@ -137,15 +137,8 @@ impl Active {
         // contradiction of this device's keys withdraws every badge.
         let vouching = self.own_device_verified().await == Some(true);
         let current = self.client.device_id();
-        let had_keys: std::collections::HashSet<String> = self
-            .device_descriptions
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|device| device.has_keys != Some(false))
-            .map(|device| device.device_id.clone())
-            .collect();
-        Ok(listed
+        let had_keys = self.devices_with_keys.lock().unwrap().clone();
+        let devices: Vec<Device> = listed
             .into_iter()
             .map(|device| {
                 let stored = keys.as_ref().map(|keys| {
@@ -192,7 +185,24 @@ impl Active {
                     keys_changed: trust.keys_changed,
                 }
             })
-            .collect())
+            .collect();
+        let mut with_keys = self.devices_with_keys.lock().unwrap();
+        for device in &devices {
+            match (device.has_keys, device.verification_error) {
+                (Some(true), _) | (None, false) => {
+                    with_keys.insert(device.device_id.clone());
+                }
+                (Some(false), false) => {
+                    with_keys.remove(&device.device_id);
+                }
+                // The homeserver did not answer, or the store: not known, and
+                // not taken for a device whose keys went missing, which no
+                // later answer would settle.
+                (_, true) => {}
+            }
+        }
+        drop(with_keys);
+        Ok(devices)
     }
 
     pub(super) async fn devices_stream(&self, emitter: &Emitter) -> Result<()> {
@@ -242,6 +252,10 @@ impl Active {
         emitter.snap(&snapshot);
         let mut backoff = RETRY;
         let mut ingest = false;
+        // What the last answers left unresolved, and how often that was
+        // looked at again.
+        let mut unresolved = Vec::new();
+        let mut looks = 0;
         loop {
             let change = tokio::select! {
                 biased;
@@ -255,29 +269,43 @@ impl Active {
                     }
                     self.devices(&read_under).await
                 } => {
+                    let refused = result.as_ref().is_err_and(refused_for_good);
                     self.publish_devices(emitter, &mut snapshot, result);
-                    // A failure, or a row whose keys are unresolved, is looked
-                    // at again less and less often, up to every five minutes:
-                    // one the SDK keeps in conflict does not resolve by
-                    // itself.
-                    let again = snapshot.status == DeviceListStatus::Error
-                        || snapshot.devices.iter().any(|device| {
-                            device.verification_error
-                                || device.has_keys.is_none()
-                                || (device.has_keys == Some(true) && device.verified.is_none())
-                        });
+                    // Not answered: asked again less and less often, up to
+                    // every five minutes, until it is.
+                    let unanswered = !refused
+                        && (snapshot.status == DeviceListStatus::Error
+                            || snapshot.devices.iter().any(|device| device.verification_error));
+                    // Answered, with rows whose keys are unresolved, or
+                    // refused for good: looked at again a few times, then only
+                    // when something changes. What the SDK keeps in conflict,
+                    // or a device that is not verified itself cannot tell,
+                    // does not resolve by asking.
+                    let again = unanswered || {
+                        let now = unresolved_rows(&snapshot.devices);
+                        if now != unresolved {
+                            unresolved = now;
+                            looks = 0;
+                            backoff = RETRY;
+                        }
+                        let again = (refused || !unresolved.is_empty()) && looks < LOOKS_AGAIN;
+                        looks += u32::from(again);
+                        again
+                    };
                     let wait = again.then(|| {
                         let wait = backoff;
                         backoff = (backoff * 2).min(LONGEST_RETRY);
                         wait
                     });
-                    if wait.is_none() {
+                    if !unanswered && !refused && unresolved.is_empty() {
                         backoff = RETRY;
+                        looks = 0;
                     }
                     tokio::select! {
                         change = changes.next() => change,
                         () = sleep(wait.unwrap_or_default()), if wait.is_some() => {
-                            ingest = true;
+                            // Only for what an answer left unresolved.
+                            ingest = !unanswered;
                             Some(false)
                         }
                     }
@@ -534,6 +562,30 @@ fn require_listed<'a>(
 const RETRY: Duration = Duration::from_secs(5);
 /// The longest wait between such tries.
 const LONGEST_RETRY: Duration = Duration::from_secs(300);
+
+/// How often what the homeserver did answer, but the SDK or this device
+/// cannot settle by it, is looked at again without anything having changed.
+const LOOKS_AGAIN: u32 = 5;
+
+/// Whether the homeserver refused the list for a reason that asking again
+/// does not change.
+fn refused_for_good(error: &BackendError) -> bool {
+    error.matrix.as_ref().is_some_and(|matrix| {
+        matches!(matrix.status, 400..=499) && !matches!(matrix.status, 401 | 408 | 425 | 429)
+    })
+}
+
+/// The rows whose keys or trust are not known: which, and what of them.
+fn unresolved_rows(devices: &[Device]) -> Vec<(String, Option<bool>)> {
+    devices
+        .iter()
+        .filter(|device| {
+            device.has_keys.is_none()
+                || (device.has_keys == Some(true) && device.verified.is_none())
+        })
+        .map(|device| (device.device_id.clone(), device.has_keys))
+        .collect()
+}
 
 /// What the homeserver served of the account's keys in one completed key
 /// query: each device, and the identity's master and self-signing keys,
@@ -1133,8 +1185,11 @@ fn contradicts(
 /// Asks the homeserver for the account's keys when the account starts and
 /// whenever the SDK takes in a change to them, so that an answer that
 /// contradicts this device's own keys withdraws its verification (see
-/// `Active::own_device_verification()`); while the latest answer does, it
-/// asks again, less and less often.
+/// `Active::own_device_verification()`). Without an answer it asks again,
+/// less and less often, until there is one. While the latest answer
+/// contradicts this device's keys, it asks again a few times (`LOOKS_AGAIN`);
+/// after that the verification stays withdrawn until a later answer or
+/// change settles it.
 pub(super) async fn own_keys_task(active: Arc<Active>) {
     let encryption = active.client.encryption();
     encryption.wait_for_e2ee_initialization_tasks().await;
@@ -1152,7 +1207,7 @@ pub(super) async fn own_keys_task(active: Arc<Active>) {
                         || (updates.new.is_empty()
                             && updates.changed.is_empty()
                             && updates.deleted.is_empty());
-                    async move { ours.then_some(()) }
+                    async move { ours.then_some(true) }
                 }),
         ),
         boxed(
@@ -1161,17 +1216,19 @@ pub(super) async fn own_keys_task(active: Arc<Active>) {
                 .filter_map(move |updates| {
                     let ours = updates.new.contains_key(&identities_own)
                         || updates.changed.contains_key(&identities_own);
-                    async move { ours.then_some(()) }
+                    async move { ours.then_some(true) }
                 }),
         ),
         // Every answer of the SDK's own queries about our keys, also one
         // that changed nothing in the store (that left out this device, or
         // served keys the SDK refused). The first item is the count now.
+        // The answers to this task's own asks come here too: they begin no
+        // new round of retries.
         boxed(
             stream::iter(encryption.own_keys_answers().await.ok())
                 .flatten()
                 .skip(1)
-                .map(|_| ()),
+                .map(|_| false),
         ),
     ]);
     // What any caller keeps as the latest word: one that contradicts this
@@ -1179,6 +1236,7 @@ pub(super) async fn own_keys_task(active: Arc<Active>) {
     let mut kept = active.served_own_keys_answers.subscribe();
     let mut backoff = RETRY;
     let mut ingest = false;
+    let mut looks = 0;
     let mut told_of_loss: Option<Instant> = None;
     loop {
         // The SDK takes the keys in anew first: a right signature after a
@@ -1196,10 +1254,19 @@ pub(super) async fn own_keys_task(active: Arc<Active>) {
             let _ = encryption.request_user_identity(&active.user_id).await;
         }
         // Not settled while there is no answer, the latest one contradicts
-        // this device's keys, or the store cannot be read: asked again, less
-        // and less often, through failed asks too, until it is.
-        let mut unsettled = !active.own_keys_settled().await;
+        // this device's keys, or the store cannot be read.
+        let mut agree = active.own_keys_agree().await;
         loop {
+            let contradicted = matches!(agree, Ok(Some(false)));
+            if matches!(agree, Ok(Some(true))) {
+                backoff = RETRY;
+                looks = 0;
+            }
+            let unsettled = match agree {
+                Ok(Some(true)) => false,
+                Ok(Some(false)) => looks < LOOKS_AGAIN,
+                Ok(None) | Err(_) => true,
+            };
             let again = async {
                 if unsettled {
                     sleep(backoff).await;
@@ -1209,22 +1276,26 @@ pub(super) async fn own_keys_task(active: Arc<Active>) {
             };
             tokio::select! {
                 change = changes.next() => {
-                    if change.is_none() {
+                    let Some(changed) = change else {
                         return;
+                    };
+                    if changed {
+                        backoff = RETRY;
+                        looks = 0;
                     }
-                    backoff = RETRY;
                     break;
                 }
                 () = again => {
                     backoff = (backoff * 2).min(LONGEST_RETRY);
-                    ingest = true;
+                    ingest = contradicted;
+                    looks += u32::from(contradicted);
                     break;
                 }
                 answer = kept.next() => {
                     if answer.is_none() {
                         return;
                     }
-                    unsettled = !active.own_keys_settled().await;
+                    agree = active.own_keys_agree().await;
                 }
             }
         }

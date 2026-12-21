@@ -148,12 +148,6 @@ impl Active {
         )))
     }
 
-    /// Whether the account's own keys need no further asking: an answer is
-    /// there, it agrees with the store, and the store could be read.
-    pub(super) async fn own_keys_settled(&self) -> bool {
-        matches!(self.own_keys_agree().await, Ok(Some(true)))
-    }
-
     async fn own_device_verification(&self) -> std::result::Result<Option<bool>, TrustUnread> {
         let proof = self.own_device_proof().await.map_err(TrustUnread::Store)?;
         if proof != Some(true) {

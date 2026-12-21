@@ -304,6 +304,9 @@ pub(crate) struct Active {
     /// across subscriptions: what a new `devices` subscription shows as
     /// `Checking` until it has read the list again.
     pub device_descriptions: std::sync::Mutex<Vec<dirac_protocol::devices::Device>>,
+    /// The account's devices that have or had encryption keys, as the last
+    /// answers about them said: a query that failed says nothing of it.
+    pub devices_with_keys: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The last read of this device's verification in this sign-in, across
     /// subscriptions: what a new `session` subscription shows, marked as
     /// being checked again, until its own read answers.
