@@ -81,6 +81,13 @@ const BETWEEN: Duration = Duration::from_millis(200);
 const AGED_BETWEEN: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const AGED_BETWEEN: Duration = Duration::from_millis(400);
+/// How long a sample that counted nothing in any thread stands while the
+/// user reads the room's own timeline (`Sample::no_threads_still`): without
+/// it, every message read in an open room asked for another.
+#[cfg(not(test))]
+const NO_THREADS_FOR: Duration = Duration::from_secs(5 * 60);
+#[cfg(test)]
+pub(super) const NO_THREADS_FOR: Duration = Duration::from_secs(3);
 /// How often a room is sampled with the same held here before a sample that
 /// disagrees stands all the same.
 const SAME_HELD: u8 = 2;
@@ -110,6 +117,8 @@ pub(crate) struct Sample {
     pub sliding: (Option<u64>, Option<u64>),
     /// The request it came with, by its number (`Samples::next_request`).
     pub asked: u64,
+    /// When it came.
+    pub at: Option<Instant>,
 }
 
 impl Sample {
@@ -124,6 +133,21 @@ impl Sample {
     /// so a slot can drop out of it while the store keeps it).
     pub fn agrees(&self, held: &BTreeSet<Slot>) -> bool {
         self.receipts.iter().all(|slot| held.contains(slot))
+    }
+
+    /// Whether it counted nothing in any thread, and still says so: nothing
+    /// was read in a thread since (`held`, as in [`Self::agrees`], and
+    /// `from`, the first request made after such a read), and it is not
+    /// old. A read of the room's own timeline changes nothing in a thread,
+    /// so where only the threads are taken from a sample, it needs no other.
+    pub fn no_threads_still(&self, held: &BTreeSet<Slot>, from: u64) -> bool {
+        self.threads.is_empty()
+            && self.asked >= from
+            && self.at.is_some_and(|at| at.elapsed() < NO_THREADS_FOR)
+            && self
+                .receipts
+                .iter()
+                .all(|slot| slot.1 == "main" || held.contains(slot))
     }
 }
 
@@ -472,6 +496,7 @@ impl Samples {
                             .unwrap_or_default()
                     }),
                     asked,
+                    at: Some(Instant::now()),
                 };
                 if !sample.threads.is_empty() {
                     state.split = Some(true);

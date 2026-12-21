@@ -10,6 +10,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message that your homeserver is slow to take, or refuses for a moment, no longer shows "Failed to send" while Dirac is still sending it. For the first 45 seconds it only says "Sending…"; after that it also says why it is not sent yet and offers to cancel it. "Failed to send" now appears only when Dirac has given up or needs you, and always says why and what you can do. This goes for files, too.
 - You can cancel a message that is still being sent from its menu.
 - A message or file is no longer given up on when a busy homeserver refuses the question which versions of Matrix it supports. Dirac tries again, as for any other such refusal.
+- On Synapse and Tuwunel, reading along in a room no longer asks the homeserver to count its unread threads again with every message while no thread has anything unread.
 
 ## [v2.0.0-alpha.12] - 2026-12-21
 

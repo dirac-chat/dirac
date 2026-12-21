@@ -3122,6 +3122,7 @@ impl Book {
                 receipts: BTreeSet::new(),
                 sliding,
                 asked: 0,
+                at: None,
             })
         } else {
             sample
@@ -3133,15 +3134,21 @@ impl Book {
         };
         // One asked for before the homeserver took a read made here counts
         // what that read. One from before a hole counts nothing of what is
-        // missing there.
+        // missing there. Where the room's own timeline is counted from what
+        // is held, only the threads are taken from it: one that counted
+        // nothing in them stands while the user reads on there.
+        let threads_only = !main_applies && !sealed;
         let agrees = own_sync
             || sample.as_ref().is_some_and(|sample| {
                 let head = sample.head.as_ref();
-                !own.sending()
-                    && sample.asked >= own.sampled_from()
-                    && (head.is_some_and(|head| walk.holds_from(head))
-                        && sample.agrees(&reads.slots)
-                        || self.samples.settled(&room_id.to_owned(), wish))
+                let head_held = head.is_some_and(|head| walk.holds_from(head));
+                let counted_since = sample.asked >= own.sampled_from()
+                    && (head_held && sample.agrees(&reads.slots)
+                        || self.samples.settled(&room_id.to_owned(), wish));
+                let no_threads = threads_only
+                    && head_held
+                    && sample.no_threads_still(&reads.slots, own.threads_sampled_from());
+                !own.sending() && (counted_since || no_threads)
             });
         // Sampled again when it no longer agrees, soon; or, once it aged
         // (something newer than its newest event is held, Synapse's sliding

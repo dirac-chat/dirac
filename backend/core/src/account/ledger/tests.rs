@@ -15,7 +15,7 @@ use matrix_sdk::{
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use super::{Book, Counting, Driver, Hold, ReadHere, Scope, drive};
+use super::{Book, Counting, Driver, Hold, ReadHere, Scope, drive, samples};
 use crate::account::unread::{self, Counts, Rules, Unknown};
 
 const FRIEND: &str = "@friend:example.org";
@@ -2121,6 +2121,79 @@ async fn r4_a_sample_waits_for_the_receipts_it_counted_from() {
     let counting = lab.count().await;
     assert!(!counting.pending);
     assert_eq!(ids(&counting), ["$two"]);
+}
+
+/// Reading on in a room whose older history is not held asks for no other
+/// sample while no thread has anything unread: the room's own timeline is
+/// counted from what is held, and reading it changes nothing in a thread.
+#[tokio::test]
+async fn r4_reading_on_in_a_room_with_no_unread_thread_asks_for_no_sample() {
+    let mut lab = Lab::with_join(false).await;
+    lab.split(true);
+    let one = lab.message("$one");
+    let read = lab.receipt("$one", Some("main"));
+    lab.sync_with(vec![one], (0, 0), None, Some(read.clone()))
+        .await;
+    lab.count().await;
+    assert!(lab.sample_wanted(), "never sampled");
+    lab.sample("$one", Some((0, 0)), json!({}), vec![read])
+        .await;
+    assert!(!lab.count().await.pending);
+    let asked = |lab: &Lab| lab.book.samples.next_request();
+    let before = asked(&lab);
+    for id in ["$two", "$three"] {
+        let message = lab.message(id);
+        lab.sync(vec![message], (1, 0)).await;
+        let counting = lab.count().await;
+        assert_eq!(ids(&counting), [id], "the new message counts");
+        assert!(!counting.pending);
+        // Read here, and the receipt comes back.
+        lab.read_here(Scope::Main, id).await.taken();
+        let counting = lab.count().await;
+        assert!(ids(&counting).is_empty());
+        assert!(!counting.pending, "waits for a sample after {id}");
+        let read = lab.receipt(id, Some("main"));
+        lab.sync_with(vec![], (0, 0), None, Some(read)).await;
+        assert!(!lab.count().await.pending);
+        assert!(!lab.sample_wanted(), "sampled again after {id}");
+    }
+    assert_eq!(asked(&lab), before);
+
+    // A reply in a thread is held, and counts without one.
+    let reply = lab.reply("$reply", "$root");
+    lab.sync(vec![reply], (1, 0)).await;
+    assert_eq!(ids(&lab.count().await), ["$reply"]);
+    // A read in a thread asks again.
+    lab.read_here(Scope::Thread(event("$root")), "$reply")
+        .await
+        .taken();
+    lab.count().await;
+    assert!(lab.sample_wanted(), "a thread was read");
+}
+
+/// Such a sample is not kept for good, and one that counted a thread is
+/// asked for again as before.
+#[tokio::test]
+async fn r4_a_sample_of_no_unread_thread_grows_old() {
+    for (threads, wait) in [
+        (json!({}), samples::NO_THREADS_FOR),
+        (json!({ "$root": [1, 0] }), std::time::Duration::ZERO),
+    ] {
+        let mut lab = Lab::with_join(false).await;
+        lab.split(true);
+        let one = lab.message("$one");
+        let read = lab.receipt("$one", Some("main"));
+        lab.sync_with(vec![one], (0, 0), None, Some(read.clone()))
+            .await;
+        lab.sample("$one", Some((0, 0)), threads, vec![read]).await;
+        assert!(!lab.count().await.pending);
+        tokio::time::sleep(wait).await;
+        let two = lab.message("$two");
+        let read = lab.receipt("$two", Some("main"));
+        lab.sync_with(vec![two], (0, 0), None, Some(read)).await;
+        lab.count().await;
+        assert!(lab.sample_wanted());
+    }
 }
 
 /// A homeserver can list a receipt its sliding sync never gives: asked a

@@ -94,6 +94,15 @@ impl RoomReads {
         taken.max().unwrap_or_default()
     }
 
+    /// The same for the reads that read anything in a thread.
+    pub fn threads_sampled_from(&self) -> u64 {
+        let reads = self.reads.iter().filter(|read| read.scope != Scope::Main);
+        reads
+            .filter_map(|read| read.taken)
+            .max()
+            .unwrap_or_default()
+    }
+
     /// Whether this receipt is one of them coming back.
     pub fn made(&self, (_, scope, event): &Slot) -> bool {
         self.reads
