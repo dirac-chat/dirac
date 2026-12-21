@@ -153,17 +153,17 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 /// message (a look at no more than [`PROFILE_USERS`]) is due again, also one
 /// nothing is known of: someone Continuwuity never had presence of may come
 /// online at any moment.
-const DUE_PROFILE: Duration = Duration::from_secs(60);
+const DUE_PROFILE: Duration = Duration::from_secs(30);
 /// The same for a row in view: online or idle, offline, unknown.
-const DUE_SHOWN: Duration = Duration::from_secs(3 * 60);
-const DUE_SHOWN_OFFLINE: Duration = Duration::from_secs(10 * 60);
-const DUE_SHOWN_UNKNOWN: Duration = Duration::from_secs(15 * 60);
+const DUE_SHOWN: Duration = Duration::from_secs(90);
+const DUE_SHOWN_OFFLINE: Duration = Duration::from_secs(3 * 60);
+const DUE_SHOWN_UNKNOWN: Duration = Duration::from_secs(5 * 60);
 /// The same for a member of an open list who is not shown.
-const DUE_LISTED_ACTIVE: Duration = Duration::from_secs(10 * 60);
-const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(30 * 60);
+const DUE_LISTED_ACTIVE: Duration = Duration::from_secs(5 * 60);
+const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(15 * 60);
 /// A member out of view the homeserver would not tell about (a 404 for
 /// someone who never had presence) is asked about again this rarely.
-const DUE_LISTED_UNKNOWN: Duration = Duration::from_secs(30 * 60);
+const DUE_LISTED_UNKNOWN: Duration = Duration::from_secs(15 * 60);
 /// Activity puts a member first in line once their answer is this old.
 pub(crate) const NUDGE_AFTER: Duration = Duration::from_secs(10);
 /// How long someone counts as there after a message, a typing notice or a
@@ -207,9 +207,9 @@ const BEAT_LATE: Duration = Duration::from_secs(27);
 /// How often the account's presence is read there while it is kept online:
 /// the homeserver may have let it go all the same (it started again), which
 /// the beats do not show.
-const OWN_READ_KEPT: Duration = Duration::from_secs(5 * 60);
+const OWN_READ_KEPT: Duration = Duration::from_secs(60);
 /// The same while it is kept idle, where each beat says so anew.
-const OWN_READ_IDLE: Duration = Duration::from_secs(10 * 60);
+const OWN_READ_IDLE: Duration = Duration::from_secs(5 * 60);
 /// How often the account's presence is read, and a read marker sent, on
 /// Continuwuity, which keeps an account online for half an hour, writes
 /// nothing for a marker within a minute of the last, and makes it idle 5
@@ -3596,8 +3596,8 @@ mod tests {
             .iter()
             .filter(|s| matches!(s.2, Kind::Recheck | Kind::Listed))
             .count();
-        // Six a minute from when the rows are first due again.
-        assert!((38..=48).contains(&rechecks), "{rechecks}");
+        // Six a minute once the rows are first due again.
+        assert!((38..=56).contains(&rechecks), "{rechecks}");
         let count = |n: usize| sent.iter().filter(|s| number(&s.1) == n).count();
         let counts: Vec<usize> = (0..40).map(count).collect();
         // A row in view online is asked about more often than one offline,
