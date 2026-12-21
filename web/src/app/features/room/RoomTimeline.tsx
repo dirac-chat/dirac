@@ -136,7 +136,7 @@ import {
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
-import { changePins } from '../../utils/changePins';
+import { changePins, pinsShown } from '../../utils/changePins';
 import { retryQuietly, wasCancelled } from '../../utils/quietRetry';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
@@ -3062,16 +3062,17 @@ export function RoomTimeline({
 
   const pinnedIds = details.pinnedEventIds;
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  useEffect(() => pinsShown(account, roomId, pinnedIds), [account, roomId, pinnedIds]);
   const handlePinToggle = useCallback(
     (targetId: string) => {
       const pin = !pinnedIds.includes(targetId);
-      changePins(command, roomId, targetId, pin, pinnedIds).catch((error) => {
+      changePins(command, account, roomId, targetId, pin, pinnedIds).catch((error) => {
         console.error('[RoomTimeline] Failed to change the pinned messages:', error);
         if (wasCancelled(error)) return;
         pushNotice(pin ? 'Could not pin the message.' : 'Could not unpin the message.', 'error');
       });
     },
-    [command, roomId, pinnedIds, pushNotice]
+    [command, account, roomId, pinnedIds, pushNotice]
   );
 
   // The message being edited comes into view, its rows mounted first if the

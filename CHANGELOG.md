@@ -5,6 +5,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - Copying several messages at once now gives a clean chat log: the sender and time above their messages and one line for each line of text, without the reaction buttons, reactions, and empty lines that came along before.
+- A message that somebody pins again shortly after you unpinned it stays pinned when you unpin another.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 
