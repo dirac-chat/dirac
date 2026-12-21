@@ -171,7 +171,8 @@ try {
       document.dispatchEvent(new Event('visibilitychange'));
     });
     const now = await page.evaluate(() => Date.now());
-    await page.clock.pauseAt(now);
+    // A moment ahead: the page's clock has moved on since it was read.
+    await page.clock.pauseAt(now + 1_000);
     await page.clock.fastForward(ms);
     await page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
