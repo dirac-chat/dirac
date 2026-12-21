@@ -96,6 +96,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use dirac_protocol::rooms::{ServerUnread, Unread};
@@ -107,6 +108,7 @@ use matrix_sdk::{
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
         events::receipt::{ReceiptThread, ReceiptType},
+        time::Instant,
     },
     sync::{JoinedRoomUpdate, RoomUpdates},
 };
@@ -1348,6 +1350,9 @@ pub(crate) struct Book {
     server_read: Mutex<HashMap<OwnedRoomId, HashSet<OwnedEventId>>>,
     /// Rooms to count again, for the driver.
     again: broadcast::Sender<OwnedRoomId>,
+    /// Rooms whose indicators a count turned (`Indicators`) and nothing
+    /// published yet: what they turned to, and since when (`SETTLE`).
+    turning: Mutex<HashMap<OwnedRoomId, (Indicators, Instant)>>,
     /// Rooms whose count found a sync applied in part and published
     /// nothing: counted again once the SDK has applied it whole
     /// (`Book::take_unsettled`), whether or not a later sync brings them.
@@ -1460,6 +1465,7 @@ impl Default for Book {
             threads_read: Mutex::default(),
             server_read: Mutex::default(),
             again: broadcast::channel(1024).0,
+            turning: Mutex::default(),
             unsettled: Mutex::default(),
             owed: Mutex::default(),
             checkpoint: Mutex::default(),
@@ -1830,6 +1836,7 @@ impl Book {
         }
         self.samples.forget(&room_id.to_owned());
         self.highlights.forget(room_id);
+        self.turning.lock().unwrap().remove(room_id);
         self.own.forget(room_id);
         self.marks.forget(room_id);
         self.threads_read.lock().unwrap().remove(room_id);
@@ -2465,6 +2472,9 @@ impl Book {
             return Counting::pending(kind_now().await, rules);
         }
         let server_read = self.server_read(room_id);
+        // What the user did here, as of before the count: a count that takes
+        // in more of it is published at once.
+        let own_before = (memory.own_applied, memory.own_refused);
         let mut counted = self
             .count_into(room, rules, &mut memory, &server_read)
             .await;
@@ -2579,6 +2589,50 @@ impl Book {
             // The marks as of now: one set since they were read above shows
             // already (`Book::show_mark`), and is not taken back here.
             counting.marked_unread = self.marks.of(room_id);
+            // A turn of the room's indicators waits until counts at least
+            // `SETTLE` apart give it, unless the user's own act here turned
+            // them; what was published stays meanwhile.
+            let own_act = (memory.own_applied, memory.own_refused) != own_before
+                || self.own.of(room_id).sending()
+                || self.marks.sending(room_id);
+            if let Some(before) = published.get(room_id)
+                && !SETTLE.is_zero()
+                && !own_act
+                && Arc::ptr_eq(&before.rules, &counting.rules)
+                && before.kind == counting.kind
+                && before.marked_unread == counting.marked_unread
+            {
+                let was = Indicators::of(&as_unread(rules, room, before));
+                let now = Indicators::of(&as_unread(rules, room, &counting));
+                let mut turning = self.turning.lock().unwrap();
+                if was == now {
+                    turning.remove(room_id);
+                } else {
+                    let since = match turning.get(room_id) {
+                        Some((to, since)) if *to == now => *since,
+                        _ => {
+                            let since = Instant::now();
+                            turning.insert(room_id.to_owned(), (now, since));
+                            // Counted again once it has settled, whatever
+                            // else comes.
+                            let again = self.again.clone();
+                            let room_id = room_id.to_owned();
+                            drop(matrix_sdk::executor::spawn(async move {
+                                matrix_sdk::sleep::sleep(SETTLE).await;
+                                let _ = again.send(room_id);
+                            }));
+                            since
+                        }
+                    };
+                    if since.elapsed() < SETTLE {
+                        tracing::debug!(target: "dirac::unread", %room_id, ?was, ?now, "turn held");
+                        return counting;
+                    }
+                    turning.remove(room_id);
+                }
+            } else {
+                self.turning.lock().unwrap().remove(room_id);
+            }
             #[cfg(test)]
             self.publications.lock().unwrap().push(counting.counts);
             let before = published.insert(room_id.to_owned(), counting.clone());
@@ -3746,6 +3800,37 @@ pub(super) async fn syncs_settled(client: &Client) {
 
 /// How many rooms are counted at once.
 const COUNTS_AT_ONCE: usize = 4;
+
+/// How long a room's indicators must stay turned, count after count, before
+/// the turn is published, where nothing the user did here turned them: one
+/// count alone is no decided answer. No homeserver's count backs what is
+/// held any more (`samples`), and the counts of one burst of syncs can each
+/// find the room a little differently (events coming in, receipts before
+/// their events, history loading); the samples' answer given twice was what
+/// held the room steady before.
+const SETTLE: Duration = if cfg!(test) {
+    Duration::ZERO
+} else {
+    Duration::from_millis(1200)
+};
+
+/// What a room's row shows at a glance: a mention badge, a count, a dot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Indicators {
+    mention: bool,
+    notification: bool,
+    dot: bool,
+}
+
+impl Indicators {
+    fn of(unread: &Unread) -> Indicators {
+        Indicators {
+            mention: unread.mentions > 0,
+            notification: unread.notifications > 0,
+            dot: unread.dot,
+        }
+    }
+}
 
 /// Counts every room once the room list has loaded, and again whenever
 /// something that may change its unread state comes in, for as long as the

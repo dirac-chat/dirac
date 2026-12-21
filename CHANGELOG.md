@@ -14,6 +14,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When your homeserver refused a request while Dirac started, Dirac no longer goes on asking it for your devices and encryption keys every few minutes for as long as it is open.
 - While your key backup is not set up on this device, or your account has no cross-signing identity yet, Dirac asks your homeserver about them less and less often, down to every 10 minutes, instead of every half minute or minute. It still asks at once when something that could change the answer arrives, or when you open your security settings.
 - Dirac no longer asks a slow homeserver the same thing again while it may still be working on it. The first sync, which can take a large account's homeserver minutes, is waited for up to four minutes, and any sync that gets no answer is asked again less and less often. Before, the unfinished requests piled up on the homeserver and made it slower still.
+- A room's mention badge, unread count and dot no longer flicker on and off while Dirac is still working out whether something in it is unread. They change once the answer is settled, about a second later; what you read here still clears at once.
 
 ## [v2.0.0-alpha.14] - 2026-12-21
 
