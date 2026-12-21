@@ -67,6 +67,23 @@ export const device = async (homeserver, { user, password }) => {
       (await sendEvent(roomId, 'm.room.message', { msgtype: 'm.text', body })).event_id,
     /** Sends any message-like event and returns its event ID. */
     sendEvent: async (roomId, type, content) => (await sendEvent(roomId, type, content)).event_id,
+    /** Deletes an event. */
+    redact: (roomId, eventId) => {
+      txn += 1;
+      return call(
+        'PUT',
+        `/rooms/${room(roomId)}/redact/${encodeURIComponent(eventId)}/test-${Date.now()}-${txn}`,
+        {},
+        token
+      );
+    },
+    /** The largest file the homeserver takes, if it says. */
+    uploadLimit: async () => {
+      const response = await fetch(`${homeserver}/_matrix/client/v1/media/config`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return response.ok ? (await response.json())['m.upload.size'] : undefined;
+    },
     setTyping: (roomId, typing) =>
       call(
         'PUT',

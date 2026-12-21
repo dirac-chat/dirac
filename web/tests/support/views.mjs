@@ -120,6 +120,9 @@ const openFromWindow = async (session, opened) => {
 };
 
 /**
+ * @param {string} view
+ * @param {{ homeserver: string, account: any, proxy?: any, browserArgs?: string[], viewport?: { width: number, height: number } }} options
+ *
  * Opens `view` signed in to `account` on `homeserver` (an address the page
  * signs in with), in a browser behind `proxy` (a trafficRecorder) if one is
  * given. Answers the page, the view's own address (`base`, where its pages
