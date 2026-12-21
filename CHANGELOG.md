@@ -4,6 +4,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Dirac no longer says "Connection Lost!" when your homeserver is only slow, or refuses requests for a while. The banner is for a connection that is really gone. When the homeserver has answered nothing normally for a whole minute, a line says so and that Dirac keeps trying, and it goes away with the first answer. Nothing in the app is held back meanwhile.
+- After your homeserver refused requests for a moment, new messages are back within seconds. Before, Dirac could wait up to half a minute before it asked again, and another half a minute until it knew that it was answered.
+- Dirac never gives up on a message because of what a server in front of your homeserver answers, or because the homeserver is busy, slow or cannot be reached: it keeps trying until the message is sent or you cancel it. Large files sent from a browser are no longer given up on after five tries either.
+- A reaction, a deletion or a vote in a poll that your homeserver refuses for good no longer silently holds back every message you send in that room afterward. Dirac drops it, tells you, and sends the rest.
+
 ## [v2.0.0-alpha.14] - 2026-12-21
 
 - Dirac no longer sends your homeserver a kind of request that made it go through all your rooms. It did so about twice a minute on Synapse homeservers to keep you shown as online or idle, and on Synapse and Tuwunel to count unread messages, which could keep a busy homeserver working for long. On Synapse, the unread count of a room with many new messages can now be too low until you open the room.

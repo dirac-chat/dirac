@@ -4,12 +4,18 @@
 //! A sync whose request nobody answers looks, from its state alone, like one
 //! that has nothing to bring: it runs. The SDK tells when an answer was due
 //! (`SyncService::health`), gives a silent request up then, and asks again
-//! over new connections. This shows the account as disconnected from
-//! moments after that until an answer comes, also after a sync that failed
-//! was started again and has not been answered yet; it asks at once when the
-//! device wakes up or changes networks, rather than wait for a dead
-//! connection to be found out; and it keeps a note of each stall for a
-//! report of a fault.
+//! over new connections.
+//!
+//! This decides what the user is told of it ([`Reach`]). A homeserver that
+//! answers can be reached, whatever it answers: one that is busy, refuses
+//! requests or takes its time is no lost connection, and nothing is said of
+//! it until no sync was answered for [`SHOWN_BUSY_AFTER`]. The account is
+//! disconnected only when no connection to the homeserver can be made. Either
+//! ends with the first answer that shows it is over.
+//!
+//! It also asks at once when the device wakes up or changes networks, rather
+//! than wait for a dead connection to be found out, and keeps a note of each
+//! stall for a report of a fault.
 
 use std::time::Duration;
 
@@ -20,30 +26,31 @@ use std::sync::Arc;
 
 use crate::host::{Host, Update};
 
-/// What nothing from the syncs means for how the account is shown.
+/// How well the homeserver is reached, by what comes of the syncs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Silence {
+pub(crate) enum Reach {
     /// The syncs bring what there is, as far as anyone can tell.
     #[default]
-    None,
-    /// The syncs run again after they could not, and none has been answered
-    /// yet.
-    Unproven,
-    /// An answer is overdue.
-    Overdue,
-}
-
-impl Silence {
-    pub(crate) fn is_silent(self) -> bool {
-        self != Self::None
-    }
+    Well,
+    /// A sync was refused, failed or is overdue, and none was answered
+    /// since. Nobody is told; what can wait does.
+    Troubled,
+    /// The same for [`SHOWN_BUSY_AFTER`], while something answers.
+    Busy,
+    /// No connection to the homeserver can be made.
+    Lost,
 }
 
 /// How often the syncs are looked at.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// How long an answer must have been overdue before the account shows it.
+/// How long an answer must have been overdue before it counts.
 const SHOWN_AFTER: Duration = Duration::from_secs(3);
+
+/// How long no sync must have been answered, from the first one that was
+/// refused, failed or overdue, before the account shows that the homeserver
+/// does not answer normally.
+const SHOWN_BUSY_AFTER: Duration = Duration::from_secs(60);
 
 /// How long the syncs must have been off before a note is kept of it.
 const NOTED_AFTER: Duration = Duration::from_secs(5);
@@ -65,6 +72,10 @@ const ANSWERED_WITHIN: Duration = Duration::from_secs(8);
 /// the syncs are stopped and started again. They see to it themselves long
 /// before; this is for a fault in that.
 const STARTED_AGAIN_AFTER: Duration = Duration::from_secs(300);
+
+/// How long after a refusal a sync may still wait because of it: the longest
+/// a refusal can ask for, and a little more.
+const REFUSED_LATELY: Duration = Duration::from_secs(12 * 60);
 
 /// Where the notes of stalls are kept, newest last. Fixed fields from fixed
 /// lists only: nothing a homeserver or an error message said.
@@ -93,19 +104,21 @@ struct Watch {
     off: Option<Going>,
     /// When the syncs were last seen off, until one is answered.
     unproven: Option<Instant>,
+    /// Since when no sync was answered although one was to be.
+    troubled: Option<Instant>,
     /// When the syncs were last looked at, and when they last went on after
     /// a time in which nothing here ran. An answer due in that time could
     /// not come: the homeserver was not silent.
     looked: Option<Instant>,
     woke: Option<Instant>,
     /// What the last look said.
-    silence: Silence,
+    reach: Reach,
 }
 
 /// What a look at the syncs calls for.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Look {
-    silence: Silence,
+    reach: Reach,
     /// The notes to keep: of stalls that began, or ended.
     notes: Vec<SyncStall>,
     /// An answer is overdue for so long that the syncs are to be started
@@ -169,8 +182,16 @@ fn follow(
 }
 
 impl Watch {
-    /// Takes in how the syncs fare at `now`.
-    fn look(&mut self, state: &State, health: &SyncServiceHealth, now: Instant) -> Look {
+    /// Takes in how the syncs fare at `now`. `unreachable`: no connection to
+    /// the homeserver could be made since it last answered anything
+    /// (`HttpClient::unreachable_since`).
+    fn look(
+        &mut self,
+        state: &State,
+        health: &SyncServiceHealth,
+        unreachable: bool,
+        now: Instant,
+    ) -> Look {
         let mut look = Look::default();
         let runs = matches!(state, State::Running);
         let off = matches!(state, State::Offline | State::Error(_));
@@ -183,6 +204,11 @@ impl Watch {
         let last = self.looked.replace(now).unwrap_or(now);
         if now.saturating_duration_since(last) >= PAUSED_AFTER {
             self.woke = Some(now);
+            // Nothing could come meanwhile. What was shown before stays until
+            // an answer says otherwise.
+            if self.reach != Reach::Busy {
+                self.troubled = self.troubled.map(|_| now);
+            }
         }
         let awake = self.woke.map(|woke| woke + ANSWERED_WITHIN);
 
@@ -209,7 +235,8 @@ impl Watch {
         let encryption = overdue(&health.encryption);
         // Told to be disconnected before the pause: still so, until an answer
         // says otherwise.
-        let still = self.silence.is_silent() && (rooms.is_some() || encryption.is_some());
+        let still = matches!(self.reach, Reach::Busy | Reach::Lost)
+            && (rooms.is_some() || encryption.is_some());
         let rooms = rooms.filter(|(since, _)| *since <= now);
         let encryption = encryption.filter(|(since, _)| *since <= now);
         let waited = |stalled: &Option<(Instant, SyncStallDoing)>, least: Duration| {
@@ -217,16 +244,40 @@ impl Watch {
                 *doing == SyncStallDoing::Waiting && now.saturating_duration_since(*since) >= least
             })
         };
-        look.stuck =
-            waited(&rooms, STARTED_AGAIN_AFTER) || waited(&encryption, STARTED_AGAIN_AFTER);
-        look.silence = if waited(&rooms, SHOWN_AFTER) || waited(&encryption, SHOWN_AFTER) {
-            Silence::Overdue
-        } else if self.unproven.is_some() || (still && awake.is_some()) {
-            Silence::Unproven
-        } else {
-            Silence::None
+        // One refused goes on asking by itself, as rarely as it was told to.
+        let refused = |health: &SyncHealth| {
+            health
+                .refused
+                .is_some_and(|at| now.saturating_duration_since(at) < REFUSED_LATELY)
         };
-        self.silence = look.silence;
+        look.stuck = waited(&rooms, STARTED_AGAIN_AFTER) && !refused(&health.room_list)
+            || waited(&encryption, STARTED_AGAIN_AFTER) && !refused(&health.encryption);
+        let overdue = waited(&rooms, SHOWN_AFTER) || waited(&encryption, SHOWN_AFTER);
+        let failing = runs && (health.room_list.failed > 0 || health.encryption.failed > 0);
+        // Whichever sync is answered, the homeserver answers.
+        let answered = health.room_list.answered.max(health.encryption.answered);
+        if self
+            .troubled
+            .is_some_and(|since| answered.is_some_and(|at| at > since))
+        {
+            self.troubled = None;
+        }
+        let trouble = overdue || failing || self.unproven.is_some() || (still && awake.is_some());
+        let troubled = if trouble {
+            Some(*self.troubled.get_or_insert(now))
+        } else {
+            self.troubled = None;
+            None
+        };
+        look.reach = match troubled {
+            None => Reach::Well,
+            // Off, or on again without an answer yet: a single connection cut
+            // on the way is asked for again before that.
+            Some(_) if unreachable && (overdue || self.unproven.is_some()) => Reach::Lost,
+            Some(since) if now.saturating_duration_since(since) >= SHOWN_BUSY_AFTER => Reach::Busy,
+            Some(_) => Reach::Troubled,
+        };
+        self.reach = look.reach;
 
         let notes = &mut look.notes;
         follow(
@@ -433,10 +484,10 @@ pub async fn came_back() {
     CAME_BACK.notified().await;
 }
 
-/// Watches the syncs for as long as the account runs, and sets its `silence`.
+/// Watches the syncs for as long as the account runs, and sets its `reach`.
 pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot: String) {
     let (client, sync) = (active.client.clone(), active.sync.clone());
-    let silence = active.silence.clone();
+    let reach = active.reach.clone();
     let mut states = sync.state();
     let mut watch = Watch::default();
     let mut address = own_address();
@@ -450,8 +501,12 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
         let in_background = *active.background_now.borrow();
         client.set_sync_attended(!in_background && active.presence.is_in_use());
         let runs = matches!(state, State::Running | State::Offline | State::Error(_));
-        let look = watch.look(&state, &sync.health(), Instant::now());
-        silence.set_if_not_eq(look.silence);
+        let unreachable = client.http_client().unreachable_since().is_some();
+        // Made before the look, so that an answer right after it is heard.
+        let answer = client.next_sync_response();
+        let look = watch.look(&state, &sync.health(), unreachable, Instant::now());
+        reach.set_if_not_eq(look.reach);
+        let troubled = look.reach != Reach::Well;
         for stall in look.notes {
             tracing::warn!(?stall, "the sync stalled");
             note(&*host, &slot, stall).await;
@@ -480,6 +535,8 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
                 }
             }
             () = sleep(LOOK_EVERY) => {}
+            // What was shown is taken back with the first answer.
+            () = answer, if troubled => {}
         }
 
         // By the clock on the wall as well: some systems stop the other one
@@ -528,7 +585,12 @@ mod tests {
     fn an_answer_that_is_not_due_yet_is_no_silence() {
         let now = Instant::now();
         let mut watch = Watch::default();
-        let look = watch.look(&State::Running, &both(waiting(now + SECOND * 20)), now);
+        let look = watch.look(
+            &State::Running,
+            &both(waiting(now + SECOND * 20)),
+            false,
+            now,
+        );
         assert_eq!(look, Look::default());
     }
 
@@ -541,12 +603,12 @@ mod tests {
             encryption: waiting(due + SECOND * 60),
         };
         // Overdue by a moment, which no one is told about.
-        let look = watch.look(&State::Running, &health, due + SECOND);
+        let look = watch.look(&State::Running, &health, false, due + SECOND);
         assert_eq!(look, Look::default());
         health.room_list.failed = 1;
         health.room_list.failure = Some(SyncFailure::NoAnswer);
-        let look = watch.look(&State::Running, &health, due + SECOND * 4);
-        assert_eq!(look.silence, Silence::Overdue);
+        let look = watch.look(&State::Running, &health, false, due + SECOND * 4);
+        assert_eq!(look.reach, Reach::Troubled);
         let [began] = look.notes[..] else {
             panic!("one note: {:?}", look.notes)
         };
@@ -555,15 +617,15 @@ mod tests {
         assert_eq!(began.doing, SyncStallDoing::Waiting);
         assert_eq!(began.failure, Some(SyncStallFailure::NoAnswer));
         // Noted once.
-        let look = watch.look(&State::Running, &health, due + SECOND * 5);
-        assert_eq!((look.silence, look.notes.len()), (Silence::Overdue, 0));
+        let look = watch.look(&State::Running, &health, false, due + SECOND * 5);
+        assert_eq!((look.reach, look.notes.len()), (Reach::Troubled, 0));
         // The answer.
         health.room_list = SyncHealth {
             answered: Some(due + SECOND * 8),
             ..waiting(due + SECOND * 60)
         };
-        let look = watch.look(&State::Running, &health, due + SECOND * 9);
-        assert_eq!(look.silence, Silence::None);
+        let look = watch.look(&State::Running, &health, false, due + SECOND * 9);
+        assert_eq!(look.reach, Reach::Well);
         assert_eq!(
             look.notes,
             [SyncStall {
@@ -578,20 +640,20 @@ mod tests {
         let start = Instant::now();
         let mut watch = Watch::default();
         let health = both(waiting(start + SECOND * 60));
-        let look = watch.look(&State::Offline, &health, start);
-        assert_eq!(look.silence, Silence::Unproven);
+        let look = watch.look(&State::Offline, &health, false, start);
+        assert_eq!(look.reach, Reach::Troubled);
         // It runs, says the SDK.
-        let look = watch.look(&State::Running, &health, start + SECOND);
-        assert_eq!(look.silence, Silence::Unproven);
+        let look = watch.look(&State::Running, &health, false, start + SECOND);
+        assert_eq!(look.reach, Reach::Troubled);
         // Off and on again for longer than a moment: one outage.
-        watch.look(&State::Offline, &health, start + SECOND * 4);
-        let look = watch.look(&State::Running, &health, start + SECOND * 6);
+        watch.look(&State::Offline, &health, false, start + SECOND * 4);
+        let look = watch.look(&State::Running, &health, false, start + SECOND * 6);
         assert_eq!(look.notes.len(), 1);
         assert_eq!(look.notes[0].doing, SyncStallDoing::Off);
         let mut answered = health;
         answered.room_list.answered = Some(start + SECOND * 7);
-        let look = watch.look(&State::Running, &answered, start + SECOND * 8);
-        assert_eq!(look.silence, Silence::None);
+        let look = watch.look(&State::Running, &answered, false, start + SECOND * 8);
+        assert_eq!(look.reach, Reach::Well);
         assert_eq!(look.notes.len(), 1);
         assert_eq!(look.notes[0].lasted, Some(8_000));
     }
@@ -600,7 +662,7 @@ mod tests {
     fn looks(watch: &mut Watch, health: &SyncServiceHealth, from: Instant, to: Instant) -> Look {
         let mut now = from;
         loop {
-            let look = watch.look(&State::Running, health, now);
+            let look = watch.look(&State::Running, health, false, now);
             if now >= to {
                 return look;
             }
@@ -616,14 +678,14 @@ mod tests {
         looks(&mut watch, &health, start, start + SECOND * 5);
         // Suspended with a request under way, for hours.
         let woke = start + SECOND * 20_000;
-        let look = watch.look(&State::Running, &health, woke);
+        let look = watch.look(&State::Running, &health, false, woke);
         assert_eq!(look, Look::default());
         // Asked again, which takes a moment.
         let look = looks(&mut watch, &health, woke, woke + SECOND * 10);
         assert_eq!(look, Look::default());
         // No answer comes: the homeserver cannot be reached.
-        let look = watch.look(&State::Running, &health, woke + SECOND * 11);
-        assert_eq!((look.silence, look.stuck), (Silence::Overdue, false));
+        let look = watch.look(&State::Running, &health, false, woke + SECOND * 11);
+        assert_eq!((look.reach, look.stuck), (Reach::Troubled, false));
         let look = looks(
             &mut watch,
             &health,
@@ -639,17 +701,17 @@ mod tests {
         let mut watch = Watch::default();
         let mut health = both(waiting(due));
         let look = looks(&mut watch, &health, due, due + SECOND * 4);
-        assert_eq!(look.silence, Silence::Overdue);
+        assert_eq!(look.reach, Reach::Troubled);
         let woke = due + SECOND * 20_000;
         let look = looks(&mut watch, &health, woke, woke + SECOND * 10);
         // Not found out anew: whoever shows it may wait a moment.
-        assert_eq!(look.silence, Silence::Unproven);
+        assert_eq!(look.reach, Reach::Troubled);
         health = both(SyncHealth {
             answered: Some(woke + SECOND * 10),
             ..waiting(woke + SECOND * 60)
         });
-        let look = watch.look(&State::Running, &health, woke + SECOND * 11);
-        assert_eq!(look.silence, Silence::None);
+        let look = watch.look(&State::Running, &health, false, woke + SECOND * 11);
+        assert_eq!(look.reach, Reach::Well);
     }
 
     #[test]
@@ -660,8 +722,8 @@ mod tests {
             phase: SyncPhase::Handling,
             ..waiting(due)
         });
-        let look = watch.look(&State::Running, &health, due + SECOND * 5);
-        assert_eq!(look.silence, Silence::None);
+        let look = watch.look(&State::Running, &health, false, due + SECOND * 5);
+        assert_eq!(look.reach, Reach::Well);
         assert_eq!(look.notes.len(), 2);
         assert_eq!(look.notes[0].doing, SyncStallDoing::Handling);
     }
@@ -671,9 +733,9 @@ mod tests {
         let due = Instant::now();
         let mut watch = Watch::default();
         let health = both(waiting(due));
-        let look = watch.look(&State::Running, &health, due + SECOND * 9);
-        assert_eq!(look.silence, Silence::Overdue);
-        let look = watch.look(&State::Idle, &health, due + SECOND * 10);
+        let look = watch.look(&State::Running, &health, false, due + SECOND * 9);
+        assert_eq!(look.reach, Reach::Troubled);
+        let look = watch.look(&State::Idle, &health, false, due + SECOND * 10);
         assert_eq!(look, Look::default());
     }
 

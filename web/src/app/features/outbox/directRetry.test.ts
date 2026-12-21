@@ -36,10 +36,10 @@ describe('directRetryDelay', () => {
     assert.equal(directRetryDelay(pending, 50), 30_000);
   });
 
-  it('tries again five times, then stops', () => {
-    let retries = 0;
-    while (directRetryDelay(matrix(502), retries) !== undefined) retries += 1;
-    assert.equal(retries, 5);
+  it('never gives up on what may pass', () => {
+    [408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524].forEach((status) =>
+      assert.equal(directRetryDelay(matrix(status), 200), 30_000)
+    );
   });
 
   it('never tries again what the homeserver refused or the user cancelled', () => {

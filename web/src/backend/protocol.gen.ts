@@ -546,6 +546,17 @@ export type DismissRetired = { done: Array<RetiredSignIn>, };
  */
 export type DismissSessionsLeft = { told: Array<SessionLeft>, };
 
+/**
+ * Something queued that shows no message of its own, refused for good.
+ */
+export type DroppedSend = {
+/**
+ * Another number for each.
+ */
+id: number, what: DroppedSendKind, };
+
+export type DroppedSendKind = "reaction" | "deletion" | "vote" | "pollEnd";
+
 export type EditParams = { roomId: string, focus: Focus,
 /**
  * The Show Hidden Events variant of the timeline.
@@ -3021,11 +3032,10 @@ syncError?: string,
  */
 unreachable?: BackendError,
 /**
- * True while `sync` is `offline` although the sync goes on asking,
- * because the homeserver has refused it for about ten seconds and
- * answered none since (busy, or down behind a proxy that answers for
- * it), or because its answer is overdue: it is shown offline at once,
- * having been waited for already.
+ * True while `sync` is `running` although the homeserver has answered
+ * no sync for a minute: it is busy, refuses requests, or is down behind
+ * a proxy that answers for it. The app is connected, and the backend
+ * keeps asking.
  */
 refused: boolean,
 /**
@@ -3081,7 +3091,13 @@ identityDamaged: boolean,
  * True when the homeserver confirmed the account has no identity.
  * The user can set it up (`crypto.resetIdentity` with `firstSetup`).
  */
-identityMissing: boolean, };
+identityMissing: boolean,
+/**
+ * The last reaction, deletion or vote the homeserver refused for good
+ * in this run: it was taken out of the queue, so that what was queued
+ * after it goes out, and the user is told.
+ */
+dropped?: DroppedSend, };
 
 /**
  * A removed account whose session the homeserver was not told had ended,

@@ -1,8 +1,9 @@
 import { sessionsKeptBy } from '../../host/ways';
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { TopBanner } from '../../components/TopBanner';
+import { ReadFailuresContext } from '../../features/room/NoticeToasts';
 import { useAccount, useReplica, useStreamValue } from '../../../backend/hooks';
-import { Session } from '../../../backend/protocol.gen';
+import { DroppedSendKind, Session } from '../../../backend/protocol.gen';
 import { unreachableText } from './unreachable';
 import { useReturnsFromAway } from '../../hooks/useReturnsFromAway';
 import { useServerLost } from '../../state/serverConnection';
@@ -12,19 +13,14 @@ import { carryOverAndRestart } from '../../state/updateCarry';
 import { isAndroid } from '../../utils/user-agent';
 
 /**
- * How long the sync must have been stopped before the banner says so. A
- * request the homeserver refused or answered late, or a session renewal,
- * stops the sync, which starts again within moments: that is no lost
- * connection to tell about.
+ * How long the connection must have been lost before the banner says so. The
+ * backend calls it lost only while nothing answers: a homeserver that refuses
+ * requests or answers late can be reached (`stall.rs`).
  */
 export const SHOW_AFTER_MS = 5_000;
 
-/**
- * How long the sync must run again before the banner goes. While the
- * homeserver cannot be reached, each try to start the sync again shows it
- * running for a moment before it stops again.
- */
-export const HIDE_AFTER_MS = 2_000;
+/** How long this page must reach its Dirac server again before the banner goes. */
+const HIDE_AFTER_MS = 2_000;
 
 const isDown = (session: Session | undefined): boolean =>
   session?.sync === 'offline' || session?.sync === 'error';
@@ -32,14 +28,14 @@ const isDown = (session: Session | undefined): boolean =>
 /**
  * Whether the banner shows: once the sync has been down for
  * `SHOW_AFTER_MS`, or at once when the backend has waited already
- * (`waited`: the homeserver refused the sync for a while), until it has
- * run again for `HIDE_AFTER_MS`.
+ * (`waited`: the homeserver has not answered normally for a minute), until it
+ * is up again, for `hideAfter` if that is given.
  *
  * A phone that comes back to the app after a while begins anew: the sync was
  * stopped in between, and what it said before that tells nothing about now.
  * The banner is gone then, and comes only if the sync does not get through.
  */
-export function useDownForAWhile(down: boolean, waited = false): boolean {
+export function useDownForAWhile(down: boolean, waited = false, hideAfter = 0): boolean {
   const returns = useReturnsFromAway();
   const [said, setSaid] = useState({ shown: false, returns });
   const shown = said.shown && said.returns === returns;
@@ -50,16 +46,16 @@ export function useDownForAWhile(down: boolean, waited = false): boolean {
   const waitedNow = waited && !before.waited && before.returns === returns;
   useEffect(() => {
     if (down === shown) return undefined;
-    if (down && waitedNow) {
-      setSaid({ shown: true, returns });
+    if (down ? waitedNow : hideAfter === 0) {
+      setSaid({ shown: down, returns });
       return undefined;
     }
     const timer = window.setTimeout(
       () => setSaid({ shown: down, returns }),
-      down ? SHOW_AFTER_MS : HIDE_AFTER_MS
+      down ? SHOW_AFTER_MS : hideAfter
     );
     return () => window.clearTimeout(timer);
-  }, [down, shown, waitedNow, returns]);
+  }, [down, shown, waitedNow, returns, hideAfter]);
   return shown;
 }
 
@@ -83,18 +79,20 @@ export function BridgeStatus() {
   );
 }
 
-/** A banner while the account's sync has not been running for a while. */
+/**
+ * A banner while the homeserver cannot be reached, or has not answered
+ * normally for a minute.
+ */
 export function SyncStatus() {
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
   const down = isDown(session);
   const shown = useDownForAWhile(down, down && session?.refused === true);
-  // While it goes, the banner keeps saying what it said.
-  const last = useRef(session);
-  if (down) last.current = session;
+  const busy = !down && session?.refused === true;
+  const busyShown = useDownForAWhile(busy, busy);
   // What the account's stream last said is not current while the page
   // cannot reach the Dirac server that runs it.
-  const serverLost = useDownForAWhile(useServerLost());
+  const serverLost = useDownForAWhile(useServerLost(), false, HIDE_AFTER_MS);
   // The desktop app could not keep the last change to the settings or a
   // draft; it tries again (`pageStorage.ts`).
   const notKept = useSyncExternalStore(
@@ -140,8 +138,16 @@ export function SyncStatus() {
     );
   }
 
-  if (!shown) return silent.length > 0 ? notLoaded : null;
-  const said = down ? session : last.current;
+  // Connected, and nothing is held back in the app: only said.
+  if (busyShown && !down) {
+    return (
+      <TopBanner variant="Warning" data-testid="homeserver-busy">
+        Your homeserver is not answering normally right now. Dirac keeps trying.
+      </TopBanner>
+    );
+  }
+  if (!shown || !down) return silent.length > 0 ? notLoaded : null;
+  const said = session;
   const sync = said?.sync;
 
   if (said?.unreachable) {
@@ -154,4 +160,25 @@ export function SyncStatus() {
     return <TopBanner variant="Critical">Connection Lost!</TopBanner>;
   }
   return silent.length > 0 ? notLoaded : null;
+}
+
+const DROPPED: Record<DroppedSendKind, string> = {
+  reaction: 'Your homeserver refused a reaction, so it was not sent.',
+  deletion: 'Your homeserver refused to delete a message, so it was not deleted.',
+  vote: 'Your homeserver refused a vote in a poll, so it was not counted.',
+  pollEnd: 'Your homeserver refused to end a poll, so it goes on.',
+};
+
+/** Says that a reaction, a deletion or a vote was refused for good and dropped. */
+export function DroppedSendNotice() {
+  const dropped = useStreamValue('session', {}, useAccount())?.dropped;
+  const report = useContext(ReadFailuresContext);
+  // What was dropped before this opened was told already.
+  const told = useRef(dropped?.id);
+  useEffect(() => {
+    if (!dropped || told.current === dropped.id) return;
+    told.current = dropped.id;
+    report('dropped-send', { message: DROPPED[dropped.what] });
+  }, [dropped, report]);
+  return null;
 }

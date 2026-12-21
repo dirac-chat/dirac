@@ -38,7 +38,7 @@ import { SplashLoading, SplashScreen } from '../../components/splash-screen';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../utils/keyboard';
 import { sessionEndedReason } from '../../utils/sessionEndedReason';
-import { SyncStatus } from './SyncStatus';
+import { DroppedSendNotice, SyncStatus } from './SyncStatus';
 import { PopOut } from '../../components/popout';
 import { BelowTopBanner } from '../../components/TopBanner';
 import { useAppBackend } from '../../components/BackendLoader';
@@ -696,7 +696,10 @@ function ClientSession({ children }: { children: ReactNode }) {
     <MediaClientProvider value={mediaClient}>
       <SyncStatus />
       <BelowTopBanner>
-        <ReadFailureToasts key={signIn ?? account}>{children}</ReadFailureToasts>
+        <ReadFailureToasts key={signIn ?? account}>
+          <DroppedSendNotice />
+          {children}
+        </ReadFailureToasts>
       </BelowTopBanner>
       {(restarting || phase !== 'ready') && (
         <Box

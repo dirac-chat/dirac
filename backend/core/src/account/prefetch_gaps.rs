@@ -451,7 +451,8 @@ impl Conditions for OfAccount {
     fn pause(&self) -> Option<Duration> {
         let active = &self.active;
         // Live while the sync runs and the homeserver has not refused it.
-        let live = matches!(active.sync.state().get(), State::Running) && !active.refused.get();
+        let live = matches!(active.sync.state().get(), State::Running)
+            && active.reach.get() == super::stall::Reach::Well;
         if !live || self.service.watch_hold().borrow().is_some() {
             return Some(LOOK_AGAIN);
         }

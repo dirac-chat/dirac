@@ -242,11 +242,11 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
     let mut settings = service.subscribe();
     let mut link_previews = service.watch_link_previews();
     let mut sync = active.sync.state();
-    let mut refused = active.refused.subscribe();
-    // Live while the sync runs and the homeserver has not refused it for
-    // long (`session::REFUSED_FOR`).
+    let mut reach = active.reach.subscribe();
+    // Live while the sync runs and the homeserver answers it.
     let is_live = |active: &Active| {
-        matches!(active.sync.state().get(), State::Running) && !active.refused.get()
+        matches!(active.sync.state().get(), State::Running)
+            && active.reach.get() == super::stall::Reach::Well
     };
     let mut live = is_live(&active);
     let mut waiting = active.media_waiting.subscribe();
@@ -465,7 +465,7 @@ pub(super) async fn prefetch_task(active: Arc<Active>, service: Arc<Service>) {
                 });
             }
             Some(_) = sync.next() => live = is_live(&active),
-            Some(_) = refused.next() => live = is_live(&active),
+            Some(_) = reach.next() => live = is_live(&active),
             changed = waiting.changed() => if changed.is_err() { break },
             changed = held.changed() => if changed.is_err() { break },
             _ = homeserver.changed.notified() => {}

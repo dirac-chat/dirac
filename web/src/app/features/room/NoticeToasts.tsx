@@ -51,7 +51,7 @@ function NoticeToastBar({
   );
 }
 
-type ReadFailure = { message: string; retry: () => void };
+type ReadFailure = { message: string; retry?: () => void };
 export const ReadFailuresContext = createContext<(key: string, failure?: ReadFailure) => void>(
   () => {}
 );

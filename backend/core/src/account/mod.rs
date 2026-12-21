@@ -345,6 +345,8 @@ pub(crate) struct Active {
     pub identity_damaged: SharedObservable<bool>,
     /// See `Session::identity_missing`.
     pub identity_missing: SharedObservable<bool>,
+    /// See `Session::dropped`.
+    pub dropped: SharedObservable<Option<dirac_protocol::session::DroppedSend>>,
     /// The last complete answer of the homeserver about the account's own
     /// keys, from any of this backend's key queries, and the ticket of the
     /// query it answered: an answer that contradicts this device's own keys
@@ -385,14 +387,9 @@ pub(crate) struct Active {
     /// offline or failing (`summary_task`), when it is a reason the user can
     /// act on.
     pub unreachable: SharedObservable<Option<dirac_protocol::BackendError>>,
-    /// True while the homeserver has refused the sync for
-    /// [`session::REFUSED_FOR`] or longer and answered none since
-    /// (`summary_task`): the sync goes on asking, and the session shows it
-    /// offline meanwhile.
-    pub refused: SharedObservable<bool>,
-    /// Whether the syncs, although they run, bring nothing (`stall::watch`):
-    /// the session shows them offline meanwhile.
-    pub silence: SharedObservable<stall::Silence>,
+    /// How well the homeserver is reached (`stall::watch`), for what the
+    /// session shows and for what waits until it answers.
+    pub reach: SharedObservable<stall::Reach>,
     /// What may start the send queue, and what may add to it.
     pub queue_gate: Arc<send_queue::Gate>,
     /// Wakes `send_queue::finish_encryption_writes` when a write of a room's

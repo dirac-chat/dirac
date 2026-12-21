@@ -19,6 +19,11 @@
 //! and what its room's queue is doing ([`Waits`]). Only an error that ends
 //! the tries, or that needs the user, reads as failed: whichever of the two
 //! sources is ahead of the other, a message Dirac goes on with never does.
+//!
+//! A message that failed for good holds back what was queued after it, and
+//! says so where it is. A reaction, a deletion or a vote has no such place:
+//! refused for good, it is taken out of the queue ([`drop_refused`]), the user
+//! is told, and the queue goes on.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -46,11 +51,13 @@ use tokio::sync::{broadcast::error::RecvError, watch};
 
 use dirac_protocol::{
     BackendError, ErrorCode,
+    session::{DroppedSend, DroppedSendKind},
     timeline::{Progress, SendFailure, SendState, SendWaitReason},
 };
 
 use super::{
     Active,
+    stall::Reach,
     timeline::{EditTarget, edits_known_here},
 };
 use crate::{error::Result, util::raw_value};
@@ -630,11 +637,7 @@ pub(super) async fn prepare(client: &Client) -> Queued {
         .into_iter()
         .flat_map(|(room_id, echoes)| echoes.into_iter().map(move |echo| (room_id.clone(), echo)))
     {
-        let handle = match &echo.content {
-            LocalEchoContent::Event { send_handle, .. }
-            | LocalEchoContent::React { send_handle, .. }
-            | LocalEchoContent::Redaction { send_handle, .. } => send_handle,
-        };
+        let handle = send_handle(&echo);
         if stale(handle.created_at, now) {
             match handle.abort().await {
                 Ok(_) => dropped += 1,
@@ -647,6 +650,20 @@ pub(super) async fn prepare(client: &Client) -> Queued {
         else {
             continue;
         };
+        // Refused for good in an earlier run, whose build left it there to
+        // hold the room's messages back unseen.
+        if send_error.as_ref().is_some_and(|error| {
+            !matches!(
+                error,
+                QueueWedgeError::EncryptionHeld { .. } | QueueWedgeError::ExpiredAccessToken
+            )
+        }) && without_message(&echo).is_some()
+        {
+            match handle.abort().await {
+                Ok(_) => continue,
+                Err(error) => tracing::warn!(%error, "could not drop a refused request"),
+            }
+        }
         if send_error.as_ref().is_some_and(|error| {
             // What an older version held back is tried again by itself.
             !matches!(error, QueueWedgeError::EncryptionHeld { hold } if hold.is_recoverable())
@@ -742,8 +759,15 @@ pub(super) async fn follow_sync(active: Arc<Active>) {
         gate.fall_behind();
     }
     let mut response = Box::pin(active.client.next_sync_response());
+    let mut reach = active.reach.subscribe();
     loop {
+        // The syncs go on asking through refusals without going offline.
+        let troubled = reach.get() != Reach::Well;
         tokio::select! {
+            Some(_) = reach.next() => {}
+            () = sleep(SYNC_WAIT), if troubled && !gate.behind.load(Ordering::SeqCst) => {
+                gate.fall_behind();
+            }
             state = states.next() => match state {
                 Some(State::Offline | State::Error(_)) => gate.fall_behind(),
                 Some(_) => {}
@@ -1056,6 +1080,72 @@ async fn know_queued(
     }
 }
 
+/// What a local echo is, if it shows no message of its own.
+fn without_message(echo: &LocalEcho) -> Option<DroppedSendKind> {
+    match &echo.content {
+        LocalEchoContent::Redaction { .. } => Some(DroppedSendKind::Deletion),
+        LocalEchoContent::React { .. } => Some(DroppedSendKind::Reaction),
+        LocalEchoContent::Event {
+            serialized_event, ..
+        } => match serialized_event.clone().into_raw().1.as_str() {
+            "m.reaction" => Some(DroppedSendKind::Reaction),
+            "m.room.redaction" => Some(DroppedSendKind::Deletion),
+            "m.poll.response" | "org.matrix.msc3381.poll.response" => Some(DroppedSendKind::Vote),
+            "m.poll.end" | "org.matrix.msc3381.poll.end" => Some(DroppedSendKind::PollEnd),
+            _ => None,
+        },
+    }
+}
+
+/// Takes what was refused for good out of the queue if it shows no message
+/// of its own, and tells the user: nothing on screen would say what holds
+/// the room's messages back. Not what waits for the user to sign in again.
+/// Says whether it did.
+async fn drop_refused(
+    active: &Active,
+    queue: &matrix_sdk::send_queue::SendQueue,
+    room_id: &RoomId,
+    transaction_id: &TransactionId,
+    error: &matrix_sdk::Error,
+) -> bool {
+    if matches!(failure(error, false), None | Some(SendFailure::SignedOut)) {
+        return false;
+    }
+    let echoes = match queue.local_echoes().await {
+        Ok(mut echoes) => echoes.remove(room_id).unwrap_or_default(),
+        Err(error) => {
+            tracing::warn!(%error, "could not read what the queue refused");
+            return false;
+        }
+    };
+    let Some((echo, what)) = echoes
+        .into_iter()
+        .filter(|echo| echo.transaction_id == *transaction_id)
+        .find_map(|echo| without_message(&echo).map(|what| (echo, what)))
+    else {
+        return false;
+    };
+    if let Err(error) = send_handle(&echo).abort().await {
+        tracing::warn!(%error, "could not drop what the homeserver refused");
+        return false;
+    }
+    tracing::warn!(?what, "dropped what the homeserver refused for good");
+    let id = active
+        .dropped
+        .get()
+        .map_or(1, |last| last.id.wrapping_add(1));
+    active.dropped.set(Some(DroppedSend { id, what }));
+    true
+}
+
+fn send_handle(echo: &LocalEcho) -> &matrix_sdk::send_queue::SendHandle {
+    match &echo.content {
+        LocalEchoContent::Event { send_handle, .. }
+        | LocalEchoContent::React { send_handle, .. }
+        | LocalEchoContent::Redaction { send_handle, .. } => send_handle,
+    }
+}
+
 /// Starts each room's queue again after a recoverable failure stopped it,
 /// keeps the content of local echoes for showing them, and takes what this
 /// client redacts out of the search index once the homeserver accepts it.
@@ -1166,7 +1256,17 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         if matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden)) {
                             active.check_in_background(&update.room_id);
                         }
-                        active.queue_gate.waits.hold(&update.room_id, transaction_id);
+                        if !Box::pin(drop_refused(
+                            &active,
+                            &queue,
+                            &update.room_id,
+                            &transaction_id,
+                            &error,
+                        ))
+                        .await
+                        {
+                            active.queue_gate.waits.hold(&update.room_id, transaction_id);
+                        }
                     }
                     RoomSendQueueUpdate::RetryEvent { transaction_id } => {
                         active.queue_gate.waits.let_go(&update.room_id, &transaction_id, false);

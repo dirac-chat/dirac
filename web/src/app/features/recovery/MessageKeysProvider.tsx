@@ -89,7 +89,7 @@ export function MessageKeysProvider({ children }: { children: ReactNode }) {
     `${account} ${signIn}`,
     typeof backup?.backupAvailable === 'boolean' && session?.verified === true,
     backupKeyMissing(session, backup, off),
-    session?.sync === 'running'
+    session?.sync === 'running' && !session.refused
   );
   const shown = messageKeysStatus(session, backup, stalled, off);
   const progress = shown === 'loading' ? backup?.restore : undefined;

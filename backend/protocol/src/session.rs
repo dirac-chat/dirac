@@ -24,11 +24,10 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub unreachable: Option<crate::BackendError>,
-    /// True while `sync` is `offline` although the sync goes on asking,
-    /// because the homeserver has refused it for about ten seconds and
-    /// answered none since (busy, or down behind a proxy that answers for
-    /// it), or because its answer is overdue: it is shown offline at once,
-    /// having been waited for already.
+    /// True while `sync` is `running` although the homeserver has answered
+    /// no sync for a minute: it is busy, refuses requests, or is down behind
+    /// a proxy that answers for it. The app is connected, and the backend
+    /// keeps asking.
     #[serde(default)]
     pub refused: bool,
     /// False until the first sync response has been applied. A room list
@@ -78,6 +77,34 @@ pub struct Session {
     /// True when the homeserver confirmed the account has no identity.
     /// The user can set it up (`crypto.resetIdentity` with `firstSetup`).
     pub identity_missing: bool,
+    /// The last reaction, deletion or vote the homeserver refused for good
+    /// in this run: it was taken out of the queue, so that what was queued
+    /// after it goes out, and the user is told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub dropped: Option<DroppedSend>,
+}
+
+/// Something queued that shows no message of its own, refused for good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DroppedSend {
+    /// Another number for each.
+    pub id: u32,
+    pub what: DroppedSendKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub enum DroppedSendKind {
+    Reaction,
+    Deletion,
+    /// A vote in a poll.
+    Vote,
+    /// The end of a poll.
+    PollEnd,
 }
 
 /// Where an identity reset stands, as the homeserver's answers show it.
@@ -115,7 +142,8 @@ pub enum SyncState {
     Running,
     /// Stopped by an error; the backend retries.
     Error,
-    /// The server is unreachable; the backend polls until it is back.
+    /// No connection to the server can be made; the backend polls until it
+    /// is back. One that answers, a refusal too, or late, is reachable.
     Offline,
 }
 
