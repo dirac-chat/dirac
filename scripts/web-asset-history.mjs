@@ -324,7 +324,8 @@ export async function verifyAssets(origin, { id, paths }, wait = 3000) {
     if (!response.headers.get('cache-control')?.includes('no-store')) {
       throw new Error('The new web build metadata can be cached');
     }
-  }, wait);
+    // A new deployment can take a minute or two to answer everywhere.
+  }, wait * 4);
   await parallel(paths, (path) =>
     retry(async () => {
       // Ask the server for the asset, bypassing a stale cached answer.
