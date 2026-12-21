@@ -73,6 +73,9 @@ const ANSWERED_WITHIN: Duration = Duration::from_secs(8);
 /// before; this is for a fault in that.
 const STARTED_AGAIN_AFTER: Duration = Duration::from_secs(300);
 
+/// How much later than it said a sync may act.
+const ACTS_WITHIN: Duration = Duration::from_secs(60);
+
 /// How long after a refusal a sync may still wait because of it: the longest
 /// a refusal can ask for, and a little more.
 const REFUSED_LATELY: Duration = Duration::from_secs(12 * 60);
@@ -250,8 +253,16 @@ impl Watch {
                 .refused
                 .is_some_and(|at| now.saturating_duration_since(at) < REFUSED_LATELY)
         };
-        look.stuck = waited(&rooms, STARTED_AGAIN_AFTER) && !refused(&health.room_list)
-            || waited(&encryption, STARTED_AGAIN_AFTER) && !refused(&health.encryption);
+        // One that waits for an answer long in the making, or before it asks
+        // again, does what it is to do: starting it again would only have the
+        // homeserver do the same work twice.
+        let at_it = |health: &SyncHealth| health.acts_by.is_some_and(|by| now < by + ACTS_WITHIN);
+        look.stuck = waited(&rooms, STARTED_AGAIN_AFTER)
+            && !refused(&health.room_list)
+            && !at_it(&health.room_list)
+            || waited(&encryption, STARTED_AGAIN_AFTER)
+                && !refused(&health.encryption)
+                && !at_it(&health.encryption);
         let overdue = waited(&rooms, SHOWN_AFTER) || waited(&encryption, SHOWN_AFTER);
         let failing = runs && (health.room_list.failed > 0 || health.encryption.failed > 0);
         // Whichever sync is answered, the homeserver answers.
