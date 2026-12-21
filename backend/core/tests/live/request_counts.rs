@@ -12,8 +12,8 @@ use std::{
 };
 
 use super::{
-    CreateRoomParams, Empty, Ui, Verdict, data_dir, json, live, live_timeline, login, messages, p,
-    start, tokio,
+    CreateRoomParams, Empty, TypingParams, Ui, Verdict, data_dir, json, live, live_timeline, login,
+    messages, p, start, tokio,
 };
 use crate::{
     stall::{ONE, STALL_ACCOUNTS},
@@ -39,7 +39,8 @@ fn endpoint(line: &str) -> String {
         .trim_start_matches("/_matrix/client/")
         .split('/')
         .map(|part| {
-            let named = part.starts_with(['@', '!', '$', '%']) || part.len() > 40;
+            let txn = part.len() == 32 && part.bytes().all(|b| b.is_ascii_hexdigit());
+            let named = txn || part.starts_with(['@', '!', '$', '%']) || part.len() > 40;
             if named { "_" } else { part }
         })
         .collect();
@@ -137,6 +138,11 @@ impl Opened {
     async fn count(&mut self, what: &str) -> BTreeMap<String, usize> {
         let from = std::time::Instant::now();
         self.ui.pump_for(COUNTED).await;
+        self.since(from, what)
+    }
+
+    /// The requests since `from`, by endpoint.
+    fn since(&self, from: std::time::Instant, what: &str) -> BTreeMap<String, usize> {
         let mut counts = BTreeMap::new();
         for (at, line) in self.proxy.lines("") {
             if at >= from {
@@ -144,7 +150,8 @@ impl Opened {
             }
         }
         eprintln!(
-            "MEASURE requests in {COUNTED:?}, {what}: {} {counts:#?}",
+            "MEASURE requests in {:.0?}, {what}: {} {counts:#?}",
+            from.elapsed(),
             counts.values().sum::<usize>()
         );
         counts
@@ -205,7 +212,7 @@ async fn a_quiet_room_costs_few_requests() {
         .await;
     open.ui.pump_for(Duration::from_secs(5)).await;
     let used = open.count("someone at the window").await;
-    for (counts, polls) in [(&unused, 10), (&used, 28)] {
+    for (counts, polls) in [(&unused, 10), (&used, 10)] {
         assert!(of(counts, "_msc3575/sync") <= polls, "{counts:#?}");
         // What keeps an idle account idle on Synapse, and only there.
         assert!(of(counts, "GET v3/sync") <= 7, "{counts:#?}");
@@ -220,9 +227,68 @@ async fn a_quiet_room_costs_few_requests() {
     open.close().await;
 }
 
-/// A homeserver that refuses everything, or takes long over each answer,
-/// gets fewer requests than one that answers at once, and what was written
-/// meanwhile shows once it answers again.
+/// Someone who types for five seconds and sends, every ten seconds, adds the
+/// messages, what says that they type, and little else.
+#[tokio::test(flavor = "multi_thread")]
+async fn writing_adds_little_but_the_messages() {
+    let _one = ONE.lock().await;
+    let Some(mut open) = opened("writing").await else {
+        return;
+    };
+    let account = open.reader.clone();
+    open.ui
+        .request::<p::PresenceInUse>(Some(&account), Empty {})
+        .await;
+    open.ui.pump_for(Duration::from_secs(5)).await;
+    let typing = |typing| TypingParams {
+        room_id: open.room_id.clone(),
+        typing,
+    };
+    let (typing, still) = (typing(true), typing(false));
+    let from = std::time::Instant::now();
+    let rounds = 12;
+    for round in 0..rounds {
+        for _ in 0..5 {
+            open.ui
+                .request::<p::RoomSetTyping>(Some(&account), typing.clone())
+                .await;
+            open.ui.pump_for(Duration::from_secs(1)).await;
+        }
+        super::send_text(
+            &mut open.ui,
+            &account,
+            open.timeline,
+            &open.room_id,
+            json!({ "msgtype": "m.text", "body": format!("words {round}") }),
+            None,
+        )
+        .await;
+        open.ui
+            .request::<p::RoomSetTyping>(Some(&account), still.clone())
+            .await;
+        let next = Duration::from_secs(10) * (round + 1);
+        open.ui.pump_for(next.saturating_sub(from.elapsed())).await;
+    }
+    let counts = open.since(from, "typing and sending");
+    assert_eq!(of(&counts, "/send/"), rounds as usize);
+    // A start and a stop each time.
+    assert!(
+        of(&counts, "/typing/") <= 2 * rounds as usize,
+        "{counts:#?}"
+    );
+    // A sync request ends with each thing it brings, on one connection.
+    let besides = total(&counts)
+        - of(&counts, "/send/")
+        - of(&counts, "/typing/")
+        - of(&counts, "_msc3575/sync");
+    assert!(besides <= 40, "{counts:#?}");
+    open.close().await;
+}
+
+/// A homeserver that takes long over each answer gets no more requests than
+/// one that answers at once, and one that refuses everything gets few, and
+/// fewer the longer it does; what was written meanwhile shows once it answers
+/// again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_homeserver_in_trouble_gets_fewer_requests() {
     let _one = ONE.lock().await;
@@ -239,8 +305,18 @@ async fn a_homeserver_in_trouble_gets_fewer_requests() {
     let slow = total(&open.count("answering slowly").await);
     assert!(slow <= healthy, "{slow} when slow, {healthy} before");
     open.how.store(REFUSES, SeqCst);
-    let refused = total(&open.count("refusing").await);
-    assert!(refused < healthy, "{refused} refused, {healthy} before");
+    let from = std::time::Instant::now();
+    let refused = open.count("refusing").await;
+    // Not by the count of a quiet account that is answered, which asks twice
+    // in half a minute: the pauses grow until it is asked as rarely.
+    assert!(total(&refused) <= 24, "{refused:#?}");
+    let late = open
+        .proxy
+        .times("")
+        .into_iter()
+        .filter(|at| at.duration_since(from) > COUNTED / 2)
+        .count();
+    assert!(late * 2 <= total(&refused), "{late} of {refused:#?}");
     open.how.store(PASSES, SeqCst);
     open.hears("written after the refusals", Duration::from_secs(90))
         .await;
