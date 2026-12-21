@@ -336,7 +336,7 @@ const run = async (context, page) => {
   }
 
   // Made by another client, and the homeserver refuses to answer whether it
-  // is encrypted: the message stays with Retry, nothing goes out until it
+  // is encrypted: the message stays, still sending, nothing goes out until it
   // answers, and then the message goes by itself, with nothing clicked.
   {
     const name = `Sealed unanswered ${Date.now().toString(36)}`;
@@ -354,25 +354,18 @@ const run = async (context, page) => {
     await title.getByText(name, { exact: true }).waitFor(PATIENCE);
     await composer.waitFor(PATIENCE);
     await write(roomId, 'unanswered words');
-    // Failed, with Retry; the row says how long the queue waits before it
-    // tries again by itself, or "Failed to send" when it does not know.
-    const retry = page.getByRole('button', { name: 'Retry', exact: true });
-    await retry.waitFor(PATIENCE);
+    // Still sending, as the app tries again by itself: no failure.
+    const sending = page.locator('[data-send-state="sending"]');
+    await sending.getByText(/^Sending…/).waitFor(PATIENCE);
     await page.getByText('unanswered words', { exact: true }).waitFor(PATIENCE);
-    // Checking, or, once the room's history showed its encryption event,
-    // waiting for its encryption: either way, nothing goes.
-    await page
-      .getByText(
-        /^Not sent yet: (checking whether this room is encrypted, trying again|waiting for this room's encryption)$/
-      )
-      .first()
-      .waitFor(PATIENCE);
+    const failed = page.locator('[data-send-state="failed"]');
+    assert.equal(await failed.count(), 0, 'a message tried again by itself shows as failed');
     assert.ok(
       !sends.some((sent) => sent.roomId === roomId),
       'a message went out before the homeserver answered for its room'
     );
-    // Retry is never clicked: the queue tries again by itself, sooner than
-    // for other failures, through each failure in turn.
+    // The queue tries again by itself, sooner than for other failures,
+    // through each failure in turn.
     await eventually(
       () =>
         sends.some(
@@ -381,7 +374,8 @@ const run = async (context, page) => {
       { timeout: 120_000 }
     );
     assert.deepEqual(failing.get(roomId), [], 'it went before every failure was answered');
-    await retry.waitFor({ state: 'hidden', ...PATIENCE });
+    await sending.waitFor({ state: 'detached', ...PATIENCE });
+    assert.equal(await failed.count(), 0, 'a message that went by itself shows as failed');
   }
 
   // Turned encrypted in its settings after a message went out unencrypted,
@@ -440,7 +434,8 @@ const run = async (context, page) => {
     await tile('Room Encryption').waitFor({ state: 'hidden', ...PATIENCE });
     await write(roomId, 'cut off words');
     await page
-      .getByText("Not sent yet: waiting for this room's encryption", { exact: true })
+      .locator('[data-send-state="sending"]')
+      .getByText(/^Sending…/)
       .waitFor(PATIENCE);
     assert.ok(
       !sends.some((sent) => sent.roomId === roomId && sent.body.includes('cut off words')),
@@ -479,7 +474,7 @@ const run = async (context, page) => {
     await tile('Room Encryption').waitFor({ state: 'hidden', ...PATIENCE });
     await write(roomId, 'refused words');
     const refusedText = page.getByText(
-      'Not sent yet: this room must be encrypted, and only a room administrator can turn encryption on',
+      'Failed to send: this room must be encrypted, and only a room administrator can turn encryption on. Once one does, this is sent by itself',
       { exact: true }
     );
     await refusedText.waitFor(PATIENCE);
@@ -584,7 +579,10 @@ const run = async (context, page) => {
           ),
       { timeout: 10_000 }
     );
-    assert.ok(!(await page.getByText(/^Not sent yet/).isVisible()), 'a plain message was held');
+    assert.ok(
+      !(await page.getByText(/^(Sending…|Failed to send)/).isVisible()),
+      'a plain message was held'
+    );
     await me.post(`/rooms/${encodeURIComponent(openRoom)}/leave`, {});
   }
 

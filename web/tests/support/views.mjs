@@ -2,7 +2,8 @@
 // by `DIRAC_VIEW`:
 //
 // - `web`: the web build as its host serves it (`_headers` applied), at
-//   `DIRAC_WEB_PORT` (8496), from `DIRAC_SERVER_WEB` (dist);
+//   `DIRAC_WEB_PORT` (8496), from `DIRAC_SERVER_WEB` (dist), or what
+//   `BACKEND_TEST_URL` names, when it is set;
 // - `server`: a browser tab of a Dirac server (`DIRAC_SERVER_BIN`, serving
 //   `DIRAC_SERVER_WEB`, on `SERVER_TEST_PORT`);
 // - `desktopTab`: a browser tab of the desktop app, run as desktop-tabs is
@@ -18,7 +19,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { diracServer, signInToServer } from './diracServer.mjs';
-import { serveDist } from './dist-server.mjs';
 import { elementId, eventually, webdriver } from './webdriver.mjs';
 
 const { hostPolicy } = await import(new URL('../../pagePolicy.mjs', import.meta.url).href);
@@ -188,7 +188,11 @@ export const openView = async (
       tail = () => server.tail();
       base = server.base;
       await signInToServer(page, base);
+    } else if (process.env.BACKEND_TEST_URL) {
+      base = process.env.BACKEND_TEST_URL;
     } else {
+      // It reads the repository's scripts, which a run on a dev server lacks.
+      const { serveDist } = await import('./dist-server.mjs');
       const port = Number(process.env.DIRAC_WEB_PORT ?? 8496);
       const stop = await serveDist(web, port);
       cleanups.unshift(() => stop?.());

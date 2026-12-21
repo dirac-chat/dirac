@@ -52,7 +52,7 @@ const echo = eventItem({
   sender: backend.account,
   isOwn: true,
   editable: true,
-  sendState: sent ? undefined : { t: 'pending' },
+  sendState: sent ? undefined : { t: 'pending', since: 1 },
   body: {
     t: 'message',
     eventType: 'm.room.message',
@@ -83,7 +83,7 @@ const uploading = eventItem({
   sender: backend.account,
   isOwn: true,
   editable: true,
-  sendState: { t: 'pending' },
+  sendState: { t: 'pending', since: 1 },
   body: {
     t: 'message',
     eventType: 'm.room.message',

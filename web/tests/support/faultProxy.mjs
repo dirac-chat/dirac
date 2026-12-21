@@ -14,6 +14,8 @@
 //   overloadShare          the share answered 429 M_UNKNOWN "Server is
 //                          unavailable", as an overloaded proxy in front of a
 //                          homeserver answers
+//   forbiddenShare         the share answered 403 M_FORBIDDEN, a refusal for
+//                          good
 //   badGatewayShare        the share answered 502
 //   unavailableShare       the share answered 503, as a proxy whose
 //                          homeserver is down answers, with the CORS header
@@ -164,6 +166,10 @@ export const faultProxy = async (
     if (roll(f.overloadShare)) {
       json(outgoing, 429, { errcode: 'M_UNKNOWN', error: 'Server is unavailable' });
       return done(429, 'overload');
+    }
+    if (roll(f.forbiddenShare)) {
+      json(outgoing, 403, { errcode: 'M_FORBIDDEN', error: 'You may not send this here' });
+      return done(403, 'forbidden');
     }
     if (roll(f.unavailableShare)) {
       if (!outgoing.headersSent) {

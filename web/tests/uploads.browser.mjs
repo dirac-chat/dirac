@@ -835,7 +835,7 @@ const run = async (first) => {
   await sendPicture('refused.png', 'too big to send', [40, 40, 200]);
   const refused = message('too big to send');
   // It says why.
-  await refused.getByText('Too large for your homeserver').waitFor(PATIENCE);
+  await refused.getByText(/^Failed to send: too large for your homeserver/).waitFor(PATIENCE);
   gate.mode = 'pass';
   await composer.click();
   await page.keyboard.type('behind the file');
