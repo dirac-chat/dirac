@@ -134,85 +134,60 @@ pub struct EventItem {
     pub gap_after: bool,
 }
 
+/// Where the sending of a local echo stands. Every local echo is in exactly
+/// one of these at any moment. `Pending`, `Waiting` and `Retrying` are all
+/// "Dirac sends it by itself", and each says since when; only `Failed` asks
+/// something of the user.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
-#[serde(tag = "t", rename_all = "camelCase")]
+#[serde(tag = "t", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum SendState {
-    /// Waiting to be sent, or being sent. An attachment that is uploading
-    /// says how far it got.
+    /// Queued, or being sent, with nothing gone wrong. An attachment that is
+    /// uploading says how far it got.
     Pending {
+        /// When the user sent it, in milliseconds since the epoch.
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        since: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "ts", ts(optional))]
         progress: Option<Progress>,
     },
-    /// A `recoverable` failure (no connection, a homeserver that is down) is
-    /// tried again by itself; any other waits for `timeline.retry` or
+    /// Not sent yet, and nothing is being sent now: it goes by itself later.
+    Waiting {
+        /// When the user sent it, in milliseconds since the epoch.
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        since: u64,
+        reason: SendWaitReason,
+        /// When it is tried again at the latest, in milliseconds since the
+        /// epoch. Absent when that depends on something else than the time.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+        until: Option<u64>,
+        /// Whether it waits for the homeserver to answer sync, which tells
+        /// whether the room turned encryption on while this device was
+        /// offline, rather than for a pause between tries. It is tried at
+        /// `until` anyway.
+        for_homeserver: bool,
+    },
+    /// Being tried again now, after an attempt that failed for `reason`.
+    Retrying {
+        /// When the user sent it, in milliseconds since the epoch.
+        #[cfg_attr(feature = "ts", ts(type = "number"))]
+        since: u64,
+        reason: SendWaitReason,
+    },
+    /// Dirac gave up, or needs the user: it waits for `timeline.retry` or
     /// `timeline.cancel`, and holds back what was queued after it in the
     /// room.
     Failed {
-        recoverable: bool,
+        reason: SendFailure,
+        /// What the homeserver or the device said.
         error: String,
-        /// The homeserver refused a file as larger than it takes.
-        #[serde(default, rename = "tooLarge")]
-        too_large: bool,
-        /// Not sent yet because the room's encryption is not settled:
-        /// nothing was sent, and it is tried again by itself. Says what it
-        /// waits for.
-        #[serde(
-            default,
-            rename = "encryptionHold",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[cfg_attr(feature = "ts", ts(optional))]
-        encryption_hold: Option<EncryptionHold>,
     },
     Sent,
 }
 
-/// Why a message is not sent yet because of the room's encryption (see
-/// `SendState::Failed`). Every one is tried again by itself; none asks the
-/// user anything, and none ever sends in plaintext to a room that must be
-/// encrypted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[serde(rename_all = "camelCase")]
-pub enum EncryptionHold {
-    /// This device's storage cannot be read now.
-    Storage,
-    /// The homeserver could not say whether the room is encrypted.
-    Checking,
-    /// The room must be encrypted, and its encryption is not known here yet.
-    Waiting,
-    /// The room must be encrypted, and the homeserver refused to turn its
-    /// encryption on: it goes once the room is encrypted.
-    Refused,
-    /// The room must be encrypted, and the message's file went up
-    /// unencrypted before that was known here: it never goes; the file is
-    /// attached again. The only one not tried again by itself.
-    Reattach,
-}
-
-/// What a room's queue waits for after a failure it tries again by itself
-/// stopped it: the messages it holds show as `recoverable` failures until it
-/// starts again.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(TS))]
-#[serde(rename_all = "camelCase")]
-pub struct SendQueueWait {
-    /// When it tries again at the latest, in milliseconds since the epoch.
-    #[cfg_attr(feature = "ts", ts(type = "number"))]
-    pub until: u64,
-    /// Whether it waits for the homeserver to answer sync, which tells
-    /// whether the room turned encryption on while this device was offline,
-    /// rather than for a pause between tries. It tries at `until` anyway.
-    pub for_homeserver: bool,
-    /// What stopped it, as far as the backend knows.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub reason: Option<SendWaitReason>,
-}
-
-/// What stopped a room's queue, for a message that waits to be tried again.
+/// Why a message is not sent yet, while Dirac goes on by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(tag = "t", rename_all = "camelCase")]
@@ -226,6 +201,44 @@ pub enum SendWaitReason {
     NoConnection,
     /// The homeserver answered with this HTTP status.
     Status { code: u16 },
+    /// This device's storage cannot be read now.
+    Storage,
+    /// The homeserver could not say whether the room is encrypted.
+    EncryptionCheck,
+    /// The room must be encrypted, and its encryption is not known here yet.
+    /// Nothing goes in plaintext to such a room.
+    Encryption,
+    /// Something sent earlier in the room did not go out and needs the user.
+    Earlier,
+    /// Something else that is tried again.
+    Unknown,
+}
+
+/// Why Dirac gave up on a message, or what it needs the user for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(TS))]
+#[serde(tag = "t", rename_all = "camelCase")]
+pub enum SendFailure {
+    /// The homeserver takes no file that large.
+    TooLarge,
+    /// The homeserver does not let the user send this here.
+    Forbidden,
+    /// The homeserver no longer accepts the account's login.
+    SignedOut,
+    /// The room must be encrypted, and the homeserver refused to turn its
+    /// encryption on: it goes by itself once an administrator does.
+    EncryptionRefused,
+    /// The room must be encrypted, and the message's file went up
+    /// unencrypted before that was known here: it never goes; the file is
+    /// attached again.
+    Reattach,
+    /// The file is no longer on this device.
+    FileMissing,
+    /// The homeserver refused it for good, with this HTTP status.
+    Refused {
+        code: u16,
+    },
+    Other,
 }
 
 /// How far an upload got, in units of the backend's choosing: an encrypted

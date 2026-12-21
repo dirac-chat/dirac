@@ -2598,9 +2598,6 @@ impl Inner {
             }
             Subscribe::RoomState(p) => work(move || active.room_state_stream(p, emitter)),
             Subscribe::Typing(p) => work(move || active.typing_stream(p, emitter)),
-            Subscribe::SendQueueWaitStream(p) => {
-                work(move || active.send_queue_wait_stream(p, emitter))
-            }
             Subscribe::EventChangesStream(p) => {
                 work(move || active.event_changes_stream(p, emitter))
             }

@@ -485,7 +485,7 @@ test('an end of ours that failed to send shows, also when another end counts', (
     ...ours,
     eventId: undefined,
     txnId: 'txn-end',
-    sendState: { t: 'failed', recoverable: false, error: 'refused', tooLarge: false },
+    sendState: { t: 'failed', reason: { t: 'other' }, error: 'refused' },
   } as TimelineItem;
   assert.deepEqual(
     buildRows([poll, counted, failed], SHOW_ALL).map((row) => [row.item.id, !!row.poll]),
@@ -496,7 +496,7 @@ test('an end of ours that failed to send shows, also when another end counts', (
     ]
   );
   // While it is still being sent, it shows nothing.
-  const sending = { ...failed, sendState: { t: 'pending' } } as TimelineItem;
+  const sending = { ...failed, sendState: { t: 'pending', since: NOON } } as TimelineItem;
   assert.deepEqual(
     buildRows([poll, counted, sending], SHOW_ALL).map((row) => row.item.id),
     [poll.id, counted.id]
@@ -537,7 +537,7 @@ test('an end of ours still being sent shows while its poll is open, without the 
     }),
     eventId: undefined,
     txnId: 'txn-end',
-    sendState: { t: 'pending' },
+    sendState: { t: 'pending', since: NOON },
   } as TimelineItem;
   assert.deepEqual(
     buildRows([poll, sending], SHOW_ALL).map((row) => [row.item.id, !!row.poll]),
@@ -742,15 +742,15 @@ test('a picture joins its group while it is sent, and stays on its own while edi
   if (sending.kind === 'event') {
     sending.sendState = {
       t: 'pending',
+      since: NOON,
       progress: { current: 1, total: 4 },
     } as EventItem['sendState'];
   }
   if (failed.kind === 'event') {
     failed.sendState = {
       t: 'failed',
-      recoverable: true,
+      reason: { t: 'other' },
       error: 'offline',
-      tooLarge: false,
     } as EventItem['sendState'];
   }
   const first = groupImages(buildRows([sent, sending, failed], SHOW_ALL), {

@@ -155,7 +155,7 @@ export const MessageFailedToSend = style({
 });
 
 /** A message Dirac is still trying to send by itself: not the error tone. */
-export const MessageRetrying = style({
+export const MessageSending = style({
   color: color.Surface.OnContainer,
   opacity: config.opacity.P500,
   marginTop: config.space.S100,

@@ -18,12 +18,12 @@ use dirac_protocol::{
     notifications::Matched,
     rooms::{EventIdResult, MarkRoomReadParams},
     timeline::{
-        Cancelled, Change, Direction, EditParams, Edited, Embedded, EncryptionHold, EventBody,
-        EventItem, EventParams, EventSummary, FillGapParams, Focus, GapFilled, InReplyTo,
-        ItemParams, MarkReadParams, PaginateParams, Paginated, PollAnswer, PollState, PollVotes,
-        Progress, ReactParams, ReactionGroup, ReactionSender, Receipt, RedactParams,
-        SendAttachmentParams, SendConfirmedParams, SendParams, SendState, Sent, Shield,
-        ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
+        Cancelled, Change, Direction, EditParams, Edited, Embedded, EventBody, EventItem,
+        EventParams, EventSummary, FillGapParams, Focus, GapFilled, InReplyTo, ItemParams,
+        MarkReadParams, PaginateParams, Paginated, PollAnswer, PollState, PollVotes, ReactParams,
+        ReactionGroup, ReactionSender, Receipt, RedactParams, SendAttachmentParams,
+        SendConfirmedParams, SendParams, Sent, Shield, ThreadSummary, TimelineItem, TimelineParams,
+        VirtualItem,
     },
 };
 use eyeball::SharedObservable;
@@ -1726,23 +1726,16 @@ impl Active {
                 .as_slice()
         };
 
-        let send_state = item.send_state().map(|state| match state {
-            EventSendState::NotSentYet { progress } => SendState::Pending {
-                progress: progress.as_ref().map(|p| Progress {
-                    current: p.progress.current as u64,
-                    total: p.progress.total as u64,
-                }),
-            },
-            EventSendState::SendingFailed {
-                error,
-                is_recoverable,
-            } => SendState::Failed {
-                recoverable: *is_recoverable,
-                error: crate::error::sdk_message(error),
-                too_large: too_large(error),
-                encryption_hold: encryption_hold(error),
-            },
-            EventSendState::Sent { .. } => SendState::Sent,
+        let send_state = item.send_state().map(|state| {
+            super::send_queue::shown_state(
+                state,
+                item.local_created_at()
+                    .unwrap_or_else(|| item.timestamp())
+                    .0
+                    .into(),
+                item.transaction_id(),
+                &self.queue_gate.waits.of(&marks.room_id),
+            )
         });
 
         EventItem {
@@ -2121,6 +2114,13 @@ impl Active {
         let _showing = self.timelines.shown.show(room.room_id(), &params.focus);
         let mut gaps_changed = self.timelines.gaps_changed.subscribe();
         let mut queued_changed = self.timelines.queued_changed.subscribe();
+        // What the room's queue does, which its unsent messages show.
+        let mut queues = self.queue_gate.waits.follow();
+        let mut queue = queues
+            .borrow_and_update()
+            .get(room.room_id())
+            .cloned()
+            .unwrap_or_default();
         let (mut items, mut diffs) = timeline.subscribe().await;
         let inner_gaps = || async {
             match &gapped {
@@ -2352,6 +2352,35 @@ impl Active {
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
                     };
                     self.send_earlier(emitter, &items, &changed, &marks, &earlier, &gaps);
+                    false
+                }
+                Ok(()) = queues.changed() => {
+                    let now = queues
+                        .borrow_and_update()
+                        .get(room.room_id())
+                        .cloned()
+                        .unwrap_or_default();
+                    if now != queue {
+                        queue = now;
+                        let changed: Vec<ListOp<TimelineItem>> = items
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, item)| {
+                                item.as_event()
+                                    .and_then(|event| event.send_state())
+                                    .is_some_and(|state| {
+                                        !matches!(state, EventSendState::Sent { .. })
+                                    })
+                            })
+                            .map(|(index, item)| ListOp::Set {
+                                index: index as u32,
+                                value: self.item(item, &marks, &earlier, &gaps),
+                            })
+                            .collect();
+                        if !changed.is_empty() {
+                            emitter.diff(&changed);
+                        }
+                    }
                     false
                 }
                 changed = gaps_changed.recv() => {
@@ -3370,7 +3399,10 @@ impl Active {
             }
             if matches!(
                 item.send_state(),
-                Some(EventSendState::SendingFailed { .. })
+                Some(EventSendState::SendingFailed {
+                    is_recoverable: false,
+                    ..
+                })
             ) {
                 return Err(BackendError::bad_request(
                     "the message being edited was not sent",
@@ -4437,44 +4469,6 @@ fn loaded_user_ref(user_id: &str, profile: Profile) -> UserRef {
 /// (a `body` other than the file's name) is handed over as one; everything
 /// else rides along as extra content, which the SDK merges into the event
 /// without overwriting what it sets itself.
-/// Whether a send failed because the homeserver takes no file that large:
-/// refused by the homeserver (413, `M_TOO_LARGE`), or larger than the limit
-/// it advertises, which the SDK checks before uploading.
-fn too_large(error: &matrix_sdk::Error) -> bool {
-    use matrix_sdk::ruma::api::error::ErrorKind;
-    if matches!(
-        error,
-        matrix_sdk::Error::Media(matrix_sdk::media::MediaError::MediaTooLargeToUpload { .. })
-    ) {
-        return true;
-    }
-    error.as_client_api_error().is_some_and(|error| {
-        error.status_code.as_u16() == 413 || error.error_kind() == Some(&ErrorKind::TooLarge)
-    })
-}
-
-/// Why a send was held back from a room not known as encrypted, if it was:
-/// as it happened, or as the send queue kept it (a message shown again after
-/// a restart).
-fn encryption_hold(error: &matrix_sdk::Error) -> Option<EncryptionHold> {
-    use matrix_sdk::{EncryptionHold as Held, QueueWedgeError};
-    let hold = match error {
-        matrix_sdk::Error::EncryptionHeld(hold) => hold,
-        matrix_sdk::Error::SendQueueWedgeError(wedged) => match wedged.as_ref() {
-            QueueWedgeError::EncryptionHeld { hold } => hold,
-            _ => return None,
-        },
-        _ => return None,
-    };
-    Some(match hold {
-        Held::Storage => EncryptionHold::Storage,
-        Held::Checking => EncryptionHold::Checking,
-        Held::Waiting => EncryptionHold::Waiting,
-        Held::Refused => EncryptionHold::Refused,
-        Held::Reattach => EncryptionHold::Reattach,
-    })
-}
-
 fn attachment_config(
     object: &mut serde_json::Map<String, Value>,
     filename: &str,
@@ -4890,24 +4884,6 @@ mod tests {
 
     fn keys(groups: &[ReactionGroup]) -> Vec<&str> {
         groups.iter().map(|g| g.key.as_str()).collect()
-    }
-
-    #[test]
-    fn a_held_message_says_why_also_as_the_send_queue_kept_it() {
-        use matrix_sdk::{EncryptionHold as Held, QueueWedgeError};
-        let live = matrix_sdk::Error::EncryptionHeld(Held::Refused);
-        assert_eq!(encryption_hold(&live), Some(EncryptionHold::Refused));
-        // A record an older version kept in the queue.
-        let kept =
-            matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::EncryptionHeld {
-                hold: Held::Waiting,
-            }));
-        assert_eq!(encryption_hold(&kept), Some(EncryptionHold::Waiting));
-        let other =
-            matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::GenericApiError {
-                msg: "no".to_owned(),
-            }));
-        assert_eq!(encryption_hold(&other), None);
     }
 
     #[test]

@@ -836,9 +836,6 @@ streams! {
     /// naming them. Partial while the backend cannot say, which ends within
     /// a minute.
     "typing" => Typing(RoomParams) -> Shape::Value, Vec<String>, Account;
-    /// What the room's queue waits for before it tries again; `null` while
-    /// it is not stopped. `timeline.retry` starts it at once.
-    "sendQueueWait" => SendQueueWaitStream(RoomParams) -> Shape::Value, Option<SendQueueWait>, Account;
     /// The events of a room that read differently from the moment it is
     /// subscribed: deleted or edited, as sync brings it.
     "eventChanges" => EventChangesStream(RoomParams) -> Shape::Value, EventChanges, Account;

@@ -349,10 +349,10 @@ test('an edit that changes nothing ends at once, without a lookup', async () => 
 
 test('a message still on its way can be edited, an attachment on its way cannot', () => {
   const sent = message({ msgtype: 'm.text', body: 'sent' });
-  const echo: EventItem = { ...sent, eventId: undefined, sendState: { t: 'pending' } };
+  const echo: EventItem = { ...sent, eventId: undefined, sendState: { t: 'pending', since: 1 } };
   const failed: EventItem = {
     ...echo,
-    sendState: { t: 'failed', recoverable: false, error: 'refused', tooLarge: false },
+    sendState: { t: 'failed', reason: { t: 'other' }, error: 'refused' },
   };
   const picture = message({
     msgtype: 'm.image',
@@ -364,7 +364,7 @@ test('a message still on its way can be edited, an attachment on its way cannot'
   assert.equal(canEditMessage(failed), true);
   assert.equal(canEditMessage(picture), true);
   assert.equal(
-    canEditMessage({ ...picture, eventId: undefined, sendState: { t: 'pending' } }),
+    canEditMessage({ ...picture, eventId: undefined, sendState: { t: 'pending', since: 1 } }),
     false
   );
   assert.equal(canEditMessage({ ...sent, isOwn: false }), false);

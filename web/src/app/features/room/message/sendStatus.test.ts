@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { SendFailure, SendWaitReason } from '../../../../backend/protocol.gen';
+import { UnsentState, failedText, notSentYetText, sendingText } from './sendStatus';
+
+const SINCE = Date.UTC(2026, 0, 5, 12, 0, 0);
+const REASONS: SendWaitReason[] = [
+  { t: 'refused' },
+  { t: 'noAnswer', seconds: 120 },
+  { t: 'noConnection' },
+  { t: 'status', code: 502 },
+  { t: 'storage' },
+  { t: 'encryptionCheck' },
+  { t: 'encryption' },
+  { t: 'earlier' },
+  { t: 'unknown' },
+];
+const STATES: UnsentState[] = REASONS.flatMap((reason): UnsentState[] => [
+  { t: 'waiting', since: SINCE, reason, until: SINCE + 60_000, forHomeserver: false },
+  { t: 'waiting', since: SINCE, reason, until: SINCE + 60_000, forHomeserver: true },
+  { t: 'waiting', since: SINCE, reason, forHomeserver: false },
+  { t: 'retrying', since: SINCE, reason },
+]);
+const PENDING: UnsentState = { t: 'pending', since: SINCE };
+const options = { late: false, shown: false, uploading: false, zone: 'UTC' };
+
+test('a message Dirac sends by itself only says "Sending…" at first', () => {
+  STATES.forEach((state) => assert.equal(sendingText(state, options), 'Sending…'));
+  assert.equal(sendingText(PENDING, options), undefined);
+  // Said once, it stays between two tries.
+  assert.equal(sendingText(PENDING, { ...options, shown: true }), 'Sending…');
+});
+
+test('later it says why, always from the same words, and never as a failure', () => {
+  const late = { ...options, late: true };
+  [...STATES, PENDING].forEach((state) => {
+    const text = sendingText(state, late);
+    assert.match(text ?? '', /^Sending… Not sent yet/);
+    assert.doesNotMatch(text ?? '', /fail/i);
+  });
+  assert.equal(
+    notSentYetText(
+      {
+        t: 'waiting',
+        since: SINCE,
+        reason: { t: 'encryptionCheck' },
+        until: SINCE + 60_000,
+        forHomeserver: false,
+      },
+      'UTC'
+    ).replace(/ at .*/, ''),
+    'Sending… Not sent yet: your homeserver could not say whether this room is encrypted. Trying again'
+  );
+});
+
+test('an upload keeps to its bar, and says why only when it is late and not moving', () => {
+  const uploading = { ...options, uploading: true };
+  STATES.forEach((state) => {
+    assert.equal(sendingText(state, uploading), undefined);
+    assert.match(sendingText(state, { ...uploading, late: true }) ?? '', /^Sending… Not sent yet/);
+  });
+  const moving: UnsentState = { ...PENDING, progress: { current: 1, total: 4 } };
+  assert.equal(sendingText(moving, { ...uploading, late: true }), undefined);
+});
+
+test('a message Dirac gave up on says that it failed, why, and what to do', () => {
+  const reasons: SendFailure[] = [
+    { t: 'tooLarge' },
+    { t: 'forbidden' },
+    { t: 'signedOut' },
+    { t: 'encryptionRefused' },
+    { t: 'reattach' },
+    { t: 'fileMissing' },
+    { t: 'refused', code: 400 },
+    { t: 'other' },
+  ];
+  const texts = reasons.map((reason) => failedText(reason));
+  texts.forEach((text) => assert.match(text, /^Failed to send: .+/));
+  assert.equal(new Set(texts).size, texts.length);
+  // The end of a poll is taken back, not deleted.
+  assert.doesNotMatch(failedText({ t: 'other' }, 'cancel'), /delete/);
+});

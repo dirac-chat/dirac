@@ -46,12 +46,11 @@ import { trimReplyFromBody } from '../../../utils/room';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { MessageLayout, MessageSpacing } from '../../../state/settings';
 import { useTimeZone } from '../../../state/hooks/settings';
-import { TimeZone, timeLocaleClock } from '../../../utils/time';
 import * as css from './styles.css';
 import { useMessageViewerAtom } from './messageViewer';
 import { readEventSource } from './eventSource';
 import { doubleClickReplies } from './doubleClickReply';
-import { EncryptionHeld } from './EncryptionHeld';
+import { QUIET_FOR_MS, failedState, failedText, sendingText, unsentState } from './sendStatus';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { MessageEditor } from './MessageEditor';
 import { UserAvatar } from '../../../components/user-avatar';
@@ -91,14 +90,8 @@ import { MessageEmojisItem } from './MessageEmojisItem';
 import { messageContent } from './messageEmojis';
 import { replyDraftOf } from './replyDraft';
 import { canEditMessage } from './messageEdit';
-import {
-  EventItem,
-  Focus,
-  SendQueueWait,
-  SendWaitReason,
-  UserRef,
-} from '../../../../backend/protocol.gen';
-import { useAccount, useCommand, useStreamValue } from '../../../../backend/hooks';
+import { EventItem, Focus, UserRef } from '../../../../backend/protocol.gen';
+import { useCommand } from '../../../../backend/hooks';
 import { usePushNotice } from '../../../hooks/useNotice';
 import { memberName, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
@@ -172,7 +165,7 @@ export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
  */
 export const isLocalEcho = (item: EventItem): boolean => !item.eventId;
 
-export const isFailedToSend = (item: EventItem): boolean => item.sendState?.t === 'failed';
+export const isFailedToSend = (item: EventItem): boolean => failedState(item) !== undefined;
 
 /** Where the send queue keeps a file it has not uploaded yet. */
 const LOCAL_MEDIA_PREFIX = 'mxc://send-queue.localhost/';
@@ -182,8 +175,9 @@ const LOCAL_MEDIA_PREFIX = 'mxc://send-queue.localhost/';
  * or waits for its turn.
  */
 export const isUploading = (item: EventItem): boolean => {
-  if (item.sendState?.t !== 'pending') return false;
-  if (item.sendState.progress) return true;
+  const state = unsentState(item);
+  if (!state) return false;
+  if (state.t === 'pending' && state.progress) return true;
   if (item.body.t !== 'message') return false;
   const content = item.body.content as { url?: unknown; file?: { url?: unknown } };
   const url = content.url ?? content.file?.url;
@@ -679,99 +673,94 @@ type EchoProps = {
   showHidden: boolean;
   item: EventItem;
 };
-/** Why a message its room's queue tries again by itself is not sent yet. */
-const waitReasonText = (reason: SendWaitReason | undefined): string | undefined => {
-  switch (reason?.t) {
-    case 'refused':
-      return 'your homeserver is busy or limiting requests';
-    case 'noAnswer':
-      return `your homeserver did not answer within ${reason.seconds} seconds`;
-    case 'noConnection':
-      return 'no connection to your homeserver';
-    case 'status':
-      return `your homeserver answered with error ${reason.code}`;
-    default:
-      return undefined;
-  }
-};
 
-/** What a message its room's queue tries again by itself waits for. */
-export const queueWaitText = (wait: SendQueueWait | null | undefined, zone: TimeZone): string => {
-  if (!wait) return 'Failed to send';
-  const at = timeLocaleClock(wait.until, zone);
-  const why = waitReasonText(wait.reason);
-  if (wait.forHomeserver) {
-    return why
-      ? `Sending… Not sent yet: ${why}. Waiting for it to answer, trying again by ${at}`
-      : `Sending… Not sent yet: waiting for your homeserver to answer, trying again by ${at}`;
-  }
-  return why
-    ? `Sending… Not sent yet: ${why}. Trying again at ${at}`
-    : `Sending… Not sent yet: trying again at ${at}`;
+/** Whether the quiet time after a message was sent is over. */
+const useIsLate = (since: number | undefined): boolean => {
+  // A clock set back meanwhile must not keep a message quiet for longer.
+  const [firstSeen] = useState(() => Date.now());
+  const lateAt = since === undefined ? undefined : Math.min(since, firstSeen) + QUIET_FOR_MS;
+  const [, setPassed] = useState(0);
+  useEffect(() => {
+    if (lateAt === undefined) return undefined;
+    const left = lateAt - Date.now();
+    if (left <= 0) return undefined;
+    const timer = setTimeout(() => setPassed(lateAt), left);
+    return () => clearTimeout(timer);
+  }, [lateAt]);
+  return lateAt !== undefined && Date.now() >= lateAt;
 };
 
 /**
- * Whether a message not sent is being tried again by Dirac itself, with
- * nothing asked of the user: it shows as still sending, never in the error
- * tone, until Dirac gives up or needs the user.
+ * What a message not sent yet says of its sending. While Dirac sends it by
+ * itself: nothing, then "Sending…" once a try did not work, then also why,
+ * {@link QUIET_FOR_MS} after the user sent it. Once Dirac gave up or needs
+ * the user: that it failed, why, and what to do.
  */
-export const isRetrying = (item: EventItem): boolean => {
-  const state = item.sendState;
-  if (state?.t !== 'failed') return false;
-  if (state.encryptionHold) {
+export function MessageSendStatus({ roomId, focus, showHidden, item }: EchoProps) {
+  const { resend, discard } = useEchoActions(roomId, focus, showHidden, item);
+  const zone = useTimeZone();
+  const unsent = unsentState(item);
+  const failed = failedState(item);
+  const late = useIsLate(unsent?.since);
+  const uploading = isUploading(item);
+  // Said once, it stays until the message is sent: a state in between two
+  // tries must not take the line away and bring it back.
+  const [said, setSaid] = useState(false);
+  const text = unsent && sendingText(unsent, { late, shown: said, uploading, zone });
+  if (text !== undefined && !uploading && !said) setSaid(true);
+
+  // An end not sent leaves the poll open: nothing is deleted.
+  const remove = item.body.t === 'pollEnd' ? 'cancel' : 'delete';
+  if (failed) {
     return (
-      state.encryptionHold === 'storage' ||
-      state.encryptionHold === 'checking' ||
-      state.encryptionHold === 'waiting'
+      <Box
+        className={css.MessageFailedToSend}
+        alignItems="Center"
+        gap="200"
+        wrap="Wrap"
+        data-send-state="failed"
+      >
+        <Box alignItems="Center" gap="100">
+          <Icon size="50" src={Icons.Warning} />
+          <Text as="span" size="T200">
+            {failedText(failed.reason, remove)}
+          </Text>
+        </Box>
+        <Box className={css.MessageFailedToSendActions} alignItems="Center" gap="400" shrink="No">
+          <button className={css.MessageFailedToSendAction} type="button" onClick={resend}>
+            <Text as="span" size="T200">
+              Retry
+            </Text>
+          </button>
+          <button className={css.MessageFailedToSendAction} type="button" onClick={discard}>
+            <Text as="span" size="T200">
+              {remove === 'cancel' ? 'Cancel' : 'Delete'}
+            </Text>
+          </button>
+        </Box>
+      </Box>
     );
   }
-  return state.recoverable && !state.tooLarge;
-};
-
-function QueueWait({ roomId }: { roomId: string }) {
-  const account = useAccount();
-  const wait = useStreamValue('sendQueueWait', { roomId }, account);
-  const zone = useTimeZone();
-  return <>{queueWaitText(wait, zone)}</>;
-}
-
-export function MessageFailedToSend({ roomId, focus, showHidden, item }: EchoProps) {
-  const { resend, discard } = useEchoActions(roomId, focus, showHidden, item);
-  const failed = item.sendState?.t === 'failed' ? item.sendState : undefined;
-  if (failed?.encryptionHold) {
-    return <EncryptionHeld hold={failed.encryptionHold} resend={resend} discard={discard} />;
-  }
-  let label: React.ReactNode = 'Failed to send';
-  if (failed?.tooLarge) label = 'Too large for your homeserver';
-  else if (failed?.recoverable) label = <QueueWait roomId={roomId} />;
-
-  const retrying = isRetrying(item);
+  if (text === undefined) return null;
   return (
     <Box
-      className={retrying ? css.MessageRetrying : css.MessageFailedToSend}
+      className={css.MessageSending}
       alignItems="Center"
       gap="200"
-      data-send-state={retrying ? 'retrying' : 'failed'}
+      wrap="Wrap"
+      data-send-state="sending"
     >
-      <Box alignItems="Center" gap="100" shrink="No">
-        <Icon size="50" src={retrying ? Icons.RecentClock : Icons.Warning} />
-        <Text as="span" size="T200">
-          {label}
-        </Text>
-      </Box>
-      <Box className={css.MessageFailedToSendActions} alignItems="Center" gap="400" shrink="No">
-        <button className={css.MessageFailedToSendAction} type="button" onClick={resend}>
-          <Text as="span" size="T200">
-            Retry
-          </Text>
-        </button>
+      <Text as="span" size="T200">
+        {text}
+      </Text>
+      {/* An upload has its own way to cancel it, beside its bar. */}
+      {late && !uploading && (
         <button className={css.MessageFailedToSendAction} type="button" onClick={discard}>
           <Text as="span" size="T200">
-            {/* An end not sent leaves the poll open: nothing is deleted. */}
-            {item.body.t === 'pollEnd' ? 'Cancel' : 'Delete'}
+            Cancel
           </Text>
         </button>
-      </Box>
+      )}
     </Box>
   );
 }
@@ -858,16 +847,18 @@ export const MessageResendItem = as<'button', EchoProps & { onClose?: () => void
   }
 );
 
+/** Deletes a message that failed, or stops sending one that is not sent yet. */
 export const MessageDiscardItem = as<'button', EchoProps & { onClose?: () => void }>(
   ({ roomId, focus, showHidden, item, onClose, ...props }, ref) => {
     const { discard } = useEchoActions(roomId, focus, showHidden, item);
+    const failed = isFailedToSend(item);
 
     return (
       <Button
-        variant="Critical"
+        variant={failed ? 'Critical' : 'Secondary'}
         fill="None"
         size="300"
-        after={<Icon size="100" src={Icons.Delete} />}
+        after={<Icon size="100" src={failed ? Icons.Delete : Icons.Cross} />}
         radii="300"
         onClick={() => {
           // Discard synchronously right after closing the menu. The sibling
@@ -883,7 +874,7 @@ export const MessageDiscardItem = as<'button', EchoProps & { onClose?: () => voi
         ref={ref}
       >
         <Text className={css.MessageMenuItemText} as="span" size="T300" truncate>
-          Delete
+          {failed ? 'Delete' : 'Cancel Sending'}
         </Text>
       </Button>
     );
@@ -980,6 +971,7 @@ export const Message = as<'div', MessageProps>(
     // lands.
     const localEcho = isLocalEcho(item);
     const failedToSend = isFailedToSend(item);
+    const unsent = unsentState(item) !== undefined;
     // A deleted message shown in the timeline takes reactions like any other.
     const echoCanSendReaction = canSendReaction && !localEcho;
     // A message still on its way can be edited: the send queue applies it.
@@ -1147,7 +1139,7 @@ export const Message = as<'div', MessageProps>(
         <div
           style={{
             display: 'contents',
-            color: failedToSend && !isRetrying(item) ? color.Critical.Main : undefined,
+            color: failedToSend ? color.Critical.Main : undefined,
           }}
         >
           {editInline ? (
@@ -1166,8 +1158,8 @@ export const Message = as<'div', MessageProps>(
             children
           )}
         </div>
-        {failedToSend && !hideSendState && (
-          <MessageFailedToSend roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
+        {(unsent || failedToSend) && !hideSendState && (
+          <MessageSendStatus roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
         )}
         {item.keyForwarder && <MessageKeyForwarder forwarder={item.keyForwarder} />}
         {isUploading(item) && !hideSendState && (
@@ -1380,16 +1372,18 @@ export const Message = as<'div', MessageProps>(
                       }}
                     >
                       <Menu ref={menuRef} tabIndex={-1}>
-                        {failedToSend && (
+                        {(unsent || failedToSend) && (
                           <>
                             <Box direction="Column" gap="100" className={css.MessageMenuGroup}>
-                              <MessageResendItem
-                                roomId={roomId}
-                                focus={focus}
-                                showHidden={showHidden}
-                                item={item}
-                                onClose={closeMenu}
-                              />
+                              {failedToSend && (
+                                <MessageResendItem
+                                  roomId={roomId}
+                                  focus={focus}
+                                  showHidden={showHidden}
+                                  item={item}
+                                  onClose={closeMenu}
+                                />
+                              )}
                               <MessageDiscardItem
                                 roomId={roomId}
                                 focus={focus}

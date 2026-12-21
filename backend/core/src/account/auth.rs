@@ -3954,6 +3954,9 @@ impl Inner {
         for (txn_id, redacts) in queued.redactions {
             active.emoji.queued_redaction(&txn_id, &redacts);
         }
+        for (room_id, txn_id) in queued.held_by {
+            active.queue_gate.waits.hold(&room_id, txn_id);
+        }
         for (room_id, target, request, content) in queued.edits {
             let known = match (&target, client.get_room(&room_id)) {
                 (super::timeline::EditTarget::Event(event_id), Some(room)) => {

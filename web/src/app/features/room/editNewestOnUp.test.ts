@@ -28,7 +28,7 @@ const item = (id: string, fields: Partial<EventItem>, content?: object): Timelin
   ...fields,
 });
 
-const pending = { eventId: undefined, sendState: { t: 'pending' } } as const;
+const pending = { eventId: undefined, sendState: { t: 'pending', since: 1 } } as const;
 
 test('the up arrow edits the newest message, also while it is on its way', () => {
   const items = [item('older', {}), item('newest', pending)];

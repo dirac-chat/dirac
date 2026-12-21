@@ -10,10 +10,15 @@
 //! homeserver that is down) stops a room's queue, and nothing in the SDK
 //! starts it again: [`keep_going`] does, after a pause that grows while the
 //! room keeps failing, and once sync has had a response if it had lost the
-//! homeserver, or after [`SYNC_WAIT`] without one. What the room waits for
-//! is shown ([`Waits`]); a retry the user asks for starts it at once. When a
-//! session ends and the account stays, what was queued is deleted, so that
-//! it never goes out in a later session.
+//! homeserver, or after [`SYNC_WAIT`] without one. A retry the user asks for
+//! starts it at once. When a session ends and the account stays, what was
+//! queued is deleted, so that it never goes out in a later session.
+//!
+//! What each message shows of its sending is one explicit state
+//! ([`shown_state`]), made from what the SDK's timeline says of the message
+//! and what its room's queue is doing ([`Waits`]). Only an error that ends
+//! the tries, or that needs the user, reads as failed: whichever of the two
+//! sources is ahead of the other, a message Dirac goes on with never does.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -26,7 +31,7 @@ use std::{
 
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use matrix_sdk::{
-    Client, Room,
+    Client, EncryptionHold, QueueWedgeError, Room,
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedTransactionId, RoomId,
         TransactionId, api::error::ErrorKind,
@@ -35,21 +40,20 @@ use matrix_sdk::{
     sleep::sleep,
     store::DependentQueuedRequestKind,
 };
-use matrix_sdk_ui::sync_service::State;
+use matrix_sdk_ui::{sync_service::State, timeline::EventSendState};
 use serde_json::Value;
 use tokio::sync::{broadcast::error::RecvError, watch};
 
 use dirac_protocol::{
     BackendError, ErrorCode,
-    rooms::RoomParams,
-    timeline::{SendQueueWait, SendWaitReason},
+    timeline::{Progress, SendFailure, SendState, SendWaitReason},
 };
 
 use super::{
     Active,
     timeline::{EditTarget, edits_known_here},
 };
-use crate::{conn::Emitter, error::Result, util::raw_value};
+use crate::{error::Result, util::raw_value};
 
 /// What may start the queue, and what may add to it.
 #[derive(Default)]
@@ -66,7 +70,7 @@ pub(crate) struct Gate {
     queueing: tokio::sync::RwLock<()>,
     /// Wakes whoever waits for the queue to be released.
     changed: tokio::sync::Notify,
-    /// What each stopped room waits for.
+    /// What the queue of each room with a message that did not go out does.
     pub(crate) waits: Waits,
 }
 
@@ -78,12 +82,70 @@ pub(crate) struct Gate {
 /// whether the room is encrypted before anything goes in plaintext.
 pub(super) const SYNC_WAIT: Duration = Duration::from_secs(30);
 
-/// What each room whose queue stopped waits for, for showing it, and which
-/// wait is the room's current one: a retry the user asks for, or a later
-/// stop, replaces an earlier wait, which then neither shows nor starts
-/// anything.
+/// What a room's queue does about what did not go out, for showing it. The
+/// default is a queue with nothing wrong.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RoomQueue {
+    /// A failure the queue tries again by itself stopped it, and nothing has
+    /// gone out since.
+    stopped: Option<Stopped>,
+    /// The message that failed for good, which holds back what was queued
+    /// after it.
+    held_by: Option<OwnedTransactionId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stopped {
+    cause: Cause,
+    next: Next,
+}
+
+/// Why a queue stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Cause {
+    /// The message whose sending failed; `None` when it is not known, or was
+    /// canceled since.
+    message: Option<OwnedTransactionId>,
+    reason: SendWaitReason,
+    /// What the user has to do something about, though it is tried again.
+    failure: Option<SendFailure>,
+}
+
+impl Cause {
+    fn of(message: OwnedTransactionId, error: &matrix_sdk::Error) -> Self {
+        Self {
+            message: Some(message),
+            reason: wait_reason(error),
+            failure: failure(error, true),
+        }
+    }
+}
+
+/// When a stopped queue goes on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Next {
+    /// It is trying now.
+    Now,
+    /// At `until` at the latest, in milliseconds since the epoch.
+    By { until: u64, for_homeserver: bool },
+}
+
+impl Next {
+    fn after(wait: Duration, for_homeserver: bool) -> Self {
+        let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        Self::By {
+            until: now.saturating_add(wait.as_millis() as u64),
+            for_homeserver,
+        }
+    }
+}
+
+/// What the queue of each room does about what did not go out, and which
+/// wait of a stopped room is its current one: a retry the user asks for, or
+/// a later stop, replaces an earlier wait, which then neither shows nor
+/// starts anything.
 pub(crate) struct Waits {
-    shown: watch::Sender<HashMap<OwnedRoomId, SendQueueWait>>,
+    shown: watch::Sender<HashMap<OwnedRoomId, RoomQueue>>,
     current: std::sync::Mutex<(u64, HashMap<OwnedRoomId, u64>)>,
 }
 
@@ -97,44 +159,62 @@ impl Default for Waits {
 }
 
 impl Waits {
-    /// Starts a wait for the room, replacing any earlier one.
-    fn start(&self, room_id: &RoomId) -> u64 {
+    /// Changes what a room shows. Tells who follows only of a real change.
+    fn change(&self, room_id: &RoomId, change: impl FnOnce(&mut RoomQueue)) {
+        self.shown.send_if_modified(|rooms| {
+            let before = rooms.get(room_id).cloned().unwrap_or_default();
+            let mut now = before.clone();
+            change(&mut now);
+            if now == before {
+                return false;
+            }
+            if now == RoomQueue::default() {
+                rooms.remove(room_id);
+            } else {
+                rooms.insert(room_id.to_owned(), now);
+            }
+            true
+        });
+    }
+
+    /// Starts a wait of `pause` for the room, replacing any earlier one.
+    /// `cause`: what stopped the queue, unless the notice of it was missed.
+    fn start(&self, room_id: &RoomId, cause: Option<Cause>, pause: Duration) -> u64 {
         let mut current = self.current.lock().unwrap();
         current.0 += 1;
         let ticket = current.0;
         current.1.insert(room_id.to_owned(), ticket);
+        self.change(room_id, |queue| {
+            let known = queue.stopped.take().map(|stopped| stopped.cause);
+            queue.stopped = Some(Stopped {
+                cause: cause.or(known).unwrap_or(Cause {
+                    message: None,
+                    reason: SendWaitReason::Unknown,
+                    failure: None,
+                }),
+                next: Next::after(pause, false),
+            });
+        });
         ticket
     }
 
-    /// Shows what the room waits for, while the wait is still its current
-    /// one. Says whether it was.
-    fn show(
-        &self,
-        room_id: &RoomId,
-        ticket: u64,
-        for_homeserver: bool,
-        wait: Duration,
-        reason: Option<SendWaitReason>,
-    ) -> bool {
+    /// The room's wait goes on for the homeserver, for `limit` at most, while
+    /// the wait is still its current one. Says whether it was.
+    fn for_homeserver(&self, room_id: &RoomId, ticket: u64, limit: Duration) -> bool {
         let current = self.current.lock().unwrap();
         if current.1.get(room_id) != Some(&ticket) {
             return false;
         }
-        let until =
-            u64::from(MilliSecondsSinceUnixEpoch::now().0).saturating_add(wait.as_millis() as u64);
-        let shown = SendQueueWait {
-            until,
-            for_homeserver,
-            reason,
-        };
-        self.shown.send_modify(|waits| {
-            waits.insert(room_id.to_owned(), shown);
+        self.change(room_id, |queue| {
+            if let Some(stopped) = &mut queue.stopped {
+                stopped.next = Next::after(limit, true);
+            }
         });
         true
     }
 
-    /// Ends the room's wait, or any wait it has without `ticket`. Says
-    /// whether the wait ended was the current one.
+    /// Ends the room's wait, or any wait it has without `ticket`: its queue
+    /// tries again now. Says whether the wait ended was the current one.
     fn end(&self, room_id: &RoomId, ticket: Option<u64>) -> bool {
         let mut current = self.current.lock().unwrap();
         let ended = match (current.1.get(room_id), ticket) {
@@ -144,14 +224,71 @@ impl Waits {
         };
         if ended {
             current.1.remove(room_id);
-            self.shown
-                .send_if_modified(|waits| waits.remove(room_id).is_some());
+            self.change(room_id, |queue| {
+                match &mut queue.stopped {
+                    // What stopped it was canceled, or never known: what
+                    // goes now had no attempt that failed.
+                    Some(stopped) if stopped.cause.message.is_none() => queue.stopped = None,
+                    Some(stopped) => stopped.next = Next::Now,
+                    None => {}
+                }
+            });
         }
         ended
     }
 
-    /// What the room waits for now, then again at each change.
-    pub(crate) fn follow(&self) -> watch::Receiver<HashMap<OwnedRoomId, SendQueueWait>> {
+    /// Something went out: what stopped the queue is over. Not while it
+    /// waits, since a later failure stopped it then.
+    fn went_out(&self, room_id: &RoomId) {
+        self.change(room_id, |queue| {
+            if queue
+                .stopped
+                .as_ref()
+                .is_some_and(|stopped| stopped.next == Next::Now)
+            {
+                queue.stopped = None;
+            }
+            queue.held_by = None;
+        });
+    }
+
+    /// The message failed for good and holds back what was queued after it.
+    pub(super) fn hold(&self, room_id: &RoomId, message: OwnedTransactionId) {
+        self.change(room_id, |queue| {
+            queue.stopped = None;
+            queue.held_by = Some(message);
+        });
+    }
+
+    /// The message is tried again, for the user, or was canceled (`gone`).
+    fn let_go(&self, room_id: &RoomId, message: &TransactionId, gone: bool) {
+        self.change(room_id, |queue| {
+            if queue.held_by.as_deref() == Some(message) {
+                queue.held_by = None;
+            }
+            if gone
+                && let Some(stopped) = &mut queue.stopped
+                && stopped.cause.message.as_deref() == Some(message)
+            {
+                match stopped.next {
+                    Next::Now => queue.stopped = None,
+                    Next::By { .. } => stopped.cause.message = None,
+                }
+            }
+        });
+    }
+
+    /// What the room's queue does now.
+    pub(super) fn of(&self, room_id: &RoomId) -> RoomQueue {
+        self.shown
+            .borrow()
+            .get(room_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// What every room's queue does now, then again at each change.
+    pub(super) fn follow(&self) -> watch::Receiver<HashMap<OwnedRoomId, RoomQueue>> {
         self.shown.subscribe()
     }
 }
@@ -391,6 +528,8 @@ pub(super) struct Queued {
     /// By room: what each edits, the transaction ID of its own request,
     /// and its new content.
     pub edits: Vec<(OwnedRoomId, EditTarget, Option<String>, Value)>,
+    /// What failed for good, by room: it holds back what comes after it.
+    pub held_by: Vec<(OwnedRoomId, OwnedTransactionId)>,
 }
 
 /// Forgets the edit sent with `txn_id` a while after the room's event
@@ -501,7 +640,21 @@ pub(super) async fn prepare(client: &Client) -> Queued {
                 Ok(_) => dropped += 1,
                 Err(error) => tracing::warn!(%error, "could not drop a stale request"),
             }
-        } else if let Some(content) = echo_content(&echo) {
+            continue;
+        }
+        let (LocalEchoContent::Event { send_error, .. }
+        | LocalEchoContent::Redaction { send_error, .. }) = &echo.content
+        else {
+            continue;
+        };
+        if send_error.as_ref().is_some_and(|error| {
+            // What an older version held back is tried again by itself.
+            !matches!(error, QueueWedgeError::EncryptionHeld { hold } if hold.is_recoverable())
+        }) {
+            kept.held_by
+                .push((room_id.clone(), echo.transaction_id.clone()));
+        }
+        if let Some(content) = echo_content(&echo) {
             if let Some((target, new_content)) = edit_of(&content) {
                 kept.edits.push((
                     room_id.clone(),
@@ -619,31 +772,192 @@ pub(super) async fn propagate_requirements(active: Arc<Active>) {
     }
 }
 
-/// What stopped a room's queue, from the error that stopped it, as far as
-/// it tells.
-fn wait_reason(error: &matrix_sdk::Error) -> Option<SendWaitReason> {
+/// Why the encryption of a message's room held it back, if it did: as it
+/// happened, or as the send queue kept it (a message shown again after a
+/// restart).
+fn encryption_hold(error: &matrix_sdk::Error) -> Option<EncryptionHold> {
+    match error {
+        matrix_sdk::Error::EncryptionHeld(hold) => Some(*hold),
+        matrix_sdk::Error::SendQueueWedgeError(wedged) => match wedged.as_ref() {
+            QueueWedgeError::EncryptionHeld { hold } => Some(*hold),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether a send failed because the homeserver takes no file that large:
+/// refused by the homeserver (413, `M_TOO_LARGE`), or larger than the limit
+/// it advertises, which the SDK checks before uploading.
+fn too_large(error: &matrix_sdk::Error) -> bool {
+    if matches!(
+        error,
+        matrix_sdk::Error::Media(matrix_sdk::media::MediaError::MediaTooLargeToUpload { .. })
+    ) {
+        return true;
+    }
+    error.as_client_api_error().is_some_and(|error| {
+        error.status_code.as_u16() == 413 || error.error_kind() == Some(&ErrorKind::TooLarge)
+    })
+}
+
+/// What the user has to do something about, from the error a message was not
+/// sent with; `None` when Dirac goes on by itself. `recoverable`: the queue
+/// tries it again. What an older version held back for the room's encryption
+/// is kept as failed for good, and released to be tried again all the same
+/// ([`release`]).
+fn failure(error: &matrix_sdk::Error, recoverable: bool) -> Option<SendFailure> {
+    match encryption_hold(error) {
+        Some(EncryptionHold::Refused) => return Some(SendFailure::EncryptionRefused),
+        Some(EncryptionHold::Reattach) => return Some(SendFailure::Reattach),
+        Some(EncryptionHold::Storage | EncryptionHold::Checking | EncryptionHold::Waiting) => {
+            return None;
+        }
+        None if recoverable => return None,
+        None => {}
+    }
+    Some(match QueueWedgeError::from(error) {
+        QueueWedgeError::ExpiredAccessToken => SendFailure::SignedOut,
+        QueueWedgeError::MissingMediaContent => SendFailure::FileMissing,
+        _ if too_large(error) => SendFailure::TooLarge,
+        _ => match error.as_client_api_error() {
+            Some(answer) if answer.error_kind() == Some(&ErrorKind::Forbidden) => {
+                SendFailure::Forbidden
+            }
+            Some(answer) => SendFailure::Refused {
+                code: answer.status_code.as_u16(),
+            },
+            None => SendFailure::Other,
+        },
+    })
+}
+
+/// Why a message waits, from the error it was not sent with, as far as it
+/// tells.
+fn wait_reason(error: &matrix_sdk::Error) -> SendWaitReason {
+    match encryption_hold(error) {
+        Some(EncryptionHold::Storage) => return SendWaitReason::Storage,
+        Some(EncryptionHold::Checking) => return SendWaitReason::EncryptionCheck,
+        Some(_) => return SendWaitReason::Encryption,
+        None => {}
+    }
     let matrix_sdk::Error::Http(error) = error else {
-        return None;
+        return SendWaitReason::Unknown;
     };
+    // A request that needed another first fails with that one's error.
+    let mut error: &matrix_sdk::HttpError = error;
+    while let matrix_sdk::HttpError::Cached(inner)
+    | matrix_sdk::HttpError::RefreshToken(matrix_sdk::RefreshTokenError::MatrixAuth(
+        inner,
+    )) = error
+    {
+        error = inner;
+    }
     if let Some(answer) = error.as_client_api_error() {
         let code = answer.status_code.as_u16();
-        return Some(if matches!(code, 429 | 503) {
+        return if matches!(code, 429 | 503) {
             SendWaitReason::Refused
         } else {
             SendWaitReason::Status { code }
-        });
+        };
     }
     if error.is_unanswered() {
         let seconds = matrix_sdk::send_queue::EVENT_SEND_TIMEOUT.as_secs();
-        return Some(SendWaitReason::NoAnswer {
+        return SendWaitReason::NoAnswer {
             seconds: u32::try_from(seconds).unwrap_or(u32::MAX),
-        });
+        };
     }
-    match **error {
+    match error {
         matrix_sdk::HttpError::Reqwest(_) | matrix_sdk::HttpError::Transport(_) => {
-            Some(SendWaitReason::NoConnection)
+            SendWaitReason::NoConnection
         }
-        _ => None,
+        _ => SendWaitReason::Unknown,
+    }
+}
+
+/// Where the sending of a local echo stands. `state` is what the SDK's
+/// timeline says of the message, `since` when the user sent it, and `queue`
+/// what its room's queue does. The two change at different moments; in any
+/// combination, a message Dirac goes on with by itself never reads as
+/// failed.
+pub(super) fn shown_state(
+    state: &EventSendState,
+    since: u64,
+    message: Option<&TransactionId>,
+    queue: &RoomQueue,
+) -> SendState {
+    let error = match state {
+        EventSendState::Sent { .. } => return SendState::Sent,
+        // Its file is on its way, whatever happened before.
+        EventSendState::NotSentYet {
+            progress: Some(progress),
+        } => {
+            return SendState::Pending {
+                since,
+                progress: Some(Progress {
+                    current: progress.progress.current as u64,
+                    total: progress.progress.total as u64,
+                }),
+            };
+        }
+        // Not known to have failed: queued, or shown again by a timeline
+        // opened since, which starts without the failures so far.
+        EventSendState::NotSentYet { progress: None } => None,
+        EventSendState::SendingFailed {
+            error,
+            is_recoverable,
+        } => {
+            if let Some(reason) = failure(error, *is_recoverable) {
+                return SendState::Failed {
+                    reason,
+                    error: crate::error::sdk_message(error),
+                };
+            }
+            Some(error)
+        }
+    };
+    if let Some(Stopped { cause, next }) = &queue.stopped {
+        let own = message.is_some() && cause.message.as_deref() == message;
+        let reason = match &cause.failure {
+            Some(failure) if own => {
+                return SendState::Failed {
+                    reason: failure.clone(),
+                    error: String::new(),
+                };
+            }
+            Some(_) => SendWaitReason::Earlier,
+            None => cause.reason.clone(),
+        };
+        return match next {
+            Next::Now => SendState::Retrying { since, reason },
+            Next::By {
+                until,
+                for_homeserver,
+            } => SendState::Waiting {
+                since,
+                reason,
+                until: Some(*until),
+                for_homeserver: *for_homeserver,
+            },
+        };
+    }
+    match (error, &queue.held_by) {
+        // The room's queue does not say yet that it stopped, or no longer:
+        // it goes on either way.
+        (Some(error), _) => SendState::Retrying {
+            since,
+            reason: wait_reason(error),
+        },
+        (None, Some(held_by)) if Some(&**held_by) != message => SendState::Waiting {
+            since,
+            reason: SendWaitReason::Earlier,
+            until: None,
+            for_homeserver: false,
+        },
+        (None, _) => SendState::Pending {
+            since,
+            progress: None,
+        },
     }
 }
 
@@ -659,23 +973,21 @@ fn past_refusal(active: &Active, pause: Duration) -> Duration {
 /// Waits out a stopped queue's pause, then until sync has had a response if
 /// it lost the homeserver meanwhile, for `limit` at most: whether a room
 /// turned encryption on while this device was offline comes with that
-/// response, as for a file uploaded straight away. Shows what the room
-/// waits for meanwhile. Says whether the queue may start again: not when
-/// the session ended, nor when a retry or a later stop replaced this wait.
+/// response, as for a file uploaded straight away. `ticket`: the wait, begun
+/// by [`Waits::start`], which shows it meanwhile. Says whether the queue may
+/// start again: not when the session ended, nor when a retry or a later stop
+/// replaced this wait.
 async fn may_restart(
     gate: &Gate,
     room_id: &RoomId,
+    ticket: u64,
     pause: Duration,
     limit: Duration,
-    reason: Option<SendWaitReason>,
 ) -> bool {
-    let ticket = gate.waits.start(room_id);
-    gate.waits
-        .show(room_id, ticket, false, pause, reason.clone());
     sleep(pause).await;
     if !limit.is_zero()
         && gate.behind.load(Ordering::SeqCst)
-        && gate.waits.show(room_id, ticket, true, limit, reason)
+        && gate.waits.for_homeserver(room_id, ticket, limit)
     {
         let _ = gate.caught_up_within(limit).await;
     }
@@ -750,12 +1062,11 @@ async fn know_queued(
 /// Runs for as long as the account is logged in.
 pub(super) async fn keep_going(active: Arc<Active>) {
     let queue = active.client.send_queue();
-    let mut errors = queue.subscribe_errors();
+    // The errors are read from here as well, in order with what went out,
+    // rather than from `subscribe_errors`.
     let mut updates = queue.subscribe();
     // Recoverable failures in a row, by room.
     let mut failures: HashMap<OwnedRoomId, u32> = HashMap::new();
-    // What stopped each room's queue last, for showing it.
-    let mut reasons: HashMap<OwnedRoomId, Option<SendWaitReason>> = HashMap::new();
     let mut waiting: FuturesUnordered<matrix_sdk::BoxFuture<'static, (OwnedRoomId, bool)>> =
         FuturesUnordered::new();
     // The redactions queued, by transaction: what each removes. Those an
@@ -783,52 +1094,16 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     if room.send_queue().is_enabled() || scheduled.contains_key(&room_id) {
                         continue;
                     }
-                    let reason = reasons.get(&room_id).cloned().flatten();
                     let delay = past_refusal(&active, pause(failures.get(&room_id).copied().unwrap_or_default()));
+                    let ticket = active.queue_gate.waits.start(&room_id, None, delay);
                     *scheduled.entry(room_id.clone()).or_default() += 1;
                     let active = active.clone();
                     waiting.push(Box::pin(async move {
-                        let restart = may_restart(&active.queue_gate, &room_id, delay, SYNC_WAIT, reason).await;
+                        let restart = may_restart(&active.queue_gate, &room_id, ticket, delay, SYNC_WAIT).await;
                         (room_id, restart)
                     }));
                 }
             }
-            error = errors.recv() => match error {
-                Ok(error) if error.is_recoverable => {
-                    let count = failures.entry(error.room_id.clone()).or_default();
-                    // Held for the room's encryption: decided again soon,
-                    // with no wait for sync on top, since each decision asks
-                    // the homeserver itself.
-                    let encryption = matches!(*error.error, matrix_sdk::Error::EncryptionHeld(_));
-                    let delay = if encryption { encryption_pause(*count) } else { pause(*count) };
-                    // Never before the homeserver's refusal is over: the
-                    // send would only wait at its gate.
-                    let delay = past_refusal(&active, delay);
-                    let limit = if encryption { Duration::ZERO } else { SYNC_WAIT };
-                    *count = count.saturating_add(1);
-                    let reason = wait_reason(&error.error);
-                    reasons.insert(error.room_id.clone(), reason.clone());
-                    tracing::info!(room_id = %error.room_id, ?delay, "the room's queue stopped; trying again later");
-                    let active = active.clone();
-                    let room_id = error.room_id;
-                    *scheduled.entry(room_id.clone()).or_default() += 1;
-                    waiting.push(Box::pin(async move {
-                        let restart = may_restart(&active.queue_gate, &room_id, delay, limit, reason).await;
-                        (room_id, restart)
-                    }));
-                }
-                // A send refused because the account is no longer in the
-                // room, on a homeserver that did not tell the sync.
-                Ok(error) => {
-                    if matches!(error.error.client_api_error_kind(), Some(ErrorKind::Forbidden)) {
-                        active.check_in_background(&error.room_id);
-                    }
-                }
-                // Notices of stops were missed: the stopped rooms are looked
-                // at now.
-                Err(RecvError::Lagged(_)) => next_sweep = Box::pin(sleep(Duration::ZERO)),
-                Err(RecvError::Closed) => return,
-            },
             update = updates.recv() => match update {
                 Ok(update) => match update.update {
                     RoomSendQueueUpdate::NewLocalEvent(echo) => {
@@ -858,19 +1133,49 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                             active.timelines.remember(echo.transaction_id.as_str(), content);
                         }
                     }
-                    RoomSendQueueUpdate::SendError { transaction_id, is_recoverable, .. } => {
-                        if !is_recoverable {
-                            active
-                                .timelines
-                                .queued_edit_failed(transaction_id.as_str(), true);
+                    RoomSendQueueUpdate::SendError { transaction_id, error, is_recoverable: true } => {
+                        let room_id = update.room_id;
+                        let count = failures.entry(room_id.clone()).or_default();
+                        // Held for the room's encryption: decided again soon,
+                        // with no wait for sync on top, since each decision
+                        // asks the homeserver itself.
+                        let encryption = matches!(*error, matrix_sdk::Error::EncryptionHeld(_));
+                        let delay = if encryption { encryption_pause(*count) } else { pause(*count) };
+                        // Never before the homeserver's refusal is over: the
+                        // send would only wait at its gate.
+                        let delay = past_refusal(&active, delay);
+                        let limit = if encryption { Duration::ZERO } else { SYNC_WAIT };
+                        *count = count.saturating_add(1);
+                        tracing::info!(%room_id, ?delay, "the room's queue stopped; trying again later");
+                        let cause = Cause::of(transaction_id, &error);
+                        let ticket = active.queue_gate.waits.start(&room_id, Some(cause), delay);
+                        *scheduled.entry(room_id.clone()).or_default() += 1;
+                        let active = active.clone();
+                        waiting.push(Box::pin(async move {
+                            let restart = may_restart(&active.queue_gate, &room_id, ticket, delay, limit).await;
+                            (room_id, restart)
+                        }));
+                    }
+                    RoomSendQueueUpdate::SendError { transaction_id, error, is_recoverable: false } => {
+                        active
+                            .timelines
+                            .queued_edit_failed(transaction_id.as_str(), true);
+                        // A send refused because the account is no longer in
+                        // the room, on a homeserver that did not tell the
+                        // sync.
+                        if matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden)) {
+                            active.check_in_background(&update.room_id);
                         }
+                        active.queue_gate.waits.hold(&update.room_id, transaction_id);
                     }
                     RoomSendQueueUpdate::RetryEvent { transaction_id } => {
+                        active.queue_gate.waits.let_go(&update.room_id, &transaction_id, false);
                         active
                             .timelines
                             .queued_edit_failed(transaction_id.as_str(), false);
                     }
                     RoomSendQueueUpdate::CancelledLocalEvent { transaction_id } => {
+                        active.queue_gate.waits.let_go(&update.room_id, &transaction_id, true);
                         active.timelines.drop_queued_edit(transaction_id.as_str());
                         if redactions.remove(&transaction_id).is_some() {
                             active.search_redaction_dropped(transaction_id.as_str()).await;
@@ -893,6 +1198,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     }
                     RoomSendQueueUpdate::SentEvent { transaction_id, event_id } => {
                         failures.remove(&update.room_id);
+                        active.queue_gate.waits.went_out(&update.room_id);
                         // An edit kept for the message by its transaction
                         // goes by its event ID now; a sent edit is forgotten
                         // once the room's events hold it.
@@ -918,8 +1224,9 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 // Updates were missed: no room is readable until the
                 // redactions still queued were read again, which is tried
                 // until it can be. One that left meanwhile counts as
-                // accepted.
+                // accepted. The stopped rooms are looked at now.
                 Err(RecvError::Lagged(_)) => {
+                    next_sweep = Box::pin(sleep(Duration::ZERO));
                     active.search_queue_unknown();
                     Box::pin(know_queued(&active, &queue, &mut redactions)).await;
                 }
@@ -951,31 +1258,6 @@ pub(super) fn resume(gate: &Gate, room: &Room) {
     gate.waits.end(room.room_id(), None);
     if gate.open() {
         room.send_queue().set_enabled(true);
-    }
-}
-
-impl Active {
-    /// What the room's queue waits for, again at each change.
-    pub(super) async fn send_queue_wait_stream(
-        &self,
-        params: RoomParams,
-        emitter: &Emitter,
-    ) -> Result<()> {
-        let room_id = Active::room_id(&params.room_id)?;
-        let mut waits = self.queue_gate.waits.follow();
-        let mut shown = None;
-        let mut first = true;
-        loop {
-            let wait = waits.borrow_and_update().get(&room_id).cloned();
-            if first || wait != shown {
-                emitter.snap(&wait);
-                shown = wait;
-                first = false;
-            }
-            if waits.changed().await.is_err() {
-                return Ok(());
-            }
-        }
     }
 }
 
@@ -1223,30 +1505,242 @@ mod tests {
         OwnedRoomId::try_from("!room:example.org").unwrap()
     }
 
+    /// A stop by the homeserver's rate limit, of a message `m1`.
+    fn refused() -> Cause {
+        Cause {
+            message: Some("m1".into()),
+            reason: SendWaitReason::Refused,
+            failure: None,
+        }
+    }
+
+    /// When the room goes on, and whether it waits for the homeserver.
+    fn until(rooms: &HashMap<OwnedRoomId, RoomQueue>) -> Option<(u64, bool)> {
+        match rooms.get(&room())?.stopped.as_ref()?.next {
+            Next::Now => None,
+            Next::By {
+                until,
+                for_homeserver,
+            } => Some((until, for_homeserver)),
+        }
+    }
+
+    /// Whether the room tries again now what stopped it.
+    fn trying(gate: &Gate) -> bool {
+        let queue = gate.waits.of(&room());
+        queue
+            .stopped
+            .is_some_and(|stopped| stopped.next == Next::Now)
+    }
+
+    fn failed(error: matrix_sdk::Error, is_recoverable: bool) -> EventSendState {
+        EventSendState::SendingFailed {
+            error: Arc::new(error),
+            is_recoverable,
+        }
+    }
+
+    /// What the message `id` shows, sent at 7.
+    fn shows(waits: &Waits, id: &str, state: &EventSendState) -> SendState {
+        let id: OwnedTransactionId = id.into();
+        shown_state(state, 7, Some(&id), &waits.of(&room()))
+    }
+
+    const QUEUED: EventSendState = EventSendState::NotSentYet { progress: None };
+
+    fn waits_for(state: &SendState, expected: &SendWaitReason) -> bool {
+        matches!(state, SendState::Waiting { since: 7, reason, .. } if reason == expected)
+    }
+
+    fn retries_after(state: &SendState, expected: &SendWaitReason) -> bool {
+        matches!(state, SendState::Retrying { since: 7, reason } if reason == expected)
+    }
+
+    /// The SDK's timeline and the room's queue tell of a failure, and of the
+    /// attempt after it, at different moments, and a timeline opened since
+    /// knows of no failure. Whichever is ahead, no step reads as failed.
+    #[test]
+    fn a_message_tried_again_never_shows_as_failed() {
+        use SendWaitReason::{EncryptionCheck, NoConnection, Refused, Unknown};
+        let waits = Waits::default();
+        let error = || {
+            failed(
+                matrix_sdk::Error::EncryptionHeld(EncryptionHold::Checking),
+                true,
+            )
+        };
+        let sent = EventSendState::Sent {
+            event_id: OwnedEventId::try_from("$sent").unwrap(),
+        };
+        assert_eq!(
+            shows(&waits, "m1", &QUEUED),
+            SendState::Pending {
+                since: 7,
+                progress: None
+            }
+        );
+        // The timeline is ahead of the queue.
+        assert!(retries_after(
+            &shows(&waits, "m1", &error()),
+            &EncryptionCheck
+        ));
+        for reason in [Refused, NoConnection, Refused] {
+            let cause = Cause {
+                reason: reason.clone(),
+                ..refused()
+            };
+            let ticket = waits.start(&room(), Some(cause), Duration::from_secs(5));
+            // The queue is ahead of the timeline, then not.
+            assert!(waits_for(&shows(&waits, "m1", &QUEUED), &reason));
+            assert!(waits_for(&shows(&waits, "m1", &error()), &reason));
+            // So does what is queued behind it.
+            assert!(waits_for(&shows(&waits, "m2", &QUEUED), &reason));
+            assert!(waits.for_homeserver(&room(), ticket, SYNC_WAIT));
+            assert!(matches!(
+                shows(&waits, "m1", &error()),
+                SendState::Waiting {
+                    for_homeserver: true,
+                    until: Some(_),
+                    ..
+                }
+            ));
+            // The next attempt is on its way: the timeline still says that
+            // the last one failed.
+            assert!(waits.end(&room(), Some(ticket)));
+            assert!(retries_after(&shows(&waits, "m1", &error()), &reason));
+            assert!(retries_after(&shows(&waits, "m1", &QUEUED), &reason));
+        }
+        // It went out, which the queue says first, or the timeline.
+        assert_eq!(shows(&waits, "m1", &sent), SendState::Sent);
+        waits.went_out(&room());
+        assert!(retries_after(
+            &shows(&waits, "m1", &error()),
+            &EncryptionCheck
+        ));
+        assert_eq!(shows(&waits, "m1", &sent), SendState::Sent);
+        assert!(waits.follow().borrow().is_empty(), "nothing left shown");
+        // A stop whose notice was missed.
+        waits.start(&room(), None, Duration::from_secs(5));
+        assert!(waits_for(&shows(&waits, "m1", &error()), &Unknown));
+    }
+
+    #[test]
+    fn a_message_given_up_on_shows_why_and_holds_back_the_next() {
+        let waits = Waits::default();
+        let gone = || {
+            failed(
+                matrix_sdk::Error::SendQueueWedgeError(Box::new(
+                    QueueWedgeError::MissingMediaContent,
+                )),
+                false,
+            )
+        };
+        let given_up = |state: &SendState| {
+            matches!(
+                state,
+                SendState::Failed {
+                    reason: SendFailure::FileMissing,
+                    ..
+                }
+            )
+        };
+        assert!(given_up(&shows(&waits, "m1", &gone())), "at once");
+        waits.hold(&room(), "m1".into());
+        assert!(given_up(&shows(&waits, "m1", &gone())));
+        assert!(waits_for(
+            &shows(&waits, "m2", &QUEUED),
+            &SendWaitReason::Earlier
+        ));
+        // Tried again for the user: neither is failed anymore.
+        waits.let_go(&room(), "m1".into(), false);
+        for id in ["m1", "m2"] {
+            assert!(matches!(
+                shows(&waits, id, &QUEUED),
+                SendState::Pending { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn canceling_what_stopped_the_queue_leaves_the_others_waiting() {
+        let waits = Waits::default();
+        let ticket = waits.start(&room(), Some(refused()), Duration::from_secs(5));
+        waits.let_go(&room(), "m1".into(), true);
+        assert!(waits_for(
+            &shows(&waits, "m2", &QUEUED),
+            &SendWaitReason::Refused
+        ));
+        // Its first attempt, so nothing to say of an earlier one.
+        assert!(waits.end(&room(), Some(ticket)));
+        assert!(matches!(
+            shows(&waits, "m2", &QUEUED),
+            SendState::Pending { .. }
+        ));
+    }
+
+    #[test]
+    fn a_message_held_for_encryption_says_why() {
+        use matrix_sdk::Error::{EncryptionHeld, SendQueueWedgeError};
+        let kept = |hold| SendQueueWedgeError(Box::new(QueueWedgeError::EncryptionHeld { hold }));
+        // Tried again by itself, also as an older version kept it.
+        for (hold, reason) in [
+            (EncryptionHold::Storage, SendWaitReason::Storage),
+            (EncryptionHold::Checking, SendWaitReason::EncryptionCheck),
+            (EncryptionHold::Waiting, SendWaitReason::Encryption),
+        ] {
+            assert!(hold.is_recoverable());
+            for error in [EncryptionHeld(hold), kept(hold)] {
+                assert_eq!(failure(&error, true), None);
+                assert_eq!(failure(&error, false), None);
+                assert_eq!(wait_reason(&error), reason);
+            }
+        }
+        // These need the user, whether or not they are tried again.
+        for (hold, shown) in [
+            (EncryptionHold::Refused, SendFailure::EncryptionRefused),
+            (EncryptionHold::Reattach, SendFailure::Reattach),
+        ] {
+            assert_eq!(failure(&EncryptionHeld(hold), true), Some(shown.clone()));
+            assert_eq!(failure(&kept(hold), false), Some(shown));
+        }
+        let other = SendQueueWedgeError(Box::new(QueueWedgeError::GenericApiError {
+            msg: "no".to_owned(),
+        }));
+        assert_eq!(failure(&other, false), Some(SendFailure::Other));
+        // An administrator's word is waited for: the message says so while
+        // the queue tries again, and those behind it only wait.
+        let waits = Waits::default();
+        let cause = Cause::of("m1".into(), &EncryptionHeld(EncryptionHold::Refused));
+        waits.start(&room(), Some(cause), Duration::from_secs(5));
+        assert!(matches!(
+            shows(&waits, "m1", &QUEUED),
+            SendState::Failed {
+                reason: SendFailure::EncryptionRefused,
+                ..
+            }
+        ));
+        assert!(waits_for(
+            &shows(&waits, "m2", &QUEUED),
+            &SendWaitReason::Earlier
+        ));
+    }
+
     #[tokio::test]
     async fn a_stopped_queue_waits_for_a_response_after_being_offline() {
         let gate = Arc::new(Gate::default());
         let restart = |gate: &Arc<Gate>| {
             let gate = gate.clone();
             tokio::spawn(async move {
-                may_restart(
-                    &gate,
-                    &room(),
-                    Duration::from_millis(10),
-                    Duration::from_secs(10),
-                    None,
-                )
-                .await
+                let pause = Duration::from_millis(10);
+                let ticket = gate.waits.start(&room(), Some(refused()), pause);
+                may_restart(&gate, &room(), ticket, pause, Duration::from_secs(10)).await
             })
         };
         // Not released yet: the release starts the queue.
         assert!(!restart(&gate).await.unwrap());
         gate.released.store(true, Ordering::SeqCst);
         assert!(restart(&gate).await.unwrap(), "never offline");
-        assert!(
-            gate.waits.follow().borrow().is_empty(),
-            "nothing left shown"
-        );
+        assert!(trying(&gate), "tried now, not forgotten");
 
         gate.fall_behind();
         let mut follow = gate.waits.follow();
@@ -1254,7 +1748,7 @@ mod tests {
         // After its pause, it waits for a response from the homeserver, and
         // shows that.
         follow
-            .wait_for(|waits| waits.get(&room()).is_some_and(|wait| wait.for_homeserver))
+            .wait_for(|rooms| until(rooms).is_some_and(|(_, for_homeserver)| for_homeserver))
             .await
             .unwrap();
         assert!(!waiter.is_finished(), "offline since the last response");
@@ -1264,7 +1758,7 @@ mod tests {
             .expect("a response lets the queue start")
             .unwrap();
         assert!(restarted);
-        assert!(gate.waits.follow().borrow().is_empty());
+        assert!(trying(&gate));
     }
 
     #[tokio::test]
@@ -1277,36 +1771,32 @@ mod tests {
         let waiter = {
             let gate = gate.clone();
             tokio::spawn(async move {
-                may_restart(
-                    &gate,
-                    &room(),
-                    Duration::from_millis(50),
-                    Duration::from_millis(300),
-                    None,
-                )
-                .await
+                let pause = Duration::from_millis(50);
+                let ticket = gate.waits.start(&room(), Some(refused()), pause);
+                may_restart(&gate, &room(), ticket, pause, Duration::from_millis(300)).await
             })
         };
         // First the pause, then the wait for sync, each shown with its end.
         let pause = follow
-            .wait_for(|waits| waits.contains_key(&room()))
+            .wait_for(|rooms| until(rooms).is_some())
             .await
             .unwrap()
             .clone();
-        assert!(!pause[&room()].for_homeserver);
+        let (pause_ends, for_homeserver) = until(&pause).unwrap();
+        assert!(!for_homeserver);
         let for_sync = follow
-            .wait_for(|waits| waits.get(&room()).is_some_and(|wait| wait.for_homeserver))
+            .wait_for(|rooms| until(rooms).is_some_and(|(_, for_homeserver)| for_homeserver))
             .await
             .unwrap()
             .clone();
-        assert!(for_sync[&room()].until >= pause[&room()].until);
+        assert!(until(&for_sync).unwrap().0 >= pause_ends);
         let restarted = tokio::time::timeout(Duration::from_secs(5), waiter)
             .await
             .expect("the wait for sync has an end")
             .unwrap();
         assert!(restarted, "without a response, the send itself is the test");
         assert!(started.elapsed() >= Duration::from_millis(350));
-        assert!(gate.waits.follow().borrow().is_empty());
+        assert!(trying(&gate));
         assert!(
             gate.behind.load(Ordering::SeqCst),
             "sync has still not answered"
@@ -1328,27 +1818,19 @@ mod tests {
         let waiter = {
             let gate = gate.clone();
             tokio::spawn(async move {
-                may_restart(
-                    &gate,
-                    &room(),
-                    Duration::from_millis(50),
-                    Duration::from_secs(10),
-                    None,
-                )
-                .await
+                let pause = Duration::from_millis(50);
+                let ticket = gate.waits.start(&room(), Some(refused()), pause);
+                may_restart(&gate, &room(), ticket, pause, Duration::from_secs(10)).await
             })
         };
         let mut follow = gate.waits.follow();
         follow
-            .wait_for(|waits| waits.contains_key(&room()))
+            .wait_for(|rooms| until(rooms).is_some())
             .await
             .unwrap();
         // What `resume` does before it starts the queue.
         assert!(gate.waits.end(&room(), None));
-        assert!(
-            gate.waits.follow().borrow().is_empty(),
-            "nothing shown after a retry"
-        );
+        assert!(trying(&gate), "tried now, for the user");
         gate.catch_up();
         let restarted = tokio::time::timeout(Duration::from_secs(1), waiter)
             .await
@@ -1358,10 +1840,7 @@ mod tests {
             !restarted,
             "the replaced wait starts nothing: the retry did"
         );
-        assert!(
-            gate.waits.follow().borrow().is_empty(),
-            "nor shows anything"
-        );
+        assert!(trying(&gate), "nor changes what is shown");
     }
 
     #[test]

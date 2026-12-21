@@ -1,5 +1,6 @@
 import { EventItem, JsonValue, TimelineItem } from '../../../backend/protocol.gen';
 import { TimeZone, inSameDay, minuteDifference } from '../../utils/time';
+import { unsentState } from './message/sendStatus';
 
 /** One event as the timeline shows it, with what goes above it. */
 export type TimelineRow = {
@@ -255,7 +256,7 @@ export const buildRows = (
     // has the end.
     const ended = item.body.t === 'pollEnd' ? polls.get(item.body.pollEventId) : undefined;
     const held =
-      item.sendState?.t === 'pending' &&
+      unsentState(item) !== undefined &&
       ended?.body.t === 'poll' &&
       ended.body.poll.endedBy === undefined;
     if (item.body.t === 'pollEnd' && !poll && item.sendState?.t !== 'failed' && !held) return;

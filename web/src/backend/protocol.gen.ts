@@ -638,14 +638,6 @@ export type EnableRecoveryParams = {
 passphrase?: string, };
 
 /**
- * Why a message is not sent yet because of the room's encryption (see
- * `SendState::Failed`). Every one is tried again by itself; none asks the
- * user anything, and none ever sends in plaintext to a room that must be
- * encrypted.
- */
-export type EncryptionHold = "storage" | "checking" | "waiting" | "refused" | "reattach";
-
-/**
  * What another device of the account did with a request this device
  * showed, which ended it here.
  */
@@ -2899,6 +2891,11 @@ direct?: string, };
  */
 export type SendConfirmedParams = { roomId: string, eventType: string, content: JsonValue, };
 
+/**
+ * Why Dirac gave up on a message, or what it needs the user for.
+ */
+export type SendFailure = { "t": "tooLarge" } | { "t": "forbidden" } | { "t": "signedOut" } | { "t": "encryptionRefused" } | { "t": "reattach" } | { "t": "fileMissing" } | { "t": "refused", code: number, } | { "t": "other" };
+
 export type SendParams = { roomId: string, focus: Focus,
 /**
  * The Show Hidden Events variant of the timeline.
@@ -2924,42 +2921,45 @@ replyTo?: string,
 txnId?: string, };
 
 /**
- * What a room's queue waits for after a failure it tries again by itself
- * stopped it: the messages it holds show as `recoverable` failures until it
- * starts again.
+ * Where the sending of a local echo stands. Every local echo is in exactly
+ * one of these at any moment. `Pending`, `Waiting` and `Retrying` are all
+ * "Dirac sends it by itself", and each says since when; only `Failed` asks
+ * something of the user.
  */
-export type SendQueueWait = {
+export type SendState = { "t": "pending",
 /**
- * When it tries again at the latest, in milliseconds since the epoch.
+ * When the user sent it, in milliseconds since the epoch.
  */
-until: number,
+since: number, progress?: Progress, } | { "t": "waiting",
+/**
+ * When the user sent it, in milliseconds since the epoch.
+ */
+since: number, reason: SendWaitReason,
+/**
+ * When it is tried again at the latest, in milliseconds since the
+ * epoch. Absent when that depends on something else than the time.
+ */
+until?: number,
 /**
  * Whether it waits for the homeserver to answer sync, which tells
- * whether the room turned encryption on while this device was offline,
- * rather than for a pause between tries. It tries at `until` anyway.
+ * whether the room turned encryption on while this device was
+ * offline, rather than for a pause between tries. It is tried at
+ * `until` anyway.
  */
-forHomeserver: boolean,
+forHomeserver: boolean, } | { "t": "retrying",
 /**
- * What stopped it, as far as the backend knows.
+ * When the user sent it, in milliseconds since the epoch.
  */
-reason?: SendWaitReason, };
-
-export type SendState = { "t": "pending", progress?: Progress, } | { "t": "failed", recoverable: boolean, error: string,
+since: number, reason: SendWaitReason, } | { "t": "failed", reason: SendFailure,
 /**
- * The homeserver refused a file as larger than it takes.
+ * What the homeserver or the device said.
  */
-tooLarge: boolean,
-/**
- * Not sent yet because the room's encryption is not settled:
- * nothing was sent, and it is tried again by itself. Says what it
- * waits for.
- */
-encryptionHold?: EncryptionHold, } | { "t": "sent" };
+error: string, } | { "t": "sent" };
 
 /**
- * What stopped a room's queue, for a message that waits to be tried again.
+ * Why a message is not sent yet, while Dirac goes on by itself.
  */
-export type SendWaitReason = { "t": "refused" } | { "t": "noAnswer", seconds: number, } | { "t": "noConnection" } | { "t": "status", code: number, };
+export type SendWaitReason = { "t": "refused" } | { "t": "noAnswer", seconds: number, } | { "t": "noConnection" } | { "t": "status", code: number, } | { "t": "storage" } | { "t": "encryptionCheck" } | { "t": "encryption" } | { "t": "earlier" } | { "t": "unknown" };
 
 export type Sent = {
 /**
@@ -3914,7 +3914,6 @@ export interface Streams {
   'mentionRecency': { params: RoomParams; shape: 'value'; item: Array<UserRecency>; snapshot: Array<UserRecency>; op: never };
   'roomState': { params: RoomStateParams; shape: 'keyed'; item: RoomStateEvent; snapshot: Array<RoomStateEvent>; op: KeyedOp<RoomStateEvent> };
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
-  'sendQueueWait': { params: RoomParams; shape: 'value'; item: SendQueueWait | null; snapshot: SendQueueWait | null; op: never };
   'eventChanges': { params: RoomParams; shape: 'value'; item: EventChanges; snapshot: EventChanges; op: never };
   'typingRooms': { params: Empty; shape: 'keyed'; item: RoomTyping; snapshot: Array<RoomTyping>; op: KeyedOp<RoomTyping> };
   'devices': { params: Empty; shape: 'value'; item: DeviceList; snapshot: DeviceList; op: never };
@@ -4101,7 +4100,6 @@ export const STREAMS = {
   'mentionRecency': { scope: 'account', shape: 'value' },
   'roomState': { scope: 'account', shape: 'keyed', key: 'stateKey' },
   'typing': { scope: 'account', shape: 'value' },
-  'sendQueueWait': { scope: 'account', shape: 'value' },
   'eventChanges': { scope: 'account', shape: 'value' },
   'typingRooms': { scope: 'account', shape: 'keyed', key: 'roomId' },
   'devices': { scope: 'account', shape: 'value' },

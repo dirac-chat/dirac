@@ -21,6 +21,7 @@ import {
   MessageCopyLinkItem,
   MessageCopyTextItem,
   MessageDeleteItem,
+  MessageDiscardItem,
   MessageDownloadImageItem,
   MessageHideMediaItem,
   MessageHideUserMediaItem,
@@ -28,7 +29,8 @@ import {
   MessageQuickReactions,
   MessageReadReceiptItem,
   MessageReportItem,
-  MessageFailedToSend,
+  MessageResendItem,
+  MessageSendStatus,
   MessageSourceCodeItem,
   MessageUploading,
   isFailedToSend,
@@ -40,6 +42,7 @@ import * as css from './CompactedImageGroup.css';
 import { MessageMenuItemText } from './styles.css';
 import { MediaShownForProvider } from '../../../hooks/useMediaShownFor';
 import { canEditMessage } from './messageEdit';
+import { unsentState } from './sendStatus';
 
 type GroupActions = {
   roomId: string;
@@ -108,6 +111,8 @@ function CompactedImageTile({
   const { eventId } = item;
   const content = (item.body.t === 'message' ? item.body.content : {}) as IImageContent;
   const localEcho = isLocalEcho(item);
+  const unsent = unsentState(item) !== undefined;
+  const failed = isFailedToSend(item);
   const redacted = item.body.t === 'redacted';
   const canReact = !!canSendReaction && !localEcho && !redacted;
   const canReply = !localEcho && item.canReply;
@@ -178,8 +183,8 @@ function CompactedImageTile({
           )}
         />
       </MediaShownForProvider>
-      {isFailedToSend(item) && (
-        <MessageFailedToSend roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
+      {(unsent || failed) && (
+        <MessageSendStatus roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
       )}
       {isUploading(item) && (
         <MessageUploading roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
@@ -222,6 +227,24 @@ function CompactedImageTile({
                   />
                 )}
                 <Box direction="Column" gap="100">
+                  {failed && (
+                    <MessageResendItem
+                      roomId={roomId}
+                      focus={focus}
+                      showHidden={showHidden}
+                      item={item}
+                      onClose={closeMenu}
+                    />
+                  )}
+                  {(unsent || failed) && (
+                    <MessageDiscardItem
+                      roomId={roomId}
+                      focus={focus}
+                      showHidden={showHidden}
+                      item={item}
+                      onClose={closeMenu}
+                    />
+                  )}
                   {canReact && (
                     <MenuItem
                       size="300"
