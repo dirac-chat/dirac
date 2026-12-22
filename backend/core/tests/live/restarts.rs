@@ -1,5 +1,6 @@
 //! A device that starts again and again, with more written while it was off
-//! than a sync brings back: what it shows catches up every time.
+//! than a sync brings back: what it shows catches up every time, by itself or,
+//! where the homeserver counts nothing for it, once the chat is opened.
 //! `DIRAC_TEST_RESTARTS` says how often (a few times when not set), and
 //! `DIRAC_TEST_READER_VIA` gives the device another way to the homeserver,
 //! such as a proxy that holds its answers for a random while.
@@ -12,8 +13,9 @@ use dirac_protocol::{
 };
 
 use super::{
-    CreateRoomParams, Empty, Focus, JoinParams, OtherClient, TestAccount, Ui, Value, data_dir,
-    json, live, live_timeline, login, p, start, tokio, unread_of,
+    CreateRoomParams, Direction, Empty, Focus, JoinParams, OtherClient, PaginateParams,
+    TestAccount, Ui, Value, counts_unread, data_dir, json, live, live_timeline, login, p, start,
+    tokio, unread_of,
 };
 
 /// More than a sync brings back, and more than a recent room is paged back.
@@ -88,6 +90,39 @@ pub(super) async fn server_count(
         .send()
         .await;
     answer["rooms"]["join"][room_id]["unread_notifications"]["notification_count"].as_u64()
+}
+
+/// Opens the chat and pages it back: its count climbs, and is whole.
+async fn open_whole(ui: &mut Ui, me: &str, rooms: u32, room_id: &str) {
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(me), live_timeline(room_id))
+        .await;
+    let mut count = 0;
+    for _ in 0..5 {
+        let now = unread_of(ui.replica(rooms), room_id).expect("the chat").0;
+        assert!(now >= count, "the count went back from {count} to {now}");
+        count = now;
+        if count >= AWAY {
+            break;
+        }
+        ui.request::<p::TimelinePaginate>(
+            Some(me),
+            PaginateParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                show_hidden: false,
+                dir: Direction::Back,
+                count: 50,
+            },
+        )
+        .await;
+        ui.pump_for(Duration::from_millis(300)).await;
+    }
+    ui.wait(rooms, "every message written meanwhile unread", |r| {
+        (unread_of(r, room_id) == Some((AWAY, AWAY, AWAY, false))).then_some(())
+    })
+    .await;
+    ui.unsubscribe(timeline);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -223,6 +258,7 @@ async fn a_device_started_again_and_again_catches_up_every_time() {
     };
     clear(&mut ui, rooms).await;
 
+    let counts = counts_unread(&homeserver).await;
     let (mut ui, mut backend) = (ui, backend);
     for round in 0..restarts {
         drop(ui);
@@ -292,7 +328,16 @@ async fn a_device_started_again_and_again_catches_up_every_time() {
             if steps.last().is_none_or(|(_, last)| *last != now) {
                 steps.push((back.elapsed(), now));
             }
-            if now[0] == full && now[1] == full && now[2].is_some_and(|yard| yard.0 > 0 && yard.3) {
+            // Nothing but the messages held counts where the homeserver counts
+            // none, and of a chat with that many newer rooms only the newest
+            // is until it is opened.
+            let plain_there = match now[0] {
+                Some((n, notifications, mentions, false)) if !counts => {
+                    (1..=AWAY).contains(&n) && (notifications, mentions) == (n, n)
+                }
+                now => now == full,
+            };
+            if plain_there && now[1] == full && now[2].is_some_and(|yard| yard.0 > 0 && yard.3) {
                 break;
             }
             if back.elapsed() > CAUGHT_UP {
@@ -330,6 +375,9 @@ async fn a_device_started_again_and_again_catches_up_every_time() {
             ui.pump(Duration::from_millis(20)).await;
         }
         eprintln!("[{round}] caught up after {:?}", back.elapsed());
+        if !counts {
+            open_whole(&mut ui, &me, rooms, plain).await;
+        }
         clear(&mut ui, rooms).await;
     }
     drop(ui);
