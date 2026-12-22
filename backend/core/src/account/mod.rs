@@ -642,7 +642,11 @@ pub(super) async fn follow_background(active: Arc<Active>, background: watch::Re
         background,
         || active.ended.get(),
         || active.sync.stop(),
-        || active.sync.start(),
+        || {
+            // Before the first request, so that its answer counts.
+            active.client.was_away();
+            active.sync.start()
+        },
     )
     .await;
 }

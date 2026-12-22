@@ -818,7 +818,7 @@ impl Timelines {
             })
     }
 
-    fn sent_content(&self, txn_id: &str) -> Option<Value> {
+    pub(super) fn sent_content(&self, txn_id: &str) -> Option<Value> {
         self.sent
             .lock()
             .unwrap()

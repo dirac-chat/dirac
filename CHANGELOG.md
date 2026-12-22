@@ -15,6 +15,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message, an edit or a file that could not be sent for seven days is no longer deleted when Dirac starts. It stays in its chat as not sent, and goes out only when you choose Retry.
 - An edit your homeserver refused now says so under the message, with Retry and Cancel. Before, nothing showed it, and it held back what you sent after it in that chat.
 - An edit is tried again by itself for a while when your homeserver is busy or failing, instead of being given up at the first refusal. It waits as long as your homeserver asks, and you can cancel it meanwhile; when that would take more than two minutes, Dirac says at once that it was not saved and keeps your text.
+- An edit you make while its message is still being sent is no longer lost when the connection drops right after the message went out. It is sent once your homeserver answers again.
 - A file sent from a browser is no longer given up because your homeserver paused requests just before its upload began: Dirac goes on by itself.
 - A message waiting behind one that failed to send says at once what it waits for.
 - When your homeserver asks for a long pause while Dirac hands out a room's encryption key, that room no longer stands still until the pause is over.
@@ -77,6 +78,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac sends your homeserver and your battery less to do. It asks once for a room's emoji and threads instead of each time you come back to it. It reads the history of your encrypted rooms for the search in larger steps where your homeserver answers quickly, so old messages can also be found sooner. It asks about other people's presence only once you have stayed in a room for a moment, and not at all while your homeserver refuses requests. While your homeserver cannot be reached for long, Dirac looks less often whether it is back, and least often while no window of it can be seen, but still at once when you return to Dirac, send something, or your network comes back. In long member lists, it can take a few minutes longer until you see that someone who does nothing in your rooms came or went.
 - Others see that you are typing once you have typed for a second and a half, so that a short reply no longer costs two requests more. Emoji you used show up among your recent ones on your other devices after about 20 seconds.
 - Your own messages no longer each cost a second request that marks them as read.
+- Right after Dirac comes back from the background, or after your device was offline or asleep, a message in an encrypted room waits a moment until Dirac knows who was removed from the room meanwhile, so that it is not readable for them.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 

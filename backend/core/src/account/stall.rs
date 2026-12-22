@@ -599,6 +599,9 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
         let moved = address != before;
         had_address |= before.is_some();
         (looked, looked_ms) = (Instant::now(), now_ms());
+        if slept {
+            client.was_away();
+        }
         if slept || moved {
             tracing::info!(slept, moved, "leaving the connections to the homeserver");
             if had_address && address.is_none() {
