@@ -45,8 +45,8 @@ use matrix_sdk::{
         serde::{Base64, base64::Standard},
     },
     widget::{
-        ActionCheck, Capabilities, CapabilitiesProvider, WidgetDriver, WidgetDriverHandle,
-        WidgetSettings, request::WidgetAction,
+        ActionCheck, Capabilities, CapabilitiesProvider, CheckedRecipients, WidgetDriver,
+        WidgetDriverHandle, WidgetSettings, request::WidgetAction,
     },
 };
 use serde_json::{Value, json};
@@ -57,6 +57,7 @@ use super::{
     call_bridge::{self, Bridge, Out, Roster},
     call_members,
     call_scope::{self, Scope},
+    members_told::MembersTold,
     membership::{self, MEMBERSHIP, Owner},
     room::MembersFor,
 };
@@ -308,18 +309,45 @@ async fn still_running(
     room: &matrix_sdk::Room,
     place: &Place,
 ) -> bool {
+    runs_in(calls, id, room) && place.is(own_place(room).await)
+}
+
+/// Whether the call `id` is the one this account runs, in a room it is
+/// joined to.
+fn runs_in(calls: &Mutex<Option<Running>>, id: &str, room: &matrix_sdk::Room) -> bool {
     let this_call = calls
         .lock()
         .unwrap()
         .as_ref()
         .is_some_and(|running| running.id == id);
-    this_call && room.state() == matrix_sdk::RoomState::Joined && place.is(own_place(room).await)
+    this_call && room.state() == matrix_sdk::RoomState::Joined
+}
+
+/// Says, asked later and at once, whether the call `id` still runs in `room`
+/// and no sync brought anything of the room since now: that may be that
+/// somebody left it, or the call.
+fn unchanged(
+    calls: Arc<Mutex<Option<Running>>>,
+    id: String,
+    room: matrix_sdk::Room,
+    members_told: &MembersTold,
+) -> impl Fn() -> bool + use<> {
+    let news = room.client().subscribe_to_room_updates(room.room_id());
+    let told = members_told.subscribe();
+    let epoch = room.state_epoch();
+    move || {
+        runs_in(&calls, &id, &room)
+            && room.state_epoch() == epoch
+            && news.is_empty()
+            && told.is_empty()
+    }
 }
 
 /// Of the devices listed, those in the room's call now (`call_members`),
 /// while the call `id` runs there. Where a sync skipped part of the room,
 /// someone may have been removed there: the member list is asked for first,
-/// and without it no key goes out.
+/// and without it no key goes out. What it finds holds as long as
+/// [`unchanged`] says.
 fn in_call_now(
     active: Weak<Active>,
     room: matrix_sdk::Room,
@@ -335,6 +363,13 @@ fn in_call_now(
             if !active.know_members(&room).await {
                 return Err("the room's members could not be read".to_owned());
             }
+            // From before the devices are read: what changes meanwhile counts.
+            let still = Arc::new(unchanged(
+                calls.clone(),
+                id.clone(),
+                room.clone(),
+                &active.members_told,
+            ));
             // A store that cannot be read fails the send: nothing goes out,
             // and the widget is answered an error.
             let devices =
@@ -343,12 +378,13 @@ fn in_call_now(
             if !still_running(&calls, &id, &room, &place).await {
                 return Err("the call is over".to_owned());
             }
-            Ok(listed
+            let devices = listed
                 .into_iter()
                 .filter(|(user, device): &(OwnedUserId, OwnedDeviceId)| {
                     devices.contains(&(user.to_string(), device.to_string()))
                 })
-                .collect())
+                .collect();
+            Ok(CheckedRecipients { devices, still })
         })
     })
 }
@@ -1308,6 +1344,67 @@ mod tests {
         assert!(known.is(Some("$join".to_owned())));
         assert!(!known.is(Some("$again".to_owned())));
         assert!(!known.is(None));
+    }
+
+    #[tokio::test]
+    async fn who_gets_a_key_is_checked_again_once_the_room_or_the_call_changed() {
+        use matrix_sdk::{
+            config::SyncSettings, ruma::room_id, test_utils::mocks::MatrixMockServer,
+        };
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!room:example.org");
+        let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
+        let (_driver, handle) = WidgetDriver::new(
+            WidgetSettings::new("w".to_owned(), true, "https://call.example.org").unwrap(),
+        );
+        let calls = Arc::new(Mutex::new(Some(Running {
+            id: "call".to_owned(),
+            room_id: room_id.to_owned(),
+            widget_id: "w".to_owned(),
+            conn: Weak::new(),
+            driver: Arc::new(handle),
+            answers: mpsc::unbounded_channel().0,
+            scope: Arc::default(),
+            work: Work::new(),
+            task: spawn(async {}),
+        })));
+        let told = MembersTold::default();
+        let since_now = || unchanged(calls.clone(), "call".to_owned(), room.clone(), &told);
+
+        let still = since_now();
+        assert!(still());
+        // Another room is no news of this one.
+        let other = room_id!("!other:example.org");
+        crate::account::fake::sync_joined_room(&server, &client, other).await;
+        assert!(still());
+        // Somebody leaves the call.
+        let left = json!({
+            "type": MEMBERSHIP,
+            "sender": "@bob:example.org",
+            "state_key": "_@bob:example.org_PHONE_m.call",
+            "event_id": "$left",
+            "origin_server_ts": 1,
+            "content": {},
+        });
+        server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": "left",
+                "rooms": { "join": { "!room:example.org": { "state": { "events": [left] } } } },
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        assert!(!still());
+
+        let still = since_now();
+        assert!(still());
+        // The call ends.
+        calls.lock().unwrap().take();
+        assert!(!still());
     }
 
     #[tokio::test]

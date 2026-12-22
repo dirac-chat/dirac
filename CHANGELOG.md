@@ -18,7 +18,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Downloads wait as long as your homeserver asks when it limits requests, and are tried again after more kinds of brief failures.
 - When Dirac does not know why a message failed, it says so instead of naming a wrong reason.
 - Dirac is back sooner when your homeserver, your network or you are. A first sync that failed is tried again after at most two minutes (before, up to ten), after 15 seconds at most when your device changed networks, and at once when you come back to Dirac or your network returns, except where your homeserver asked for a longer wait.
-- A server in front of your homeserver that asks for a very long pause, an hour for example, no longer stops Dirac for more than about a minute at a time. A media server that is down pauses only pictures and files, and a limit on one of your accounts no longer holds back another on the same homeserver.
+- A server in front of your homeserver that asks for a very long pause, an hour for example, no longer stops Dirac for more than about a minute at a time; only what it refused waits as long as it asked, ten minutes at most. A media server that is down pauses only pictures and files, and a limit on one of your accounts no longer holds back another on the same homeserver.
+- A message or file you send just as your device wakes up or changes networks no longer goes out unencrypted when encryption was turned on in the room meanwhile: Dirac asks your homeserver again first.
 - Signing in or out waits a few seconds at most while your homeserver refuses requests.
 - When something in front of your homeserver blocks a message for good, Dirac says that it failed. Before, it tried for days and held back every later message in that room.
 - Dirac no longer asks a slow homeserver again for a room's history or members while it may still be working on them, only because the connection was quiet for a while.
