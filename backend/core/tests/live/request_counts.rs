@@ -670,6 +670,48 @@ async fn a_room_opened_again_asks_for_nothing_it_has() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Short messages sent in a row cost little but themselves: what is typed in
+/// a moment is told to nobody.
+#[tokio::test(flavor = "multi_thread")]
+async fn short_messages_cost_little_but_themselves() {
+    let _one = ONE.lock().await;
+    let Some(mut open) = opened("short").await else {
+        return;
+    };
+    let account = open.reader.clone();
+    let typing = |typing| TypingParams {
+        room_id: open.room_id.clone(),
+        typing,
+    };
+    let (typing, still) = (typing(true), typing(false));
+    let from = std::time::Instant::now();
+    let rounds = 10;
+    for round in 0..rounds {
+        // The page waits for neither: the first is answered once the room
+        // is told, or need not be.
+        open.ui
+            .start::<p::RoomSetTyping>(Some(&account), typing.clone());
+        open.ui.pump_for(Duration::from_secs(1)).await;
+        // The page tells as it sends, not once the message is there.
+        open.ui
+            .start::<p::RoomSetTyping>(Some(&account), still.clone());
+        super::send_text(
+            &mut open.ui,
+            &account,
+            open.timeline,
+            &open.room_id,
+            json!({ "msgtype": "m.text", "body": format!("word {round}") }),
+            None,
+        )
+        .await;
+        open.ui.pump_for(Duration::from_secs(1)).await;
+    }
+    let counts = open.since(from, "short messages");
+    assert_eq!(of(&counts, "/send/"), rounds);
+    assert_eq!(of(&counts, "/typing/"), 0, "{counts:#?}");
+    open.close().await;
+}
+
 /// An account whose keys are backed up asks about the backup a few times as
 /// it starts, and not again while nothing changes it, nor in a conversation
 /// in an encrypted room. The homeserver is a little way off, as most are.
