@@ -6,6 +6,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - After you signed in to a new account, "Set Up Recovery" could take up to a minute to appear. It appears at once again.
 - Dirac no longer asks your homeserver about your key backup again and again while you write or receive messages. With two views of your devices open, an answer to one no longer makes the other ask for the list again.
+- A room you were removed from while your homeserver was refusing requests is now noticed soon after it answers again, and going from room to room no longer puts off the check of the room you are looking at.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 
