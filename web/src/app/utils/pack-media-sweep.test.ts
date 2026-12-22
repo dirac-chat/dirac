@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { BackendClient, Transport } from '../../backend/client';
 import type { Down, Up } from '../../backend/protocol.gen';
 import { Replica } from '../../backend/replica';
-import { addPackContentMedia, referencedPackMedia } from './pack-media-sweep';
+import {
+  addPackContentMedia,
+  referencedPackMedia,
+  schedulePackMediaSweep,
+} from './pack-media-sweep';
 
 const pack = (...urls: string[]) => ({
   pack: { display_name: 'Pack' },
@@ -210,4 +214,49 @@ test('an account added just after the accounts were listed stops the sweep', asy
     }
   );
   await assert.rejects(referencedPackMedia(replica));
+});
+
+test('the packs of all rooms are asked for once a week, however often a board opens', async (t) => {
+  const stored = new Map<string, string>();
+  const globals = globalThis as { localStorage?: unknown; requestIdleCallback?: unknown };
+  const before = { ...globals };
+  globals.localStorage = {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+  };
+  globals.requestIdleCallback = (run: () => void) => queueMicrotask(run);
+  t.after(() => {
+    globals.localStorage = before.localStorage;
+    globals.requestIdleCallback = before.requestIdleCallback;
+  });
+  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
+  let asked = 0;
+  const replica = backend(
+    { '@a:example.org': { phase: 'ready', rooms: [{ roomId: '!one:example.org' }] } },
+    undefined,
+    () => {
+      asked += 1;
+    }
+  );
+  const open = async () => {
+    schedulePackMediaSweep(replica);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 20);
+    });
+  };
+  const HOUR = 60 * 60 * 1000;
+  await open();
+  assert.equal(asked, 1);
+  for (let hour = 0; hour < 7 * 24 - 1; hour += 12) {
+    t.mock.timers.tick(12 * HOUR);
+    // eslint-disable-next-line no-await-in-loop
+    if (hour + 12 < 7 * 24) await open();
+  }
+  assert.equal(asked, 1, 'swept again within the week');
+  await open();
+  assert.equal(asked, 2);
+  // A clock that was wrong when it swept does not stop it for good.
+  t.mock.timers.setTime(1_600_000_000_000);
+  await open();
+  assert.equal(asked, 3);
 });

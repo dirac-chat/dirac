@@ -134,6 +134,7 @@ import {
   rowForEvent,
   sentContent,
 } from './timelineRows';
+import { OwnReads, onlyOwnSince } from './ownReads';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
@@ -2543,6 +2544,23 @@ export function RoomTimeline({
   const queuedReadRef = useRef<{ eventId: string; offered: boolean }>(undefined);
   // `sendRead`, set below.
   const sendReadRef = useRef<(target: string, offered: boolean) => void>(() => {});
+  const ownReadsRef = useRef<OwnReads>(undefined);
+  ownReadsRef.current ??= new OwnReads((target) => sendReadRef.current(target, false));
+  // Leaving the room, or the app, the user's own messages are read too.
+  useEffect(() => {
+    const ownReads = ownReadsRef.current;
+    const onLeave = () => ownReads?.flush();
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') onLeave();
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onLeave);
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onLeave);
+      onLeave();
+    };
+  }, []);
   // Reads up to a message that was seen. It counts as read, and the offer
   // goes, only once the read went through. A failed read is tried again,
   // less and less often, for the newest message seen by then: it was seen,
@@ -2551,6 +2569,7 @@ export function RoomTimeline({
     (target: string, offered: boolean) => {
       // A retry or queued read can outlive the snapshot that scheduled it.
       if (markerPendingRef.current) return;
+      ownReadsRef.current?.covered();
       readingRef.current = target;
       const answer = command('timeline.markRead', {
         ...params,
@@ -2648,6 +2667,19 @@ export function RoomTimeline({
       if (readingRef.current !== latestEventId) {
         queuedReadRef.current = { eventId: latestEventId, offered };
       }
+      return;
+    }
+    if (
+      !inThread &&
+      !offered &&
+      !hasUnreadRef.current &&
+      document.hasFocus() &&
+      onlyOwnSince(
+        itemsRef.current,
+        (id) => id === markedRef.current || id === fullyReadEventIdRef.current
+      )
+    ) {
+      ownReadsRef.current?.wait(latestEventId);
       return;
     }
     // The event seen is named: the backend reads up to it, not up to
@@ -2877,6 +2909,7 @@ export function RoomTimeline({
     useCallback(
       (inFocus) => {
         if (inFocus) tryMarkAsRead();
+        else ownReadsRef.current?.flush();
       },
       [tryMarkAsRead]
     )

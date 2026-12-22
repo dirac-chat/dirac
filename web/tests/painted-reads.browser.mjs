@@ -82,6 +82,7 @@ const held = await room('Held');
 const background = await room('Background');
 const together = await room('Together');
 const placement = await room('Placement');
+const own = await room('Own');
 let receipt;
 for (let index = 0; index < 8; index += 1) {
   // eslint-disable-next-line no-await-in-loop
@@ -338,6 +339,45 @@ try {
       await settledAt(together, newest, 'the older read did not take the marker back');
     }
   );
+
+  // Nothing is unread for the user's own messages: they are read together,
+  // with the next message of someone else or on the way out of the room.
+  await check('messages of the user themselves are read together', [own], async () => {
+    await open(own);
+    await painted(`${own.name} unread`);
+    await readUpTo(own, own.unread, 'the open room is read');
+    const reads = async () =>
+      (await controls('reads')).filter(({ roomId }) => roomId === own.roomId).length;
+    const before = await reads();
+    const say = async (text) => {
+      await page.locator('[data-editable-name="RoomInput"]').click();
+      await page.keyboard.type(text);
+      await page.keyboard.press('Enter');
+      await painted(text);
+    };
+    const newest = async () =>
+      (await me.get(`/rooms/${encodeURIComponent(own.roomId)}/messages?dir=b&limit=1`)).chunk[0]
+        .event_id;
+    for (let index = 0; index < 4; index += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await say(`${own.name} said ${index}`);
+    }
+    await settledAt(own, own.unread, 'own messages alone are not read one by one');
+    assert.equal(await reads(), before, 'a read of own messages alone was sent');
+    const answer = await friend.send(own.roomId, `${own.name} answer`);
+    await painted(`${own.name} answer`);
+    await readUpTo(own, answer, 'the answer is read with them');
+    assert.equal(await reads(), before + 1);
+    await say(`${own.name} last`);
+    const last = await eventually(async () => {
+      const id = await newest();
+      return id !== answer && id;
+    }, PATIENCE);
+    await settledAt(own, answer, 'the last own message waits');
+    await open(opening);
+    await readUpTo(own, last, 'the way out of the room reads the last');
+    assert.equal(await reads(), before + 2);
+  });
 
   await check(
     'a provisional receipt cannot fix the divider or advance the read',
