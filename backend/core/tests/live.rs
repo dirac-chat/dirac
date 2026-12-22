@@ -32029,8 +32029,11 @@ async fn the_rooms_shared_with_someone_follow_the_devices_knowledge() {
     let mut there = Ui::connect(&friend_backend);
     let friend = login(&mut there, &homeserver, &accounts[13]).await;
     let hide = Arc::new(AtomicBool::new(true));
+    // The member's new name, and whether a sync brought it.
+    const CHANGED: &str = "Friend in the room";
+    let came = Arc::new(AtomicBool::new(false));
     let proxy = {
-        let (hide, friend) = (hide.clone(), friend.clone());
+        let (hide, friend, came) = (hide.clone(), friend.clone(), came.clone());
         Proxy::start(&homeserver, move |seen| {
             if seen.path.ends_with("/_matrix/client/versions") {
                 return Verdict::Edit(Box::new(|status, mut body| {
@@ -32043,7 +32046,8 @@ async fn the_rooms_shared_with_someone_follow_the_devices_knowledge() {
             if seen.path.contains("mutual_rooms") {
                 return Verdict::Answer(404, json!({ "errcode": "M_UNRECOGNIZED" }));
             }
-            if !hide.load(Ordering::SeqCst) {
+            let is_sync = seen.method == "POST" && seen.path.ends_with("/sync");
+            if !hide.load(Ordering::SeqCst) && !is_sync {
                 return Verdict::Forward;
             }
             if seen.method == "GET" && seen.path.contains("/state/m.room.member/") {
@@ -32067,11 +32071,24 @@ async fn the_rooms_shared_with_someone_follow_the_devices_knowledge() {
                     (status, body)
                 }));
             }
-            if seen.method == "POST" && seen.path.ends_with("/sync") {
+            if is_sync {
+                let came = came.clone();
                 // Decided when the answer comes: a long poll asked while
                 // hiding may bring the member after.
                 return Verdict::Edit(Box::new(move |status, mut body| {
                     if !hide.load(Ordering::SeqCst) {
+                        let rooms = body["rooms"].as_object().into_iter().flatten();
+                        let events = rooms.flat_map(|(_, room)| {
+                            let parts = [&room["required_state"], &room["timeline"]];
+                            parts.into_iter().filter_map(Value::as_array).flatten()
+                        });
+                        let changed = |event: &Value| {
+                            membership_of(event, &friend)
+                                && event["content"]["displayname"] == CHANGED
+                        };
+                        if events.into_iter().any(changed) {
+                            came.store(true, Ordering::SeqCst);
+                        }
                         return (status, body);
                     }
                     // Looked up, not indexed: indexing would add `"rooms": null` to
@@ -32157,12 +32174,17 @@ async fn the_rooms_shared_with_someone_follow_the_devices_knowledge() {
                 method: "PUT".to_owned(),
                 path: format!("/_matrix/client/v3/rooms/{room_id}/state/m.room.member/{friend}"),
                 query: None,
-                body: Some(json!({ "membership": "join", "displayname": "Friend in the room" })),
+                body: Some(json!({ "membership": "join", "displayname": CHANGED })),
             },
         )
         .await;
-    // And says something, which brings the sender's membership along on a
-    // homeserver that sends members lazily.
+    // Only then says something, which brings the sender's membership along on
+    // a homeserver that sends members lazily: an answer with both may skip the
+    // member's event and have the message alone.
+    ui.until("the member's new name to come", |_| {
+        came.load(Ordering::SeqCst).then_some(())
+    })
+    .await;
     put_event(
         &mut there,
         &friend,
