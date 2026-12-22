@@ -434,14 +434,19 @@ const checkFreshQuote = async (me, friend) => {
   await list.waitFor({ state: 'detached', ...PATIENCE });
   const nav = navRow(page, room);
   await nav.waitFor(PATIENCE);
-  const edited = await notify('Departures at nine');
-  const deleted = await notify('Departures from pier four');
-  const replies = [
-    await notify('Ten works for me', { 'm.in_reply_to': { event_id: edited } }),
-    await notify('Which pier then?', { 'm.in_reply_to': { event_id: deleted } }),
-  ];
-  // This device holds all four.
-  await nav.getByText('4', { exact: true }).waitFor(PATIENCE);
+  // One at a time: of several that fall between two syncs, a sync brings the
+  // newest only, and the edit and the deletion need all four held here.
+  const messages = [];
+  const say = async (body, repliedTo = undefined) => {
+    messages.push(await notify(body, repliedTo && { 'm.in_reply_to': { event_id: repliedTo } }));
+    await nav.getByText(`${messages.length}`, { exact: true }).waitFor(PATIENCE);
+  };
+  await say('Departures at nine');
+  await say('Departures from pier four');
+  const [edited, deleted] = messages;
+  await say('Ten works for me', edited);
+  await say('Which pier then?', deleted);
+  const replies = messages.slice(2);
 
   // The edit and the deletion do not reach it.
   const resumeSync = pauseSync();

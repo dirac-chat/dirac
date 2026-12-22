@@ -8,13 +8,18 @@ use dirac_protocol::notifications::UnreadRules;
 use matrix_sdk::{
     Client, ThreadingSupport,
     config::SyncSettings,
-    ruma::{OwnedEventId, OwnedRoomId, owned_room_id},
+    ruma::{
+        OwnedEventId, OwnedRoomId, OwnedUserId, UserId, owned_device_id, owned_room_id, user_id,
+    },
     test_utils::mocks::MatrixMockServer,
 };
 use serde_json::{Value, json};
 
 use super::{Book, Counting, Driver, Hold, ReadHere, Scope, drive};
-use crate::account::unread::{self, Counts, Rules, Unknown};
+use crate::account::{
+    unread::{self, Counts, Rules, Unknown},
+    walks::Walk,
+};
 
 const FRIEND: &str = "@friend:example.org";
 const OTHER: &str = "@other:example.org";
@@ -52,8 +57,9 @@ impl Lab {
     /// which reads what came before it. Without it, the room's history
     /// before what the syncs bring is not held.
     async fn with_join(held: bool) -> Self {
-        // A room of its own: a walk of a room's history that failed holds
-        // back the next one in the whole process.
+        // A room of its own, and with it a user (`build`): a walk of a room's
+        // history, or of the user's record, that failed holds back the next
+        // one in the whole process.
         static ROOMS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let room = ROOMS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let room_id = format!("!room{room}:example.org").try_into().unwrap();
@@ -76,10 +82,15 @@ impl Lab {
         lab
     }
 
-    async fn client_on(server: &MatrixMockServer, dir: Option<&std::path::Path>) -> Client {
+    async fn client_on(
+        server: &MatrixMockServer,
+        dir: Option<&std::path::Path>,
+        me: &UserId,
+    ) -> Client {
         let dir = dir.map(std::path::Path::to_owned);
         server
             .client_builder()
+            .logged_in_with_token("1234".to_owned(), me.to_owned(), owned_device_id!("DEVICE"))
             .on_builder(move |builder| {
                 let builder = builder.with_threading_support(ThreadingSupport::Enabled {
                     with_subscriptions: false,
@@ -102,7 +113,8 @@ impl Lab {
                 .start()
                 .await,
         );
-        let client = Self::client_on(&server, dir.as_deref()).await;
+        let me = OwnedUserId::try_from(format!("@me-{}", room_id.strip_sigil())).unwrap();
+        let client = Self::client_on(&server, dir.as_deref(), &me).await;
         assert!(client.event_cache().is_some(), "the event cache is on");
         let mut lab = Lab {
             server,
@@ -183,8 +195,12 @@ impl Lab {
         )
     }
 
+    fn user_id(&self) -> OwnedUserId {
+        self.client.user_id().unwrap().to_owned()
+    }
+
     fn me(&self) -> String {
-        self.client.user_id().unwrap().to_string()
+        self.user_id().to_string()
     }
 
     fn room(&self) -> matrix_sdk::Room {
@@ -492,7 +508,7 @@ impl Lab {
     async fn restart(&mut self) {
         let dir = self.dir.clone().expect("a lab on disk");
         self.book = Arc::new(Book::default());
-        self.client = Self::client_on(&self.server, Some(&dir)).await;
+        self.client = Self::client_on(&self.server, Some(&dir), &self.user_id()).await;
         self.book.restore(&self.client, &self.rules).await;
     }
 
@@ -501,7 +517,7 @@ impl Lab {
     async fn restart_unrestored(&mut self) {
         let dir = self.dir.clone().expect("a lab on disk");
         self.book = Arc::new(Book::default());
-        self.client = Self::client_on(&self.server, Some(&dir)).await;
+        self.client = Self::client_on(&self.server, Some(&dir), &self.user_id()).await;
         self.book.keep_records(&self.client);
     }
 
@@ -510,7 +526,7 @@ impl Lab {
     async fn restart_without_records(&mut self) {
         let dir = self.dir.clone().expect("a lab on disk");
         self.book = Arc::new(Book::default());
-        self.client = Self::client_on(&self.server, Some(&dir)).await;
+        self.client = Self::client_on(&self.server, Some(&dir), &self.user_id()).await;
     }
 
     /// Delivers a sync response that brings no room.
@@ -3939,7 +3955,7 @@ async fn restoring_2000_records() {
             .start()
             .await,
     );
-    let client = Lab::client_on(&server, Some(&dir)).await;
+    let client = Lab::client_on(&server, Some(&dir), user_id!("@me:example.org")).await;
     let me = client.user_id().unwrap().to_string();
     let mut join = serde_json::Map::new();
     for index in 0..ROOMS {
@@ -3993,7 +4009,7 @@ async fn restoring_2000_records() {
     eprintln!("counted and kept {ROOMS} rooms in {:?}", started.elapsed());
     drop((book, client));
 
-    let client = Lab::client_on(&server, Some(&dir)).await;
+    let client = Lab::client_on(&server, Some(&dir), user_id!("@me:example.org")).await;
     let book = Arc::new(Book::default());
     let started = std::time::Instant::now();
     book.keep_records(&client);
@@ -4548,6 +4564,10 @@ async fn a_placement_without_an_answer_is_not_known_and_a_long_one_asks_the_reco
         super::notification_judged(&room, &timeline_event(event.clone()), Some(&room)).await
     };
     assert_eq!(judged(&down).await, super::Judged::Unknown);
+    // Nothing is known during the pause after a page that was not answered,
+    // which is as long as that page ran.
+    let me = lab.user_id();
+    Walk::of_history(&me, &lab.room_id).await.finish();
     // No record: told, whatever the room counts.
     for count in [(1, 0), (0, 0)] {
         lab.sync(vec![], count).await;
@@ -4561,6 +4581,7 @@ async fn a_placement_without_an_answer_is_not_known_and_a_long_one_asks_the_reco
         .mount(lab.server.server())
         .await;
     assert_eq!(judged(&long).await, super::Judged::Unknown);
+    Walk::of_record(&me).await.finish();
     let record = |event: &Value, read: bool| {
         json!({
             "actions": ["notify"], "event": event, "read": read,
