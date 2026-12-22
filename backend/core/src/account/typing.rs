@@ -11,9 +11,8 @@
 //! composer emptied) or when no renewal came for 5 seconds. A room's notices
 //! go out one at a time, in the order they were asked for, and a stop is
 //! dropped when a start was asked for after it (or, for the stop that follows
-//! a start, after that start). A stop the web client asked for that fails is
-//! tried again a few times, and does not cancel the stop that follows the
-//! start, so a short outage does not leave the user shown as typing.
+//! a start, after that start). A stop that fails is tried again a few times,
+//! so a short outage does not leave the user shown as typing.
 
 use std::{
     collections::HashMap,
@@ -43,10 +42,11 @@ const STOP_AFTER: Duration = Duration::from_secs(5);
 
 /// How long the homeserver is asked to show the user typing after a start. A
 /// stop ends it sooner; this is for a stop that never arrives.
-const SHOWN_FOR: Duration = Duration::from_secs(20);
+const SHOWN_FOR: Duration = Duration::from_secs(30);
 
 /// How old the last start must be for a renewal to go out: the one after it
-/// comes at most 3.5 seconds later, still well within [`SHOWN_FOR`].
+/// comes less than [`STOP_AFTER`] later, which leaves it over 10 seconds of
+/// [`SHOWN_FOR`] to arrive on a slow homeserver.
 const RENEW_AFTER: Duration = Duration::from_secs(14);
 
 /// When a stop that failed is tried again, after the first try.
@@ -72,18 +72,16 @@ impl OwnTyping {
                 .stop(asked, |typing| send(room.clone(), typing))
                 .await;
             if stopped.is_err() {
-                let room = room.clone();
-                tasks.spawn_tracked(async move {
-                    let retried = retry_stop(&notices, asked, &RETRY_STOP_AFTER, |typing| {
-                        send(room.clone(), typing)
-                    })
-                    .await;
-                    if let Err(error) = retried {
-                        tracing::debug!(room_id = %room.room_id(), %error.message, "could not end the typing notice");
-                    }
-                });
+                tasks.spawn_tracked(retry_stop_of(room.clone(), notices, asked));
             }
             return stopped;
+        }
+        // One that waited out a pause the homeserver asked for says nothing
+        // of now: a renewal does, if the user still types.
+        let from = Instant::now();
+        matrix_sdk::wait_for_homeserver("PUT", &typing_url(room)).await;
+        if Instant::now().saturating_duration_since(from) >= STOP_AFTER {
+            return Ok(());
         }
         let started = notices
             .start(asked, |typing| send(room.clone(), typing))
@@ -92,9 +90,11 @@ impl OwnTyping {
         let room = room.clone();
         tasks.spawn_tracked(async move {
             sleep(STOP_AFTER).await;
-            let stopped = notices.stop(asked, |typing| send(room.clone(), typing)).await;
-            if let Err(error) = stopped {
-                tracing::debug!(room_id = %room.room_id(), %error.message, "could not end the typing notice");
+            let stopped = notices
+                .stop(asked, |typing| send(room.clone(), typing))
+                .await;
+            if stopped.is_err() {
+                retry_stop_of(room, notices, asked).await;
             }
         });
         started
@@ -108,6 +108,17 @@ impl OwnTyping {
             .or_default()
             .clone()
     }
+}
+
+/// Where the room's notices go, as the homeserver's pauses know it.
+fn typing_url(room: &Room) -> url::Url {
+    let mut url = room.client().homeserver();
+    url.set_path(&format!(
+        "/_matrix/client/v3/rooms/{}/typing/{}",
+        room.room_id(),
+        room.own_user_id()
+    ));
+    url
 }
 
 /// Sends a start or a stop.
@@ -127,6 +138,17 @@ async fn send(room: Room, typing: bool) -> Result<()> {
     );
     room.client().send(request).await.context(context)?;
     Ok(())
+}
+
+/// Tries a stop of the room's notice that failed again ([`retry_stop`]).
+async fn retry_stop_of(room: Room, notices: Arc<Notices>, since: u64) {
+    let retried = retry_stop(&notices, since, &RETRY_STOP_AFTER, |typing| {
+        send(room.clone(), typing)
+    })
+    .await;
+    if let Err(error) = retried {
+        tracing::debug!(room_id = %room.room_id(), %error.message, "could not end the typing notice");
+    }
 }
 
 /// Tries a stop that failed again after each of `delays`, until it is sent
@@ -161,7 +183,7 @@ struct Notices {
 /// What the homeserver was last told.
 #[derive(Default)]
 struct Shown {
-    /// A start went out and no stop after it.
+    /// A start went out, answered or not, and no stop after it.
     typing: bool,
     /// When the last start went out, while the homeserver surely shows it:
     /// not once a stop was tried, which may have arrived unanswered.
@@ -201,11 +223,10 @@ impl Notices {
         {
             return Ok(());
         }
+        // It may arrive though its answer does not: a stop follows it then.
+        shown.typing = true;
         send(true).await?;
-        *shown = Shown {
-            typing: true,
-            started: Some(now),
-        };
+        shown.started = Some(now);
         Ok(())
     }
 
@@ -344,6 +365,25 @@ mod tests {
         assert_eq!(*sent.lock().unwrap(), [true]);
     }
 
+    /// The homeserver may have a start whose answer was lost: the stop is
+    /// sent, and the next renewal goes out at once.
+    #[tokio::test]
+    async fn a_start_without_an_answer_is_ended_too() {
+        let notices = Notices::default();
+        let (sent, send) = sent();
+        let lost = |_| std::future::ready(Err(BackendError::new(ErrorCode::Network, "lost")));
+        let start = notices.ask(true);
+        assert!(notices.start(start, lost).await.is_err());
+        let again = notices.ask(true);
+        notices.start(again, &send).await.unwrap();
+        assert_eq!(*sent.lock().unwrap(), [true]);
+        let notices = Notices::default();
+        let start = notices.ask(true);
+        assert!(notices.start(start, lost).await.is_err());
+        notices.stop(start, &send).await.unwrap();
+        assert_eq!(*sent.lock().unwrap(), [true, false]);
+    }
+
     #[tokio::test]
     async fn a_failed_stop_leaves_the_pending_one_to_end_the_notice() {
         let notices = Notices::default();
@@ -384,6 +424,59 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(*sent.lock().unwrap(), [true, true]);
+    }
+
+    /// Someone who types on stays shown: the last renewal that may go out
+    /// has time to arrive on a slow homeserver.
+    #[test]
+    fn a_renewal_has_time_to_arrive() {
+        let latest = RENEW_AFTER + STOP_AFTER;
+        assert!(SHOWN_FOR >= latest + Duration::from_secs(10));
+    }
+
+    /// The stop that follows a start when no renewal comes is tried again
+    /// too: nothing else would end the notice.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_stop_after_the_last_start_is_tried_again() {
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let heard = told.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            if received.method == "POST" && received.path.contains("/join") {
+                return Some((200, json!({ "room_id": HALL })));
+            }
+            if !received.path.contains("/typing/") {
+                return None;
+            }
+            let typing = received.body["typing"] == true;
+            let mut told = heard.lock().unwrap();
+            let first_stop = !typing && !told.contains(&false);
+            told.push(typing);
+            Some(match first_stop {
+                true => (503, json!({ "errcode": "M_UNKNOWN", "error": "busy" })),
+                false => (200, json!({})),
+            })
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        let typing = OwnTyping::default();
+        typing.set(&room, true, &active.tasks).await.unwrap();
+        for _ in 0..100 {
+            if told.lock().unwrap().len() == 3 {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(*told.lock().unwrap(), [true, false, false]);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
