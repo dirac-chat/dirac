@@ -6,6 +6,7 @@ import {
   MentionScan,
   blockedStamp,
   blockedUnion,
+  coverRange,
   emptyScan,
   ScanStep,
   forgetFound,
@@ -392,4 +393,47 @@ test('a range kept while someone was blocked for a while is looked through again
   assert.equal(unblockedSince(kept, blockedStamp([])), true);
   assert.equal(blockedUnion(undefined, blockedStamp(['@a:x'])), blockedStamp(['@a:x']));
   assert.equal(blockedUnion(blockedStamp(['@b:x']), undefined), blockedStamp(['@b:x']));
+});
+
+test('a look through a long range again goes on where it got to, down to the end of the range', async () => {
+  // The one mention nobody saw is the oldest of the range.
+  let missed: number | undefined;
+  const room = history(5000, (n) => n === missed);
+  const scan = emptyScan();
+  for (let batch = 0; batch < 4; batch += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await run(scan, room.fetch, 1000);
+  }
+  missed = scan.oldestScannedTs;
+  assert.ok(missed !== undefined && missed < 2000);
+  const blocked = blockedStamp([]);
+  const look = (active = () => true) =>
+    coverRange(scan, room.fetch, { blocked, budget: 1000, rounds: 2, active });
+
+  const first = await look();
+  assert.equal(first.covered, false);
+  assert.deepEqual(ids(first.again), []);
+  room.calls.length = 0;
+  const second = await look();
+  assert.equal(second.covered, true);
+  assert.deepEqual(ids(second.again), [`$e${missed}`]);
+  assert.ok(room.calls.length <= 21, `read again from the top: ${room.calls.length} pages`);
+  assert.equal(scan.again, undefined);
+
+  // Under someone blocked who is not now, it lacks what they mentioned.
+  scan.again = { scan: { ...emptyScan(), scanned: 7 }, blocked: blockedStamp(['@a:x']) };
+  const anew = await look();
+  assert.equal(anew.again.scanned, first.again.scanned);
+});
+
+test('a scan that is stopped ends with the page under way', async () => {
+  const room = history(5000, () => false);
+  const scan = emptyScan();
+  await runScan(scan, room.fetch, {
+    budget: 1000,
+    extend: true,
+    active: () => room.calls.length < 2,
+  });
+  assert.equal(room.calls.length, 2);
+  assert.equal(scan.scanned, 200);
 });
