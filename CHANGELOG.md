@@ -12,7 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - That a reaction, a deletion or a vote was not sent is now said under the message it was for, when that is on the screen.
 - A message, an edit or a file that could not be sent for seven days is no longer deleted when Dirac starts. It stays in its chat as not sent, and goes out only when you choose Retry.
 - An edit your homeserver refused now says so under the message, with Retry and Cancel. Before, nothing showed it, and it held back what you sent after it in that chat.
-- An edit is tried again by itself for a while when your homeserver is busy or failing, instead of being given up at the first refusal.
+- An edit is tried again by itself for a while when your homeserver is busy or failing, instead of being given up at the first refusal. It waits as long as your homeserver asks, and you can cancel it meanwhile; when that would take more than two minutes, Dirac says at once that it was not saved and keeps your text.
 - A file sent from a browser is no longer given up because your homeserver paused requests just before its upload began: Dirac goes on by itself.
 - A message waiting behind one that failed to send says at once what it waits for.
 - When your homeserver asks for a long pause while Dirac hands out a room's encryption key, that room no longer stands still until the pause is over.

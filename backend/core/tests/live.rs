@@ -88,8 +88,9 @@ use dirac_core::protocol::{
         SetStateParams, TypingParams, UserParams, UsersParams, WarmParams,
     },
     timeline::{
-        Direction, EditParams, FillGapParams, Focus, ItemParams, MarkReadParams, PaginateParams,
-        ReactParams, RedactParams, SendAttachmentParams, SendParams, TimelineParams,
+        CancelEditParams, Direction, EditParams, FillGapParams, Focus, ItemParams, MarkReadParams,
+        PaginateParams, ReactParams, RedactParams, SendAttachmentParams, SendParams,
+        TimelineParams,
     },
     verification::{
         AcceptVerificationParams, CancelVerificationParams, RequestDeviceVerificationParams,

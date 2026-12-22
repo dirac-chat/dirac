@@ -3422,7 +3422,9 @@ impl Active {
         // run out. What kept it from being sent at all (the room's encryption,
         // a pause of the homeserver's, a token refreshed first) uses none of
         // them up, only time. Always as the same request, so that it is one
-        // edit however often it arrives.
+        // edit however often it arrives. A time the homeserver asked for is
+        // waited out here, where the edit can be canceled; one longer than
+        // the edit may take ends it at once.
         let txn_id = matrix_sdk::ruma::TransactionId::new();
         let mut pauses = EDIT_PAUSES.iter().copied();
         let mut unsent = EDIT_PAUSES[..3].iter().copied();
@@ -3458,8 +3460,12 @@ impl Active {
             };
             let may_pass = matches!(&error, matrix_sdk::Error::Http(http)
                 if http.as_client_api_error().is_some() && http.may_pass());
-            let pause = if not_sent {
-                let since = *unsent_since.get_or_insert_with(matrix_sdk::ruma::time::Instant::now);
+            let since = *unsent_since.get_or_insert_with(matrix_sdk::ruma::time::Instant::now);
+            let asked = timeline
+                .room()
+                .asked_to_wait(&error)
+                .filter(|_| not_sent || may_pass);
+            let pause = if not_sent || asked.is_some() {
                 (since.elapsed() < EDIT_UNSENT).then(|| unsent.next().unwrap_or(EDIT_PAUSES[2]))
             } else {
                 pauses.next().filter(|_| may_pass)
