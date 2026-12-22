@@ -43,7 +43,7 @@ const skewedEvents = new Set();
 let roomSyncHold;
 let disconnected = false;
 const gate = await syncGate(homeserver, {
-  refuseRequest: () => (disconnected ? 'Test connection is down' : undefined),
+  refuseRequest: () => (disconnected ? 'drop' : undefined),
   waitForRoomSync: () => {
     if (roomSyncHold) roomSyncHold.started = true;
     return roomSyncHold?.wait.pending;

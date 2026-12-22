@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import React, { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useSetAtom } from 'jotai';
 import { sessionsKeptBy } from '../../host/ways';
 import { TopBanner } from '../../components/TopBanner';
@@ -13,10 +13,12 @@ import { carryOverAndRestart } from '../../state/updateCarry';
 import { isAndroid } from '../../utils/user-agent';
 import {
   droppedHereAtom,
+  droppedPlaceOf,
   droppedText,
-  hasDroppedPlace,
   markTold,
+  ROW_BACK_WITHIN_MS,
   untold,
+  whereToTell,
 } from '../../utils/droppedSends';
 
 /**
@@ -171,17 +173,35 @@ export function DroppedSendNotice() {
   const dropped = useStreamValue('session', {}, account)?.dropped;
   const report = useContext(ReadFailuresContext);
   const setHere = useSetAtom(droppedHereAtom);
+  // The first one waiting for its row, and until when: others that come
+  // meanwhile do not make it wait longer.
+  const waiting = useRef<{ id: number; until: number }>(undefined);
   useEffect(() => {
     const own = signIn ?? account;
     const fresh = untold(own, dropped ?? []);
-    const here = fresh.filter(({ eventId }) => eventId && hasDroppedPlace(eventId));
-    if (here.length > 0) {
-      setHere((shown) => [...shown, ...here.map((send) => ({ ...send, signIn: own }))]);
+    if (fresh.length === 0) return undefined;
+    if (waiting.current?.id !== fresh[0].id) {
+      waiting.current = { id: fresh[0].id, until: performance.now() + ROW_BACK_WITHIN_MS };
     }
-    fresh
-      .filter((send) => !here.includes(send))
-      .forEach((send) => report(`dropped-${send.what}`, { message: droppedText(send, false) }));
-    markTold(own, fresh);
+    const { until } = waiting.current;
+    let timer: number | undefined;
+    const tell = () => {
+      const where = whereToTell(fresh, droppedPlaceOf, performance.now() >= until);
+      if (!where) {
+        timer = window.setTimeout(tell, 50);
+        return;
+      }
+      const { here, elsewhere } = where;
+      if (here.length > 0) {
+        setHere((shown) => [...shown, ...here.map((send) => ({ ...send, signIn: own }))]);
+      }
+      elsewhere.forEach((send) =>
+        report(`dropped-${send.what}`, { message: droppedText(send, false) })
+      );
+      markTold(own, fresh);
+    };
+    tell();
+    return () => window.clearTimeout(timer);
   }, [account, signIn, dropped, report, setHere]);
   return null;
 }

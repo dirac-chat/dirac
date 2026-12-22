@@ -20,8 +20,8 @@ export const SERVER_SECRET = 'correct horse battery staple, for tests only';
  * and `stop` may be called again: the data folder stays until `remove`.
  * `log` keeps what it wrote, for a failure's report. With `storeKey`, it
  * keeps its data encrypted with a key of its own, as the media pre-fetch
- * requires. `start` may be given another binary, as an upgrade brings one, on
- * the same data folder.
+ * requires. `start` may be given another binary and web client, as an upgrade
+ * brings them, on the same data folder.
  */
 export const diracServer = async ({
   binary,
@@ -43,13 +43,13 @@ export const diracServer = async ({
   const log = [];
   /** @type {import('node:child_process').ChildProcess | undefined} */
   let running;
-  const start = async ({ binary: version = binary } = {}) => {
+  const start = async ({ binary: version = binary, web: client = web } = {}) => {
     running = spawn(version, [], {
       env: {
         ...process.env,
         DIRAC_SERVER_LISTEN: `127.0.0.1:${port}`,
         DIRAC_SERVER_DATA: join(folder, 'data'),
-        DIRAC_SERVER_WEB: web,
+        DIRAC_SERVER_WEB: client,
         DIRAC_SERVER_SECRET_FILE: secretFile,
         DIRAC_SERVER_DEVICE_NAME: deviceName,
         // Calls go through the server by default: its relay on a free port of

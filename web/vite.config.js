@@ -298,6 +298,7 @@ export default defineConfig(({ mode }) => ({
     include: [
       'gifuct-js',
       'wasm-webp/dist/esm/webp-wasm.js',
+      'libheif-js/libheif-wasm/libheif-bundle.mjs',
       '@vanilla-extract/recipes/createRuntimeFn',
     ],
     // Some dependencies expect Node's `global` and `Buffer`.

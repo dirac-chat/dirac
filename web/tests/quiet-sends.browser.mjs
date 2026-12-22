@@ -241,6 +241,8 @@ try {
   {
     const text = 'taken back too late';
     proxy.faults = { lostAnswerShare: 1, paths: '/send/|/sync' };
+    // The sync that waits since before would still bring the message.
+    proxy.drop();
     await say(page, text);
     await eventually(async () => (await reached(text)) === 1, PATIENCE);
     await status(text).waitFor(PATIENCE);
@@ -356,7 +358,9 @@ try {
   const states = await recorded().catch(() => []);
   console.error(`RECORDED ${JSON.stringify(states, null, 1)}`);
   console.error(`PAGE ${(await page.innerText('body').catch(() => '')).slice(-1500)}`);
-  console.error(`SENDS ${JSON.stringify(proxy.log.filter((e) => /send/.test(e.path)).slice(-10))}`);
+  console.error(
+    `SENDS ${JSON.stringify(proxy.log.filter((e) => /send|redact/.test(e.path)).slice(-10))}`
+  );
   console.error(tail().slice(-1500));
   throw error;
 } finally {

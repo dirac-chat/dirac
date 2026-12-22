@@ -265,9 +265,11 @@ const withRecoveryKey = async (page, recoveryKey) => {
   await done.getByRole('button', { name: 'Done', exact: true }).click();
 };
 
-const withEmoji = async (page, verified) => {
+/** Gives whether each of `others`, verified before, showed the request answered here. */
+const withEmoji = async (page, verified, others) => {
   await signInPrompt(page).getByRole('button', { name: 'Use Another Device' }).click(PATIENCE);
   // A request sent before the other device heard of this one is dropped.
+  let askedAgain = false;
   await eventually(async () => {
     const arrived = await inPhase(verified, 'requested')
       .waitFor({ timeout: 8_000 })
@@ -275,13 +277,30 @@ const withEmoji = async (page, verified) => {
         () => true,
         () => false
       );
-    if (!arrived) await dialogOf(page).getByRole('button', { name: 'Ask Again' }).click();
+    if (!arrived) {
+      await dialogOf(page).getByRole('button', { name: 'Ask Again' }).click();
+      askedAgain = true;
+    }
     return arrived;
   }, PATIENCE);
-  await dialogOf(verified).getByRole('button', { name: 'Accept' }).click();
   const compare = inPhase(verified, 'compare');
   const choice = inPhase(verified, 'ready').getByTestId('verification-emoji');
-  await compare.or(choice).first().waitFor(PATIENCE);
+  // A request asked again takes the place of the one accepted meanwhile, and
+  // is accepted as well.
+  const accept = dialogOf(verified).getByRole('button', { name: 'Accept' });
+  // A device that hears of a request and of its answer at once shows neither.
+  await Promise.all(others.map((other) => inPhase(other, 'requested').waitFor(PATIENCE)));
+  let accepted = 0;
+  await eventually(async () => {
+    if (await compare.or(choice).first().isVisible()) return true;
+    await accept.click({ timeout: 1_000 }).then(
+      () => {
+        accepted += 1;
+      },
+      () => undefined
+    );
+    return false;
+  }, PATIENCE);
   if (await choice.isVisible()) await choice.click();
   await compare.waitFor(PATIENCE);
   await inPhase(page, 'compare').waitFor(PATIENCE);
@@ -291,6 +310,7 @@ const withEmoji = async (page, verified) => {
   await dialogOf(page).getByRole('button', { name: 'Done' }).click();
   await inPhase(verified, 'done').waitFor(PATIENCE);
   await dialogOf(verified).getByRole('button', { name: 'Done' }).click();
+  return !askedAgain && accepted === 1;
 };
 
 const run = async () => {
@@ -366,10 +386,10 @@ const run = async () => {
   await write(late, LATE);
   added = extraKeys(version.auth_data.public_key, [...others, ...rooms], ADDED_KEYS);
 
-  /** @type {[string, (page: any) => Promise<void>][]} */
+  /** @type {[string, (page: any, others: any[]) => Promise<boolean | void>][]} */
   const verifications = [
     ['Recovery Key', (page) => withRecoveryKey(page, recoveryKey)],
-    ['Emoji', (page) => withEmoji(page, first)],
+    ['Emoji', (page, others) => withEmoji(page, first, others)],
   ];
   const watched = [];
   // eslint-disable-next-line no-restricted-syntax
@@ -383,7 +403,8 @@ const run = async () => {
       const always = page.getByRole('button', { name: 'Always', exact: true });
       await page.addLocatorHandler(always, () => always.click());
     }
-    await verify(page);
+    const verified = watched.map(({ page: other }) => other);
+    const shownToAll = await verify(page, verified);
     const start = Date.now();
     await page.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
     const rail = await watchShield(page);
@@ -420,12 +441,13 @@ const run = async () => {
         .waitFor({ timeout: 10_000 });
     }
     // A device verified before got the request of this one too, and tells
-    // that another device answered it.
+    // that another device answered it. One that was asked again may have come
+    // to it together with its answer, and then there is nothing to close.
     // eslint-disable-next-line no-restricted-syntax
-    for (const { page: other } of watched) {
+    for (const other of verified) {
       if (method === 'Emoji') {
         const close = dialogOf(other).getByRole('button', { name: 'Close', exact: true });
-        await close.last().click(PATIENCE);
+        if (shownToAll || (await dialogOf(other).count()) > 0) await close.last().click(PATIENCE);
         await dialogOf(other).waitFor({ state: 'detached', ...PATIENCE });
       }
     }

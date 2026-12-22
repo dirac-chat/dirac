@@ -106,7 +106,7 @@ const run = async () => {
   assert.ok((await plainStores()).length > 0, 'its stores were plain files');
 
   // This version, on the same data with the same key.
-  await server.start({ binary });
+  await server.start({ binary, web });
   const upgraded = await marker();
   assert.equal(upgraded.scheme, 1);
   assert.equal(upgraded.from_scheme_0, true);
@@ -114,6 +114,8 @@ const run = async () => {
   assert.deepEqual(await plainStores(), [], 'every store is encrypted whole');
 
   await page.goto(`${base}/#/home/`);
+  // The tab still has the earlier web client until it is loaded again.
+  await page.reload();
   await row.getByText(name, { exact: true }).click(PATIENCE);
   await page.getByText(before).waitFor(PATIENCE);
   await page.getByText(mine).waitFor(PATIENCE);
@@ -131,7 +133,7 @@ const run = async () => {
 
   // And once more, as upgraded data.
   await server.stop();
-  await server.start({ binary });
+  await server.start({ binary, web });
   await page.goto(`${base}/#/home/`);
   await row.getByText(name, { exact: true }).click(PATIENCE);
   await page.getByText(sent).waitFor(PATIENCE);
