@@ -10,7 +10,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When your homeserver refuses a reaction, a deletion or a vote for good, Dirac tells you once about each, also when several are refused together, and what you send afterward is never held back by it.
 - A reaction, a deletion or a vote that your homeserver keeps failing at no longer holds back the messages you send after it. Dirac goes on trying it for seven days, and tells you if it gives up.
 - That a reaction, a deletion or a vote was not sent is now said under the message it was for, when that is on the screen.
-- An edit is tried again by itself for a while when your homeserver is busy or failing, instead of being given up at the first refusal.
+- A message, an edit or a file that could not be sent for seven days is no longer deleted when Dirac starts. It stays in its chat as not sent, and goes out only when you choose Retry.
+- An edit your homeserver refused now says so under the message, with Retry and Cancel. Before, nothing showed it, and it held back what you sent after it in that chat.
+- An edit is tried again by itself for a while when your homeserver is busy or failing, instead of being given up at the first refusal. It waits as long as your homeserver asks, and you can cancel it meanwhile; when that would take more than two minutes, Dirac says at once that it was not saved and keeps your text.
 - A file sent from a browser is no longer given up because your homeserver paused requests just before its upload began: Dirac goes on by itself.
 - A message waiting behind one that failed to send says at once what it waits for.
 - When your homeserver asks for a long pause while Dirac hands out a room's encryption key, that room no longer stands still until the pause is over.
@@ -27,6 +29,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The member list no longer shows only a loading sign for up to an hour, or misses people who joined, after someone joined or left or after Dirac was offline. Joins, leaves and name changes show at once on every homeserver. When Dirac missed part of a room, it fetches the list again by itself within minutes, less often where that takes the homeserver long.
 - A changed display name or picture shows at once on messages, replies, search results, notifications, Mutual Rooms and in calls, on every homeserver. Before, some places kept the old one until the member list was fetched again.
 - Someone who is removed from a room, banned or leaves it is out of its call at once and gets no further keys of the call. Where Dirac cannot be sure who is still in the room, it asks your homeserver before it hands out a key.
+- When you change your name in a single room, Recent Mentions and mention badges go by the new one at once, on every homeserver. An invite from someone who has left the last room you shared moves out of "Known", and search for a direct chat looks for the person who is in it now.
 - Recent Mentions, Jump to Date and Mark as Read no longer wait behind history that Dirac reads in the background, such as for the search index or a notification.
 - Jump to Date no longer fails, and a verification request from another user is no longer missed, because your homeserver failed to answer once.
 - "Scan until a new mention is found" in Recent Mentions scans until one is found again; it no longer stops after 10,000 messages. "Stop" takes effect as soon as the page being read is there, and a scan that was stopped or failed goes on from where it was.
@@ -38,7 +41,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When your homeserver forgets where one of Dirac's two syncs was, Dirac starts only that one over. Before, it started both over, which took a busy homeserver twice the work.
 - A message that somebody pins again shortly after you unpinned it stays pinned when you unpin another.
 - On Synapse homeservers, you show as online the moment you come back to Dirac, also while Dirac is open and unused on another device. Before, that other device could hold it back, so that others saw you as away for up to half a minute while you were there.
-- On Continuwuity homeservers, a Dirac you left on another device no longer shows you as away for minutes while you use this one. On such a homeserver you can turn idle up to five minutes later than before.
+- On Continuwuity homeservers, a Dirac you left on another device no longer shows you as away for minutes while you use this one. On such a homeserver you can turn idle up to five minutes later than before if you are signed in on more than one device.
 - A status message you set in another app is no longer replaced by an older one when your homeserver limits or fails Dirac's requests at that moment.
 - Dirac asks your homeserver less about presence: about a quarter fewer requests for your own while you use it on a Synapse homeserver, and in a long member list nobody out of view for the first time while you are away. When such a request fails, Dirac waits longer each time before it asks again.
 - When you come back to Dirac after a while, a member list shows within a few minutes who in view is online now. Before, twenty people could take ten minutes, with old states shown until then.
@@ -62,8 +65,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Mark as Read no longer moves your read position back when you had read further on another device.
 - A notification for a message in a very busy room is no longer left out because Dirac could not find out whether you had read it.
 - Dirac sends your homeserver fewer requests. It asks for a room's member list once when you open the room instead of twice, gets the rooms you used last ready after a start with one request instead of one for each room, and lets each request for the accounts you are not looking at wait for news for up to half a minute instead of asking every few seconds. New messages arrive as fast as before.
-- The message a reply answers shows again when you come back to a room. Before, the quotes in a room you opened again after many others could stay gray bars. Dirac also asks your homeserver for such a message once, and again only when it may have missed an edit or a deletion.
+- The message a reply answers shows again when you come back to a room. Before, the quotes in a room you opened again after many others could stay gray bars. Dirac also asks your homeserver for such a message once, and again only when it may have missed an edit or a deletion. In an encrypted room, a quote also follows an edit whose key arrives late, while you look at it.
 - When someone leaves an encrypted room while your message is on its way and Dirac missed the moment, for example because the connection was gone, Dirac asks for the member list again before it sends, so that the message is not readable for them.
+- When you open Dirac after a while, the rooms with the newest messages are the ones it gets ready first, so that they open at once. Before, it could take rooms with older messages in their place.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 

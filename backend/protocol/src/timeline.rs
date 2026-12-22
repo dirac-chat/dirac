@@ -234,6 +234,9 @@ pub enum SendFailure {
     Reattach,
     /// The file is no longer on this device.
     FileMissing,
+    /// It could not be sent for seven days, and goes only when the user sends
+    /// it again.
+    TooOld,
     /// The homeserver refused it for good, with this HTTP status.
     Refused {
         code: u16,

@@ -88,8 +88,9 @@ use dirac_core::protocol::{
         SetStateParams, TypingParams, UserParams, UsersParams, WarmParams,
     },
     timeline::{
-        Direction, EditParams, FillGapParams, Focus, ItemParams, MarkReadParams, PaginateParams,
-        ReactParams, RedactParams, SendAttachmentParams, SendParams, TimelineParams,
+        CancelEditParams, Direction, EditParams, FillGapParams, Focus, ItemParams, MarkReadParams,
+        PaginateParams, ReactParams, RedactParams, SendAttachmentParams, SendParams,
+        TimelineParams,
     },
     verification::{
         AcceptVerificationParams, CancelVerificationParams, RequestDeviceVerificationParams,
@@ -11999,10 +12000,13 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         );
         ui.pump(std::time::Duration::from_millis(100)).await;
     }
-    assert_eq!(
-        ui.replica(grace_rooms).keyed[&stoop]["membership"],
-        "invited"
-    );
+    // The list is told a moment after the answer is taken in.
+    ui.wait(
+        grace_rooms,
+        "the stoop's invitation again",
+        shown_as(&stoop, "invited"),
+    )
+    .await;
     asks.arm();
     leaves.release();
     ui.answer::<p::RoomLeave>(declining)
@@ -29327,15 +29331,9 @@ async fn own_presence_is_idle_while_dirac_runs_unused_and_online_in_use() {
 
     // No input for the idle time: idle again, with no window too.
     ui.unsubscribe(window);
-    // Continuwuity, which keeps one state for all of an account's devices,
-    // is not told over an online one: it turns idle by itself five minutes
-    // after the last read marker.
-    let within = if continuwuity {
-        20 + 5 * 60 + 40
-    } else {
-        20 + 40
-    };
-    let now = until("idle again", "unavailable", within).await;
+    // This is the only device of the account with keys, so Continuwuity,
+    // which keeps one state for all of them, is told as soon as the others.
+    let now = until("idle again", "unavailable", 20 + 40).await;
     assert!(back.elapsed() >= idle_after, "idle too soon: {now}");
     assert_eq!(now["status_msg"], "Back at five", "{now}");
 

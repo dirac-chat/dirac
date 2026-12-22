@@ -76,6 +76,8 @@ pub(crate) struct CallDevice {
     pub joined_ts: u64,
     /// What the device joined for: `audio` or `video`, when it says.
     pub intent: Option<String>,
+    /// When the membership expires.
+    pub expires_ts: u64,
     /// The LiveKit transports the device advertises: (address, the server
     /// name a token for it is asked from).
     pub transports: Vec<(String, String)>,
@@ -113,11 +115,12 @@ pub(crate) fn call_devices(events: &[Value], joined: impl Fn(&str) -> bool) -> V
         }
         let made = membership.created_ts().map(|ts| u64::from(ts.0));
         let ends = membership.expires_ts(origin).map(|ts| u64::from(ts.0));
-        if made.is_some_and(|made| made > received.saturating_add(CLOCKS_DIFFER_MS))
-            || ends.is_none_or(|ends| ends > received.saturating_add(MOST_AHEAD_MS))
-        {
+        let Some(expires_ts) = ends.filter(|ends| {
+            made.is_none_or(|made| made <= received.saturating_add(CLOCKS_DIFFER_MS))
+                && *ends <= received.saturating_add(MOST_AHEAD_MS)
+        }) else {
             continue;
-        }
+        };
         let Application::Call(call) = membership.application() else {
             continue;
         };
@@ -164,6 +167,7 @@ pub(crate) fn call_devices(events: &[Value], joined: impl Fn(&str) -> bool) -> V
             intent: membership
                 .call_intent()
                 .map(|intent| intent.as_str().to_owned()),
+            expires_ts,
             transports,
         };
         // The newer of two memberships of one device, as the homeserver
@@ -325,12 +329,11 @@ impl CallState {
 }
 
 /// Of the senders of `events`, the member event of each joined to the room
-/// as stored, or as the timeline told since (`MembersTold`): one who was
-/// removed there gets no more of the call's keys. `Err` when the store cannot
-/// be read.
+/// as stored, or as the timeline told since (`told`), if that counts. `Err`
+/// when the store cannot be read.
 async fn joined(
     room: &Room,
-    told: &MembersTold,
+    told: Option<&MembersTold>,
     events: &[Value],
 ) -> Result<HashMap<String, Value>, String> {
     let senders: BTreeSet<String> = events
@@ -348,8 +351,15 @@ async fn joined(
             Some(RawAnySyncOrStrippedState::Sync(raw)) => raw_value(&raw),
             _ => None,
         };
-        let now = told.events(room.room_id(), stored.into_iter().collect(), Some(&sender));
-        let Some(member) = now.into_iter().next() else {
+        let member = match told {
+            Some(told) => {
+                let stored = stored.into_iter().collect();
+                let now = told.events(room.room_id(), stored, Some(&sender));
+                now.into_iter().next()
+            }
+            None => stored,
+        };
+        let Some(member) = member else {
             continue;
         };
         if member
@@ -366,6 +376,10 @@ async fn joined(
 /// The room's call memberships as stored; `Err` when the store cannot be
 /// read, which is never taken for a call without them.
 pub(crate) async fn call_state(room: &Room, told: &MembersTold) -> Result<CallState, String> {
+    read_call(room, Some(told)).await
+}
+
+async fn read_call(room: &Room, told: Option<&MembersTold>) -> Result<CallState, String> {
     let events: Vec<Value> = room
         .get_state_events(StateEventType::from(MEMBERSHIP))
         .await
@@ -388,6 +402,12 @@ pub(crate) async fn call_state(room: &Room, told: &MembersTold) -> Result<CallSt
 /// the store cannot be read.
 pub(crate) async fn devices_in(room: &Room, told: &MembersTold) -> Result<Vec<CallDevice>, String> {
     Ok(call_state(room, told).await?.devices())
+}
+
+/// The devices in a room's call by the stored member list alone, which holds
+/// while the SDK says that it is complete: those a key may go to.
+pub(crate) async fn devices_listed(room: &Room) -> Result<Vec<CallDevice>, String> {
+    Ok(read_call(room, None).await?.devices())
 }
 
 /// The event that holds each state key of the room's call memberships now,

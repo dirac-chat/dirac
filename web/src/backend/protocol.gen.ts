@@ -2914,7 +2914,7 @@ export type SendConfirmedParams = { roomId: string, eventType: string, content: 
 /**
  * Why Dirac gave up on a message, or what it needs the user for.
  */
-export type SendFailure = { "t": "tooLarge" } | { "t": "forbidden" } | { "t": "signedOut" } | { "t": "encryptionRefused" } | { "t": "reattach" } | { "t": "fileMissing" } | { "t": "refused", code: number, } | { "t": "other" };
+export type SendFailure = { "t": "tooLarge" } | { "t": "forbidden" } | { "t": "signedOut" } | { "t": "encryptionRefused" } | { "t": "reattach" } | { "t": "fileMissing" } | { "t": "tooOld" } | { "t": "refused", code: number, } | { "t": "other" };
 
 export type SendParams = { roomId: string, focus: Focus,
 /**

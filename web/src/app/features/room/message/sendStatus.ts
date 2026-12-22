@@ -102,24 +102,36 @@ export const sendingText = (
   return shown || state.t !== 'pending' ? 'Sending…' : undefined;
 };
 
-/** Why Dirac gave up on a message, and what the user can do. */
-export const failedText = (reason: SendFailure, remove: 'delete' | 'cancel' = 'delete'): string => {
+/**
+ * Why Dirac gave up on a message, or on an edit of one (`edit`), and what the
+ * user can do.
+ */
+export const failedText = (
+  reason: SendFailure,
+  remove: 'delete' | 'cancel' = 'delete',
+  edit = false
+): string => {
+  const what = edit ? 'Failed to send your edit' : 'Failed to send';
   switch (reason.t) {
     case 'tooLarge':
-      return 'Failed to send: too large for your homeserver. Delete it and send something smaller';
+      return `${what}: too large for your homeserver. ${
+        edit ? 'Cancel' : 'Delete'
+      } it and send something smaller`;
     case 'forbidden':
-      return `Failed to send: your homeserver does not let you send this here. Retry once you are allowed to, or ${remove} it`;
+      return `${what}: your homeserver does not let you send this here. Retry once you are allowed to, or ${remove} it`;
     case 'signedOut':
-      return 'Failed to send: your homeserver no longer accepts this login. Copy what you want to keep, then log in again';
+      return `${what}: your homeserver no longer accepts this login. Copy what you want to keep, then log in again`;
     case 'encryptionRefused':
-      return 'Failed to send: this room must be encrypted, and only a room administrator can turn encryption on. Once one does, this is sent by itself';
+      return `${what}: this room must be encrypted, and only a room administrator can turn encryption on. Once one does, this is sent by itself`;
     case 'reattach':
       return 'Failed to send: this room is encrypted now, and the file went up unencrypted. Delete this and attach it again';
     case 'fileMissing':
       return 'Failed to send: the file is no longer on this device. Delete this and attach it again';
+    case 'tooOld':
+      return `${what}: it could not be sent for seven days, and Dirac no longer sends it by itself. Retry or ${remove} it`;
     case 'refused':
-      return `Failed to send: your homeserver refused it with error ${reason.code}. Retry or ${remove} it`;
+      return `${what}: your homeserver refused it with error ${reason.code}. Retry or ${remove} it`;
     default:
-      return `Failed to send: the reason is not known. Retry or ${remove} it`;
+      return `${what}: the reason is not known. Retry or ${remove} it`;
   }
 };

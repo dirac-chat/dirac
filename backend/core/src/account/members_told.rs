@@ -6,7 +6,7 @@
 //! [`Active::member_now`]). Nothing is asked of the homeserver for it.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::{Arc, Mutex},
 };
 
@@ -88,6 +88,20 @@ impl MemberEvent {
     }
 }
 
+impl MemberEvent {
+    /// Whether someone is stored as gone who came, by this, no later: they
+    /// left since. A list may have told that before a sync told this.
+    fn is_over(&self, stored: &RoomMember) -> bool {
+        let gone = |membership: &MembershipState| {
+            matches!(membership, MembershipState::Leave | MembershipState::Ban)
+        };
+        let since = stored.event().origin_server_ts().map(|ts| u64::from(ts.0));
+        gone(stored.membership())
+            && !gone(&self.content.membership)
+            && self.origin_server_ts <= since
+    }
+}
+
 /// The last member event of each user among `events`, in timeline order: an
 /// earlier one in the same batch is no longer the user's state.
 fn last_member_events(
@@ -124,7 +138,8 @@ struct Told {
     /// The member event that was stored when this one came. It stands for as
     /// long as that one is: any other the store has since came later, with a
     /// sync's state or a list. Clocks are not compared, as another
-    /// homeserver's says what it likes.
+    /// homeserver's says what it likes, except where the stored one says that
+    /// they are gone ([`MemberEvent::is_over`]).
     over: Option<OwnedEventId>,
     at: Instant,
 }
@@ -134,25 +149,32 @@ type ToldInRoom = HashMap<OwnedUserId, Arc<Told>>;
 
 pub(crate) struct MembersTold {
     rooms: Mutex<HashMap<OwnedRoomId, ToldInRoom>>,
-    /// The rooms whose list was all here in this run with nothing skipped
-    /// since: with what is told, every change since is known.
-    covered: Mutex<HashSet<OwnedRoomId>>,
-    /// The rooms where what is told of someone changed.
-    changed: broadcast::Sender<OwnedRoomId>,
+    /// The last event taken in of each room: what a later timeline has up to
+    /// it is told again, and may be long over.
+    newest: Mutex<HashMap<OwnedRoomId, OwnedEventId>>,
+    /// Of whom what is told changed.
+    changed: broadcast::Sender<Changed>,
+}
+
+/// In one room, the members of whom what is told changed.
+#[derive(Clone, Debug)]
+pub(super) struct Changed {
+    pub(super) room_id: OwnedRoomId,
+    pub(super) users: Vec<OwnedUserId>,
 }
 
 impl Default for MembersTold {
     fn default() -> Self {
         Self {
             rooms: Default::default(),
-            covered: Default::default(),
+            newest: Default::default(),
             changed: broadcast::channel(16).0,
         }
     }
 }
 
 impl MembersTold {
-    pub(super) fn subscribe(&self) -> broadcast::Receiver<OwnedRoomId> {
+    pub(super) fn subscribe(&self) -> broadcast::Receiver<Changed> {
         self.changed.subscribe()
     }
 
@@ -167,23 +189,23 @@ impl MembersTold {
         if let Some(told) = self.rooms.lock().unwrap().get_mut(room_id) {
             told.retain(|_, told| told.at > asked);
         }
-        self.covered.lock().unwrap().insert(room_id.to_owned());
-    }
-
-    /// Whether who is in the room is known: its list is all here, or was, and
-    /// what came since was told.
-    pub(super) fn sure(&self, room: &Room) -> bool {
-        let mut covered = self.covered.lock().unwrap();
-        if room.are_members_synced() {
-            covered.insert(room.room_id().to_owned());
-            return true;
-        }
-        covered.contains(room.room_id())
     }
 
     pub(super) fn forget(&self, room_id: &RoomId) {
         self.rooms.lock().unwrap().remove(room_id);
-        self.covered.lock().unwrap().remove(room_id);
+        self.newest.lock().unwrap().remove(room_id);
+    }
+
+    /// The events of the room's timeline that were not taken in before.
+    fn new_events<'a>(&self, room_id: &RoomId, events: &'a [TimelineEvent]) -> &'a [TimelineEvent] {
+        let mut newest = self.newest.lock().unwrap();
+        let known = newest
+            .get(room_id)
+            .and_then(|known| events.iter().rposition(|e| e.event_id() == Some(known)));
+        if let Some(last) = events.iter().rev().find_map(TimelineEvent::event_id) {
+            newest.insert(room_id.to_owned(), last.to_owned());
+        }
+        &events[known.map_or(0, |known| known + 1)..]
     }
 
     /// What was told of the user, where the member event `stored` is the one
@@ -192,6 +214,56 @@ impl MembersTold {
         let rooms = self.rooms.lock().unwrap();
         let told = rooms.get(room_id)?.get(user_id)?;
         (told.over.as_deref().map(|id| id.as_str()) == stored).then(|| told.clone())
+    }
+
+    /// The name the user's member event has now, where the room's `stored`
+    /// one is this one.
+    pub(super) fn name(
+        &self,
+        room_id: &RoomId,
+        user_id: &UserId,
+        stored: Option<&str>,
+    ) -> Option<Option<String>> {
+        let told = self.of(room_id, user_id, stored)?;
+        Some(told.event.content.displayname.clone())
+    }
+
+    /// Of the room's `stored` members and those told of: the membership each
+    /// has now, and since when.
+    pub(super) fn memberships(
+        &self,
+        room_id: &RoomId,
+        stored: &[RoomMember],
+    ) -> HashMap<OwnedUserId, (MembershipState, Option<u64>)> {
+        let mut told = self.in_room(room_id);
+        let mut now = HashMap::new();
+        for member in stored {
+            let told = told
+                .remove(member.user_id())
+                .filter(|told| told.over.as_deref() == member.event().event_id());
+            let membership = match told {
+                Some(told) => (
+                    told.event.content.membership.clone(),
+                    told.event.origin_server_ts,
+                ),
+                None => (
+                    member.membership().clone(),
+                    member.event().timestamp().map(u64::from),
+                ),
+            };
+            now.insert(member.user_id().to_owned(), membership);
+        }
+        for (user_id, told) in told {
+            if told.over.is_none() {
+                let MemberEvent {
+                    content,
+                    origin_server_ts,
+                    ..
+                } = &told.event;
+                now.insert(user_id, (content.membership.clone(), *origin_server_ts));
+            }
+        }
+        now
     }
 
     /// The room's member events as they are now, of the `stored` ones and what
@@ -225,15 +297,12 @@ impl MembersTold {
         stored
     }
 
-    /// Takes in what a sync brought of the room.
-    async fn take_in(&self, room: &Room, update: &JoinedRoomUpdate) {
-        if update.timeline.limited {
-            self.covered.lock().unwrap().remove(room.room_id());
-        }
-        let mut last = last_member_events(&update.timeline.events);
-        if last.is_empty() {
-            return;
-        }
+    /// Takes in what a sync brought of the room, and says of whom what is
+    /// told changed.
+    async fn take_in(&self, room: &Room, update: &JoinedRoomUpdate) -> Vec<OwnedUserId> {
+        let room_id = room.room_id();
+        let mut last = last_member_events(self.new_events(room_id, &update.timeline.events));
+        let mut changed = Vec::new();
         // State that came along is stored already, and what counts.
         let (State::Before(state) | State::After(state)) = &update.state;
         for event in state {
@@ -241,33 +310,39 @@ impl MembersTold {
                 && let Ok(Some(user)) = event.get_field::<OwnedUserId>("state_key")
             {
                 last.remove(&user);
+                let mut rooms = self.rooms.lock().unwrap();
+                if let Some(told) = rooms.get_mut(room_id)
+                    && told.remove(&user).is_some()
+                {
+                    changed.push(user);
+                }
             }
         }
-        let mut changed = false;
         for (user_id, (event, raw)) in last {
             let stored = room.get_member_no_sync(&user_id).await.ok().flatten();
             let news = stored
                 .as_ref()
-                .is_none_or(|stored| !event.says_the_same(stored));
+                .is_none_or(|stored| !event.says_the_same(stored) && !event.is_over(stored));
             let over = stored.and_then(|stored| stored.event().event_id().map(ToOwned::to_owned));
             let mut rooms = self.rooms.lock().unwrap();
             if !news {
-                changed |= rooms
-                    .get_mut(room.room_id())
-                    .is_some_and(|told| told.remove(&user_id).is_some());
+                if let Some(told) = rooms.get_mut(room_id)
+                    && told.remove(&user_id).is_some()
+                {
+                    changed.push(user_id);
+                }
                 continue;
             }
             let full = rooms.values().map(HashMap::len).sum::<usize>() >= MOST_TOLD;
-            let told = rooms.entry(room.room_id().to_owned()).or_default();
+            let told = rooms.entry(room_id.to_owned()).or_default();
             if full && !told.contains_key(&user_id) {
                 drop(rooms);
-                self.covered.lock().unwrap().remove(room.room_id());
                 room.mark_members_missing();
                 continue;
             }
             let at = Instant::now();
             told.insert(
-                user_id,
+                user_id.clone(),
                 Arc::new(Told {
                     event,
                     raw,
@@ -275,11 +350,15 @@ impl MembersTold {
                     at,
                 }),
             );
-            changed = true;
+            changed.push(user_id);
         }
-        if changed {
-            let _ = self.changed.send(room.room_id().to_owned());
+        if !changed.is_empty() {
+            let _ = self.changed.send(Changed {
+                room_id: room_id.to_owned(),
+                users: changed.clone(),
+            });
         }
+        changed
     }
 }
 
@@ -295,15 +374,18 @@ pub(super) async fn members_told_task(
                     active.members_told.forget(room_id);
                 }
                 for (room_id, update) in &updates.joined {
-                    if let Some(room) = active.client.get_room(room_id) {
-                        active.members_told.take_in(&room, update).await;
+                    let Some(room) = active.client.get_room(room_id) else {
+                        continue;
+                    };
+                    let changed = active.members_told.take_in(&room, update).await;
+                    if changed.contains(&active.user_id) {
+                        // Read, and counted by, before this was taken in.
+                        active.book.renamed_in(room_id);
                     }
                 }
             }
             // The SDK marked the lists missing that lack what was missed.
-            Err(broadcast::error::RecvError::Lagged(_)) => {
-                active.members_told.covered.lock().unwrap().clear();
-            }
+            Err(broadcast::error::RecvError::Lagged(_)) => {}
             Err(broadcast::error::RecvError::Closed) => return,
         }
     }
@@ -401,7 +483,7 @@ impl Active {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use dirac_protocol::rooms::GetStateParams;
     use matrix_sdk::ruma::api::client::sync::sync_events::msc4186 as http;
     use serde_json::json;
@@ -460,10 +542,10 @@ mod tests {
         assert_eq!(name("@sam:example.org").as_deref(), Some("Sam"));
     }
 
-    const HALL: &str = "!hall:example.org";
-    const ANN: &str = "@ann:example.org";
+    pub(crate) const HALL: &str = "!hall:example.org";
+    pub(crate) const ANN: &str = "@ann:example.org";
 
-    fn ann(event_id: &str, name: &str, membership: &str, ts: u64) -> Value {
+    pub(crate) fn ann(event_id: &str, name: &str, membership: &str, ts: u64) -> Value {
         json!({
             "type": "m.room.member", "event_id": event_id, "room_id": HALL,
             "sender": ANN, "state_key": ANN, "origin_server_ts": ts,
@@ -472,7 +554,7 @@ mod tests {
     }
 
     /// The account's own member event, which it looks for by itself.
-    fn me() -> Value {
+    pub(crate) fn me() -> Value {
         const ME: &str = "@me:example.org";
         json!({
             "type": "m.room.member", "event_id": "$me", "room_id": HALL,
@@ -481,7 +563,7 @@ mod tests {
         })
     }
 
-    async fn sync(active: &Active, timeline: &[Value], state: &[Value], limited: bool) {
+    pub(crate) async fn sync(active: &Active, timeline: &[Value], state: &[Value], limited: bool) {
         fn raw<T>(events: &[Value]) -> Vec<Raw<T>> {
             events
                 .iter()
@@ -501,96 +583,207 @@ mod tests {
             .unwrap();
     }
 
-    /// One device of Ann's in the room's call.
-    fn in_call() -> Value {
+    /// One device of Ann's in the room's call, for so long from now.
+    pub(crate) fn in_call(expires_in: u64) -> Value {
+        const EXPIRES: u64 = 14_400_000;
         json!({
             "type": crate::account::membership::MEMBERSHIP, "event_id": "$call", "sender": ANN,
             "state_key": format!("_{ANN}_PHONE_m.call"),
-            "origin_server_ts": crate::util::now_ms(),
+            "origin_server_ts": crate::util::now_ms() + expires_in - EXPIRES,
             "content": {
                 "application": "m.call", "call_id": "", "scope": "m.room", "device_id": "PHONE",
-                "expires": 14_400_000,
+                "expires": EXPIRES,
                 "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
                 "foci_preferred": [],
             },
         })
     }
 
-    /// Whoever was removed gets no more of a call's keys, at once, also where
-    /// the timeline alone told it. After a gap, which may hide that, the list
-    /// is asked for before the next key, once, and without it none goes out.
+    /// Whoever was removed is out of the call at once, also where the timeline
+    /// alone told it, and one who came back is in it again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_member_removed_is_out_of_the_call_at_once() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let refuses = Arc::new(AtomicBool::new(false));
-        let (account, active, dir, log) = crate::account::auth::tests::signed_in({
-            let refuses = refuses.clone();
-            move |received| {
-                if received.method == "POST" && received.path.contains("/join") {
-                    Some((200, json!({ "room_id": HALL })))
-                } else if received.path.contains("/state/m.room.member/") {
-                    Some((200, me()))
-                } else if !received.path.ends_with("/members") {
-                    None
-                } else if refuses.load(Ordering::SeqCst) {
-                    Some((500, json!({ "errcode": "M_UNKNOWN", "error": "no" })))
-                } else {
-                    Some((
-                        200,
-                        json!({ "chunk": [me(), ann("$ann", "Ann", "join", 1)] }),
-                    ))
-                }
-            }
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
         })
         .await;
         let hall = RoomId::parse(HALL).unwrap();
         let room = active.client.join_room_by_id(&hall).await.expect("joined");
-        let lists = || {
-            let log = log.lock().unwrap();
-            log.iter().filter(|line| line.contains("/members")).count()
-        };
-        let told = async |changed: &mut broadcast::Receiver<OwnedRoomId>| {
-            matrix_sdk::timeout::timeout(changed.recv(), std::time::Duration::from_secs(5))
-                .await
-                .expect("told")
-                .unwrap();
-        };
         let devices = async || {
             super::super::call_members::devices_in(&room, &active.members_told)
                 .await
                 .unwrap()
                 .len()
         };
-
-        assert!(active.know_members(&room).await);
-        let fetched = lists();
-        sync(&active, &[], &[in_call()], false).await;
+        let state = [ann("$ann", "Ann", "join", 1), in_call(3_600_000)];
+        sync(&active, &[], &state, false).await;
         assert_eq!(devices().await, 1);
 
         let mut changed = active.members_told.subscribe();
-        for (n, membership) in ["leave", "ban"].into_iter().enumerate() {
-            let removed = ann(&format!("$removed{n}"), "Ann", membership, 2);
-            sync(&active, &[removed], &[], false).await;
-            told(&mut changed).await;
-            assert_eq!(devices().await, 0, "{membership}");
-            let back = ann(&format!("$back{n}"), "Ann", "join", 3);
-            sync(&active, &[back], &[], false).await;
-            told(&mut changed).await;
-            assert_eq!(devices().await, 1);
+        let events = [("leave", 0), ("join", 1), ("ban", 0), ("join", 1)];
+        for (n, (membership, left)) in events.into_iter().enumerate() {
+            let event = ann(&format!("$now{n}"), "Ann", membership, 2 + n as u64);
+            sync(&active, &[event], &[], false).await;
+            matrix_sdk::timeout::timeout(changed.recv(), std::time::Duration::from_secs(5))
+                .await
+                .expect("told")
+                .unwrap();
+            assert_eq!(devices().await, left, "{membership}");
         }
-        assert!(active.know_members(&room).await);
-        assert_eq!(lists(), fetched, "nothing was skipped");
 
-        refuses.store(true, Ordering::SeqCst);
-        sync(&active, &[], &[], true).await;
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The account's own new name in a room counts for the rules where the
+    /// timeline alone told it, also when the old one was read just before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_rules_read_the_name_the_timeline_told() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        let named = |id: &str, name: &str| {
+            let mut event = me();
+            event["event_id"] = id.into();
+            event["content"]["displayname"] = name.into();
+            event
+        };
+        let matcher = &active.book.matcher;
+        sync(&active, &[], &[named("$first", "Hugo")], false).await;
         let deadline = Instant::now() + std::time::Duration::from_secs(5);
-        while active.members_told.sure(&room) {
-            assert!(Instant::now() < deadline, "sure after a gap");
-            matrix_sdk::sleep::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        assert!(!active.know_members(&room).await);
-        assert_eq!(lists(), fetched + 1);
+        let reads = async |name: &str| {
+            loop {
+                let now = matcher.name_in_room(&room).await;
+                if now.as_deref() == Some(name) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{now:?}, not {name}");
+                matrix_sdk::sleep::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        reads("Hugo").await;
+        sync(&active, &[named("$second", "Ines")], &[], false).await;
+        reads("Ines").await;
 
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The other person of a direct chat is the one in it now, also where the
+    /// timeline alone told who left and who came.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_partner_of_a_direct_chat_is_the_one_there_now() {
+        const BOB: &str = "@bob:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        let partner = async || crate::account::rooms::dm_partner(&room, &active.members_told).await;
+        sync(&active, &[], &[me(), ann("$ann", "Ann", "join", 1)], false).await;
+        assert_eq!(partner().await.as_deref(), Some(ANN));
+
+        let mut changed = active.members_told.subscribe();
+        let bob = json!({
+            "type": "m.room.member", "event_id": "$bob", "room_id": HALL,
+            "sender": BOB, "state_key": BOB, "origin_server_ts": 3,
+            "content": { "membership": "join" },
+        });
+        let left = ann("$left", "Ann", "leave", 2);
+        sync(&active, &[left, bob], &[], false).await;
+        matrix_sdk::timeout::timeout(changed.recv(), std::time::Duration::from_secs(5))
+            .await
+            .expect("told")
+            .unwrap();
+        assert_eq!(partner().await.as_deref(), Some(BOB));
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A join that is over does not bring back one who left since: neither
+    /// told again with the start of a later timeline, nor taken in only after
+    /// the leave was stored. A later one does.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_earlier_join_does_not_undo_a_leave() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        let ann_id = UserId::parse(ANN).unwrap();
+        let is = async |what: &str, membership: MembershipState| {
+            let now = active.member_now(&room, &ann_id).await.expect("known");
+            assert_eq!(now.membership, membership, "{what}");
+        };
+        // Taken in here by hand, so that each is before what follows.
+        let told = MembersTold::default();
+        let update = |timeline: &[Value], state: &[Value]| JoinedRoomUpdate {
+            timeline: matrix_sdk::sync::Timeline {
+                limited: false,
+                prev_batch: None,
+                events: timeline
+                    .iter()
+                    .map(|event| {
+                        TimelineEvent::from_plaintext(Raw::new(event).unwrap().cast_unchecked())
+                    })
+                    .collect(),
+            },
+            state: State::Before(
+                state
+                    .iter()
+                    .map(|event| Raw::new(event).unwrap().cast_unchecked())
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        let known = async || {
+            let stored = room.get_member_no_sync(&ann_id).await.unwrap();
+            let over = stored.as_ref().and_then(|stored| stored.event().event_id());
+            told.of(&hall, &ann_id, over.map(|id| id.as_str()))
+                .map(|told| told.event.content.membership.clone())
+        };
+        let join = ann("$join", "Ann", "join", 10);
+        let left = ann("$left", "Ann", "leave", 20);
+        // Of another server, whose clock runs ahead.
+        let ahead = ann("$ahead", "Ann", "join", 90);
+
+        // The update that told the join is taken in after the leave came.
+        sync(&active, &[], std::slice::from_ref(&left), false).await;
+        told.take_in(&room, &update(std::slice::from_ref(&join), &[]))
+            .await;
+        assert_eq!(known().await, None, "queued");
+
+        // The repeated start of a timeline, whatever its clock says.
+        told.take_in(&room, &update(std::slice::from_ref(&ahead), &[]))
+            .await;
+        assert_eq!(known().await, Some(MembershipState::Join));
+        // The leave comes as state alone: what was told before is over.
+        told.take_in(&room, &update(&[], std::slice::from_ref(&left)))
+            .await;
+        assert_eq!(known().await, None, "left since");
+        let said = json!({
+            "type": "m.room.message", "event_id": "$said", "sender": "@me:example.org",
+            "origin_server_ts": 95, "content": { "msgtype": "m.text", "body": "x" },
+        });
+        told.take_in(&room, &update(&[ahead, said], &[])).await;
+        assert_eq!(known().await, None, "told again");
+
+        // They came again.
+        let again = ann("$again", "Ann", "join", 30);
+        told.take_in(&room, &update(&[again], &[])).await;
+        assert_eq!(known().await, Some(MembershipState::Join));
+
+        is("in the store", MembershipState::Leave).await;
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }

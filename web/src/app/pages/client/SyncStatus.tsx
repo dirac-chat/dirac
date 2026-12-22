@@ -11,7 +11,13 @@ import { onPageStorageWriteProblem, pageStorageWriteProblem } from '../../../bac
 import { bridgeFault, onBridgeFault } from '../../../backend/bridgeHealth';
 import { carryOverAndRestart } from '../../state/updateCarry';
 import { isAndroid } from '../../utils/user-agent';
-import { droppedHereAtom, droppedText, untold } from '../../utils/droppedSends';
+import {
+  droppedHereAtom,
+  droppedText,
+  hasDroppedPlace,
+  markTold,
+  untold,
+} from '../../utils/droppedSends';
 
 /**
  * How long the connection must have been lost before the banner says so. The
@@ -154,16 +160,10 @@ export function SyncStatus() {
   return silent.length > 0 ? notLoaded : null;
 }
 
-/** Whether the message is on the screen, to say under it what was dropped. */
-const isOnScreen = (eventId: string): boolean =>
-  [...document.querySelectorAll(`[data-message-id="${CSS.escape(eventId)}"]`)].some((row) => {
-    const { top, bottom, height } = row.getBoundingClientRect();
-    return height > 0 && bottom > 0 && top < window.innerHeight;
-  });
-
 /**
  * Says once that a reaction, a deletion or a vote was dropped: under the
- * message it was for, or in a notice if that is not on the screen.
+ * message it was for, or in a notice if that is not on the screen or has no
+ * place for it.
  */
 export function DroppedSendNotice() {
   const account = useAccount();
@@ -174,13 +174,14 @@ export function DroppedSendNotice() {
   useEffect(() => {
     const own = signIn ?? account;
     const fresh = untold(own, dropped ?? []);
-    const here = fresh.filter(({ eventId }) => eventId && isOnScreen(eventId));
+    const here = fresh.filter(({ eventId }) => eventId && hasDroppedPlace(eventId));
     if (here.length > 0) {
       setHere((shown) => [...shown, ...here.map((send) => ({ ...send, signIn: own }))]);
     }
     fresh
       .filter((send) => !here.includes(send))
       .forEach((send) => report(`dropped-${send.what}`, { message: droppedText(send, false) }));
+    markTold(own, fresh);
   }, [account, signIn, dropped, report, setHere]);
   return null;
 }

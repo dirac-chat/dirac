@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import type { DroppedSend } from '../../backend/protocol.gen';
-import { droppedText, untold } from './droppedSends';
+import { droppedText, markTold, untold } from './droppedSends';
 
 test('each dropped send is told once, also those that came together or in the background', () => {
   const roomId = '!room:example.org';
@@ -14,6 +14,9 @@ test('each dropped send is told once, also those that came together or in the ba
   const vote: DroppedSend = { id: 13, what: 'vote', roomId };
   assert.deepEqual(untold('one', []), []);
   assert.deepEqual(untold('one', dropped), dropped);
+  // Not told by being looked at.
+  assert.deepEqual(untold('one', dropped), dropped);
+  markTold('one', dropped);
   assert.deepEqual(untold('one', dropped), []);
   assert.deepEqual(untold('one', [...dropped, vote]), [vote]);
   // Another sign-in has its own.

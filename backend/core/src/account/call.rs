@@ -323,9 +323,11 @@ fn runs_in(calls: &Mutex<Option<Running>>, id: &str, room: &matrix_sdk::Room) ->
     this_call && room.state() == matrix_sdk::RoomState::Joined
 }
 
-/// Says, asked later and at once, whether the call `id` still runs in `room`
-/// and no sync brought anything of the room since now: that may be that
-/// somebody left it, or the call.
+/// Says, asked later and at once, whether the call `id` still runs in `room`,
+/// the room's member list is all here by the SDK's own word, and no sync
+/// brought anything of the room since now: that may be that somebody left it,
+/// or the call. The SDK marks a list that lacks something before it tells of
+/// the sync, or saves it.
 fn unchanged(
     calls: Arc<Mutex<Option<Running>>>,
     id: String,
@@ -335,8 +337,11 @@ fn unchanged(
     let news = room.client().subscribe_to_room_updates(room.room_id());
     let told = members_told.subscribe();
     let epoch = room.state_epoch();
+    let gap = room.members_gap_at();
     move || {
         runs_in(&calls, &id, &room)
+            && room.are_members_synced()
+            && room.members_gap_at() == gap
             && room.state_epoch() == epoch
             && news.is_empty()
             && told.is_empty()
@@ -344,10 +349,11 @@ fn unchanged(
 }
 
 /// Of the devices listed, those in the room's call now (`call_members`),
-/// while the call `id` runs there. Where a sync skipped part of the room,
-/// someone may have been removed there: the member list is asked for first,
-/// and without it no key goes out. What it finds holds as long as
-/// [`unchanged`] says.
+/// while the call `id` runs there. Where the room's member list is not all
+/// here, someone may have been removed: it is asked for first, and without it
+/// no key goes out (the bridge tries a key that could not go again). What it
+/// finds holds as long as [`unchanged`] says and none of the call memberships
+/// expires.
 fn in_call_now(
     active: Weak<Active>,
     room: matrix_sdk::Room,
@@ -360,30 +366,34 @@ fn in_call_now(
         let active = active.clone();
         Box::pin(async move {
             let active = active.upgrade().ok_or("the account is closed")?;
-            if !active.know_members(&room).await {
+            if !active.fetch_members(&room, MembersFor::Key).await {
                 return Err("the room's members could not be read".to_owned());
             }
             // From before the devices are read: what changes meanwhile counts.
-            let still = Arc::new(unchanged(
+            let unchanged = unchanged(
                 calls.clone(),
                 id.clone(),
                 room.clone(),
                 &active.members_told,
-            ));
+            );
             // A store that cannot be read fails the send: nothing goes out,
             // and the widget is answered an error.
-            let devices =
-                call_scope::Room::of(&call_members::devices_in(&room, &active.members_told).await?)
-                    .devices;
+            let in_call = call_members::devices_listed(&room).await?;
             if !still_running(&calls, &id, &room, &place).await {
                 return Err("the call is over".to_owned());
             }
+            let mut until = u64::MAX;
             let devices = listed
                 .into_iter()
                 .filter(|(user, device): &(OwnedUserId, OwnedDeviceId)| {
-                    devices.contains(&(user.to_string(), device.to_string()))
+                    let found = in_call
+                        .iter()
+                        .find(|known| known.user_id == *user && known.device_id == *device);
+                    until = found.map_or(until, |known| until.min(known.expires_ts));
+                    found.is_some()
                 })
                 .collect();
+            let still = Arc::new(move || now_ms() < until && unchanged());
             Ok(CheckedRecipients { devices, still })
         })
     })
@@ -622,7 +632,7 @@ impl Active {
                 _ = members_arrived.recv() => bridge.step(self.roster(&room).await.as_ref(), now_ms()),
                 // Someone came or was removed, by the timeline alone.
                 changed = told.recv() => match changed {
-                    Ok(changed) if changed != room.room_id() => continue,
+                    Ok(changed) if changed.room_id != room.room_id() => continue,
                     _ => bridge.step(self.roster(&room).await.as_ref(), now_ms()),
                 },
                 // The account's place in the room changed: checked below.
@@ -1370,6 +1380,7 @@ mod tests {
             work: Work::new(),
             task: spawn(async {}),
         })));
+        room.mark_members_synced();
         let told = MembersTold::default();
         let since_now = || unchanged(calls.clone(), "call".to_owned(), room.clone(), &told);
 
@@ -1400,11 +1411,123 @@ mod tests {
         client.sync_once(SyncSettings::default()).await.unwrap();
         assert!(!still());
 
+        // The member list lacks something: whether or not a sync is told of,
+        // and also once it is all here again.
+        let still = since_now();
+        assert!(still());
+        room.mark_members_missing();
+        assert!(!still());
+
+        room.mark_members_synced();
         let still = since_now();
         assert!(still());
         // The call ends.
         calls.lock().unwrap().take();
         assert!(!still());
+    }
+
+    /// A key goes only to those the room's complete member list has: where the
+    /// SDK says that something is missing, the list is asked for once before
+    /// it, and without it no key goes out. And only while their membership in
+    /// the call lasts.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_key_waits_for_the_whole_list_and_goes_to_no_one_who_is_out() {
+        use crate::account::members_told::tests::{ANN, HALL, ann, in_call, me, sync};
+        let answer = Arc::new(Mutex::new((
+            200,
+            json!({ "chunk": [me(), ann("$ann", "Ann", "join", 1)] }),
+        )));
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in({
+            let answer = answer.clone();
+            move |received| {
+                if received.method == "POST" && received.path.contains("/join") {
+                    Some((200, json!({ "room_id": HALL })))
+                } else if received.path.contains("/state/m.room.member/") {
+                    Some((200, me()))
+                } else if received.path.ends_with("/members") {
+                    Some(answer.lock().unwrap().clone())
+                } else {
+                    None
+                }
+            }
+        })
+        .await;
+        let hall = matrix_sdk::ruma::RoomId::parse(HALL).unwrap();
+        let room = active.client.join_room_by_id(&hall).await.expect("joined");
+        let lists = || {
+            let log = log.lock().unwrap();
+            log.iter().filter(|line| line.contains("/members")).count()
+        };
+        let (_driver, handle) = WidgetDriver::new(
+            WidgetSettings::new("w".to_owned(), true, "https://call.example.org").unwrap(),
+        );
+        let calls = Arc::new(Mutex::new(Some(Running {
+            id: "call".to_owned(),
+            room_id: hall.clone(),
+            widget_id: "w".to_owned(),
+            conn: Weak::new(),
+            driver: Arc::new(handle),
+            answers: mpsc::unbounded_channel().0,
+            scope: Arc::default(),
+            work: Work::new(),
+            task: spawn(async {}),
+        })));
+        assert!(active.fetch_members(&room, MembersFor::Key).await);
+        let check = in_call_now(
+            Arc::downgrade(&active),
+            room.clone(),
+            calls,
+            "call".to_owned(),
+            Place::new(own_place(&room).await),
+        );
+        let phone = || {
+            vec![(
+                OwnedUserId::try_from(ANN).unwrap(),
+                OwnedDeviceId::from("PHONE"),
+            )]
+        };
+        let fetched = lists();
+        sync(&active, &[], &[in_call(3_600_000)], false).await;
+        let checked = check(phone()).await.unwrap();
+        assert_eq!(checked.devices, phone());
+        assert!((checked.still)());
+        assert_eq!(lists(), fetched, "the list was all here");
+
+        // Somebody was removed, by the timeline alone.
+        let left = ann("$left", "Ann", "leave", 2);
+        *answer.lock().unwrap() = (200, json!({ "chunk": [me(), left] }));
+        sync(&active, std::slice::from_ref(&left), &[], false).await;
+        assert!(!(checked.still)());
+        assert!(check(phone()).await.unwrap().devices.is_empty());
+        assert_eq!(lists(), fetched + 1);
+
+        // An older sync wrote over what a newer list has.
+        let stale = ann("$ann", "Ann", "join", 1);
+        sync(&active, &[], &[stale], false).await;
+        room.mark_members_missing();
+        assert!(check(phone()).await.unwrap().devices.is_empty());
+        assert_eq!(lists(), fetched + 2);
+
+        // Back, and the membership in the call ends by itself.
+        let back = ann("$back", "Ann", "join", 3);
+        *answer.lock().unwrap() = (200, json!({ "chunk": [me(), back] }));
+        sync(&active, &[], &[back, in_call(1_500)], false).await;
+        let checked = check(phone()).await.unwrap();
+        assert_eq!(checked.devices, phone());
+        assert!((checked.still)());
+        matrix_sdk::sleep::sleep(std::time::Duration::from_millis(1_600)).await;
+        assert!(!(checked.still)());
+        assert!(check(phone()).await.unwrap().devices.is_empty());
+
+        // A part of the room was skipped, and the list cannot be read.
+        *answer.lock().unwrap() = (500, json!({ "errcode": "M_UNKNOWN", "error": "no" }));
+        let fetched = lists();
+        sync(&active, &[], &[], true).await;
+        assert!(check(phone()).await.is_err());
+        assert_eq!(lists(), fetched + 1);
+
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

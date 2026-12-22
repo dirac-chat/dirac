@@ -134,6 +134,7 @@ import {
   rowForEvent,
   sentContent,
 } from './timelineRows';
+import { OwnReads, onlyOwnSince } from './ownReads';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
@@ -2565,6 +2566,23 @@ export function RoomTimeline({
       seenReads.setOpen(false);
     };
   }, [seenReads]);
+  const ownReadsRef = useRef<OwnReads>(undefined);
+  ownReadsRef.current ??= new OwnReads((own) => seenReads.see({ eventId: own, offered: false }));
+  // Leaving the room, or the app, the user's own messages are read too.
+  useEffect(() => {
+    const ownReads = ownReadsRef.current;
+    const onLeave = () => ownReads?.flush();
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') onLeave();
+    };
+    document.addEventListener('visibilitychange', onHidden);
+    window.addEventListener('pagehide', onLeave);
+    return () => {
+      document.removeEventListener('visibilitychange', onHidden);
+      window.removeEventListener('pagehide', onLeave);
+      onLeave();
+    };
+  }, []);
 
   // The room is read, without the user asking, only when its newest message
   // is seen (`lookAtNewest`), and still is a frame later: it was painted.
@@ -2610,8 +2628,22 @@ export function RoomTimeline({
       // would move.
       if (markedRef.current === latestEventId && !hasUnreadRef.current && !behind) return;
     }
+    if (
+      !inThread &&
+      !offered &&
+      !hasUnreadRef.current &&
+      document.hasFocus() &&
+      onlyOwnSince(
+        itemsRef.current,
+        (id) => id === markedRef.current || id === fullyReadEventIdRef.current
+      )
+    ) {
+      ownReadsRef.current?.wait(latestEventId);
+      return;
+    }
     // The event seen is named: the backend reads up to it, not up to
     // whatever came in since.
+    ownReadsRef.current?.covered();
     seenReads.see({ eventId: latestEventId, offered });
   }, [inThread, focus, latestEventId, noteHeld, seenReads]);
 
@@ -2837,6 +2869,7 @@ export function RoomTimeline({
     useCallback(
       (inFocus) => {
         if (inFocus) tryMarkAsRead();
+        else ownReadsRef.current?.flush();
       },
       [tryMarkAsRead]
     )

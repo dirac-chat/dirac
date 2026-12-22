@@ -536,9 +536,10 @@ impl Active {
         Ok(())
     }
 
-    /// Whether the account has another device that could alert. One without
-    /// keys is not known here, and does not read what this one says.
-    async fn has_other_devices(&self) -> bool {
+    /// Whether the account has another device that could alert, or be in use.
+    /// One without keys is not known here, and does not read what this one
+    /// says.
+    pub(in crate::account) async fn has_other_devices(&self) -> bool {
         let encryption = self.client.encryption();
         let Ok(devices) = encryption.get_user_devices(&self.user_id).await else {
             return true;

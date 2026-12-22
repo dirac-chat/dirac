@@ -258,9 +258,9 @@ const OWN_READ_KEPT: Duration = Duration::from_secs(50);
 const MARKER_BEAT: Duration = Duration::from_secs(270);
 /// How soon an account Continuwuity still has online is read again while
 /// nobody is at this Dirac. It keeps one state for all of an account's
-/// devices, so idle is never told over an online one, which may be another
-/// device's in use; this Dirac's own ends five minutes after its last read
-/// marker.
+/// devices, so where the account has others, idle is never told over an
+/// online one, which may be another device's in use; this Dirac's own ends
+/// five minutes after its last read marker.
 const ONLINE_LOOK_AGAIN: Duration = Duration::from_secs(5 * 60 + 15);
 /// How often idle is told again on Continuwuity, which keeps a change for
 /// half an hour.
@@ -282,6 +282,9 @@ const UNTOLD_AFTER: Duration = Duration::from_secs(2 * 60);
 /// A read older than this when its answer is in hand is not followed by a
 /// change: the change carries the status message the read found.
 const FRESH_READ: Duration = Duration::from_secs(1);
+/// How long a change waits after its read while the homeserver takes no
+/// requests: past that the status message it carries may be an old one.
+const CHANGE_WAITS: Duration = Duration::from_secs(3);
 /// Finding out the homeserver's [`Teller`] is asked again after this,
 /// doubling up to [`MOST_BACKOFF`], when it was not answered plainly.
 const LEARN_AGAIN: Duration = Duration::from_secs(30);
@@ -1315,6 +1318,11 @@ fn outcome_of_error(error: BackendError) -> Outcome {
                 .retry_after_ms
                 .map_or(LIMITED, |ms| Duration::from_millis(ms.max(1000).into())),
         ),
+        // A proxy's page for a homeserver that is down may ask for an hour.
+        (503, _) if matrix.retry_after_ms.is_some_and(|ms| ms > 0) => Outcome::Limited(
+            Duration::from_millis(matrix.retry_after_ms.unwrap_or_default().max(1000).into())
+                .min(MOST_BACKOFF),
+        ),
         // Tuwunel and Continuwuity with presence off.
         (403, _) if error.message.contains("disabled") => Outcome::Disabled,
         (404, _) => Outcome::NotFound,
@@ -1422,13 +1430,16 @@ async fn client_request_as(
             Err(error_answer(status, retry_after.as_deref(), &bytes))
         };
         // The homeserver's own limit on changes of presence is none on the
-        // reads of it, which the gate would hold with them.
-        let of_changes = verb != "GET"
-            && answer.as_ref().is_err_and(|error| {
-                let matrix = error.matrix.as_ref();
-                status == 429 && matrix.is_some_and(|m| m.errcode == "M_LIMIT_EXCEEDED")
-            });
-        if !of_changes {
+        // reads of it, which the gate would hold with them. And a read that
+        // is refused holds nothing but presence, which waits by itself: not
+        // the user's messages, nor the read markers that hold the account
+        // online.
+        let of_presence = answer.as_ref().is_err_and(|error| {
+            let matrix = error.matrix.as_ref();
+            verb == "GET" && matches!(status, 429 | 503)
+                || status == 429 && matrix.is_some_and(|m| m.errcode == "M_LIMIT_EXCEEDED")
+        });
+        if !of_presence {
             http.answered(&gated, sent, status, retry_after.as_deref(), &bytes);
         }
         answer
@@ -2868,6 +2879,11 @@ async fn read_own(active: &Active) {
     let now = Instant::now();
     tracing::info!(state = ?response.presence, ?read_took, "own presence read");
     let online = response.presence == SdkPresence::Online;
+    // Online by another device, as far as is known here.
+    let online_elsewhere = online
+        && wanted == PresenceState::Unavailable
+        && presence.own.lock().unwrap().teller == Some(Teller::Marker)
+        && active.has_other_devices().await;
     let (teller, deferring, change) = {
         let mut own = presence.own.lock().unwrap();
         own.read_at = Some(began);
@@ -2889,13 +2905,13 @@ async fn read_own(active: &Active) {
         let change = !own.deferring
             && own.teller == Some(Teller::Marker)
             && wanted == PresenceState::Unavailable
-            && !online
+            && !online_elsewhere
             && read_took <= FRESH_READ
             || !own.deferring
                 && own.teller == Some(Teller::Change)
                 && !(wanted == PresenceState::Online && own.held(now))
                 && own.changes_after.is_none_or(|until| until <= now);
-        if own.teller == Some(Teller::Marker) && wanted == PresenceState::Unavailable && online {
+        if online_elsewhere {
             own.idle_again = Some(now + ONLINE_LOOK_AGAIN);
             own.untaken_since = None;
         }
@@ -2950,7 +2966,9 @@ async fn read_own(active: &Active) {
 
 /// Takes the account online or idle with a change carrying `status_msg`,
 /// the one a read found an instant ago, at once and outside the pace, so
-/// that the time between the two is as short as the homeserver allows.
+/// that the time between the two is as short as the homeserver allows. One
+/// the homeserver's rate limit gate holds for [`CHANGE_WAITS`] is dropped,
+/// and the next beat reads again.
 async fn change_state(
     active: &Active,
     state: PresenceState,
@@ -2967,6 +2985,16 @@ async fn change_state(
     }
     let path = ["presence", active.user_id.as_str(), "status"];
     let sent = Instant::now();
+    let mut url = active.client.homeserver();
+    url.set_path("/_matrix/client/v3/presence");
+    let open = active.client.http_client().admitted("PUT", &url);
+    let waited = sleep(CHANGE_WAITS);
+    futures_util::pin_mut!(open, waited);
+    if let Either::Right(_) = futures_util::future::select(open, waited).await {
+        tracing::debug!("the homeserver takes no requests: own presence not changed");
+        presence.own.lock().unwrap().untaken(Instant::now());
+        return;
+    }
     let result = client_request(
         &active.client,
         matrix_sdk::reqwest::Method::PUT,
@@ -5180,6 +5208,19 @@ mod tests {
             outcome_of_error(error(502, "M_UNKNOWN", "", None)),
             Outcome::Failed
         ));
+        // A homeserver that is down for a while may say for how long.
+        assert!(matches!(
+            outcome_of_error(error(503, "M_UNKNOWN", "", None)),
+            Outcome::Failed
+        ));
+        assert!(matches!(
+            outcome_of_error(error(503, "M_UNKNOWN", "", Some(12_000))),
+            Outcome::Limited(pause) if pause == Duration::from_secs(12)
+        ));
+        assert!(matches!(
+            outcome_of_error(error(503, "M_UNKNOWN", "", Some(3_600_000))),
+            Outcome::Limited(pause) if pause == MOST_BACKOFF
+        ));
         assert!(matches!(
             outcome_of_error(BackendError::new(ErrorCode::Network, "down")),
             Outcome::Failed
@@ -5468,6 +5509,237 @@ mod tests {
         look_again(&active).await;
         assert_eq!(told.lock().unwrap().len(), 1, "its status message stays");
         assert!(!off(), "presence begins again");
+
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A change held at the rate limit gate after its read does not put the
+    /// status message it read back over one set elsewhere meanwhile: it is
+    /// dropped, and the next beat reads again.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_held_at_the_gate_never_brings_an_old_status_back() {
+        use serde_json::json;
+
+        let status = Arc::new(Mutex::new("Before"));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        // Taken by the next read: the gate closes with its answer, and
+        // another device sets a status.
+        let closes: Arc<Mutex<Option<Client>>> = Default::default();
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in({
+            let (status, told, closes) = (status.clone(), told.clone(), closes.clone());
+            move |request| {
+                if request.path.ends_with("/sync") {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Some((200, json!({ "pos": "1" })));
+                }
+                if request.path.contains("/join") {
+                    return Some((200, json!({ "room_id": "!hall:example.org" })));
+                }
+                if !request.path.contains("/presence/") {
+                    return None;
+                }
+                if request.method == "PUT" {
+                    told.lock()
+                        .unwrap()
+                        .push(request.body["status_msg"].clone());
+                    return Some((200, json!({})));
+                }
+                let read = *status.lock().unwrap();
+                if let Some(client) = closes.lock().unwrap().take() {
+                    *status.lock().unwrap() = "After";
+                    let http = client.http_client();
+                    http.answered(&client.homeserver(), Instant::now(), 503, Some(b"5"), b"");
+                }
+                Some((
+                    200,
+                    json!({
+                        "presence": "unavailable", "status_msg": read, "last_active_ago": 5000,
+                    }),
+                ))
+            }
+        })
+        .await;
+        let presence = &active.presence;
+        {
+            // Only the beats made here.
+            let mut own = presence.own.lock().unwrap();
+            own.paused_until = Some(Instant::now() + Duration::from_secs(60 * 60));
+            own.teller = Some(Teller::Change);
+            own.probe = Probe::Done;
+        }
+        let hall = matrix_sdk::ruma::room_id!("!hall:example.org");
+        active.client.join_room_by_id(hall).await.unwrap();
+        let mut waited = 0;
+        while still_wanted(&active) != PresenceState::Unavailable {
+            waited += 1;
+            assert!(waited < 200, "the account syncs");
+            sleep(Duration::from_millis(50)).await;
+        }
+        let reads = || {
+            let log = log.lock().unwrap();
+            log.iter()
+                .filter(|line| line.starts_with("GET") && line.contains("/presence/"))
+                .count()
+        };
+        let before = reads();
+        read_own(&active).await;
+        assert_eq!(*told.lock().unwrap(), ["Before"]);
+        assert_eq!(reads() - before, 1, "one read for a change");
+
+        *closes.lock().unwrap() = Some(active.client.clone());
+        read_own(&active).await;
+        // Whatever still waits at the gate goes before the next read.
+        read_own(&active).await;
+        assert_eq!(*told.lock().unwrap(), ["Before", "After"]);
+        assert_eq!(reads() - before, 3);
+
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read of presence the homeserver, or a proxy, refuses holds nothing
+    /// else back: not a message, nor the read marker that keeps the account
+    /// online. A read marker refused holds everything, as any other request.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_read_of_presence_holds_no_other_request() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use serde_json::json;
+
+        let refusal = Arc::new(Mutex::new((503, json!({}))));
+        let markers = Arc::new(AtomicUsize::new(0));
+        let refuse_markers = Arc::new(AtomicBool::new(false));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let (refusal, markers) = (refusal.clone(), markers.clone());
+            let refuse_markers = refuse_markers.clone();
+            move |request| {
+                if request.path.ends_with("/sync") {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Some((200, json!({ "pos": "1" })));
+                }
+                if request.path.contains("/join") {
+                    return Some((200, json!({ "room_id": "!hall:example.org" })));
+                }
+                if request.path.ends_with("/read_markers") {
+                    if refuse_markers.load(Ordering::SeqCst) {
+                        return Some((503, json!({ "retry_after_ms": 30_000 })));
+                    }
+                    markers.fetch_add(1, Ordering::SeqCst);
+                    return Some((200, json!({})));
+                }
+                request
+                    .path
+                    .contains("/presence/")
+                    .then(|| refusal.lock().unwrap().clone())
+            }
+        })
+        .await;
+        active.presence.own.lock().unwrap().paused_until =
+            Some(Instant::now() + Duration::from_secs(60 * 60));
+        let hall = matrix_sdk::ruma::room_id!("!hall:example.org");
+        active.client.join_room_by_id(hall).await.unwrap();
+        let mut waited = 0;
+        while still_wanted(&active) == PresenceState::Offline {
+            waited += 1;
+            assert!(waited < 200, "the account syncs");
+            sleep(Duration::from_millis(50)).await;
+        }
+        let homeserver = active.client.homeserver();
+        let held = || matrix_sdk::homeserver_refused_until(&homeserver).is_some();
+        for (status, body) in [
+            (503, json!({ "errcode": "M_UNKNOWN", "error": "Down" })),
+            (
+                503,
+                json!({ "errcode": "M_UNKNOWN", "retry_after_ms": 30_000 }),
+            ),
+            (
+                429,
+                json!({ "errcode": "M_UNKNOWN", "error": "Server is unavailable" }),
+            ),
+            (
+                429,
+                json!({ "errcode": "M_LIMIT_EXCEEDED", "retry_after_ms": 30_000 }),
+            ),
+        ] {
+            *refusal.lock().unwrap() = (status, body.clone());
+            let before = markers.load(Ordering::SeqCst);
+            let read = presence_request(&active.client, &active.user_id, None).await;
+            assert!(read.is_err(), "{status} {body}");
+            assert!(!held(), "{status} {body}");
+            let sent = Instant::now();
+            send_marker(&active).await;
+            assert_eq!(
+                markers.load(Ordering::SeqCst),
+                before + 1,
+                "{status} {body}"
+            );
+            assert!(sent.elapsed() < Duration::from_secs(1), "{status} {body}");
+        }
+        refuse_markers.store(true, Ordering::SeqCst);
+        send_marker(&active).await;
+        assert!(held());
+
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Where the homeserver keeps one state for all of an account's devices,
+    /// the only device of an account tells idle as soon as nobody is at it,
+    /// though the account is online: by itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_only_device_of_an_account_tells_idle_at_once() {
+        use serde_json::json;
+
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let told = told.clone();
+            move |request| {
+                if request.path.ends_with("/sync") {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Some((200, json!({ "pos": "1" })));
+                }
+                if request.path.contains("/join") {
+                    return Some((200, json!({ "room_id": "!hall:example.org" })));
+                }
+                if !request.path.contains("/presence/") {
+                    return None;
+                }
+                if request.method == "PUT" {
+                    told.lock().unwrap().push(request.body.clone());
+                    return Some((200, json!({})));
+                }
+                Some((
+                    200,
+                    json!({
+                        "presence": "online", "status_msg": "Reading", "last_active_ago": 5000,
+                    }),
+                ))
+            }
+        })
+        .await;
+        {
+            let mut own = active.presence.own.lock().unwrap();
+            own.paused_until = Some(Instant::now() + Duration::from_secs(60 * 60));
+            own.teller = Some(Teller::Marker);
+            own.probe = Probe::Done;
+        }
+        let hall = matrix_sdk::ruma::room_id!("!hall:example.org");
+        active.client.join_room_by_id(hall).await.unwrap();
+        let mut waited = 0;
+        while still_wanted(&active) != PresenceState::Unavailable {
+            waited += 1;
+            assert!(waited < 200, "the account syncs");
+            sleep(Duration::from_millis(50)).await;
+        }
+        read_own(&active).await;
+        assert_eq!(
+            *told.lock().unwrap(),
+            [json!({ "presence": "unavailable", "status_msg": "Reading" })]
+        );
 
         drop(active);
         account.shutdown().await;

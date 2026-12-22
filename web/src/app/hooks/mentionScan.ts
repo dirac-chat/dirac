@@ -52,6 +52,8 @@ export type MentionScan = {
    * people blocked while it went: the next goes on from there.
    */
   again?: { scan: MentionScan; blocked?: string };
+  /** The way through the history so far, while it is walked (`goOn`). */
+  way?: { mark: string; steps: number; most: number };
 };
 
 const byNewest = (a: FoundMention, b: FoundMention): number => {
@@ -148,6 +150,27 @@ export const takePage = (scan: MentionScan, page: Mentions): void => {
   scan.names = page.names;
 };
 
+/**
+ * Where the history goes on after `from`. A homeserver whose places in it go
+ * in a circle would be asked for ever: one passed before is a failure, not
+ * the end. One place is kept to compare with, a later one each time twice as
+ * many were passed, so any circle comes back to it. (The same place twice in
+ * a row fails in the backend.)
+ */
+const goOn = (scan: MentionScan, from: string, end: string | undefined): string | undefined => {
+  const way = scan.way ?? { mark: from, steps: 0, most: 1 };
+  if (end !== undefined && end !== from && end === way.mark) {
+    throw new Error('the homeserver gave the same place in the history again');
+  }
+  const steps = way.steps + 1;
+  // eslint-disable-next-line no-param-reassign
+  scan.way =
+    end !== undefined && steps >= way.most
+      ? { mark: end, steps: 0, most: way.most * 2 }
+      : { ...way, steps };
+  return end;
+};
+
 /** Drops what reads as no mention any more. */
 export const forgetFound = (scan: MentionScan, eventId: string): void => {
   // eslint-disable-next-line no-param-reassign
@@ -242,6 +265,8 @@ export const runScan = async (
         scan.healToken = page.end;
         // eslint-disable-next-line no-param-reassign
         scan.pendingTopEventId = page.newest;
+        // eslint-disable-next-line no-param-reassign
+        scan.way = undefined;
       }
       moved = moved || page.scanned > 0;
       progress?.(scan);
@@ -264,9 +289,11 @@ export const runScan = async (
         scan.healToken = undefined;
         // eslint-disable-next-line no-param-reassign
         scan.pendingTopEventId = undefined;
+        // eslint-disable-next-line no-param-reassign
+        scan.way = undefined;
       } else {
         // eslint-disable-next-line no-param-reassign
-        scan.healToken = page.end;
+        scan.healToken = goOn(scan, scan.healToken, page.end);
       }
       moved = true;
       progress?.(scan);
@@ -283,7 +310,7 @@ export const runScan = async (
     if (!(await renamed(page))) {
       takePage(scan, page);
       // eslint-disable-next-line no-param-reassign
-      scan.tailToken = page.end;
+      scan.tailToken = goOn(scan, scan.tailToken, page.end);
       // eslint-disable-next-line no-param-reassign
       if (scan.topEventId === undefined && page.newest) scan.topEventId = page.newest;
       moved = true;
