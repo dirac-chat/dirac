@@ -25,6 +25,13 @@ test('a send is asked again only under the transaction ID the caller chose', () 
   assert.equal(repeatOf('timeline.sendAttachment', {}), 'once');
 });
 
+test('a read is asked again only up to an event that was seen', () => {
+  assert.equal(repeatOf('timeline.markRead', { upTo: '$seen' }), 'repeat');
+  assert.equal(repeatOf('timeline.markRead', {}), 'once');
+  assert.equal(repeatOf('room.markRead', { roomId: '!a' }), 'once');
+  assert.equal(repeatOf('rooms.markRead', { roomIds: ['!a'] }), 'once');
+});
+
 test('a raw request is asked again only when it reads', () => {
   assert.equal(repeatOf('raw.request', { method: 'GET', path: '/x' }), 'read');
   assert.equal(repeatOf('raw.request', { method: 'get', path: '/x' }), 'read');

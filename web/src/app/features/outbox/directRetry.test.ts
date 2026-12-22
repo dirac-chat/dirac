@@ -42,6 +42,13 @@ describe('directRetryDelay', () => {
     );
   });
 
+  it("tries a proxy's page again, but not forever", () => {
+    assert.equal(directRetryDelay(matrix(403), 0), 2_000);
+    assert.equal(directRetryDelay(matrix(404), 4), 30_000);
+    assert.equal(directRetryDelay(matrix(404), 5), undefined);
+    assert.equal(directRetryDelay(matrix(413), 0), undefined);
+  });
+
   it('never tries again what the homeserver refused or the user cancelled', () => {
     assert.equal(directRetryDelay(matrix(413, 'M_TOO_LARGE'), 0), undefined);
     assert.equal(directRetryDelay(matrix(403, 'M_FORBIDDEN'), 0), undefined);

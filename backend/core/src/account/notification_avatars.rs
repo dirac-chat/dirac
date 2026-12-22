@@ -67,17 +67,12 @@ impl AccountBackend {
 }
 
 impl Active {
-    /// The thumbnail kept for the picture the store knows, without asking
+    /// The thumbnail kept for the picture this device knows, without asking
     /// the homeserver anything.
     async fn kept_thumbnail(&self, room: &RoomId, sender: Option<&UserId>) -> Option<Vec<u8>> {
         let room = self.client.get_room(room)?;
         let uri = match sender {
-            Some(sender) => room
-                .get_member_no_sync(sender)
-                .await
-                .ok()??
-                .avatar_url()?
-                .to_owned(),
+            Some(sender) => self.member_now(&room, sender).await?.avatar_url?.into(),
             None => room.avatar_url()?,
         };
         let request = cache_request(&MediaSource::Plain(uri), &thumbnail_settings())?;

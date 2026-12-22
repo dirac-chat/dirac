@@ -25,6 +25,7 @@ use std::{
 use dirac_protocol::{
     BackendError, ErrorCode,
     calls::{CallParams, CallUpdate, FromWidgetParams, RtcTransports},
+    rooms::Membership,
 };
 use futures_util::StreamExt;
 use matrix_sdk::{
@@ -57,6 +58,7 @@ use super::{
     call_members,
     call_scope::{self, Scope},
     membership::{self, MEMBERSHIP, Owner},
+    room::MembersFor,
 };
 use crate::{
     conn::{Connection, Emitter},
@@ -315,8 +317,11 @@ async fn still_running(
 }
 
 /// Of the devices listed, those in the room's call now (`call_members`),
-/// while the call `id` runs there.
+/// while the call `id` runs there. Where a sync skipped part of the room,
+/// someone may have been removed there: the member list is asked for first,
+/// and without it no key goes out.
 fn in_call_now(
+    active: Weak<Active>,
     room: matrix_sdk::Room,
     calls: Arc<Mutex<Option<Running>>>,
     id: String,
@@ -324,10 +329,17 @@ fn in_call_now(
 ) -> matrix_sdk::widget::RecipientCheck {
     Arc::new(move |listed| {
         let (room, calls, id, place) = (room.clone(), calls.clone(), id.clone(), place.clone());
+        let active = active.clone();
         Box::pin(async move {
+            let active = active.upgrade().ok_or("the account is closed")?;
+            if !active.know_members(&room).await {
+                return Err("the room's members could not be read".to_owned());
+            }
             // A store that cannot be read fails the send: nothing goes out,
             // and the widget is answered an error.
-            let devices = call_scope::Room::of(&call_members::devices_in(&room).await?).devices;
+            let devices =
+                call_scope::Room::of(&call_members::devices_in(&room, &active.members_told).await?)
+                    .devices;
             if !still_running(&calls, &id, &room, &place).await {
                 return Err("the call is over".to_owned());
             }
@@ -453,6 +465,7 @@ impl Active {
         let scope: Arc<Mutex<Scope>> = Arc::default();
         let driver = driver
             .with_recipient_check(in_call_now(
+                Arc::downgrade(self),
                 room.clone(),
                 self.calls.current.clone(),
                 id.clone(),
@@ -539,12 +552,10 @@ impl Active {
         // in, the widget's view of the call is decided again.
         let (members_in, mut members_arrived) = mpsc::unbounded_channel::<()>();
         if !room.are_members_synced() {
-            let fetching = room.clone();
+            let (active, fetching) = (self.clone(), room.clone());
             let arrived = members_in.clone();
             let fetch = spawn(async move {
-                if let Err(error) = fetching.sync_members().await {
-                    tracing::warn!(room = %fetching.room_id(), %error, "could not fetch the member list for a call");
-                }
+                active.fetch_members(&fetching, MembersFor::Key).await;
                 let _ = arrived.send(());
             });
             // A large room on a slow homeserver: the call starts without
@@ -558,6 +569,7 @@ impl Active {
 
         let mut bridge = Bridge::new(&params.widget_id, room.room_id().as_str());
         let mut info = room.subscribe_info();
+        let mut told = self.members_told.subscribe();
         loop {
             let tick = bridge.wants_tick();
             let out = tokio::select! {
@@ -571,7 +583,12 @@ impl Active {
                     None => Vec::new(),
                 },
                 // Never ends: `members_in` is held here.
-                _ = members_arrived.recv() => bridge.step(roster(&room).await.as_ref(), now_ms()),
+                _ = members_arrived.recv() => bridge.step(self.roster(&room).await.as_ref(), now_ms()),
+                // Someone came or was removed, by the timeline alone.
+                changed = told.recv() => match changed {
+                    Ok(changed) if changed != room.room_id() => continue,
+                    _ => bridge.step(self.roster(&room).await.as_ref(), now_ms()),
+                },
                 // The account's place in the room changed: checked below.
                 _ = info.next() => Vec::new(),
                 _ = async {
@@ -581,7 +598,7 @@ impl Active {
                     } else {
                         std::future::pending::<()>().await;
                     }
-                } => bridge.step(roster(&room).await.as_ref(), now_ms()),
+                } => bridge.step(self.roster(&room).await.as_ref(), now_ms()),
             };
             // A call ends with the account's place in its room, and nothing
             // of it reaches the widget or the driver after that.
@@ -731,7 +748,7 @@ impl Active {
             call_scope::Needs::Nothing => call_scope::Room::default(),
             call_scope::Needs::Room => match self.client.get_room(room_id) {
                 Some(room) => call_scope::Room::of(
-                    &call_members::devices_in(&room)
+                    &call_members::devices_in(&room, &self.members_told)
                         .await
                         .map_err(|_| "the call's members could not be read")?,
                 ),
@@ -778,7 +795,7 @@ impl Active {
             }
         }
         let roster = if call_bridge::needs_roster(&parsed) {
-            roster(room).await
+            self.roster(room).await
         } else {
             None
         };
@@ -861,15 +878,15 @@ impl Active {
         // The only pictures a call shows are of the room and its members:
         // anything else is no avatar of the call's.
         let room = self.room(room_id.as_str())?;
-        let members = room
-            .members_no_sync(matrix_sdk::RoomMemberships::ACTIVE)
-            .await
-            .unwrap_or_default();
+        let members = self.members_now(&room).await.unwrap_or_default();
         let room_avatar = room.avatar_url();
         if !shown(
             &uri,
             room_avatar.as_deref(),
-            members.iter().map(|member| member.avatar_url()),
+            members
+                .iter()
+                .filter(|m| matches!(m.membership, Membership::Joined | Membership::Invited))
+                .map(|m| m.avatar_url.as_deref().map(Into::into)),
         ) {
             return Err(BackendError::bad_request(
                 "not the avatar of the room or of anyone in it",
@@ -1142,10 +1159,13 @@ fn written_key(sent: &matrix_sdk::widget::request::SendEvent) -> Option<&str> {
     joins.then_some(sent.state_key.as_deref()?)
 }
 
-/// The room's call as stored, read once; none when the store cannot be
-/// read.
-async fn roster(room: &matrix_sdk::Room) -> Option<Roster> {
-    call_members::call_state(room).await.ok().map(Roster::new)
+impl Active {
+    /// The room's call as it is known, read once; none when the store cannot
+    /// be read.
+    async fn roster(&self, room: &matrix_sdk::Room) -> Option<Roster> {
+        let state = call_members::call_state(room, &self.members_told).await;
+        state.ok().map(Roster::new)
+    }
 }
 
 /// Grants Element Call what it asks for within a fixed list: of state, only

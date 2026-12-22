@@ -50,10 +50,7 @@ use matrix_sdk::{
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{
-    Active, matching,
-    walks::{Walk, page_config},
-};
+use super::{Active, matching, walks::page_config};
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -219,23 +216,42 @@ impl Active {
         // again, the other tab of it, another window.
         // A page at a time, and the next only after a pause as long as the
         // last took, of at least `SCAN_PAUSE`: a slow homeserver is asked
-        // less often by itself.
+        // less often by itself. A page that failed ends the scan: the next is
+        // the user's, who does not wait for it.
         let lock = scan_lock(&self.user_id, room.room_id());
         let mut next = lock.lock().await;
         if let Some(at) = *next {
             sleep(at.saturating_duration_since(Instant::now())).await;
         }
-        let mut options = MessagesOptions::backward();
-        options.from = params.from.clone();
-        options.limit = params.limit.clamp(1, PAGE_LIMIT).into();
-        options.request_config = Some(page_config(&self.client));
-        let walk = Walk::of_history(&self.user_id, room.room_id()).await;
-        let asked = Instant::now();
-        let messages = room.messages(options).await;
-        let now = Instant::now();
-        *next = Some(now + now.saturating_duration_since(asked).max(SCAN_PAUSE));
-        let messages = messages.context("loading the room's history")?;
-        walk.finish();
+        let mut resends = crate::error::RESENDS.iter();
+        let messages = loop {
+            let mut options = MessagesOptions::backward();
+            options.from = params.from.clone();
+            options.limit = params.limit.clamp(1, PAGE_LIMIT).into();
+            options.request_config = Some(page_config(&self.client));
+            let asked = Instant::now();
+            let messages = room.messages(options).await;
+            let now = Instant::now();
+            let took = match &messages {
+                Ok(_) => now.saturating_duration_since(asked),
+                Err(_) => Duration::ZERO,
+            };
+            *next = Some(now + took.max(SCAN_PAUSE));
+            match messages {
+                // The connection dropped before the homeserver's answer: one
+                // of the many pages of a scan does not end it.
+                Err(error) if crate::error::dropped_sdk(&error) => match resends.next() {
+                    Some(pause) => {
+                        let ran = now.saturating_duration_since(asked);
+                        sleep(crate::error::resend_pause(*pause, ran)).await;
+                    }
+                    None => break Err(error),
+                },
+                messages => break messages,
+            }
+        }
+        .context("loading the room's history")?;
+        drop(next);
         let names = self.mention_names(&room, params.names).await;
         // The whole page may be the first to say what was redacted, past
         // `until` too.

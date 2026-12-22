@@ -32,7 +32,7 @@ const waitReasonText = (reason: SendWaitReason): string | undefined => {
     case 'refused':
       return 'your homeserver is busy or limiting requests';
     case 'noAnswer':
-      return `your homeserver did not answer within ${reason.seconds} seconds`;
+      return 'your homeserver did not answer in time';
     case 'noConnection':
       return 'no connection to your homeserver';
     case 'status':
@@ -95,7 +95,9 @@ export const sendingText = (
   }
 ): string | undefined => {
   if (state.t === 'pending' && state.progress) return undefined;
-  if (late) return notSentYetText(state, zone);
+  // One in front of it already says that it failed: no try of Dirac's ends this.
+  const blocked = state.t === 'waiting' && state.reason.t === 'earlier' && !uploading;
+  if (late || blocked) return notSentYetText(state, zone);
   if (uploading) return undefined;
   return shown || state.t !== 'pending' ? 'Sending…' : undefined;
 };
@@ -118,6 +120,6 @@ export const failedText = (reason: SendFailure, remove: 'delete' | 'cancel' = 'd
     case 'refused':
       return `Failed to send: your homeserver refused it with error ${reason.code}. Retry or ${remove} it`;
     default:
-      return `Failed to send: something went wrong on this device. Retry or ${remove} it`;
+      return `Failed to send: the reason is not known. Retry or ${remove} it`;
   }
 };

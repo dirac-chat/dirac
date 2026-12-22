@@ -547,13 +547,22 @@ export type DismissRetired = { done: Array<RetiredSignIn>, };
 export type DismissSessionsLeft = { told: Array<SessionLeft>, };
 
 /**
- * Something queued that shows no message of its own, refused for good.
+ * Something queued that shows no message of its own and is not sent any more.
  */
 export type DroppedSend = {
 /**
- * Another number for each.
+ * Greater than that of any before it, of an earlier run too.
  */
-id: number, what: DroppedSendKind, };
+id: number, what: DroppedSendKind, roomId: string,
+/**
+ * What was reacted to, to be deleted, or the poll.
+ */
+eventId?: string,
+/**
+ * The homeserver did not refuse it, but it did not get through for as
+ * long as Dirac tries.
+ */
+gaveUp?: boolean, };
 
 export type DroppedSendKind = "reaction" | "deletion" | "vote" | "pollEnd";
 
@@ -2970,7 +2979,7 @@ error: string, } | { "t": "sent" };
 /**
  * Why a message is not sent yet, while Dirac goes on by itself.
  */
-export type SendWaitReason = { "t": "refused" } | { "t": "noAnswer", seconds: number, } | { "t": "noConnection" } | { "t": "status", code: number, } | { "t": "storage" } | { "t": "encryptionCheck" } | { "t": "encryption" } | { "t": "earlier" } | { "t": "unknown" };
+export type SendWaitReason = { "t": "refused" } | { "t": "noAnswer" } | { "t": "noConnection" } | { "t": "status", code: number, } | { "t": "storage" } | { "t": "encryptionCheck" } | { "t": "encryption" } | { "t": "earlier" } | { "t": "unknown" };
 
 export type Sent = {
 /**
@@ -3093,11 +3102,10 @@ identityDamaged: boolean,
  */
 identityMissing: boolean,
 /**
- * The last reaction, deletion or vote the homeserver refused for good
- * in this run: it was taken out of the queue, so that what was queued
- * after it goes out, and the user is told.
+ * The last reactions, deletions and votes this run gave up on, oldest
+ * first: each was taken out of the queue, and the user is told once.
  */
-dropped?: DroppedSend, };
+dropped?: Array<DroppedSend>, };
 
 /**
  * A removed account whose session the homeserver was not told had ended,

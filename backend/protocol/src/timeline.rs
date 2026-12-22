@@ -195,8 +195,8 @@ pub enum SendWaitReason {
     /// The homeserver, or a proxy in front of it, refused requests for a
     /// while (429 or 503): it limits the rate, or is busy.
     Refused,
-    /// The homeserver did not answer within `seconds`.
-    NoAnswer { seconds: u32 },
+    /// The homeserver did not answer in time.
+    NoAnswer,
     /// The homeserver could not be reached.
     NoConnection,
     /// The homeserver answered with this HTTP status.

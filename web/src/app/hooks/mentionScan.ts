@@ -47,6 +47,11 @@ export type MentionScan = {
    * looked through while someone was blocked lacks their mentions.
    */
   blocked?: string;
+  /**
+   * A look through the range again that has not reached its end yet, and the
+   * people blocked while it went: the next goes on from there.
+   */
+  again?: { scan: MentionScan; blocked?: string };
 };
 
 const byNewest = (a: FoundMention, b: FoundMention): number => {
@@ -289,6 +294,50 @@ export const runScan = async (
   return { hasMore: scan.healToken !== undefined || scan.tailToken !== undefined, moved };
 };
 
+export type CoverOptions = {
+  /** The people blocked from mentioning now (`blockedStamp`). */
+  blocked?: string;
+  /** Events to ask for in each round, and rounds at most in one go. */
+  budget: number;
+  rounds: number;
+  active: () => boolean;
+};
+
+/**
+ * Looks through the range of `scan` again, from where the last look at it got
+ * to. Whether it got to its end; otherwise `scan.again` keeps the place.
+ */
+export const coverRange = async (
+  scan: MentionScan,
+  fetchPage: FetchMentions,
+  { blocked, budget, rounds, active }: CoverOptions
+): Promise<{ again: MentionScan; covered: boolean }> => {
+  // One that went while someone was blocked who is not now lacks theirs too.
+  const kept =
+    scan.again && !(blocked !== undefined && unblockedSince(scan.again.blocked, blocked))
+      ? scan.again
+      : undefined;
+  const again: MentionScan = { ...(kept?.scan ?? emptyScan()), changedIds: undefined };
+  // Kept from the start: a page that fails costs only itself.
+  // eslint-disable-next-line no-param-reassign
+  scan.again = { scan: again, blocked: blockedUnion(kept?.blocked, blocked) };
+  let covered = false;
+  for (let round = 0; round < rounds && !covered; round += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const { hasMore, moved } = await runScan(again, fetchPage, { budget, extend: true, active });
+    covered =
+      !hasMore ||
+      (scan.tailToken !== undefined &&
+        again.oldestScannedTs !== undefined &&
+        scan.oldestScannedTs !== undefined &&
+        again.oldestScannedTs <= scan.oldestScannedTs);
+    if (!moved || !active()) break;
+  }
+  // eslint-disable-next-line no-param-reassign
+  if (covered) scan.again = undefined;
+  return { again, covered };
+};
+
 /**
  * Runs one call at a time: a call while one runs gets that one's result,
  * when it comes, instead of starting another or returning at once.
@@ -323,8 +372,6 @@ export type AutoScanOptions = {
   largest: number;
   /** A batch slower than this halves the next. */
   slowMs: number;
-  /** Stops after asking for this many events in all; the user can go on from there. */
-  most?: number;
   now?: () => number;
 };
 
@@ -336,15 +383,13 @@ export type AutoScanOptions = {
 export const scanUntilFound = async (
   step: (batch: number) => Promise<ScanStep>,
   active: () => boolean,
-  { smallest, largest, slowMs, most = Infinity, now = Date.now }: AutoScanOptions
+  { smallest, largest, slowMs, now = Date.now }: AutoScanOptions
 ): Promise<void> => {
   let batch = smallest;
-  let asked = 0;
-  while (active() && asked < most) {
+  while (active()) {
     const startedAt = now();
     // eslint-disable-next-line no-await-in-loop
     const result = await step(batch);
-    asked += batch;
     if (result.found || !result.hasMore || !result.moved) return;
     batch =
       now() - startedAt > slowMs

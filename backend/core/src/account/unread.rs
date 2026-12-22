@@ -1851,6 +1851,14 @@ impl Active {
                 Err(RecvError::Closed) => None,
             }
         });
+        // A member the timeline told of: who is in the room's call.
+        let told = stream::unfold(self.members_told.subscribe(), |mut rx| async move {
+            match rx.recv().await {
+                Ok(room_id) => Some((Touch::Room(room_id), rx)),
+                Err(RecvError::Lagged(_)) => Some((Touch::All, rx)),
+                Err(RecvError::Closed) => None,
+            }
+        });
         let mut rules_rx = self.unread_rules.subscribe();
         rules_rx.mark_unchanged();
         let rules = stream::unfold(rules_rx, |mut rx| async move {
@@ -1868,6 +1876,7 @@ impl Active {
             boxed(notable),
             boxed(events),
             boxed(counted),
+            boxed(told),
             boxed(rules),
             boxed(renamed),
         ];

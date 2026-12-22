@@ -39,6 +39,7 @@ mod ledger;
 mod loopback;
 mod matching;
 mod media;
+mod members_told;
 mod membership;
 mod mentions;
 mod notifications;
@@ -135,7 +136,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::{
-    conn::{Asker, Beat, Connection, Emitter, to_json, watched},
+    conn::{Asker, Beat, Connection, Emitter, awake, to_json, watched},
     error::Result,
     host::Host,
 };
@@ -351,7 +352,7 @@ pub(crate) struct Active {
     /// See `Session::identity_missing`.
     pub identity_missing: SharedObservable<bool>,
     /// See `Session::dropped`.
-    pub dropped: SharedObservable<Option<dirac_protocol::session::DroppedSend>>,
+    pub dropped: SharedObservable<Vec<dirac_protocol::session::DroppedSend>>,
     /// The last complete answer of the homeserver about the account's own
     /// keys, from any of this backend's key queries, and the ticket of the
     /// query it answered: an answer that contradicts this device's own keys
@@ -454,6 +455,8 @@ pub(crate) struct Active {
     pub opening: Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
     /// The fetches of rooms' whole member lists, see `Active::fetch_members`.
     pub member_fetches: room::MemberFetches,
+    /// What the timelines told of members the stored lists lack.
+    pub members_told: Arc<members_told::MembersTold>,
     /// When the user last wrote or sent, in milliseconds since the epoch,
     /// see `Active::note_foreground`.
     pub foreground: Mutex<u64>,
@@ -1293,11 +1296,12 @@ impl AccountBackend {
                 let result = futures_util::future::Abortable::new(
                     Box::pin(async {
                         // Never given up for silence: an upload gets on by
-                        // its progress, which its request does not wake.
+                        // its progress, which its request does not wake, and
+                        // may wait out a rate limit first.
                         watched(
                             beat.clone(),
                             None,
-                            inner.upload(&conn, &key, request, attempt, &beat, &bound),
+                            awake(inner.upload(&conn, &key, request, attempt, &beat, &bound)),
                         )
                         .await
                         .unwrap_or_else(|| Err(BackendError::internal("the upload was given up")))
@@ -2229,7 +2233,7 @@ impl Inner {
                 self.bound(bound).await?.cancel(p).await?
             )),
             Request::TimelineMarkRead(p) => op!(reply::<TimelineMarkRead>(
-                self.bound(bound).await?.mark_read(p).await?
+                awake(self.bound(bound).await?.mark_read(p)).await?
             )),
             Request::EventDecryptionInfo(p) => op!(reply::<EventDecryptionInfo>(
                 self.bound(bound).await?.event_decryption_info(p).await?
@@ -2315,10 +2319,10 @@ impl Inner {
                 self.bound(bound).await?.event_at(p).await?
             )),
             Request::RoomMarkRead(p) => op!(reply::<RoomMarkRead>(
-                self.bound(bound).await?.mark_room_read(p).await?
+                awake(self.bound(bound).await?.mark_room_read(p)).await?
             )),
             Request::RoomsMarkRead(p) => op!(reply::<RoomsMarkRead>(
-                self.bound(bound).await?.mark_rooms_read(p).await
+                awake(self.bound(bound).await?.mark_rooms_read(p)).await
             )),
             Request::RoomWarm(p) => op!(reply::<RoomWarm>(self.bound(bound).await?.warm(p).await?)),
             Request::RoomMentions(p) => op!(reply::<RoomMentions>(

@@ -1,9 +1,10 @@
+import React, { useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import { useSetAtom } from 'jotai';
 import { sessionsKeptBy } from '../../host/ways';
-import React, { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { TopBanner } from '../../components/TopBanner';
 import { ReadFailuresContext } from '../../features/room/NoticeToasts';
-import { useAccount, useReplica, useStreamValue } from '../../../backend/hooks';
-import { DroppedSendKind, Session } from '../../../backend/protocol.gen';
+import { useAccount, useReplica, useSignIn, useStreamValue } from '../../../backend/hooks';
+import { Session } from '../../../backend/protocol.gen';
 import { unreachableText } from './unreachable';
 import { useReturnsFromAway } from '../../hooks/useReturnsFromAway';
 import { useServerLost } from '../../state/serverConnection';
@@ -11,6 +12,7 @@ import { onPageStorageWriteProblem, pageStorageWriteProblem } from '../../../bac
 import { bridgeFault, onBridgeFault } from '../../../backend/bridgeHealth';
 import { carryOverAndRestart } from '../../state/updateCarry';
 import { isAndroid } from '../../utils/user-agent';
+import { droppedHereAtom, droppedText, untold } from '../../utils/droppedSends';
 
 /**
  * How long the connection must have been lost before the banner says so. The
@@ -162,23 +164,33 @@ export function SyncStatus() {
   return silent.length > 0 ? notLoaded : null;
 }
 
-const DROPPED: Record<DroppedSendKind, string> = {
-  reaction: 'Your homeserver refused a reaction, so it was not sent.',
-  deletion: 'Your homeserver refused to delete a message, so it was not deleted.',
-  vote: 'Your homeserver refused a vote in a poll, so it was not counted.',
-  pollEnd: 'Your homeserver refused to end a poll, so it goes on.',
-};
+/** Whether the message is on the screen, to say under it what was dropped. */
+const isOnScreen = (eventId: string): boolean =>
+  [...document.querySelectorAll(`[data-message-id="${CSS.escape(eventId)}"]`)].some((row) => {
+    const { top, bottom, height } = row.getBoundingClientRect();
+    return height > 0 && bottom > 0 && top < window.innerHeight;
+  });
 
-/** Says that a reaction, a deletion or a vote was refused for good and dropped. */
+/**
+ * Says once that a reaction, a deletion or a vote was dropped: under the
+ * message it was for, or in a notice if that is not on the screen.
+ */
 export function DroppedSendNotice() {
-  const dropped = useStreamValue('session', {}, useAccount())?.dropped;
+  const account = useAccount();
+  const signIn = useSignIn();
+  const dropped = useStreamValue('session', {}, account)?.dropped;
   const report = useContext(ReadFailuresContext);
-  // What was dropped before this opened was told already.
-  const told = useRef(dropped?.id);
+  const setHere = useSetAtom(droppedHereAtom);
   useEffect(() => {
-    if (!dropped || told.current === dropped.id) return;
-    told.current = dropped.id;
-    report('dropped-send', { message: DROPPED[dropped.what] });
-  }, [dropped, report]);
+    const own = signIn ?? account;
+    const fresh = untold(own, dropped ?? []);
+    const here = fresh.filter(({ eventId }) => eventId && isOnScreen(eventId));
+    if (here.length > 0) {
+      setHere((shown) => [...shown, ...here.map((send) => ({ ...send, signIn: own }))]);
+    }
+    fresh
+      .filter((send) => !here.includes(send))
+      .forEach((send) => report(`dropped-${send.what}`, { message: droppedText(send, false) }));
+  }, [account, signIn, dropped, report, setHere]);
   return null;
 }

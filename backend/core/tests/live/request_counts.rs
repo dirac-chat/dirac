@@ -12,8 +12,8 @@ use std::{
 };
 
 use super::{
-    CreateRoomParams, Empty, TypingParams, Ui, Verdict, data_dir, json, live, live_timeline, login,
-    messages, p, start, tokio,
+    CreateRoomParams, Direction, Empty, Focus, PaginateParams, RoomParams, TypingParams, Ui,
+    Verdict, data_dir, json, live, live_timeline, login, messages, p, start, tokio,
 };
 use crate::{
     stall::{ONE, STALL_ACCOUNTS},
@@ -410,4 +410,140 @@ async fn a_homeserver_in_trouble_gets_fewer_requests() {
     open.hears("written after the refusals", Duration::from_secs(90))
         .await;
     open.close().await;
+}
+
+/// Opens the room as the page does (its details, timeline, members and the
+/// presence of who is in it), and closes it after a while: what it asked the
+/// homeserver, long polls left out.
+async fn opens(ui: &mut Ui, proxy: &Proxy, account: &str, room_id: &str, what: &str) -> Asked {
+    let from = std::time::Instant::now();
+    let room = RoomParams {
+        room_id: room_id.to_owned(),
+    };
+    let details = ui
+        .subscribe::<p::RoomStream>(Some(account), room.clone())
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(account), live_timeline(room_id))
+        .await;
+    let members = ui.subscribe::<p::Members>(Some(account), room).await;
+    let presence = ui
+        .subscribe::<p::PresenceStream>(
+            Some(account),
+            p::presence::PresenceParams {
+                room_id: Some(room_id.to_owned()),
+                users: vec![],
+            },
+        )
+        .await;
+    ui.request::<p::TimelinePaginate>(
+        Some(account),
+        PaginateParams {
+            room_id: room_id.to_owned(),
+            focus: Focus::Live,
+            show_hidden: false,
+            dir: Direction::Back,
+            count: 80,
+        },
+    )
+    .await;
+    ui.wait(details, "the whole member list", |r| {
+        (r.value["membersLoaded"] == true).then_some(())
+    })
+    .await;
+    ui.pump_for(Duration::from_secs(12)).await;
+    assert!(messages(&ui.replica(timeline).list).len() >= 80, "{what}");
+    for stream in [details, timeline, members, presence] {
+        ui.unsubscribe(stream);
+    }
+    let mut asked = BTreeMap::new();
+    for (at, line) in proxy.lines("") {
+        if at >= from && !line.contains("_msc3575/sync") {
+            *asked.entry(endpoint(&line)).or_default() += 1;
+        }
+    }
+    eprintln!(
+        "MEASURE opening a room, {what}: {} {asked:#?}",
+        total(&asked)
+    );
+    asked
+}
+
+type Asked = BTreeMap<String, usize>;
+
+/// What a room's opening asks for is kept: its history and its member list
+/// are not asked for again when it is opened again, and its history not
+/// after a restart either.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_opened_again_asks_for_nothing_it_has() {
+    let _one = ONE.lock().await;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let writer = super::sdk_client(&homeserver, &accounts[STALL_ACCOUNTS.start]).await;
+    let proxy = Proxy::start(&homeserver, |_: &Seen<'_>| Verdict::Forward).await;
+    let dir = data_dir("requests-opening");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let reader = login(&mut ui, &proxy.url, &accounts[STALL_ACCOUNTS.start + 1]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&reader),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Opened again",
+                    "invite": [writer.user_id().unwrap()],
+                    "preset": "private_chat",
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let room = matrix_sdk::ruma::RoomId::parse(&room_id).unwrap();
+    writer
+        .join_room_by_id(&room)
+        .await
+        .expect("the writer joins");
+    super::joined_in_list(&mut ui, &reader, &room_id).await;
+    // Another run of the app, which did not see what is written now.
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let written = writer.get_room(&room).expect("the writer's room");
+    for n in 0..200 {
+        written
+            .send(
+                matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_plain(
+                    format!("line {n}"),
+                ),
+            )
+            .await
+            .expect("the message");
+    }
+
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    super::joined_in_list(&mut ui, &reader, &room_id).await;
+    ui.pump_for(Duration::from_secs(20)).await;
+    let first = opens(&mut ui, &proxy, &reader, &room_id, "the first time").await;
+    assert!(of(&first, "/members") <= 1, "{first:#?}");
+    let second = opens(&mut ui, &proxy, &reader, &room_id, "again").await;
+    for kept in ["/members", "/messages", "/state", "/context", "/event/"] {
+        assert_eq!(of(&second, kept), 0, "{kept}: {second:#?}");
+    }
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    super::joined_in_list(&mut ui, &reader, &room_id).await;
+    ui.pump_for(Duration::from_secs(20)).await;
+    let later = opens(&mut ui, &proxy, &reader, &room_id, "after a restart").await;
+    assert!(of(&later, "/members") <= 1, "{later:#?}");
+    assert_eq!(of(&later, "/messages"), 0, "{later:#?}");
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

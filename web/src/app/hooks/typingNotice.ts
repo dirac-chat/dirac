@@ -1,10 +1,8 @@
 /**
- * How often a typing notice is renewed while the user types. The backend
- * sends a renewal only when the last one is more than 3 seconds old, and each
- * one keeps the user shown as typing for 4 seconds (matrix-sdk's
- * `TYPING_NOTICE_RESEND_TIMEOUT` and `TYPING_NOTICE_TIMEOUT`); 3.5 seconds
- * passes the first and arrives before the second runs out. v1.9.3 announced
- * 5 seconds and renewed after 5.
+ * How often a typing notice is renewed while the user types: sooner than the
+ * 5 seconds after which the backend ends one that is not. The backend sends
+ * on only the renewals the homeserver needs
+ * (`backend/core/src/account/typing.rs`).
  */
 export const TYPING_RENEW_MS = 3500;
 

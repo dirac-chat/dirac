@@ -40,7 +40,8 @@ use matrix_sdk::{
 };
 use serde_json::Value;
 
-use super::membership::MEMBERSHIP;
+use super::{members_told::MembersTold, membership::MEMBERSHIP};
+use crate::util::raw_value;
 
 /// How much later than the homeserver received it a membership may say it
 /// was made: clocks differ.
@@ -324,8 +325,14 @@ impl CallState {
 }
 
 /// Of the senders of `events`, the member event of each joined to the room
-/// as stored; `Err` when the store cannot be read.
-async fn joined(room: &Room, events: &[Value]) -> Result<HashMap<String, Value>, String> {
+/// as stored, or as the timeline told since (`MembersTold`): one who was
+/// removed there gets no more of the call's keys. `Err` when the store cannot
+/// be read.
+async fn joined(
+    room: &Room,
+    told: &MembersTold,
+    events: &[Value],
+) -> Result<HashMap<String, Value>, String> {
     let senders: BTreeSet<String> = events
         .iter()
         .filter_map(|event| event.get("sender").and_then(Value::as_str))
@@ -337,10 +344,12 @@ async fn joined(room: &Room, events: &[Value]) -> Result<HashMap<String, Value>,
             .get_state_event(StateEventType::RoomMember, &sender)
             .await
             .map_err(|error| format!("the room's members could not be read: {error}"))?;
-        let Some(RawAnySyncOrStrippedState::Sync(raw)) = found else {
-            continue;
+        let stored = match found {
+            Some(RawAnySyncOrStrippedState::Sync(raw)) => raw_value(&raw),
+            _ => None,
         };
-        let Ok(member) = serde_json::from_str::<Value>(raw.json().get()) else {
+        let now = told.events(room.room_id(), stored.into_iter().collect(), Some(&sender));
+        let Some(member) = now.into_iter().next() else {
             continue;
         };
         if member
@@ -356,7 +365,7 @@ async fn joined(room: &Room, events: &[Value]) -> Result<HashMap<String, Value>,
 
 /// The room's call memberships as stored; `Err` when the store cannot be
 /// read, which is never taken for a call without them.
-pub(crate) async fn call_state(room: &Room) -> Result<CallState, String> {
+pub(crate) async fn call_state(room: &Room, told: &MembersTold) -> Result<CallState, String> {
     let events: Vec<Value> = room
         .get_state_events(StateEventType::from(MEMBERSHIP))
         .await
@@ -367,7 +376,7 @@ pub(crate) async fn call_state(room: &Room) -> Result<CallState, String> {
             RawAnySyncOrStrippedState::Stripped(_) => None,
         })
         .collect();
-    let members = joined(room, &events).await?;
+    let members = joined(room, told, &events).await?;
     Ok(CallState {
         events,
         joined: members.keys().cloned().collect(),
@@ -377,8 +386,8 @@ pub(crate) async fn call_state(room: &Room) -> Result<CallState, String> {
 
 /// The devices in a room's call, as the stored state has them; `Err` when
 /// the store cannot be read.
-pub(crate) async fn devices_in(room: &Room) -> Result<Vec<CallDevice>, String> {
-    Ok(call_state(room).await?.devices())
+pub(crate) async fn devices_in(room: &Room, told: &MembersTold) -> Result<Vec<CallDevice>, String> {
+    Ok(call_state(room, told).await?.devices())
 }
 
 /// The event that holds each state key of the room's call memberships now,

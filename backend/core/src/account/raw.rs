@@ -407,8 +407,8 @@ impl Active {
         let _ = (sends_body, length);
 
         // The homeserver's rate limit gate, shared with every request of the
-        // SDK's (`matrix_sdk::wait_for_homeserver`).
-        matrix_sdk::wait_for_homeserver(&verb, &homeserver).await;
+        // SDK's.
+        let sent = http.admitted(&verb, &homeserver).await;
         let response = request
             .send()
             .await
@@ -422,11 +422,12 @@ impl Active {
             .bytes()
             .await
             .map_err(|e| crate::error::from_reqwest(&e))?;
-        matrix_sdk::homeserver_answered(
+        http.answered(
             &homeserver,
+            sent,
             status.as_u16(),
+            retry_after.as_deref(),
             &bytes,
-            crate::util::asked_wait(retry_after.as_deref(), &bytes),
         );
         let body: Value = if bytes.is_empty() {
             Value::Null

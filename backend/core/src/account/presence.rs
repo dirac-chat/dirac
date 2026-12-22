@@ -1327,8 +1327,8 @@ async fn client_request_as(
     .bearer_auth(token);
     let send = async {
         // The homeserver's rate limit gate, shared with every request of the
-        // SDK's (`matrix_sdk::wait_for_homeserver`).
-        matrix_sdk::wait_for_homeserver(&verb, &gated).await;
+        // SDK's.
+        let sent = http.admitted(&verb, &gated).await;
         let response = request
             .send()
             .await
@@ -1342,12 +1342,7 @@ async fn client_request_as(
             .bytes()
             .await
             .map_err(|e| crate::error::from_reqwest(&e))?;
-        matrix_sdk::homeserver_answered(
-            &gated,
-            status,
-            &bytes,
-            crate::util::asked_wait(retry_after.as_deref(), &bytes),
-        );
+        http.answered(&gated, sent, status, retry_after.as_deref(), &bytes);
         if (200..300).contains(&status) {
             Ok(bytes.to_vec())
         } else {
@@ -1372,7 +1367,7 @@ async fn client_request_as(
 /// has it.
 fn error_answer(status: u16, retry_after: Option<&[u8]>, body: &[u8]) -> BackendError {
     let json: serde_json::Value = crate::util::from_json_slice(body).unwrap_or_default();
-    let retry_after_ms = crate::util::asked_wait(retry_after, body)
+    let retry_after_ms = matrix_sdk::asked_wait(retry_after, body)
         .map(|delay| delay.as_millis().min(u128::from(u32::MAX)) as u32);
     BackendError {
         code: dirac_protocol::ErrorCode::Matrix,
@@ -2011,7 +2006,7 @@ impl Active {
 
         let members = match &room {
             // Asked for by the member list the user has open.
-            Some(room) => self.sync_roster(room, MembersFor::Opened).await,
+            Some(room) => self.sync_roster(room, MembersFor::Lacking).await,
             None => Vec::new(),
         };
         let mut wanted: HashSet<OwnedUserId> = shown.iter().chain(&members).cloned().collect();

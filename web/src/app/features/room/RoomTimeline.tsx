@@ -95,6 +95,7 @@ import {
   RoomSummary,
   ThreadSummary,
   TimelineItem,
+  UserRef,
 } from '../../../backend/protocol.gen';
 import {
   useAccount,
@@ -109,7 +110,7 @@ import { LoadFailure, loadFailure, loadWaiting, MOST_TIMER_MS } from './timeline
 import { OwnPermissions } from '../../hooks/useRoomDetails';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
-import { memberName, useMemberLookup } from '../../hooks/useMembers';
+import { senderNameOf, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
 import { useMessageParsing } from './useMessageParsing';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
@@ -136,8 +137,8 @@ import {
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
-import { changePins } from '../../utils/changePins';
-import { retryQuietly, wasCancelled } from '../../utils/quietRetry';
+import { changePins, pinsSynced } from '../../utils/changePins';
+import { wasCancelled } from '../../utils/quietRetry';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
 import { useTimelineImageViewer } from './timelineImageViewer';
 import { CompactedImageGroup } from './message/CompactedImageGroup';
@@ -232,7 +233,7 @@ const JUMP_HIGHLIGHT_MS = 2000;
 type ThreadSummaryChipProps = {
   eventId: string;
   summary: ThreadSummary;
-  nameOf: (userId: string) => string;
+  nameOf: (userId: string, profile?: UserRef) => string;
   onOpen: (eventId: string) => void;
 };
 /**
@@ -315,7 +316,7 @@ function ThreadSummaryChip({ eventId, summary, nameOf, onOpen }: ThreadSummaryCh
       </Text>
       {latest && preview && (
         <Text size="T200" priority="300" truncate>
-          {`${latest.senderProfile?.displayName || nameOf(latest.sender)}: ${preview}`}
+          {`${nameOf(latest.sender, latest.senderProfile)}: ${preview}`}
         </Text>
       )}
     </Chip>
@@ -348,7 +349,7 @@ type TimelineRowContext = {
   senderLook: (userId: string) => SenderLook;
   hour24Clock: boolean;
   dateFormatString: string;
-  nameOf: (userId: string) => string;
+  nameOf: (userId: string, profile?: UserRef) => string;
   parseState: (event: StateEventLike) => ReturnType<ReturnType<typeof makeStateEventParser>>;
   onUserClick: MouseEventHandler<HTMLButtonElement>;
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
@@ -699,7 +700,7 @@ function TimelineRowInner({
   hiddenContentVisible,
   ctx,
 }: TimelineRowProps) {
-  const senderName = item.senderProfile?.displayName || ctx.nameOf(item.sender);
+  const senderName = ctx.nameOf(item.sender, item.senderProfile);
   const canDelete = ctx.canRedact || (ctx.canDeleteOwn && item.isOwn);
 
   if (images) {
@@ -1403,7 +1404,10 @@ export function RoomTimeline({
 
   // ---- names and links inside messages
 
-  const nameOf = useCallback((userId: string) => memberName(memberOf(userId), userId), [memberOf]);
+  const nameOf = useCallback(
+    (userId: string, profile?: UserRef) => senderNameOf(memberOf(userId), profile, userId),
+    [memberOf]
+  );
   const { linkifyOpts, htmlReactParserOptions } = useMessageParsing(roomId, memberOf);
 
   // ---- scrolling
@@ -2848,9 +2852,8 @@ export function RoomTimeline({
     const offer = unreadTargetRef.current;
     const acted = { line: visit.divider };
     const mark = () => {
-      const answer = retryQuietly(() =>
-        command('timeline.markRead', { ...params, private: hideActivity })
-      );
+      // Not asked again by itself (see `useMarkAsRead`).
+      const answer = command('timeline.markRead', { ...params, private: hideActivity });
       diagnostics.read('asked', roomId, newestKind(), () => unreadRef.current, answer);
       answer
         .then(() => {
@@ -3062,16 +3065,17 @@ export function RoomTimeline({
 
   const pinnedIds = details.pinnedEventIds;
   const pinned = useMemo(() => new Set(pinnedIds), [pinnedIds]);
+  useEffect(() => pinsSynced(account, roomId, pinnedIds), [account, roomId, pinnedIds]);
   const handlePinToggle = useCallback(
     (targetId: string) => {
       const pin = !pinnedIds.includes(targetId);
-      changePins(command, roomId, targetId, pin, pinnedIds).catch((error) => {
+      changePins(command, account, roomId, targetId, pin, pinnedIds).catch((error) => {
         console.error('[RoomTimeline] Failed to change the pinned messages:', error);
         if (wasCancelled(error)) return;
         pushNotice(pin ? 'Could not pin the message.' : 'Could not unpin the message.', 'error');
       });
     },
-    [command, roomId, pinnedIds, pushNotice]
+    [command, account, roomId, pinnedIds, pushNotice]
   );
 
   // The message being edited comes into view, its rows mounted first if the

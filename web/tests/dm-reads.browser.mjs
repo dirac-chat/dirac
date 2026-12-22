@@ -172,12 +172,14 @@ try {
     { what: 'three 429s in a row', answers: [limited, limitedBare, limited] },
     { what: 'two 502s in a row', answers: [failed, failed] },
     { what: 'answers held for 8 s', held: 8_000 },
-    { what: 'a read lost on its way', gone: 1, within: 8_000 },
-    { what: 'two reads lost on their way', gone: 2, within: 13_000 },
+    // A request without an answer may still be at work: it is sent once more
+    // after 20 s, and anew only once both have timed out, after 30 s each.
+    { what: 'a read lost on its way', gone: 1, after: 18_000, within: 26_000 },
+    { what: 'two reads lost on their way', gone: 2, after: 48_000, within: 65_000 },
   ];
   for (let index = 0; index < troubles.length; index += 1) {
     /* eslint-disable no-await-in-loop */
-    const { what, answers = [], held = 0, gone = 0, within = 45_000 } = troubles[index];
+    const { what, answers = [], held = 0, gone = 0, after = 0, within = 45_000 } = troubles[index];
     faulty = [...answers];
     slowness = held;
     lost = gone;
@@ -187,10 +189,10 @@ try {
     const newest = await write();
     const started = performance.now();
     const seen = await view.readOf(newest, { timeout: within });
-    console.log(
-      `${what}: ${seen ? `read after ${Math.round(performance.now() - started)} ms` : 'never read'}`
-    );
+    const took = Math.round(performance.now() - started);
+    console.log(`${what}: ${seen ? `read after ${took} ms` : 'never read'}`);
     if (!seen) faults.push(`${what}: the open chat was not read`);
+    else if (took < after) faults.push(`${what}: sent again after only ${took} ms`);
     await badge
       .waitFor({ state: 'detached', timeout: 15_000 })
       .catch(() => faults.push(`${what}: the open chat stays unread`));
@@ -213,16 +215,19 @@ try {
   await leave();
   for (let index = 0; index < troubles.length; index += 1) {
     /* eslint-disable no-await-in-loop */
-    const { what, answers = [], held = 0, gone = 0, within = 45_000 } = troubles[index];
+    const { what, answers = [], held = 0, gone = 0, after = 0, within = 45_000 } = troubles[index];
     const newest = await write();
     await badge.waitFor(patience);
     faulty = [...answers];
     slowness = held;
     lost = gone;
     await markRead();
+    const started = performance.now();
     const seen = await view.readOf(newest, { timeout: within });
-    console.log(`Mark as Read, ${what}: ${seen ? 'read' : 'never read'}`);
+    const took = Math.round(performance.now() - started);
+    console.log(`Mark as Read, ${what}: ${seen ? `read after ${took} ms` : 'never read'}`);
     if (!seen) faults.push(`Mark as Read, ${what}: the chat was not read`);
+    else if (took < after) faults.push(`Mark as Read, ${what}: sent again after only ${took} ms`);
     await page.mouse.move(4, 4);
     await badge
       .waitFor({ state: 'detached', timeout: 15_000 })

@@ -10,7 +10,7 @@ import {
 } from '../../plugins/react-custom-html-parser';
 import { ReplyLayout, ThreadIndicator } from './Reply';
 import { EventBody, InReplyTo } from '../../../backend/protocol.gen';
-import { memberName, useMember } from '../../hooks/useMembers';
+import { senderNameOf, useMember } from '../../hooks/useMembers';
 import { useNameColor } from '../../hooks/useNameColor';
 import type { NameLook } from '../../utils/nameColorRule';
 import { namePictureUrl } from '../../utils/nameHue';
@@ -120,7 +120,7 @@ export const EmbeddedReply = as<'div', EmbeddedReplyProps>(
           username={
             sender && (
               <Text size="T300" truncate>
-                <b>{memberName(event?.senderProfile ?? member, sender)}</b>
+                <b>{senderNameOf(member, event?.senderProfile, sender)}</b>
               </Text>
             )
           }

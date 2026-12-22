@@ -1,8 +1,10 @@
 //! Reads of a room's history, or of the homeserver's record of
-//! notifications, that go page by page: one at a time for each room, and
-//! after one that failed or was given up, none for at least as long as it
-//! had run. A homeserver goes on with a request nobody waits for any more,
-//! so asking again at once would have it do the same work twice at a time.
+//! notifications, that the app makes by itself, page by page: one of a kind
+//! at a time for each room, and after one that failed or was given up, none
+//! for at least as long as its last page had run. A homeserver goes on with a
+//! request nobody waits for any more, so asking again at once would have it do
+//! the same work twice at a time. What the user asks for (an earlier page, a
+//! jump, a look for mentions) waits for none of them.
 
 use std::{
     collections::HashMap,
@@ -23,8 +25,11 @@ const REFUSAL_PATIENCE: Duration = Duration::from_secs(20);
 /// What is read page by page.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Read {
-    /// A room's history (`/messages`).
+    /// A room's history (`/messages`), for what notifies.
     History(OwnedRoomId),
+    /// A room's history around a read position, to place it: the user's
+    /// reading waits for that, so not for what notifies.
+    Order(OwnedRoomId),
     /// The replies of a room's threads (`/relations`).
     Replies(OwnedRoomId),
     /// The account's record of notifications (`/notifications`).
@@ -49,10 +54,12 @@ fn turn(user_id: &UserId, read: Read) -> Turn {
 }
 
 /// A walk under way. Dropped without `finish`, because a request failed or
-/// the walk was given up, it keeps the next one waiting as long as it ran.
+/// the walk was given up, it keeps the next one waiting as long as the page
+/// that was not answered ran.
 pub(super) struct Walk {
     until: tokio::sync::OwnedMutexGuard<Option<Instant>>,
-    started: Instant,
+    /// When the page under way was asked for.
+    asked: Instant,
     finished: bool,
 }
 
@@ -79,7 +86,7 @@ impl Walk {
     fn start(until: tokio::sync::OwnedMutexGuard<Option<Instant>>) -> Self {
         Self {
             until,
-            started: Instant::now(),
+            asked: Instant::now(),
             finished: false,
         }
     }
@@ -92,12 +99,21 @@ impl Walk {
         Self::try_begin(user_id, Read::History(room_id.to_owned())).await
     }
 
+    pub(super) async fn try_of_order(user_id: &UserId, room_id: &RoomId) -> Option<Self> {
+        Self::try_begin(user_id, Read::Order(room_id.to_owned())).await
+    }
+
     pub(super) async fn of_replies(user_id: &UserId, room_id: &RoomId) -> Self {
         Self::begin(user_id, Read::Replies(room_id.to_owned())).await
     }
 
     pub(super) async fn try_of_record(user_id: &UserId) -> Option<Self> {
         Self::try_begin(user_id, Read::Record).await
+    }
+
+    /// The homeserver answered a page, and the walk goes on.
+    pub(super) fn answered(&mut self) {
+        self.asked = Instant::now();
     }
 
     /// The homeserver answered everything the walk asked.
@@ -109,7 +125,7 @@ impl Walk {
 impl Drop for Walk {
     fn drop(&mut self) {
         let now = Instant::now();
-        *self.until = (!self.finished).then(|| now + now.saturating_duration_since(self.started));
+        *self.until = (!self.finished).then(|| now + now.saturating_duration_since(self.asked));
     }
 }
 
@@ -120,4 +136,54 @@ pub(super) fn page_config(client: &Client) -> RequestConfig {
         .request_config()
         .disable_retry()
         .patient_with_refusals(REFUSAL_PATIENCE)
+        .costly()
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::{
+        ruma::{room_id, user_id},
+        timeout::timeout,
+    };
+
+    use super::*;
+
+    /// The pages that were answered do not count towards the pause after the
+    /// one that was not.
+    #[tokio::test]
+    async fn a_pause_is_as_long_as_the_unanswered_page_ran() {
+        let (me, room) = (
+            user_id!("@me:walks.example"),
+            room_id!("!yard:walks.example"),
+        );
+        let mut walk = Walk::try_of_history(me, room).await.expect("the first");
+        sleep(Duration::from_millis(400)).await;
+        walk.answered();
+        drop(walk);
+        sleep(Duration::from_millis(100)).await;
+        assert!(Walk::try_of_history(me, room).await.is_some());
+    }
+
+    /// Judging a notification reads the room's history for up to 20 seconds,
+    /// and after one that failed the next waits as long: placing what the
+    /// user reads waits for neither.
+    #[tokio::test]
+    async fn placing_a_read_waits_for_no_other_walk() {
+        let (me, room) = (
+            user_id!("@me:walks.example"),
+            room_id!("!hall:walks.example"),
+        );
+        let soon = Duration::from_secs(1);
+        let judging = Walk::try_of_history(me, room).await.expect("the first");
+        let placing = timeout(Walk::try_of_order(me, room), soon).await;
+        placing
+            .expect("waits for nothing")
+            .expect("a turn")
+            .finish();
+        sleep(Duration::from_millis(50)).await;
+        // Given up: the homeserver may still be at work on it.
+        drop(judging);
+        assert!(Walk::try_of_history(me, room).await.is_none());
+        assert!(Walk::try_of_order(me, room).await.is_some());
+    }
 }

@@ -12,8 +12,8 @@ use std::{
 };
 
 use super::{
-    CreateRoomParams, Focus, ItemParams, Ui, Value, Verdict, data_dir, joined_in_list, json, live,
-    live_timeline, login, messages, p, send_text_with_txn, start, tokio,
+    CreateRoomParams, EditParams, Focus, ItemParams, Ui, Value, Verdict, data_dir, joined_in_list,
+    json, live, live_timeline, login, messages, p, send_text_with_txn, start, tokio,
 };
 use crate::support::{Proxy, Seen};
 
@@ -29,10 +29,15 @@ const FORBIDS: u8 = 4;
 
 const SLOW_BY: Duration = Duration::from_secs(30);
 
+/// Every message is failed at.
+const BREAKS: u8 = 5;
+
 struct Opened {
     ui: Ui,
     account: String,
     how: Arc<AtomicU8>,
+    /// The path of every message, a try each.
+    tries: Arc<std::sync::Mutex<Vec<String>>>,
     timeline: u32,
     room_id: String,
     backend: dirac_core::Backend,
@@ -47,10 +52,14 @@ async fn opened(name: &str) -> Option<Opened> {
         return None;
     };
     let how = Arc::new(AtomicU8::new(PASSES));
+    let tries = Arc::new(std::sync::Mutex::new(Vec::new()));
     let proxy = Proxy::start(&homeserver, {
-        let how = how.clone();
+        let (how, tries) = (how.clone(), tries.clone());
         move |seen: &Seen<'_>| {
             let send = seen.method == "PUT" && seen.path.contains("/send/");
+            if send {
+                tries.lock().unwrap().push(seen.path.to_string());
+            }
             let check = seen.method == "GET" && seen.path.contains("/state/m.room.encryption");
             let refusal = || {
                 Verdict::Answer(
@@ -62,6 +71,10 @@ async fn opened(name: &str) -> Option<Opened> {
                 REFUSES if send => refusal(),
                 REFUSES_CHECKS if check => refusal(),
                 SLOW if send => Verdict::Hold(SLOW_BY),
+                BREAKS if send => Verdict::Answer(
+                    500,
+                    json!({ "errcode": "M_UNKNOWN", "error": "Internal server error" }),
+                ),
                 FORBIDS if send => Verdict::Answer(
                     403,
                     json!({ "errcode": "M_FORBIDDEN", "error": "Not here" }),
@@ -92,6 +105,7 @@ async fn opened(name: &str) -> Option<Opened> {
         ui,
         account,
         how,
+        tries,
         timeline,
         room_id,
         backend,
@@ -319,5 +333,91 @@ async fn a_message_given_up_on_says_so_at_once() {
         "{states:#?}"
     );
     open.follow("forbidden", |_| {}, |_| false).await;
+    open.close().await;
+}
+
+/// An edit the homeserver fails at twice goes out by itself, as the same
+/// request each time.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_failed_at_goes_out_as_the_same_request() {
+    let Some(mut open) = opened("edit").await else {
+        return;
+    };
+    open.send("before").await;
+    open.follow("before", |_| {}, |_| false).await;
+    let item_id = row(&open.ui.replica(open.timeline).list, "before").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (how, tries) = (open.how.clone(), open.tries.clone());
+    tries.lock().unwrap().clear();
+    how.store(BREAKS, SeqCst);
+    let mended = tokio::spawn({
+        let tries = tries.clone();
+        async move {
+            while tries.lock().unwrap().len() < 2 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            how.store(PASSES, SeqCst);
+        }
+    });
+    let (account, room_id) = (open.account.clone(), open.room_id.clone());
+    let edited = open
+        .ui
+        .request::<p::TimelineEdit>(
+            Some(&account),
+            EditParams {
+                room_id,
+                focus: Focus::Live,
+                show_hidden: false,
+                item_id,
+                content: json!({ "msgtype": "m.text", "body": "after" }),
+                mentions: None,
+                edit_id: None,
+            },
+        )
+        .await;
+    mended.abort();
+    assert!(edited.event_id.is_some());
+    let tries = tries.lock().unwrap().clone();
+    assert!(tries.len() > 2, "{tries:?}");
+    assert!(tries.iter().all(|path| *path == tries[0]), "{tries:?}");
+    open.close().await;
+}
+
+/// An edit that could not even be tried for a minute, as the homeserver would
+/// not say whether the room is encrypted, goes out once it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_held_for_long_goes_out() {
+    let Some(mut open) = opened("held-edit").await else {
+        return;
+    };
+    open.send("before").await;
+    open.follow("before", |_| {}, |_| false).await;
+    let item_id = row(&open.ui.replica(open.timeline).list, "before").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let how = open.how.clone();
+    how.store(REFUSES_CHECKS, SeqCst);
+    open.tries.lock().unwrap().clear();
+    let edit = open.ui.start::<p::TimelineEdit>(
+        Some(&open.account),
+        EditParams {
+            room_id: open.room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            item_id,
+            content: json!({ "msgtype": "m.text", "body": "after" }),
+            mentions: None,
+            edit_id: None,
+        },
+    );
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(open.tries.lock().unwrap().is_empty());
+    how.store(PASSES, SeqCst);
+    let edited = open.ui.answer::<p::TimelineEdit>(edit).await;
+    assert!(edited.expect("edited").event_id.is_some());
+    assert_eq!(open.tries.lock().unwrap().len(), 1);
     open.close().await;
 }

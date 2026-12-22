@@ -5,6 +5,32 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - Copying several messages at once now gives a clean chat log: the sender and time above their messages and one line for each line of text, without the reaction buttons, reactions, and empty lines that came along before.
+- Pinning messages from two places at once, or in two accounts that share a room, no longer undoes one of the pins. A pin is also tried again when a server in front of your homeserver answers with an error page of its own.
+- "Mark as Read" never marks as read what arrived after you chose it, however long your homeserver takes.
+- When your homeserver refuses a reaction, a deletion or a vote for good, Dirac tells you once about each, also when several are refused together, and what you send afterward is never held back by it.
+- A reaction, a deletion or a vote that your homeserver keeps failing at no longer holds back the messages you send after it. Dirac goes on trying it for seven days, and tells you if it gives up.
+- That a reaction, a deletion or a vote was not sent is now said under the message it was for, when that is on the screen.
+- An edit is tried again by itself for a while when your homeserver is busy or failing, instead of being given up at the first refusal.
+- A file sent from a browser is no longer given up because your homeserver paused requests just before its upload began: Dirac goes on by itself.
+- A message waiting behind one that failed to send says at once what it waits for.
+- A large file that Dirac said it could not send is no longer sent later all the same.
+- Others see you typing for as long as you type when your homeserver is slow, and no longer after you have stopped.
+- Downloads wait as long as your homeserver asks when it limits requests, and are tried again after more kinds of brief failures.
+- When Dirac does not know why a message failed, it says so instead of naming a wrong reason.
+- Dirac is back sooner when your homeserver, your network or you are. A first sync that failed is tried again after at most two minutes (before, up to ten), after 15 seconds at most when your device changed networks, and at once when you come back to Dirac or your network returns, except where your homeserver asked for a longer wait.
+- A server in front of your homeserver that asks for a very long pause, an hour for example, no longer stops Dirac for more than about a minute at a time. A media server that is down pauses only pictures and files, and a limit on one of your accounts no longer holds back another on the same homeserver.
+- Signing in or out waits a few seconds at most while your homeserver refuses requests.
+- When something in front of your homeserver blocks a message for good, Dirac says that it failed. Before, it tried for days and held back every later message in that room.
+- Dirac no longer asks a slow homeserver again for a room's history or members while it may still be working on them, only because the connection was quiet for a while.
+- The member list no longer shows only a loading sign for up to an hour, or misses people who joined, after someone joined or left or after Dirac was offline. Joins, leaves and name changes show at once on every homeserver. When Dirac missed part of a room, it fetches the list again by itself within minutes, less often where that takes the homeserver long.
+- A changed display name or picture shows at once on messages, replies, search results, notifications, Mutual Rooms and in calls, on every homeserver. Before, some places kept the old one until the member list was fetched again.
+- Someone who is removed from a room, banned or leaves it is out of its call at once and gets no further keys of the call. Where Dirac cannot be sure who is still in the room, it asks your homeserver before it hands out a key.
+- Recent Mentions, Jump to Date and Mark as Read no longer wait behind history that Dirac reads in the background, such as for the search index or a notification.
+- "Scan until a new mention is found" in Recent Mentions scans until one is found again; it no longer stops after 10,000 messages. "Stop" takes effect as soon as the page being read is there, and a scan that was stopped or failed goes on from where it was.
+- After a long time offline, Dirac finds the messages deleted meanwhile even in a very busy room, and goes on from where it was when your homeserver does not answer.
+- Replies in a long thread are found however far back they are; looking for them no longer ends after a few pages.
+- When a phone was offline and several notifications were combined into one, a room that your homeserver cannot answer for no longer holds back the notifications of the others.
+- Dirac asks your homeserver for a room's whole member list less often: where it only lacks one person, it asks for that one. A search index that has to read a room again reads it once, not once for each missing part.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 
