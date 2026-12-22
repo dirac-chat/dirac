@@ -20,7 +20,14 @@ import { BackupProgress } from '../recovery/BackupProgress';
 import { IDENTITY_REPLACED_NOTICE, messageKeysDescription } from '../recovery/messageKeys';
 import { MessageKeysProvider, useMessageKeys } from '../recovery/MessageKeysProvider';
 import { ContainerColor } from '../../styles/ContainerColor.css';
-import { deviceOnlyAdvice, isLive, notVouchedSummary, otherDeviceLabel } from './verification';
+import {
+  deviceOnlyAdvice,
+  isLive,
+  notVouchedSummary,
+  otherDeviceLabel,
+  scanFailureText,
+  scannerUnverified,
+} from './verification';
 import { openVerificationAtom } from '../../state/verificationRequest';
 import { QrCodeView, QrScanner, useCanScan } from './qr';
 import { BackendError } from '../../../backend/client';
@@ -391,22 +398,20 @@ export function AccountVerification({ named }: { named: boolean }) {
   const scanFailure = scannerOpen && scanFailed && (
     <Box direction="Column" gap="200" data-testid="verification-scan-failure">
       <Text size="T200" style={{ color: color.Critical.Main }}>
-        <b>
-          {scanState.error instanceof BackendError && scanState.error.code === 'bad_request'
-            ? 'That is not the code of this verification.'
-            : 'The code could not be used. Try again, or compare emoji instead.'}
-        </b>
+        <b>{scanFailureText(scanState.error)}</b>
       </Text>
-      <Button
-        variant="Secondary"
-        fill="Soft"
-        onClick={() => {
-          tried.current = undefined;
-        }}
-        data-testid="verification-scan-again"
-      >
-        <Text size="B400">Scan Again</Text>
-      </Button>
+      {!scannerUnverified(scanState.error) && (
+        <Button
+          variant="Secondary"
+          fill="Soft"
+          onClick={() => {
+            tried.current = undefined;
+          }}
+          data-testid="verification-scan-again"
+        >
+          <Text size="B400">Scan Again</Text>
+        </Button>
+      )}
     </Box>
   );
   // Both sides are in, and a QR code can be shown or scanned: the user picks.

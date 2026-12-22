@@ -1,3 +1,4 @@
+import { BackendError } from '../../../backend/client';
 import { DeviceOnly, Verification } from '../../../backend/protocol.gen';
 
 /** Under way: not done, in full or for the device only, nor canceled. */
@@ -24,6 +25,19 @@ export const notVouchedSummary = (other: string, deviceVerified: boolean | undef
   deviceVerified
     ? `The device of ${other} is verified, but your account does not vouch for ${other}.`
     : `${other} is not verified: your account does not vouch for ${other}.`;
+
+/** The backend refused the code because this device is not verified itself. */
+export const scannerUnverified = (error: unknown): boolean =>
+  error instanceof BackendError && error.code === 'conflict';
+
+/** What to tell the user about a scanned code that could not be used. */
+export const scanFailureText = (error: unknown): string => {
+  // The backend's words say what to do instead.
+  if (error instanceof BackendError && scannerUnverified(error)) return error.message;
+  return error instanceof BackendError && error.code === 'bad_request'
+    ? 'That is not the code of this verification.'
+    : 'The code could not be used. Try again, or compare emoji instead.';
+};
 
 /** What to call the device on the other side. */
 export const otherDeviceLabel = (
