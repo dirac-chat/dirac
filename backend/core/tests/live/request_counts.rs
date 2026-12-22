@@ -28,6 +28,8 @@ const SLOW: u8 = 2;
 const COUNTED: Duration = Duration::from_secs(120);
 /// How long a slow homeserver takes over every answer.
 const SLOW_BY: Duration = Duration::from_secs(5);
+/// How long a request takes to a homeserver a little way off.
+const FAR: Duration = Duration::from_millis(150);
 
 /// A request without what differs from one to the next: `GET
 /// presence/_/status`.
@@ -410,4 +412,140 @@ async fn a_homeserver_in_trouble_gets_fewer_requests() {
     open.hears("written after the refusals", Duration::from_secs(90))
         .await;
     open.close().await;
+}
+
+/// An account whose keys are backed up asks about the backup as it starts,
+/// and not again while nothing changes it, nor in a conversation in an
+/// encrypted room. The homeserver is a little way off, as most are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_and_a_conversation_ask_little_about_the_keys() {
+    const VERSION: &str = "GET v3/room_keys/version";
+    let _one = ONE.lock().await;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let proxy = Proxy::start(&homeserver, |_: &Seen<'_>| Verdict::Hold(FAR)).await;
+    let writer_dir = data_dir("requests-start-writer");
+    let writer_backend = start(&writer_dir).await;
+    let mut writer_ui = Ui::connect(&writer_backend);
+    let writer = login(&mut writer_ui, &homeserver, &accounts[STALL_ACCOUNTS.start]).await;
+    let dir = data_dir("requests-start");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let reader = login(&mut ui, &proxy.url, &accounts[STALL_ACCOUNTS.start + 1]).await;
+    let (key, _) = super::answer_passwords::<p::CryptoResetIdentity>(
+        &mut ui,
+        &reader,
+        Default::default(),
+        &[&accounts[STALL_ACCOUNTS.start + 1].password],
+    )
+    .await
+    .expect("the reset with the password");
+    super::keep_key(&mut ui, &reader, &key).await;
+    let room_id = writer_ui
+        .request::<p::RoomCreate>(
+            Some(&writer),
+            CreateRoomParams {
+                request: json!({
+                    "invite": [reader],
+                    "preset": "trusted_private_chat",
+                    "initial_state": [{
+                        "type": "m.room.encryption", "state_key": "",
+                        // Each message under a key of its own: a message to
+                        // this device with every one.
+                        "content": {
+                            "algorithm": "m.megolm.v1.aes-sha2",
+                            "rotation_period_msgs": 1,
+                        },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&reader), Empty {}).await;
+    ui.wait(rooms, "the invite", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    ui.request::<p::RoomJoin>(
+        Some(&reader),
+        super::JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    super::joined_in_list(&mut ui, &reader, &room_id).await;
+    super::joined_in_list(&mut writer_ui, &writer, &room_id).await;
+    let writer_timeline = writer_ui
+        .subscribe::<p::Timeline>(Some(&writer), live_timeline(&room_id))
+        .await;
+    ui.pump_for(Duration::from_secs(20)).await;
+    drop(ui);
+    backend.shutdown().await;
+
+    let from_start = std::time::Instant::now();
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    // As the page has it.
+    ui.subscribe::<p::SessionStream>(Some(&reader), Empty {})
+        .await;
+    ui.subscribe::<p::Rooms>(Some(&reader), Empty {}).await;
+    ui.subscribe::<p::KeyBackupStream>(Some(&reader), Empty {})
+        .await;
+    ui.subscribe::<p::OwnPresenceStream>(Some(&reader), Empty {})
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&reader), live_timeline(&room_id))
+        .await;
+    // Past the first repeat, 30 s on, of what is asked again.
+    ui.pump_for(Duration::from_secs(40)).await;
+    let count = |from: std::time::Instant, what: &str| {
+        let mut counts = BTreeMap::new();
+        for (at, line) in proxy.lines("") {
+            if at >= from {
+                eprintln!("MEASURE {what} {:.2?} {line}", at.duration_since(from));
+                *counts.entry(endpoint(&line)).or_default() += 1;
+            }
+        }
+        eprintln!("MEASURE {what}: {counts:#?}");
+        counts
+    };
+    let started: BTreeMap<String, usize> = count(from_start, "start");
+
+    let from = std::time::Instant::now();
+    for index in 0..5 {
+        let body = format!("under a key of its own {index}");
+        super::send_text(
+            &mut writer_ui,
+            &writer,
+            writer_timeline,
+            &room_id,
+            json!({ "msgtype": "m.text", "body": body }),
+            None,
+        )
+        .await;
+        ui.wait(timeline, "the message", |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, shown)| *shown == body)
+                .then_some(())
+        })
+        .await;
+        ui.pump_for(Duration::from_secs(8)).await;
+    }
+    let talked = count(from, "conversation");
+    assert!(of(&started, VERSION) > 0, "{started:#?}");
+    let again: Vec<_> = proxy
+        .lines("room_keys/version")
+        .into_iter()
+        .filter(|(at, _)| *at > from_start + Duration::from_secs(10) && *at < from)
+        .collect();
+    assert!(again.is_empty(), "asked again: {again:?}");
+    assert_eq!(of(&talked, VERSION), 0, "{talked:#?}");
+    drop((ui, writer_ui));
+    backend.shutdown().await;
+    writer_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&writer_dir);
 }
