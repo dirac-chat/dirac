@@ -374,13 +374,6 @@ async fn a_read_waits_while_the_rooms_history_cannot_be_asked_for() {
     })
     .await;
     brought(&active, &[ROOM]).await;
-    let read = || MarkReadParams {
-        room_id: ROOM.to_owned(),
-        focus: Focus::Live,
-        show_hidden: false,
-        private: false,
-        up_to: Some("$one".to_owned()),
-    };
     let asked = |what: &str| {
         let log = log.lock().unwrap();
         log.iter().filter(|line| line.contains(what)).count()
@@ -388,9 +381,78 @@ async fn a_read_waits_while_the_rooms_history_cannot_be_asked_for() {
     let failed = Walk::of_history(&active.user_id, &RoomId::parse(ROOM).unwrap()).await;
     tokio::time::sleep(std::time::Duration::from_millis(700)).await;
     drop(failed);
-    active.mark_read(read()).await.expect("the read waits");
+    active
+        .mark_read(seen(ROOM, "$one"))
+        .await
+        .expect("the read waits");
     assert_eq!(asked("/context/"), 1, "placed once the pause is over");
     assert_eq!(asked("/read_markers"), 0, "the further read stands");
+    account.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A read the page makes on its own, up to a message that was seen.
+fn seen(room_id: &str, event_id: &str) -> MarkReadParams {
+    MarkReadParams {
+        room_id: room_id.to_owned(),
+        focus: Focus::Live,
+        show_hidden: false,
+        private: false,
+        up_to: Some(event_id.to_owned()),
+    }
+}
+
+/// The read of a message seen waits for the homeserver, and the user marks
+/// the room unread meanwhile: the read leaves that mark, and the next one
+/// clears it with one request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mark_set_while_a_message_seen_is_read_stays() {
+    const ROOM: &str = "!hall:example.org";
+    let busy = Arc::new(AtomicBool::new(true));
+    let refused = Arc::new(tokio::sync::Notify::new());
+    let cleared = Arc::new(AtomicUsize::new(0));
+    let (account, active, dir, _) = signed_in({
+        let (busy, refused, cleared) = (busy.clone(), refused.clone(), cleared.clone());
+        move |received: &Received| {
+            if brings_rooms(received) {
+                let mut hall = room(vec![message("$one")]);
+                marked_unread(&mut hall);
+                return rooms(json!({ ROOM: hall }));
+            }
+            if received.path.ends_with("/read_markers") && busy.load(Ordering::SeqCst) {
+                refused.notify_one();
+                return Some((502, json!({ "errcode": "M_UNKNOWN", "error": "busy" })));
+            }
+            if received.path.ends_with(MARKED_UNREAD) && received.body["unread"] == false {
+                cleared.fetch_add(1, Ordering::SeqCst);
+            }
+            (received.method != "GET").then_some((200, json!({})))
+        }
+    })
+    .await;
+    brought(&active, &[ROOM]).await;
+    let reading = tokio::spawn({
+        let active = active.clone();
+        async move { active.mark_read(seen(ROOM, "$one")).await }
+    });
+    refused.notified().await;
+    active
+        .set_account_data(SetAccountDataParams {
+            room_id: Some(ROOM.to_owned()),
+            event_type: MARKED_UNREAD.to_owned(),
+            content: json!({ "unread": true }),
+        })
+        .await
+        .unwrap();
+    busy.store(false, Ordering::SeqCst);
+    reading.await.unwrap().unwrap();
+    assert_eq!(
+        cleared.load(Ordering::SeqCst),
+        0,
+        "the newer mark is cleared"
+    );
+    active.mark_read(seen(ROOM, "$one")).await.unwrap();
+    assert_eq!(cleared.load(Ordering::SeqCst), 1);
     account.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
