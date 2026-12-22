@@ -5396,6 +5396,86 @@ mod tests {
         );
     }
 
+    /// A homeserver found to keep no presence is told the account's state
+    /// only after it answered that it has nothing of the account: a read
+    /// that failed, or that a limit held back, may hide a status message.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn looking_again_changes_nothing_but_a_bare_answer() {
+        use serde_json::json;
+
+        let bare = (200, json!({ "presence": "offline" }));
+        let read = Arc::new(Mutex::new(bare.clone()));
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let (account, active, dir, _log) = crate::account::auth::tests::signed_in({
+            let (read, told) = (read.clone(), told.clone());
+            move |request| {
+                if request.path.ends_with("/sync") {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Some((200, json!({ "pos": "1" })));
+                }
+                if !request.path.contains("/presence/") {
+                    return None;
+                }
+                if request.method == "PUT" {
+                    told.lock().unwrap().push(request.body.clone());
+                    return Some((200, json!({})));
+                }
+                Some(read.lock().unwrap().clone())
+            }
+        })
+        .await;
+        let presence = &active.presence;
+        presence.disabled();
+        presence.own.lock().unwrap().teller = Some(Teller::Change);
+        let mut waited = 0;
+        while still_wanted(&active) != PresenceState::Unavailable {
+            waited += 1;
+            assert!(waited < 200, "the account syncs");
+            sleep(Duration::from_millis(50)).await;
+        }
+        let off = || presence.schedule.lock().unwrap().disabled;
+
+        for unread in [
+            (500, json!({ "errcode": "M_UNKNOWN", "error": "no" })),
+            (404, json!({ "errcode": "M_NOT_FOUND", "error": "no" })),
+            (200, json!({})),
+        ] {
+            *read.lock().unwrap() = unread.clone();
+            look_again(&active).await;
+            assert_eq!(told.lock().unwrap().len(), 0, "after {unread:?}");
+            assert!(off(), "after {unread:?}");
+        }
+        *read.lock().unwrap() = bare;
+        let now = Instant::now();
+        let until = now + Duration::from_secs(60);
+        presence.schedule.lock().unwrap().limited(until, now);
+        look_again(&active).await;
+        assert_eq!(told.lock().unwrap().len(), 0, "while limited");
+        assert!(off(), "while limited");
+        presence.schedule.lock().unwrap().limited_until = None;
+
+        look_again(&active).await;
+        assert_eq!(
+            *told.lock().unwrap(),
+            [json!({ "presence": "unavailable" })],
+            "told once, after the bare answer"
+        );
+        assert!(off(), "it still keeps none");
+        assert!(presence.own.lock().unwrap().look_again > Some(Instant::now()));
+
+        *read.lock().unwrap() = (
+            200,
+            json!({ "presence": "unavailable", "status_msg": "Lunch", "last_active_ago": 5000 }),
+        );
+        look_again(&active).await;
+        assert_eq!(told.lock().unwrap().len(), 1, "its status message stays");
+        assert!(!off(), "presence begins again");
+
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The roster as a reread takes it, without the account's limits on
     /// how often a member list is fetched (`Active::sync_roster`): the
     /// list loaded where it is not all here, then read.
