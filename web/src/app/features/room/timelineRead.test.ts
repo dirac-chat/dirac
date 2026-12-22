@@ -36,14 +36,16 @@ const failed = (status?: number, errcode = 'M_FORBIDDEN') =>
 
 /** Reads whose answers the test gives, with its own clock. */
 const reads = (t: TestContext) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   t.mock.method(console, 'error', () => {});
   const sent: string[] = [];
+  const agos: number[] = [];
   const done: string[] = [];
   let answer: { resolve: (value?: unknown) => void; reject: (error: Error) => void } | undefined;
   const queue = new SeenReads(
-    ({ eventId }) => {
+    ({ eventId }, seenAgo) => {
       sent.push(eventId);
+      agos.push(seenAgo);
       return new Promise((resolve, reject) => {
         answer = { resolve, reject };
       });
@@ -58,6 +60,7 @@ const reads = (t: TestContext) => {
   return {
     queue,
     sent,
+    agos,
     done,
     see: (eventId: string) => queue.see({ eventId, offered: false }),
     settle,
@@ -189,4 +192,27 @@ test('a message seen before the view went is read, though the one before is refu
   queue.setOpen(false);
   await settle(failed(403));
   assert.deepEqual(sent, ['$one', '$two']);
+});
+
+test('a read that goes out late says how long ago its message was seen', async (t) => {
+  const { queue, see, settle, wait, sent, agos } = reads(t);
+  see('$one');
+  await settle(failed());
+  queue.setOpen(false);
+  wait(FAILED_READ_MS);
+  // The same read again: seen when it was first asked for.
+  assert.deepEqual(sent, ['$one', '$one']);
+  assert.deepEqual(agos, [0, FAILED_READ_MS]);
+});
+
+test('a message seen while another read was on its way was seen then', async (t) => {
+  const { queue, see, settle, wait, sent, agos } = reads(t);
+  see('$one');
+  wait(200);
+  see('$two');
+  queue.setOpen(false);
+  wait(300);
+  await settle();
+  assert.deepEqual(sent, ['$one', '$two']);
+  assert.deepEqual(agos, [0, 300]);
 });

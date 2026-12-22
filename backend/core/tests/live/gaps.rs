@@ -1092,6 +1092,7 @@ async fn every_read_of_a_direct_chat_clears_its_count_at_once() {
                             show_hidden: false,
                             private: false,
                             up_to: Some(target),
+                            seen_ago: None,
                         },
                     )
                     .await;

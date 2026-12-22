@@ -33,6 +33,9 @@ export const coverProbes = (row: ScreenBox, view: ScreenBox): Array<{ x: number;
 /** A message that was seen; `offered`: with Jump to Unread on offer. */
 export type SeenRead = { eventId: string; offered: boolean };
 
+/** With when it was seen. */
+type TimedRead = SeenRead & { at: number };
+
 /** The first pause after a read that failed; it doubles with each. */
 export const FAILED_READ_MS = 1000;
 const FAILED_READ_MAX_MS = 30_000;
@@ -51,17 +54,19 @@ const refusedForGood = (error: unknown): boolean => {
  * for the newest message seen by then, and none is sent before that pause is
  * over. One the homeserver refuses is not tried again: the next message seen
  * is, or the same one when the room is opened again. Once the view went, the
- * newest message seen is still read, with one try.
+ * newest message seen is still read, with one try. A read that goes out late
+ * says how long ago its message was seen: what the user did in the room since,
+ * maybe on another device, is newer.
  */
 export class SeenReads {
-  private readonly send: (read: SeenRead) => Promise<unknown> | undefined;
+  private readonly send: (read: SeenRead, seenAgo: number) => Promise<unknown> | undefined;
 
   private readonly done: (read: SeenRead, last: boolean) => void;
 
   private reading?: string;
 
   /** The newest message seen since, to read next. */
-  private next?: SeenRead;
+  private next?: TimedRead;
 
   private pause = FAILED_READ_MS;
 
@@ -76,7 +81,7 @@ export class SeenReads {
    * is told of a read that went through, and whether no other follows it.
    */
   constructor(
-    send: (read: SeenRead) => Promise<unknown> | undefined,
+    send: (read: SeenRead, seenAgo: number) => Promise<unknown> | undefined,
     done: (read: SeenRead, last: boolean) => void
   ) {
     this.send = send;
@@ -88,15 +93,20 @@ export class SeenReads {
     this.open = open;
   }
 
-  see(read: SeenRead) {
+  /** A message was seen, `at` (now, if not said). */
+  see({ eventId, offered }: SeenRead, at = Date.now()) {
+    this.take({ eventId, offered, at });
+  }
+
+  private take(read: TimedRead) {
     if (read.eventId === this.reading || read.eventId === this.refused) return;
     if (this.reading !== undefined || this.timer !== undefined) this.next = read;
     else this.start(read);
   }
 
-  private start(read: SeenRead) {
+  private start(read: TimedRead) {
     this.next = undefined;
-    const answer = this.send(read);
+    const answer = this.send(read, Math.max(0, Date.now() - read.at));
     if (!answer) return;
     this.reading = read.eventId;
     answer.then(
@@ -105,14 +115,14 @@ export class SeenReads {
         this.pause = FAILED_READ_MS;
         this.done(read, !next);
         // Seen, so read, also once the view went.
-        if (next) this.see(next);
+        if (next) this.take(next);
       },
       (error) => {
         const next = this.ended();
         console.error('[RoomTimeline] Failed to mark as read:', error);
         if (refusedForGood(error)) {
           this.refused = read.eventId;
-          if (next) this.see(next);
+          if (next) this.take(next);
           return;
         }
         if (!this.open && !next) return;
@@ -127,7 +137,7 @@ export class SeenReads {
   }
 
   /** What was seen while the read was on its way. */
-  private ended(): SeenRead | undefined {
+  private ended(): TimedRead | undefined {
     const { next } = this;
     this.reading = undefined;
     this.next = undefined;

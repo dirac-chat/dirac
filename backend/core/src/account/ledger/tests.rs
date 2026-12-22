@@ -5820,6 +5820,37 @@ async fn until_asked(lab: &Lab, times: usize) {
     assert_eq!(asked(lab).await.len(), times);
 }
 
+/// The homeserver's answer to who asks for the message a receipt names,
+/// sent at `ts`.
+async fn event_sent(lab: &Lab, event: &str, status: u16, ts: u64, after: Duration) {
+    use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers};
+    let body = match status {
+        200 => json!({
+            "type": "m.room.message", "event_id": event, "room_id": lab.room_id,
+            "sender": FRIEND, "origin_server_ts": ts,
+            "content": { "msgtype": "m.text", "body": "quiet" },
+        }),
+        _ => json!({ "errcode": "M_UNKNOWN", "error": "no" }),
+    };
+    let name = event.trim_start_matches('$');
+    Mock::given(matchers::method("GET"))
+        .and(matchers::path_regex(format!("/event/(\\$|%24){name}$")))
+        .respond_with(
+            ResponseTemplate::new(status)
+                .set_body_json(body)
+                .set_delay(after),
+        )
+        .mount(lab.server.server())
+        .await;
+}
+
+/// How often the homeserver was asked for a single message.
+async fn events_asked(lab: &Lab) -> usize {
+    let requests = lab.server.server().received_requests().await.unwrap();
+    let single = |path: &str| path.contains("/event/") || path.contains("/context/");
+    requests.iter().filter(|r| single(r.url.path())).count()
+}
+
 /// Waits until the room is published with these messages, in any order.
 async fn shows(lab: &Lab, wanted: &[&str]) -> Counting {
     let mut wanted: Vec<String> = wanted.iter().map(|id| (*id).to_owned()).collect();
@@ -5975,6 +6006,7 @@ async fn a_read_on_another_device_reads_what_the_homeserver_listed() {
         lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         shows(&lab, left).await;
+        assert_eq!(events_asked(&lab).await, 0, "no mention is in doubt");
         driver.abort();
     }
 }
@@ -6130,11 +6162,13 @@ async fn mention_listed(lab: &mut Lab) {
 
 /// Another device read a part of the room, up to a message nobody here
 /// knows: a mention that may be after it stays, also once a sync skipped
-/// messages again. Everything read there, it goes.
+/// messages again. The homeserver is asked for that message once. Everything
+/// read there, it goes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_part_read_on_another_device_keeps_a_mention_listed() {
     for thread in [None, Some("main")] {
         let mut lab = Lab::with_join(false).await;
+        event_sent(&lab, "$quiet", 200, 1, Duration::ZERO).await;
         mention_listed(&mut lab).await;
         let driver = lab.drive();
         shows(&lab, &["$mention", "$newest"]).await;
@@ -6153,6 +6187,7 @@ async fn a_part_read_on_another_device_keeps_a_mention_listed() {
             .await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         shows(&lab, &["$mention", "$newest", "$later"]).await;
+        assert_eq!(events_asked(&lab).await, 1);
 
         let all = lab.receipt("$later", thread);
         lab.sync_with(vec![], (0, 0), None, Some(all)).await;
@@ -6161,27 +6196,80 @@ async fn a_part_read_on_another_device_keeps_a_mention_listed() {
     }
 }
 
-/// Everything read on another device clears what is listed at once: also
-/// where the last message notified nobody and only a reaction to it is held,
-/// or where the receipt is here before the message it is on.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn all_read_on_another_device_clears_a_mention_listed() {
-    let mut lab = Lab::with_join(false).await;
+/// A room of which only a reaction to `$quiet` is held, and a mention is
+/// listed.
+async fn mention_and_reaction(lab: &mut Lab) {
     let mention = lab.mention("$mention");
     let mut reaction = lab.message("$reaction");
     reaction["type"] = json!("m.reaction");
     reaction["content"] = json!({
         "m.relates_to": { "rel_type": "m.annotation", "event_id": "$quiet", "key": "+" },
     });
-    newest_of(&[mention.clone(), reaction], &mut lab).await;
-    list(&lab, 200, listed_rows(&lab, &[mention]), Duration::ZERO).await;
-    let driver = lab.drive();
-    shows(&lab, &["$mention"]).await;
-    let receipt = lab.receipt("$quiet", Some("main"));
-    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
-    shows(&lab, &[]).await;
-    driver.abort();
+    newest_of(&[mention.clone(), reaction], lab).await;
+    list(lab, 200, listed_rows(lab, &[mention]), Duration::ZERO).await;
+}
 
+/// Another device read up to a message nobody here knows, long after the
+/// mention was sent. Only when that message was sent says whether the mention
+/// was read with it, whatever is held: it stays until the homeserver told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_up_to_an_unknown_message_is_settled_by_when_it_was_sent() {
+    for (sent, left) in [("before", &["$mention"][..]), ("after", &[])] {
+        for thread in [None, Some("main")] {
+            let mut lab = Lab::with_join(false).await;
+            let before = lab.ts;
+            mention_and_reaction(&mut lab).await;
+            let ts = match sent {
+                "before" => before,
+                _ => lab.ts + 1,
+            };
+            let slow = Duration::from_millis(300);
+            event_sent(&lab, "$quiet", 200, ts, slow).await;
+            let driver = lab.drive();
+            shows(&lab, &["$mention"]).await;
+            let receipt = lab.receipt("$quiet", thread);
+            lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert_eq!(shows(&lab, &["$mention"]).await.counts.mentions, 1);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            shows(&lab, left).await;
+            assert_eq!(events_asked(&lab).await, 1, "{sent}");
+            driver.abort();
+        }
+    }
+}
+
+/// Where the homeserver does not tell of the message, the mention stays, and
+/// it is not asked again, whatever the syncs bring; nor is it for a receipt
+/// from before the mention.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_message_is_asked_for_once() {
+    for (status, made, requests) in [(500, 1_000_000, 1), (404, 1_000_000, 1), (200, 0, 0)] {
+        let mut lab = Lab::with_join(false).await;
+        let before = lab.ts;
+        mention_and_reaction(&mut lab).await;
+        event_sent(&lab, "$quiet", status, before, Duration::ZERO).await;
+        let driver = lab.drive();
+        shows(&lab, &["$mention"]).await;
+        let mut receipt = lab.receipt("$quiet", None);
+        let me = lab.me();
+        receipt["content"]["$quiet"]["m.read"][&me]["ts"] = json!(before + made);
+        for id in ["$one", "$two"] {
+            let event = lab.message(id);
+            lab.sync_with(vec![event], (0, 0), None, Some(receipt.clone()))
+                .await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        shows(&lab, &["$mention", "$one", "$two"]).await;
+        assert_eq!(events_asked(&lab).await, requests, "{status}");
+        driver.abort();
+    }
+}
+
+/// Everything read on another device clears what is listed, also where the
+/// receipt is here before the message it is on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn all_read_on_another_device_clears_a_mention_listed() {
     let mut lab = Lab::with_join(false).await;
     mention_listed(&mut lab).await;
     let driver = lab.drive();
@@ -6201,14 +6289,7 @@ async fn a_read_up_to_an_old_message_keeps_a_mention_listed() {
     let mut lab = Lab::with_join(false).await;
     let old = lab.message("$old");
     lab.sync_with(vec![old], (0, 0), Some("older"), None).await;
-    let mention = lab.mention("$mention");
-    let mut reaction = lab.message("$reaction");
-    reaction["type"] = json!("m.reaction");
-    reaction["content"] = json!({
-        "m.relates_to": { "rel_type": "m.annotation", "event_id": "$quiet", "key": "+" },
-    });
-    newest_of(&[mention.clone(), reaction], &mut lab).await;
-    list(&lab, 200, listed_rows(&lab, &[mention]), Duration::ZERO).await;
+    mention_and_reaction(&mut lab).await;
     let driver = lab.drive();
     until_asked(&lab, 1).await;
     let mentions = async |lab: &Lab| lab.count().await.counts.mentions;

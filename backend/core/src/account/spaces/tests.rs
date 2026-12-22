@@ -61,10 +61,13 @@ fn brings_rooms(received: &Received) -> bool {
     received.method == "GET" && received.path == "/_matrix/client/v3/sync"
 }
 
+/// A sync's answer, with a token of its own: the SDK skips one it had.
 fn rooms(rooms: Value) -> Option<(u16, Value)> {
+    static TOKEN: AtomicUsize = AtomicUsize::new(1);
+    let token = format!("s{}", TOKEN.fetch_add(1, Ordering::SeqCst));
     Some((
         200,
-        json!({ "next_batch": "s1", "rooms": { "join": rooms } }),
+        json!({ "next_batch": token, "rooms": { "join": rooms } }),
     ))
 }
 
@@ -399,6 +402,7 @@ fn seen(room_id: &str, event_id: &str) -> MarkReadParams {
         show_hidden: false,
         private: false,
         up_to: Some(event_id.to_owned()),
+        seen_ago: None,
     }
 }
 
@@ -453,6 +457,140 @@ async fn a_mark_set_while_a_message_seen_is_read_stays() {
     );
     active.mark_read(seen(ROOM, "$one")).await.unwrap();
     assert_eq!(cleared.load(Ordering::SeqCst), 1);
+    account.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A read that failed goes out again late, and the room was marked unread
+/// since its message was seen, here or on another device: it is read, and
+/// stays marked. A mark that was there before is cleared, also when the
+/// homeserver tells of it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_read_leaves_a_mark_set_since_its_message_was_seen() {
+    const ROOM: &str = "!hall:example.org";
+    for marked in ["elsewhere", "here", "before"] {
+        let cleared = Arc::new(AtomicUsize::new(0));
+        let (account, active, dir, log) = signed_in({
+            let (cleared, syncs) = (cleared.clone(), AtomicUsize::new(0));
+            move |received: &Received| {
+                if brings_rooms(received) {
+                    let first = syncs.fetch_add(1, Ordering::SeqCst) == 0;
+                    let mut hall = room(vec![message(if first { "$one" } else { "$two" })]);
+                    hall["timeline"]["limited"] = json!(first);
+                    if marked == "before" || (marked == "elsewhere" && !first) {
+                        marked_unread(&mut hall);
+                    }
+                    return rooms(json!({ ROOM: hall }));
+                }
+                if received.path.ends_with(MARKED_UNREAD) && received.body["unread"] == false {
+                    cleared.fetch_add(1, Ordering::SeqCst);
+                }
+                (received.method != "GET").then_some((200, json!({})))
+            }
+        })
+        .await;
+        brought(&active, &[ROOM]).await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let saw = std::time::Instant::now();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        brought(&active, &[ROOM]).await;
+        if marked == "here" {
+            let mark = SetAccountDataParams {
+                room_id: Some(ROOM.to_owned()),
+                event_type: MARKED_UNREAD.to_owned(),
+                content: json!({ "unread": true }),
+            };
+            active.set_account_data(mark).await.unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let late = MarkReadParams {
+            seen_ago: Some(saw.elapsed().as_millis() as u64),
+            ..seen(ROOM, "$one")
+        };
+        // The room takes longer to open than the mark is old.
+        let held = active.timelines.hold().await;
+        let reading = tokio::spawn({
+            let active = active.clone();
+            async move { active.mark_read(late).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        drop(held);
+        reading.await.unwrap().unwrap();
+        let read = |line: &&String| line.contains("read_markers") || line.contains("/receipt/");
+        assert!(
+            log.lock().unwrap().iter().any(|line| read(&line)),
+            "{marked}: not read"
+        );
+        let expected = usize::from(marked == "before");
+        assert_eq!(cleared.load(Ordering::SeqCst), expected, "{marked}");
+        if marked != "before" {
+            // With a message seen after it, the mark goes.
+            active.mark_read(seen(ROOM, "$two")).await.unwrap();
+            assert_eq!(cleared.load(Ordering::SeqCst), 1, "{marked}");
+        }
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Another device marks the room unread while the read of a message seen
+/// waits for the homeserver: the mark stays, and shows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mark_set_elsewhere_while_a_message_seen_is_read_stays() {
+    const ROOM: &str = "!hall:example.org";
+    let busy = Arc::new(AtomicBool::new(true));
+    let refused = Arc::new(tokio::sync::Notify::new());
+    let cleared = Arc::new(AtomicUsize::new(0));
+    let (account, active, dir, _) = signed_in({
+        let (busy, refused, cleared) = (busy.clone(), refused.clone(), cleared.clone());
+        let syncs = AtomicUsize::new(0);
+        move |received: &Received| {
+            if brings_rooms(received) {
+                let sync = syncs.fetch_add(1, Ordering::SeqCst);
+                let mut hall = room(vec![message(&format!("$sync-{sync}"))]);
+                hall["timeline"]["limited"] = json!(sync == 0);
+                let told = json!([{ "type": MARKED_UNREAD, "content": { "unread": false } }]);
+                match sync {
+                    0 | 2 => marked_unread(&mut hall),
+                    _ => hall["account_data"]["events"] = told,
+                }
+                return rooms(json!({ ROOM: hall }));
+            }
+            if received.path.ends_with("/read_markers") && busy.load(Ordering::SeqCst) {
+                refused.notify_one();
+                return Some((502, json!({ "errcode": "M_UNKNOWN", "error": "busy" })));
+            }
+            if received.path.ends_with(MARKED_UNREAD) && received.body["unread"] == false {
+                cleared.fetch_add(1, Ordering::SeqCst);
+            }
+            (received.method != "GET").then_some((200, json!({})))
+        }
+    })
+    .await;
+    brought(&active, &[ROOM]).await;
+    let pause = || tokio::time::sleep(std::time::Duration::from_millis(300));
+    pause().await;
+    let reading = tokio::spawn({
+        let active = active.clone();
+        async move { active.mark_read(seen(ROOM, "$sync-0")).await }
+    });
+    refused.notified().await;
+    // Another device reads the room, and marks it unread again.
+    for _ in 0..2 {
+        brought(&active, &[ROOM]).await;
+        pause().await;
+    }
+    busy.store(false, Ordering::SeqCst);
+    reading.await.unwrap().unwrap();
+    assert_eq!(
+        cleared.load(Ordering::SeqCst),
+        0,
+        "the newer mark is cleared"
+    );
+    let hall = active.client.get_room(&RoomId::parse(ROOM).unwrap());
+    let hall = hall.unwrap();
+    let counting = active.book.count(&hall, &active.rules()).await;
+    assert!(counting.marked_unread.unwrap_or(hall.is_marked_unread()));
     account.shutdown().await;
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -608,6 +746,7 @@ async fn a_read_just_written_is_not_written_again() {
         show_hidden: false,
         private: false,
         up_to: Some(up_to.to_owned()),
+        seen_ago: None,
     };
     let written = || {
         let log = log.lock().unwrap();

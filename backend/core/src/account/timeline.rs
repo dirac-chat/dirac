@@ -376,6 +376,12 @@ fn attachment_msgtype(mime_type: &mime::Mime) -> &'static str {
 }
 
 impl Timelines {
+    /// Keeps every timeline from being opened until it is dropped.
+    #[cfg(test)]
+    pub(super) async fn hold(&self) -> impl Sized + '_ {
+        self.built.lock().await
+    }
+
     /// As if the last read of every room was written long ago.
     #[cfg(test)]
     pub(super) fn forget_when_read_was_written(&self) {
@@ -3970,6 +3976,8 @@ impl Active {
     }
 
     pub(super) async fn mark_read(&self, params: MarkReadParams) -> Result<()> {
+        // Before anything is waited for: a mark set meanwhile is newer.
+        let seen_at = crate::util::now_ms().saturating_sub(params.seen_ago.unwrap_or_default());
         let timeline = self
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
@@ -3982,14 +3990,19 @@ impl Active {
         // The event the user has seen, for a read the page makes on its own:
         // nothing after it that the timeline shows is read with it.
         let seen = params.up_to.as_deref().map(event_id).transpose()?;
-        // The mark goes with the read, as the count does; reading a thread
-        // leaves it, and Mark as Read clears it itself.
-        let mark = match &params.focus {
-            Focus::Thread { .. } => None,
-            Focus::Live if seen.is_none() => None,
-            _ => self.book.mark_here(timeline.room(), false),
+        // The mark goes with the read, as the count does, but not one set
+        // after the event was seen; reading a thread leaves it, and Mark as
+        // Read clears it itself.
+        let marked_since = || seen.is_some() && self.book.marked_since(timeline.room(), seen_at);
+        let (mark, clear) = match &params.focus {
+            Focus::Thread { .. } => (None, None),
+            Focus::Live if seen.is_none() => (None, None),
+            _ if marked_since() => (None, None),
+            _ => (
+                self.book.mark_here(timeline.room(), false),
+                self.book.mark_to_clear(timeline.room()),
+            ),
         };
-        let clear = self.book.mark_to_clear(timeline.room());
         // What the homeserver refused of a read the page made on its own.
         let mut refused = None;
         match &params.focus {
@@ -4147,10 +4160,14 @@ impl Active {
             },
         }
         if let Some(clear) = clear {
-            clear_unread_mark(timeline.room(), &writes, || clear.stands()).await?;
-        }
-        if let Some(mark) = mark {
-            mark.taken();
+            let stands = || clear.stands() && !marked_since();
+            clear_unread_mark(timeline.room(), &writes, stands).await?;
+            if let Some(mark) = mark
+                && (!marked_since() || !clear.stands())
+            {
+                mark.taken();
+            }
+            // One that another device set meanwhile shows again.
         }
         refused.map_or(Ok(()), Err)
     }

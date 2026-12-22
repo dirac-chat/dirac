@@ -22,6 +22,7 @@ use matrix_sdk::{
 };
 
 use super::{Book, Slot};
+use crate::util::now_ms;
 
 /// How many reads of a room are kept once the homeserver took them: their
 /// receipts come back with the next syncs.
@@ -321,13 +322,46 @@ struct OwnMark {
     undid: bool,
 }
 
-#[derive(Default)]
 pub(super) struct OwnMarks {
     last: std::sync::atomic::AtomicU64,
     /// In the order they were made: the last one shows.
     rooms: Mutex<HashMap<OwnedRoomId, Vec<OwnMark>>>,
     /// The last time each room was marked unread here.
     unread: Mutex<HashMap<OwnedRoomId, u64>>,
+    /// When each room was marked, here or elsewhere.
+    set: Mutex<HashMap<OwnedRoomId, MarkSet>>,
+    /// Since when that is followed, in milliseconds.
+    since: u64,
+}
+
+/// The last word of a room's mark known here.
+#[derive(Clone, Copy, Default)]
+struct MarkSet {
+    unread: bool,
+    /// When it was set, as known here; 0 when it was there already.
+    at: u64,
+}
+
+impl MarkSet {
+    /// One told of again is as old as it was.
+    fn told(&mut self, unread: bool) {
+        if unread && !self.unread {
+            self.at = now_ms();
+        }
+        self.unread = unread;
+    }
+}
+
+impl Default for OwnMarks {
+    fn default() -> Self {
+        Self {
+            last: Default::default(),
+            rooms: Default::default(),
+            unread: Default::default(),
+            set: Default::default(),
+            since: now_ms(),
+        }
+    }
 }
 
 impl OwnMarks {
@@ -348,10 +382,21 @@ impl OwnMarks {
     pub fn forget(&self, room_id: &RoomId) {
         self.rooms.lock().unwrap().remove(room_id);
         self.unread.lock().unwrap().remove(room_id);
+        self.set.lock().unwrap().remove(room_id);
+    }
+
+    /// Whether the room was marked unread after `at`, here or elsewhere, or
+    /// may have been.
+    pub fn set_since(&self, room_id: &RoomId, at: u64) -> bool {
+        let set = self.set.lock().unwrap().get(room_id).copied();
+        self.since > at || set.is_some_and(|set| set.unread && set.at > at)
     }
 
     /// A sync brought the room's mark; whether that changes what shows.
     pub fn came(&self, room_id: &RoomId, unread: bool) -> bool {
+        let mut set = self.set.lock().unwrap();
+        set.entry(room_id.to_owned()).or_default().told(unread);
+        drop(set);
         self.change(room_id, |marks| {
             // Of the ones the homeserver has, this is the last word: one of
             // them, or newer than them, if not the one they undid.
@@ -370,6 +415,9 @@ impl OwnMarks {
     /// sync is still to come, and letting it go would show the room as the
     /// homeserver had it before, and leave a read with no mark to clear.
     pub fn missed(&self, flag: impl Fn(&RoomId) -> Option<bool>) {
+        for (room_id, set) in self.set.lock().unwrap().iter_mut() {
+            set.told(flag(room_id) == Some(true));
+        }
         self.rooms.lock().unwrap().retain(|room_id, marks| {
             let flag = flag(room_id);
             marks.retain(|mark| !mark.taken || flag.is_some_and(|flag| flag != mark.unread));
@@ -472,11 +520,24 @@ impl Book {
 
     /// The mark a read made now is to clear; None where the room has none.
     pub(crate) fn mark_to_clear(self: &Arc<Self>, room: &Room) -> Option<MarkToClear> {
+        let there = MarkSet {
+            unread: room.is_marked_unread(),
+            at: 0,
+        };
+        let mut set = self.marks.set.lock().unwrap();
+        set.entry(room.room_id().to_owned()).or_insert(there);
+        drop(set);
         self.may_be_marked(room).then(|| MarkToClear {
             book: self.clone(),
             room_id: room.room_id().to_owned(),
             asked: self.marks.last.load(std::sync::atomic::Ordering::SeqCst),
         })
+    }
+
+    /// Whether the room was marked unread after `at` (in milliseconds), here
+    /// or on another device, as far as is known here.
+    pub(crate) fn marked_since(&self, room: &Room, at: u64) -> bool {
+        self.marks.set_since(room.room_id(), at)
     }
 
     /// Sets or clears the room's unread mark here now, as the user does.
@@ -505,6 +566,9 @@ impl Book {
             if unread {
                 let mut marked = self.marks.unread.lock().unwrap();
                 marked.insert(room_id.to_owned(), id);
+                let at = now_ms();
+                let mut set = self.marks.set.lock().unwrap();
+                set.insert(room_id.to_owned(), MarkSet { unread, at });
             }
             id
         };

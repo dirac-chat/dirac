@@ -522,6 +522,7 @@ async fn timeline_commands_use_the_subscribed_variant() {
             show_hidden: true,
             private: false,
             up_to: None,
+            seen_ago: None,
         },
     )
     .await;
@@ -714,6 +715,7 @@ async fn timeline_commands_keep_thread_and_event_focus() {
             show_hidden: true,
             private: false,
             up_to: None,
+            seen_ago: None,
         },
     )
     .await;
@@ -1085,6 +1087,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             show_hidden: false,
             private: false,
             up_to: None,
+            seen_ago: None,
         },
     )
     .await;
@@ -17572,6 +17575,7 @@ async fn thread_counts_add_up_to_the_room() {
             show_hidden: false,
             private: false,
             up_to: None,
+            seen_ago: None,
         },
     )
     .await;
@@ -17626,6 +17630,7 @@ async fn thread_counts_add_up_to_the_room() {
             show_hidden: false,
             private: false,
             up_to: None,
+            seen_ago: None,
         },
     )
     .await;
@@ -17858,6 +17863,7 @@ async fn a_room_lists_its_threads() {
             show_hidden: false,
             private: false,
             up_to: None,
+            seen_ago: None,
         },
     )
     .await;
@@ -22420,6 +22426,7 @@ async fn unread_counts_follow_the_rules() {
             show_hidden: false,
             private: false,
             up_to: None,
+            seen_ago: None,
         },
     )
     .await;
@@ -32909,6 +32916,7 @@ async fn a_read_of_what_was_seen_stops_there() {
         show_hidden: false,
         private: false,
         up_to: Some(up_to.to_owned()),
+        seen_ago: None,
     };
 
     // Seen up to the second message: the third stays unread.
@@ -32997,6 +33005,7 @@ async fn a_read_of_what_was_seen_stops_there() {
         Some(&me),
         MarkReadParams {
             up_to: None,
+            seen_ago: None,
             ..read(&main)
         },
     )
@@ -33123,6 +33132,7 @@ async fn an_automatic_read_writes_what_was_seen_and_no_more() {
         show_hidden: false,
         private: false,
         up_to: Some(up_to.to_owned()),
+        seen_ago: None,
     };
     let take = |written: &Arc<std::sync::Mutex<Vec<(String, Value)>>>| {
         std::mem::take(&mut *written.lock().unwrap())
@@ -33595,6 +33605,7 @@ async fn a_read_never_writes_over_a_marker_it_cannot_place() {
         show_hidden: false,
         private: false,
         up_to: Some(seen.clone()),
+        seen_ago: None,
     };
     let refused = ui
         .try_request::<p::TimelineMarkRead>(Some(&me), read.clone())
@@ -33833,6 +33844,7 @@ async fn a_read_places_a_marker_by_the_homeservers_order_not_by_times() {
             show_hidden: false,
             private: false,
             up_to: Some(seen.clone()),
+            seen_ago: None,
         },
     )
     .await;

@@ -472,7 +472,7 @@ struct Reads {
     threads: HashMap<OwnedEventId, HashSet<OwnedEventId>>,
     fully_read: Option<OwnedEventId>,
     slots: BTreeSet<Slot>,
-    /// The time of each receipt, and of the newest.
+    /// When each receipt was made, and the newest.
     times: BTreeMap<Slot, u64>,
     latest: u64,
 }
@@ -1107,21 +1107,12 @@ struct Found {
     event: TimelineEvent,
 }
 
-/// A message held since the newest hole.
-struct Recent {
-    id: OwnedEventId,
-    root: Option<OwnedEventId>,
-    ts: u64,
-}
-
 /// What the second pass over the events held finds.
 #[derive(Default)]
 struct Walk {
     /// Every event held, by its place, 0 the newest.
     at: HashMap<OwnedEventId, usize>,
     newest: Option<OwnedEventId>,
-    /// The messages held after the newest hole, anyone's.
-    recent: Vec<Recent>,
     found: Vec<Found>,
     edits: Vec<Edit>,
     /// What the receipts held read of what is older than everything held.
@@ -1275,16 +1266,6 @@ async fn walk(
                 }
             }
             let peek = peeked?;
-            if walk.hole.is_none()
-                && is_message(&peek)
-                && let Some(id) = id
-            {
-                walk.recent.push(Recent {
-                    id: id.to_owned(),
-                    root: root.clone(),
-                    ts: peek.origin_server_ts.unwrap_or_default(),
-                });
-            }
             if peek.sender == me {
                 if walk.own_newest.is_none() {
                     walk.own_newest = id.map(ToOwned::to_owned);
@@ -2591,7 +2572,8 @@ impl Book {
             .filter(|candidate| candidate.listed)
             .map(|candidate| is_sealed(&candidate.event))
             .reduce(|one, other| one || other);
-        self.listed.counted(room_id, sealed, newly_listed);
+        let to_ask = memory.page.take_to_ask();
+        self.listed.counted(room_id, sealed, newly_listed, to_ask);
         #[cfg(test)]
         if self
             .forget_before_publishing
@@ -2805,8 +2787,9 @@ impl Book {
         self.hold_here().await;
         let mut walk = walk(&cache, user, &reads, &scan, &tally).await;
         if let Some(rows) = rows {
-            memory.page = Page::new(rows, &reads.slots);
+            memory.page.renew(rows, &reads.slots);
         }
+        memory.page.answered(self.listed.take_times(room_id));
         let reaches = match memory.candidates.values().any(|c| c.listed) {
             true => memory.page.reaches(&reads, &walk, &cache).await,
             false => Vec::new(),
@@ -3101,6 +3084,11 @@ impl Book {
                 continue;
             };
             let encrypted = peeked.kind == "m.room.encrypted";
+            // A sealed one may be a mention.
+            if candidate.listed && (counts.mentions > 0 || encrypted) {
+                let ts = peeked.origin_server_ts.unwrap_or_default();
+                memory.page.stays(root, ts);
+            }
             let pushed = pushed(&candidate.event, &peeked);
             held.push((
                 Counted {
@@ -3850,7 +3838,9 @@ pub(super) async fn drive<F>(
         whole_list,
     );
     let opening = (book.listed).follow_keys(&client, |room_id| book.sealed_listed(room_id));
-    let highlighting = futures_util::future::join3(book.highlights.run(&client), listing, opening);
+    let placing = book.listed.follow_receipts(&client);
+    let highlighting =
+        futures_util::future::join4(book.highlights.run(&client), listing, opening, placing);
     let checkpoint = book.checkpoint();
     let keeping = async move {
         match checkpoint {

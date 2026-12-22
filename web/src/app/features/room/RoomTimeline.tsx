@@ -2528,14 +2528,16 @@ export function RoomTimeline({
 
   // Reads up to a message that was seen. It counts as read, and the offer
   // goes, only once the read went through.
-  const sendReadRef = useRef<(read: SeenRead) => Promise<unknown> | undefined>(undefined);
-  sendReadRef.current = (read) => {
+  const sendReadRef =
+    useRef<(read: SeenRead, seenAgo: number) => Promise<unknown> | undefined>(undefined);
+  sendReadRef.current = (read, seenAgo) => {
     // A retry or queued read can outlive the snapshot that scheduled it.
     if (markerPendingRef.current) return undefined;
     const answer = command('timeline.markRead', {
       ...params,
       private: hideActivity,
       upTo: read.eventId,
+      seenAgo,
     });
     diagnostics.read('seen', params.roomId, newestKind(), () => unreadRef.current, answer);
     return answer;
@@ -2554,7 +2556,7 @@ export function RoomTimeline({
   const [seenReads] = useState(
     () =>
       new SeenReads(
-        (read) => sendReadRef.current?.(read),
+        (read, seenAgo) => sendReadRef.current?.(read, seenAgo),
         (read, last) => readDoneRef.current?.(read, last)
       )
   );
@@ -2567,7 +2569,9 @@ export function RoomTimeline({
     };
   }, [seenReads]);
   const ownReadsRef = useRef<OwnReads>(undefined);
-  ownReadsRef.current ??= new OwnReads((own) => seenReads.see({ eventId: own, offered: false }));
+  ownReadsRef.current ??= new OwnReads((own, at) =>
+    seenReads.see({ eventId: own, offered: false }, at)
+  );
   // Leaving the room, or the app, the user's own messages are read too.
   useEffect(() => {
     const ownReads = ownReadsRef.current;
