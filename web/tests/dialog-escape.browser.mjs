@@ -1,7 +1,7 @@
 // Escape in a dialog's text field, on a desktop, against a real homeserver:
 // it closes the dialog (Invite, Report, Join with Address, Add Account, Room
 // and Space Settings while their name is edited, Jump to Time) and the emoji
-// board, as it does with the focus anywhere else in them; a field's open
+// board, also while that loads, as it does with the focus anywhere else in them; a field's open
 // suggestion list closes first and the dialog with the next Escape. Escape
 // there never reads the room behind (the room's own reads are held, so that
 // only Escape could read it). It needs what the `app` suite needs; see the
@@ -154,6 +154,35 @@ try {
   await openRoom();
   await controls('holdReads');
   const results = {};
+  {
+    // The emoji board also while its code loads, which it does once.
+    const readsBefore = await roomReads();
+    const code = /\/emoji-board\/EmojiBoard\.tsx/;
+    let load = () => {};
+    const held = new Promise((resolve) => {
+      load = () => resolve(undefined);
+    });
+    await page.route(code, async (route) => {
+      await held;
+      await route.continue();
+    });
+    const asked = page.waitForRequest(code, PATIENCE);
+    const button = page.getByRole('button', { name: /emoji/i }).last();
+    await button.click();
+    await asked;
+    assert.equal(await button.getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('Escape');
+    await eventually(
+      async () => (await button.getAttribute('aria-pressed')) === 'false',
+      'the loading emoji board closes on Escape'
+    );
+    load();
+    await pause(SETTLE);
+    assert.equal(await overlays(), 0, 'the emoji board came after its Escape');
+    assert.equal(await roomReads(), readsBefore, 'Escape read the room behind');
+    await page.unroute(code);
+    results['emoji board as it loads'] = 'closed';
+  }
   for (const [name, open] of Object.entries(cases)) {
     // eslint-disable-next-line no-await-in-loop
     await openRoom();

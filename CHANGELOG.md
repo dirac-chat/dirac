@@ -80,6 +80,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Others see that you are typing once you have typed for a second and a half, so that a short reply no longer costs two requests more. Emoji you used show up among your recent ones on your other devices after about 20 seconds.
 - Your own messages no longer each cost a second request that marks them as read.
 - Right after Dirac comes back from the background, or after your device was offline or asleep, a message in an encrypted room waits a moment until Dirac knows who was removed from the room meanwhile, so that it is not readable for them.
+- Escape closes the emoji picker also in the moment it takes to load the first time you open it.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 
