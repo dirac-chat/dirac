@@ -279,6 +279,8 @@ pub(crate) struct Witnessed {
     /// The rooms the account was in when the homeserver was first asked:
     /// any other join came after that.
     joined_then: Option<BTreeSet<OwnedRoomId>>,
+    /// When that answer came.
+    answered_at: Option<Instant>,
     /// That question is under way ([`Active::witness_now`]).
     asking: bool,
 }
@@ -456,10 +458,34 @@ impl Active {
     /// when this run came into contact with it, unless there is one.
     fn witness(&self, joined: &BTreeSet<OwnedRoomId>) {
         if !self.offline() {
-            self.witnessed()
-                .joined_then
-                .get_or_insert_with(|| joined.clone());
+            let mut witnessed = self.witnessed();
+            if witnessed.joined_then.is_none() {
+                witnessed.joined_then = Some(joined.clone());
+                witnessed.answered_at = Some(Instant::now());
+            }
         }
+    }
+
+    /// Whether the homeserver's list of joined rooms of a moment ago
+    /// ([`Self::witness`]) names the very rooms joined here now, none of
+    /// them in doubt: another comparison would find nothing. A leave since
+    /// comes with the sync, or shows in the room list's count
+    /// (`rooms_missing`).
+    fn joined_as_witnessed(&self) -> bool {
+        let rooms = self.client.rooms();
+        if rooms.iter().any(|room| room.membership_doubt().is_some()) {
+            return false;
+        }
+        let here: BTreeSet<OwnedRoomId> = rooms
+            .iter()
+            .filter(|room| room.state() == RoomState::Joined)
+            .map(|room| room.room_id().to_owned())
+            .collect();
+        let witnessed = self.witnessed();
+        witnessed
+            .answered_at
+            .is_some_and(|at| at.elapsed() < 2 * SETTLE)
+            && witnessed.joined_then.as_ref() == Some(&here)
     }
 
     /// Asks for that list ([`Self::witness`]); the next pass brings it if
@@ -620,8 +646,13 @@ impl Active {
     /// take the access token, or the list cannot be had or read; what it
     /// recorded until then stays. Does nothing while the account is offline
     /// or the homeserver limits these questions, and leaves out a room that
-    /// is being asked about or was a moment ago (`Checks::begin`).
+    /// is being asked about or was a moment ago (`Checks::begin`). Asks
+    /// nothing when the list of a moment ago settles it
+    /// ([`Self::joined_as_witnessed`]).
     pub(crate) async fn reconcile_joined_rooms(self: &Arc<Self>) -> Result<Pass> {
+        if self.joined_as_witnessed() {
+            return Ok(Pass::default());
+        }
         self.compare_joined_rooms(false).await
     }
 
@@ -981,7 +1012,9 @@ fn after_pass(pass: &Result<Pass>, was_urgent: bool, limited_for: Duration) -> (
 /// answered again after a long trouble, and
 /// `NUDGE` after the room list's count of rooms says that rooms are missing
 /// (`rooms_missing`), then asking about each room that differs even if it
-/// was asked about a moment ago.
+/// was asked about a moment ago. A pass right after the account came into
+/// contact goes by the list it asked for then, if that is how it stands here
+/// (`Active::joined_as_witnessed`).
 pub(super) async fn reconcile_task(active: Arc<Active>) {
     let mut states = active.sync.state();
     let mut offline = matches!(states.get(), SyncState::Offline);
@@ -1665,6 +1698,7 @@ mod tests {
             let mut witnessed = active.witnessed();
             if !witnessed.asking {
                 witnessed.joined_then = Some(then.clone());
+                witnessed.answered_at = None;
             }
             !witnessed.asking
         })
@@ -1721,6 +1755,38 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_list_of_a_moment_ago_that_names_the_rooms_here_is_enough() {
+        let f = account_in(
+            &[HALL, YARD],
+            |_| joined(HALL, "$join"),
+            |_| listing(&[HALL, YARD]),
+        )
+        .await;
+        f.active.witnessed().answered_at = Some(Instant::now());
+        // Every room as the homeserver said a moment ago: nothing to ask.
+        assert_eq!(
+            f.active.reconcile_joined_rooms().await.unwrap(),
+            Pass::default()
+        );
+        assert!(f.asked().is_empty(), "{:?}", f.asked());
+        // The slow pass, with an answer of long ago, asks.
+        f.active.witnessed().answered_at = None;
+        f.active.reconcile_joined_rooms().await.unwrap();
+        assert_eq!(f.asked(), ["joined_rooms"]);
+        // So does one that finds a room the list does not go with.
+        f.log.lock().unwrap().clear();
+        f.active.witnessed().answered_at = Some(Instant::now());
+        f.active
+            .witnessed()
+            .joined_then
+            .as_mut()
+            .unwrap()
+            .remove(&hall());
+        f.active.reconcile_joined_rooms().await.unwrap();
+        assert_eq!(f.asked(), ["joined_rooms"]);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
