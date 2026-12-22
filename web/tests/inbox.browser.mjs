@@ -70,7 +70,8 @@ const proxy = await matrixProxy(
     }
     if (!listNotifications || url.pathname !== '/_matrix/client/v3/notifications') return undefined;
     const from = url.searchParams.get('from') ?? '';
-    pageRequests.push(from);
+    // The unread counts read the list once after a start, a hundred rows.
+    if (url.searchParams.get('limit') !== '100') pageRequests.push(from);
     return listNotifications(from);
   },
   (_method, url) => (url.pathname.endsWith('/sync') ? syncGate : undefined),

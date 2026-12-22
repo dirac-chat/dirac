@@ -26485,7 +26485,7 @@ async fn stopping_while_history_is_fetched_keeps_the_room_index() {
             && index_page(request.query).is_some()
         {
             let page = pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let held = if page % 2 == 0 { 300 } else { 1100 };
+            let held = if page.is_multiple_of(2) { 300 } else { 1100 };
             Verdict::Hold(std::time::Duration::from_millis(held))
         } else {
             Verdict::Forward

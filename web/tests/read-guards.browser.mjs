@@ -368,6 +368,53 @@ try {
 
   // A read refused after the room was left is not tried again: the view
   // that asked for it is gone.
+  await check(
+    'a message seen before leaving is read though the read before it failed',
+    async () => {
+      const controls = (name, ...args) =>
+        page.evaluate(
+          ([method, values]) => Reflect.get(window, 'readControls')[method](...values),
+          [name, args]
+        );
+      await open(leftRoom);
+      await toBottom();
+      const tries = async (eventId) =>
+        (await controls('reads')).filter(
+          ({ roomId, method, upTo }) =>
+            roomId === leftRoom.roomId && method === 'timeline.markRead' && upTo === eventId
+        ).length;
+      const say = async (text) => {
+        const eventId = await friend.send(leftRoom.roomId, text);
+        await timeline
+          .locator('[data-item-id]')
+          .filter({ hasText: text })
+          .first()
+          .waitFor(PATIENCE);
+        return eventId;
+      };
+      // One read fails, four seconds after it was asked for: a newer message
+      // is seen, and the room is left, before the answer comes.
+      await controls('failReads', 1, 4000);
+      try {
+        const first = await say(`${leftRoom.name} one read fails`);
+        await eventually(async () => (await tries(first)) > 0, PATIENCE).catch(() =>
+          assert.fail('the first message was not read')
+        );
+        const second = await say(`${leftRoom.name} seen meanwhile`);
+        await pause(500);
+        await open(origin);
+        assert.equal(await tries(second), 0, 'read before the read on its way ended');
+        await eventually(async () => (await tries(second)) > 0, PATIENCE).catch(() =>
+          assert.fail('the newer message was not read')
+        );
+        await pause(3000);
+        assert.equal(await tries(second), 1);
+      } finally {
+        await controls('failReads', 0);
+      }
+    }
+  );
+
   await check('a read refused after leaving the room is not tried again', async () => {
     const controls = (name, ...args) =>
       page.evaluate(

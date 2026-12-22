@@ -2299,7 +2299,7 @@ mod tests {
             let first = serde_json::to_value(first.expect("told").unwrap()).unwrap();
             assert_eq!(answer(&first["data"]), 1, "{first}");
             // Also as the homeserver's answers come, and after another look.
-            while let Some(message) = next(&mut messages, Duration::from_millis(2500)).await {
+            if let Some(message) = next(&mut messages, Duration::from_millis(2500)).await {
                 panic!("told while nothing is sure: {message:?}");
             }
 
