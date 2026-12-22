@@ -503,6 +503,8 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
     let mut states = sync.state();
     let mut watch = Watch::default();
     let mut address = own_address();
+    // A device that never had one may only not know it.
+    let mut had_address = address.is_some();
     let mut started_again = Instant::now();
     let (mut looked, mut looked_ms) = (Instant::now(), now_ms());
     loop {
@@ -561,10 +563,16 @@ pub(crate) async fn watch(active: Arc<super::Active>, host: Arc<dyn Host>, slot:
         // came back as it was, for the syncs not to wait any longer.
         let before = std::mem::replace(&mut address, own_address());
         let moved = address != before;
+        had_address |= before.is_some();
         (looked, looked_ms) = (Instant::now(), now_ms());
         if slept || moved {
             tracing::info!(slept, moved, "leaving the connections to the homeserver");
-            client.renew_sync();
+            if had_address && address.is_none() {
+                // The return is the same change, and is told next.
+                client.leave_lost_network();
+            } else {
+                client.renew_sync();
+            }
         }
         if slept || moved && address.is_some() {
             CAME_BACK.notify_one();
