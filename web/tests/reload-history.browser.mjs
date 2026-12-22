@@ -152,8 +152,10 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'Login', exact: true }).click();
 
   const timeline = page.getByTestId('timeline');
+  // By the message alone: its row can have the sender's name and the line
+  // above new messages in it too.
   const exactRow = (text) =>
-    timeline.locator('[data-item-id]').filter({ hasText: new RegExp(`^\\s*${text}\\s*$`) });
+    timeline.locator('[data-item-id]').filter({ has: page.getByText(text, { exact: true }) });
 
   await page.locator(`[data-room-id="${room}"]`).getByText('Reloaded', { exact: true }).click();
   await page.getByTestId('room-title').getByText('Reloaded', { exact: true }).waitFor(PATIENCE);
