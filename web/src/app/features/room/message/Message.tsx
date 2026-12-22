@@ -31,7 +31,7 @@ import { FocusTrap } from 'focus-trap-react';
 import { useHover, useFocusWithin, useFocusRing } from 'react-aria';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import classNames from 'classnames';
-import { useSetAtom } from 'jotai';
+import { useAtom, useSetAtom } from 'jotai';
 import { BackendError } from '../../../../backend/client';
 import {
   AvatarBase,
@@ -91,7 +91,8 @@ import { messageContent } from './messageEmojis';
 import { replyDraftOf } from './replyDraft';
 import { canEditMessage } from './messageEdit';
 import { EventItem, Focus, UserRef } from '../../../../backend/protocol.gen';
-import { useCommand } from '../../../../backend/hooks';
+import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
+import { droppedHereAtom, droppedText } from '../../../utils/droppedSends';
 import { usePushNotice } from '../../../hooks/useNotice';
 import { memberName, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
@@ -765,6 +766,37 @@ export function MessageSendStatus({ roomId, focus, showHidden, item }: EchoProps
   );
 }
 
+/** Says that what the user did to this message was not sent, until dismissed. */
+export function MessageDroppedSends({ item }: { item: EventItem }) {
+  const account = useAccount();
+  const own = useSignIn() ?? account;
+  const [dropped, setDropped] = useAtom(droppedHereAtom);
+  const here = dropped.filter((send) => send.eventId === item.eventId && send.signIn === own);
+  if (here.length === 0) return null;
+  const dismiss = () => setDropped((shown) => shown.filter((send) => !here.includes(send)));
+
+  return (
+    <Box
+      className={css.MessageFailedToSend}
+      alignItems="Center"
+      gap="200"
+      wrap="Wrap"
+      role="status"
+      data-dropped-sends
+    >
+      <Icon size="50" src={Icons.Warning} />
+      <Text as="span" size="T200">
+        {[...new Set(here.map((send) => droppedText(send, true)))].join(' ')}
+      </Text>
+      <button className={css.MessageFailedToSendAction} type="button" onClick={dismiss}>
+        <Text as="span" size="T200">
+          Dismiss
+        </Text>
+      </button>
+    </Box>
+  );
+}
+
 /** How far an attachment's upload is, with a way to give up on it. */
 export function MessageUploading({ roomId, focus, showHidden, item }: EchoProps) {
   const { discard } = useEchoActions(roomId, focus, showHidden, item);
@@ -1166,6 +1198,7 @@ export const Message = as<'div', MessageProps>(
           <MessageUploading roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
         )}
         {reactions}
+        <MessageDroppedSends item={item} />
         {threadSummary}
       </Box>
     );

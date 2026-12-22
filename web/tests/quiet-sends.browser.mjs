@@ -10,9 +10,14 @@
 // - still refused 45 seconds after it was sent (by the page's clock, moved on
 //   by the suite): "Sending…" and why, and a way to cancel, never a failure;
 // - refused for good: "Failed to send" at once, with why, Retry and Delete; the
-//   message after it keeps "Sending…" and says what it waits for; one press of
-//   Retry sends both;
-// - one still being tried again is canceled from its menu.
+//   message after it keeps "Sending…" and says at once what it waits for; one
+//   press of Retry sends both;
+// - one still being tried again is canceled from its menu;
+// - one canceled after its answer was lost, which the homeserver has all the
+//   same, comes back as a sent message, and nothing on screen says otherwise;
+// - a reaction the homeserver keeps failing at holds no message back, and goes
+//   out once it can; one refused for good is gone, and the message says so
+//   until that is dismissed.
 //
 // The same in every view of the client (`DIRAC_VIEW`, support/views.mjs). It
 // needs one account, and a build that takes any homeserver (`config.json`,
@@ -203,7 +208,7 @@ try {
     await say(page, behind);
     await status(behind)
       .getByText(/^Sending… Not sent yet: an earlier message in this room was not sent/)
-      .waitFor(PATIENCE);
+      .waitFor({ timeout: 10_000 });
     proxy.faults = {};
     await status(text).getByRole('button', { name: 'Retry' }).click();
     await eventually(async () => (await reached(text)) === 1 && (await reached(behind)) === 1, {
@@ -229,6 +234,64 @@ try {
     neverFailed(await recorded(), neutral);
     assert.equal(await reached(text), 0);
     console.log(`${view}: canceled from its menu`);
+  }
+
+  {
+    const text = 'taken back too late';
+    proxy.faults = { lostAnswerShare: 1, paths: '/send/|/sync' };
+    await say(page, text);
+    await eventually(async () => (await reached(text)) === 1, PATIENCE);
+    await status(text).waitFor(PATIENCE);
+    await row(text).getByText(text, { exact: true }).click({ button: 'right' });
+    await page.getByRole('button', { name: 'Cancel Sending', exact: true }).click(PATIENCE);
+    await row(text).waitFor({ state: 'detached', ...PATIENCE });
+    proxy.faults = {};
+    await row(text).waitFor({ timeout: 120_000 });
+    assert.equal(await status(text).count(), 0);
+    assert.equal(await page.getByText(/cancel/i).count(), 0, 'something is said of the cancel');
+    assert.equal(await reached(text), 1);
+    console.log(`${view}: canceled, though it had arrived`);
+  }
+
+  {
+    const text = 'before the burst';
+    const chip = row(text).locator('[data-reaction-key]');
+    const react = async () => {
+      await row(text).getByText(text, { exact: true }).hover();
+      await row(text).getByRole('button', { name: 'Add reaction' }).click(PATIENCE);
+      await page.locator('[data-group-id] [data-emoji-data]').first().click(PATIENCE);
+      await chip.waitFor(PATIENCE);
+    };
+    const from = proxy.log.length;
+    proxy.faults = { brokenShare: 1, paths: '/send/m.reaction/' };
+    await react();
+    await eventually(() => refusedSends(from, 'broken') >= 1, PATIENCE);
+    for (const message of ['past the reaction', 'past it again']) {
+      await say(page, message);
+      await eventually(async () => (await reached(message)) === 1, { timeout: 5_000 });
+    }
+    proxy.faults = {};
+    const reactions = () =>
+      proxy.log
+        .slice(from)
+        .filter((entry) => entry.path.includes('/send/m.reaction/') && entry.status === 200).length;
+    await eventually(() => reactions() === 1, { timeout: 90_000 });
+    console.log(`${view}: messages pass a reaction the homeserver fails at`);
+
+    await chip.click();
+    await chip.waitFor({ state: 'detached', ...PATIENCE });
+    proxy.faults = { forbiddenShare: 1, paths: '/send/m.reaction/' };
+    await react();
+    const note = row(text).locator('[data-dropped-sends]');
+    await note
+      .getByText('Your reaction was not sent: your homeserver refused it.', { exact: true })
+      .waitFor(PATIENCE);
+    await chip.waitFor({ state: 'detached', ...PATIENCE });
+    assert.equal(await page.getByText(/reaction was not sent/).count(), 1, 'told twice');
+    await note.getByRole('button', { name: 'Dismiss' }).click();
+    await note.waitFor({ state: 'detached', ...PATIENCE });
+    proxy.faults = {};
+    console.log(`${view}: a refused reaction is told where it was made`);
   }
   console.log(`quiet-sends: passed in ${view}`);
 } catch (error) {

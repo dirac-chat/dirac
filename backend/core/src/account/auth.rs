@@ -3957,6 +3957,9 @@ impl Inner {
         for (txn_id, redacts) in queued.redactions {
             active.emoji.queued_redaction(&txn_id, &redacts);
         }
+        for lost in queued.dropped {
+            super::send_queue::tell_dropped(&active, lost);
+        }
         for (room_id, txn_id) in queued.held_by {
             active.queue_gate.waits.hold(&room_id, txn_id, None);
         }

@@ -547,13 +547,22 @@ export type DismissRetired = { done: Array<RetiredSignIn>, };
 export type DismissSessionsLeft = { told: Array<SessionLeft>, };
 
 /**
- * Something queued that shows no message of its own, refused for good.
+ * Something queued that shows no message of its own and is not sent any more.
  */
 export type DroppedSend = {
 /**
  * Greater than that of any before it, of an earlier run too.
  */
-id: number, what: DroppedSendKind, };
+id: number, what: DroppedSendKind, roomId: string,
+/**
+ * What was reacted to, to be deleted, or the poll.
+ */
+eventId?: string,
+/**
+ * The homeserver did not refuse it, but it did not get through for as
+ * long as Dirac tries.
+ */
+gaveUp?: boolean, };
 
 export type DroppedSendKind = "reaction" | "deletion" | "vote" | "pollEnd";
 
@@ -3093,9 +3102,8 @@ identityDamaged: boolean,
  */
 identityMissing: boolean,
 /**
- * The last reactions, deletions and votes the homeserver refused for
- * good in this run, oldest first: each was taken out of the queue, so
- * that what was queued after it goes out, and the user is told once.
+ * The last reactions, deletions and votes this run gave up on, oldest
+ * first: each was taken out of the queue, and the user is told once.
  */
 dropped?: Array<DroppedSend>, };
 

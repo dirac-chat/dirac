@@ -17,6 +17,10 @@
 //   forbiddenShare         the share answered 403 M_FORBIDDEN, a refusal for
 //                          good
 //   badGatewayShare        the share answered 502
+//   brokenShare            the share answered 500 M_UNKNOWN, as a homeserver
+//                          that fails at the request itself does
+//   lostAnswerShare        the share the homeserver takes and answers, whose
+//                          answer never arrives: the connection is cut
 //   unavailableShare       the share answered 503, as a proxy whose
 //                          homeserver is down answers, with the CORS header
 //                          a browser needs to read it (without it, a
@@ -188,6 +192,10 @@ export const faultProxy = async (
       }
       return done(502, 'bad-gateway');
     }
+    if (roll(f.brokenShare)) {
+      json(outgoing, 500, { errcode: 'M_UNKNOWN', error: 'Internal server error' });
+      return done(500, 'broken');
+    }
     if (token && (roll(f.unknownTokenShare) || (!preflight && refused(token, started)))) {
       json(outgoing, 401, {
         errcode: 'M_UNKNOWN_TOKEN',
@@ -227,11 +235,20 @@ export const faultProxy = async (
     }
     const learns = !preflight && (isRefresh || /\/_matrix\/client\/[^/]+\/login$/.test(path));
     const truncates = roll(f.truncateShare);
+    const losesAnswer = roll(f.lostAnswerShare);
 
     const request = http.request(
       target,
       { agent, method: incoming.method, headers },
       (response) => {
+        if (losesAnswer) {
+          response.resume();
+          response.on('end', () => {
+            incoming.socket.destroy();
+            done(0, 'lost-answer');
+          });
+          return;
+        }
         if (truncates && response.statusCode === 200) {
           const parts = [];
           response.on('data', (part) => parts.push(part));

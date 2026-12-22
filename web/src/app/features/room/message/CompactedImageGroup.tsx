@@ -26,6 +26,7 @@ import {
   MessageHideMediaItem,
   MessageHideUserMediaItem,
   MessagePinItem,
+  MessageDroppedSends,
   MessageQuickReactions,
   MessageReadReceiptItem,
   MessageReportItem,
@@ -198,6 +199,7 @@ function CompactedImageTile({
           onReactionToggle={onReactionToggle}
         />
       )}
+      <MessageDroppedSends item={item} />
       <div className={css.TileOptions}>
         <PopOut
           anchor={menuAnchor}

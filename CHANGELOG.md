@@ -7,6 +7,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Pinning messages from two places at once, or in two accounts that share a room, no longer undoes one of the pins. A pin is also tried again when a server in front of your homeserver answers with an error page of its own.
 - "Mark as Read" never marks as read what arrived after you chose it, however long your homeserver takes.
 - When your homeserver refuses a reaction, a deletion or a vote for good, Dirac tells you once about each, also when several are refused together, and what you send afterward is never held back by it.
+- A reaction, a deletion or a vote that your homeserver keeps failing at no longer holds back the messages you send after it. Dirac goes on trying it for seven days, and tells you if it gives up.
+- That a reaction, a deletion or a vote was not sent is now said under the message it was for, when that is on the screen.
+- An edit is tried again by itself for a while when your homeserver is busy or failing, instead of being given up at the first refusal.
+- A message waiting behind one that failed to send says at once what it waits for.
 - A large file that Dirac said it could not send is no longer sent later all the same.
 - Others see you typing for as long as you type when your homeserver is slow, and no longer after you have stopped.
 - Downloads wait as long as your homeserver asks when it limits requests, and are tried again after more kinds of brief failures.
