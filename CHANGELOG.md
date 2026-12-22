@@ -59,7 +59,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room you have read no longer flickers between read and unread while your homeserver is slow or refuses requests: it stays read, and Dirac tells the homeserver as soon as it can.
 - A new message, mention or reply shows its badge at once again, instead of about a second later, and what you read on another device clears as fast.
 - An encrypted message that cannot be read yet now counts in its room's badge on every homeserver. On Synapse it only showed a dot.
-- A chat you mark as unread while an earlier Mark as Read is still waiting for a busy homeserver stays marked.
+- A chat you mark as unread while an earlier read of it is still waiting for a busy homeserver stays marked, whether that was Mark as Read or your seeing its newest message.
+- Seeing the newest message of a room no longer marks replies in its threads as read that Dirac has not loaded.
+- On Tuwunel homeservers, a mention in a thread that Dirac has not loaded shows on its room until you read the thread or mark the room as read, also when you have read the rest of the room.
+- When your homeserver refuses to mark a room as read, its badge no longer comes and goes while you look at the room, and Dirac tries again only when a new message comes or you open the room again.
+- On Synapse homeservers, unread counts and mentions are right after Dirac was closed or offline, without opening the rooms: also in threads and encrypted rooms, and for all but the oldest when more than a hundred messages came in. Dirac asks your homeserver once for the list of what is unread, after a start and after an absence. Since 2.0.0-alpha.14 the count of a room with many new messages could stay too low until you opened it.
 - Marking a space or a list of chats as read no longer waits for one room that your homeserver is slow with, and sends nothing for rooms the homeserver already has as read. A room whose latest message Dirac could not find is now reported instead of silently staying unread on your other devices.
 - Mark as Read no longer moves your read position back when you had read further on another device.
 - A notification for a message in a very busy room is no longer left out because Dirac could not find out whether you had read it.

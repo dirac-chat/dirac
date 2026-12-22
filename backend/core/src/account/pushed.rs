@@ -5367,23 +5367,28 @@ mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize};
         let key = super::super::blocked_mentions::event_type_for(BLOCK_WRITER);
         let syncs = Arc::new(AtomicUsize::new(0));
+        let refused = Arc::new(AtomicUsize::new(0));
+        // Set once the second push is under way: the sender is blocked
+        // elsewhere, and the first push's sync has its answer from before.
         let blocked = Arc::new(AtomicBool::new(false));
         let (account, active, dir, log) = crate::account::auth::tests::signed_in({
-            let (syncs, blocked) = (syncs.clone(), blocked.clone());
+            let (syncs, refused, blocked) = (syncs.clone(), refused.clone(), blocked.clone());
             move |received| {
                 let path = received.path.as_str();
                 if received.method == "POST" && path.contains("/join") {
                     Some((200, json!({ "room_id": BLOCK_ROOM })))
                 } else if path.ends_with("/sync") && received.body["conn_id"] == "notifications" {
-                    let n = syncs.fetch_add(1, Ordering::SeqCst);
-                    if n >= 2 {
+                    // The second push's sync is sent after the first one's
+                    // was answered. That one is sent again if it waits long
+                    // (`transport::watch_push`), to the same answer.
+                    if blocked.load(Ordering::SeqCst) {
+                        refused.fetch_add(1, Ordering::SeqCst);
                         return Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })));
                     }
-                    let id = if n == 0 { "$warm" } else { "$first" };
-                    // The second push is under way while the first one's
-                    // sync waits for this answer.
-                    if n == 1 {
-                        std::thread::sleep(Duration::from_millis(400));
+                    let first = syncs.fetch_add(1, Ordering::SeqCst) > 0;
+                    let id = if first { "$first" } else { "$warm" };
+                    while first && !blocked.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(2));
                     }
                     let entry = json!({ "user_id": BLOCK_WRITER, "blocked": false });
                     let answer = json!({
@@ -5393,10 +5398,6 @@ mod tests {
                             { "type": key, "content": entry },
                         ] } },
                     });
-                    // Blocked elsewhere right after this answer.
-                    if n == 1 {
-                        blocked.store(true, Ordering::SeqCst);
-                    }
                     Some((200, answer))
                 } else if path.ends_with("/sync") {
                     Some((400, json!({ "errcode": "M_BAD_JSON", "error": "not now" })))
@@ -5450,12 +5451,15 @@ mod tests {
         while syncs.load(Ordering::SeqCst) < 2 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        let second = active
-            .handle_push(
-                &pushed(BLOCK_ROOM, "$second"),
-                Instant::now() + Duration::from_secs(10),
-            )
-            .await;
+        let push = pushed(BLOCK_ROOM, "$second");
+        let mut second =
+            Box::pin(active.handle_push(&push, Instant::now() + Duration::from_secs(10)));
+        tokio::select! {
+            _ = &mut second => panic!("the second push did not wait for the first one's sync"),
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        blocked.store(true, Ordering::SeqCst);
+        let second = second.await;
         assert_eq!(first.await.unwrap(), PushOutcome::Notified);
         assert_eq!(
             second,
@@ -5464,7 +5468,7 @@ mod tests {
             told.lock().unwrap()
         );
         assert!(
-            syncs.load(Ordering::SeqCst) >= 3,
+            refused.load(Ordering::SeqCst) > 0,
             "the second push's sync was sent"
         );
         assert_eq!(account_data_asked(&log), 1, "asked by the second push only");

@@ -12,6 +12,7 @@ export function installReadControls() {
   let heldReads;
   let failing = 0;
   let failDelay = 50;
+  let failMatrix;
   let heldMethods = ['timeline.markRead'];
   /** The page's own listener of each transport, to answer it. */
   const listeners = new WeakMap();
@@ -102,11 +103,13 @@ export function installReadControls() {
     heldReadCount: () => heldReads?.length ?? 0,
     /**
      * The next `count` page reads of a room fail, as a homeserver refusing
-     * them, each answered after `delay` milliseconds.
+     * them, each answered after `delay` milliseconds, with the homeserver's
+     * own answer (`matrix`) if any.
      */
-    failReads: (count, delay = 50) => {
+    failReads: (count, delay = 50, matrix = undefined) => {
       failing = count;
       failDelay = delay;
+      failMatrix = matrix;
     },
     /** The last unread state the page was given for the room. */
     unreadOf: (roomId) => unread.get(roomId),
@@ -196,7 +199,11 @@ export function installReadControls() {
             t: 'res',
             id: message.id,
             ok: false,
-            error: { code: 'unknown', message: 'refused for the test' },
+            error: {
+              code: failMatrix ? 'matrix' : 'unknown',
+              message: 'refused for the test',
+              matrix: failMatrix,
+            },
           };
           setTimeout(
             () => listeners.get(this)?.call(this, new MessageEvent('message', { data: answer })),

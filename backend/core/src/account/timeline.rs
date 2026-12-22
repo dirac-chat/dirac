@@ -881,6 +881,18 @@ pub(super) fn event_id(event_id: &str) -> Result<OwnedEventId> {
     EventId::parse(event_id).map_err(|e| BackendError::bad_request(format!("event ID: {e}")))
 }
 
+/// Whether the homeserver refused a read, so that the same one is again.
+fn refused_for_good(error: &BackendError) -> bool {
+    error.matrix.is_some() && !crate::error::passes(error)
+}
+
+/// Whether what a read the page made on its own cleared stays cleared: also
+/// where the homeserver refuses it, or the room would show unread again with
+/// each message the user sees there.
+fn stands(written: &Result<()>) -> bool {
+    written.as_ref().err().is_none_or(refused_for_good)
+}
+
 /// The events the timeline has an item for, oldest first.
 async fn shown_event_ids(timeline: &SdkTimeline) -> Vec<OwnedEventId> {
     timeline
@@ -3931,14 +3943,17 @@ impl Active {
             };
         }
         let writes = ReadWrites::for_one_room();
-        writes
+        let written = writes
             .write("marking as read", || {
                 room.send_multiple_receipts(receipts.clone())
             })
-            .await?;
-        if let Some(here) = here {
+            .await;
+        if let Some(here) = here
+            && stands(&written)
+        {
             here.taken();
         }
+        written?;
         if receipt && !whole_room {
             let kind = if private {
                 matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType::ReadPrivate
@@ -3975,6 +3990,8 @@ impl Active {
             _ => self.book.mark_here(timeline.room(), false),
         };
         let clear = self.book.mark_to_clear(timeline.room());
+        // What the homeserver refused of a read the page made on its own.
+        let mut refused = None;
         match &params.focus {
             Focus::Live => {
                 let Some(seen) = &seen else {
@@ -4011,13 +4028,20 @@ impl Active {
                     && !self.read_goes_back(timeline.room(), &turn, &target).await
                 {
                     self.reading_here(timeline.room().room_id(), &target).await;
-                    self.write_seen_read(timeline.room(), &target, &mut ahead, params.private)
-                        .await?;
-                    self.timelines.seen_written.lock().unwrap().insert(
-                        timeline.room().room_id().to_owned(),
-                        (target.clone(), Instant::now()),
-                    );
-                    *turn = Some(target);
+                    match self
+                        .write_seen_read(timeline.room(), &target, &mut ahead, params.private)
+                        .await
+                    {
+                        Ok(()) => {
+                            self.timelines.seen_written.lock().unwrap().insert(
+                                timeline.room().room_id().to_owned(),
+                                (target.clone(), Instant::now()),
+                            );
+                            *turn = Some(target);
+                        }
+                        Err(error) if refused_for_good(&error) => refused = Some(error),
+                        Err(error) => return Err(error),
+                    }
                 }
                 here.taken();
             }
@@ -4079,14 +4103,17 @@ impl Active {
                     };
                     self.reading_here(timeline.room().room_id(), &event_id)
                         .await;
-                    writes
+                    let written = writes
                         .write("marking as read", || {
                             timeline.send_single_receipt(receipt_type.clone(), event_id.clone())
                         })
-                        .await?;
-                    if let Some(here) = here {
+                        .await;
+                    if let Some(here) = here
+                        && (written.is_ok() || (seen.is_some() && stands(&written)))
+                    {
                         here.taken();
                     }
+                    written?;
                 }
                 // Reading a thread leaves the room's unread mark alone: the
                 // mark is about the room.
@@ -4125,7 +4152,7 @@ impl Active {
         if let Some(mark) = mark {
             mark.taken();
         }
-        Ok(())
+        refused.map_or(Ok(()), Err)
     }
 
     pub(super) async fn event_raw(&self, params: EventParams) -> Result<Json> {
