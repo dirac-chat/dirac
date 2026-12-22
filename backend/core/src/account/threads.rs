@@ -497,7 +497,7 @@ struct Failed {
     times: u32,
     /// How long asking took, up to the failure.
     ran: Duration,
-    error: matrix_sdk::Error,
+    error: Box<matrix_sdk::Error>,
 }
 
 /// The shortest and the longest wait before what failed is asked again.
@@ -546,7 +546,7 @@ impl Again {
             times: failed.times,
             at: earliest.max(now + after.unwrap_or(doubled.min(longest))),
             earliest,
-            unreached: matches!(failed.error, matrix_sdk::Error::Http(_))
+            unreached: matches!(*failed.error, matrix_sdk::Error::Http(_))
                 && failed.error.as_client_api_error().is_none(),
             early: false,
         });
@@ -606,7 +606,7 @@ async fn fetch(
         job,
         times: times + 1,
         ran: Instant::now().saturating_duration_since(started),
-        error,
+        error: Box::new(error),
     })
 }
 
@@ -1146,7 +1146,7 @@ impl Active {
                                 !matches!(replies::failure(&failed.error), Outcome::Retry { .. });
                             if list && refused {
                                 let refused: Result<()> =
-                                    Err(failed.error).context("listing the room's threads");
+                                    Err(*failed.error).context("listing the room's threads");
                                 if let Err(error) = refused {
                                     listing.refused(&error);
                                 }
@@ -1937,7 +1937,7 @@ mod tests {
             job,
             times,
             ran: Duration::ZERO,
-            error: http_error(status, body),
+            error: Box::new(http_error(status, body)),
         };
         let wait = |again: &Again| again.0[0].at.saturating_duration_since(Instant::now());
         let root = EventId::parse("$root").unwrap();
@@ -1992,7 +1992,9 @@ mod tests {
             job: Job::List(first()),
             times: 10,
             ran: Duration::ZERO,
-            error: matrix_sdk::Error::Http(Box::new(matrix_sdk::HttpError::Reqwest(unreached))),
+            error: Box::new(matrix_sdk::Error::Http(Box::new(
+                matrix_sdk::HttpError::Reqwest(unreached),
+            ))),
         };
         assert!(again.take(&lost));
         assert!(wait(&again) > Duration::from_secs(30), "{:?}", wait(&again));
@@ -2010,7 +2012,9 @@ mod tests {
                 job,
                 times,
                 ran: Duration::ZERO,
-                error: matrix_sdk::Error::Http(Box::new(matrix_sdk::HttpError::Reqwest(error))),
+                error: Box::new(matrix_sdk::Error::Http(Box::new(
+                    matrix_sdk::HttpError::Reqwest(error),
+                ))),
             }
         };
         let mut again = Again::default();
