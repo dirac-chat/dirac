@@ -314,7 +314,8 @@ pub(crate) struct CallState {
     pub joined: BTreeSet<String>,
     /// The member event of each joined sender, as the homeserver sent it.
     pub members: HashMap<String, Value>,
-    /// The senders of whom nothing says whether they are in the room.
+    /// The senders the stored members do not have, though nothing says that
+    /// they are not in the room.
     pub unknown: BTreeSet<String>,
 }
 
@@ -324,10 +325,13 @@ impl CallState {
         call_devices(&self.events, |user| self.joined.contains(user))
     }
 
-    /// Whether a device may be in the call that is not listed, because its
-    /// user is not known to be in the room.
-    pub(crate) fn lacking(&self) -> bool {
-        !call_devices(&self.events, |user| self.unknown.contains(user)).is_empty()
+    /// The users in the call, or who may be, whom the stored members do not
+    /// have.
+    pub(crate) fn lacking(&self) -> BTreeSet<String> {
+        call_devices(&self.events, |user| self.unknown.contains(user))
+            .into_iter()
+            .map(|device| device.user_id)
+            .collect()
     }
 
     /// The event that holds each state key now ([`current_ids`]).
@@ -338,7 +342,8 @@ impl CallState {
 
 /// Of the senders of `events`, the member event of each joined to the room
 /// as stored, or as the timeline told since (`told`), if that counts, and
-/// those without one. `Err` when the store cannot be read.
+/// those the stored members do not have ([`CallState::unknown`]). `Err` when
+/// the store cannot be read.
 async fn joined(
     room: &Room,
     told: Option<&MembersTold>,
@@ -360,6 +365,11 @@ async fn joined(
             Some(RawAnySyncOrStrippedState::Sync(raw)) => raw_value(&raw),
             _ => None,
         };
+        let is_joined = |member: &Value| {
+            let membership = member.pointer("/content/membership");
+            membership.and_then(Value::as_str) == Some("join")
+        };
+        let known = stored.as_ref().is_some_and(is_joined);
         let member = match told {
             Some(told) => {
                 let stored = stored.into_iter().collect();
@@ -372,11 +382,10 @@ async fn joined(
             unknown.insert(sender);
             continue;
         };
-        if member
-            .pointer("/content/membership")
-            .and_then(Value::as_str)
-            == Some("join")
-        {
+        if is_joined(&member) {
+            if !known {
+                unknown.insert(sender.clone());
+            }
             joined.insert(sender, member);
         }
     }
@@ -415,8 +424,9 @@ pub(crate) async fn devices_in(room: &Room, told: &MembersTold) -> Result<Vec<Ca
     Ok(call_state(room, told).await?.devices())
 }
 
-/// The devices in a room's call by the stored member list alone, which holds
-/// while the SDK says that it is complete: those a key may go to.
+/// The devices in a room's call by the stored members alone: those a key may
+/// go to while nobody's leave may be missing from them
+/// (`Room::members_known_since`).
 pub(crate) async fn devices_listed(room: &Room) -> Result<Vec<CallDevice>, String> {
     Ok(read_call(room, None).await?.devices())
 }

@@ -69,7 +69,7 @@ use matrix_sdk_ui::{room_list_service::RoomListLoadingState, sync_service::State
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{Active, stall::Reach};
+use super::{Active, room::MembersFor, stall::Reach};
 use crate::error::{Context, Result};
 
 /// How long after the room list loads the first comparison runs. Leaves that
@@ -1169,7 +1169,8 @@ impl Active {
 
     /// Asks for the account's own member event in a room that does not know it.
     async fn ensure_own_membership(&self, room: &Room) {
-        self.load_member(room, &self.user_id).await;
+        self.load_member(room, &self.user_id, MembersFor::ItsOwn)
+            .await;
     }
 
     /// [`Self::ensure_own_membership`], unless the room is in doubt or being

@@ -61,7 +61,7 @@ use matrix_sdk::{
 use serde::Deserialize;
 use tokio::sync::Notify;
 
-use super::{Active, call_members, membership::MEMBERSHIP};
+use super::{Active, call_members, membership::MEMBERSHIP, room::MembersFor};
 use crate::{
     conn::{Connection, Emitter},
     error::{Context, Result},
@@ -1005,7 +1005,7 @@ fn take_in(active: &Arc<Active>, room: &matrix_sdk::Room, raw: &Raw<AnySyncTimel
             // chat never opened here nowhere else.
             let caller = async {
                 if let Some(room) = active.client.get_room(&room_id) {
-                    active.load_member(&room, &sender).await;
+                    active.load_member(&room, &sender, MembersFor::ItsOwn).await;
                 }
             };
             let members = matrix_sdk::timeout::timeout(caller, MEMBERS_PATIENCE);
