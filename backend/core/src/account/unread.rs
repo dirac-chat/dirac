@@ -1102,7 +1102,8 @@ pub(crate) async fn check_new_edit(
 /// thread reply, or an edit of one, is the thread's, not the room's own.
 /// Of those, the target is the one with the latest time, the room's own on
 /// a tie and the first thread met on a tie between threads, as v1.9.3
-/// compared them. Nothing is fetched.
+/// compared them. Nothing is fetched. What is held after `newest` was not
+/// there when the user asked, and is left out.
 ///
 /// The second value says whether an event of the room's own timeline was
 /// among those held: where none was, the room's own latest event is older
@@ -1114,13 +1115,19 @@ pub(crate) async fn read_target_in(
     room: &Room,
     cache: &RoomEventCache,
     threads: Option<&[OwnedEventId]>,
+    newest: Option<&EventId>,
 ) -> (Option<OwnedEventId>, bool) {
     // Every event held, newest first, with what places it.
+    let mut after = newest.is_some();
     let mut held: Vec<(OwnedEventId, u64)> = Vec::new();
     let mut known: HashMap<OwnedEventId, super::placement::Links> = HashMap::new();
     let _ = cache
         .rfind_map_event_in_memory_by(|event| {
             let event_id = event.event_id()?;
+            after &= newest != Some(event_id);
+            if after {
+                return None;
+            }
             held.push((event_id.to_owned(), ts_of(event).unwrap_or_default()));
             known.insert(
                 event_id.to_owned(),
@@ -1159,7 +1166,8 @@ pub(crate) async fn read_target_in(
     };
     // Sent from here and newer than anything held: the end of its
     // timeline, as v1.9.3's sent local echo was.
-    if let LatestEventValue::LocalHasBeenSent { event_id, value } = room.latest_event()
+    if newest.is_none()
+        && let LatestEventValue::LocalHasBeenSent { event_id, value } = room.latest_event()
         && !known.contains_key(&event_id)
         && !holds(cache, &event_id).await
     {
@@ -1339,13 +1347,6 @@ pub(crate) fn specials_shown(rules: &Rules, room_id: &str) -> bool {
 pub(crate) struct Unknown {
     pub total: u32,
     pub highlight: u32,
-}
-
-impl Unknown {
-    /// Whether it counts anything the other does not.
-    pub(super) fn above(self, other: Unknown) -> bool {
-        self.total > other.total || self.highlight > other.highlight
-    }
 }
 
 /// Adds what is unknown to a room's counts after its rules, as v1.9.3 did:

@@ -9,6 +9,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Signing in or out waits a few seconds at most while your homeserver refuses requests.
 - When something in front of your homeserver blocks a message for good, Dirac says that it failed. Before, it tried for days and held back every later message in that room.
 - Dirac no longer asks a slow homeserver again for a room's history or members while it may still be working on them, only because the connection was quiet for a while.
+- A room you have read no longer flickers between read and unread while your homeserver is slow or refuses requests: it stays read, and Dirac tells the homeserver as soon as it can.
+- A new message, mention or reply shows its badge at once again, instead of about a second later, and what you read on another device clears as fast.
+- An encrypted message that cannot be read yet now counts in its room's badge on every homeserver. On Synapse it only showed a dot.
+- A chat you mark as unread while an earlier Mark as Read is still waiting for a busy homeserver stays marked.
+- Marking a space or a list of chats as read no longer waits for one room that your homeserver is slow with, and sends nothing for rooms the homeserver already has as read. A room whose latest message Dirac could not find is now reported instead of silently staying unread on your other devices.
+- Mark as Read no longer moves your read position back when you had read further on another device.
+- A notification for a message in a very busy room is no longer left out because Dirac could not find out whether you had read it.
 
 ## [v2.0.0-alpha.15] - 2026-12-21
 
