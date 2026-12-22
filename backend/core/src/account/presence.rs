@@ -1670,6 +1670,9 @@ struct Own {
     windows: usize,
     /// When the last beat began that kept the account online.
     told: Option<(PresenceState, Instant)>,
+    /// `told` was only recorded, in no room ([`untold`]): the homeserver
+    /// heard nothing of it.
+    unsent: bool,
     /// Reading the account's own presence back, once, to find a homeserver
     /// that keeps none.
     probe: Probe,
@@ -1797,9 +1800,11 @@ impl Own {
     fn marked(&mut self, sent: Instant, answered: Instant) {
         self.read_now = false;
         let in_time = self.teller != Some(Teller::Change)
-            || self
-                .told
-                .is_some_and(|(_, at)| answered.saturating_duration_since(at) <= DEVICE_KEPT);
+            || !self.unsent
+                && self
+                    .told
+                    .is_some_and(|(_, at)| answered.saturating_duration_since(at) <= DEVICE_KEPT);
+        self.unsent = false;
         self.told = in_time.then_some((PresenceState::Online, sent));
         self.kept = in_time && answered.saturating_duration_since(sent) <= BEAT_TAKES;
         if in_time {
@@ -1815,7 +1820,7 @@ impl Own {
     /// or takes it there from idle: it does for a device Synapse still has.
     fn held(&self, now: Instant) -> bool {
         self.told.is_some_and(|(state, at)| {
-            (self.kept || state == PresenceState::Unavailable)
+            (self.kept || state == PresenceState::Unavailable && !self.unsent)
                 && now.saturating_duration_since(at) + Duration::from_secs(1) < DEVICE_KEPT
         })
     }
@@ -3113,6 +3118,7 @@ async fn change_state(
                 let mut own = presence.own.lock().unwrap();
                 let turned = own.told.is_none_or(|(told, _)| told != state);
                 own.told = Some((state, began));
+                own.unsent = false;
                 own.kept = sent.elapsed() <= BEAT_TAKES;
                 if state == PresenceState::Unavailable {
                     own.idle_again = Some(Instant::now() + IDLE_TOLD_KEPT);
@@ -3216,15 +3222,7 @@ async fn send_marker(active: &Active) {
     let rooms = client.joined_rooms();
     let now = Instant::now();
     if rooms.is_empty() {
-        tracing::debug!("the account is in no room: no read marker");
-        {
-            let mut own = presence.own.lock().unwrap();
-            own.marked(now, now);
-        }
-        // Shown as Dirac keeps it, though nobody sees it.
-        presence
-            .own_shown
-            .send_modify(|own| own.presence = PresenceState::Online);
+        untold(active, PresenceState::Online);
         return;
     }
     let index = presence.own.lock().unwrap().beat_room % rooms.len();
@@ -3280,8 +3278,11 @@ fn untold(active: &Active, state: PresenceState) -> bool {
         let mut own = active.presence.own.lock().unwrap();
         if state == PresenceState::Unavailable {
             own.idle_again = Some(now + IDLE_TOLD_KEPT);
+        } else {
+            own.read_now = false;
         }
         own.told = Some((state, now));
+        own.unsent = true;
         own.kept = false;
         own.taken();
     }
@@ -5889,6 +5890,9 @@ mod tests {
                     if request.path.contains("/join") {
                         return Some((200, json!({ "room_id": "!hall:example.org" })));
                     }
+                    if request.path.ends_with("/leave") || request.path.ends_with("/read_markers") {
+                        return Some((200, json!({})));
+                    }
                     request
                         .path
                         .contains("/presence/")
@@ -5923,6 +5927,27 @@ mod tests {
             assert_eq!(this.told(), ["unavailable: Before"]);
             assert_eq!(this.reads() - before, 1, "one read for a change");
             this
+        }
+
+        /// Leaves the account's only room, does `beat` in none, and joins
+        /// the room again.
+        async fn in_no_room(&self, beat: impl Future<Output = ()>) {
+            let hall = matrix_sdk::ruma::room_id!("!hall:example.org");
+            let client = &self.active.client;
+            client.get_room(hall).unwrap().leave().await.unwrap();
+            assert!(client.joined_rooms().is_empty());
+            beat.await;
+            client.join_room_by_id(hall).await.unwrap();
+            assert_eq!(client.joined_rooms().len(), 1);
+        }
+
+        fn held(&self) -> bool {
+            self.active
+                .presence
+                .own
+                .lock()
+                .unwrap()
+                .held(Instant::now())
         }
 
         fn reads(&self) -> usize {
@@ -6002,6 +6027,32 @@ mod tests {
         assert_eq!(still_wanted(&beats.active), PresenceState::Online);
         beat.await.unwrap();
         assert_eq!(beats.told(), ["unavailable: Before"]);
+        beats.end().await;
+    }
+
+    /// What was told in no room went to nobody, so in the first room the
+    /// account is taken online by a change, and not held by read markers
+    /// that do nothing for a device Synapse does not have.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_state_recorded_in_no_room_is_not_held_by_a_marker() {
+        let beats = Beats::start().await;
+        let active = &beats.active;
+        beats.in_no_room(read_own(active)).await;
+        assert_eq!(beats.told(), ["unavailable: Before"]);
+        assert!(!beats.held(), "idle, recorded only");
+        active.presence.own.lock().unwrap().last_input = Some(Instant::now());
+        read_own(active).await;
+        assert_eq!(beats.told(), ["unavailable: Before", "online: Before"]);
+        assert!(beats.held(), "online by a change");
+
+        beats.in_no_room(send_marker(active)).await;
+        assert!(!beats.held(), "online by a marker that went nowhere");
+        // The marker that follows a read that failed.
+        send_marker(active).await;
+        assert!(!beats.held(), "a marker for a device never told of");
+        read_own(active).await;
+        assert_eq!(beats.told().len(), 3);
+        assert!(beats.held());
         beats.end().await;
     }
 
