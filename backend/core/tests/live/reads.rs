@@ -8,7 +8,7 @@ use std::{
 
 use super::{
     CreateRoomParams, Empty, Focus, JoinParams, MarkReadParams, OtherClient, Proxy, SendParams, Ui,
-    Value, Verdict, data_dir, json, json_of, live, live_timeline, login, p, send_now, start, tokio,
+    Value, Verdict, data_dir, json, json_of, live, live_timeline, login, p, send_now, tokio,
 };
 use crate::support;
 use dirac_protocol::{
@@ -691,7 +691,7 @@ async fn a_long_direct_chat_read_by_other_clients_is_read_here() {
 
     let wire = Wire::default();
     let proxy = recording(&homeserver, wire.clone()).await;
-    let backend = start(&data_dir("reads-long")).await;
+    let backend = support::start_alone(&data_dir("reads-long")).await;
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &proxy.url, &accounts[6]).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;

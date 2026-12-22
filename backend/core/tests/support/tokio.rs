@@ -10,6 +10,8 @@
 //!   with less of that stack (`stack::BUDGET`). What they do must fit there: one
 //!   that overflows it fails, and names itself, instead of aborting the
 //!   whole suite. The apps keep the margin.
+//! - The tests in `stack::TIMED` run in a process of their own too, on the
+//!   apps' stack.
 //! - `DIRAC_TEST_WORKER_STACK=<bytes>` gives every other test's workers that
 //!   stack instead.
 //! - `DIRAC_TEST_STACK_METER=1` writes how much stack each test's workers
@@ -79,7 +81,7 @@ pub mod runtime {
                 // Many live tests run at once. Giving each runtime as many
                 // workers as the machine has cores multiplies the suite's
                 // concurrency without giving one test more useful work.
-                let workers = if stack::in_child() {
+                let workers = if stack::budgeted() {
                     2
                 } else {
                     self.workers.unwrap_or(4)
@@ -131,11 +133,10 @@ pub mod runtime {
             };
             let name = std::thread::current().name().map(str::to_owned);
             if let Some(name) = &name
-                && stack::BUDGETED.contains(&name.as_str())
-                && !stack::in_child()
+                && let Some(stack) = stack::alone(name)
             {
                 drop(test);
-                stack::run_alone(name);
+                stack::run_alone(name, stack);
                 return <F::Output as stack::Passed>::passed();
             }
             let test = stack::Unpolled(test);

@@ -19,6 +19,16 @@ pub const BUDGETED: &[&str] = &[
     "the_search_index_keeps_what_the_rooms_say",
 ];
 
+/// The tests that bound the time a read takes, each alone in its process as
+/// the backend is in an app. SQLite keeps every other database of the process
+/// waiting while it opens one, and on ZFS opening one again right after it was
+/// used can take seconds: the restarts of another test would stop the reads.
+pub const TIMED: &[&str] = &[
+    "reads::a_direct_chat_is_read_at_once_whatever_is_newest",
+    "reads::a_long_direct_chat_read_by_other_clients_is_read_here",
+    "reads::a_read_clears_the_count_before_the_homeserver_answers",
+];
+
 /// The workers' stack in a test of [`BUDGETED`]: Tokio's default, and a
 /// quarter of what the apps give them. Counting unread messages over the
 /// history on Synapse came within 22 KB of it while the command router
@@ -44,8 +54,25 @@ pub fn worker_stack() -> usize {
 }
 
 /// Whether this process runs one test alone, for another that waits.
-pub fn in_child() -> bool {
+fn in_child() -> bool {
     std::env::var_os(ALONE).is_some()
+}
+
+/// Whether this process runs a test of [`BUDGETED`] alone.
+pub fn budgeted() -> bool {
+    in_child() && worker_stack() == BUDGET
+}
+
+/// The workers' stack for the test `name` in the process of its own that it
+/// still has to get; none if it runs here.
+pub fn alone(name: &str) -> Option<usize> {
+    if in_child() {
+        None
+    } else if BUDGETED.contains(&name) {
+        Some(BUDGET)
+    } else {
+        TIMED.contains(&name).then(worker_stack)
+    }
 }
 
 pub fn metered() -> bool {
@@ -83,14 +110,14 @@ impl<F> Unpolled<F> {
     }
 }
 
-/// Runs the test `name` in a process of its own, on workers of [`BUDGET`],
+/// Runs the test `name` in a process of its own, on workers of `stack` bytes,
 /// and fails if it fails there. What it wrote is written here.
-pub fn run_alone(name: &str) {
+pub fn run_alone(name: &str, stack: usize) {
     let mut command = Command::new(std::env::current_exe().expect("the test binary's path"));
     command
         .args([name, "--exact", "--include-ignored", "--nocapture"])
         .env(ALONE, "1")
-        .env(WORKER_STACK, BUDGET.to_string())
+        .env(WORKER_STACK, stack.to_string())
         .stdin(std::process::Stdio::null());
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -116,7 +143,7 @@ pub fn run_alone(name: &str) {
     let signal: Option<i32> = None;
     assert!(
         !overflowed,
-        "{name} overflowed a stack of {BUDGET} bytes on a worker, in a process of its own (its \
+        "{name} overflowed a stack of {stack} bytes on a worker, in a process of its own (its \
          output is above)"
     );
     assert!(
