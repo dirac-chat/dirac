@@ -26380,10 +26380,21 @@ fn room_indexed(state: &Value, room_id: &str) -> Option<(u64, bool)> {
     Some((room["messages"].as_u64()?, room["history"] == "complete"))
 }
 
+/// How many events a request asks for, by its query or its request line, if
+/// it is the search index asking for a page of a room's history (`pace.rs`):
+/// nothing else asks for pages of these sizes.
+fn index_page(query: &str) -> Option<u32> {
+    let (_, limit) = query.split_once("limit=")?;
+    let end = limit.find(|c: char| !c.is_ascii_digit());
+    let limit = limit[..end.unwrap_or(limit.len())].parse().ok()?;
+    [100, 250].contains(&limit).then_some(limit)
+}
+
 /// The app stops, at moments the test does not choose, while the search
 /// index fetches the history of a large encrypted room from a homeserver
-/// that takes a while over each page, and starts again: a page of history
-/// is almost always on its way then. Each start keeps
+/// that takes a while over each page, longer over every second one, so that
+/// pages of both sizes come, and starts again: a page of history is often
+/// on its way then. Each start keeps
 /// everything the index held of the room, and fetching goes on from where
 /// it was, to the room's first message, each counted once. Says how many
 /// stops lost the room's index, for the record.
@@ -26466,12 +26477,16 @@ async fn stopping_while_history_is_fetched_keeps_the_room_index() {
         futures_util::future::join_all((first..(first + 25).min(TOTAL + 1)).map(&send)).await;
     }
 
-    let proxy = Proxy::start(&homeserver, |request| {
+    // A page that takes more than a second is followed by a short one.
+    let pages = std::sync::atomic::AtomicUsize::new(0);
+    let proxy = Proxy::start(&homeserver, move |request| {
         if request.method == "GET"
             && request.path.ends_with("/messages")
-            && request.query.contains("limit=100")
+            && index_page(request.query).is_some()
         {
-            Verdict::Hold(std::time::Duration::from_millis(300))
+            let page = pages.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let held = if page % 2 == 0 { 300 } else { 1100 };
+            Verdict::Hold(std::time::Duration::from_millis(held))
         } else {
             Verdict::Forward
         }
@@ -26557,12 +26572,15 @@ async fn stopping_while_history_is_fetched_keeps_the_room_index() {
     );
     // How much of the time a page is on its way, at least: what a hard stop
     // (the process killed) meets, for the record.
-    let asked: Vec<std::time::Instant> = proxy
+    let (asked, sizes): (Vec<std::time::Instant>, Vec<u32>) = proxy
         .lines("/messages")
         .into_iter()
-        .filter(|(_, line)| line.contains("limit=100"))
-        .map(|(at, _)| at)
-        .collect();
+        .filter_map(|(at, line)| Some((at, index_page(&line)?)))
+        .unzip();
+    assert!(
+        sizes.contains(&100) && sizes.contains(&250),
+        "pages of one size only: {sizes:?}"
+    );
     let mut gaps: Vec<u128> = asked
         .windows(2)
         .map(|pair| (pair[1] - pair[0]).as_millis())
@@ -26613,7 +26631,8 @@ async fn a_history_token_the_homeserver_refuses_is_read_again_from_the_newest_ev
     // through as the homeserver answers it.
     let dead = Arc::new(std::sync::Mutex::new(None::<String>));
     let phase = Arc::new(AtomicU8::new(0));
-    let (hung, refused, made) = (
+    let (hung, refused, refused_large, made) = (
+        Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
@@ -26621,12 +26640,12 @@ async fn a_history_token_the_homeserver_refuses_is_read_again_from_the_newest_ev
     let proxy = Proxy::start(&homeserver, {
         let (dead, phase) = (dead.clone(), phase.clone());
         let (hung, refused, made) = (hung.clone(), refused.clone(), made.clone());
-        // Only this test's backend talks to this proxy, and only the index
-        // asks for pages of a hundred.
+        let refused_large = refused_large.clone();
+        // Only this test's backend talks to this proxy.
         move |request| {
             if request.method != "GET"
                 || !request.path.ends_with("/messages")
-                || !request.query.contains("limit=100")
+                || index_page(request.query).is_none()
             {
                 return Verdict::Forward;
             }
@@ -26636,6 +26655,9 @@ async fn a_history_token_the_homeserver_refuses_is_read_again_from_the_newest_ev
             if phase.load(Ordering::SeqCst) == 1 {
                 if from.is_some() && from == *dead.lock().unwrap() {
                     refused.fetch_add(1, Ordering::SeqCst);
+                    if index_page(request.query) == Some(250) {
+                        refused_large.fetch_add(1, Ordering::SeqCst);
+                    }
                     return Verdict::Answer(
                         400,
                         json!({ "errcode": "M_INVALID_PARAM", "error": "Invalid token" }),
@@ -26769,6 +26791,11 @@ async fn a_history_token_the_homeserver_refuses_is_read_again_from_the_newest_ev
         refusals >= 5,
         "the refused page was given up after {refusals} tries"
     );
+    // Asked for again, a lost page is a large one.
+    assert!(
+        refused_large.load(Ordering::SeqCst) > 0,
+        "no large page was refused"
+    );
     eprintln!("the refused page was asked for {refusals} times in all");
     backend.shutdown().await;
 }
@@ -26836,7 +26863,7 @@ async fn a_refused_position_in_a_large_room_is_read_again_keeping_the_index() {
         move |request| {
             if request.method != "GET"
                 || !request.path.ends_with("/messages")
-                || !request.query.contains("limit=100")
+                || index_page(request.query).is_none()
             {
                 return Verdict::Forward;
             }
