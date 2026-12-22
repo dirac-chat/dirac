@@ -393,6 +393,7 @@ pub(super) async fn members_told_task(
 
 /// One member of a room, as it is now.
 pub(super) struct MemberNow {
+    pub(super) event_id: Option<OwnedEventId>,
     pub(super) membership: MembershipState,
     pub(super) display_name: Option<String>,
     pub(super) avatar_url: Option<String>,
@@ -469,12 +470,14 @@ impl Active {
         {
             let (display_name, avatar_url) = told.event.profile(stored.as_ref());
             return Some(MemberNow {
+                event_id: told.raw.get_field("event_id").ok().flatten(),
                 membership: told.event.content.membership.clone(),
                 display_name,
                 avatar_url,
             });
         }
         stored.map(|stored| MemberNow {
+            event_id: stored.event().event_id().map(ToOwned::to_owned),
             membership: stored.membership().clone(),
             display_name: stored.display_name().map(str::to_owned),
             avatar_url: stored.avatar_url().map(|url| url.to_string()),

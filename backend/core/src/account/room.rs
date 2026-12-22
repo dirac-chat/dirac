@@ -2219,7 +2219,7 @@ impl Active {
             shared: Vec::new(),
             banned_in: Vec::new(),
         };
-        let mut out = HashSet::new();
+        let mut out = HashMap::new();
         for room in self.client.joined_rooms() {
             let Some(member) = self.member_now(&room, user_id).await else {
                 continue;
@@ -2232,7 +2232,7 @@ impl Active {
             if member.membership == MembershipState::Ban {
                 rooms.banned_in.push(room_id.clone());
             }
-            out.insert(room_id);
+            out.insert(room_id, member.event_id);
         }
         KnownRooms { met: rooms, out }
     }
@@ -2277,7 +2277,7 @@ impl Active {
         // it offers no lookup.
         let mut server: Option<Vec<String>> = None;
         // The rooms the user was not in by what the device knew before.
-        let mut out_before = HashSet::new();
+        let mut out_before = HashMap::new();
         let mut retry = FIRST_RETRY;
         let mut due = Instant::now();
         let mut last: Option<(Vec<String>, Vec<String>, bool)> = None;
@@ -2308,7 +2308,9 @@ impl Active {
                 // Once the device sees them come or leave, it knows better.
                 room_ids.retain(|room_id| {
                     !rooms.shared.contains(room_id)
-                        && (!out.contains(room_id) || out_before.contains(room_id))
+                        && out
+                            .get(room_id)
+                            .is_none_or(|left| out_before.get(room_id) == Some(left))
                 });
                 self.add_server_rooms(&mut rooms, room_ids);
             }
@@ -3464,8 +3466,9 @@ fn touches_membership(
 /// Where the account and a user meet by what the device knows.
 struct KnownRooms {
     met: UserRooms,
-    /// The joined rooms where the user is known and not in them.
-    out: HashSet<String>,
+    /// The joined rooms where the user is known and not in them, with the
+    /// member event that says so.
+    out: HashMap<String, Option<OwnedEventId>>,
 }
 
 /// What a homeserver's lookup of the rooms shared with a user said.
@@ -3872,7 +3875,14 @@ mod member_list_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rooms_shared_follow_what_the_device_sees() {
         const BOB: &str = "@bob:example.org";
-        for (answers, joins) in [(true, true), (true, false), (false, true)] {
+        // Whether the homeserver answers, whether they are seen to join, and
+        // whether an earlier leave of theirs is known.
+        for (answers, joins, left) in [
+            (true, true, false),
+            (true, false, false),
+            (true, false, true),
+            (false, true, false),
+        ] {
             let (account, active, dir, log) = crate::account::auth::tests::signed_in_asking(
                 |received| {
                     (received.path == "/_matrix/client/versions").then(|| {
@@ -3904,6 +3914,20 @@ mod member_list_tests {
                 .join_room_by_id(&RoomId::parse(HALL).unwrap())
                 .await
                 .expect("joined");
+            if left {
+                let mut told = active.members_told.subscribe();
+                sync(
+                    &active,
+                    vec![member_event(ANN, "Ann", "leave", 0)],
+                    false,
+                    2,
+                )
+                .await;
+                matrix_sdk::timeout::timeout(told.recv(), Duration::from_secs(5))
+                    .await
+                    .expect("in time")
+                    .expect("told");
+            }
             let lookups = || {
                 let log = log.lock().unwrap();
                 log.iter()
@@ -3962,7 +3986,7 @@ mod member_list_tests {
             )
             .await;
             shared(&[]).await;
-            assert_eq!(lookups(), asked, "asked again, {answers} {joins}");
+            assert_eq!(lookups(), asked, "asked again, {answers} {joins} {left}");
 
             stream.abort();
             account.shutdown().await;
