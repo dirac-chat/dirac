@@ -22,7 +22,13 @@ const row = (
   read: false,
   ts,
   highlight,
-  event: { event_id: eventId, type: 'm.room.message', sender: '@a:example.org', content },
+  event: {
+    event_id: eventId,
+    type: 'm.room.message',
+    sender: '@a:example.org',
+    origin_server_ts: ts,
+    content,
+  },
 });
 
 test('local matches join the homeserver rows, each message once, newest first', () => {
@@ -81,6 +87,7 @@ test('a row read since the homeserver listed it goes, with its message', () => {
     roomId: '!room:example.org',
     eventId: '$r',
     threadRootId: '$root',
+    sent: 30,
   });
   const readNow = new Set([sourceKey(notifiedSource(row('$a', 10))!)]);
   const server = markReadSince([row('$a', 10), reply], readNow);
@@ -204,6 +211,8 @@ test('a row showing the message an edit changed is asked about as the edit', () 
     roomId: '!room:example.org',
     eventId: '$edit',
     threadRootId: undefined,
+    // The row has the message's time, not the edit's.
+    sent: undefined,
   });
   // The message itself read does not take the row of its edit with it.
   const answer = {

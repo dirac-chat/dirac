@@ -239,7 +239,7 @@ impl Page {
 
 /// Whether a receipt of this scope is for a reply in `root`, or for a message
 /// of the room's own timeline.
-fn in_scope(scope: &str, root: Option<&EventId>) -> bool {
+pub(super) fn in_scope(scope: &str, root: Option<&EventId>) -> bool {
     scope.is_empty()
         || match root {
             Some(root) => scope == root.as_str(),
@@ -248,7 +248,7 @@ fn in_scope(scope: &str, root: Option<&EventId>) -> bool {
 }
 
 /// When a message was sent, where the event cache still has it.
-async fn time_of(cache: &RoomEventCache, id: &EventId) -> Option<u64> {
+pub(super) async fn time_of(cache: &RoomEventCache, id: &EventId) -> Option<u64> {
     let event = cache.find_event(id).await.ok()??;
     peek(&event)?.origin_server_ts
 }

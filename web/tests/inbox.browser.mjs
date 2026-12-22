@@ -347,9 +347,28 @@ const markedUnread = (me, roomId) =>
 // did: a reaction to a newer thread reply belongs to the thread, so the
 // markers land on the room's own latest event and the reply stays unread.
 // A manual unread mark set on another device stays.
-const checkReadScope = async (me, friend) => {
+// `skipped`: the messages come in one sync, which brings the newest only, so
+// the device holds neither the message notified nor the one read up to; and
+// the message goes before a sync brings the read back.
+const checkReadScope = async (me, friend, skipped) => {
   const room = await friend.createRoom({ name: 'Ferry tickets', preset: 'public_chat' });
   await me.join(room);
+  // Nothing comes until the sync is resumed: the one on its way is ended
+  // first, by a change of the account's own.
+  const holdSync = async () => {
+    const resume = pauseSync();
+    await me.put(`/user/${encodeURIComponent(me.userId)}/account_data/org.example.wake`, {
+      at: Date.now(),
+    });
+    await delay(1000);
+    return resume;
+  };
+  let resume;
+  if (skipped) {
+    await page.getByTestId('home-tab').click();
+    await navRow(page, room).waitFor(PATIENCE);
+    resume = await holdSync();
+  }
   const notify = (body, relation = undefined) =>
     friend.sendEvent(room, 'm.room.message', {
       msgtype: 'm.text',
@@ -366,6 +385,10 @@ const checkReadScope = async (me, friend) => {
     is_falling_back: true,
     'm.in_reply_to': { event_id: root },
   });
+  if (skipped) {
+    resume();
+    await navRow(page, room).getByText(/^\d+$/).waitFor(PATIENCE);
+  }
   const reaction = await friend.sendEvent(room, 'm.reaction', {
     'm.relates_to': { rel_type: 'm.annotation', event_id: reply, key: '👍' },
   });
@@ -403,13 +426,16 @@ const checkReadScope = async (me, friend) => {
   await row(reply).waitFor(PATIENCE);
 
   const before = (await readMarker(me, room))?.event_id;
+  if (skipped) resume = await holdSync();
   await group.getByRole('button', { name: 'Mark as Read' }).click();
   await eventually(async () => (await readMarker(me, room))?.event_id !== before, PATIENCE);
   const marker = (await readMarker(me, room))?.event_id;
   assert.equal(marker, later, `marker on ${marker}, not the room's own ${later} (${reaction})`);
   await row(notified).waitFor({ state: 'detached', ...PATIENCE });
+  if (skipped) resume();
   // The thread reply is still unread, and the mark set elsewhere stays.
   await delay(1500);
+  assert.equal(await row(notified).count(), 0);
   assert.equal(await row(reply).count(), 1);
   assert.equal((await markedUnread(me, room))?.unread, true);
 };
@@ -1386,7 +1412,8 @@ const run = async () => {
 
   await checkGroupActions(me, friend);
   await checkColdQuote(me, friend);
-  await checkReadScope(me, friend);
+  await checkReadScope(me, friend, false);
+  await checkReadScope(me, friend, true);
   await checkFreshQuote(me, friend);
   await checkLocalReceipts(me, friend);
   if (neighbor) await checkSharedInviter(me, neighbor, friend);

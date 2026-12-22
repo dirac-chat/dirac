@@ -212,6 +212,10 @@ pub struct NotifiedMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub thread_root_id: Option<String>,
+    /// When it was sent (its `origin_server_ts`), where the caller has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional, type = "number"))]
+    pub sent: Option<u64>,
 }
 
 /// An event the homeserver's push rules notified about, from its record of

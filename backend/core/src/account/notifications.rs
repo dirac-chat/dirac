@@ -41,7 +41,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use super::{
     Active,
     elsewhere::Elsewhere,
-    ledger::{Evidence, held_notification_was_read, notification_id_was_read},
+    ledger::{Evidence, ServerRow, held_notification_was_read, notification_id_was_read},
     matching::{self, Me},
     notification_text::message_text,
     placement::Links,
@@ -1639,7 +1639,12 @@ impl Active {
                 .and_then(|root| OwnedEventId::try_from(root).ok());
             at.push(match (room, source) {
                 (Some(room), Some(source)) if room.state() == matrix_sdk::RoomState::Joined => {
-                    asked.push((room, source, root));
+                    asked.push(ServerRow {
+                        room,
+                        event: source,
+                        root,
+                        sent: message.sent,
+                    });
                     Some(asked.len() - 1)
                 }
                 _ => None,
@@ -1860,7 +1865,12 @@ impl Active {
                     .flatten()
                     .and_then(|id| OwnedEventId::try_from(id).ok());
                 verdict_of.insert(index, asked.len());
-                asked.push((room, source, root));
+                asked.push(ServerRow {
+                    room,
+                    event: source,
+                    root,
+                    sent: item["event"]["origin_server_ts"].as_u64(),
+                });
             }
         }
         let verdicts = self.book.server_rows(&rules, &asked).await;

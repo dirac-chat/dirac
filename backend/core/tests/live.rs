@@ -21540,6 +21540,7 @@ async fn a_restored_record_brings_back_no_row_read_or_redacted_since() {
         room_id: room_id.clone(),
         event_id: event_id.to_owned(),
         thread_root_id: None,
+        sent: None,
     };
     let still = ui
         .request::<p::NotificationsStillUnread>(
@@ -21801,6 +21802,7 @@ async fn a_redaction_no_sync_brought_hides_the_devices_copy() {
                     room_id: room_id.clone(),
                     event_id: secret.clone(),
                     thread_root_id: None,
+                    sent: None,
                 }],
             },
         )

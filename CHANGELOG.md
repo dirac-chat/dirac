@@ -50,6 +50,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - New messages, mentions and replies show their badge at once again, what you read on another device clears as fast, and a room you have read no longer flickers between read and unread while your homeserver is slow.
 - A chat you mark as unread stays marked, also when you do it on another device while this one is still telling your homeserver about an earlier read.
 - "Mark as Read" never marks what arrived after you chose it, never moves your read position back, and reports a room it could not mark. Seeing a room's newest message no longer marks replies in threads as read that Dirac has not loaded.
+- "Mark as Read" in the inbox always clears the room's messages there. After several messages at once, one could stay in the list although it was read.
 - An encrypted message that cannot be read yet counts in its room's badge on every homeserver, and on Tuwunel a mention in a thread that Dirac has not loaded stays shown until you read it.
 
 ### Members, names and presence

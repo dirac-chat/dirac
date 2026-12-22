@@ -540,6 +540,20 @@ impl Reads {
         }
     }
 
+    /// Takes in the reads made here: each counts from the moment it is made,
+    /// as a receipt at its event. Not among the slots: those are what the
+    /// homeserver gave.
+    fn take_own(&mut self, own: &RoomReads) {
+        for read in &own.reads {
+            let event = read.event.clone();
+            match &read.scope {
+                Scope::All => self.unthreaded.insert(event),
+                Scope::Main => self.main.insert(event),
+                Scope::Thread(root) => self.threads.entry(root.clone()).or_default().insert(event),
+            };
+        }
+    }
+
     /// Whether a receipt or the marker names this event, in its scope.
     fn names(&self, id: &EventId, root: Option<&EventId>) -> bool {
         self.unthreaded.contains(id)
@@ -1041,6 +1055,16 @@ pub(crate) enum Evidence {
     Removed,
     /// The device cannot confirm that it is unread yet.
     Uncertain,
+}
+
+/// A message the homeserver's list has as unread.
+pub(crate) struct ServerRow {
+    pub room: Room,
+    /// As the list has it: an edit by itself.
+    pub event: OwnedEventId,
+    pub root: Option<OwnedEventId>,
+    /// When it was sent, as its event says.
+    pub sent: Option<u64>,
 }
 
 impl Evidence {
@@ -1955,9 +1979,13 @@ impl Book {
                 None => vec![row.id.clone(), event_of(row)],
             })
             .collect();
-        let reads = Reads::load(room, &roots).await;
+        let own = self.own.of(room.room_id());
+        let mut reads = Reads::load(room, &roots).await;
+        // As the count takes them: a list is checked again when the count
+        // changes, which their receipts coming back do not change any more.
+        reads.take_own(&own);
         let mut server_read = self.server_read(room.room_id());
-        server_read.extend(self.own.of(room.room_id()).messages().cloned());
+        server_read.extend(own.messages().cloned());
         let me = room.own_user_id().as_str();
         let wanted: HashSet<OwnedEventId> = rows.iter().map(|row| event_of(row)).collect();
         let (mut all, mut main) = (false, false);
@@ -2106,30 +2134,28 @@ impl Book {
     /// yet says nothing against the list. Whatever the count, what the
     /// device holds decides first (`Book::evidence`): a message redacted is
     /// removed, one a receipt, an own message or the list itself read is
-    /// read. A row the device cannot place against a read position stays
-    /// uncertain until it can be checked again.
-    pub async fn server_rows(
-        &self,
-        rules: &Arc<Rules>,
-        rows: &[(Room, OwnedEventId, Option<OwnedEventId>)],
-    ) -> Vec<Evidence> {
+    /// read. One the device does not hold is read too where it was sent
+    /// (`ServerRow::sent`) before a message read up to. A row the device
+    /// cannot place against a read position stays uncertain until it can be
+    /// checked again.
+    pub async fn server_rows(&self, rules: &Arc<Rules>, rows: &[ServerRow]) -> Vec<Evidence> {
         let mut verdicts = vec![Evidence::Unread; rows.len()];
         let mut by_room: HashMap<OwnedRoomId, Vec<usize>> = HashMap::new();
-        for (index, (room, _, _)) in rows.iter().enumerate() {
+        for (index, row) in rows.iter().enumerate() {
             by_room
-                .entry(room.room_id().to_owned())
+                .entry(row.room.room_id().to_owned())
                 .or_default()
                 .push(index);
         }
         for indices in by_room.into_values() {
-            let room = &rows[indices[0]].0;
+            let room = &rows[indices[0]].room;
             let counting = self.get(room, rules).await;
             let counted = self.published(room.room_id()).is_some();
             let asked: Vec<Counted> = indices
                 .iter()
                 .map(|&index| Counted {
-                    id: rows[index].1.clone(),
-                    root: rows[index].2.clone(),
+                    id: rows[index].event.clone(),
+                    root: rows[index].root.clone(),
                     ts: 0,
                     counts: Counts::default(),
                     revision: None,
@@ -2139,17 +2165,38 @@ impl Book {
                     pushed: Counts::default(),
                 })
                 .collect();
+            let asked_roots = asked.iter().filter_map(|row| row.root.clone()).collect();
             let refs: Vec<&Counted> = asked.iter().collect();
             let recorded = counting.frontier.clone();
             let evidence = self.evidence(room, &refs, recorded.as_deref()).await;
             let cache = crate::util::room_event_cache(room).await;
+            let mut read_up_to = None;
             for ((&index, evidence), asked) in indices.iter().zip(evidence).zip(&asked) {
+                let held = match &cache {
+                    Some((cache, _handles)) => unread::holds(cache, &asked.id).await,
+                    None => false,
+                };
+                if let Some((cache, _handles)) = &cache
+                    && evidence.may_still_be_unread()
+                    && !held
+                    && let Some(sent) = match listed::time_of(cache, &asked.id).await {
+                        None => rows[index].sent,
+                        sent => sent,
+                    }
+                {
+                    if read_up_to.is_none() {
+                        read_up_to = Some(self.read_up_to(room, cache, &asked_roots).await);
+                    }
+                    let root = asked.root.as_deref();
+                    if (read_up_to.iter().flatten())
+                        .any(|(scope, time)| listed::in_scope(scope, root) && sent < *time)
+                    {
+                        verdicts[index] = Evidence::Read;
+                        continue;
+                    }
+                }
                 verdicts[index] = match evidence {
                     Evidence::Unread if counted => {
-                        let held = match &cache {
-                            Some((cache, _handles)) => unread::holds(cache, &asked.id).await,
-                            None => false,
-                        };
                         if counting.may_be_unread(&asked.id, asked.root.as_deref(), held) {
                             Evidence::Unread
                         } else {
@@ -2161,6 +2208,34 @@ impl Book {
             }
         }
         verdicts
+    }
+
+    /// The scopes the account read the room in (as in a `Slot`; `roots`: the
+    /// threads that matter), here or elsewhere, each with when the message
+    /// was sent that it read up to, where the device knows it.
+    async fn read_up_to(
+        &self,
+        room: &Room,
+        cache: &RoomEventCache,
+        roots: &HashSet<OwnedEventId>,
+    ) -> Vec<(String, u64)> {
+        let mut reads = Reads::load(room, roots).await;
+        reads.take_own(&self.own.of(room.room_id()));
+        let mut read = vec![("", reads.unthreaded)];
+        reads.main.extend(reads.fully_read);
+        read.push(("main", reads.main));
+        for (root, events) in &reads.threads {
+            read.push((root.as_str(), events.clone()));
+        }
+        let mut up_to = Vec::new();
+        for (scope, events) in read {
+            for event in events {
+                if let Some(time) = listed::time_of(cache, &event).await {
+                    up_to.push((scope.to_owned(), time));
+                }
+            }
+        }
+        up_to
     }
 
     /// A room's unread messages (`rows`) as they read now, for a list of
@@ -2771,17 +2846,7 @@ impl Book {
                 .filter_map(|counted| counted.root.clone()),
         );
         let mut reads = Reads::load(room, &roots).await;
-        // A read made here counts from the moment it is made, as a receipt
-        // at its event. Not among the slots: those are what the homeserver
-        // gave.
-        for read in &own.reads {
-            let event = read.event.clone();
-            match &read.scope {
-                Scope::All => reads.unthreaded.insert(event),
-                Scope::Main => reads.main.insert(event),
-                Scope::Thread(root) => reads.threads.entry(root.clone()).or_default().insert(event),
-            };
-        }
+        reads.take_own(&own);
         let reads = reads;
         #[cfg(test)]
         self.hold_here().await;

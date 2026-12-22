@@ -23,6 +23,7 @@ export const notifiedMessage = (notification: ListedNotification): string => {
 export const notifiedSource = (notification: ListedNotification): NotifiedMessage | undefined => {
   const event = notification.event as {
     event_id?: unknown;
+    origin_server_ts?: unknown;
     content?: { 'm.relates_to'?: { rel_type?: unknown; event_id?: unknown } };
   } | null;
   if (typeof event?.event_id !== 'string') return undefined;
@@ -32,8 +33,13 @@ export const notifiedSource = (notification: ListedNotification): NotifiedMessag
       ? relation.event_id
       : undefined;
   // An edit shown as the message it changed is asked about as the edit.
-  const eventId = notification.notifiedEventId ?? event.event_id;
-  return { roomId: notification.roomId, eventId, threadRootId };
+  const edit = notification.notifiedEventId;
+  // The time of the event asked about: an edit's own is not in the row.
+  const sent =
+    edit === undefined && typeof event.origin_server_ts === 'number'
+      ? event.origin_server_ts
+      : undefined;
+  return { roomId: notification.roomId, eventId: edit ?? event.event_id, threadRootId, sent };
 };
 
 /** A key for a notification's own event (`notifiedSource`). */

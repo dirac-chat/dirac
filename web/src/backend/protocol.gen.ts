@@ -1699,7 +1699,11 @@ acknowledges?: boolean, };
  * (an edit's own, not the message it edits), and the thread it is a reply
  * in, if any.
  */
-export type NotifiedMessage = { roomId: string, eventId: string, threadRootId?: string, };
+export type NotifiedMessage = { roomId: string, eventId: string, threadRootId?: string,
+/**
+ * When it was sent (its `origin_server_ts`), where the caller has it.
+ */
+sent?: number, };
 
 /**
  * What the account last told its homeserver about itself.

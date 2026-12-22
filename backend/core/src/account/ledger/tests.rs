@@ -3450,7 +3450,7 @@ async fn a_stale_page_brings_back_no_row_read_or_redacted_since() {
     );
     let rows: Vec<_> = ["$b", "$c", "$d"]
         .iter()
-        .map(|event| (room.clone(), id(event), None))
+        .map(|event| server_row(&room, event, None, None))
         .collect();
     let verdicts = lab.book.server_rows(&lab.rules, &rows).await;
     use super::Evidence::*;
@@ -4082,7 +4082,7 @@ async fn a_listed_message_ahead_of_its_room_count_is_not_read() {
     lab.sync(vec![first], (1, 1)).await;
     assert_eq!(ids(&lab.count().await), ["$first"]);
 
-    let rows = [(lab.room(), id("$next"), None)];
+    let rows = [server_row(&lab.room(), "$next", None, None)];
     let verdict = lab.book.server_rows(&lab.rules, &rows).await;
     assert_eq!(verdict, [super::Evidence::Uncertain]);
     // Not known to be read: the Inbox keeps the homeserver's row.
@@ -4101,6 +4101,116 @@ async fn a_listed_message_ahead_of_its_room_count_is_not_read() {
     lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
     let verdict = lab.book.server_rows(&lab.rules, &rows).await;
     assert_eq!(verdict, [super::Evidence::Read]);
+}
+
+/// A message of the homeserver's list, in this thread, sent then.
+fn server_row(
+    room: &matrix_sdk::Room,
+    event: &str,
+    root: Option<&str>,
+    sent: Option<u64>,
+) -> super::ServerRow {
+    super::ServerRow {
+        room: room.clone(),
+        event: id(event),
+        root: root.map(id),
+        sent,
+    }
+}
+
+/// Mark as Read clears the list's row of a message a sync skipped, though
+/// the device never held it: at once, and for good once the homeserver took
+/// it. One it refuses brings the row back. A later reply, and a message sent
+/// at the same time, stay.
+#[tokio::test]
+async fn a_room_marked_read_clears_the_rows_of_messages_a_sync_skipped() {
+    use super::Evidence::Read;
+    let mut lab = Lab::new().await;
+    let old = lab.message("$old");
+    lab.sync(vec![old], (0, 0)).await;
+    lab.count().await;
+    let skipped = lab.mention("$skipped");
+    let later = lab.message("$later");
+    let together = later["origin_server_ts"].clone();
+    let reply = lab.reply("$reply", "$old");
+    lab.sync_with(vec![later], (0, 0), Some("gap"), None).await;
+    lab.count().await;
+    let sent = |event: &Value| event["origin_server_ts"].as_u64();
+    let room = lab.room();
+    let rows = [
+        server_row(&room, "$skipped", None, sent(&skipped)),
+        server_row(&room, "$reply", Some("$old"), sent(&reply)),
+        server_row(&room, "$together", None, together.as_u64()),
+    ];
+    let read = async |lab: &Lab| {
+        let verdicts = lab.book.server_rows(&lab.rules, &rows).await;
+        verdicts.into_iter().map(|v| v == Read).collect::<Vec<_>>()
+    };
+    assert_eq!(read(&lab).await, [false, false, false]);
+    let shown = super::as_unread(&lab.rules, &room, &lab.count().await).listed;
+
+    // Not on the homeserver yet.
+    let here = lab.read_here(Scope::All, "$later").await;
+    assert_eq!(read(&lab).await, [true, false, false]);
+    // The inbox checks its rows again.
+    let after = super::as_unread(&lab.rules, &room, &lab.count().await).listed;
+    assert_ne!(shown, after);
+    // Refused.
+    drop(here);
+    assert_eq!(read(&lab).await, [false, false, false]);
+
+    lab.read_here(Scope::All, "$later").await.taken();
+    let receipt = lab.receipt("$later", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.count().await;
+    assert_eq!(read(&lab).await, [true, false, false]);
+}
+
+/// Mark as Read clears the list's row of a message that came just before,
+/// which no count published has: the row is checked again when the read is
+/// counted, and not when its receipt comes back, which changes no count.
+#[tokio::test]
+async fn a_room_marked_read_clears_the_row_of_a_message_not_counted_yet() {
+    use super::Evidence::Read;
+    let mut lab = Lab::new().await;
+    let old = lab.message("$old");
+    lab.sync(vec![old], (1, 0)).await;
+    lab.count().await;
+    let mention = lab.mention("$mention");
+    let later = lab.message("$later");
+    lab.sync(vec![mention, later], (3, 1)).await;
+    let here = lab.read_here(Scope::All, "$later").await;
+    let room = lab.room();
+    let counted = super::as_unread(&lab.rules, &room, &lab.count().await).listed;
+    let rows = [server_row(&room, "$mention", None, None)];
+    let verdicts = lab.book.server_rows(&lab.rules, &rows).await;
+    assert_eq!(verdicts, [Read]);
+    here.taken();
+    let receipt = lab.receipt("$later", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    let again = super::as_unread(&lab.rules, &room, &lab.count().await).listed;
+    assert_eq!(counted, again);
+}
+
+/// The messages fetched for Mark as Read leave the memory again: what they
+/// were read up to is still known.
+#[tokio::test]
+async fn a_row_stays_read_when_its_messages_leave_the_memory() {
+    use super::Evidence::Read;
+    let mut lab = Lab::new().await;
+    let mention = lab.mention("$mention");
+    let later = lab.message("$later");
+    lab.sync(vec![mention, later], (1, 1)).await;
+    lab.count().await;
+    let newest = lab.message("$newest");
+    lab.sync_with(vec![newest], (2, 1), Some("gap"), None).await;
+    let room = lab.room();
+    let rows = [server_row(&room, "$mention", None, None)];
+    let verdicts = lab.book.server_rows(&lab.rules, &rows).await;
+    assert_ne!(verdicts, [Read]);
+    lab.read_here(Scope::All, "$later").await.taken();
+    let verdicts = lab.book.server_rows(&lab.rules, &rows).await;
+    assert_eq!(verdicts, [Read]);
 }
 
 /// A receipt that came after the record, on an event the device does not
@@ -4127,7 +4237,7 @@ async fn a_held_row_against_a_later_receipt_not_held_is_uncertain() {
     assert_eq!(evidence, [super::Evidence::Uncertain]);
     let verdicts = lab
         .book
-        .server_rows(&lab.rules, &[(room.clone(), id("$a"), None)])
+        .server_rows(&lab.rules, &[server_row(&room, "$a", None, None)])
         .await;
     assert_eq!(verdicts, [super::Evidence::Uncertain]);
 }
