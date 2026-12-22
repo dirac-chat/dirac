@@ -278,10 +278,16 @@ const withEmoji = async (page, verified) => {
     if (!arrived) await dialogOf(page).getByRole('button', { name: 'Ask Again' }).click();
     return arrived;
   }, PATIENCE);
-  await dialogOf(verified).getByRole('button', { name: 'Accept' }).click();
   const compare = inPhase(verified, 'compare');
   const choice = inPhase(verified, 'ready').getByTestId('verification-emoji');
-  await compare.or(choice).first().waitFor(PATIENCE);
+  // A request asked again takes the place of the one accepted meanwhile, and
+  // is accepted as well.
+  const accept = dialogOf(verified).getByRole('button', { name: 'Accept' });
+  await eventually(async () => {
+    if (await compare.or(choice).first().isVisible()) return true;
+    await accept.click({ timeout: 1_000 }).catch(() => undefined);
+    return false;
+  }, PATIENCE);
   if (await choice.isVisible()) await choice.click();
   await compare.waitFor(PATIENCE);
   await inPhase(page, 'compare').waitFor(PATIENCE);
