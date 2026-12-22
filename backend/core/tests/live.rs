@@ -27988,6 +27988,26 @@ fn not_tuwunel() -> Verdict {
     )
 }
 
+/// Whether this asks what the homeserver offers, by which alone Synapse is
+/// known.
+fn asks_what_it_offers(seen: &support::Seen) -> bool {
+    seen.path.ends_with("/_matrix/client/versions")
+}
+
+/// The homeserver's own answer about what it offers, without what only
+/// Synapse lists there: the homeserver has to be found out another way.
+fn offers_unmarked() -> Verdict {
+    Verdict::Edit(Box::new(|status, mut body| {
+        if let Some(features) = body
+            .get_mut("unstable_features")
+            .and_then(Value::as_object_mut)
+        {
+            features.remove("io.element.e2ee_forced.public");
+        }
+        (status, body)
+    }))
+}
+
 /// The accounts only the presence tests use, one test each: another test's
 /// sessions and rooms would change what they count, and theirs what the
 /// others see. No other test signs them in to Dirac either: Tuwunel keeps
@@ -28550,6 +28570,8 @@ async fn presence_checks_pause_while_the_homeserver_limits_them() {
         let proxy = Proxy::start(&homeserver, move |seen| {
             if seen.path.starts_with("/_tuwunel/") && count.fetch_add(1, SeqCst) == 0 {
                 limited(5)
+            } else if asks_what_it_offers(seen) {
+                offers_unmarked()
             } else {
                 Verdict::Forward
             }
@@ -28823,6 +28845,8 @@ async fn a_homeserver_without_presence_costs_one_look() {
     let proxy = Proxy::start(&homeserver, move |seen| {
         if names_itself(seen) {
             Verdict::Answer(502, json!({ "error": "Bad gateway" }))
+        } else if asks_what_it_offers(seen) {
+            offers_unmarked()
         } else {
             Verdict::Forward
         }

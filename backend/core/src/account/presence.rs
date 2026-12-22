@@ -2631,23 +2631,26 @@ enum Named {
 }
 
 /// Learns how the homeserver takes the account's presence ([`Teller`]):
-/// Tuwunel and Continuwuity name themselves at `/_tuwunel/server_version`
-/// and `/_continuwuity/server_version`, which other homeservers answer with
-/// a 404. Only plain answers decide; anything else leaves the homeserver
+/// what Synapse offers tells it by one request. Tuwunel and Continuwuity
+/// name themselves at `/_tuwunel/server_version` and
+/// `/_continuwuity/server_version`, which other homeservers answer with a
+/// 404. Only plain answers decide; anything else leaves the homeserver
 /// unknown, so that nothing is written, and the question is asked again
 /// after [`LEARN_AGAIN`], doubling. A limit (429) pauses every presence
 /// request, and the question is asked again after it.
 async fn learn_teller(active: &Active) {
     let presence = &active.presence;
     let mut teller = Some(Teller::Change);
-    for (path, name, named) in [
+    let others = [
         ("/_tuwunel/server_version", "tuwunel", Teller::Sync),
         (
             "/_continuwuity/server_version",
             "continuwuity",
             Teller::Marker,
         ),
-    ] {
+    ];
+    let synapse = offers_as_synapse(active).await;
+    for (path, name, named) in others.into_iter().filter(|_| !synapse) {
         turn(presence).await;
         match server_named(active, path, name).await {
             Named::Yes => {
@@ -2665,11 +2668,7 @@ async fn learn_teller(active: &Active) {
         }
     }
     // No plain answer (a browser sees a failure where the homeserver's 404
-    // lacks the headers it needs): what the homeserver offers tells, and
-    // what it does instead.
-    if teller.is_none() && offers_as_synapse(active).await {
-        teller = Some(Teller::Change);
-    }
+    // lacks the headers it needs): what the homeserver does tells instead.
     if teller.is_none() {
         teller = observe(active).await;
     }
@@ -5835,6 +5834,72 @@ mod tests {
         read_own(&active).await;
         assert_eq!(*told.lock().unwrap(), ["Before", "After"]);
         assert_eq!(reads() - before, 3);
+
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Synapse is known by its versions, and asked nothing more; another
+    /// homeserver is asked for its name.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn synapse_is_found_out_by_one_request() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use serde_json::json;
+
+        let synapse = Arc::new(AtomicBool::new(true));
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in_asking(
+            {
+                let synapse = synapse.clone();
+                move |request| {
+                    let mut features = json!({ "org.matrix.simplified_msc3575": true });
+                    if synapse.load(Ordering::SeqCst) {
+                        features["io.element.e2ee_forced.public"] = json!(false);
+                    }
+                    (request.path == "/_matrix/client/versions").then(|| {
+                        (
+                            200,
+                            json!({ "versions": ["v1.11"], "unstable_features": features }),
+                        )
+                    })
+                }
+            },
+            |request| {
+                if request.path.ends_with("/sync") {
+                    std::thread::sleep(Duration::from_millis(100));
+                    return Some((200, json!({ "pos": "1" })));
+                }
+                None
+            },
+        )
+        .await;
+        {
+            // Only the question asked here.
+            let mut own = active.presence.own.lock().unwrap();
+            own.paused_until = Some(Instant::now() + Duration::from_secs(60 * 60));
+            own.probe = Probe::Done;
+        }
+        let names_asked = || {
+            let log = log.lock().unwrap();
+            log.iter()
+                .filter(|line| line.contains("/server_version"))
+                .count()
+        };
+        // One the account asked at its start is answered by now.
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(names_asked(), 0, "at the start");
+        active.presence.own.lock().unwrap().teller = None;
+        learn_teller(&active).await;
+        assert_eq!(names_asked(), 0);
+        assert_eq!(
+            active.presence.own.lock().unwrap().teller,
+            Some(Teller::Change)
+        );
+        synapse.store(false, Ordering::SeqCst);
+        active.presence.own.lock().unwrap().teller = None;
+        learn_teller(&active).await;
+        assert_eq!(names_asked(), 2, "each name asked for once");
 
         drop(active);
         account.shutdown().await;
