@@ -3,6 +3,11 @@
 //! out the slow checks between (`backup_status_task`,
 //! `identity_damage_task`).
 
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
 use futures_util::{StreamExt, stream::select_all};
 use matrix_sdk::{
     event_handler::EventHandlerDropGuard,
@@ -55,9 +60,18 @@ pub(super) fn next_wait(
     }
 }
 
+/// Why a check of the account's keys is woken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeyWake {
+    /// Something the homeserver's answer depends on may have changed.
+    Changed,
+    /// The user looked at what shows the account's security, or acted there.
+    Looked,
+}
+
 /// A stream of wakes, with the handlers it is fed by.
 pub(super) struct KeyWakes {
-    pub stream: BoxStream<()>,
+    pub stream: BoxStream<KeyWake>,
     _handlers: [EventHandlerDropGuard; 2],
 }
 
@@ -74,6 +88,12 @@ fn about_keys(event_type: &str) -> bool {
         || matches!(event_type, KEY_BACKUP | BACKUP_DISABLED)
 }
 
+/// The content of account data about the keys, by its type.
+fn key_data(event: &Raw<AnyGlobalAccountDataEvent>) -> Option<(String, serde_json::Value)> {
+    let event_type = event_type(event).filter(|event_type| about_keys(event_type))?;
+    Some((event_type, event.get_field("content").ok().flatten()?))
+}
+
 /// Whether a message to this device of this type may: a secret, or a
 /// verification. Most others are room keys, which come with every message.
 fn tells_of_keys(event_type: &str) -> bool {
@@ -86,19 +106,32 @@ impl Active {
         self.key_looks.update(|looks| *looks += 1);
     }
 
-    /// Wakes for what may change the homeserver's answer: account data of
-    /// the backup, recovery or the identity, also what another device wrote,
-    /// a secret or a verification sent to this device, a change of the
+    /// Wakes for what may change the homeserver's answer: changed account
+    /// data of the backup, recovery or the identity, also what another device
+    /// wrote, a secret or a verification sent to this device, a change of the
     /// account's own devices or identity, the user looking or acting
     /// (`looked_at_keys`), and the syncs answered again after they were not.
     pub(super) async fn key_wakes(&self) -> KeyWakes {
         let heard = eyeball::SharedObservable::new(0u64);
+        // A homeserver serves all account data again to a sync that starts
+        // anew, as at every start of the app: what is stored already tells
+        // nothing. One that cannot be read counts as a change once.
+        let stored = self.client.state_store().get_account_data_events().await;
+        let known: HashMap<_, _> = stored
+            .unwrap_or_default()
+            .iter()
+            .filter_map(key_data)
+            .collect();
         let account_data = {
             let heard = heard.clone();
+            let known = Arc::new(Mutex::new(known));
             self.client
                 .add_event_handler(move |event: Raw<AnyGlobalAccountDataEvent>| {
-                    if event_type(&event).is_some_and(|event_type| about_keys(&event_type)) {
-                        heard.update(|count| *count += 1);
+                    if let Some((event_type, content)) = key_data(&event) {
+                        let before = known.lock().unwrap().insert(event_type, content.clone());
+                        if before != Some(content) {
+                            heard.update(|count| *count += 1);
+                        }
                     }
                     async {}
                 })
@@ -123,12 +156,12 @@ impl Active {
         let back = self.reached().filter_map(move |reached| {
             let back = reached && reached_before == Some(false);
             reached_before = Some(reached);
-            async move { back.then_some(()) }
+            async move { back.then_some(KeyWake::Changed) }
         });
         let stream =
             boxed(select_all([
-                boxed(heard.subscribe().map(|_| ())),
-                boxed(self.key_looks.subscribe().map(|_| ())),
+                boxed(heard.subscribe().map(|_| KeyWake::Changed)),
+                boxed(self.key_looks.subscribe().map(|_| KeyWake::Looked)),
                 boxed(back),
                 boxed(
                     futures_util::stream::iter(devices)
@@ -137,14 +170,14 @@ impl Active {
                             let ours = updates.new.contains_key(&own)
                                 || updates.changed.contains_key(&own)
                                 || updates.deleted.contains_key(&own);
-                            async move { ours.then_some(()) }
+                            async move { ours.then_some(KeyWake::Changed) }
                         }),
                 ),
                 boxed(futures_util::stream::iter(identities).flatten().filter_map(
                     move |updates| {
                         let ours = updates.new.contains_key(&identities_own)
                             || updates.changed.contains_key(&identities_own);
-                        async move { ours.then_some(()) }
+                        async move { ours.then_some(KeyWake::Changed) }
                     },
                 )),
             ]));

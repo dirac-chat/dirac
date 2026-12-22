@@ -509,7 +509,7 @@ async fn served_now(active: &Active) -> Option<Served> {
 #[cfg(not(test))]
 const CONFIRM_AFTER: Duration = Duration::from_secs(30);
 #[cfg(test)]
-const CONFIRM_AFTER: Duration = Duration::from_millis(300);
+const CONFIRM_AFTER: Duration = Duration::from_millis(100);
 /// How often the homeserver is asked again while the SDK holds no identity
 /// of the account: whatever the last answer said, it can change.
 #[cfg(not(test))]
@@ -610,7 +610,7 @@ pub(super) async fn identity_damage_task(active: Arc<Active>) {
                     break;
                 }
                 () = super::key_wakes::until(next) => break,
-                Some(()) = wakes.stream.next() => {
+                Some(_) = wakes.stream.next() => {
                     slow = ASK_AGAIN;
                     next = super::key_wakes::brought_forward(next, asked + ASK_AGAIN);
                 }
@@ -2326,30 +2326,52 @@ mod tests {
     /// second answer is asked for in its own time.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_wake_does_not_put_off_confirming_a_damaged_identity() {
-        let (answered, mut replies) = tokio::sync::watch::channel(None);
-        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
-            (received.method == "POST" && received.path == "/_matrix/client/v3/keys/query").then(
-                || {
-                    answered.send_if_modified(|first| {
-                        first.get_or_insert_with(std::time::Instant::now);
-                        true
-                    });
-                    (200, answer_json(&identity(true), &ALL, &[]))
-                },
-            )
+        use std::{
+            sync::{
+                Arc, Mutex,
+                atomic::{AtomicBool, Ordering::SeqCst},
+            },
+            time::{Duration, Instant},
+        };
+
+        let damaged = Arc::new(AtomicBool::new(false));
+        let asked = Arc::new(Mutex::new(None));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let (damaged, asked) = (damaged.clone(), asked.clone());
+            move |received| {
+                (received.method == "POST" && received.path == "/_matrix/client/v3/keys/query")
+                    .then(|| {
+                        *asked.lock().unwrap() = Some(Instant::now());
+                        let served: &[&str] = if damaged.load(SeqCst) { &ALL } else { &[] };
+                        (200, answer_json(&identity(true), served, &[]))
+                    })
+            }
         })
         .await;
-        replies.changed().await.expect("the homeserver is running");
-        let first = replies.borrow().expect("the homeserver answered");
+        // The login asks for the keys as well, in its own time: the check's
+        // first answer with the damaged identity is the one after which no
+        // identity is missing any more.
+        let mut missing = active.identity_missing.subscribe_reset();
+        let mut becomes_missing = async |wanted: bool| {
+            tokio::time::timeout(IDENTITY_TEST_TIMEOUT, async {
+                while missing.next().await.expect("the observer is open") != wanted {}
+            })
+            .await
+            .expect("the check told whether an identity is served");
+        };
+        becomes_missing(true).await;
         let waking = tokio::spawn({
             let active = active.clone();
             async move {
                 loop {
                     active.looked_at_keys();
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                 }
             }
         });
+        damaged.store(true, SeqCst);
+        becomes_missing(false).await;
+        let first = asked.lock().unwrap().expect("the check asked");
         wait_for_damage(&active, true, "the identity was not said to be damaged").await;
         let took = first.elapsed();
         waking.abort();

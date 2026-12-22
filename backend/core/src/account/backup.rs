@@ -18,7 +18,7 @@ use matrix_sdk::{
     encryption::{
         backups::{
             BackupDeletion as SdkDeletion, BackupRestore, BackupState, BackupToDelete as SdkBackup,
-            RestoreError, RestorePolicy, UploadState,
+            CurrentBackup, RestoreError, RestorePolicy, UploadState,
         },
         recovery::RecoveryState,
     },
@@ -70,6 +70,7 @@ const UPLOAD_RETRY_WAITS: [Duration; 6] = [
 use super::{
     Active,
     crypto::{BACKUP_DISABLED, BackupMark, KEY_BACKUP, key_change_error, recovery_error},
+    key_wakes::KeyWake,
 };
 use crate::{
     conn::Emitter,
@@ -210,6 +211,9 @@ pub struct Restoring {
     recovery_error: SharedObservable<Option<RecoveryErrorNotice>>,
     availability: SharedObservable<BackupAvailability>,
     availability_changed: Arc<tokio::sync::Notify>,
+    /// The last look at the homeserver's current backup and when it was asked
+    /// for, see `Active::backup_as_of`.
+    looked: tokio::sync::Mutex<Option<(Instant, LookedBackup)>>,
     /// Whether the last upload of room keys to the backup failed, see
     /// `upload_watch_task`.
     upload_failed: SharedObservable<bool>,
@@ -243,6 +247,9 @@ struct RecoveryErrorNotice {
     recovery_was_complete: bool,
 }
 
+/// The homeserver's current backup, or why it could not be read.
+type LookedBackup = std::result::Result<Option<CurrentBackup>, String>;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum BackupAvailability {
     #[default]
@@ -252,6 +259,17 @@ enum BackupAvailability {
 }
 
 impl BackupAvailability {
+    fn of(backup: &LookedBackup) -> Self {
+        match backup {
+            Ok(Some(backup)) => Self::Present(SdkBackup {
+                version: backup.version.clone(),
+                public_key: backup.public_key.clone(),
+            }),
+            Ok(None) => Self::Absent,
+            Err(_) => Self::Unknown,
+        }
+    }
+
     fn available(&self) -> Option<bool> {
         match self {
             Self::Unknown => None,
@@ -281,6 +299,7 @@ impl Default for Restoring {
             recovery_error: SharedObservable::new(None),
             availability: SharedObservable::new(BackupAvailability::Unknown),
             availability_changed: Default::default(),
+            looked: Default::default(),
             upload_failed: SharedObservable::new(false),
             complete: SharedObservable::new(false),
             nothing_due: SharedObservable::new(false),
@@ -492,11 +511,13 @@ fn changes_of<T: PartialEq>(states: impl Stream<Item = T>) -> impl Stream<Item =
 /// by one, when a message cannot be read. A restore cut short, by a failure
 /// or the end of the app, is done again, the next time here.
 pub(super) async fn auto_restore_task(active: Arc<Active>) {
+    let mut started = Some(Instant::now());
     let encryption = active.client.encryption();
     encryption.wait_for_e2ee_initialization_tasks().await;
     let backups = encryption.backups();
     // A reset of the identity leaves this device as verified as before: the
     // backup is then looked at for the new one.
+    let mut states = boxed(backups.state_stream().map(|_| ()));
     let client = active.client.clone();
     let verified_under = encryption.verification_state().then(move |state| {
         let client = client.clone();
@@ -506,16 +527,20 @@ pub(super) async fn auto_restore_task(active: Arc<Active>) {
         }
     });
     let mut verified_under = boxed(changes_of(verified_under));
-    // What it is now, which the first look sees.
+    // Both begin with what is so now, which the first look sees.
+    states.next().await;
     verified_under.next().await;
-    let mut changes = select_all([boxed(backups.state_stream().map(|_| ())), verified_under]);
+    let mut changes = select_all([states, verified_under]);
     let mut running = active.sync.state();
     let mut retry = RESTORE_RETRY_FIRST;
     active.load_restored().await;
     loop {
-        // What changed before the look, the look sees.
-        while let Some(Some(())) = changes.next().now_or_never() {}
-        let wait = match Box::pin(active.restore_new_backup()).await {
+        let since = started.take().unwrap_or_else(|| {
+            // What changed before the look, the look sees.
+            while let Some(Some(())) = changes.next().now_or_never() {}
+            Instant::now()
+        });
+        let wait = match Box::pin(active.restore_new_backup(since)).await {
             AutoRestore::Again => continue,
             AutoRestore::Idle => {
                 retry = RESTORE_RETRY_FIRST;
@@ -560,11 +585,19 @@ pub(super) async fn auto_restore_task(active: Arc<Active>) {
 
 /// How soon the homeserver is asked again at first while the backup is
 /// awaited, see `backup_status_task`.
+#[cfg(not(test))]
 const POLL_FIRST: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const POLL_FIRST: Duration = Duration::from_secs(1);
+/// A look at the security settings this soon after the homeserver was asked
+/// is answered by it: the app subscribes as its page loads, right after the
+/// start asked.
+const LOOK_ANSWERED: Duration = Duration::from_secs(5);
 
 /// Follow the backup version even when no Devices view is open. A version
 /// check can wait for HTTP without holding up local changes in trust or recovery.
 pub(super) async fn backup_status_task(active: Arc<Active>) {
+    let started = Instant::now();
     let encryption = active.client.encryption();
     let backups = encryption.backups();
     let recovery = encryption.recovery();
@@ -586,6 +619,8 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
             wakes.stream,
         ),
         |(last, mut wait, asked, mut states, mut recovery_states, mut errors, mut wakes)| {
+            let active = &active;
+            let encryption = &encryption;
             let backups = &backups;
             let recovery = &recovery;
             async move {
@@ -602,33 +637,40 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
                             _ = errors.next() => break false,
                             () = availability_changed.notified() => break false,
                             () = super::key_wakes::until(next) => break !woken,
-                            Some(()) = wakes.next() => {
-                                woken = true;
-                                next = super::key_wakes::brought_forward(next, asked + POLL_FIRST);
+                            Some(wake) = wakes.next() => {
+                                let answered = wake == KeyWake::Looked
+                                    && !poll
+                                    && asked.elapsed() < LOOK_ANSWERED;
+                                if !answered {
+                                    woken = true;
+                                    next = super::key_wakes::brought_forward(next, asked + POLL_FIRST);
+                                }
                             }
                         }
                     };
                     if !polled {
                         wait = POLL_FIRST;
                     }
+                } else {
+                    // The state of the backup and of recovery is worked out
+                    // at a start: asked before that, the homeserver would be
+                    // asked again for the changes.
+                    encryption.wait_for_e2ee_initialization_tasks().await;
                 }
                 // The answer covers what changed before it is asked for.
                 while let Some(Some(_)) = states.next().now_or_never() {}
                 while let Some(Some(_)) = recovery_states.next().now_or_never() {}
                 while let Some(Some(_)) = errors.next().now_or_never() {}
-                while let Some(Some(())) = wakes.next().now_or_never() {}
-                let asked = Instant::now();
-                let available = match backups.deletion_plan().await {
-                    Ok(Some(backup)) => BackupAvailability::Present(backup),
-                    Ok(None) => BackupAvailability::Absent,
-                    Err(_) => BackupAvailability::Unknown,
-                };
+                while let Some(Some(_)) = wakes.next().now_or_never() {}
+                let since = last.as_ref().map_or(started, |_| Instant::now());
+                let (asked, backup) = active.backup_as_of(since).await;
+                let available = BackupAvailability::of(&backup);
                 let same = last.as_ref() == Some(&available);
                 if last.is_some() {
                     wait = super::key_wakes::next_wait(wait, POLL_FIRST, same);
                 }
                 let state = (
-                    Some(available.clone()),
+                    Some(available),
                     wait,
                     asked,
                     states,
@@ -636,7 +678,7 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
                     errors,
                     wakes,
                 );
-                Some((available, state))
+                Some(((), state))
             }
         },
     );
@@ -664,9 +706,7 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
     let mut errors = restoring.recovery_error.subscribe();
     loop {
         tokio::select! {
-            Some(availability) = versions.next() => {
-                restoring.update_backup_availability(availability);
-            }
+            Some(()) = versions.next() => {}
             Some(_) = trust.next() => {},
             Some(_) = recovery_states.next() => {},
             Some(()) = preference_changes.recv() => {},
@@ -977,26 +1017,45 @@ impl Active {
         }
     }
 
+    /// The homeserver's current backup, as an answer asked for after `since`
+    /// tells it, and when it was asked for: one answer serves both the
+    /// automatic restore and what is shown of the backup at a start, which it
+    /// is taken into here.
+    async fn backup_as_of(&self, since: Instant) -> (Instant, LookedBackup) {
+        let mut looked = self.restoring.looked.lock().await;
+        if let Some((asked, backup)) = looked.as_ref().filter(|(asked, _)| *asked > since) {
+            return (*asked, backup.clone());
+        }
+        let asked = Instant::now();
+        let backup = self.client.encryption().backups().current_backup().await;
+        let backup = backup.map_err(|error| error.to_string());
+        self.restoring
+            .update_backup_availability(BackupAvailability::of(&backup));
+        *looked = Some((asked, backup.clone()));
+        (asked, backup)
+    }
+
     /// Restores the homeserver's current key backup in the background,
     /// unless this device restored that version before: only one this
     /// device can use, whose key it holds and whose signature it trusts.
     /// The SDK checks the version it restores again, as it downloads it.
-    pub(super) async fn restore_new_backup(&self) -> AutoRestore {
+    /// An answer of the homeserver asked for after `since` will do.
+    pub(super) async fn restore_new_backup(&self, since: Instant) -> AutoRestore {
         let nothing_due = &self.restoring.nothing_due;
         if self.client.encryption().backups().state() != BackupState::Enabled {
             nothing_due.set_if_not_eq(false);
             return AutoRestore::Idle;
         }
-        let outcome = self.look_at_backup().await;
+        let outcome = self.look_at_backup(since).await;
         if outcome == AutoRestore::Idle {
             nothing_due.set_if_not_eq(true);
         }
         outcome
     }
 
-    async fn look_at_backup(&self) -> AutoRestore {
+    async fn look_at_backup(&self, since: Instant) -> AutoRestore {
         let backups = self.client.encryption().backups();
-        let mut current = match backups.current_backup().await {
+        let mut current = match self.backup_as_of(since).await.1 {
             Ok(Some(current)) => current,
             Ok(None) => return AutoRestore::Idle,
             // Not a failed restore: nothing was restored or lost, and the
@@ -1717,4 +1776,133 @@ fn deletion_plan(backup: Option<SdkBackup>) -> BackupDeletionPlan {
         }) => BackupDeletionPlan::Unreadable { version },
         None => BackupDeletionPlan::None,
     }
+}
+
+/// A start asks for the backup once, for the automatic restore and what is
+/// shown of it, and the account data the homeserver serves again has it not
+/// asked again; changed account data does.
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_asks_for_the_backup_once() {
+    use serde_json::{Value, json};
+
+    const VERSION: &str = "/_matrix/client/v3/room_keys/version";
+    const ME: &str = "@me:example.org";
+    /// What the homeserver holds.
+    #[derive(Default)]
+    struct Holds {
+        backup: Option<Value>,
+        identity: Option<Value>,
+        device: Value,
+        default_key: u32,
+    }
+    let holds = Arc::new(std::sync::Mutex::new(Holds::default()));
+    let held = holds.clone();
+    let (account, active, dir, log) = super::auth::tests::signed_in(move |received| {
+        let missing = || (404, json!({ "errcode": "M_NOT_FOUND", "error": "none" }));
+        let method = received.method.as_str();
+        let path = received.path.trim_start_matches("/_matrix/client/");
+        if path.ends_with("/org.matrix.simplified_msc3575/sync") {
+            std::thread::sleep(Duration::from_millis(100));
+            let default_key = json!({
+                "type": "m.secret_storage.default_key",
+                "content": { "key": held.lock().unwrap().default_key.to_string() },
+            });
+            return Some((
+                200,
+                json!({
+                    "pos": "1", "lists": {}, "rooms": {},
+                    "extensions": { "account_data": { "global": [default_key] } },
+                }),
+            ));
+        }
+        let mut held = held.lock().unwrap();
+        Some(match (method, path) {
+            // Made, or signed by the identity.
+            ("POST", "v3/room_keys/version") | ("PUT", "v3/room_keys/version/1") => {
+                let mut backup = received.body.clone();
+                backup["version"] = json!("1");
+                backup["count"] = json!(0);
+                backup["etag"] = json!("0");
+                held.backup = Some(backup);
+                (200, json!({ "version": "1" }))
+            }
+            ("GET", "v3/room_keys/version" | "v3/room_keys/version/1") => held
+                .backup
+                .clone()
+                .map_or_else(missing, |backup| (200, backup)),
+            ("GET", "v3/room_keys/keys") => (200, json!({ "rooms": {} })),
+            ("POST", "v3/keys/upload") => {
+                if let Some(device) = received.body.get("device_keys") {
+                    held.device = device.clone();
+                }
+                (200, json!({ "one_time_key_counts": {} }))
+            }
+            ("POST", "v3/keys/device_signing/upload") => {
+                held.identity = Some(received.body.clone());
+                (200, json!({}))
+            }
+            ("POST", "v3/keys/signatures/upload") => {
+                let signed = &received.body[ME]["DEVICE"]["signatures"][ME];
+                for (key, signature) in signed.as_object().into_iter().flatten() {
+                    held.device["signatures"][ME][key] = signature.clone();
+                }
+                (200, json!({ "failures": {} }))
+            }
+            ("POST", "v3/keys/query") => {
+                let mut answer = json!({ "device_keys": { ME: { "DEVICE": held.device } } });
+                if let Some(identity) = &held.identity {
+                    for usage in ["master", "self_signing", "user_signing"] {
+                        answer[format!("{usage}_keys")] =
+                            json!({ ME: identity[format!("{usage}_key")] });
+                    }
+                }
+                (200, answer)
+            }
+            ("PUT", path) if path.contains("/account_data/") => (200, json!({})),
+            ("GET", path) if path.contains("/account_data/") => missing(),
+            _ => return None,
+        })
+    })
+    .await;
+    let requests = |line: &str| {
+        let log = log.lock().unwrap();
+        log.iter()
+            .filter(|request| request.starts_with(line))
+            .count()
+    };
+    let asked = || requests(&format!("GET {VERSION}"));
+    let available = async |active: &Active| {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while active.restoring.availability.get().available() != Some(true)
+                || !active.restoring.nothing_due.get()
+                || requests(&format!("PUT {VERSION}")) == 0
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the backup is known: {:#?}", log.lock().unwrap()));
+    };
+    available(&active).await;
+    // The account data is stored, and nothing is asked again any more.
+    tokio::time::sleep(POLL_FIRST * 2).await;
+    drop(active);
+
+    let before = asked();
+    let (account, active) = super::auth::tests::restarted(account, &dir).await;
+    available(&active).await;
+    tokio::time::sleep(POLL_FIRST * 3).await;
+    assert_eq!(asked() - before, 1, "a start asks once");
+
+    holds.lock().unwrap().default_key += 1;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while asked() - before < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("asked again once something changed");
+    account.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
