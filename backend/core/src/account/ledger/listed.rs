@@ -18,10 +18,11 @@ use std::{
     time::Duration,
 };
 
-use futures_util::{StreamExt, future::join};
+use futures_util::StreamExt;
 use matrix_sdk::{
-    Client, Room,
+    Client, Room, RoomState,
     deserialized_responses::TimelineEvent,
+    event_cache::RoomEventCache,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, RoomId, UserId, api::client::push::get_notifications,
     },
@@ -31,10 +32,10 @@ use matrix_sdk::{
 };
 use tokio::sync::{Notify, broadcast};
 
-use super::{Slot, highlights::has_no_list, own_slots, sliding_of};
+use super::{Reads, Recent, Slot, Walk, highlights::has_no_list, own_slots, sliding_of};
 use crate::account::{
     unread::{is_message, listed_redacted, peek},
-    walks::Walk,
+    walks,
 };
 use crate::util::now_ms;
 
@@ -60,84 +61,125 @@ const GATHER: Duration = Duration::from_millis(20);
 pub(super) struct Rows {
     /// The place of every message listed, read or not, 0 the newest.
     order: HashMap<OwnedEventId, usize>,
-    unread: Vec<TimelineEvent>,
+    pub unread: Vec<TimelineEvent>,
+    /// Those the homeserver has as read.
+    pub read: Vec<OwnedEventId>,
     /// The account's receipts that came with a sync since the homeserver was
     /// asked: its answer may not know them.
     during: HashSet<Slot>,
 }
 
-impl Rows {
-    pub fn unread(&mut self) -> Vec<TimelineEvent> {
-        std::mem::take(&mut self.unread)
-    }
-}
-
-/// The messages of the list no event held has decided yet.
-pub(super) struct Waiting {
+/// The last list, as the count of a room needs it to tell what reads the
+/// messages only listed (`Candidate::listed`).
+#[derive(Default)]
+pub(super) struct Page {
     order: HashMap<OwnedEventId, usize>,
-    ids: HashSet<OwnedEventId>,
-    /// The receipts the list was made with: what it has unread, they do not
-    /// read.
-    known: BTreeSet<Slot>,
+    /// The receipts that read none of the messages listed: those the list
+    /// was made with, and those found to be from before some of them.
+    spent: BTreeSet<Slot>,
 }
 
-impl Waiting {
-    /// `ids`, listed unread in `rows`, and what an earlier list has left
-    /// (`before`), with the room's receipts as they are now.
-    pub fn new(
-        rows: Rows,
-        ids: impl IntoIterator<Item = OwnedEventId>,
-        before: Option<Waiting>,
-        receipts: &BTreeSet<Slot>,
-    ) -> Self {
-        let mut ids: HashSet<OwnedEventId> = ids.into_iter().collect();
-        ids.extend(before.into_iter().flat_map(|before| before.ids));
+/// What a receipt reads of the messages only listed.
+pub(super) struct Reach {
+    /// Its thread, as in a `Slot`.
+    scope: String,
+    upto: Upto,
+}
+
+enum Upto {
+    /// The messages from this place of the list on.
+    Place(usize),
+    /// The messages up to this time.
+    Time(u64),
+}
+
+impl Page {
+    /// The room's part of a list just taken in, with its receipts as they
+    /// are now.
+    pub fn new(rows: Rows, receipts: &BTreeSet<Slot>) -> Self {
         Self {
             order: rows.order,
-            ids,
-            known: receipts
-                .iter()
-                .filter(|slot| !rows.during.contains(*slot))
+            spent: receipts
+                .difference(&rows.during.into_iter().collect())
                 .cloned()
                 .collect(),
         }
     }
 
-    pub fn has(&self, id: &EventId) -> bool {
-        self.ids.contains(id)
+    /// What the receipts that came after the list read of it.
+    ///
+    /// One on a message held is the walk's to place. One on a message
+    /// neither held nor listed (it notified nobody, or is further back) may
+    /// be from before some of those listed. Where a message is held since the
+    /// last gap that was there for the reader, a reader of everything would
+    /// have named that one: this one read a part, nobody here knows which,
+    /// and nothing is taken for read. Otherwise it read what there was.
+    pub(super) async fn reaches(
+        &mut self,
+        reads: &Reads,
+        walk: &Walk,
+        cache: &RoomEventCache,
+    ) -> Vec<Reach> {
+        self.spent.retain(|slot| reads.slots.contains(slot));
+        let mut reaches = Vec::new();
+        for slot in &reads.slots {
+            let (_, scope, event) = slot;
+            if self.spent.contains(slot) {
+                continue;
+            }
+            let upto = if let Some(place) = self.order.get(event) {
+                Upto::Place(*place)
+            } else if walk.at.contains_key(event) {
+                continue;
+            } else if let Some(time) = time_of(cache, event).await {
+                Upto::Time(time)
+            } else {
+                let made = reads.times.get(slot).copied().unwrap_or_default();
+                let there = |message: &&Recent| {
+                    in_scope(scope, message.root.as_deref())
+                        && (message.ts <= made || self.order.contains_key(&message.id))
+                };
+                if walk.recent.iter().any(|message| there(&message)) {
+                    self.spent.insert(slot.clone());
+                    continue;
+                }
+                Upto::Time(made)
+            };
+            let scope = scope.clone();
+            reaches.push(Reach { scope, upto });
+        }
+        reaches
     }
 
-    /// Leaves out what the events held decide. Whether any is left.
-    pub fn retain(&mut self, held: &HashMap<OwnedEventId, usize>) -> bool {
-        self.ids.retain(|id| !held.contains_key(id));
-        !self.ids.is_empty()
-    }
-
-    /// Whether a receipt that came after the list reads this message of it
-    /// (a reply in `root` or not): one on a message listed reads what is not
-    /// newer; one on an event nobody here knows, everything.
-    pub fn read_since(
-        &self,
-        id: &EventId,
-        root: Option<&EventId>,
-        receipts: &BTreeSet<Slot>,
-        held: &HashMap<OwnedEventId, usize>,
-    ) -> bool {
+    /// Whether one of these reads a message only listed, a reply in `root`
+    /// or none, of this time.
+    pub fn read(&self, reaches: &[Reach], id: &EventId, root: Option<&EventId>, ts: u64) -> bool {
         // An earlier list's is older than all of this one's.
         let place = self.order.get(id).copied().unwrap_or(usize::MAX);
-        receipts.difference(&self.known).any(|(_, scope, event)| {
-            let in_scope = scope.is_empty()
-                || match root {
-                    Some(root) => scope == root.as_str(),
-                    None => scope == "main",
-                };
-            in_scope
-                && match self.order.get(event) {
-                    Some(read) => place >= *read,
-                    None => !held.contains_key(event),
+        reaches.iter().any(|reach| {
+            in_scope(&reach.scope, root)
+                && match reach.upto {
+                    Upto::Place(read) => place >= read,
+                    Upto::Time(time) => ts <= time,
                 }
         })
     }
+}
+
+/// Whether a receipt of this scope is for a reply in `root`, or for a message
+/// of the room's own timeline.
+fn in_scope(scope: &str, root: Option<&EventId>) -> bool {
+    scope.is_empty()
+        || match root {
+            Some(root) => scope == root.as_str(),
+            None => scope == "main",
+        }
+}
+
+/// When a message was sent, where the event cache still has it.
+async fn time_of(cache: &RoomEventCache, id: &EventId) -> Option<u64> {
+    let event = cache.find_event(id).await.ok()??;
+    peek(&event)?.origin_server_ts
 }
 
 #[derive(Default)]
@@ -149,14 +191,17 @@ struct State {
     /// When it was last asked, by the device's clock, which goes on while
     /// it sleeps.
     asked_at: Option<u64>,
-    /// From when it is asked until its answer is counted: the account's
-    /// receipts the syncs bring.
+    /// While the homeserver works on it: the account's receipts the syncs
+    /// bring.
     during: Option<HashMap<OwnedRoomId, HashSet<Slot>>>,
     /// The answer, for the rooms not counted with it yet.
     rooms: HashMap<OwnedRoomId, Rows>,
-    /// The messages listed that had no key yet, and those whose key came
-    /// since.
-    sealed: HashMap<OwnedRoomId, Vec<TimelineEvent>>,
+    /// The rooms that count messages only listed, and whether one of them is
+    /// sealed.
+    waiting: HashMap<OwnedRoomId, bool>,
+    /// The rooms whose sealed ones are to be looked at again.
+    look: HashSet<OwnedRoomId>,
+    /// The sealed ones that were read since, not counted so yet.
     opened: HashMap<OwnedRoomId, Vec<TimelineEvent>>,
     /// When the last sync was answered, by the same clock.
     synced_at: Option<u64>,
@@ -167,6 +212,8 @@ struct State {
 pub(super) struct Listed {
     state: Mutex<State>,
     wake: Notify,
+    /// `State::look` has a room.
+    looks: Notify,
     arrived: broadcast::Sender<OwnedRoomId>,
 }
 
@@ -175,6 +222,7 @@ impl Default for Listed {
         Self {
             state: Mutex::default(),
             wake: Notify::new(),
+            looks: Notify::new(),
             arrived: broadcast::channel(256).0,
         }
     }
@@ -188,15 +236,22 @@ impl Listed {
 
     /// What the list has of a room, once.
     pub fn take(&self, room_id: &RoomId) -> Option<Rows> {
+        self.state.lock().unwrap().rooms.remove(room_id)
+    }
+
+    /// What a count of the room left: whether it has messages only listed,
+    /// whether some are sealed, and whether some may be `new`, whose key can
+    /// have come before they were counted.
+    pub fn counted(&self, room_id: &RoomId, sealed: Option<bool>, new: bool) {
         let mut state = self.state.lock().unwrap();
-        let mut rows = state.rooms.remove(room_id)?;
-        if let Some(during) = &mut state.during {
-            rows.during = during.remove(room_id).unwrap_or_default();
+        match sealed {
+            Some(sealed) => state.waiting.insert(room_id.to_owned(), sealed),
+            None => state.waiting.remove(room_id),
+        };
+        if new && sealed == Some(true) {
+            state.look.insert(room_id.to_owned());
+            self.looks.notify_one();
         }
-        if state.rooms.is_empty() {
-            state.during = None;
-        }
-        Some(rows)
     }
 
     /// The room's messages listed whose key came since, once.
@@ -209,7 +264,8 @@ impl Listed {
     pub fn forget(&self, room_id: &RoomId) {
         let mut state = self.state.lock().unwrap();
         state.rooms.remove(room_id);
-        state.sealed.remove(room_id);
+        state.waiting.remove(room_id);
+        state.look.remove(room_id);
         state.opened.remove(room_id);
     }
 
@@ -217,12 +273,19 @@ impl Listed {
     /// that came with it, that skipped messages has the list asked for.
     pub fn synced(&self, updates: &RoomUpdates, user_id: &UserId, now: u64) {
         let mut state = self.state.lock().unwrap();
-        if let Some(during) = &mut state.during {
-            for (room_id, update) in &updates.joined {
-                let slots = (update.ephemeral.iter())
-                    .flat_map(|event| own_slots(event.json().get(), user_id.as_str()));
-                during.entry(room_id.clone()).or_default().extend(slots);
-            }
+        for (room_id, update) in &updates.joined {
+            let State { during, rooms, .. } = &mut *state;
+            let during = match during {
+                Some(during) => during.entry(room_id.clone()).or_default(),
+                None => match rooms.get_mut(room_id) {
+                    Some(rows) => &mut rows.during,
+                    None => continue,
+                },
+            };
+            during.extend(
+                (update.ephemeral.iter())
+                    .flat_map(|event| own_slots(event.json().get(), user_id.as_str())),
+            );
         }
         let past = |at: Option<u64>| at.is_some_and(|at| now.saturating_sub(at) >= ABSENCE);
         if past(state.synced_at) {
@@ -249,6 +312,14 @@ impl Listed {
         self.wake.notify_one();
     }
 
+    /// Tests: how many rooms something is kept of.
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        let state = self.state.lock().unwrap();
+        let during = state.during.as_ref().map_or(0, HashMap::len);
+        during + state.rooms.len() + state.waiting.len() + state.look.len() + state.opened.len()
+    }
+
     /// Asks for the list once `opened`, and after every absence that skipped
     /// messages, each time when `whole_list` says the room list is back in
     /// whole: the receipts of the rooms come with it, and none of them is
@@ -259,76 +330,83 @@ impl Listed {
         opened: impl Future<Output = ()>,
         whole_list: impl Fn() -> F,
     ) {
-        let asking = async {
-            opened.await;
-            self.want();
-            loop {
-                let wait = {
-                    let state = self.state.lock().unwrap();
-                    if state.unsupported {
-                        break;
-                    }
-                    let since = state.asked_at.and_then(|at| now_ms().checked_sub(at));
-                    let wait = since.map_or(0, |since| APART.saturating_sub(since));
-                    state.wanted.then_some(wait)
-                };
-                match wait {
-                    None => self.wake.notified().await,
-                    Some(wait @ 1..) => {
-                        let _ = timeout(self.wake.notified(), Duration::from_millis(wait)).await;
-                    }
-                    Some(0) => {
-                        sleep(GATHER).await;
-                        whole_list().await;
-                        super::syncs_settled(client).await;
-                        self.ask(client).await;
-                    }
+        opened.await;
+        self.want();
+        loop {
+            let wait = {
+                let state = self.state.lock().unwrap();
+                if state.unsupported {
+                    break;
+                }
+                let since = state.asked_at.and_then(|at| now_ms().checked_sub(at));
+                let wait = since.map_or(0, |since| APART.saturating_sub(since));
+                state.wanted.then_some(wait)
+            };
+            match wait {
+                None => self.wake.notified().await,
+                Some(wait @ 1..) => {
+                    let _ = timeout(self.wake.notified(), Duration::from_millis(wait)).await;
+                }
+                Some(0) => {
+                    sleep(GATHER).await;
+                    whole_list().await;
+                    super::syncs_settled(client).await;
+                    self.ask(client).await;
                 }
             }
-            std::future::pending::<()>().await;
-        };
-        join(asking, self.follow_keys(client)).await;
+        }
     }
 
-    /// Reads the messages listed that had no key once it comes.
-    async fn follow_keys(&self, client: &Client) {
+    /// The rooms with sealed messages only listed that are to be looked at
+    /// now: those a key came for (`None`: keys of any room), or that counted
+    /// new ones.
+    fn to_look_at(&self, came: Option<HashSet<OwnedRoomId>>) -> Vec<OwnedRoomId> {
+        let mut state = self.state.lock().unwrap();
+        let look = std::mem::take(&mut state.look);
+        let sealed = state.waiting.iter().filter(|(_, sealed)| **sealed);
+        sealed
+            .map(|(room_id, _)| room_id)
+            .filter(|room_id| {
+                look.contains(*room_id) || came.as_ref().is_none_or(|came| came.contains(*room_id))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Reads the sealed messages only listed (`sealed_in` a room) once a key
+    /// comes.
+    pub async fn follow_keys<F: Future<Output = Vec<TimelineEvent>>>(
+        &self,
+        client: &Client,
+        sealed_in: impl Fn(OwnedRoomId) -> F,
+    ) {
         let Some(keys) = client.encryption().room_keys_received_stream().await else {
             return;
         };
         let mut keys = std::pin::pin!(keys);
-        while let Some(received) = keys.next().await {
-            // Keys missed may be of any room.
-            let came: Option<HashSet<OwnedRoomId>> = received
-                .ok()
-                .map(|keys| keys.into_iter().map(|key| key.room_id).collect());
-            let sealed: Vec<_> = {
-                let mut state = self.state.lock().unwrap();
-                let came = |room_id: &OwnedRoomId, _: &mut _| {
-                    came.as_ref().is_none_or(|came| came.contains(room_id))
-                };
-                state.sealed.extract_if(came).collect()
+        loop {
+            let came = tokio::select! {
+                received = keys.next() => match received {
+                    Some(Ok(keys)) => Some(keys.into_iter().map(|key| key.room_id).collect()),
+                    // Keys missed may be of any room.
+                    Some(Err(_)) => None,
+                    None => return,
+                },
+                () = self.looks.notified() => Some(HashSet::new()),
             };
-            for (room_id, events) in sealed {
-                let (opened, sealed) = open(client, &room_id, events).await;
-                {
+            for room_id in self.to_look_at(came) {
+                let sealed = sealed_in(room_id.clone()).await;
+                let (opened, _) = open(client, &room_id, sealed).await;
+                if !opened.is_empty() {
+                    // All that are read now and not counted so: what an
+                    // earlier look found is among them.
                     let mut state = self.state.lock().unwrap();
-                    if !sealed.is_empty() {
-                        state
-                            .sealed
-                            .entry(room_id.clone())
-                            .or_default()
-                            .extend(sealed);
+                    // Not of a room left meanwhile.
+                    if state.waiting.contains_key(&room_id) {
+                        state.opened.insert(room_id.clone(), opened);
+                        let _ = self.arrived.send(room_id);
                     }
-                    if opened.is_empty() {
-                        continue;
-                    }
-                    state
-                        .opened
-                        .entry(room_id.clone())
-                        .or_default()
-                        .extend(opened);
                 }
-                let _ = self.arrived.send(room_id);
             }
         }
     }
@@ -344,7 +422,7 @@ impl Listed {
             return;
         };
         // Beside no other read of the list, nor right after one that failed.
-        let walk = Walk::of_record(user_id).await;
+        let walk = walks::Walk::of_record(user_id).await;
         {
             let mut state = self.state.lock().unwrap();
             state.wanted = false;
@@ -386,39 +464,50 @@ impl Listed {
             }
             rows.order.insert(id.clone(), place);
             let removed = crate::util::raw_value(event.raw()).is_none_or(|e| listed_redacted(&e));
-            if !item.read && !removed && is_message(&peeked) && peeked.sender != user_id.as_str() {
+            if item.read {
+                rows.read.push(id);
+            } else if !removed && is_message(&peeked) && peeked.sender != user_id.as_str() {
                 event.set_push_actions(item.actions);
                 rows.unread.push(event);
             }
         }
-        rooms.retain(|_, rows| !rows.unread.is_empty());
-        let mut still_sealed = HashMap::new();
+        {
+            // Of a room with nothing unread, only what is counted there of an
+            // earlier list matters; of one that is gone, nothing.
+            let state = self.state.lock().unwrap();
+            rooms.retain(|room_id, rows| {
+                (!rows.unread.is_empty() || state.waiting.contains_key(room_id))
+                    && client
+                        .get_room(room_id)
+                        .is_some_and(|room| room.state() == RoomState::Joined)
+            });
+        }
         for (room_id, rows) in &mut rooms {
-            let (sealed, plain) = (std::mem::take(&mut rows.unread).into_iter())
-                .partition(|event| peek(event).is_some_and(|p| p.kind == "m.room.encrypted"));
+            let (sealed, plain) =
+                (std::mem::take(&mut rows.unread).into_iter()).partition(is_sealed);
             rows.unread = plain;
             let (opened, sealed) = open(client, room_id, sealed).await;
             rows.unread.extend(opened);
-            rows.unread.extend(sealed.iter().cloned());
-            if !sealed.is_empty() {
-                still_sealed.insert(room_id.clone(), sealed);
-            }
+            rows.unread.extend(sealed);
         }
         let changed: Vec<OwnedRoomId> = rooms.keys().cloned().collect();
         tracing::debug!(rooms = changed.len(), "read the list of notifications");
         {
             let mut state = self.state.lock().unwrap();
-            if rooms.is_empty() {
-                state.during = None;
+            let mut during = state.during.take().unwrap_or_default();
+            for (room_id, rows) in &mut rooms {
+                rows.during = during.remove(room_id).unwrap_or_default();
             }
             state.rooms = rooms;
-            state.sealed = still_sealed;
-            state.opened.clear();
         }
         for room_id in changed {
             let _ = self.arrived.send(room_id);
         }
     }
+}
+
+pub(super) fn is_sealed(event: &TimelineEvent) -> bool {
+    peek(event).is_some_and(|peek| peek.kind == "m.room.encrypted")
 }
 
 /// Reads sealed messages of a room with the keys this device holds: the read

@@ -80,7 +80,7 @@
 //! (`own`).
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex},
 };
@@ -121,7 +121,7 @@ mod listed;
 mod own;
 use checkpoint::{Checkpoint, Membership, Now, Policy, Record, Seen, Stamp, Stored};
 use highlights::{AttributionContext, Highlights, proven_blocked};
-use listed::{Listed, Rows, Waiting};
+use listed::{Listed, Page, Rows, is_sealed};
 pub(super) use own::{MarkHere, MarkToClear, ReadHere, Scope, ThreadView};
 use own::{OwnMarks, OwnReads, RoomReads};
 
@@ -186,6 +186,9 @@ struct Candidate {
     root: Option<OwnedEventId>,
     /// The latest edit it was seen with, for when neither is held.
     revision: Option<TimelineEvent>,
+    /// Only the homeserver's list of notifications named it so far: its
+    /// place among what is held is not known.
+    listed: bool,
 }
 
 /// What is kept of a room between its counts.
@@ -247,9 +250,8 @@ pub(crate) struct Memory {
     before_own: Option<BeforeOwn>,
     /// What the homeserver's counts still take in of what the user read here.
     uncounted: Option<Uncounted>,
-    /// Those of the candidates that only the homeserver's list of
-    /// notifications named so far.
-    listed: Option<Waiting>,
+    /// The last list of notifications, for the candidates only it named.
+    page: Page,
     /// How many highlights its last count said the threads have, where it
     /// said so (`Walk::main_receipt`).
     in_threads: u32,
@@ -470,7 +472,8 @@ struct Reads {
     threads: HashMap<OwnedEventId, HashSet<OwnedEventId>>,
     fully_read: Option<OwnedEventId>,
     slots: BTreeSet<Slot>,
-    /// The time of the newest of the receipts.
+    /// The time of each receipt, and of the newest.
+    times: BTreeMap<Slot, u64>,
     latest: u64,
 }
 
@@ -514,7 +517,9 @@ impl Reads {
                     }
                     _ => continue,
                 };
-                reads.slots.insert((name.to_owned(), scope, event_id));
+                let slot = (name.to_owned(), scope, event_id);
+                reads.times.insert(slot.clone(), ts);
+                reads.slots.insert(slot);
             }
         }
         reads
@@ -529,6 +534,7 @@ impl Reads {
             self.threads.entry(root).or_default().extend(ids);
         }
         self.slots.extend(other.slots);
+        self.times.extend(other.times);
         if self.fully_read.is_none() {
             self.fully_read = other.fully_read;
         }
@@ -1101,12 +1107,21 @@ struct Found {
     event: TimelineEvent,
 }
 
+/// A message held since the newest hole.
+struct Recent {
+    id: OwnedEventId,
+    root: Option<OwnedEventId>,
+    ts: u64,
+}
+
 /// What the second pass over the events held finds.
 #[derive(Default)]
 struct Walk {
     /// Every event held, by its place, 0 the newest.
     at: HashMap<OwnedEventId, usize>,
     newest: Option<OwnedEventId>,
+    /// The messages held after the newest hole, anyone's.
+    recent: Vec<Recent>,
     found: Vec<Found>,
     edits: Vec<Edit>,
     /// What the receipts held read of what is older than everything held.
@@ -1260,6 +1275,16 @@ async fn walk(
                 }
             }
             let peek = peeked?;
+            if walk.hole.is_none()
+                && is_message(&peek)
+                && let Some(id) = id
+            {
+                walk.recent.push(Recent {
+                    id: id.to_owned(),
+                    root: root.clone(),
+                    ts: peek.origin_server_ts.unwrap_or_default(),
+                });
+            }
             if peek.sender == me {
                 if walk.own_newest.is_none() {
                     walk.own_newest = id.map(ToOwned::to_owned);
@@ -1847,6 +1872,17 @@ impl Book {
             changed |= self.marks.came(room_id, unread);
         }
         changed
+    }
+
+    /// The room's unread messages that are only listed, and sealed.
+    async fn sealed_listed(&self, room_id: OwnedRoomId) -> Vec<TimelineEvent> {
+        let memory = self.memory(&room_id);
+        let memory = memory.lock().await;
+        let candidates = memory.candidates.values();
+        candidates
+            .filter(|candidate| candidate.listed && is_sealed(&candidate.event))
+            .map(|candidate| candidate.event.clone())
+            .collect()
     }
 
     /// Forgets a room that is gone.
@@ -2507,6 +2543,7 @@ impl Book {
             }
         }
         let rows = self.listed.take(room_id);
+        let newly_listed = rows.is_some();
         let mut counted = self
             .count_into(room, rules, &mut memory, &server_read, rows)
             .await;
@@ -2548,6 +2585,13 @@ impl Book {
             self.published.lock().unwrap().remove(room_id);
             return counting;
         }
+        let sealed = memory
+            .candidates
+            .values()
+            .filter(|candidate| candidate.listed)
+            .map(|candidate| is_sealed(&candidate.event))
+            .reduce(|one, other| one || other);
+        self.listed.counted(room_id, sealed, newly_listed);
         #[cfg(test)]
         if self
             .forget_before_publishing
@@ -2600,6 +2644,7 @@ impl Book {
             // finds no mark here publishes before that clearing.
             if self.forgotten.lock().unwrap().remove(room_id) {
                 drop(published);
+                self.listed.forget(room_id);
                 *memory = Memory::default();
                 return counting;
             }
@@ -2705,19 +2750,26 @@ impl Book {
         // The homeserver has them unread: counted as such, whatever the
         // room's record said of them.
         let mut rows = rows;
-        let mut newly_listed: Vec<OwnedEventId> = Vec::new();
-        for event in rows.iter_mut().flat_map(Rows::unread) {
-            let Some(id) = event.event_id().map(ToOwned::to_owned) else {
-                continue;
-            };
-            let root = peek(&event).as_ref().and_then(thread_root);
-            memory.saved.remove(&id);
-            memory.candidates.entry(id.clone()).or_insert(Candidate {
-                event,
-                root,
-                revision: None,
-            });
-            newly_listed.push(id);
+        if let Some(rows) = &mut rows {
+            for event in std::mem::take(&mut rows.unread) {
+                let Some(id) = event.event_id().map(ToOwned::to_owned) else {
+                    continue;
+                };
+                let root = peek(&event).as_ref().and_then(thread_root);
+                memory.saved.remove(&id);
+                let candidate = memory.candidates.entry(id).or_insert(Candidate {
+                    event,
+                    root,
+                    revision: None,
+                    listed: true,
+                });
+                candidate.listed = true;
+            }
+            for id in std::mem::take(&mut rows.read) {
+                if memory.candidates.get(&id).is_some_and(|c| c.listed) {
+                    memory.candidates.remove(&id);
+                }
+            }
         }
         let scan = scan(&cache, user).await;
         let mut roots: HashSet<OwnedEventId> = scan.roots.clone();
@@ -2753,14 +2805,12 @@ impl Book {
         self.hold_here().await;
         let mut walk = walk(&cache, user, &reads, &scan, &tally).await;
         if let Some(rows) = rows {
-            let before = memory.listed.take();
-            memory.listed = Some(Waiting::new(rows, newly_listed, before, &reads.slots));
+            memory.page = Page::new(rows, &reads.slots);
         }
-        if let Some(listed) = &mut memory.listed
-            && !listed.retain(&walk.at)
-        {
-            memory.listed = None;
-        }
+        let reaches = match memory.candidates.values().any(|c| c.listed) {
+            true => memory.page.reaches(&reads, &walk, &cache).await,
+            false => Vec::new(),
+        };
         let mut receipts = reads.slots.clone();
         if let Some(marker) = &reads.fully_read {
             receipts.insert(("m.fully_read".to_owned(), "main".to_owned(), marker.clone()));
@@ -2939,6 +2989,7 @@ impl Book {
                             event,
                             root: counted.root.clone(),
                             revision,
+                            listed: false,
                         },
                     );
                     continue;
@@ -2984,20 +3035,18 @@ impl Book {
                 continue;
             }
             let root = candidate.root.as_deref();
-            let listed = memory.listed.as_ref().filter(|listed| listed.has(&id));
             // Of a message only listed nothing says that it is older than
             // everything held: it may be in the hole between what is.
-            let read = match listed {
-                Some(listed) => {
-                    around.reads(root) || listed.read_since(&id, root, &reads.slots, &walk.at)
-                }
-                None => {
-                    walk.all_read
-                        || match root {
-                            Some(root) => walk.thread_read.contains(root),
-                            None => walk.main_read,
-                        }
-                }
+            let read = if candidate.listed {
+                let ts = peek(&candidate.event).and_then(|p| p.origin_server_ts);
+                around.reads(root)
+                    || (memory.page).read(&reaches, &id, root, ts.unwrap_or_default())
+            } else {
+                walk.all_read
+                    || match root {
+                        Some(root) => walk.thread_read.contains(root),
+                        None => walk.main_read,
+                    }
             } || reads.names(&id, root)
                 || (root.is_none()
                     && (reads.threads.contains_key(&id) || scan.own_replies.contains(&id)))
@@ -3022,7 +3071,7 @@ impl Book {
             if peeked.unsigned.redacted_because.is_some() {
                 continue;
             }
-            if listed.is_some()
+            if candidate.listed
                 && let Some(sender) = candidate.event.sender()
             {
                 let ignored = match ignored.get(&sender) {
@@ -3111,6 +3160,7 @@ impl Book {
                     event: found.event,
                     root: found.root,
                     revision: scan.revision_events.get(&found.id).cloned(),
+                    listed: false,
                 },
             );
         }
@@ -3799,7 +3849,8 @@ pub(super) async fn drive<F>(
         },
         whole_list,
     );
-    let highlighting = futures_util::future::join(book.highlights.run(&client), listing);
+    let opening = (book.listed).follow_keys(&client, |room_id| book.sealed_listed(room_id));
+    let highlighting = futures_util::future::join3(book.highlights.run(&client), listing, opening);
     let checkpoint = book.checkpoint();
     let keeping = async move {
         match checkpoint {
