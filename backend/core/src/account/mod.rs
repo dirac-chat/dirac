@@ -351,7 +351,7 @@ pub(crate) struct Active {
     /// See `Session::identity_missing`.
     pub identity_missing: SharedObservable<bool>,
     /// See `Session::dropped`.
-    pub dropped: SharedObservable<Option<dirac_protocol::session::DroppedSend>>,
+    pub dropped: SharedObservable<Vec<dirac_protocol::session::DroppedSend>>,
     /// The last complete answer of the homeserver about the account's own
     /// keys, from any of this backend's key queries, and the ticket of the
     /// query it answered: an answer that contradicts this device's own keys

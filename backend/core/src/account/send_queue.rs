@@ -98,7 +98,15 @@ pub(crate) struct RoomQueue {
     stopped: Option<Stopped>,
     /// The message that failed for good, which holds back what was queued
     /// after it.
-    held_by: Option<OwnedTransactionId>,
+    held_by: Option<Held>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Held {
+    message: OwnedTransactionId,
+    /// Why it failed, once this run saw it fail: the queue's store does not
+    /// keep what the homeserver answered.
+    reason: Option<SendFailure>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,17 +268,35 @@ impl Waits {
     }
 
     /// The message failed for good and holds back what was queued after it.
-    pub(super) fn hold(&self, room_id: &RoomId, message: OwnedTransactionId) {
+    /// `reason`: why, where it is known.
+    pub(super) fn hold(
+        &self,
+        room_id: &RoomId,
+        message: OwnedTransactionId,
+        reason: Option<SendFailure>,
+    ) {
         self.change(room_id, |queue| {
             queue.stopped = None;
-            queue.held_by = Some(message);
+            let known = queue
+                .held_by
+                .take()
+                .filter(|held| held.message == message)
+                .and_then(|held| held.reason);
+            queue.held_by = Some(Held {
+                message,
+                reason: reason.or(known),
+            });
         });
     }
 
     /// The message is tried again, for the user, or was canceled (`gone`).
     fn let_go(&self, room_id: &RoomId, message: &TransactionId, gone: bool) {
         self.change(room_id, |queue| {
-            if queue.held_by.as_deref() == Some(message) {
+            if queue
+                .held_by
+                .as_ref()
+                .is_some_and(|held| held.message == *message)
+            {
                 queue.held_by = None;
             }
             if gone
@@ -650,20 +676,6 @@ pub(super) async fn prepare(client: &Client) -> Queued {
         else {
             continue;
         };
-        // Refused for good in an earlier run, whose build left it there to
-        // hold the room's messages back unseen.
-        if send_error.as_ref().is_some_and(|error| {
-            !matches!(
-                error,
-                QueueWedgeError::EncryptionHeld { .. } | QueueWedgeError::ExpiredAccessToken
-            )
-        }) && without_message(&echo).is_some()
-        {
-            match handle.abort().await {
-                Ok(_) => continue,
-                Err(error) => tracing::warn!(%error, "could not drop a refused request"),
-            }
-        }
         if send_error.as_ref().is_some_and(|error| {
             // What an older version held back is tried again by itself.
             !matches!(error, QueueWedgeError::EncryptionHeld { hold } if hold.is_recoverable())
@@ -886,10 +898,7 @@ fn wait_reason(error: &matrix_sdk::Error) -> SendWaitReason {
         };
     }
     if error.is_unanswered() {
-        let seconds = matrix_sdk::send_queue::EVENT_SEND_TIMEOUT.as_secs();
-        return SendWaitReason::NoAnswer {
-            seconds: u32::try_from(seconds).unwrap_or(u32::MAX),
-        };
+        return SendWaitReason::NoAnswer;
     }
     match error {
         matrix_sdk::HttpError::Reqwest(_) | matrix_sdk::HttpError::Transport(_) => {
@@ -932,6 +941,16 @@ pub(super) fn shown_state(
             is_recoverable,
         } => {
             if let Some(reason) = failure(error, *is_recoverable) {
+                // A timeline opened since has the failure without its reason.
+                let known = queue
+                    .held_by
+                    .as_ref()
+                    .filter(|held| Some(&*held.message) == message)
+                    .and_then(|held| held.reason.clone());
+                let reason = match (reason, known) {
+                    (SendFailure::Other, Some(known)) => known,
+                    (reason, _) => reason,
+                };
                 return SendState::Failed {
                     reason,
                     error: crate::error::sdk_message(error),
@@ -972,7 +991,7 @@ pub(super) fn shown_state(
             since,
             reason: wait_reason(error),
         },
-        (None, Some(held_by)) if Some(&**held_by) != message => SendState::Waiting {
+        (None, Some(held)) if Some(&*held.message) != message => SendState::Waiting {
             since,
             reason: SendWaitReason::Earlier,
             until: None,
@@ -1097,46 +1116,73 @@ fn without_message(echo: &LocalEcho) -> Option<DroppedSendKind> {
     }
 }
 
-/// Takes what was refused for good out of the queue if it shows no message
-/// of its own, and tells the user: nothing on screen would say what holds
-/// the room's messages back. Not what waits for the user to sign in again.
-/// Says whether it did.
-async fn drop_refused(
-    active: &Active,
-    queue: &matrix_sdk::send_queue::SendQueue,
-    room_id: &RoomId,
-    transaction_id: &TransactionId,
-    error: &matrix_sdk::Error,
-) -> bool {
-    if matches!(failure(error, false), None | Some(SendFailure::SignedOut)) {
-        return false;
-    }
+/// Takes everything refused for good that shows no message of its own out of
+/// the queue, and tells the user: nothing on screen would say what holds a
+/// room's messages back. Not what waits for the user to sign in again. A
+/// message refused for good stays, holding back what comes after it. Reads
+/// the queue rather than one failure's notice, which may be missed or long
+/// over. Says whether nothing is left to take out.
+async fn drop_refused(active: &Active, queue: &matrix_sdk::send_queue::SendQueue) -> bool {
     let echoes = match queue.local_echoes().await {
-        Ok(mut echoes) => echoes.remove(room_id).unwrap_or_default(),
+        Ok(echoes) => echoes,
         Err(error) => {
             tracing::warn!(%error, "could not read what the queue refused");
             return false;
         }
     };
-    let Some((echo, what)) = echoes
+    let mut all = true;
+    for (room_id, echo) in echoes
         .into_iter()
-        .filter(|echo| echo.transaction_id == *transaction_id)
-        .find_map(|echo| without_message(&echo).map(|what| (echo, what)))
-    else {
-        return false;
-    };
-    if let Err(error) = send_handle(&echo).abort().await {
-        tracing::warn!(%error, "could not drop what the homeserver refused");
-        return false;
+        .flat_map(|(room_id, echoes)| echoes.into_iter().map(move |echo| (room_id.clone(), echo)))
+    {
+        let (LocalEchoContent::Event { send_error, .. }
+        | LocalEchoContent::Redaction { send_error, .. }) = &echo.content
+        else {
+            continue;
+        };
+        if matches!(
+            send_error,
+            None | Some(
+                QueueWedgeError::EncryptionHeld { .. } | QueueWedgeError::ExpiredAccessToken
+            )
+        ) {
+            continue;
+        }
+        let Some(what) = without_message(&echo) else {
+            let waits = &active.queue_gate.waits;
+            waits.hold(&room_id, echo.transaction_id.clone(), None);
+            continue;
+        };
+        match send_handle(&echo).abort_if_wedged().await {
+            Ok(true) => {
+                tracing::warn!(?what, "dropped what the homeserver refused for good");
+                tell_dropped(active, what);
+            }
+            // Gone, or tried again, meanwhile.
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(%error, "could not drop what the homeserver refused");
+                all = false;
+            }
+        }
     }
-    tracing::warn!(?what, "dropped what the homeserver refused for good");
-    let id = active
-        .dropped
-        .get()
-        .map_or(1, |last| last.id.wrapping_add(1));
-    active.dropped.set(Some(DroppedSend { id, what }));
-    true
+    all
 }
+
+/// Adds to what the user is told was dropped (`Session::dropped`).
+fn tell_dropped(active: &Active, what: DroppedSendKind) {
+    let mut dropped = active.dropped.get();
+    let now = u64::from(MilliSecondsSinceUnixEpoch::now().0);
+    let id = dropped.last().map_or(now, |last| now.max(last.id + 1));
+    dropped.push(DroppedSend { id, what });
+    if dropped.len() > MOST_DROPPED {
+        dropped.remove(0);
+    }
+    active.dropped.set(dropped);
+}
+
+/// How many dropped sends the session names at most, the last ones.
+const MOST_DROPPED: usize = 16;
 
 fn send_handle(echo: &LocalEcho) -> &matrix_sdk::send_queue::SendHandle {
     match &echo.content {
@@ -1170,12 +1216,17 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     // another, replacing the one that would restart it).
     let mut scheduled: HashMap<OwnedRoomId, usize> = HashMap::new();
     let mut next_sweep = Box::pin(sleep(Duration::ZERO));
+    // Whether the queue may hold something refused for good that shows no
+    // message: from an earlier run, or as its notice was missed or the queue
+    // could not be read.
+    let mut undropped = true;
     loop {
         tokio::select! {
             // A room whose queue stopped with no restart on its way (its
             // notice was missed, or came while this was busy) gets one.
             () = &mut next_sweep => {
                 next_sweep = Box::pin(sleep(SWEEP));
+                undropped = undropped && !Box::pin(drop_refused(&active, &queue)).await;
                 if !active.queue_gate.open() {
                     continue;
                 }
@@ -1256,16 +1307,11 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         if matches!(error.client_api_error_kind(), Some(ErrorKind::Forbidden)) {
                             active.check_in_background(&update.room_id);
                         }
-                        if !Box::pin(drop_refused(
-                            &active,
-                            &queue,
-                            &update.room_id,
-                            &transaction_id,
-                            &error,
-                        ))
-                        .await
-                        {
-                            active.queue_gate.waits.hold(&update.room_id, transaction_id);
+                        let reason = failure(&error, false);
+                        active.queue_gate.waits.hold(&update.room_id, transaction_id, reason);
+                        undropped = !Box::pin(drop_refused(&active, &queue)).await;
+                        if undropped {
+                            next_sweep = Box::pin(sleep(Duration::from_secs(5)));
                         }
                     }
                     RoomSendQueueUpdate::RetryEvent { transaction_id } => {
@@ -1327,6 +1373,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 // accepted. The stopped rooms are looked at now.
                 Err(RecvError::Lagged(_)) => {
                     next_sweep = Box::pin(sleep(Duration::ZERO));
+                    undropped = true;
                     active.search_queue_unknown();
                     Box::pin(know_queued(&active, &queue, &mut redactions)).await;
                 }
@@ -1547,6 +1594,78 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Deletions the homeserver refuses for good leave the queue, the user is
+    /// told of each, the messages are findable again, and what was queued
+    /// behind them goes out; also when the queue cannot be read at first.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn refused_deletions_are_told_and_hold_nothing_back() {
+        use matrix_sdk::ruma::{RoomId, events::room::message::RoomMessageEventContent};
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if path.contains("/state/m.room.encryption") {
+                Some((
+                    404,
+                    json!({ "errcode": "M_NOT_FOUND", "error": "not encrypted" }),
+                ))
+            } else if received.method == "PUT" && path.contains("/redact/") {
+                Some((403, json!({ "errcode": "M_FORBIDDEN", "error": "no" })))
+            } else if received.method == "PUT" && path.contains("/send/") {
+                Some((200, json!({ "event_id": "$sent" })))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room = active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active.search.queue_told_for_tests().await;
+        for id in ["$kept", "$kept_too"] {
+            room.send_queue()
+                .redact(OwnedEventId::try_from(id).unwrap(), None)
+                .await
+                .expect("queued");
+        }
+        room.send_queue()
+            .send(RoomMessageEventContent::text_plain("behind it").into())
+            .await
+            .expect("queued");
+        // The reading that follows the first refusal fails.
+        active.client.send_queue().fail_next_reads(1);
+        room.send_queue().set_enabled(true);
+        let done = || {
+            let log = log.lock().unwrap();
+            let pending = active.search.targets_for_tests().pending_rooms();
+            log.iter()
+                .any(|line| line.starts_with("PUT") && line.contains("/send/"))
+                && pending.is_some_and(|pending| !pending.contains(HALL))
+        };
+        for _ in 0..1_600 {
+            if done() {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        let told = active.dropped.get();
+        assert_eq!(told.len(), 2);
+        assert!(
+            told.iter()
+                .all(|told| told.what == DroppedSendKind::Deletion)
+        );
+        assert!(told[0].id < told[1].id);
+        assert!(done(), "the refused deletion still holds something back");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn at(ms: u64) -> MilliSecondsSinceUnixEpoch {
         MilliSecondsSinceUnixEpoch(UInt::new(ms).unwrap())
     }
@@ -1745,7 +1864,7 @@ mod tests {
             )
         };
         assert!(given_up(&shows(&waits, "m1", &gone())), "at once");
-        waits.hold(&room(), "m1".into());
+        waits.hold(&room(), "m1".into(), None);
         assert!(given_up(&shows(&waits, "m1", &gone())));
         assert!(waits_for(
             &shows(&waits, "m2", &QUEUED),
@@ -1759,6 +1878,30 @@ mod tests {
                 SendState::Pending { .. }
             ));
         }
+    }
+
+    /// A timeline opened after the failure has only the queue's record of it,
+    /// which does not say what the homeserver answered.
+    #[test]
+    fn a_refused_message_keeps_its_reason_in_a_timeline_opened_since() {
+        let waits = Waits::default();
+        let recorded = failed(
+            matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::GenericApiError {
+                msg: "refused".to_owned(),
+            })),
+            false,
+        );
+        let why = |waits: &Waits| match shows(waits, "m1", &recorded) {
+            SendState::Failed { reason, .. } => reason,
+            state => panic!("{state:?}"),
+        };
+        waits.hold(&room(), "m1".into(), None);
+        assert_eq!(why(&waits), SendFailure::Other);
+        waits.hold(&room(), "m1".into(), Some(SendFailure::Forbidden));
+        assert_eq!(why(&waits), SendFailure::Forbidden);
+        // Found again in the queue.
+        waits.hold(&room(), "m1".into(), None);
+        assert_eq!(why(&waits), SendFailure::Forbidden);
     }
 
     #[test]

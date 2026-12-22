@@ -77,12 +77,12 @@ pub struct Session {
     /// True when the homeserver confirmed the account has no identity.
     /// The user can set it up (`crypto.resetIdentity` with `firstSetup`).
     pub identity_missing: bool,
-    /// The last reaction, deletion or vote the homeserver refused for good
-    /// in this run: it was taken out of the queue, so that what was queued
-    /// after it goes out, and the user is told.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts", ts(optional))]
-    pub dropped: Option<DroppedSend>,
+    /// The last reactions, deletions and votes the homeserver refused for
+    /// good in this run, oldest first: each was taken out of the queue, so
+    /// that what was queued after it goes out, and the user is told once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(as = "Option<Vec<DroppedSend>>", optional))]
+    pub dropped: Vec<DroppedSend>,
 }
 
 /// Something queued that shows no message of its own, refused for good.
@@ -90,8 +90,8 @@ pub struct Session {
 #[cfg_attr(feature = "ts", derive(TS))]
 #[serde(rename_all = "camelCase")]
 pub struct DroppedSend {
-    /// Another number for each.
-    pub id: u32,
+    /// Greater than that of any before it, of an earlier run too.
+    pub id: u64,
     pub what: DroppedSendKind,
 }
 

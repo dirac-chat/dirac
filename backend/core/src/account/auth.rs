@@ -3872,7 +3872,7 @@ impl Inner {
             identity_replaced: eyeball::SharedObservable::new(false),
             identity_damaged: eyeball::SharedObservable::new(false),
             identity_missing: eyeball::SharedObservable::new(false),
-            dropped: eyeball::SharedObservable::new(None),
+            dropped: eyeball::SharedObservable::new(Vec::new()),
             served_own_keys: Default::default(),
             served_own_keys_answers: eyeball::SharedObservable::new(0),
             key_looks: eyeball::SharedObservable::new(0),
@@ -3958,7 +3958,7 @@ impl Inner {
             active.emoji.queued_redaction(&txn_id, &redacts);
         }
         for (room_id, txn_id) in queued.held_by {
-            active.queue_gate.waits.hold(&room_id, txn_id);
+            active.queue_gate.waits.hold(&room_id, txn_id, None);
         }
         for (room_id, target, request, content) in queued.edits {
             let known = match (&target, client.get_room(&room_id)) {

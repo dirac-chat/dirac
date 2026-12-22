@@ -551,7 +551,7 @@ export type DismissSessionsLeft = { told: Array<SessionLeft>, };
  */
 export type DroppedSend = {
 /**
- * Another number for each.
+ * Greater than that of any before it, of an earlier run too.
  */
 id: number, what: DroppedSendKind, };
 
@@ -2970,7 +2970,7 @@ error: string, } | { "t": "sent" };
 /**
  * Why a message is not sent yet, while Dirac goes on by itself.
  */
-export type SendWaitReason = { "t": "refused" } | { "t": "noAnswer", seconds: number, } | { "t": "noConnection" } | { "t": "status", code: number, } | { "t": "storage" } | { "t": "encryptionCheck" } | { "t": "encryption" } | { "t": "earlier" } | { "t": "unknown" };
+export type SendWaitReason = { "t": "refused" } | { "t": "noAnswer" } | { "t": "noConnection" } | { "t": "status", code: number, } | { "t": "storage" } | { "t": "encryptionCheck" } | { "t": "encryption" } | { "t": "earlier" } | { "t": "unknown" };
 
 export type Sent = {
 /**
@@ -3093,11 +3093,11 @@ identityDamaged: boolean,
  */
 identityMissing: boolean,
 /**
- * The last reaction, deletion or vote the homeserver refused for good
- * in this run: it was taken out of the queue, so that what was queued
- * after it goes out, and the user is told.
+ * The last reactions, deletions and votes the homeserver refused for
+ * good in this run, oldest first: each was taken out of the queue, so
+ * that what was queued after it goes out, and the user is told once.
  */
-dropped?: DroppedSend, };
+dropped?: Array<DroppedSend>, };
 
 /**
  * A removed account whose session the homeserver was not told had ended,

@@ -32,7 +32,7 @@ const waitReasonText = (reason: SendWaitReason): string | undefined => {
     case 'refused':
       return 'your homeserver is busy or limiting requests';
     case 'noAnswer':
-      return `your homeserver did not answer within ${reason.seconds} seconds`;
+      return 'your homeserver did not answer in time';
     case 'noConnection':
       return 'no connection to your homeserver';
     case 'status':
@@ -118,6 +118,6 @@ export const failedText = (reason: SendFailure, remove: 'delete' | 'cancel' = 'd
     case 'refused':
       return `Failed to send: your homeserver refused it with error ${reason.code}. Retry or ${remove} it`;
     default:
-      return `Failed to send: something went wrong on this device. Retry or ${remove} it`;
+      return `Failed to send: the reason is not known. Retry or ${remove} it`;
   }
 };

@@ -1,8 +1,8 @@
 import { sessionsKeptBy } from '../../host/ways';
-import React, { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import { TopBanner } from '../../components/TopBanner';
 import { ReadFailuresContext } from '../../features/room/NoticeToasts';
-import { useAccount, useReplica, useStreamValue } from '../../../backend/hooks';
+import { useAccount, useReplica, useSignIn, useStreamValue } from '../../../backend/hooks';
 import { DroppedSendKind, Session } from '../../../backend/protocol.gen';
 import { unreachableText } from './unreachable';
 import { useReturnsFromAway } from '../../hooks/useReturnsFromAway';
@@ -11,6 +11,7 @@ import { onPageStorageWriteProblem, pageStorageWriteProblem } from '../../../bac
 import { bridgeFault, onBridgeFault } from '../../../backend/bridgeHealth';
 import { carryOverAndRestart } from '../../state/updateCarry';
 import { isAndroid } from '../../utils/user-agent';
+import { untold } from '../../utils/droppedSends';
 
 /**
  * How long the connection must have been lost before the banner says so. The
@@ -169,16 +170,16 @@ const DROPPED: Record<DroppedSendKind, string> = {
   pollEnd: 'Your homeserver refused to end a poll, so it goes on.',
 };
 
-/** Says that a reaction, a deletion or a vote was refused for good and dropped. */
+/** Says once that a reaction, a deletion or a vote was refused for good and dropped. */
 export function DroppedSendNotice() {
-  const dropped = useStreamValue('session', {}, useAccount())?.dropped;
+  const account = useAccount();
+  const signIn = useSignIn();
+  const dropped = useStreamValue('session', {}, account)?.dropped;
   const report = useContext(ReadFailuresContext);
-  // What was dropped before this opened was told already.
-  const told = useRef(dropped?.id);
   useEffect(() => {
-    if (!dropped || told.current === dropped.id) return;
-    told.current = dropped.id;
-    report('dropped-send', { message: DROPPED[dropped.what] });
-  }, [dropped, report]);
+    untold(signIn ?? account, dropped ?? []).forEach((what) =>
+      report(`dropped-${what}`, { message: DROPPED[what] })
+    );
+  }, [account, signIn, dropped, report]);
   return null;
 }

@@ -6,7 +6,7 @@ import { UnsentState, failedText, notSentYetText, sendingText } from './sendStat
 const SINCE = Date.UTC(2026, 0, 5, 12, 0, 0);
 const REASONS: SendWaitReason[] = [
   { t: 'refused' },
-  { t: 'noAnswer', seconds: 120 },
+  { t: 'noAnswer' },
   { t: 'noConnection' },
   { t: 'status', code: 502 },
   { t: 'storage' },
