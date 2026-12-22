@@ -80,6 +80,18 @@ const REFETCHED_NEXT: u32 = 100;
 /// bundled none.
 const EDITS_FETCHED: u32 = 5;
 
+/// How many events' edits are asked for at a time: the threads of a room can
+/// be many, and nobody waits for the last of them.
+const EDITS_AT_ONCE: usize = 3;
+
+/// How long the homeserver's list, which may tell of the edits, is waited for
+/// before they are asked for.
+const LIST_WAIT: Duration = Duration::from_secs(10);
+
+/// How often asking for an event's edits fails before other events' turn
+/// comes nonetheless.
+const EDITS_FAILURES: u32 = 4;
+
 /// How many chunks of the event cache's store, before those in memory, the
 /// stream reads for threads when it starts.
 const STORED_CHUNKS: usize = 32;
@@ -98,7 +110,36 @@ const KEPT_ROOMS: usize = 16;
 /// The list is asked for again only where it may tell something new
 /// ([`Listed`]).
 #[derive(Default)]
-pub(crate) struct KeptThreads(Mutex<VecDeque<(OwnedRoomId, Kept)>>);
+pub(crate) struct KeptThreads {
+    rooms: Mutex<VecDeque<(OwnedRoomId, Kept)>>,
+    bundles: Mutex<Bundles>,
+}
+
+/// Of which events in its list of threads the homeserver gives the newest edit
+/// with the event: one of those that came without an edit has none, and its
+/// edits need not be asked for. Synapse does it for the roots and their latest
+/// replies, Continuwuity for the roots alone, Tuwunel for neither. An edit seen
+/// in the list tells, whichever homeserver it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Bundles {
+    roots: bool,
+    replies: bool,
+}
+
+impl Bundles {
+    /// What a page of the list tells.
+    fn see(&mut self, page: &[TimelineEvent]) {
+        for root in page {
+            let Some(root) = raw_value(root.raw()) else {
+                continue;
+            };
+            self.roots |= bundled_edit(&root).is_some();
+            self.replies |= root
+                .pointer("/unsigned/m.relations/m.thread/latest_event")
+                .is_some_and(|latest| bundled_edit(latest).is_some());
+        }
+    }
+}
 
 #[derive(Default)]
 struct Kept {
@@ -136,7 +177,7 @@ impl KeptThreads {
     /// being asked when the last stream ended was dropped with it, so it is
     /// asked again.
     fn take(&self, room_id: &OwnedRoomId) -> Kept {
-        let mut kept = self.0.lock().unwrap();
+        let mut kept = self.rooms.lock().unwrap();
         let Some(at) = kept.iter().position(|(id, _)| id == room_id) else {
             return Kept::default();
         };
@@ -153,7 +194,7 @@ impl KeptThreads {
     }
 
     fn keep(&self, room_id: OwnedRoomId, room: Kept) {
-        let mut kept = self.0.lock().unwrap();
+        let mut kept = self.rooms.lock().unwrap();
         kept.retain(|(id, _)| *id != room_id);
         kept.push_back((room_id, room));
         while kept.len() > KEPT_ROOMS {
@@ -243,8 +284,17 @@ struct Known {
     /// The edits of the root and of the latest reply the list read, so that
     /// removing one has the thread looked at again.
     edits: Vec<OwnedEventId>,
-    /// The events whose edits the homeserver was asked for, once each.
-    edits_asked: HashSet<OwnedEventId>,
+    /// Of the root and the latest reply, those whose edits this device may
+    /// lack: see [`edits_for`].
+    edits_unsure: Vec<OwnedEventId>,
+    /// The events whose edits the homeserver is being asked for, and how
+    /// often that failed.
+    edits_asked: HashMap<OwnedEventId, u32>,
+    /// The events whose edits it was asked for once, whatever came of it.
+    edits_told: HashSet<OwnedEventId>,
+    /// The latest reply the homeserver's list gave with the root, if it gave
+    /// the root: see [`Bundles`].
+    listed: Option<Option<OwnedEventId>>,
     /// The edits the homeserver gave of the root and of the latest reply.
     edits_fetched: Vec<Value>,
     /// What the stream shows for the thread; `None` while it has no reply
@@ -379,6 +429,23 @@ fn sent_at(event: &Value) -> u64 {
 
 fn event_id_of(event: &Value) -> Option<OwnedEventId> {
     EventId::parse(event.get("event_id")?.as_str()?).ok()
+}
+
+/// The newest edit of an event, as the homeserver bundled it with this copy.
+fn bundled_edit(event: &Value) -> Option<&Value> {
+    event.pointer("/unsigned/m.relations/m.replace")
+}
+
+/// Gives `event` the edit that came with another copy of it, where its own
+/// copy came with none or an older one: the device's own copy can be older
+/// than the homeserver's list, and the device may not hold that edit (a sync
+/// can skip it).
+fn take_bundled_edit(event: &mut Value, copy: &TimelineEvent) {
+    if let Some(edit) = raw_value(copy.raw()).as_ref().and_then(bundled_edit)
+        && bundled_edit(event).is_none_or(|own| sent_at(own) < sent_at(edit))
+    {
+        event["unsigned"]["m.relations"]["m.replace"] = edit.clone();
+    }
 }
 
 /// The content an edit gives the event it replaces, if it may: an edit
@@ -569,15 +636,7 @@ async fn newest_reply(
         let Some(mut json) = raw_value(copy.raw()) else {
             continue;
         };
-        // The homeserver's list bundles a reply's newest edit with it; the
-        // device's own copy of the reply does not carry it, and the device
-        // may not hold that edit (a sync can skip it).
-        if json.pointer("/unsigned/m.relations/m.replace").is_none()
-            && let Some(bundled) = raw_value(candidate.raw())
-                .and_then(|copy| copy.pointer("/unsigned/m.relations/m.replace").cloned())
-        {
-            json["unsigned"]["m.relations"]["m.replace"] = bundled;
-        }
+        take_bundled_edit(&mut json, &candidate);
         if removed(&json) || thread_of(&json).as_deref() != Some(root_id) {
             continue;
         }
@@ -612,8 +671,8 @@ enum Fetched {
     /// The replies found, and whether the homeserver came to an end: not
     /// where its pages lead in a circle.
     Replies(OwnedEventId, Vec<TimelineEvent>, bool),
-    /// The thread's root, and the edits found.
-    Edits(OwnedEventId, Vec<Value>),
+    /// The thread's root, the event asked about, and the edits found.
+    Edits(OwnedEventId, OwnedEventId, Vec<Value>),
 }
 
 /// A [`Job`] that failed.
@@ -698,6 +757,19 @@ impl Again {
                 waiting.at = waiting.earliest.max(Instant::now());
             }
         }
+    }
+
+    /// Edits are not asked for again here: see [`doubt_edits`].
+    fn leave_edits(&mut self) {
+        self.0
+            .retain(|waiting| !matches!(waiting.job, Job::Edits(..)));
+    }
+
+    /// Whether the list of threads is among what failed.
+    fn has_list(&self) -> bool {
+        self.0
+            .iter()
+            .any(|waiting| matches!(waiting.job, Job::List(_)))
     }
 
     /// Waits until something is to be asked again, and gives it with how many
@@ -812,7 +884,7 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
                 .iter()
                 .filter_map(|edit| raw_value(edit.raw()))
                 .collect();
-            Ok(Fetched::Edits(root_id.clone(), edits))
+            Ok(Fetched::Edits(root_id.clone(), id.clone(), edits))
         }
     }
 }
@@ -820,27 +892,20 @@ async fn ask(room: &Room, gone: &HashSet<OwnedEventId>, job: &Job) -> matrix_sdk
 /// The edits of an event the list shows: those the event cache holds, the
 /// one the homeserver bundled, and those it gave when asked. Where the
 /// event cache does not hold the event in the room's timeline and there is
-/// no edit to go on, the homeserver is asked, once: an event held on its own
-/// (a root's bundled latest reply) came without the edits made before, and
-/// some homeservers bundle none.
-#[allow(clippy::too_many_arguments)]
+/// no edit to go on, this device may lack one: an event held on its own (a
+/// root's bundled latest reply) came without the edits made before, and some
+/// homeservers bundle none. [`edits_to_ask`] then asks for them.
 async fn edits_for(
     cache: &RoomEventCache,
-    root_id: &EventId,
     event: &Value,
     id: &EventId,
     in_timeline: bool,
     known: &mut Known,
     gone: &HashSet<OwnedEventId>,
-    jobs: &mut Vec<Job>,
 ) -> Vec<Value> {
     let held = edits_of(cache, id).await;
-    if !in_timeline
-        && held.is_empty()
-        && event.pointer("/unsigned/m.relations/m.replace").is_none()
-        && known.edits_asked.insert(id.to_owned())
-    {
-        jobs.push(Job::Edits(root_id.to_owned(), id.to_owned()));
+    if !in_timeline && held.is_empty() && bundled_edit(event).is_none() && !removed(event) {
+        known.edits_unsure.push(id.to_owned());
     }
     let fetched = known
         .edits_fetched
@@ -861,6 +926,64 @@ async fn edits_for(
         edits.retain(|edit| event_id_of(edit).as_ref() != Some(&bundled));
     }
     edits
+}
+
+/// A sync may have skipped edits: those of every thread are asked for again,
+/// where the homeserver's list, read again, does not tell of them. What is
+/// known of them stays.
+fn doubt_edits(threads: &mut BTreeMap<OwnedEventId, Known>) {
+    for known in threads.values_mut() {
+        known.edits_asked.clear();
+        known.edits_told.clear();
+        known.listed = None;
+    }
+}
+
+/// Whose edits the homeserver is asked for next: a few events at a time, each
+/// once, of the threads the list shows, the one active last first. Not of those
+/// its list of threads told of ([`Bundles`]).
+fn edits_to_ask(threads: &mut BTreeMap<OwnedEventId, Known>, bundles: Bundles) -> Vec<Job> {
+    let out: usize = threads
+        .values()
+        .map(|known| {
+            let failures = known.edits_asked.values();
+            failures.filter(|times| **times < EDITS_FAILURES).count()
+        })
+        .sum();
+    let mut unsure: Vec<(u64, &OwnedEventId, OwnedEventId)> = Vec::new();
+    for (root, known) in threads.iter() {
+        let Some(shown) = &known.shown else {
+            continue;
+        };
+        unsure.extend(
+            known
+                .edits_unsure
+                .iter()
+                .filter(|id| {
+                    let told = match &known.listed {
+                        Some(_) if *id == root => bundles.roots,
+                        Some(Some(latest)) if *id == latest => bundles.replies,
+                        _ => false,
+                    };
+                    !told && !known.edits_asked.contains_key(*id) && !known.edits_told.contains(*id)
+                })
+                .map(|id| (shown.ts, root, id.clone())),
+        );
+    }
+    unsure.sort_by_key(|(active, ..)| std::cmp::Reverse(*active));
+    let next: Vec<_> = unsure
+        .into_iter()
+        .take(EDITS_AT_ONCE.saturating_sub(out))
+        .map(|(_, root, id)| (root.clone(), id))
+        .collect();
+    next.into_iter()
+        .map(|(root, id)| {
+            if let Some(known) = threads.get_mut(&root) {
+                known.edits_asked.insert(id.clone(), 0);
+            }
+            Job::Edits(root, id)
+        })
+        .collect()
 }
 
 /// Works out what the list shows for a thread, from the event cache and
@@ -915,6 +1038,7 @@ async fn refresh(
         return;
     };
     let latest_id = event_id_of(&latest);
+    known.edits_unsure.clear();
     // Edits the homeserver gave of events the list no longer shows go.
     known.edits_fetched.retain(|edit| {
         relation(edit).is_some_and(|relation| {
@@ -924,14 +1048,17 @@ async fn refresh(
     let latest_edits = match &latest_id {
         Some(id) => {
             let in_timeline = cache.holds_in_timeline(id).await.unwrap_or(false);
-            edits_for(cache, root_id, &latest, id, in_timeline, known, gone, jobs).await
+            edits_for(cache, &latest, id, in_timeline, known, gone).await
         }
         None => Vec::new(),
     };
     let root = root
         .as_ref()
         .and_then(|event| raw_value(event.raw()))
-        .map(|json| {
+        .map(|mut json| {
+            if let Some(copy) = &known.root {
+                take_bundled_edit(&mut json, copy);
+            }
             // A removal the stream saw counts also where the copy at hand is
             // older (a root only the homeserver's list gave).
             if gone.contains(root_id) && !removed(&json) {
@@ -943,17 +1070,7 @@ async fn refresh(
     let root_edits = match &root {
         Some(json) => {
             let in_timeline = held_root && cache.holds_in_timeline(root_id).await.unwrap_or(false);
-            edits_for(
-                cache,
-                root_id,
-                json,
-                root_id,
-                in_timeline,
-                known,
-                gone,
-                jobs,
-            )
-            .await
+            edits_for(cache, json, root_id, in_timeline, known, gone).await
         }
         None => Vec::new(),
     };
@@ -1003,6 +1120,18 @@ async fn held_threads(
 async fn newest_held(cache: &RoomEventCache) -> Option<OwnedEventId> {
     let id = |event: &TimelineEvent| event.event_id().map(ToOwned::to_owned);
     cache.rfind_map_event_in_memory_by(id).await.ok().flatten()
+}
+
+/// Whether the device holds all that came in the room after `event`.
+async fn follows_from(cache: &RoomEventCache, event: Option<&EventId>) -> bool {
+    let Some(event) = event else {
+        return false;
+    };
+    // Up to the newest gap.
+    cache
+        .rfind_map_event_in_cache_by(0, |held| (held.event_id() == Some(event)).then_some(()))
+        .await
+        .is_ok_and(|found| found.is_some())
 }
 
 /// The thread an event adds a reply to, if it is a reply, or a root the
@@ -1179,7 +1308,7 @@ impl Active {
             ignored: ignore_changes.next_now(),
         };
         let room_id = room.room_id().to_owned();
-        let kept = self.kept_threads.take(&room_id);
+        let mut kept = self.kept_threads.take(&room_id);
         let newest = newest_held(&cache).await;
         let (held, missed_nothing) =
             held_threads(&cache, STORED_CHUNKS, kept.newest.as_deref()).await;
@@ -1193,7 +1322,9 @@ impl Active {
         let (listing, first_page) = match kept.listed {
             Some((listing, listed)) if listed == now && missed_nothing => (listing, None),
             _ => {
+                doubt_edits(&mut kept.threads);
                 let mut listing = Listing::new(!kept.threads.is_empty());
+                listing.since = newest.clone();
                 let first = listing.start();
                 (listing, Some(first))
             }
@@ -1233,6 +1364,11 @@ impl Active {
         let mut asked = FuturesUnordered::new();
         let mut jobs: Vec<Job> = first_page.into_iter().map(Job::List).collect();
         let mut more = self.thread_listings.listen(room.room_id().to_owned());
+        // How many of those are for edits. Nothing waits for them: a thread
+        // shows what is known until they come.
+        let mut asking_edits = 0;
+        let mut list_late = false;
+        let mut late = std::pin::pin!(sleep(LIST_WAIT));
         // What failed, to be asked again.
         let mut again = Again::default();
         for (root, reply) in held {
@@ -1272,6 +1408,13 @@ impl Active {
         }
 
         loop {
+            // The list may tell of the edits: they are asked for after it.
+            if !listing.awaits_first() || again.has_list() || list_late {
+                let bundles = *self.kept_threads.bundles.lock().unwrap();
+                let edits = edits_to_ask(threads, bundles);
+                asking_edits += edits.len();
+                jobs.extend(edits);
+            }
             for job in jobs.drain(..) {
                 asked.push(in_own_task(fetch(
                     room.clone(),
@@ -1320,6 +1463,7 @@ impl Active {
                     }
                     unsure.wait(failed);
                 }
+                () = &mut late, if !list_late => list_late = true,
                 Some(wanted) = more.recv() => {
                     again.hurry_list();
                     jobs.extend(listing.more(wanted).map(Job::List));
@@ -1332,6 +1476,7 @@ impl Active {
                             known.asking = true;
                             known.failed = false;
                         }
+                        asking_edits += usize::from(matches!(job, Job::Edits(..)));
                         asked.push(in_own_task(fetch(
                             room.clone(),
                             unsure.left_out(&hidden(&gone, &queued)),
@@ -1344,6 +1489,13 @@ impl Active {
                     match fetched {
                         Ok(Fetched::List(page, next)) => {
                             first_page = !listing.started();
+                            let both = replies::bundles_edits(&room).await;
+                            {
+                                let mut bundles = self.kept_threads.bundles.lock().unwrap();
+                                bundles.see(&page);
+                                bundles.roots |= both;
+                                bundles.replies |= both;
+                            }
                             let active = threads
                                 .iter()
                                 .map(|(id, known)| (id.clone(), active_at(known)))
@@ -1352,9 +1504,23 @@ impl Active {
                             take_roots(roots, threads, &mut changes);
                             jobs.extend(next.map(Job::List));
                         }
-                        Ok(fetched) => take_fetched(fetched, threads, &mut changes),
+                        Ok(fetched) => {
+                            asking_edits -= usize::from(matches!(fetched, Fetched::Edits(..)));
+                            take_fetched(fetched, threads, &mut changes);
+                        }
                         Err(failed) => {
                             let retried = again.take(&failed);
+                            if let Job::Edits(root, id) = &failed.job {
+                                asking_edits -= 1;
+                                if let Some(known) = threads.get_mut(root) {
+                                    if retried {
+                                        known.edits_asked.insert(id.clone(), failed.times);
+                                    } else {
+                                        known.edits_asked.remove(id);
+                                        known.edits_told.insert(id.clone());
+                                    }
+                                }
+                            }
                             let list = matches!(failed.job, Job::List(_));
                             tracing::warn!(
                                 room = %room.room_id(), job = ?failed.job,
@@ -1444,17 +1610,28 @@ impl Active {
                     return Ok(());
                 }
             }
+            // Read before the gap: an event that came with it is not taken for
+            // one held before.
+            if let Some(id) = newest_held(&cache).await {
+                *newest = Some(id);
+            }
             // A sync that skipped part of the room tells nothing of the
-            // threads answered there.
+            // threads answered there. The one that opens a room often skips
+            // only what the list tells, being newer: asked for while the
+            // device held an event that this sync brought again.
             if changes.synced {
                 let now = last_gap().await;
                 if now != listed.gap {
                     listed.gap = now;
-                    jobs.extend(listing.start_again().map(Job::List));
+                    if !follows_from(&cache, listing.since.as_deref()).await {
+                        listing.since = newest.clone();
+                        doubt_edits(threads);
+                        again.leave_edits();
+                        late.set(sleep(LIST_WAIT));
+                        list_late = false;
+                        jobs.extend(listing.start_again().map(Job::List));
+                    }
                 }
-            }
-            if let Some(id) = newest_held(&cache).await {
-                *newest = Some(id);
             }
             // Who asked for more hears of it once the threads are out.
             let (roots, waiting, end) = listing.answer();
@@ -1486,8 +1663,11 @@ impl Active {
             // Everything is known once the stream has the whole list and
             // nothing more is asked: the UI is told the list is complete.
             let sure = unsure.events.is_empty();
-            let settles =
-                !complete && sure && listing.has_all() && jobs.is_empty() && asked.is_empty();
+            let settles = !complete
+                && sure
+                && listing.has_all()
+                && jobs.is_empty()
+                && asked.len() == asking_edits;
             if dirty.is_empty() && !counts && !settles {
                 continue;
             }
@@ -1522,7 +1702,12 @@ impl Active {
             }
             let now = shown(threads, &unread);
             // What refreshing asked for has to come first.
-            if !complete && sure && listing.has_all() && jobs.is_empty() && asked.is_empty() {
+            if !complete
+                && sure
+                && listing.has_all()
+                && jobs.is_empty()
+                && asked.len() == asking_edits
+            {
                 complete = true;
                 differ.reset(now.clone());
                 emitter.snap(&now.into_iter().map(|(_, t)| t).collect::<Vec<_>>());
@@ -1604,6 +1789,10 @@ fn active_at(known: &Known) -> Option<u64> {
 /// Takes in a root as the homeserver's list gave it, with its latest reply.
 fn take_root(known: &mut Known, root: TimelineEvent) {
     let at = |event: &TimelineEvent| raw_value(event.raw()).map(|json| sent_at(&json));
+    known.listed = Some(
+        root.bundled_latest_thread_event()
+            .and_then(|latest| latest.event_id().map(ToOwned::to_owned)),
+    );
     // What an earlier stream of the room kept may be older than the
     // homeserver's list.
     if let Some(latest) = root.bundled_latest_thread_event()
@@ -1668,12 +1857,16 @@ fn take_fetched(
                 changes.dirty.insert(id);
             }
         }
-        Fetched::Edits(id, edits) => {
-            if let Some(known) = threads.get_mut(&id)
-                && !edits.is_empty()
-            {
-                known.edits_fetched.extend(edits);
-                changes.dirty.insert(id);
+        Fetched::Edits(root, id, edits) => {
+            if let Some(known) = threads.get_mut(&root) {
+                // An answer from before a gap does not tell what came in it.
+                if known.edits_asked.remove(&id).is_some() {
+                    known.edits_told.insert(id);
+                }
+                if !edits.is_empty() {
+                    known.edits_fetched.extend(edits);
+                    changes.dirty.insert(root);
+                }
             }
         }
     }
@@ -1811,7 +2004,7 @@ fn unreadable(threads: &BTreeMap<OwnedEventId, Known>) -> Vec<OwnedEventId> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, HashSet};
 
     use matrix_sdk::{
         config::SyncSettings,
@@ -1901,13 +2094,11 @@ mod tests {
             stale["unsigned"]["m.relations"]["m.replace"] = edit.clone();
             let edits = edits_for(
                 &cache,
-                &EventId::parse("$root").unwrap(),
                 &stale,
                 &EventId::parse(&reply_id).unwrap(),
                 true,
                 &mut Known::default(),
                 &HashSet::new(),
-                &mut Vec::new(),
             )
             .await;
             let shown = summary(&stale, &edits);
@@ -1967,13 +2158,11 @@ mod tests {
         );
         let edits = edits_for(
             &cache,
-            &EventId::parse("$root").unwrap(),
             &stale,
             &EventId::parse("$reply-never").unwrap(),
             true,
             &mut Known::default(),
             &HashSet::new(),
-            &mut Vec::new(),
         )
         .await;
         let shown = summary(&stale, &edits);
@@ -2149,10 +2338,216 @@ mod tests {
                 &super::QueuedEdits(None, None),
             )
             .await;
-            let edits_asked = jobs.iter().any(
-                |job| matches!(job, super::Job::Edits(root, event) if *root == root_id && *event == id),
+            let mut threads = BTreeMap::from([(root_id.clone(), known)]);
+            let mut ask = || {
+                let jobs = super::edits_to_ask(&mut threads, super::Bundles::default());
+                jobs.iter().any(
+                    |job| matches!(job, super::Job::Edits(root, event) if *root == root_id && *event == id),
+                )
+            };
+            assert_eq!(ask(), asked, "{id}: the edits asked for");
+            assert!(!ask(), "{id}: once");
+        }
+    }
+
+    /// Whose edits are asked for: of the threads shown, the newest first, a
+    /// few at a time, each event once, and none of those the homeserver's list
+    /// told of. Events that keep failing do not hold up the others.
+    #[test]
+    fn edits_are_asked_for_a_few_at_a_time() {
+        use super::{Bundles, EDITS_AT_ONCE, EDITS_FAILURES, Job, edits_to_ask, take_fetched};
+
+        const THREADS: u64 = 8;
+        let id = |name: &str, n: u64| EventId::parse(format!("${name}{n}")).unwrap();
+        let known = |n: u64| {
+            let summary = |name: &str| {
+                let body = json!({ "msgtype": "m.text", "body": name });
+                summary(&message(id(name, n).as_str(), n, body), &[])
+            };
+            Known {
+                shown: Some(dirac_protocol::timeline::RoomThread {
+                    root_id: id("root", n).to_string(),
+                    root: Some(summary("root")),
+                    latest: summary("reply"),
+                    ts: n,
+                    unread: Default::default(),
+                }),
+                edits_unsure: vec![id("reply", n), id("root", n)],
+                listed: Some(Some(id("reply", n))),
+                ..Known::default()
+            }
+        };
+        let both = Bundles {
+            roots: true,
+            replies: true,
+        };
+        let roots = Bundles {
+            roots: true,
+            replies: false,
+        };
+        for (bundles, listed, expected) in [
+            (both, true, 0),
+            (roots, true, THREADS),
+            (Bundles::default(), true, 2 * THREADS),
+            // Not from the list: it tells nothing of them.
+            (both, false, 2 * THREADS),
+        ] {
+            let mut threads: BTreeMap<_, _> = (0..THREADS)
+                .map(|n| (id("root", n), known(n)))
+                .chain([(
+                    id("root", 99),
+                    // Without a reply to show: not listed.
+                    Known {
+                        shown: None,
+                        ..known(99)
+                    },
+                )])
+                .collect();
+            if !listed {
+                threads.values_mut().for_each(|known| known.listed = None);
+            }
+            let mut asked = Vec::new();
+            loop {
+                let next = edits_to_ask(&mut threads, bundles);
+                assert!(next.len() <= EDITS_AT_ONCE, "{next:?}");
+                let more = edits_to_ask(&mut threads, bundles);
+                assert!(
+                    more.is_empty() || next.is_empty(),
+                    "asked beside {next:?}: {more:?}"
+                );
+                if next.is_empty() {
+                    break;
+                }
+                for job in next {
+                    let Job::Edits(root, event) = job else {
+                        panic!("{job:?}");
+                    };
+                    let answer = super::Fetched::Edits(root.clone(), event.clone(), vec![]);
+                    take_fetched(answer, &mut threads, &mut super::Changes::default());
+                    asked.push((threads[&root].shown.as_ref().unwrap().ts, event));
+                }
+            }
+            assert_eq!(asked.len() as u64, expected, "{bundles:?} {asked:?}");
+            assert!(asked.is_sorted_by(|a, b| a.0 >= b.0), "{asked:?}");
+            let once: HashSet<_> = asked.iter().map(|(_, event)| event).collect();
+            assert_eq!(once.len(), asked.len(), "{asked:?}");
+        }
+
+        let mut threads: BTreeMap<_, _> = (0..4).map(|n| (id("root", n), known(n))).collect();
+        let first = edits_to_ask(&mut threads, roots);
+        assert_eq!(first.len(), EDITS_AT_ONCE);
+        let mut fail = |times: u32| {
+            for known in threads.values_mut() {
+                for failures in known.edits_asked.values_mut() {
+                    *failures = times;
+                }
+            }
+            edits_to_ask(&mut threads, roots).len()
+        };
+        assert_eq!(fail(EDITS_FAILURES - 1), 0, "a homeserver in trouble");
+        assert_eq!(fail(EDITS_FAILURES), 1, "the one left");
+    }
+
+    /// The copy of an event in the homeserver's list brings its newest edit to
+    /// the device's own copy, which is older; an older edit it does not bring.
+    /// An edit in the list tells that the homeserver bundles them.
+    #[tokio::test]
+    async fn the_list_brings_a_roots_edit_to_the_copy_held() {
+        use matrix_sdk::{deserialized_responses::TimelineEvent, ruma::serde::Raw};
+        use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+
+        use super::Bundles;
+
+        let edit = |id: &str, ts: u64, body: &str| {
+            message(
+                id,
+                ts,
+                json!({
+                    "msgtype": "m.text", "body": format!("* {body}"),
+                    "m.new_content": { "msgtype": "m.text", "body": body },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$root" },
+                }),
+            )
+        };
+        let root = |edit: Option<Value>| {
+            let mut root = message("$root", 1, json!({ "msgtype": "m.text", "body": "asked" }));
+            if let Some(edit) = edit {
+                root["unsigned"]["m.relations"]["m.replace"] = edit;
+            }
+            root
+        };
+        let with_reply = |mut root: Value, edited: bool| {
+            let mut latest = message(
+                "$reply",
+                2,
+                json!({
+                    "msgtype": "m.text", "body": "an answer",
+                    "m.relates_to": { "rel_type": "m.thread", "event_id": "$root" },
+                }),
             );
-            assert_eq!(edits_asked, asked, "{id}: the edits asked for");
+            if edited {
+                latest["unsigned"]["m.relations"]["m.replace"] = edit("$reply-edit", 3, "new");
+            }
+            root["unsigned"]["m.relations"]["m.thread"] = json!({
+                "latest_event": latest, "count": 1, "current_user_participated": false,
+            });
+            root
+        };
+        let event =
+            |json: &Value| TimelineEvent::from_plaintext(Raw::new(json).unwrap().cast_unchecked());
+
+        let (first, second) = (edit("$1", 3, "first"), edit("$2", 4, "second"));
+        for (held, listed, shown) in [
+            (None, None, "asked"),
+            (None, Some(&first), "first"),
+            (Some(&first), Some(&second), "second"),
+            (Some(&second), Some(&first), "second"),
+            (Some(&first), None, "first"),
+        ] {
+            let server = MatrixMockServer::new().await;
+            let client = server.client_builder().build().await;
+            let room_id = room_id!("!room:example.org");
+            let room = crate::account::fake::sync_joined_room(&server, &client, room_id).await;
+            let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
+            let mut own = root(held.cloned());
+            // Held on its own, as what a sync brings is not.
+            own["room_id"] = json!(room_id);
+            {
+                let lock = client.event_cache_store().lock().await.unwrap();
+                let (EventCacheStoreLockState::Clean(store)
+                | EventCacheStoreLockState::Dirty(store)) = lock;
+                store.save_event(room_id, event(&own)).await.unwrap();
+            }
+            let mut known = Known::default();
+            super::take_root(&mut known, event(&with_reply(root(listed.cloned()), false)));
+            super::refresh(
+                &room,
+                &cache,
+                &EventId::parse("$root").unwrap(),
+                &mut known,
+                &HashSet::new(),
+                &mut Vec::new(),
+                &super::QueuedEdits(None, None),
+            )
+            .await;
+            let read = known.shown.expect("listed").root.expect("the root").body;
+            assert!(
+                matches!(
+                    &read,
+                    dirac_protocol::timeline::EventBody::Message { content, .. }
+                        if content["body"] == shown
+                ),
+                "{shown}: {read:?}"
+            );
+        }
+
+        for (of_root, of_reply) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut bundles = Bundles::default();
+            bundles.see(&[
+                event(&with_reply(root(of_root.then(|| first.clone())), of_reply)),
+                event(&with_reply(root(None), false)),
+            ]);
+            assert_eq!((bundles.roots, bundles.replies), (of_root, of_reply));
         }
     }
 
@@ -2161,8 +2556,6 @@ mod tests {
     /// having no reply.
     #[tokio::test]
     async fn pages_of_replies_that_lead_in_a_circle_end() {
-        use std::collections::BTreeMap;
-
         use matrix_sdk::test_utils::wiremock::{
             Mock, Request, ResponseTemplate,
             matchers::{method, path_regex},
@@ -2562,8 +2955,6 @@ mod tests {
     /// kept, and does not take a copy that can be read for one that cannot.
     #[test]
     fn the_list_replaces_what_was_kept() {
-        use std::collections::BTreeMap;
-
         use matrix_sdk::{deserialized_responses::TimelineEvent, ruma::serde::Raw};
 
         use super::{Changes, Fetched, take_fetched};

@@ -11,6 +11,8 @@ use std::{
     time::Duration,
 };
 
+use serde_json::Value;
+
 use super::{
     CreateRoomParams, Direction, Empty, Focus, OtherClient, PaginateParams, RoomParams,
     TypingParams, Ui, Verdict, counts_unread, data_dir, json, live, live_timeline, login, messages,
@@ -1187,4 +1189,215 @@ async fn what_a_sync_skipped_is_asked_for_once() {
     writer_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&writer_dir);
+}
+
+/// How many threads the room opened below has.
+const THREADS: usize = 20;
+
+/// Opening a room with many threads costs the homeserver one page of their
+/// list, and no question about edits where that page says it all. Where it
+/// does not, the questions come a few at a time and once: not when the room
+/// is opened again. Every thread reads as its newest edit.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_with_many_threads_is_opened_with_few_questions() {
+    let _one = ONE.lock().await;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let writer = super::sdk_client(&homeserver, &accounts[STALL_ACCOUNTS.start]).await;
+    let reads = super::sdk_client(&homeserver, &accounts[STALL_ACCOUNTS.start + 1]).await;
+    let request = matrix_sdk::ruma::api::client::room::create_room::v3::Request::new();
+    let room = writer.create_room(request).await.expect("the room");
+    let reader_id = reads.user_id().unwrap();
+    room.invite_user_by_id(reader_id).await.expect("invited");
+    let own = reads.join_room_by_id(room.room_id()).await;
+    let own = own.expect("joined");
+    let send = async |content: Value| {
+        let sent = room.send_raw("m.room.message", content).await;
+        sent.expect("sent").response.event_id.to_string()
+    };
+    let text = |body: &str| json!({ "msgtype": "m.text", "body": body });
+    let edit = async |target: &str, body: &str| {
+        let mut content = text(&format!("* {body}"));
+        content["m.new_content"] = text(body);
+        content["m.relates_to"] = json!({ "rel_type": "m.replace", "event_id": target });
+        send(content).await;
+    };
+    // Every fourth root and every fifth reply was edited.
+    let mut first_reply = String::new();
+    let mut expected = Vec::new();
+    for n in 0..THREADS {
+        let (mut asks, mut says) = (format!("question {n}"), format!("answer {n}"));
+        let root = send(text(&asks)).await;
+        let mut content = text(&says);
+        content["m.relates_to"] = json!({ "rel_type": "m.thread", "event_id": root });
+        let reply = send(content).await;
+        if n == 0 {
+            first_reply = reply.clone();
+        }
+        if n % 4 == 1 {
+            asks = format!("question {n}, edited");
+            edit(&root, &asks).await;
+        }
+        if n % 5 == 2 {
+            says = format!("answer {n}, edited");
+            edit(&reply, &says).await;
+        }
+        expected.push((root, asks, says));
+    }
+    for n in 0..WRITTEN {
+        send(text(&format!("aside {n}"))).await;
+    }
+    // The newest message is the reader's own, from elsewhere: the sync that
+    // opens the room then leaves a gap, with nothing missing after it.
+    let sent = own.send_raw("m.room.message", text("the last word")).await;
+    sent.expect("sent");
+
+    let away = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy = Proxy::start(&homeserver, {
+        let away = away.clone();
+        move |_: &Seen<'_>| match away.load(SeqCst) {
+            true => Verdict::Answer(429, json!({ "errcode": "M_UNKNOWN", "error": "no" })),
+            false => Verdict::Forward,
+        }
+    })
+    .await;
+    let dir = data_dir("requests-many-threads");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let reader = login(&mut ui, &proxy.url, &accounts[STALL_ACCOUNTS.start + 1]).await;
+    let room_id = room.room_id().to_string();
+    // Of how many messages the homeserver's list does not tell whether they
+    // were edited: of none on Synapse, of the replies on Continuwuity.
+    let whole = matrix_sdk::room::ListThreadsOptions {
+        limit: Some(30u32.into()),
+        ..Default::default()
+    };
+    let list = own.list_threads(whole).await.expect("the list");
+    let list: Vec<Value> = list
+        .chunk
+        .iter()
+        .map(|root| serde_json::from_str(root.raw().json().get()).unwrap())
+        .collect();
+    assert_eq!(list.len(), THREADS);
+    let relations = "/unsigned/m.relations";
+    let unsaid: usize = [
+        format!("{relations}/m.replace"),
+        format!("{relations}/m.thread/latest_event{relations}/m.replace"),
+    ]
+    .iter()
+    .map(|edit| {
+        let told = list.iter().any(|root| root.pointer(edit).is_some());
+        if told { 0 } else { THREADS }
+    })
+    .sum();
+    eprintln!("MEASURE the list leaves {unsaid} messages open");
+
+    // Opened at once, before the app warms its rooms.
+    super::joined_in_list(&mut ui, &reader, &room_id).await;
+    let params = RoomParams {
+        room_id: room_id.clone(),
+    };
+    let mut visits = Vec::new();
+    for visit in ["the first time", "again", "after a gap", "a gap meanwhile"] {
+        let gap = visit.contains("gap");
+        let mut open = None;
+        if visit == "a gap meanwhile" {
+            // Open for longer than the list is waited for.
+            let threads = ui.subscribe::<p::Threads>(Some(&reader), params.clone());
+            open = Some(threads.await);
+            ui.pump_for(Duration::from_secs(12)).await;
+        }
+        if gap {
+            // The next sync skips an edit of a thread's root and one of its
+            // latest reply.
+            away.store(true, SeqCst);
+            let (root, asks, says) = &mut expected[0];
+            *asks = format!("question 0, {visit}");
+            *says = format!("answer 0, {visit}");
+            for n in 0..2 * WRITTEN {
+                // Not first: a sync that waits already brings that. Nor
+                // among the newest, which are read from the gap right away.
+                if n == WRITTEN / 3 {
+                    edit(root, asks).await;
+                    edit(&first_reply, says).await;
+                }
+                send(text(&format!("meanwhile {n}"))).await;
+            }
+            away.store(false, SeqCst);
+        }
+        let from = std::time::Instant::now();
+        // The room open beside the list fills its gap, edits and all: there
+        // the list is on its own.
+        let timeline = if gap {
+            None
+        } else {
+            let timeline = live_timeline(&room_id);
+            Some(ui.subscribe::<p::Timeline>(Some(&reader), timeline).await)
+        };
+        let threads = match open {
+            Some(threads) => threads,
+            None => {
+                let threads = ui.subscribe::<p::Threads>(Some(&reader), params.clone());
+                threads.await
+            }
+        };
+        ui.until_within(Duration::from_secs(120), "every thread as edited", |ui| {
+            let shown = &ui.replica(threads).keyed;
+            expected
+                .iter()
+                .all(|(root, asks, says)| {
+                    shown.get(root).is_some_and(|thread| {
+                        thread["root"]["body"]["content"]["body"] == **asks
+                            && thread["latest"]["body"]["content"]["body"] == **says
+                    })
+                })
+                .then_some(())
+        })
+        .await;
+        eprintln!(
+            "MEASURE every thread as edited after {:.1?}",
+            from.elapsed()
+        );
+        ui.pump_for(Duration::from_secs(15)).await;
+        ui.unsubscribe(threads);
+        if let Some(timeline) = timeline {
+            ui.unsubscribe(timeline);
+        }
+        let mut asked = Vec::new();
+        for (at, line) in proxy.lines("") {
+            if at >= from && !line.contains(SYNC) {
+                let after = at.duration_since(from).as_millis();
+                let query = line.split('?').nth(1).unwrap_or("").to_owned();
+                let line = format!("{} {query}", endpoint(&line));
+                eprintln!("{visit} {after:>6} ms {line}");
+                asked.push(line);
+            }
+        }
+        let count = |part: &str| asked.iter().filter(|line| line.contains(part)).count();
+        // Those of the list alone: after a gap the counts of the threads are
+        // asked for too, with larger pages.
+        let counted = (count("/threads limit=30"), count("/m.replace"));
+        eprintln!("MEASURE {visit}: {counted:?} of {}", asked.len());
+        visits.push(counted);
+        ui.pump_for(Duration::from_secs(3)).await;
+    }
+    let [(pages, edits), again, after_gap @ ..] = &visits[..] else {
+        panic!("{visits:?}");
+    };
+    assert_eq!(*pages, 1, "the list");
+    assert!(*edits <= unsaid, "{edits} asked for, {unsaid} not told");
+    assert_eq!(*again, (0, 0), "opened again");
+    for (pages, edits) in after_gap {
+        // The gap may come after the list was asked for.
+        assert!((1..=2).contains(pages), "after a gap: {pages}");
+        assert!(
+            *edits <= unsaid,
+            "after a gap: {edits} asked for, {unsaid} not told"
+        );
+    }
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }

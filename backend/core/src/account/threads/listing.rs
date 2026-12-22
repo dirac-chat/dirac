@@ -93,6 +93,9 @@ pub(super) struct Listing {
     restart: bool,
     /// The threads read that the stream does not list yet.
     later: BTreeMap<OwnedEventId, TimelineEvent>,
+    /// An event of the room that this device held when it asked for the first
+    /// page, which tells of all that came before the event.
+    pub(super) since: Option<OwnedEventId>,
     /// Who asked for more.
     waiting: Vec<More>,
     /// Who asked before the first page was there: it is what they get.
@@ -136,6 +139,11 @@ impl Listing {
     /// Whether the first page was answered.
     pub(super) fn started(&self) -> bool {
         self.started
+    }
+
+    /// Whether the first page is being asked for.
+    pub(super) fn awaits_first(&self) -> bool {
+        self.asking && self.next.is_none()
     }
 
     /// The UI wants more. Gives the page to ask for, if one is needed.

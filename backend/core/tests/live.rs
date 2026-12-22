@@ -16292,9 +16292,13 @@ async fn a_thread_reads_as_its_newest_edit_held_or_bundled() {
     };
     let bundled = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let listed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let away = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (bundled_seen, listed_seen) = (bundled.clone(), listed.clone());
+    let is_away = away.clone();
     let proxy = Proxy::start(&homeserver, move |seen| {
-        if seen.path.contains("/sync") {
+        if seen.path.contains("/sync") && is_away.load(std::sync::atomic::Ordering::SeqCst) {
+            Verdict::Answer(429, json!({ "errcode": "M_UNKNOWN", "error": "not now" }))
+        } else if seen.path.contains("/sync") {
             Verdict::Edit(Box::new(move |status, mut body| {
                 if let Some(rooms) = body.get_mut("rooms").and_then(Value::as_object_mut) {
                     for room in rooms.values_mut() {
@@ -16374,19 +16378,33 @@ async fn a_thread_reads_as_its_newest_edit_held_or_bundled() {
     .await;
     ui.unsubscribe(threads);
 
-    // The newer edit, from another device; this one's syncs skip it.
+    // The newer edit, from another device, among more messages than a sync
+    // brings: the next one leaves a gap, as any that skips something does.
     let other_dir = data_dir("thread-newest-edit-other");
     let other_backend = start(&other_dir).await;
     let mut other = Ui::connect(&other_backend);
     let me_elsewhere = login(&mut other, &homeserver, &accounts[2]).await;
-    other
-        .request::<p::RawRequest>(Some(&me_elsewhere), edit("third take", "takes-third"))
-        .await;
+    away.store(true, std::sync::atomic::Ordering::SeqCst);
+    for n in 0..45 {
+        // Not first: a sync that waits already brings that.
+        let request = if n == 15 {
+            edit("third take", "takes-third")
+        } else {
+            RawRequestParams {
+                body: Some(json!({ "msgtype": "m.text", "body": format!("aside {n}") })),
+                ..edit("", &format!("takes-aside-{n}"))
+            }
+        };
+        other
+            .request::<p::RawRequest>(Some(&me_elsewhere), request)
+            .await;
+    }
 
     // The list asked again: the homeserver bundles the newer edit with the
     // reply, and it wins over the older one the device holds. Where the
     // homeserver bundles no edit, the device can only show what it holds.
     listed.store(false, std::sync::atomic::Ordering::SeqCst);
+    away.store(false, std::sync::atomic::Ordering::SeqCst);
     let threads = ui
         .subscribe::<p::Threads>(
             Some(&me),
