@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { loadedResults, scrollResultsToEnd } from './support/searchResults.mjs';
 import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
+import { asksForHistory } from './support/searchHistory.mjs';
 import { syncGate } from './support/syncGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -115,7 +116,7 @@ const run = async () => {
     ],
   });
   // Give the encrypted room several pages of history before either device signs in.
-  const archivedMessages = 220;
+  const archivedMessages = 300;
   for (let i = 0; i < archivedMessages; i += 1) {
     // eslint-disable-next-line no-await-in-loop
     await outside.send(vault, `Archived note ${i + 1}`);
@@ -157,12 +158,7 @@ const run = async () => {
   gate = await syncGate(homeserver, {
     waitForRequest: (method, url) => {
       const path = decodeURIComponent(url.pathname);
-      if (
-        holdBackfetch &&
-        method === 'GET' &&
-        path.endsWith(`${roomPath}messages`) &&
-        url.searchParams.get('limit') === '100'
-      ) {
+      if (holdBackfetch && asksForHistory(method, url, vault)) {
         backfetchRequested = true;
         return history.wait;
       }
@@ -332,7 +328,7 @@ const run = async () => {
     return { seen, observer };
   });
   await openSearch(first, 'archived');
-  // Eleven pages, each loaded as the list is scrolled to its end.
+  // Fifteen pages, each loaded as the list is scrolled to its end.
   await eventually(
     async () => {
       await scrollResultsToEnd(first);

@@ -16,6 +16,7 @@ import {
   keepLinkPreviewsOff,
   signInPrompt,
 } from './support/homeserver.mjs';
+import { asksForHistory } from './support/searchHistory.mjs';
 import { syncGate } from './support/syncGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -26,6 +27,7 @@ if (!homeserver || accounts.length < 1) {
   process.exit(0);
 }
 const TOTAL = Number(process.env.SEARCH_RELOAD_MESSAGES ?? 3000);
+/** The fewest events a page of history asks for. */
 const PAGE_SIZE = 100;
 /** How long the homeserver takes over each page of history the index asks for. */
 const PAGE_MS = 1_000;
@@ -95,17 +97,9 @@ const run = async () => {
   let held = false;
   /** @type {() => void} */
   let releaseHeld = () => {};
-  const roomPath = `/rooms/${log}/messages`;
   gate = await syncGate(homeserver, {
     waitForRequest: (method, url) => {
-      const path = decodeURIComponent(url.pathname);
-      if (
-        method !== 'GET' ||
-        !path.endsWith(roomPath) ||
-        url.searchParams.get('limit') !== String(PAGE_SIZE)
-      ) {
-        return undefined;
-      }
+      if (!asksForHistory(method, url, log)) return undefined;
       if (!holdNext) return pause(PAGE_MS);
       holdNext = false;
       held = true;
