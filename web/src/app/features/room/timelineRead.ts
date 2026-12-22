@@ -34,7 +34,19 @@ export const coverProbes = (row: ScreenBox, view: ScreenBox): Array<{ x: number;
 export type SeenRead = { eventId: string; offered: boolean };
 
 /** With when it was seen. */
-type TimedRead = SeenRead & { at: number };
+export type TimedRead = SeenRead & { at: number };
+
+/**
+ * `params` with the read of a message that was seen. How long ago that was is
+ * worked out as the command goes out: it may wait for the connection first.
+ */
+export const withRead = <P extends object>(params: P, read: TimedRead) => ({
+  ...params,
+  upTo: read.eventId,
+  get seenAgo() {
+    return Math.max(0, Date.now() - read.at);
+  },
+});
 
 /** The first pause after a read that failed; it doubles with each. */
 export const FAILED_READ_MS = 1000;
@@ -59,7 +71,7 @@ const refusedForGood = (error: unknown): boolean => {
  * maybe on another device, is newer.
  */
 export class SeenReads {
-  private readonly send: (read: SeenRead, seenAgo: number) => Promise<unknown> | undefined;
+  private readonly send: (read: TimedRead) => Promise<unknown> | undefined;
 
   private readonly done: (read: SeenRead, last: boolean) => void;
 
@@ -81,7 +93,7 @@ export class SeenReads {
    * is told of a read that went through, and whether no other follows it.
    */
   constructor(
-    send: (read: SeenRead, seenAgo: number) => Promise<unknown> | undefined,
+    send: (read: TimedRead) => Promise<unknown> | undefined,
     done: (read: SeenRead, last: boolean) => void
   ) {
     this.send = send;
@@ -106,7 +118,7 @@ export class SeenReads {
 
   private start(read: TimedRead) {
     this.next = undefined;
-    const answer = this.send(read, Math.max(0, Date.now() - read.at));
+    const answer = this.send(read);
     if (!answer) return;
     this.reading = read.eventId;
     answer.then(

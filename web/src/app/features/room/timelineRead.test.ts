@@ -1,7 +1,7 @@
 import { test, TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { BackendError } from '../../../backend/client';
-import { coverProbes, FAILED_READ_MS, rowEndInView, SeenReads } from './timelineRead';
+import { coverProbes, FAILED_READ_MS, rowEndInView, SeenReads, withRead } from './timelineRead';
 
 test('a row is seen once its end is in the view', () => {
   const row = { left: 0, right: 400, top: 200, bottom: 300 };
@@ -43,9 +43,9 @@ const reads = (t: TestContext) => {
   const done: string[] = [];
   let answer: { resolve: (value?: unknown) => void; reject: (error: Error) => void } | undefined;
   const queue = new SeenReads(
-    ({ eventId }, seenAgo) => {
-      sent.push(eventId);
-      agos.push(seenAgo);
+    (read) => {
+      sent.push(read.eventId);
+      agos.push(withRead({}, read).seenAgo);
       return new Promise((resolve, reject) => {
         answer = { resolve, reject };
       });

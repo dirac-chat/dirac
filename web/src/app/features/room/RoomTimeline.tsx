@@ -85,7 +85,14 @@ import { ImageViewer } from '../../components/image-viewer';
 import { TimelineEventErrorBoundary } from '../../components/error-boundary';
 import { ItemRange, useVirtualPaginator } from '../../hooks/useVirtualPaginator';
 import { timelineJump, watchTimelineScrollInput } from './timelineJump';
-import { coverProbes, rowEndInView, SeenRead, SeenReads } from './timelineRead';
+import {
+  coverProbes,
+  rowEndInView,
+  SeenRead,
+  SeenReads,
+  TimedRead,
+  withRead,
+} from './timelineRead';
 import { getPowerLevelTag, PowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
 import {
@@ -2528,17 +2535,14 @@ export function RoomTimeline({
 
   // Reads up to a message that was seen. It counts as read, and the offer
   // goes, only once the read went through.
-  const sendReadRef =
-    useRef<(read: SeenRead, seenAgo: number) => Promise<unknown> | undefined>(undefined);
-  sendReadRef.current = (read, seenAgo) => {
+  const sendReadRef = useRef<(read: TimedRead) => Promise<unknown> | undefined>(undefined);
+  sendReadRef.current = (read) => {
     // A retry or queued read can outlive the snapshot that scheduled it.
     if (markerPendingRef.current) return undefined;
-    const answer = command('timeline.markRead', {
-      ...params,
-      private: hideActivity,
-      upTo: read.eventId,
-      seenAgo,
-    });
+    const answer = command(
+      'timeline.markRead',
+      withRead({ ...params, private: hideActivity }, read)
+    );
     diagnostics.read('seen', params.roomId, newestKind(), () => unreadRef.current, answer);
     return answer;
   };
@@ -2556,7 +2560,7 @@ export function RoomTimeline({
   const [seenReads] = useState(
     () =>
       new SeenReads(
-        (read, seenAgo) => sendReadRef.current?.(read, seenAgo),
+        (read) => sendReadRef.current?.(read),
         (read, last) => readDoneRef.current?.(read, last)
       )
   );
