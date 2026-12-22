@@ -279,6 +279,10 @@ export function OutboxManager() {
       });
     };
 
+    const cancelUpload = (progress: string) => {
+      command('media.cancelUpload', { progress }).catch(() => undefined);
+    };
+
     /**
      * The entry is gone from the card: the user withdrew it, or the backend
      * has all of it. Its record goes; an event it was handing over at that
@@ -291,9 +295,7 @@ export function OutboxManager() {
         announceSubmissions(account)
       );
       const progress = directs.get(entryId);
-      if (progress) {
-        command('media.cancelUpload', { progress }).catch(() => undefined);
-      }
+      if (progress) cancelUpload(progress);
     };
 
     /** Calls back an event handed over to the backend after its entry was withdrawn. */
@@ -336,6 +338,11 @@ export function OutboxManager() {
       });
       try {
         await command('timeline.sendAttachment', { ...params, direct: progress });
+      } catch (error) {
+        // Given up on here, it could still go out after the card says it
+        // failed.
+        if (error instanceof BackendError && error.code === 'timeout') cancelUpload(progress);
+        throw error;
       } finally {
         stopListening();
         directs.delete(entry.id);

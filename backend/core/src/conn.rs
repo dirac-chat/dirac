@@ -447,6 +447,23 @@ impl<F: Future> Future for Watched<F> {
     }
 }
 
+/// Runs what may wait for the homeserver longer than the UI bears silence,
+/// by design (a rate limit it asked to wait out): wakes the command now and
+/// then, which tells the UI it is still at work. Only for what ends by
+/// itself: every request in it has a time limit of its own.
+pub async fn awake<F: Future>(future: F) -> F::Output {
+    let mut future = Box::pin(future);
+    loop {
+        tokio::select! {
+            output = &mut future => return output,
+            () = matrix_sdk::sleep::sleep(AWAKE_EVERY) => {}
+        }
+    }
+}
+
+/// Well within the UI's shortest bound on silence.
+const AWAKE_EVERY: Duration = Duration::from_secs(20);
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -596,6 +613,20 @@ mod tests {
         }
         // At 5 s and at 10 s, and the idle bound never ran out.
         assert_eq!(working, 2);
+    }
+
+    /// What waits out a long rate limit is heard of within the page's bound
+    /// on silence (60 seconds) all the while.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_wait_by_design_says_it_is_at_work() {
+        let (conn, mut received) = connection();
+        let wait = awake(tokio::time::sleep(Duration::from_secs(290)));
+        let command = tokio::spawn(watched(Beat::new(conn, 4), None, wait));
+        for _ in 0..5 {
+            let heard = tokio::time::timeout(Duration::from_secs(55), received.recv()).await;
+            assert!(matches!(heard, Ok(Some(Down::Working { id: 4 }))));
+        }
+        assert_eq!(command.await.unwrap(), Some(()));
     }
 
     #[tokio::test(start_paused = true)]
